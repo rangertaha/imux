@@ -1,0 +1,59 @@
+diff --color -ru '--color=never' a/vt100/src/grid.rs vt100/src/grid.rs
+--- a/vt100/src/grid.rs	2006-07-23 21:21:28.000000000 -0400
++++ vt100/src/grid.rs	2026-12-03 17:17:49.075864120 -0500
+@@ -707,8 +707,13 @@
+             // will be lost, so just remove them now to avoid allocating.
+             let scrollback_overflow = (scrollback.rows.len() + num_pushed)
+                 .saturating_sub(scrollback.capacity);
++            // Rows that fall off the scrollback's end come back as the
++            // screen's new blank rows: scrolling a line then neither
++            // allocates nor copies.
++            let mut spare: Vec<crate::row::Row> = Vec::new();
+             for row in scrollback.rows.drain(0..scrollback_overflow) {
+                 on_row(&row);
++                spare.push(row);
+             }
+ 
+             // Number of rows that will simply be reset rather than pushed to
+@@ -720,10 +725,17 @@
+                 row.reset();
+             }
+ 
++            // Kept untrimmed: a row trimmed here would be grown again when
++            // it is recycled or shown.
++            let cols = self.size.cols();
+             scrollback.rows.extend(
+                 between[num_reset..num_removed].iter_mut().map(|row| {
+-                    row.trim();
+-                    core::mem::replace(row, new_row())
++                    let blank = spare.pop().map_or_else(new_row, |mut blank| {
++                        blank.resize(cols, crate::Cell::new());
++                        blank.reset();
++                        blank
++                    });
++                    core::mem::replace(row, blank)
+                 }),
+             );
+ 
+diff --color -ru '--color=never' a/vt100/src/row.rs vt100/src/row.rs
+--- a/vt100/src/row.rs	2006-07-23 21:21:28.000000000 -0400
++++ vt100/src/row.rs	2026-12-03 17:18:07.047592357 -0500
+@@ -151,18 +151,6 @@
+         }
+     }
+ 
+-    /// Trims trailing blank cells from the row.
+-    pub fn trim(&mut self) {
+-        let excess = self
+-            .cells
+-            .iter()
+-            .rev()
+-            .take_while(|c| **c == crate::cell::Cell::DEFAULT)
+-            .count();
+-        self.cells.truncate(self.cells.len() - excess);
+-        self.cells.shrink_to_fit();
+-    }
+-
+     pub fn wrap(&mut self, wrap: bool) {
+         self.wrapped = wrap;
+     }

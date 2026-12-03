@@ -13,7 +13,7 @@ ARGS    ?=
 BIN     := target/release/imux
 
 .DEFAULT_GOAL := help
-.PHONY: help build release example examples-list run attach ls test test-imux clippy fmt fmt-check \
+.PHONY: help build release example examples-list run attach ls test test-imux clippy fmt fmt-check bench \
         check doc deny install uninstall examples clean
 
 ##@ General
@@ -74,6 +74,10 @@ deny: ## Audit dependencies with cargo-deny (needs cargo-deny installed)
 	$(CARGO) deny check
 
 check: fmt-check clippy test ## Everything CI should run: fmt-check, clippy, test
+
+bench: release ## Throughput and load benchmarks (needs python3 and tmux)
+	python3 bench/throughput.py $(abspath $(BIN))
+	python3 bench/load.py $(abspath $(BIN))
 
 ##@ Install
 

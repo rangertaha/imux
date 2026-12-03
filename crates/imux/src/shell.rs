@@ -37,6 +37,8 @@ pub(crate) struct Shell {
     pub(crate) waker: Waker,
     /// Added to each program's environment.
     pub(crate) env: Vec<(String, String)>,
+    /// The lines of scrollback each terminal keeps.
+    pub(crate) scrollback: usize,
     /// Substrings a line of output is watched for.
     pub(crate) patterns: RwLock<Vec<String>>,
     /// What happened, for the loop to take.
@@ -46,11 +48,13 @@ pub(crate) struct Shell {
 }
 
 impl Shell {
-    /// A shell waking the loop with `waker`, giving programs `env`.
-    pub(crate) fn new(waker: Waker, env: Vec<(String, String)>) -> Self {
+    /// A shell waking the loop with `waker`, giving programs `env`, its
+    /// terminals keeping `scrollback` lines.
+    pub(crate) fn new(waker: Waker, env: Vec<(String, String)>, scrollback: usize) -> Self {
         Self {
             waker,
             env,
+            scrollback,
             ..Self::default()
         }
     }

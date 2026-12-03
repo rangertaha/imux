@@ -75,8 +75,30 @@ The mouse goes to a program that asked for it (vim, htop, less with
 `--mouse`); hold Shift for imux's own (focus, tabs). Otherwise the wheel
 scrolls back, or sends arrows to a full-screen program. A copy (OSC 52)
 reaches every attached terminal's clipboard. A pane closes when its program exits; the session ends with the last.
+
 A config in i3's grammar is read from `$XDG_CONFIG_HOME/imux/config`
-(`set $mod Ctrl+a` for a tmux-style prefix).
+(`set $mod Ctrl+a` for a tmux-style prefix; `set $scrollback 5000` for
+more than the 2000 lines a terminal keeps by default). imux does not write
+one: without it, the defaults apply.
+
+## Performance
+
+`vendor/vt100` patches the terminal emulator so a scrolled line reuses
+the row that falls off the scrollback instead of allocating one, and the
+server draws at most 60 frames a second however fast output arrives.
+Measured against tmux 3.5a, a client attached at 200×50 (`make bench`
+runs imux's side, `bench/README.md`):
+
+| output into one pane | imux: wall / server CPU | tmux: wall / server CPU |
+|----------------------|-------------------------|-------------------------|
+| `seq 1 2000000`      | 2.1 s / 2.3 s           | 1.8 s / 1.5 s           |
+| 50 MB of base64      | 1.7 s / 1.8 s           | 2.7 s / 2.1 s           |
+| 200k coloured words  | 1.4 s / 0.7 s           | 1.7 s / 0.8 s           |
+
+Idle, a session takes no CPU; 24 panes printing 100 lines a second each
+take 14% of a core, and the server answers a client in under 3 ms
+meanwhile. A pane's scrollback costs up to 32 bytes a cell (2000 lines of
+200 columns: 13 MB).
 
 ## Scripting (Rune)
 

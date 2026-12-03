@@ -51,6 +51,8 @@ pub(crate) struct Options {
     pub(crate) first: Spawn,
     /// ctm's config.
     pub(crate) config: Config,
+    /// The lines of scrollback each terminal keeps.
+    pub(crate) scrollback: usize,
     /// The Rune scripts to run as it starts.
     pub(crate) scripts: Vec<PathBuf>,
     /// Where its layout is saved, and restored from: none, not kept.
@@ -711,6 +713,7 @@ fn start(options: Options, waker: Waker) -> io::Result<(Session, Arc<Shell>)> {
             ("IMUX".to_owned(), options.socket.display().to_string()),
             ("IMUX_SESSION".to_owned(), options.name.clone()),
         ],
+        options.scrollback,
     ));
     let named = !options.first.command.is_empty();
     let restoring = match &options.saved {
@@ -822,6 +825,7 @@ pub(crate) fn run(options: Options, listener: UnixListener) -> io::Result<()> {
     let (mut session, shell) = start(options, waker)?;
 
     let mut dirty = true;
+    let mut drawn_at: Option<Instant> = None;
     let mut minute = String::new();
     let mut saved_at = Instant::now();
     while session.ending.is_none() {
@@ -840,13 +844,19 @@ pub(crate) fn run(options: Options, listener: UnixListener) -> io::Result<()> {
             minute = clock;
             dirty = true;
         }
-        if !session.clients.is_empty()
-            && (dirty || session.manager.animating() || session.manager.stale())
-        {
+        // At most a frame a FRAME: output pouring in is drawn as it stands
+        // each frame, not once for each read of it.
+        let due = drawn_at.map_or(Duration::ZERO, |at| FRAME.saturating_sub(at.elapsed()));
+        let wants = !session.clients.is_empty()
+            && (dirty || session.manager.animating() || session.manager.stale());
+        if wants && due.is_zero() {
             dirty = false;
+            drawn_at = Some(Instant::now());
             session.draw();
         }
-        let wait = if session.manager.animating() {
+        let wait = if wants && !due.is_zero() {
+            due
+        } else if session.manager.animating() {
             FRAME
         } else {
             SLOW

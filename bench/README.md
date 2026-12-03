@@ -1,0 +1,13 @@
+# Benchmarks
+
+Each script starts a session of the binary it is given, attaches a client
+to it inside a detached tmux (`tmux -L perf`, so drawing is measured too),
+and drives it through `imux mcp` (`mcp.py`). Sessions live in a temporary
+folder (or `$BENCH_DIR`), apart from yours.
+
+- `throughput.py IMUX`: output into one pane at 200×50 (`seq`, base64,
+  coloured words): wall time and the server's CPU and memory.
+- `load.py IMUX [PANES]`: idle, every pane printing 100 lines a second,
+  every pane flooding: the server's CPU, memory, and how fast it answers.
+
+`make bench` runs both on a release build. They need python3 and tmux.
