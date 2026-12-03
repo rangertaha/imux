@@ -22,15 +22,24 @@ Built on **ctm**, the component tile manager (from gnstui), in `crates/`:
    end (`ended`, `Manager::reap`), and `pane <line>` to reach the focused
    pane from a `$mod` key.
 2. [x] Terminal pane: a PTY and vt100, in process.
-3. [ ] Server and client: named sessions, attach and detach.
+3. [x] Server and client: named sessions, attach and detach.
 4. [ ] Rune: config, commands and keybinds, event hooks, plugin panes.
 
 ## Use
 
 ```console
-$ cargo run -p imux                 # your shell in the first pane
-$ cargo run -p imux -- htop         # a program instead
+$ imux                          # attach to session 0, starting it if needed
+$ imux new -s work              # a new session named work
+$ imux new -s logs -d -- htop   # started detached, running htop
+$ imux ls                       # the running sessions
+$ imux attach -t work           # back to one (alias: a)
+$ imux kill -t work             # end one, every program in it
 ```
+
+A session is a server of its own (a socket in `$XDG_RUNTIME_DIR/imux/`,
+or `$IMUX_DIR`): its programs run on while no terminal is attached.
+Several terminals may attach at once; the session takes the smallest
+one's size. Programs inside see `IMUX` (the socket) and `IMUX_SESSION`.
 
 Every key goes to the focused terminal except `$mod` (Alt) keys, which
 are i3's:
@@ -48,10 +57,10 @@ are i3's:
 | `Alt+y`, `Alt+PageUp`  | SCROLL mode: `j/k`, `Ctrl+u/d`, `gg/G`, `q` |
 | `Alt+Shift+q`          | close the pane (`Alt+u` undoes)             |
 | `Alt+:`                | ctm's command line                          |
-| `Alt+Shift+e`          | quit                                        |
+| `Alt+Shift+d`, `Alt+Shift+e` | detach                                |
 
 The mouse wheel scrolls back too (or sends arrows to a full-screen
-program). A pane closes when its program exits; imux ends with the last.
+program). A pane closes when its program exits; the session ends with the last.
 A config in i3's grammar is read from `$XDG_CONFIG_HOME/imux/config`
 (`set $mod Ctrl+a` for a tmux-style prefix).
 

@@ -2,21 +2,24 @@
 //!
 //! Every pane is a terminal; ctm tiles them in workspaces, splits, tabs
 //! and stacks, and its `$mod` keys (Alt) move between them. Each other
-//! key goes to the focused terminal's program.
+//! key goes to the focused terminal's program. A session is a server of
+//! its own that outlives the terminals attached to it.
 
+mod client;
 mod keys;
+mod paths;
+mod proto;
+mod server;
 mod term;
 
-use std::path::PathBuf;
-use std::process::ExitCode;
-use std::time::Instant;
+use std::path::{Path, PathBuf};
+use std::process::{ExitCode, Stdio};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use clap::Parser;
-use ctm::{Component, Components, Config, Effect, Manager};
-use ctm_app::{Application, Flow};
-use ctm_data::waker::Waker;
+use clap::{Parser, Subcommand};
+use ctm::Config;
 
-use crate::term::{Spawn, Terminal};
+use crate::term::Spawn;
 
 /// The keys imux adds to ctm's defaults; a config file is read over them.
 const DEFAULTS: &str = "\
@@ -24,116 +27,65 @@ const DEFAULTS: &str = "\
 # Alt+[: a terminal sends it as ESC [, the start of every escape.)
 bindsym $mod+y pane scroll
 bindsym $mod+Prior pane scroll
+# Detach: the session runs on; `imux attach` comes back to it.
+bindsym $mod+Shift+d host detach
+bindsym $mod+Shift+e host detach
 ";
 
 /// An i3-style tiling terminal multiplexer.
+///
+/// With no command, attaches to session 0, starting it when it is not
+/// running.
 #[derive(Debug, Parser)]
 #[command(version, about)]
 struct Cli {
-    /// A config in i3's grammar, read over the defaults
-    /// [default: `$XDG_CONFIG_HOME/imux/config`]
-    #[arg(long, value_name = "FILE")]
+    /// A config in i3's grammar, read over the defaults when a session
+    /// starts [default: `$XDG_CONFIG_HOME/imux/config`]
+    #[arg(long, global = true, value_name = "FILE")]
     config: Option<PathBuf>,
 
-    /// The program the first pane runs, and its arguments; the shell when
-    /// none
-    #[arg(trailing_var_arg = true, value_name = "COMMAND")]
-    command: Vec<String>,
+    #[command(subcommand)]
+    command: Option<Command>,
 }
 
-/// The components imux can open: terminals.
-struct Parts {
-    waker: Waker,
-}
-
-impl Components for Parts {
-    fn names(&self) -> Vec<String> {
-        vec![term::NAME.to_owned()]
-    }
-
-    fn default_name(&self) -> String {
-        term::NAME.to_owned()
-    }
-
-    fn title(&self, name: &str) -> Option<String> {
-        (name == term::NAME).then(|| "Terminal".to_owned())
-    }
-
-    fn describe(&self, name: &str) -> Option<String> {
-        (name == term::NAME).then(|| "a shell in a new pane".to_owned())
-    }
-
-    fn create(
-        &mut self,
-        name: &str,
-        saved: Option<&serde_json::Value>,
-    ) -> Option<Box<dyn Component>> {
-        if name != term::NAME {
-            return None;
-        }
-        Terminal::spawn(Spawn::from_saved(saved), self.waker.clone())
-            .ok()
-            .map(|terminal| Box::new(terminal) as Box<dyn Component>)
-    }
-}
-
-/// The application: the manager, and what its panes asked for.
-struct Imux {
-    manager: Manager,
-    waker: Waker,
-    clipboard: Option<String>,
-    exiting: bool,
-}
-
-impl Application for Imux {
-    type App = ctm::NoApp;
-
-    fn manager(&mut self) -> &mut Manager {
-        &mut self.manager
-    }
-
-    fn event(&mut self, event: ctm::Event, _now: Instant) -> Flow {
-        for effect in self.manager.update(event) {
-            match effect {
-                Effect::Exit => self.exiting = true,
-                Effect::Copy(text) => self.clipboard = Some(text),
-                _ => {}
-            }
-        }
-        if self.exiting {
-            Flow::Exit
-        } else {
-            Flow::Continue
-        }
-    }
-
-    /// Closes the panes whose programs ended; with none left, imux ends
-    /// as tmux does.
-    fn tick(&mut self, _now: Instant) -> bool {
-        if !self.manager.reap() {
-            return false;
-        }
-        if self.manager.tree().panes().is_empty() {
-            self.exiting = true;
-        }
-        true
-    }
-
-    fn exiting(&self) -> bool {
-        self.exiting
-    }
-
-    fn exit(&mut self) {
-        self.exiting = true;
-    }
-
-    fn take_clipboard(&mut self) -> Option<String> {
-        self.clipboard.take()
-    }
-
-    fn waker(&self) -> Option<Waker> {
-        Some(self.waker.clone())
-    }
+#[derive(Debug, Subcommand)]
+enum Command {
+    /// Starts a session, and attaches to it
+    New {
+        /// Its name [default: the first free number]
+        #[arg(short = 's', long = "session")]
+        name: Option<String>,
+        /// Start it without attaching
+        #[arg(short, long)]
+        detached: bool,
+        /// The program its first pane runs; the shell when none
+        #[arg(trailing_var_arg = true, value_name = "COMMAND")]
+        command: Vec<String>,
+    },
+    /// Attaches to a running session
+    #[command(visible_alias = "a")]
+    Attach {
+        /// Its name
+        #[arg(short = 't', long = "target", default_value = paths::DEFAULT_SESSION)]
+        name: String,
+    },
+    /// Lists the running sessions
+    #[command(visible_alias = "ls")]
+    List,
+    /// Ends a session and every program in it
+    Kill {
+        /// Its name
+        #[arg(short = 't', long = "target", default_value = paths::DEFAULT_SESSION)]
+        name: String,
+    },
+    /// Runs a session's server (what `new` starts)
+    #[command(hide = true)]
+    Server {
+        #[arg(short = 's', long = "session")]
+        name: String,
+        #[arg(trailing_var_arg = true)]
+        command: Vec<String>,
+    },
 }
 
 /// The config file read when none is named, if it is there.
@@ -160,42 +112,228 @@ fn config(named: Option<&PathBuf>) -> Result<Config, String> {
     Ok(config)
 }
 
-fn main() -> ExitCode {
-    let cli = Cli::parse();
-    let config = match config(cli.config.as_ref()) {
-        Ok(config) => config,
-        Err(why) => {
-            eprintln!("imux: {why}");
-            return ExitCode::FAILURE;
-        }
-    };
-    let waker = Waker::default();
-    let parts = Parts {
-        waker: waker.clone(),
-    };
-    let mut app = Imux {
-        manager: Manager::new(config, Box::new(parts)),
-        waker,
-        clipboard: None,
-        exiting: false,
-    };
-    let first = Spawn {
-        command: cli.command,
-        cwd: None,
-    };
-    if app
-        .manager
-        .open_saved(term::NAME, &first.to_saved())
-        .is_none()
-    {
-        eprintln!("imux: could not start {:?}", first.command);
-        return ExitCode::FAILURE;
+/// Refuses to attach from inside a session, as tmux does.
+fn not_nested() -> Result<(), String> {
+    if std::env::var_os("IMUX").is_some() {
+        return Err("sessions should be nested with care: unset IMUX to force".to_owned());
     }
-    match ctm_app::run(&mut app) {
+    Ok(())
+}
+
+/// Whether a session answers on `socket`.
+fn running(socket: &Path) -> bool {
+    client::connect(socket).is_ok()
+}
+
+/// The first number no running session is named.
+fn free_name(dir: &Path) -> String {
+    (0..10_000)
+        .map(|n: u32| n.to_string())
+        .find(|name| !running(&paths::socket(dir, name)))
+        .unwrap_or_else(|| paths::DEFAULT_SESSION.to_owned())
+}
+
+/// Starts session `name`'s server apart from this terminal, and waits
+/// until it answers.
+fn start(
+    dir: &Path,
+    name: &str,
+    command: &[String],
+    config: Option<&PathBuf>,
+) -> Result<(), String> {
+    let socket = paths::socket(dir, name);
+    if running(&socket) {
+        return Err(format!("session {name} is running already"));
+    }
+    let log = paths::log(dir, name);
+    let stderr = std::fs::File::create(&log).map_err(|err| format!("{}: {err}", log.display()))?;
+    let exe = std::env::current_exe().map_err(|err| format!("imux's own path: {err}"))?;
+    let mut server = std::process::Command::new(exe);
+    if let Some(config) = config {
+        server.arg("--config").arg(config);
+    }
+    server.args(["server", "-s", name, "--"]).args(command);
+    // A process group of its own: the terminal's signals are not its.
+    std::os::unix::process::CommandExt::process_group(&mut server, 0);
+    let mut child = server
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(stderr)
+        .spawn()
+        .map_err(|err| format!("the server did not start: {err}"))?;
+    let since = Instant::now();
+    while since.elapsed() < Duration::from_secs(5) {
+        if running(&socket) {
+            return Ok(());
+        }
+        if let Ok(Some(status)) = child.try_wait() {
+            let said = std::fs::read_to_string(&log).unwrap_or_default();
+            return Err(format!("the server ended ({status}): {}", said.trim()));
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    Err(format!("the server did not answer; see {}", log.display()))
+}
+
+/// Attaches to the session at `socket`, saying why it let go after.
+fn attach(socket: &Path, name: &str) -> Result<(), String> {
+    not_nested()?;
+    let why = client::attach(socket).map_err(|err| format!("session {name}: {err}"))?;
+    println!("[{why} (session {name})]");
+    Ok(())
+}
+
+/// How long ago `started` (Unix seconds) was, in a few characters.
+fn age(started: u64) -> String {
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |since| since.as_secs());
+    let secs = now.saturating_sub(started);
+    match secs {
+        0..60 => format!("{secs}s"),
+        60..3600 => format!("{}m", secs / 60),
+        3600..86_400 => format!("{}h", secs / 3600),
+        _ => format!("{}d", secs / 86_400),
+    }
+}
+
+fn list(dir: &Path) {
+    let mut any = false;
+    for name in paths::sessions(dir) {
+        let socket = paths::socket(dir, &name);
+        let Ok(info) = client::info(&socket) else {
+            // A socket no server answers on is left from one that died.
+            let _ = std::fs::remove_file(&socket);
+            continue;
+        };
+        any = true;
+        let attached = match (info.clients, info.size) {
+            (0, _) | (_, None) => String::new(),
+            (n, Some((cols, rows))) => format!(" ({n} attached, {cols}x{rows})"),
+        };
+        let panes = if info.panes == 1 { "pane" } else { "panes" };
+        println!(
+            "{}: {} {panes}, up {}{attached}",
+            info.name,
+            info.panes,
+            age(info.started)
+        );
+    }
+    if !any {
+        println!("no sessions");
+    }
+}
+
+fn session_name(name: &str) -> Result<&str, String> {
+    if paths::valid_name(name) {
+        Ok(name)
+    } else {
+        Err(format!(
+            "{name:?} names no session: letters, digits, '-', '_' and '.'"
+        ))
+    }
+}
+
+fn run(cli: Cli) -> Result<(), String> {
+    let dir = paths::socket_dir().map_err(|err| format!("the sockets' folder: {err}"))?;
+    match cli.command {
+        None => {
+            let name = paths::DEFAULT_SESSION;
+            let socket = paths::socket(&dir, name);
+            if !running(&socket) {
+                not_nested()?;
+                start(&dir, name, &[], cli.config.as_ref())?;
+            }
+            attach(&socket, name)
+        }
+        Some(Command::New {
+            name,
+            detached,
+            command,
+        }) => {
+            let name = match name {
+                Some(name) => session_name(&name)?.to_owned(),
+                None => free_name(&dir),
+            };
+            if !detached {
+                not_nested()?;
+            }
+            start(&dir, &name, &command, cli.config.as_ref())?;
+            if detached {
+                return Ok(());
+            }
+            attach(&paths::socket(&dir, &name), &name)
+        }
+        Some(Command::Attach { name }) => {
+            let name = session_name(&name)?;
+            let socket = paths::socket(&dir, name);
+            if !running(&socket) {
+                return Err(format!("no session {name}: `imux ls` lists them"));
+            }
+            attach(&socket, name)
+        }
+        Some(Command::List) => {
+            list(&dir);
+            Ok(())
+        }
+        Some(Command::Kill { name }) => {
+            let name = session_name(&name)?;
+            client::kill(&paths::socket(&dir, name)).map_err(|err| format!("session {name}: {err}"))
+        }
+        Some(Command::Server { name, command }) => {
+            let name = session_name(&name)?.to_owned();
+            let config = config(cli.config.as_ref())?;
+            let socket = paths::socket(&dir, &name);
+            let listener =
+                server::bind(&socket).map_err(|err| format!("{}: {err}", socket.display()))?;
+            server::run(
+                server::Options {
+                    name,
+                    socket,
+                    first: Spawn { command, cwd: None },
+                    config,
+                },
+                listener,
+            )
+            .map_err(|err| err.to_string())
+        }
+    }
+}
+
+fn main() -> ExitCode {
+    match run(Cli::parse()) {
         Ok(()) => ExitCode::SUCCESS,
         Err(why) => {
-            eprintln!("imux: {why:?}");
+            eprintln!("imux: {why}");
             ExitCode::FAILURE
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_defaults_read() {
+        assert!(config(Some(&PathBuf::from("/dev/null"))).is_ok());
+    }
+
+    #[test]
+    fn the_command_line_reads() {
+        use clap::CommandFactory as _;
+        Cli::command().debug_assert();
+        let cli = Cli::parse_from(["imux", "new", "-s", "work", "-d", "--", "htop", "-d", "5"]);
+        let Some(Command::New {
+            name,
+            detached,
+            command,
+        }) = cli.command
+        else {
+            panic!("new reads");
+        };
+        assert_eq!(name.as_deref(), Some("work"));
+        assert!(detached);
+        assert_eq!(command, ["htop", "-d", "5"]);
     }
 }

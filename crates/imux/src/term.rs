@@ -176,9 +176,13 @@ pub(crate) struct Terminal {
 }
 
 impl Terminal {
-    /// Starts `spawn` in a new pseudo-terminal; `waker` wakes the loop as
-    /// its output arrives.
-    pub(crate) fn spawn(spawn: Spawn, waker: Waker) -> Result<Self, String> {
+    /// Starts `spawn` in a new pseudo-terminal, with `env` added to its
+    /// environment; `waker` wakes the loop as its output arrives.
+    pub(crate) fn spawn(
+        spawn: Spawn,
+        waker: Waker,
+        env: &[(String, String)],
+    ) -> Result<Self, String> {
         let size = (24, 80);
         let pair = native_pty_system()
             .openpty(PtySize {
@@ -198,7 +202,9 @@ impl Terminal {
         };
         command.env("TERM", "xterm-256color");
         command.env("COLORTERM", "truecolor");
-        command.env("IMUX", std::process::id().to_string());
+        for (key, value) in env {
+            command.env(key, value);
+        }
         let cwd = spawn.cwd.clone().or_else(|| std::env::current_dir().ok());
         if let Some(cwd) = &cwd {
             command.cwd(cwd);

@@ -1,0 +1,533 @@
+//! A session's server: it holds the panes, their programs and ctm's
+//! tree, and draws the screen for every client attached.
+//!
+//! The server lives apart from any terminal, so its programs run on while
+//! no client is attached. Each client has its own ratatui terminal whose
+//! output is bytes sent over its socket; the session is as large as the
+//! smallest client attached, and a larger client shows it in its top-left.
+
+use std::cell::RefCell;
+use std::collections::BTreeMap;
+use std::io::{self, Write};
+use std::os::unix::net::{UnixListener, UnixStream};
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, mpsc};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+use ctm::{Component, Components, Config, Effect, Manager};
+use ctm_data::waker::Waker;
+use ratatui::backend::CrosstermBackend;
+use ratatui::crossterm::event::{Event, KeyEventKind};
+use ratatui::layout::Rect;
+use ratatui::{Terminal, TerminalOptions, Viewport};
+
+use crate::proto::{self, Info, Reply, Request};
+use crate::term::{self, Spawn, Terminal as TermPane};
+
+/// The slowest the loop looks for work (the clock, a stale pane).
+const SLOW: Duration = Duration::from_millis(250);
+/// How soon it draws again while something moves in steps.
+const FRAME: Duration = Duration::from_millis(16);
+/// How many frames a client may fall behind before it is let go.
+const BACKLOG: usize = 512;
+
+/// The host commands imux answers: words the command line hands over.
+const DETACH: &str = "detach";
+const KILL_SESSION: &str = "kill-session";
+
+/// What a session starts with.
+pub(crate) struct Options {
+    /// Its name.
+    pub(crate) name: String,
+    /// Its socket.
+    pub(crate) socket: PathBuf,
+    /// What its first pane runs.
+    pub(crate) first: Spawn,
+    /// ctm's config.
+    pub(crate) config: Config,
+}
+
+/// The components a session opens: terminals.
+struct Parts {
+    waker: Waker,
+    /// The environment each program is given (`IMUX`: the socket).
+    env: Vec<(String, String)>,
+}
+
+impl Components for Parts {
+    fn names(&self) -> Vec<String> {
+        vec![term::NAME.to_owned()]
+    }
+
+    fn default_name(&self) -> String {
+        term::NAME.to_owned()
+    }
+
+    fn commands(&self) -> Vec<String> {
+        vec![DETACH.to_owned(), KILL_SESSION.to_owned()]
+    }
+
+    fn title(&self, name: &str) -> Option<String> {
+        (name == term::NAME).then(|| "Terminal".to_owned())
+    }
+
+    fn describe(&self, name: &str) -> Option<String> {
+        (name == term::NAME).then(|| "a shell in a new pane".to_owned())
+    }
+
+    fn create(
+        &mut self,
+        name: &str,
+        saved: Option<&serde_json::Value>,
+    ) -> Option<Box<dyn Component>> {
+        if name != term::NAME {
+            return None;
+        }
+        match TermPane::spawn(Spawn::from_saved(saved), self.waker.clone(), &self.env) {
+            Ok(pane) => Some(Box::new(pane)),
+            Err(why) => {
+                eprintln!("imux: {why}");
+                None
+            }
+        }
+    }
+}
+
+/// What wakes the loop.
+enum Msg {
+    /// A client attached, `cols` by `rows`; `replies` reaches it.
+    Attach {
+        id: u64,
+        cols: u16,
+        rows: u16,
+        replies: mpsc::SyncSender<Reply>,
+    },
+    /// A client's terminal sent an event.
+    Event { id: u64, event: Event },
+    /// A client went.
+    Gone { id: u64 },
+    /// Someone asked what the session is.
+    Info { replies: mpsc::SyncSender<Reply> },
+    /// Someone asked the session to end.
+    Kill,
+    /// A pane's program wrote.
+    Data,
+}
+
+/// Where a client's terminal writes: the bytes of a frame, taken after.
+#[derive(Clone, Default)]
+struct Sink(Rc<RefCell<Vec<u8>>>);
+
+impl Sink {
+    fn take(&self) -> Vec<u8> {
+        std::mem::take(&mut self.0.borrow_mut())
+    }
+}
+
+impl Write for Sink {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        self.0.borrow_mut().extend_from_slice(buf);
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+/// An attached client.
+struct Client {
+    /// Its terminal's size, columns by rows.
+    size: (u16, u16),
+    replies: mpsc::SyncSender<Reply>,
+    sink: Sink,
+    /// What draws for it, at the session's size.
+    terminal: Terminal<CrosstermBackend<Sink>>,
+}
+
+impl Client {
+    /// A terminal drawing into `sink`, `area` large, with nothing drawn:
+    /// its screen is cleared first, so the next frame draws whole.
+    fn terminal(sink: &Sink, area: Rect) -> io::Result<Terminal<CrosstermBackend<Sink>>> {
+        sink.0
+            .borrow_mut()
+            .extend_from_slice(b"\x1b[0m\x1b[H\x1b[2J");
+        Terminal::with_options(
+            CrosstermBackend::new(sink.clone()),
+            TerminalOptions {
+                viewport: Viewport::Fixed(area),
+            },
+        )
+    }
+
+    /// Sends `reply`: false when the client is gone or too far behind.
+    fn send(&self, reply: Reply) -> bool {
+        self.replies.try_send(reply).is_ok()
+    }
+}
+
+/// The session: its tree, its clients, and whether it is ending.
+struct Session {
+    name: String,
+    manager: Manager,
+    clients: BTreeMap<u64, Client>,
+    /// The size every client draws at: the smallest client's.
+    area: Rect,
+    started: u64,
+    ending: Option<String>,
+}
+
+impl Session {
+    /// The size the clients agree on: the smallest of each side.
+    fn agreed(&self) -> Option<Rect> {
+        let cols = self.clients.values().map(|client| client.size.0).min()?;
+        let rows = self.clients.values().map(|client| client.size.1).min()?;
+        Some(Rect::new(0, 0, cols.max(1), rows.max(1)))
+    }
+
+    /// Sizes the session to its clients, every client's screen redrawn
+    /// whole when that changes it.
+    fn fit(&mut self) {
+        let Some(area) = self.agreed() else {
+            return;
+        };
+        if area == self.area {
+            return;
+        }
+        self.area = area;
+        self.clients
+            .retain(|_, client| match Client::terminal(&client.sink, area) {
+                Ok(terminal) => {
+                    client.terminal = terminal;
+                    true
+                }
+                Err(_) => false,
+            });
+    }
+
+    fn attach(&mut self, id: u64, cols: u16, rows: u16, replies: mpsc::SyncSender<Reply>) {
+        let sink = Sink::default();
+        let area = Rect::new(0, 0, cols.max(1), rows.max(1));
+        let Ok(terminal) = Client::terminal(&sink, area) else {
+            return;
+        };
+        self.clients.insert(
+            id,
+            Client {
+                size: (cols, rows),
+                replies,
+                sink,
+                terminal,
+            },
+        );
+        // A newcomer gets its first frame whole even when the size stays.
+        self.area = Rect::default();
+        self.fit();
+    }
+
+    /// Lets client `id` go, telling it why.
+    fn detach(&mut self, id: u64, why: &str) {
+        if let Some(client) = self.clients.remove(&id) {
+            let _ = client.send(Reply::Exit(why.to_owned()));
+        }
+        self.fit();
+    }
+
+    /// Hands `event` from client `id` to the tree.
+    fn event(&mut self, id: u64, event: Event) {
+        let handed = match event {
+            Event::Resize(cols, rows) => {
+                if let Some(client) = self.clients.get_mut(&id) {
+                    client.size = (cols, rows);
+                }
+                self.fit();
+                return;
+            }
+            Event::Key(key) if key.kind == KeyEventKind::Release => return,
+            Event::Key(key) => ctm::Event::Key(key),
+            Event::Mouse(mouse) => ctm::Event::Mouse(mouse),
+            Event::Paste(text) => ctm::Event::Paste(text),
+            Event::FocusGained | Event::FocusLost => return,
+        };
+        for effect in self.manager.update(handed) {
+            match effect {
+                Effect::Exit => self.ending = Some("the session ended".to_owned()),
+                Effect::Copy(text) => self.copy(id, &text),
+                Effect::Host(line) => self.host(id, &line),
+                _ => {}
+            }
+        }
+    }
+
+    /// Runs one of imux's own commands, typed by client `id`.
+    fn host(&mut self, id: u64, line: &str) {
+        match line.trim() {
+            DETACH => self.detach(id, "detached"),
+            KILL_SESSION => self.ending = Some("the session was killed".to_owned()),
+            _ => {}
+        }
+    }
+
+    /// Puts `text` on client `id`'s clipboard, by OSC 52 through its
+    /// terminal.
+    fn copy(&self, id: u64, text: &str) {
+        use base64::Engine as _;
+        let encoded = base64::engine::general_purpose::STANDARD.encode(text);
+        if let Some(client) = self.clients.get(&id) {
+            let _ = client.send(Reply::Output(
+                format!("\x1b]52;c;{encoded}\x07").into_bytes(),
+            ));
+        }
+    }
+
+    /// Does what woke the loop.
+    fn handle(&mut self, msg: Msg) {
+        match msg {
+            Msg::Attach {
+                id,
+                cols,
+                rows,
+                replies,
+            } => self.attach(id, cols, rows, replies),
+            Msg::Event { id, event } => self.event(id, event),
+            Msg::Gone { id } => {
+                self.clients.remove(&id);
+                self.fit();
+            }
+            Msg::Info { replies } => {
+                let _ = replies.try_send(Reply::Info(self.info()));
+            }
+            Msg::Kill => self.ending = Some("the session was killed".to_owned()),
+            Msg::Data => {}
+        }
+    }
+
+    fn info(&self) -> Info {
+        Info {
+            name: self.name.clone(),
+            panes: self.manager.tree().panes().len(),
+            clients: self.clients.len(),
+            size: (!self.clients.is_empty()).then_some((self.area.width, self.area.height)),
+            started: self.started,
+        }
+    }
+
+    /// Draws the screen for every client; one too far behind is let go.
+    fn draw(&mut self) {
+        let manager = &mut self.manager;
+        let mut behind = Vec::new();
+        for (id, client) in &mut self.clients {
+            if client.terminal.draw(|frame| manager.view(frame)).is_err() {
+                behind.push(*id);
+                continue;
+            }
+            let bytes = client.sink.take();
+            if !bytes.is_empty() && !client.send(Reply::Output(bytes)) {
+                behind.push(*id);
+            }
+        }
+        for id in behind {
+            self.detach(id, "the client fell behind");
+        }
+    }
+}
+
+/// Serves connection `stream` as client `id`: its replies written on a
+/// thread of their own, its requests read here and handed to the loop.
+fn serve(id: u64, stream: UnixStream, msgs: &mpsc::Sender<Msg>) {
+    let Ok(mut writer) = stream.try_clone() else {
+        return;
+    };
+    let (replies, outbox) = mpsc::sync_channel::<Reply>(BACKLOG);
+    std::thread::spawn(move || {
+        for reply in outbox {
+            let last = matches!(reply, Reply::Exit(_) | Reply::Info(_));
+            if proto::send_reply(&mut writer, &reply).is_err() || last {
+                break;
+            }
+        }
+        let _ = writer.shutdown(std::net::Shutdown::Both);
+    });
+    let mut reader = stream;
+    let mut attached = false;
+    loop {
+        let msg = match proto::read_request(&mut reader) {
+            Ok(Some(Request::Attach { cols, rows })) if !attached => {
+                attached = true;
+                Msg::Attach {
+                    id,
+                    cols,
+                    rows,
+                    replies: replies.clone(),
+                }
+            }
+            Ok(Some(Request::Event(event))) if attached => Msg::Event { id, event },
+            Ok(Some(Request::Info)) => Msg::Info {
+                replies: replies.clone(),
+            },
+            Ok(Some(Request::Kill)) => Msg::Kill,
+            Ok(Some(_)) => continue,
+            Ok(None) | Err(_) => break,
+        };
+        if msgs.send(msg).is_err() {
+            return;
+        }
+    }
+    if attached {
+        let _ = msgs.send(Msg::Gone { id });
+    }
+}
+
+/// Takes connections on `listener`, each served on a thread of its own.
+fn accept(listener: UnixListener, msgs: mpsc::Sender<Msg>) {
+    std::thread::spawn(move || {
+        let mut next = 0;
+        for stream in listener.incoming() {
+            let Ok(stream) = stream else {
+                continue;
+            };
+            next += 1;
+            let id = next;
+            let msgs = msgs.clone();
+            std::thread::spawn(move || serve(id, stream, &msgs));
+        }
+    });
+}
+
+/// Removes the socket however the server ends, and its log when it
+/// said nothing.
+struct Bound(PathBuf);
+
+impl Drop for Bound {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+        let log = self.0.with_extension("log");
+        if std::fs::metadata(&log).is_ok_and(|meta| meta.len() == 0) {
+            let _ = std::fs::remove_file(log);
+        }
+    }
+}
+
+/// Binds `socket`: an old socket nobody answers on is taken over; one a
+/// live session answers on is an error.
+pub(crate) fn bind(socket: &Path) -> io::Result<UnixListener> {
+    if socket.exists() {
+        if UnixStream::connect(socket).is_ok() {
+            return Err(io::Error::new(
+                io::ErrorKind::AddrInUse,
+                "a session of that name is running",
+            ));
+        }
+        std::fs::remove_file(socket)?;
+    }
+    UnixListener::bind(socket)
+}
+
+/// Runs the session until it ends: its last pane closed, `exit`, `imux
+/// kill`, or a signal to end.
+pub(crate) fn run(options: Options, listener: UnixListener) -> io::Result<()> {
+    let _bound = Bound(options.socket.clone());
+    let stop = Arc::new(AtomicBool::new(false));
+    for signal in [signal_hook::consts::SIGTERM, signal_hook::consts::SIGINT] {
+        signal_hook::flag::register(signal, Arc::clone(&stop))?;
+    }
+    // A hang-up is not the session's: it outlives terminals.
+    signal_hook::flag::register(
+        signal_hook::consts::SIGHUP,
+        Arc::new(AtomicBool::new(false)),
+    )?;
+
+    let (msgs, inbox) = mpsc::channel();
+    let waker = Waker::default();
+    {
+        let msgs = msgs.clone();
+        waker.set(move || {
+            let _ = msgs.send(Msg::Data);
+        });
+    }
+    accept(listener, msgs);
+
+    let parts = Parts {
+        waker,
+        env: vec![
+            ("IMUX".to_owned(), options.socket.display().to_string()),
+            ("IMUX_SESSION".to_owned(), options.name.clone()),
+        ],
+    };
+    let mut session = Session {
+        name: options.name,
+        manager: Manager::new(options.config, Box::new(parts)),
+        clients: BTreeMap::new(),
+        area: Rect::default(),
+        started: SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |since| since.as_secs()),
+        ending: None,
+    };
+    if session
+        .manager
+        .open_saved(term::NAME, &options.first.to_saved())
+        .is_none()
+    {
+        return Err(io::Error::other("the first pane's program did not start"));
+    }
+
+    let mut dirty = true;
+    let mut minute = String::new();
+    while session.ending.is_none() {
+        if stop.load(Ordering::Relaxed) {
+            session.ending = Some("the server was stopped".to_owned());
+            break;
+        }
+        let clock = chrono::Local::now().format("%H:%M").to_string();
+        if clock != minute {
+            session.manager.set_status(clock.clone());
+            minute = clock;
+            dirty = true;
+        }
+        if !session.clients.is_empty()
+            && (dirty || session.manager.animating() || session.manager.stale())
+        {
+            dirty = false;
+            session.draw();
+        }
+        let wait = if session.manager.animating() {
+            FRAME
+        } else {
+            SLOW
+        };
+        let first = match inbox.recv_timeout(wait) {
+            Ok(msg) => Some(msg),
+            Err(mpsc::RecvTimeoutError::Timeout) => None,
+            Err(mpsc::RecvTimeoutError::Disconnected) => break,
+        };
+        // Everything waiting is taken before the next frame.
+        let started = Instant::now();
+        for msg in first.into_iter().chain(std::iter::from_fn(|| {
+            (started.elapsed() < FRAME)
+                .then(|| inbox.try_recv().ok())
+                .flatten()
+        })) {
+            session.handle(msg);
+            dirty = true;
+        }
+        if session.manager.reap() {
+            dirty = true;
+            if session.manager.tree().panes().is_empty() {
+                session.ending = Some("the last pane closed".to_owned());
+            }
+        }
+    }
+    let why = session
+        .ending
+        .take()
+        .unwrap_or_else(|| "the session ended".to_owned());
+    for client in session.clients.values() {
+        let _ = client.send(Reply::Exit(why.clone()));
+    }
+    // The writers send the last word before the server goes.
+    std::thread::sleep(Duration::from_millis(100));
+    Ok(())
+}

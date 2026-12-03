@@ -18,6 +18,15 @@ ctm-data.workspace = true
 ratatui.workspace = true
 serde_json.workspace = true
 clap.workspace = true
+# The clock on the bar.
+chrono.workspace = true
+# OSC 52: a copy to the client's clipboard.
+base64.workspace = true
+# Events sent from client to server: crossterm's, as serde writes them.
+crossterm = { workspace = true, features = ["serde"] }
+serde.workspace = true
+# The server ends on SIGTERM and outlives a hang-up.
+signal-hook.workspace = true
 # The pseudo-terminal each pane's program runs in.
 portable-pty = "0.9.0"
 # The screen a pane's program draws, read from its output.
