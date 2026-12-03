@@ -20,7 +20,7 @@ use ratatui::crossterm::terminal::{
     self, EnterAlternateScreen, LeaveAlternateScreen, disable_raw_mode, enable_raw_mode,
 };
 
-use crate::proto::{self, Info, Reply, Request};
+use crate::proto::{self, Control, Info, Reply, Request};
 
 /// How often the input thread looks whether the client is ending.
 const POLL: Duration = Duration::from_millis(50);
@@ -71,6 +71,20 @@ pub(crate) fn info(socket: &Path) -> io::Result<Info> {
     match proto::read_reply(&mut stream)? {
         Some(Reply::Info(info)) => Ok(info),
         _ => Err(io::Error::other("the session did not answer")),
+    }
+}
+
+/// Asks the session at `socket` to do `control`: its answer, or why not.
+pub(crate) fn control(socket: &Path, control: Control) -> Result<serde_json::Value, String> {
+    let mut stream = connect(socket).map_err(|err| format!("no session answers: {err}"))?;
+    stream
+        .set_read_timeout(Some(Duration::from_secs(10)))
+        .map_err(|err| err.to_string())?;
+    proto::send_request(&mut stream, &Request::Control(control)).map_err(|err| err.to_string())?;
+    match proto::read_reply(&mut stream) {
+        Ok(Some(Reply::Control(answer))) => answer,
+        Ok(_) => Err("the session gave no answer".to_owned()),
+        Err(err) => Err(format!("the session gave no answer: {err}")),
     }
 }
 
@@ -125,7 +139,7 @@ pub(crate) fn attach(socket: &Path) -> io::Result<String> {
                 out.flush()?;
             }
             Ok(Some(Reply::Exit(why))) => break why,
-            Ok(Some(Reply::Info(_))) => {}
+            Ok(Some(Reply::Info(_) | Reply::Control(_))) => {}
             Ok(None) => break "the server went".to_owned(),
             Err(err) => break format!("lost the server: {err}"),
         }

@@ -7,6 +7,7 @@
 
 mod client;
 mod keys;
+mod mcp;
 mod paths;
 mod proto;
 mod script;
@@ -86,6 +87,9 @@ enum Command {
         #[arg(short = 't', long = "target", default_value = paths::DEFAULT_SESSION)]
         name: String,
     },
+    /// Serves the Model Context Protocol on stdin and stdout, for an AI
+    /// agent to drive sessions
+    Mcp,
     /// Runs a session's server (what `new` starts)
     #[command(hide = true)]
     Server {
@@ -111,20 +115,48 @@ fn default_config() -> Option<PathBuf> {
     Some(config_dir()?.join("config")).filter(|path| path.is_file())
 }
 
+/// What a session is configured with: ctm's config, and imux's own
+/// settings, read from its variables.
+struct Settings {
+    config: Config,
+    /// `set $scrollback N`: the lines each terminal keeps.
+    scrollback: usize,
+}
+
 /// ctm's defaults, imux's, then the person's file.
-fn config(named: Option<&PathBuf>) -> Result<Config, String> {
-    let mut config = Config::default();
-    config
+fn config(named: Option<&PathBuf>) -> Result<Settings, String> {
+    let mut settings = Settings {
+        config: Config::default(),
+        scrollback: term::SCROLLBACK,
+    };
+    settings
+        .config
         .extend(DEFAULTS)
         .map_err(|err| format!("imux's defaults: {err:?}"))?;
     if let Some(path) = named.cloned().or_else(default_config) {
         let text =
             std::fs::read_to_string(&path).map_err(|err| format!("{}: {err}", path.display()))?;
-        config
+        settings
+            .config
             .extend(&text)
             .map_err(|err| format!("{}: {err:?}", path.display()))?;
+        if let Some(lines) = variable(&text, "$scrollback") {
+            settings.scrollback = lines
+                .parse()
+                .map_err(|_| format!("{}: $scrollback is a number of lines", path.display()))?;
+        }
     }
-    Ok(config)
+    Ok(settings)
+}
+
+/// The value the last `set NAME value` of `text` gives variable `name`.
+fn variable<'a>(text: &'a str, name: &str) -> Option<&'a str> {
+    text.lines().rev().find_map(|line| {
+        let mut words = line.split_whitespace();
+        (words.next() == Some("set") && words.next() == Some(name))
+            .then(|| words.next())
+            .flatten()
+    })
 }
 
 /// Refuses to attach from inside a session, as tmux does.
@@ -156,6 +188,7 @@ fn start(
     command: &[String],
     config: Option<&PathBuf>,
     fresh: bool,
+    cwd: Option<&Path>,
 ) -> Result<(), String> {
     let socket = paths::socket(dir, name);
     if running(&socket) {
@@ -173,6 +206,9 @@ fn start(
         server.arg("--fresh");
     }
     server.arg("--").args(command);
+    if let Some(cwd) = cwd {
+        server.current_dir(cwd);
+    }
     // A process group of its own: the terminal's signals are not its.
     std::os::unix::process::CommandExt::process_group(&mut server, 0);
     let mut child = server
@@ -272,7 +308,7 @@ fn run(cli: Cli) -> Result<(), String> {
             let socket = paths::socket(&dir, name);
             if !running(&socket) {
                 not_nested()?;
-                start(&dir, name, &[], cli.config.as_ref(), false)?;
+                start(&dir, name, &[], cli.config.as_ref(), false, None)?;
             }
             attach(&socket, name)
         }
@@ -289,7 +325,7 @@ fn run(cli: Cli) -> Result<(), String> {
             if !detached {
                 not_nested()?;
             }
-            start(&dir, &name, &command, cli.config.as_ref(), fresh)?;
+            start(&dir, &name, &command, cli.config.as_ref(), fresh, None)?;
             if detached {
                 return Ok(());
             }
@@ -302,6 +338,13 @@ fn run(cli: Cli) -> Result<(), String> {
                 return Err(format!("no session {name}: `imux ls` lists them"));
             }
             attach(&socket, name)
+        }
+        Some(Command::Mcp) => {
+            let config = cli.config.clone();
+            let starter = |name: &str, command: &[String], cwd: Option<&Path>| {
+                start(&dir, name, command, config.as_ref(), false, cwd)
+            };
+            mcp::serve(&dir, &starter).map_err(|err| err.to_string())
         }
         Some(Command::List) => {
             list(&dir);
@@ -317,7 +360,7 @@ fn run(cli: Cli) -> Result<(), String> {
             command,
         }) => {
             let name = session_name(&name)?.to_owned();
-            let config = config(cli.config.as_ref())?;
+            let settings = config(cli.config.as_ref())?;
             let socket = paths::socket(&dir, &name);
             let saved = paths::state_dir()
                 .map_err(|err| eprintln!("imux: the saved layouts' folder: {err}"))
@@ -330,7 +373,8 @@ fn run(cli: Cli) -> Result<(), String> {
                     name,
                     socket,
                     first: Spawn { command, cwd: None },
-                    config,
+                    config: settings.config,
+                    scrollback: settings.scrollback,
                     scripts: config_dir()
                         .map(|dir| script::scripts(&dir))
                         .unwrap_or_default(),
@@ -360,7 +404,17 @@ mod tests {
 
     #[test]
     fn the_defaults_read() {
-        assert!(config(Some(&PathBuf::from("/dev/null"))).is_ok());
+        let Ok(settings) = config(Some(&PathBuf::from("/dev/null"))) else {
+            panic!("the defaults read");
+        };
+        assert_eq!(settings.scrollback, term::SCROLLBACK);
+    }
+
+    #[test]
+    fn variables_are_read_last_one_winning() {
+        let text = "set $mod Alt\nset $scrollback 500\n# set $scrollback 9\nset $scrollback 800\n";
+        assert_eq!(variable(text, "$scrollback"), Some("800"));
+        assert_eq!(variable(text, "$nothing"), None);
     }
 
     #[test]

@@ -90,7 +90,7 @@ pub fn printable(text: &str) -> Cow<'_, str> {
 /// Whether `text` holds a control character (Unicode's `Cc`: C0, DEL,
 /// C1), read byte by byte rather than decoded: in UTF-8 a C0 or DEL is
 /// its own byte, and a C1 is `0xC2` then `0x80` to `0x9F`. Nearly every
-/// string has none, and this is what every string gns sends is checked by.
+/// string has none, and this is what every string a host shows is checked by.
 fn has_control(text: &str) -> bool {
     let bytes = text.as_bytes();
     bytes.iter().enumerate().any(|(at, &byte)| {

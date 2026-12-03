@@ -25,7 +25,7 @@ use crate::shell::{Shell, TermEvent, unescape};
 pub(crate) const NAME: &str = "terminal";
 
 /// How many lines a pane keeps of what scrolled off its top.
-const SCROLLBACK: usize = 10_000;
+pub(crate) const SCROLLBACK: usize = 2000;
 
 /// The pane's modes: the first takes every key, the second scrolls.
 const TERMINAL: &str = "terminal";
@@ -227,7 +227,7 @@ impl Terminal {
             parser: Mutex::new(vt100::Parser::new_with_callbacks(
                 rows,
                 cols,
-                SCROLLBACK,
+                shell.scrollback,
                 Events::default(),
             )),
             dirty: AtomicBool::new(true),
@@ -387,6 +387,41 @@ fn style(cell: &vt100::Cell) -> Style {
         .add_modifier(modifier)
 }
 
+/// What `parser`'s screen shows, as text, with up to `scrollback` lines
+/// from before it; the view is left `offset` lines back, as it was.
+fn text_of<C: vt100::Callbacks>(
+    parser: &mut vt100::Parser<C>,
+    scrollback: usize,
+    offset: usize,
+) -> String {
+    let (rows, cols) = parser.screen().size();
+    let (height, cols) = (usize::from(rows.get()), cols.get());
+    let mut lines: Vec<String> = Vec::new();
+    if scrollback > 0 {
+        // A window `back` lines up shows them first, oldest at the top.
+        parser.screen_mut().set_scrollback(usize::MAX);
+        let mut back = parser.screen().scrollback().min(scrollback);
+        while back > 0 {
+            parser.screen_mut().set_scrollback(back);
+            let take = back.min(height);
+            lines.extend(parser.screen().rows(0, cols).take(take));
+            back -= take;
+        }
+    }
+    parser.screen_mut().set_scrollback(0);
+    lines.extend(parser.screen().rows(0, cols));
+    parser.screen_mut().set_scrollback(offset);
+    while lines.last().is_some_and(|line| line.trim().is_empty()) {
+        lines.pop();
+    }
+    let mut text = String::new();
+    for line in &lines {
+        text.push_str(line.trim_end());
+        text.push('\n');
+    }
+    text
+}
+
 impl Component for Terminal {
     fn title(&self) -> Cow<'_, str> {
         let parser = self.shared.parser();
@@ -485,6 +520,10 @@ impl Component for Terminal {
         Outcome::Handled
     }
 
+    fn menu(&self) -> Vec<(String, Vec<ctm::MenuEntry>)> {
+        crate::shell::session_menu()
+    }
+
     fn raw_keys(&self) -> bool {
         !self.scrolling
     }
@@ -576,6 +615,10 @@ impl Component for Terminal {
                 "send <text>".to_owned(),
                 "type text into the program (\\n is Return)".to_owned(),
             ),
+            (
+                "key <keys>".to_owned(),
+                "press keys in the program (Return, Ctrl+c, Up)".to_owned(),
+            ),
             ("clear".to_owned(), "forget the scrollback".to_owned()),
         ]
     }
@@ -585,6 +628,24 @@ impl Component for Terminal {
         match word {
             "scroll" => self.set_scrolling(true, pane),
             "send" => self.send(&unescape(rest)),
+            "key" => {
+                let modes = Modes {
+                    application_cursor: self.shared.parser().screen().application_cursor(),
+                };
+                let mut bytes = Vec::new();
+                for word in rest.split_whitespace() {
+                    let Some(sent) = word
+                        .parse::<Chord>()
+                        .ok()
+                        .and_then(|chord| keys::encode(&chord, modes))
+                    else {
+                        pane.say(format!("no key {word}"));
+                        return Outcome::Handled;
+                    };
+                    bytes.extend(sent);
+                }
+                self.send(&bytes);
+            }
             "clear" => {
                 self.scroll_to(0);
                 self.shared.parser().screen_mut().clear_scrollback();
@@ -592,6 +653,10 @@ impl Component for Terminal {
             _ => return Outcome::Ignored,
         }
         Outcome::Handled
+    }
+
+    fn text(&self, scrollback: usize) -> Option<String> {
+        Some(text_of(&mut self.shared.parser(), scrollback, self.offset))
     }
 
     fn focus_lost(&mut self) {
@@ -636,5 +701,47 @@ impl Component for Terminal {
             spawn.cwd = Some(cwd);
         }
         spawn.to_saved()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn parser(rows: u16, cols: u16, scrollback: usize) -> vt100::Parser {
+        let size = |n: u16| std::num::NonZeroU16::new(n).unwrap_or(std::num::NonZeroU16::MIN);
+        vt100::Parser::new(size(rows), size(cols), scrollback)
+    }
+
+    #[test]
+    fn the_scrollback_keeps_the_last_lines_in_order() {
+        // Far more lines than the scrollback holds: its rows are recycled.
+        let mut screen = parser(10, 20, 100);
+        for n in 1..=5000 {
+            screen.process(format!("{n}\r\n").as_bytes());
+        }
+        let text = text_of(&mut screen, usize::MAX, 0);
+        let lines: Vec<&str> = text.lines().collect();
+        let expected: Vec<String> = (4892..=5000).map(|n| n.to_string()).collect();
+        assert_eq!(lines, expected);
+        assert_eq!(screen.screen().scrollback(), 0, "the view is put back");
+    }
+
+    #[test]
+    fn recycled_rows_come_back_blank_and_full_width() {
+        let mut screen = parser(3, 10, 2);
+        screen.process(b"\x1b[41mAAAAAAAAAA\x1b[0m\r\nb\r\nc\r\nd\r\ne\r\nf");
+        let text = text_of(&mut screen, 10, 0);
+        // Three rows on the screen, two kept above: "A…" fell off the end.
+        assert_eq!(text, "b\nc\nd\ne\nf\n");
+        let cell = screen.screen().cell(2, 9);
+        assert!(
+            cell.is_some_and(|cell| !cell.has_contents()),
+            "a blank cell"
+        );
+        assert!(
+            cell.is_some_and(|cell| cell.bgcolor() == vt100::Color::Default),
+            "no colour kept from a recycled row"
+        );
     }
 }

@@ -1,6 +1,8 @@
 [workspace]
 resolver = "3"
 members = ["crates/ctm-core", "crates/ctm", "crates/ctm-data", "crates/ctm-widgets", "crates/ctm-app", "crates/imux"]
+# vt100, patched for a faster scroll (vendor/README.md): not a member.
+exclude = ["vendor"]
 
 [workspace.package]
 version = "0.1.0"
@@ -79,33 +81,16 @@ lto = "fat"
 codegen-units = 1
 strip = true
 
-# What `make metrics` builds: a debug build (its checks and its metrics
-# on) with gnstui and ctm optimised a little, so the fake's data streams
-# in near the speed you would see built for use (opt-level 1).
-[profile.metrics]
-inherits = "dev"
-
-[profile.metrics.package.ctm]
-opt-level = 1
-[profile.metrics.package.ctm-core]
-opt-level = 1
-
-# What `make run` and `make fake` build: optimised as a release is, but
-# without its whole-program link step, so it builds in a fraction of the
-# time and memory.
-[profile.quick]
-inherits = "release"
-lto = false
-codegen-units = 16
-incremental = true
-
 # Dev and test builds keep file and line numbers in backtraces, not full
-# debug info, and build the dependencies (the gns client brings the
-# service and its database engine) optimised and without debug info; the
-# workspace's own crates stay at opt-level 0 for fast rebuilds.
+# debug info, and build the dependencies (Rune and the terminal crates)
+# optimised and without debug info; the workspace's own crates stay at
+# opt-level 0 for fast rebuilds.
 [profile.dev]
 debug = "line-tables-only"
 
 [profile.dev.package."*"]
 opt-level = 2
 debug = false
+
+[patch.crates-io]
+vt100 = { path = "vendor/vt100" }

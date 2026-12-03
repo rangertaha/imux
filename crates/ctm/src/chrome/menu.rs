@@ -192,7 +192,24 @@ impl Menu {
         for (title, entries) in manager.pane_menu(pane) {
             let inside: Vec<Item> = entries
                 .into_iter()
-                .map(|entry| Item::new(&entry.label, entry.key, Does::Act(entry.action)))
+                .map(|entry| {
+                    // `:line`: one of ctm's commands, its key the one bound.
+                    let command = entry
+                        .action
+                        .strip_prefix(':')
+                        .and_then(|line| line.parse::<Command>().ok());
+                    match command {
+                        Some(command) => {
+                            let key = if entry.key.is_empty() {
+                                manager.key_of(&command).unwrap_or_default()
+                            } else {
+                                entry.key
+                            };
+                            Item::new(&entry.label, key, Does::Run(command))
+                        }
+                        None => Item::new(&entry.label, entry.key, Does::Act(entry.action)),
+                    }
+                })
                 .collect();
             if !inside.is_empty() {
                 // One word, in capitals, as the bar's others.
@@ -360,7 +377,11 @@ impl Menu {
             } else {
                 item.key.as_str()
             };
-            let more = fit(more, wide / 2);
+            // The key whole when the label leaves it room; else half each.
+            let more = fit(
+                more,
+                wide.saturating_sub(width(&item.label).min(wide / 2) + 3),
+            );
             let label_room = wide.saturating_sub(width(&more) + 3);
             let label = format!(" {:<label_room$} ", fit(&item.label, label_room));
             buf.set_style(Rect::new(inner.x, y, inner.width, 1), label_style);

@@ -23,8 +23,8 @@
 //!   of the leader, the picker, settings, help and the map, drawn by
 //!   [`Manager::view`].
 //!
-//! ctm depends on no gns crate and no runtime: its host owns the
-//! terminal and the loop.
+//! ctm depends on no application crate and no runtime: its host owns
+//! the terminal and the loop.
 
 pub mod actions;
 pub mod app;

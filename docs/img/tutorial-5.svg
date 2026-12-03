@@ -1,0 +1,75 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 970 727" width="970" height="727" role="img" aria-label="Step 5 · live data: work elsewhere wakes the loop"><defs><marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" fill="#2563eb"/></marker></defs><rect width="100%" height="100%" fill="#ffffff"/>
+<text x="24" y="32" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="17" fill="#0f172a" font-weight="bold" text-anchor="start">Step 5 · live data: work elsewhere wakes the loop</text>
+<text x="24" y="54" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="12" fill="#475569" font-weight="normal" text-anchor="start">A thread fills shared samples and wakes the loop through a Waker; the pane says it is stale, and is drawn again.</text>
+<text x="24" y="93" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="12" fill="#475569" font-weight="bold" text-anchor="start">what it holds</text>
+<rect x="396.0" y="103" width="172" height="46" rx="6" fill="#f1f5f9" stroke="#64748b" stroke-width="1.2"/>
+<text x="482.0" y="122" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="12.5" fill="#0f172a" font-weight="bold" text-anchor="middle">Tutorial</text>
+<text x="482.0" y="138" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11" fill="#475569" font-weight="normal" text-anchor="middle">Application · waker()</text>
+<path d="M482.0 149 V166.0 H296.0 V183" fill="none" stroke="#64748b" stroke-width="1.4"/>
+<rect x="210.0" y="183" width="172" height="46" rx="6" fill="#f1f5f9" stroke="#64748b" stroke-width="1.2"/>
+<text x="296.0" y="202" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="12.5" fill="#0f172a" font-weight="bold" text-anchor="middle">Manager</text>
+<text x="296.0" y="218" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11" fill="#475569" font-weight="normal" text-anchor="middle">ctm</text>
+<path d="M296.0 229 V246.0 H296.0 V263" fill="none" stroke="#64748b" stroke-width="1.4"/>
+<rect x="210.0" y="263" width="172" height="46" rx="6" fill="#f1f5f9" stroke="#64748b" stroke-width="1.2"/>
+<text x="296.0" y="290.0" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="12.5" fill="#0f172a" font-weight="bold" text-anchor="middle">workspace 1</text>
+<path d="M296.0 309 V326.0 H296.0 V343" fill="none" stroke="#64748b" stroke-width="1.4"/>
+<rect x="210.0" y="343" width="172" height="46" rx="6" fill="#f1f5f9" stroke="#64748b" stroke-width="1.2"/>
+<text x="296.0" y="370.0" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="12.5" fill="#0f172a" font-weight="bold" text-anchor="middle">split h</text>
+<path d="M296.0 389 V406.0 H110.0 V423" fill="none" stroke="#b45309" stroke-width="1.4"/>
+<rect x="24.0" y="423" width="172" height="46" rx="6" fill="#fef3c7" stroke="#b45309" stroke-width="2.2"/>
+<text x="110.0" y="442" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="12.5" fill="#0f172a" font-weight="bold" text-anchor="middle">Live</text>
+<text x="110.0" y="458" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11" fill="#475569" font-weight="normal" text-anchor="middle">stale() · render</text>
+<path d="M296.0 389 V406.0 H389.0 V423" fill="none" stroke="#64748b" stroke-width="1.4"/>
+<rect x="303.0" y="423" width="172" height="46" rx="6" fill="#f1f5f9" stroke="#64748b" stroke-width="1.2"/>
+<text x="389.0" y="450.0" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="12.5" fill="#0f172a" font-weight="bold" text-anchor="middle">split v</text>
+<path d="M389.0 469 V486.0 H296.0 V503" fill="none" stroke="#64748b" stroke-width="1.4"/>
+<rect x="210.0" y="503" width="172" height="46" rx="6" fill="#f1f5f9" stroke="#64748b" stroke-width="1.2"/>
+<text x="296.0" y="530.0" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="12.5" fill="#0f172a" font-weight="bold" text-anchor="middle">Counter</text>
+<path d="M389.0 469 V486.0 H482.0 V503" fill="none" stroke="#64748b" stroke-width="1.4"/>
+<rect x="396.0" y="503" width="172" height="46" rx="6" fill="#f1f5f9" stroke="#64748b" stroke-width="1.2"/>
+<text x="482.0" y="522" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="12.5" fill="#0f172a" font-weight="bold" text-anchor="middle">people</text>
+<text x="482.0" y="538" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11" fill="#475569" font-weight="normal" text-anchor="middle">List</text>
+<path d="M482.0 149 V166.0 H668.0 V183" fill="none" stroke="#64748b" stroke-width="1.4"/>
+<rect x="582.0" y="183" width="172" height="46" rx="6" fill="#f1f5f9" stroke="#64748b" stroke-width="1.2"/>
+<text x="668.0" y="202" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="12.5" fill="#0f172a" font-weight="bold" text-anchor="middle">Parts</text>
+<text x="668.0" y="218" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11" fill="#475569" font-weight="normal" text-anchor="middle">Components</text>
+<path d="M668.0 229 V246.0 H668.0 V263" fill="none" stroke="#b45309" stroke-width="1.4"/>
+<rect x="582.0" y="263" width="172" height="46" rx="6" fill="#fef3c7" stroke="#b45309" stroke-width="2.2"/>
+<text x="668.0" y="282" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="12.5" fill="#0f172a" font-weight="bold" text-anchor="middle">Samples</text>
+<text x="668.0" y="298" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11" fill="#475569" font-weight="normal" text-anchor="middle">Arc</text>
+<path d="M482.0 149 V166.0 H854.0 V183" fill="none" stroke="#b45309" stroke-width="1.4"/>
+<rect x="768.0" y="183" width="172" height="46" rx="6" fill="#fef3c7" stroke="#b45309" stroke-width="2.2"/>
+<text x="854.0" y="202" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="12.5" fill="#0f172a" font-weight="bold" text-anchor="middle">Waker</text>
+<text x="854.0" y="218" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11" fill="#475569" font-weight="normal" text-anchor="middle">ctm-data</text>
+<text x="24" y="591" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="12" fill="#1e3a8a" font-weight="bold" text-anchor="start">data to the screen</text>
+<rect x="24" y="599" width="132" height="46" rx="6" fill="#fef3c7" stroke="#b45309" stroke-width="2.2"/>
+<text x="90.0" y="618" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="12.5" fill="#0f172a" font-weight="bold" text-anchor="middle">sample()</text>
+<text x="90.0" y="634" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11" fill="#475569" font-weight="normal" text-anchor="middle">a thread</text>
+<path d="M158 622.0 H179" stroke="#2563eb" stroke-width="1.8" marker-end="url(#arrow)"/>
+<rect x="182" y="599" width="132" height="46" rx="6" fill="#fef3c7" stroke="#b45309" stroke-width="2.2"/>
+<text x="248.0" y="618" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="12.5" fill="#0f172a" font-weight="bold" text-anchor="middle">Samples</text>
+<text x="248.0" y="634" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11" fill="#475569" font-weight="normal" text-anchor="middle">values, taken</text>
+<path d="M316 622.0 H337" stroke="#2563eb" stroke-width="1.8" marker-end="url(#arrow)"/>
+<rect x="340" y="599" width="132" height="46" rx="6" fill="#fef3c7" stroke="#b45309" stroke-width="2.2"/>
+<text x="406.0" y="626.0" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="12.5" fill="#0f172a" font-weight="bold" text-anchor="middle">Waker::wake</text>
+<path d="M474 622.0 H495" stroke="#2563eb" stroke-width="1.8" marker-end="url(#arrow)"/>
+<rect x="498" y="599" width="132" height="46" rx="6" fill="#eff6ff" stroke="#2563eb" stroke-width="1.2"/>
+<text x="564.0" y="618" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="12.5" fill="#0f172a" font-weight="bold" text-anchor="middle">the loop wakes</text>
+<text x="564.0" y="634" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11" fill="#475569" font-weight="normal" text-anchor="middle">ctm_app::run</text>
+<path d="M632 622.0 H653" stroke="#2563eb" stroke-width="1.8" marker-end="url(#arrow)"/>
+<rect x="656" y="599" width="132" height="46" rx="6" fill="#fef3c7" stroke="#b45309" stroke-width="2.2"/>
+<text x="722.0" y="618" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="12.5" fill="#0f172a" font-weight="bold" text-anchor="middle">Live::stale</text>
+<text x="722.0" y="634" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11" fill="#475569" font-weight="normal" text-anchor="middle">true</text>
+<path d="M790 622.0 H811" stroke="#2563eb" stroke-width="1.8" marker-end="url(#arrow)"/>
+<rect x="814" y="599" width="132" height="46" rx="6" fill="#fef3c7" stroke="#b45309" stroke-width="2.2"/>
+<text x="880.0" y="618" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="12.5" fill="#0f172a" font-weight="bold" text-anchor="middle">Live::render</text>
+<text x="880.0" y="634" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11" fill="#475569" font-weight="normal" text-anchor="middle">the bars</text>
+<rect x="24" y="691" width="26" height="18" rx="6" fill="#f1f5f9" stroke="#64748b" stroke-width="1.2"/>
+<text x="37.0" y="704.0" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="12.5" fill="#0f172a" font-weight="bold" text-anchor="middle"></text>
+<text x="58" y="704" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11.5" fill="#475569" font-weight="normal" text-anchor="start">there before</text>
+<rect x="170" y="691" width="26" height="18" rx="6" fill="#fef3c7" stroke="#b45309" stroke-width="2.2"/>
+<text x="183.0" y="704.0" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="12.5" fill="#0f172a" font-weight="bold" text-anchor="middle"></text>
+<text x="204" y="704" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11.5" fill="#475569" font-weight="normal" text-anchor="start">added in this step</text>
+<path d="M352 700 H388" stroke="#2563eb" stroke-width="1.8" marker-end="url(#arrow)"/>
+<text x="398" y="704" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11.5" fill="#475569" font-weight="normal" text-anchor="start">what happens, in order</text>
+</svg>

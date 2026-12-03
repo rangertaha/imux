@@ -5,7 +5,7 @@ Workspaces, split/tabbed/stacked containers and floating panes hold
 terminals; a server keeps a session alive while clients attach and
 detach; Rune scripts configure it and add commands, hooks and panes.
 
-Built on **ctm**, the component tile manager (from gnstui), in `crates/`:
+Built on **ctm**, the component tile manager, in `crates/`:
 
 | crate         | what it is                                                  |
 |---------------|-------------------------------------------------------------|
@@ -67,12 +67,38 @@ are i3's:
 | `Alt+?`, `Alt+.`       | help, the leader's keys                     |
 | `Alt+Shift+d`, `Alt+Shift+e` | detach                                |
 
+The `≡` menu (`Alt+Shift+m`, or a click on any pane's `≡`) has a
+SESSION entry: Detach, and Kill session, which ends every program in it
+(as `imux kill -t NAME` does from outside).
+
 The mouse goes to a program that asked for it (vim, htop, less with
 `--mouse`); hold Shift for imux's own (focus, tabs). Otherwise the wheel
 scrolls back, or sends arrows to a full-screen program. A copy (OSC 52)
 reaches every attached terminal's clipboard. A pane closes when its program exits; the session ends with the last.
+
 A config in i3's grammar is read from `$XDG_CONFIG_HOME/imux/config`
-(`set $mod Ctrl+a` for a tmux-style prefix).
+(`set $mod Ctrl+a` for a tmux-style prefix; `set $scrollback 5000` for
+more than the 2000 lines a terminal keeps by default). imux does not write
+one: without it, the defaults apply.
+
+## Performance
+
+`vendor/vt100` patches the terminal emulator so a scrolled line reuses
+the row that falls off the scrollback instead of allocating one, and the
+server draws at most 60 frames a second however fast output arrives.
+Measured against tmux 3.5a, a client attached at 200×50 (`make bench`
+runs imux's side, `bench/README.md`):
+
+| output into one pane | imux: wall / server CPU | tmux: wall / server CPU |
+|----------------------|-------------------------|-------------------------|
+| `seq 1 2000000`      | 2.1 s / 2.3 s           | 1.8 s / 1.5 s           |
+| 50 MB of base64      | 1.7 s / 1.8 s           | 2.7 s / 2.1 s           |
+| 200k coloured words  | 1.4 s / 0.7 s           | 1.7 s / 0.8 s           |
+
+Idle, a session takes no CPU; 24 panes printing 100 lines a second each
+take 14% of a core, and the server answers a client in under 3 ms
+meanwhile. A pane's scrollback costs up to 32 bytes a cell (2000 lines of
+200 columns: 13 MB).
 
 ## Scripting (Rune)
 
@@ -125,3 +151,46 @@ $ cargo test --workspace
 ```
 
 GPL-3.0-or-later.
+
+## AI agents (MCP)
+
+`imux mcp` is a [Model Context Protocol](https://modelcontextprotocol.io)
+server on stdin and stdout: an agent starts sessions, reads panes, types
+and presses keys, and waits for output, in sessions you can attach to and
+watch (`imux attach -t NAME`). For Claude Code, in `.mcp.json`:
+
+```json
+{ "mcpServers": { "imux": { "command": "imux", "args": ["mcp"] } } }
+```
+
+or `claude mcp add imux -- imux mcp`.
+
+| tool            | what it does                                                     |
+|-----------------|------------------------------------------------------------------|
+| `list_sessions` | the running sessions                                             |
+| `start_session` | start one in the background (`name`, `command`, `cwd`)           |
+| `kill_session`  | end one                                                          |
+| `list_panes`    | a session's panes: number, workspace, title, focus               |
+| `read_pane`     | what a pane shows, as text (`scrollback` lines before it)        |
+| `type_text`     | type into a pane's program (`enter` presses Return after)        |
+| `press_keys`    | keys by name: `Return`, `Ctrl+c`, `Up`, `F5`, `Alt+b`            |
+| `wait_for`      | until a pane shows `text`, or its output settles; then its text  |
+| `open_pane`     | a terminal beside the focused pane (`command`, `cwd`)            |
+| `focus_pane`, `close_pane` | as named                                              |
+| `run_command`   | a line of the command line: `split v`, `layout tabbed`, `workspace 2` |
+
+A pane is named by its number; left out, the focused one. A session left
+out is the only one running.
+
+## Docs
+
+The site in `docs/` (GitHub Pages) compares imux with tmux, zellij and GNU
+screen side by side: [docs/comparison.md](docs/comparison.md).
+
+## Development
+
+`make help` lists the tasks: `make check` runs what CI runs (format,
+clippy, tests), `make run SESSION=dev` starts a session from a debug
+build, `make install` puts a release build in `~/.local/bin`.
+`docs/ui-tutorial.rst` builds a small ctm application a step at a time;
+`make example NAME=tutorial-1` runs its first step.

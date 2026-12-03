@@ -164,7 +164,9 @@ pub struct MenuEntry {
     pub label: String,
     /// Its key, as shown.
     pub key: String,
-    /// The action it runs.
+    /// The action it runs: the component's own, or, after a `:`, one of
+    /// ctm's commands as the command line takes it (`:host detach`), its
+    /// key then the one bound to it when `key` is empty.
     pub action: String,
 }
 
@@ -186,8 +188,8 @@ pub trait ChooserSource<A: App = NoApp> {
     /// The chooser's title.
     fn title(&self) -> String;
 
-    /// The rows for `text`, as typed so far: a source that searches gns
-    /// answers from what it has, its search running on its own, and is
+    /// The rows for `text`, as typed so far: a source that searches something
+    /// slow answers from what it has, its search running on its own, and is
     /// asked again at each key and draw.
     fn rows(&mut self, text: &str) -> Vec<Choice>;
 
@@ -609,6 +611,14 @@ pub trait Component<A: App = NoApp> {
     fn mouse(&mut self, mouse: ratatui::crossterm::event::MouseEvent) -> bool {
         let _ = mouse;
         false
+    }
+
+    /// What it shows, as plain text, a line a row: for a program reading
+    /// the pane (a script, an agent). With `scrollback`, up to as many
+    /// lines from before the screen come first. None by default.
+    fn text(&self, scrollback: usize) -> Option<String> {
+        let _ = scrollback;
+        None
     }
 
     /// Whether what it shows has ended (its process exited): ctm closes

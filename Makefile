@@ -1,0 +1,100 @@
+# imux — an i3 + tmux style terminal multiplexer.
+#
+# Every target documented with a trailing `## text` comment shows up in
+# `make help`; `##@ Section` lines group them.
+
+CARGO   ?= cargo
+PREFIX  ?= $(HOME)/.local
+BINDIR  ?= $(PREFIX)/bin
+CONFIG  ?= $(or $(XDG_CONFIG_HOME),$(HOME)/.config)/imux
+SESSION ?= dev
+ARGS    ?=
+
+BIN     := target/release/imux
+
+.DEFAULT_GOAL := help
+.PHONY: help build release example examples-list run attach ls test test-imux clippy fmt fmt-check bench \
+        check doc deny install uninstall examples clean
+
+##@ General
+
+help: ## Show this help
+	@awk 'BEGIN { FS = ":.*##"; printf "Usage: make \033[36m<target>\033[0m [VAR=value]\n" } \
+		/^##@/ { printf "\n\033[1m%s\033[0m\n", substr($$0, 5) } \
+		/^[a-zA-Z0-9_-]+:.*?##/ { printf "  \033[36m%-12s\033[0m %s\n", $$1, $$2 }' $(MAKEFILE_LIST)
+	@printf "\n\033[1mVariables\033[0m\n"
+	@printf "  PREFIX=%s  SESSION=%s  ARGS=%s\n" "$(PREFIX)" "$(SESSION)" "$(ARGS)"
+
+##@ Build
+
+build: ## Build a debug binary
+	$(CARGO) build -p imux
+
+release: ## Build an optimized binary at target/release/imux
+	$(CARGO) build -p imux --release
+
+example: ## Run a ctm example (NAME=tutorial-1; see make examples-list)
+	$(CARGO) run -q --example $(or $(NAME),tutorial-1)
+
+examples-list: ## List the ctm examples
+	@$(CARGO) run --example 2>&1 | sed -n 's/^    //p'
+
+doc: ## Build the API docs and open them
+	$(CARGO) doc --workspace --no-deps --open
+
+##@ Run
+
+run: build ## Start session SESSION from a debug build (ARGS: extra flags, e.g. ARGS=--fresh)
+	$(CARGO) run -q -p imux -- new -s $(SESSION) $(ARGS)
+
+attach: build ## Attach to the running session SESSION
+	$(CARGO) run -q -p imux -- attach -t $(SESSION)
+
+ls: build ## List live and saved sessions
+	$(CARGO) run -q -p imux -- ls
+
+##@ Quality
+
+test: ## Run every workspace test
+	$(CARGO) test --workspace
+
+test-imux: ## Run the imux crate's tests only
+	$(CARGO) test -p imux
+
+clippy: ## Lint the workspace with warnings as errors
+	$(CARGO) clippy --workspace --all-targets -- -D warnings
+
+fmt: ## Format the code
+	$(CARGO) fmt --all
+
+fmt-check: ## Check formatting without changing files
+	$(CARGO) fmt --all -- --check
+
+deny: ## Audit dependencies with cargo-deny (needs cargo-deny installed)
+	$(CARGO) deny check
+
+check: fmt-check clippy test ## Everything CI should run: fmt-check, clippy, test
+
+bench: release ## Throughput and load benchmarks (needs python3 and tmux)
+	python3 bench/throughput.py $(abspath $(BIN))
+	python3 bench/load.py $(abspath $(BIN))
+
+##@ Install
+
+install: release ## Install imux to BINDIR (default ~/.local/bin)
+	install -Dm755 $(BIN) $(BINDIR)/imux
+	@echo "installed $(BINDIR)/imux"
+
+uninstall: ## Remove imux from BINDIR
+	rm -f $(BINDIR)/imux
+
+examples: ## Copy the example Rune scripts to ~/.config/imux (keeps existing files)
+	mkdir -p $(CONFIG)/plugins
+	cp -n examples/rune/init.rn $(CONFIG)/ || true
+	cp -n examples/rune/plugins/*.rn $(CONFIG)/plugins/ || true
+	@echo "scripts in $(CONFIG)"
+
+##@ Housekeeping
+
+clean: ## Remove build artifacts
+	$(CARGO) clean
