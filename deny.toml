@@ -5,12 +5,7 @@ all-features = true
 
 [advisories]
 ignore = [
-  # The entries gns itself carries for the same graph, which arrives here
-  # whole through its `client` crate; each is explained in gns's deny.toml.
-  { id = "RUSTSEC-2023-0071", reason = "rsa arrives only through surrealdb-core's JWT authentication (wasm targets only), which embedded gns never uses" },
-  { id = "RUSTSEC-2025-0141", reason = "bincode 2.x is a transitive dependency of surrealmx, SurrealDB's in-memory engine" },
-  { id = "RUSTSEC-2026-0194", reason = "quick-xml 0.39 arrives only through object_store 0.13's cloud clients, which back SurrealDB file buckets gns never enables" },
-  { id = "RUSTSEC-2026-0195", reason = "quick-xml 0.39 arrives only through object_store 0.13's cloud clients, which back SurrealDB file buckets gns never enables" },
+  { id = "RUSTSEC-2026-0543", reason = "chrono is unmaintained, not vulnerable; ctm and imux only format local timestamps with it. Move to jiff when convenient" },
 ]
 
 [licenses]
@@ -36,139 +31,6 @@ allow = [
 ]
 confidence-threshold = 0.8
 
-# SurrealDB is Business Source License 1.1, which is not a permissive licence
-# and is not GPL-compatible. Distributing binaries built with the `surrealdb`
-# feature is nonetheless allowed: the licensing question was settled by
-# granting an additional permission under section 7 of the GPL, recorded at
-# the top of `LICENSE` and in `docs/crawler/state.rst`.
-# The permission names SurrealDB, so it covers SurrealDB's own crates, and
-# SurrealDB 3.3 comes in twenty-eight of them where 2.6 came in two. Each is
-# excepted here by name, after its licence file was read: the twenty-seven
-# `surrealdb*` crates at 3.3.0 carry one licence file, byte for byte, licensed
-# as SurrealDB 3.0 (change date 2030-01-01), and `surrealdb-protocol` is
-# licensed as SurrealDB 2.0 (change date 2029-09-17). A BUSL crate from anyone
-# else arriving here is a new question, not a covered one, and so is a new
-# SurrealDB crate until its licence has been read.
-[[licenses.exceptions]]
-allow = ["BUSL-1.1"]
-crate = "surrealdb"
-
-# The workspace's own `service` crate embeds the IPTC Media Topics vocabulary
-# (`service/src/seed/iptc-mediatopic.json`), which is CC BY 4.0: data, not
-# code, compatible with GPLv3, and attributed in the README. Excepted for this
-# crate alone, so CC BY stays a question for any other crate that brings it.
-[[licenses.exceptions]]
-allow = ["CC-BY-4.0"]
-crate = "service"
-
-[[licenses.exceptions]]
-allow = ["BUSL-1.1"]
-crate = "surrealdb-core"
-
-[[licenses.exceptions]]
-allow = ["BUSL-1.1"]
-crate = "surrealdb-types"
-
-[[licenses.exceptions]]
-allow = ["BUSL-1.1"]
-crate = "surrealdb-types-derive"
-
-[[licenses.exceptions]]
-allow = ["BUSL-1.1"]
-crate = "surrealdb-strand"
-
-[[licenses.exceptions]]
-allow = ["BUSL-1.1"]
-crate = "surrealdb-collections"
-
-[[licenses.exceptions]]
-allow = ["BUSL-1.1"]
-crate = "surrealdb-protocol"
-
-[[licenses.exceptions]]
-allow = ["BUSL-1.1"]
-crate = "surrealdb-catalog"
-
-[[licenses.exceptions]]
-allow = ["BUSL-1.1"]
-crate = "surrealdb-cnf"
-
-[[licenses.exceptions]]
-allow = ["BUSL-1.1"]
-crate = "surrealdb-common"
-
-[[licenses.exceptions]]
-allow = ["BUSL-1.1"]
-crate = "surrealdb-datastore"
-
-[[licenses.exceptions]]
-allow = ["BUSL-1.1"]
-crate = "surrealdb-engine-api"
-
-[[licenses.exceptions]]
-allow = ["BUSL-1.1"]
-crate = "surrealdb-engine-local"
-
-[[licenses.exceptions]]
-allow = ["BUSL-1.1"]
-crate = "surrealdb-expr"
-
-[[licenses.exceptions]]
-allow = ["BUSL-1.1"]
-crate = "surrealdb-iam"
-
-[[licenses.exceptions]]
-allow = ["BUSL-1.1"]
-crate = "surrealdb-idx"
-
-[[licenses.exceptions]]
-allow = ["BUSL-1.1"]
-crate = "surrealdb-keyspace-macro"
-
-[[licenses.exceptions]]
-allow = ["BUSL-1.1"]
-crate = "surrealdb-kvs"
-
-[[licenses.exceptions]]
-allow = ["BUSL-1.1"]
-crate = "surrealdb-kvs-any"
-
-[[licenses.exceptions]]
-allow = ["BUSL-1.1"]
-crate = "surrealdb-kvs-mem"
-
-[[licenses.exceptions]]
-allow = ["BUSL-1.1"]
-crate = "surrealdb-kvs-surrealkv"
-
-[[licenses.exceptions]]
-allow = ["BUSL-1.1"]
-crate = "surrealdb-kvs-tikv"
-
-[[licenses.exceptions]]
-allow = ["BUSL-1.1"]
-crate = "surrealdb-observe"
-
-[[licenses.exceptions]]
-allow = ["BUSL-1.1"]
-crate = "surrealdb-parse-common"
-
-[[licenses.exceptions]]
-allow = ["BUSL-1.1"]
-crate = "surrealdb-rpc"
-
-[[licenses.exceptions]]
-allow = ["BUSL-1.1"]
-crate = "surrealdb-runtime"
-
-[[licenses.exceptions]]
-allow = ["BUSL-1.1"]
-crate = "surrealdb-sql"
-
-[[licenses.exceptions]]
-allow = ["BUSL-1.1"]
-crate = "surrealdb-syn"
-
 [bans]
 multiple-versions = "warn"
 wildcards = "deny"
@@ -178,5 +40,4 @@ highlight = "all"
 unknown-registry = "deny"
 unknown-git = "deny"
 allow-registry = ["https://github.com/rust-lang/crates.io-index"]
-# The gns repository, for its `client` crate.
-allow-git = ["ssh://git@github.com/rangertaha/gns.git"]
+allow-git = []
