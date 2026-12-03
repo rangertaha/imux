@@ -1,0 +1,40 @@
+---
+title: imux
+---
+
+# imux
+
+An i3-style tiling terminal multiplexer: tmux's sessions, i3's tree.
+Workspaces, split, tabbed and stacked containers and floating panes hold
+terminals. A server keeps each session alive while clients attach and
+detach, Rune scripts configure and extend it, and `imux mcp` lets an AI
+agent work in a session you can watch.
+
+```console
+$ imux                          # attach to session 0, starting it if needed
+$ imux new -s work              # a new session named work
+$ imux new -s logs -d -- htop   # started detached, running htop
+$ imux ls                       # running and saved sessions
+$ imux attach -t work           # back to one
+$ imux kill -t work             # end one
+```
+
+Inside: `Alt+Return` opens a terminal, `Alt+h/j/k/l` moves the focus,
+`Alt+1…0` switches workspaces, `Alt+Shift+d` detaches, `Alt+?` shows
+help, and the ≡ on every pane opens its menu.
+
+## Pages
+
+* [imux, tmux, zellij and GNU screen compared](comparison.md)
+* [Building a UI on ctm, step by step](https://github.com/rangertaha/imux/blob/main/docs/ui-tutorial.rst):
+  the component tile manager imux is built on
+* [README](https://github.com/rangertaha/imux#readme): keys, config,
+  Rune API, MCP tools, performance
+
+## Build
+
+```console
+$ git clone https://github.com/rangertaha/imux && cd imux
+$ make install        # a release build in ~/.local/bin
+$ make help           # every task
+```

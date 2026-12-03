@@ -182,6 +182,11 @@ or `claude mcp add imux -- imux mcp`.
 A pane is named by its number; left out, the focused one. A session left
 out is the only one running.
 
+## Docs
+
+The site in `docs/` (GitHub Pages) compares imux with tmux, zellij and GNU
+screen side by side: [docs/comparison.md](docs/comparison.md).
+
 ## Development
 
 `make help` lists the tasks: `make check` runs what CI runs (format,
