@@ -1,0 +1,20 @@
+---
+source: crates/ctm-app/tests/gallery.rs
+expression: drawn(name)
+---
+≡  1  -- NORMAL -- ws 1 split h › tasks 1                  ⟳ 1  panes 1
+≡ tasks ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓
+⟳ Indexing stories ████████▊░░░░░░░░░░░░░░░░░░░░░░░░░░ 25% · 100 of 400┃
+✗ Reading the feed: failed: the service went away                      ┃
+                                                                       ┃
+                                                                       ┃
+                                                                       ┃
+                                                                       ┃
+                                                                       ┃
+                                                                       ┃
+                                                                       ┃
+                                                                       ┃
+                                                                       ┃
+                                                                       ┃
+ 1 running                                                             ╿
+ New pane: tasks

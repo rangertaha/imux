@@ -1,0 +1,29 @@
+---
+source: crates/ctm/tests/it/screen.rs
+assertion_line: 14
+expression: terminal.backend()
+---
+"≡  1  -- COMMAND -- ws 1 split h › Table 1                              panes 1 "
+"≡ Table ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓"
+"Table 1                                                                        ┃"
+"                                                                               ┃"
+"                                                                               ┃"
+"                                                                               ┃"
+"                                                                               ┃"
+"                                                                               ┃"
+"                                                                               ┃"
+"                                                                               ┃"
+"                                                                               ┃"
+"                                                                               ┃"
+"                                                                               ┃"
+"                                                                               ┃"
+"                                                                               ┃"
+"                                                                               ┃"
+"                                                                               ┃"
+"                                                                               ┃"
+"                                                                               ┃"
+" layout default                                                        commands "
+" layout toggle split                                           commands · Alt+e "
+" layout stacking                                               commands · Alt+s "
+" layout tabbed                                                 commands · Alt+w "
+":lay                                                                            "

@@ -1,0 +1,26 @@
+[package]
+name = "ctm-core"
+description = "The pure core of ctm, an i3-style tiling framework for terminal interfaces: the tree of workspaces, containers and panes and its commands, keys and vim-grammar keymaps, the config in i3's grammar, and the model of what follows what; no terminal, no runtime"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+readme = "README.md"
+keywords = ["tui", "tiling", "i3", "keymap", "terminal"]
+categories = ["command-line-interface"]
+
+[dependencies]
+serde.workspace = true
+# The node arena (`tree::Tree`): generational keys, so a `NodeId` kept
+# after its node went names nothing rather than a newer node. `serde`: the
+# arena is stored as it is, keys and all, so the model's tables, which are
+# keyed by node, still name the same nodes after a restore.
+slotmap = { workspace = true, features = ["serde"] }
+
+[dev-dependencies]
+proptest.workspace = true
+
+[lints]
+workspace = true

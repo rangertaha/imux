@@ -1,0 +1,81 @@
+//! The gallery's parts drawn, each alone, as snapshots: a widget that
+//! draws otherwise than it did shows in its diff. The spinner, whose
+//! frame is the time's, is left out.
+
+#![allow(dead_code, unreachable_pub)]
+
+#[path = "../examples/gallery/parts.rs"]
+mod parts;
+
+use ctm::{Component, Components, Config, Manager};
+
+/// The gallery's parts, by name.
+struct Gallery;
+
+impl Components for Gallery {
+    fn names(&self) -> Vec<String> {
+        parts::TABS
+            .iter()
+            .map(|(name, _)| (*name).to_owned())
+            .collect()
+    }
+
+    fn default_name(&self) -> String {
+        "list".to_owned()
+    }
+
+    fn title(&self, name: &str) -> Option<String> {
+        parts::TABS
+            .iter()
+            .find(|(tab, _)| *tab == name)
+            .map(|(tab, _)| (*tab).to_owned())
+    }
+
+    fn create(
+        &mut self,
+        name: &str,
+        _saved: Option<&serde_json::Value>,
+    ) -> Option<Box<dyn Component>> {
+        parts::part(name)
+    }
+}
+
+/// Part `name` alone, drawn at 72 by 16.
+fn drawn(name: &str) -> String {
+    let mut manager = Manager::new(Config::default(), Box::new(Gallery));
+    assert!(
+        manager.command(&format!("open {name}")).is_ok(),
+        "{name} opens"
+    );
+    let Ok(mut terminal) = ratatui::Terminal::new(ratatui::backend::TestBackend::new(72, 16));
+    assert!(terminal.draw(|frame| manager.view(frame)).is_ok());
+    let buffer = terminal.backend().buffer();
+    (0..16)
+        .map(|y| {
+            (0..72)
+                .map(|x| buffer[(x, y)].symbol())
+                .collect::<String>()
+                .trim_end()
+                .to_owned()
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+#[test]
+fn every_part_draws_as_it_did() {
+    for (name, _) in parts::TABS {
+        if name == "spinner" {
+            continue;
+        }
+        insta::assert_snapshot!(name, drawn(name));
+    }
+}
+
+#[test]
+fn the_spinner_draws_its_three_with_their_labels() {
+    let shown = drawn("spinner");
+    for label in ["reading the feed", "indexing", "exporting"] {
+        assert!(shown.contains(label), "{shown}");
+    }
+}

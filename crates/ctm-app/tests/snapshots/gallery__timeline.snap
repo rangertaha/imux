@@ -1,0 +1,20 @@
+---
+source: crates/ctm-app/tests/gallery.rs
+expression: drawn(name)
+---
+≡  1  -- NORMAL -- ws 1 split h › timeline 1                    panes 1
+≡ timeline ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓
+          ▲                                                            ┃
+2026-12-01│ ┏━━━━━━━━━━━━━━━━━━━━━━━━┓                                 ┃
+          │ ┃Minister backs port deal┃                                 ┃
+          │ ┗━━━━━━━━━━━━━━━━━━━━━━━━┛                                 ┃
+          │                                                            ┃
+2026-12-02│                                                            ┃
+2026-12-03│                                                            ┃
+2026-12-04│                                                            ┃
+2026-12-05│                                                            ┃
+2026-12-06│                                                            ┃
+2026-12-07│                                                            ┃
+          ▼                                                            ┃
+                                                                       ╿
+ New pane: timeline

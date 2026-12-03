@@ -1,0 +1,29 @@
+---
+source: crates/ctm/tests/it/screen.rs
+assertion_line: 14
+expression: terminal.backend()
+---
+"≡  1  -- COMMAND --                                                     panes 0 "
+"                                                                                "
+"                                                                                "
+"  ┌ Picker ──────────────────────────────────────────────────────────────────┐  "
+"  │ Open 0   Launch 2   Commands 27                                          │  "
+"  │> type to find in every tab · ← → or Tab switch tabs · ↑↓ · Enter · Esc   │  "
+"  │ Table                                                component · default │  "
+"  │ Chart                                                          component │  "
+"  └──────────────────────────────────────────────────────────────────────────┘  "
+"                                                                                "
+"                                                                                "
+"                                                                                "
+"                                                                                "
+"                                                                                "
+"                                                                                "
+"                                                                                "
+"                                                                                "
+"                                                                                "
+"                                                                                "
+"                                                                                "
+"                                                                                "
+"                                                                                "
+"                                                                                "
+"                                                                                "

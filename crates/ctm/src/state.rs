@@ -1,0 +1,141 @@
+//! [`State`]: a session as it is stored, to restore later.
+//!
+//! The tree (its arena as it is, so a node keeps its id), each pane's
+//! component, label, saved state and model, and the session's model.
+//! One JSON document. Nothing is migrated: a document of another version,
+//! one that does not read, or one whose tree fails [`Tree::check`] is
+//! refused whole, and the host sets the file aside.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::fmt;
+
+use serde::{Deserialize, Serialize};
+
+use crate::model::{Model, Table};
+use crate::tree::{Invalid, PaneId, Tree};
+
+/// The version of the stored form this build writes and reads.
+pub const VERSION: u32 = 1;
+
+/// A pane, as stored.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PaneState {
+    /// The name of its component.
+    pub component: String,
+    /// The label the person gave it.
+    pub label: Option<String>,
+    /// What its component saved.
+    pub state: serde_json::Value,
+    /// Its own model.
+    pub model: Table,
+    /// Its status bar pinned shown or hidden (`zS`); none: as the
+    /// `statusbars` setting says.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bar: Option<bool>,
+}
+
+/// A session, as stored.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct State {
+    /// The version of the stored form.
+    pub version: u32,
+    /// The tree.
+    pub tree: Tree,
+    /// The panes.
+    pub panes: BTreeMap<PaneId, PaneState>,
+    /// The model.
+    pub model: Model,
+    /// The lines run in panes' command boxes, by the panes' kind, the
+    /// newest last.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub histories: BTreeMap<String, Vec<String>>,
+    /// The time range set (TIMELINE mode), Unix seconds from and until.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub range: Option<(i64, i64)>,
+}
+
+/// Why a stored session is refused.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum StateError {
+    /// The document does not read as a session: where reading stopped.
+    Unreadable {
+        /// The line.
+        line: usize,
+        /// The column.
+        column: usize,
+    },
+    /// It is of another version of the stored form.
+    Version(u32),
+    /// Its tree is not one ctm could have made.
+    Tree(Invalid),
+    /// Its panes are not the tree's panes.
+    Panes,
+    /// It names a component the host does not have.
+    Component(String),
+}
+
+impl fmt::Display for StateError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Unreadable { line, column } => {
+                write!(f, "the state does not read at line {line}, column {column}")
+            }
+            Self::Version(version) => {
+                write!(
+                    f,
+                    "the state is of version {version}, and this build reads {VERSION}"
+                )
+            }
+            Self::Tree(invalid) => invalid.fmt(f),
+            Self::Panes => f.write_str("the state's panes are not its tree's panes"),
+            Self::Component(name) => {
+                write!(f, "the state names a component that is not here: {name}")
+            }
+        }
+    }
+}
+
+impl std::error::Error for StateError {}
+
+impl State {
+    /// Reads a session from its JSON document and checks it.
+    ///
+    /// # Errors
+    ///
+    /// Why the document is refused.
+    pub fn from_json(text: &str) -> Result<Self, StateError> {
+        // Only where reading stopped: the error's own text can quote the
+        // document, which holds whatever a component saved.
+        let state: Self = serde_json::from_str(text).map_err(|stopped| StateError::Unreadable {
+            line: stopped.line(),
+            column: stopped.column(),
+        })?;
+        state.check()?;
+        Ok(state)
+    }
+
+    /// The session as a JSON document; none if a component saved a value
+    /// JSON cannot hold.
+    #[must_use]
+    pub fn to_json(&self) -> Option<String> {
+        serde_json::to_string_pretty(self).ok()
+    }
+
+    /// Whether the session is one ctm could have stored.
+    ///
+    /// # Errors
+    ///
+    /// The first thing wrong with it.
+    pub fn check(&self) -> Result<(), StateError> {
+        if self.version != VERSION {
+            return Err(StateError::Version(self.version));
+        }
+        self.tree.check().map_err(StateError::Tree)?;
+        let in_tree: BTreeSet<PaneId> = self.tree.panes().into_iter().collect();
+        let stored: BTreeSet<PaneId> = self.panes.keys().copied().collect();
+        if in_tree != stored {
+            return Err(StateError::Panes);
+        }
+        Ok(())
+    }
+}

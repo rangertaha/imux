@@ -1,0 +1,572 @@
+//! The manager, driven by keys as a host drives it.
+
+use ctm::{Effect, Focus, Note, PaneId, STATS, State, StateError};
+
+use crate::shape::{now, shape};
+use crate::support::{keys_of, manager, manager_with, press};
+
+fn focused(manager: &ctm::Manager) -> PaneId {
+    let Some(pane) = manager.tree().focused() else {
+        panic!("a pane has the focus");
+    };
+    pane
+}
+
+#[test]
+fn mod_keys_run_tree_commands_and_ask_the_host_to_save() {
+    let mut m = manager();
+    let effects = press(&mut m, "$mod+Return $mod+Return $mod+v $mod+Return");
+    assert_eq!(now(m.tree()), "h[1 v[2 3*]]");
+    assert!(effects.contains(&Effect::Save));
+    assert_eq!(m.message(), Some("New pane: Table"));
+    press(&mut m, "$mod+h");
+    assert_eq!(now(m.tree()), "h[1* v[2 3]]");
+    press(&mut m, "$mod+Shift+l");
+    assert_eq!(now(m.tree()), "v[2 3 1*]");
+    assert_eq!(
+        m.message(),
+        Some("Moved the pane right into the vertical split (down the tree)")
+    );
+    assert_eq!(m.tree().check(), Ok(()));
+}
+
+#[test]
+fn a_key_that_is_bound_to_nothing_under_mod_does_nothing() {
+    let mut m = manager();
+    press(&mut m, "$mod+Return");
+    assert_eq!(press(&mut m, "$mod+z"), Vec::new());
+    assert_eq!(keys_of(&m, focused(&m)), "");
+}
+
+#[test]
+fn every_other_key_goes_to_the_component_of_the_focused_pane() {
+    let mut m = manager();
+    press(&mut m, "$mod+Return $mod+Return");
+    press(&mut m, "j k Shift+g");
+    let second = focused(&m);
+    assert_eq!(keys_of(&m, second), "jkG");
+    press(&mut m, "$mod+h a");
+    assert_eq!(keys_of(&m, focused(&m)), "a");
+    assert_eq!(keys_of(&m, second), "jkG");
+}
+
+#[test]
+fn with_a_container_focused_plain_keys_still_go_to_the_pane_inside() {
+    let mut m = manager();
+    press(&mut m, "$mod+Return $mod+v $mod+Return $mod+a");
+    assert_eq!(now(m.tree()), "^v[1 2*]");
+    press(&mut m, "q");
+    assert_eq!(keys_of(&m, focused(&m)), "q");
+    assert!(matches!(m.tree().scope(), Some(Focus::Node(_))));
+    press(&mut m, "$mod+Return");
+    assert_eq!(now(m.tree()), "v[1 2 3*]");
+    assert_eq!(m.message(), Some("New pane in this container"));
+}
+
+#[test]
+fn with_nothing_open_a_plain_key_says_how_to_open_a_pane() {
+    let mut m = manager();
+    press(&mut m, "j");
+    assert_eq!(m.message(), Some("Nothing open: Alt+Return opens a pane"));
+}
+
+#[test]
+fn a_component_taking_text_gets_the_plain_keys_bound_to_commands_too() {
+    let mut m = manager();
+    press(&mut m, "$mod+Return i colon ? Space");
+    assert_eq!(keys_of(&m, focused(&m)), "i:? ");
+    press(&mut m, "$mod+Return");
+    assert_eq!(
+        now(m.tree()),
+        "h[1 2*]",
+        "$mod keys are never the component's"
+    );
+}
+
+#[test]
+fn a_component_can_ask_for_a_command_of_ctm_s_or_of_its_host() {
+    let mut m = manager();
+    press(&mut m, "$mod+Return $mod+Return");
+    assert_eq!(
+        press(&mut m, "y"),
+        [Effect::Host("refresh the wire".to_owned()), Effect::Save]
+    );
+    press(&mut m, "x");
+    assert_eq!(now(m.tree()), "h[1*]");
+}
+
+#[test]
+fn a_binding_mode_reads_its_own_keys_and_the_mod_keys() {
+    let mut m = manager();
+    press(&mut m, "$mod+Return $mod+Return $mod+Return $mod+m");
+    assert_eq!(m.mode(), "move");
+    // The bar says the mode; no key list unasked.
+    assert_eq!(m.message(), None);
+    press(&mut m, "h");
+    assert_eq!(now(m.tree()), "h[1 3* 2]");
+    press(&mut m, "z");
+    assert_eq!(
+        m.message(),
+        Some("z is no key in MOVE · ? shows them"),
+        "a key the mode does not bind says so"
+    );
+    assert_eq!(
+        keys_of(&m, focused(&m)),
+        "",
+        "and does not reach the component"
+    );
+    press(&mut m, "$mod+l");
+    assert_eq!(now(m.tree()), "h[1 3 2*]", "$mod keys work in a mode");
+    press(&mut m, "2");
+    assert_eq!(
+        (now(m.tree()), shape(m.tree(), 2)),
+        ("h[1 3*]".to_owned(), "h[2]".to_owned())
+    );
+    press(&mut m, "Escape");
+    assert_eq!(m.mode(), "default");
+    press(&mut m, "$mod+r l l equal Return");
+    assert_eq!(m.mode(), "default");
+    assert_eq!(m.message(), None);
+}
+
+#[test]
+fn an_unknown_mode_is_refused_by_name() {
+    let mut m = manager();
+    assert!(m.command("mode sideways").is_ok());
+    assert_eq!(
+        (m.mode(), m.message()),
+        ("default", Some("No mode sideways"))
+    );
+}
+
+#[test]
+fn with_a_prefix_the_key_after_it_is_the_mod_key() {
+    let mut m = manager_with("set $mod Ctrl+a\n");
+    press(&mut m, "Ctrl+a Return Ctrl+a Return");
+    assert_eq!(now(m.tree()), "h[1 2*]");
+    press(&mut m, "Ctrl+a");
+    assert!(m.prefix_pending());
+    assert_eq!(m.message(), Some("Ctrl+a: waiting for a key"));
+    press(&mut m, "h");
+    assert_eq!(now(m.tree()), "h[1* 2]");
+    press(&mut m, "h");
+    assert_eq!(
+        keys_of(&m, focused(&m)),
+        "h",
+        "without the prefix a key is the component's"
+    );
+    press(&mut m, "Ctrl+a Shift+1");
+    assert_eq!(
+        m.message(),
+        Some("Already on workspace 1"),
+        "the character over 1 is read as Shift+1"
+    );
+    press(&mut m, "Alt+h");
+    assert_eq!(now(m.tree()), "h[1* 2]", "Alt is not $mod here");
+}
+
+#[test]
+fn kill_closes_the_focused_node_and_undo_brings_it_back_as_it_was() {
+    let mut m = manager();
+    press(&mut m, "$mod+Return $mod+Return a b");
+    let second = focused(&m);
+    press(&mut m, "$mod+Shift+q");
+    assert_eq!(now(m.tree()), "h[1*]");
+    assert_eq!(m.message(), Some("Killed the pane (undo brings it back)"));
+    press(&mut m, "$mod+u");
+    assert_eq!(now(m.tree()), "h[1 2*]");
+    assert_eq!(
+        keys_of(&m, second),
+        "ab",
+        "with what its component had saved"
+    );
+    assert_eq!(m.message(), Some("Undid: kill the pane"));
+    press(&mut m, "$mod+u");
+    assert_eq!(m.message(), Some("Nothing to undo"));
+    press(&mut m, "$mod+a $mod+Shift+q");
+    assert_eq!(now(m.tree()), "h[]");
+    assert_eq!(
+        m.message(),
+        Some("Closed the container: 2 pane(s) (undo brings them back)")
+    );
+    press(&mut m, "$mod+u");
+    assert_eq!(now(m.tree()), "^h[1 2*]");
+}
+
+#[test]
+fn workspaces_are_gone_to_sent_to_and_named() {
+    let mut m = manager_with("workspace 2 mail\n");
+    press(&mut m, "$mod+Return $mod+Return $mod+Shift+3 $mod+3");
+    assert_eq!(now(m.tree()), "h[2*]");
+    assert_eq!(
+        m.tree().workspace(2).map(|ws| ws.name.as_str()),
+        Some("mail")
+    );
+    assert!(m.command("rename workspace to the wire").is_ok());
+    assert_eq!(
+        m.tree().workspace(3).map(|ws| ws.name.as_str()),
+        Some("the wire")
+    );
+    assert!(m.command("workspace back_and_forth").is_ok());
+    assert_eq!(m.tree().current(), 1);
+}
+
+#[test]
+fn a_label_names_the_focused_pane_or_container() {
+    let mut m = manager();
+    press(&mut m, "$mod+Return $mod+Return");
+    assert_eq!(m.pane_name(focused(&m)), "Table 2");
+    assert!(m.command("label the wire").is_ok());
+    assert_eq!(m.pane_name(focused(&m)), "the wire");
+    press(&mut m, "$mod+a");
+    assert!(m.command("label desk").is_ok());
+    let Some(Focus::Node(root)) = m.tree().scope() else {
+        panic!("the root is the focused node");
+    };
+    assert_eq!(m.container_name(root), "desk split horizontal (2)");
+    assert!(m.command("label").is_ok());
+}
+
+#[test]
+fn exit_asks_the_host_to_end() {
+    let mut m = manager();
+    assert!(press(&mut m, "$mod+Shift+e").contains(&Effect::Exit));
+    assert_eq!(m.command("quit"), Ok(vec![Effect::Exit, Effect::Save]));
+    assert!(m.command("frobnicate").is_err());
+}
+
+#[test]
+fn the_model_counts_each_step_command_and_key() {
+    let mut m = manager();
+    press(&mut m, "$mod+Return $mod+Return");
+    for _ in 0..3 {
+        press(&mut m, "$mod+h $mod+l");
+    }
+    let model = m.model();
+    assert_eq!(
+        model.nodes.steps(),
+        7,
+        "one open and six moves of the focus"
+    );
+    assert_eq!(
+        model.commands.following("focus left"),
+        [("focus right".to_owned(), 1.0)]
+    );
+    assert_eq!(model.keys.following("$mod+l"), [("$mod+h".to_owned(), 1.0)]);
+    assert_eq!(
+        model
+            .nodes
+            .emissions
+            .get("p2")
+            .and_then(|row| row.get("focus")),
+        Some(&3)
+    );
+    press(&mut m, "j");
+    assert_eq!(
+        m.model()
+            .nodes
+            .emissions
+            .get("p2")
+            .and_then(|row| row.get("plain")),
+        Some(&1)
+    );
+}
+
+#[test]
+fn focus_predicted_goes_where_the_focus_usually_goes_from_here() {
+    let mut m = manager();
+    press(&mut m, "$mod+Return $mod+Return $mod+Return");
+    press(&mut m, "$mod+Tab");
+    assert_eq!(
+        now(m.tree()),
+        "h[1* 2 3]",
+        "nothing learned from pane 3: the next in order"
+    );
+    assert_eq!(
+        m.message(),
+        Some("Next pane: Table 1 (nothing learned from here yet)")
+    );
+    for _ in 0..3 {
+        press(&mut m, "$mod+l $mod+l $mod+h $mod+h");
+    }
+    press(&mut m, "$mod+l $mod+l");
+    assert_eq!(now(m.tree()), "h[1 2 3*]");
+    press(&mut m, "$mod+Tab");
+    assert_eq!(now(m.tree()), "h[1 2* 3]", "from 3 it has always gone to 2");
+    assert_eq!(m.message(), Some("Predicted next pane: Table 2 (100%)"));
+    assert_eq!(
+        m.model().nodes.following("p3"),
+        [("p2".to_owned(), 1.0)],
+        "its own suggestion is not learned"
+    );
+    let mut alone = manager();
+    press(&mut alone, "$mod+Return $mod+Tab");
+    assert_eq!(alone.message(), Some("No other pane to go to"));
+}
+
+#[test]
+fn workspace_predicted_goes_to_the_workspace_that_usually_follows() {
+    let mut m = manager();
+    press(&mut m, "$mod+Return $mod+2 $mod+Return $mod+3 $mod+Return");
+    for _ in 0..2 {
+        press(&mut m, "$mod+1 $mod+3 $mod+2");
+    }
+    press(&mut m, "$mod+1 $mod+Shift+Tab");
+    assert_eq!(m.tree().current(), 3);
+    assert_eq!(
+        m.message(),
+        Some("Predicted next workspace: 3 (67%)"),
+        "from 1 it went to 3 twice and to 2 once"
+    );
+    press(&mut m, "$mod+Shift+Tab");
+    assert_eq!(m.tree().current(), 2);
+    let mut alone = manager();
+    press(&mut alone, "$mod+Return $mod+Shift+Tab");
+    assert_eq!(alone.message(), Some("No other workspace to go to"));
+}
+
+#[test]
+fn a_component_feeds_its_pane_s_model_and_asks_it_what_comes_next() {
+    let mut m = manager();
+    press(&mut m, "$mod+Return 1 5 3 1 5 3 1 Tab");
+    assert_eq!(m.message(), Some("predicted row 5"));
+    let state = m.state();
+    let Some(pane) = state.panes.get(&focused(&m)) else {
+        panic!("the pane is stored");
+    };
+    assert_eq!(pane.model.following("1"), [("5".to_owned(), 1.0)]);
+    assert_eq!(pane.model.at.as_deref(), Some("5"));
+}
+
+#[test]
+fn stats_gives_each_level_s_figures_with_its_states_named() {
+    let mut m = manager();
+    press(
+        &mut m,
+        "$mod+Return $mod+Return $mod+h $mod+l $mod+h $mod+a 1 2",
+    );
+    let stats = m.stats();
+    let levels: Vec<&str> = stats.iter().map(|level| level.level.as_str()).collect();
+    assert_eq!(
+        levels,
+        [
+            "nodes",
+            "workspaces",
+            "commands",
+            "keys",
+            "component · Table 1"
+        ]
+    );
+    let nodes = &stats[0];
+    assert_eq!(
+        nodes.from.as_deref(),
+        Some("workspace 1"),
+        "the root is the focused node"
+    );
+    assert!(
+        nodes.most.iter().any(|(name, _)| name == "Table 2"),
+        "{:?}",
+        nodes.most
+    );
+    assert_eq!(stats[1].from.as_deref(), Some("workspace 1"));
+    assert_eq!(stats[2].from.as_deref(), Some("focus parent"));
+    assert_eq!(stats[3].from.as_deref(), Some("2"));
+    assert!(nodes.tried > 0 && nodes.accuracy().is_some());
+}
+
+#[test]
+fn a_session_is_stored_and_restored_with_what_each_component_saved() {
+    let mut m = manager();
+    press(
+        &mut m,
+        "$mod+Return $mod+v $mod+Return a b $mod+Shift+Space $mod+2 $mod+Return",
+    );
+    assert!(m.command("label the wire").is_ok());
+    let stored = m.state();
+    let Some(text) = stored.to_json() else {
+        panic!("a session is JSON");
+    };
+    let Ok(read) = State::from_json(&text) else {
+        panic!("its JSON reads back");
+    };
+    let mut again = manager();
+    assert_eq!(again.restore(read), Ok(()));
+    assert_eq!(
+        (shape(again.tree(), 1), shape(again.tree(), 2)),
+        (shape(m.tree(), 1), shape(m.tree(), 2))
+    );
+    assert_eq!(again.pane_name(focused(&again)), "the wire");
+    let floating = again
+        .tree()
+        .workspace(1)
+        .and_then(|ws| ws.floating.first())
+        .map(|float| float.pane);
+    assert_eq!(
+        floating.map(|pane| keys_of(&again, pane)).as_deref(),
+        Some("ab")
+    );
+    assert_eq!(again.model().nodes.at, None, "a new session begins");
+    assert_eq!(again.model().steps, m.model().steps);
+}
+
+#[test]
+fn the_last_session_is_offered_and_restored_only_when_asked() {
+    let mut m = manager();
+    press(&mut m, "$mod+Return $mod+Return");
+    let stored = m.state();
+    let mut next = manager();
+    assert_eq!(next.offer(stored), Ok(()));
+    assert_eq!(now(next.tree()), "h[]", "nothing is restored by itself");
+    assert_eq!(
+        press(&mut next, "$mod+h"),
+        Vec::new(),
+        "and nothing is saved over it while nothing is open"
+    );
+    assert_eq!(next.command("restore"), Ok(vec![Effect::Save]));
+    assert_eq!(now(next.tree()), "h[1 2*]");
+    assert_eq!(next.message(), Some("Restored the last session"));
+    assert!(next.command("restore").is_ok());
+    assert_eq!(next.message(), Some("Nothing saved yet"));
+    let mut killed = manager();
+    press(&mut killed, "$mod+Return $mod+Shift+q");
+    assert_eq!(killed.restore(next.state()), Ok(()));
+    press(&mut killed, "$mod+u");
+    assert_eq!(
+        killed.message(),
+        Some("Nothing to undo"),
+        "what was closed before a restore belongs to the session it replaced"
+    );
+}
+
+#[test]
+fn a_session_that_cannot_be_restored_stays_offered() {
+    let mut m = manager();
+    press(&mut m, "$mod+Return");
+    let mut stored = m.state();
+    for pane in stored.panes.values_mut() {
+        pane.component = "gauge".to_owned();
+    }
+    let mut next = manager();
+    assert_eq!(next.offer(stored), Ok(()));
+    let Ok(effects) = next.command("restore") else {
+        panic!("restore runs");
+    };
+    assert_eq!(
+        next.message(),
+        Some("Cannot restore: the state names a component that is not here: gauge")
+    );
+    assert!(
+        !effects.contains(&Effect::Save) && next.offered().is_some(),
+        "still offered, and the empty session is not written over it: {effects:?}"
+    );
+    assert_eq!(press(&mut next, "$mod+h"), Vec::new());
+}
+
+#[test]
+fn a_stored_session_that_is_not_one_of_ctm_s_is_refused_whole() {
+    let mut m = manager();
+    press(&mut m, "$mod+Return");
+    let good = m.state();
+    let mut other_version = good.clone();
+    other_version.version = 0;
+    assert_eq!(m.restore(other_version), Err(StateError::Version(0)));
+    let mut no_panes = good.clone();
+    no_panes.panes.clear();
+    assert_eq!(m.restore(no_panes), Err(StateError::Panes));
+    let mut strange = good;
+    for pane in strange.panes.values_mut() {
+        pane.component = "gauge".to_owned();
+    }
+    assert_eq!(
+        m.restore(strange),
+        Err(StateError::Component("gauge".to_owned()))
+    );
+    assert_eq!(now(m.tree()), "h[1*]", "and the session is as it was");
+    assert!(matches!(
+        State::from_json("{ not json"),
+        Err(StateError::Unreadable { line: 1, .. })
+    ));
+}
+
+#[test]
+fn a_note_reads_as_a_sentence_on_the_command_line() {
+    let mut m = manager();
+    press(&mut m, "$mod+Return $mod+Return");
+    for (keys, said) in [
+        ("$mod+l", "No pane right"),
+        ("$mod+Shift+l", "Already at the right edge of the workspace"),
+        ("$mod+Shift+h", "Moved the pane left: swapped"),
+        ("$mod+w", "Layout of the pane's container: tabbed"),
+        ("$mod+e", "Layout of the pane's container: split h"),
+        ("$mod+c", "Folded 2 nodes into tabs"),
+        ("$mod+Shift+c", "Unfolded to a horizontal split"),
+        (
+            "$mod+a",
+            "Focus: container split horizontal (2) · Alt+Shift+a goes back down",
+        ),
+        ("$mod+a", "The workspace: the top of the tree"),
+        ("$mod+Shift+h", "The workspace does not move"),
+        ("$mod+Shift+a", "Focus: Table 2"),
+        (
+            "$mod+Shift+Space",
+            "Floating: Alt+Shift+h/j/k/l moves it · resize mode sizes it · Alt+Space back to the tiling",
+        ),
+        (
+            "$mod+h",
+            "A floating pane: Alt+Space goes back to the tiling",
+        ),
+        ("$mod+Shift+h", "Floating at 18%, 14%"),
+        ("$mod+Space", "Focus: tiling"),
+        ("$mod+v", "Split vertical: the next pane opens below"),
+    ] {
+        press(&mut m, keys);
+        assert_eq!(m.message(), Some(said), "{keys}");
+    }
+    assert_eq!(STATS, "stats");
+    let _ = Note::Even;
+}
+
+#[test]
+fn viterbi_names_the_likeliest_path_of_nodes_for_a_run_of_actions() {
+    let mut m = manager();
+    press(&mut m, "$mod+Return $mod+Return");
+    for _ in 0..4 {
+        press(&mut m, "$mod+h j $mod+l");
+    }
+    assert_eq!(
+        m.decode(&["plain", "focus", "focus"]),
+        ["Table 1", "Table 2", "Table 1"],
+        "a plain key is only ever typed in pane 1; the focus then goes to pane 2 and back"
+    );
+    assert_eq!(m.decode(&[]), Vec::<String>::new());
+}
+
+#[test]
+fn focus_back_and_forward_walk_the_panes_focused_as_vim_s_jump_list() {
+    let mut m = manager();
+    // Three panes, the third focused; then the first.
+    press(&mut m, "$mod+Return $mod+Return $mod+Return $mod+h $mod+h");
+    let first = m.tree().focused();
+    let third = {
+        press(&mut m, "$mod+l $mod+l");
+        m.tree().focused()
+    };
+    press(&mut m, "$mod+h $mod+h");
+    assert_eq!(m.tree().focused(), first);
+    // Back: where it was before, the third; forward: the first again.
+    press(&mut m, "$mod+o");
+    assert_ne!(m.tree().focused(), first, "back a step");
+    press(&mut m, "$mod+o");
+    press(&mut m, "$mod+o");
+    press(&mut m, "$mod+i");
+    press(&mut m, "$mod+i");
+    press(&mut m, "$mod+i");
+    assert_eq!(m.tree().focused(), first, "forward to where it was");
+    press(&mut m, "$mod+i");
+    assert_eq!(m.message(), Some("no later pane"));
+    // A new focus cuts what was ahead.
+    press(&mut m, "$mod+o $mod+o $mod+h");
+    press(&mut m, "$mod+i");
+    assert_eq!(m.message(), Some("no later pane"));
+    let _ = third;
+}

@@ -1,0 +1,614 @@
+//! The chrome, driven by keys: the picker, the command line, the leader,
+//! settings, help, the map and the stats pane.
+
+use ctm::{Effect, Focus, MapNode, PaneId, STATS};
+
+use crate::shape::{now, shape};
+use crate::support::{keys_of, manager, press, screen, type_in};
+
+fn focused(m: &ctm::Manager) -> PaneId {
+    let Some(pane) = m.tree().focused() else {
+        panic!("a pane has the focus");
+    };
+    pane
+}
+
+/// The row the map has selected: the one drawn as selected is the focused
+/// node, so the focused node is what a test reads.
+fn map_names(m: &ctm::Manager) -> Vec<String> {
+    m.map()
+        .into_iter()
+        .map(|row| format!("{}{}", "  ".repeat(row.depth), row.name))
+        .collect()
+}
+
+#[test]
+fn a_session_starts_with_the_picker_and_nothing_open() {
+    let mut m = manager();
+    m.start();
+    assert!(m.overlay_open());
+    assert_eq!(m.chip(), "COMMAND");
+    let shown = screen(&mut m, 80, 24);
+    assert!(
+        shown.contains("Picker") && shown.contains("Launch 2") && !shown.contains("Start"),
+        "no session offered, no Start tab: {shown}"
+    );
+    assert_eq!(m.model().steps, 0, "opening it is not a step");
+    press(&mut m, "Return");
+    assert_eq!(
+        now(m.tree()),
+        "h[1*]",
+        "the Launch tab's first entry opens a table"
+    );
+    assert!(!m.overlay_open());
+}
+
+#[test]
+fn the_picker_offers_the_last_session_first() {
+    let mut before = manager();
+    press(&mut before, "$mod+Return $mod+Return");
+    let mut m = manager();
+    assert_eq!(m.offer(before.state()), Ok(()));
+    m.start();
+    let shown = screen(&mut m, 80, 24);
+    assert!(
+        shown.contains("restore the last session") && shown.contains("2 panes"),
+        "{shown}"
+    );
+    assert!(press(&mut m, "Return").contains(&Effect::Save));
+    assert_eq!(now(m.tree()), "h[1 2*]");
+}
+
+#[test]
+fn the_picker_finds_in_every_tab_and_shows_the_first_tab_with_a_match() {
+    let mut m = manager();
+    press(&mut m, "$mod+Return $mod+Return $mod+2 $mod+Return $mod+d");
+    type_in(&mut m, "table 1");
+    let shown = screen(&mut m, 80, 24);
+    assert!(
+        shown.contains("Open 1") && shown.contains("Launch 0"),
+        "{shown}"
+    );
+    assert!(
+        shown.contains("workspace 1"),
+        "the Open tab is showing: {shown}"
+    );
+    press(&mut m, "Return");
+    assert_eq!(
+        (m.tree().current(), now(m.tree())),
+        (1, "h[1* 2]".to_owned()),
+        "it goes to the pane"
+    );
+    press(&mut m, "$mod+d Tab");
+    type_in(&mut m, "kil");
+    press(&mut m, "Return");
+    assert_eq!(now(m.tree()), "h[2*]", "the Commands tab ran kill");
+    press(&mut m, "$mod+d Escape");
+    assert_eq!(now(m.tree()), "h[2*]");
+}
+
+#[test]
+fn the_picker_matches_names_only() {
+    let mut m = manager();
+    press(&mut m, "$mod+Return $mod+d");
+    type_in(&mut m, "workspace 1");
+    let shown = screen(&mut m, 80, 24);
+    assert!(
+        shown.contains("Nothing matches"),
+        "the pane's note says workspace 1, but a note is not a name: {shown}"
+    );
+}
+
+#[test]
+fn the_command_line_runs_what_is_typed() {
+    let mut m = manager();
+    press(&mut m, "$mod+Return $mod+Return colon");
+    assert!(m.overlay_open());
+    type_in(&mut m, "kill");
+    press(&mut m, "Return");
+    assert_eq!(now(m.tree()), "h[1*]");
+    press(&mut m, "colon");
+    type_in(&mut m, "workspace 3");
+    assert!(
+        screen(&mut m, 80, 24).contains("workspace 3"),
+        "a whole command is offered though no list has it"
+    );
+    press(&mut m, "Return");
+    assert_eq!(m.tree().current(), 3);
+    press(&mut m, "colon");
+    type_in(&mut m, "zzz");
+    press(&mut m, "Return");
+    assert_eq!(m.message(), Some("No command “zzz”"));
+    press(&mut m, "colon BackSpace");
+    assert!(!m.overlay_open(), "Backspace on an empty line leaves it");
+}
+
+#[test]
+fn with_nothing_typed_the_command_line_lists_what_usually_comes_next_first() {
+    let mut m = manager();
+    press(&mut m, "$mod+Return $mod+Return");
+    for _ in 0..3 {
+        press(&mut m, "$mod+w $mod+e");
+    }
+    press(&mut m, "$mod+w colon");
+    let shown = screen(&mut m, 100, 24);
+    let Some(first) = shown.lines().find(|line| line.contains("% next")) else {
+        panic!("a likely command is listed: {shown}");
+    };
+    assert!(
+        first.contains("layout toggle split") && first.contains("100% next"),
+        "{first}"
+    );
+    press(&mut m, "Return");
+    assert_eq!(
+        m.message(),
+        Some("Layout of the pane's container: split h"),
+        "Enter runs the first"
+    );
+}
+
+#[test]
+fn the_leader_reads_its_keys_and_says_when_one_is_not_bound() {
+    let mut m = manager();
+    // With a pane focused its keys come first; Shift+Tab, the app's.
+    press(&mut m, "$mod+Return Space");
+    assert!(screen(&mut m, 80, 24).contains("[Actions] App · Tab"));
+    press(&mut m, "Shift+Tab");
+    let shown = screen(&mut m, 80, 24);
+    assert!(
+        shown.contains("[App]") && shown.contains("+find") && shown.contains("s stats"),
+        "{shown}"
+    );
+    press(&mut m, "f");
+    assert!(screen(&mut m, 80, 24).contains("SPC f"));
+    press(&mut m, "o");
+    assert!(
+        screen(&mut m, 80, 24).contains("Open 1"),
+        "Space f o is the picker's Open tab"
+    );
+    // On the App tab, a key the leader has not.
+    press(&mut m, "Escape Space Shift+Tab z");
+    assert_eq!(m.message(), Some("SPC z: not bound"));
+    assert!(!m.overlay_open());
+    press(&mut m, "Space BackSpace");
+    assert!(!m.overlay_open());
+    assert_eq!(
+        m.model().keys.following("Space f"),
+        [("Space f o".to_owned(), 1.0)]
+    );
+    assert_eq!(
+        keys_of(&m, focused(&m)),
+        "",
+        "none of it reached the component"
+    );
+}
+
+#[test]
+fn the_leader_lists_the_likeliest_next_key_first() {
+    let mut m = manager();
+    press(&mut m, "$mod+Return");
+    let order = |m: &mut ctm::Manager| {
+        press(m, "Space Shift+Tab");
+        let shown = screen(m, 80, 24);
+        press(m, "Escape");
+        (shown.find("s stats"), shown.find("? help"))
+    };
+    let (stats, help) = order(&mut m);
+    assert!(help < stats, "in the config's order at first");
+    for _ in 0..2 {
+        press(&mut m, "Space s $mod+Space");
+    }
+    let (stats, help) = order(&mut m);
+    assert!(stats < help, "s has followed Space each time");
+}
+
+#[test]
+fn settings_change_the_focused_container_s_layout_label_and_size() {
+    let mut m = manager();
+    press(&mut m, "$mod+Return $mod+v $mod+Return $mod+a $mod+comma");
+    let shown = screen(&mut m, 120, 24);
+    assert!(
+        shown.contains("Settings · [Node]  Colours · container split vertical (2)"),
+        "{shown}"
+    );
+    press(&mut m, "Return");
+    assert_eq!(
+        now(m.tree()),
+        "^t[1 2*]",
+        "Enter on layout takes the next one"
+    );
+    press(&mut m, "j Return");
+    type_in(&mut m, "desk");
+    press(&mut m, "Return j + + Escape");
+    let Some(Focus::Node(root)) = m.tree().scope() else {
+        panic!("the container is still the focused node");
+    };
+    assert_eq!(m.container_name(root), "desk tabbed (2)");
+    assert_eq!(m.tree().node(root).map(|node| node.weight), Some(1.5));
+}
+
+#[test]
+fn label_opens_the_settings_on_the_label_with_what_it_is_now() {
+    let mut m = manager();
+    press(&mut m, "$mod+Return $mod+n");
+    type_in(&mut m, "the wire");
+    press(&mut m, "Return Escape");
+    assert_eq!(m.pane_name(focused(&m)), "the wire");
+    press(&mut m, "$mod+n");
+    assert!(screen(&mut m, 80, 24).contains("label: the wire"));
+    press(
+        &mut m,
+        "BackSpace BackSpace BackSpace BackSpace BackSpace Return Escape",
+    );
+    assert_eq!(m.pane_name(focused(&m)), "the");
+    press(&mut m, "$mod+n Ctrl+u Return Escape");
+    assert_eq!(
+        m.pane_name(focused(&m)),
+        "Table 1",
+        "an empty label takes the name away"
+    );
+    let mut empty = manager();
+    press(&mut empty, "$mod+comma");
+    assert_eq!(empty.message(), Some("Nothing to configure"));
+}
+
+#[test]
+fn help_lists_the_keys_of_the_config_the_leader_and_the_component() {
+    let mut m = manager();
+    press(&mut m, "$mod+Return ?");
+    let shown = screen(&mut m, 120, 40);
+    assert!(
+        shown.contains("[This pane]") && shown.contains("go to that row"),
+        "help opens on the pane's keys: {shown}"
+    );
+    // One tab on: This pane, Tree (Motions and Marks, with nothing in
+    // them for this pane, are left out).
+    press(&mut m, "Tab");
+    let shown = screen(&mut m, 120, 40);
+    assert!(
+        shown.contains("Help · default") && shown.contains("Alt+h") && shown.contains("focus left"),
+        "{shown}"
+    );
+    let Some(top) = shown
+        .lines()
+        .position(|line| line.contains("Help · default"))
+    else {
+        panic!("{shown}");
+    };
+    let Some(left) = shown
+        .lines()
+        .nth(top)
+        .and_then(|line| line.chars().position(|c| c == '┌'))
+    else {
+        panic!("{shown}");
+    };
+    assert_eq!(
+        (top, left),
+        (4, 30),
+        "a tenth of the 38 rows of tiling above, a quarter of 120 columns to the left: {shown}"
+    );
+    press(&mut m, "Escape");
+    assert!(!m.overlay_open());
+    let rows = m.help();
+    let has = |place: &str, keys: &str, does: &str| {
+        rows.iter()
+            .any(|row| row.place == place && row.keys == keys && row.does == does)
+    };
+    assert!(has("default", ":", "pane-cmdline"));
+    assert!(has("leader", "Space :", "cmdline"));
+    assert!(has("any mode", "Alt+Shift+q", "kill"));
+    assert!(has("leader", "Space f o", "picker open"));
+    assert!(has("Table · NORMAL", "3", "go to that row"));
+    press(&mut m, "$mod+m");
+    assert!(
+        m.help()
+            .iter()
+            .any(|row| row.place == "move" && row.keys == "h" && row.does == "move left")
+    );
+}
+
+/// Workspace 1 holds `h[1 v[2 3]]`, workspace 2 pane 4, which has the
+/// focus.
+fn two_workspaces() -> ctm::Manager {
+    let mut m = manager();
+    press(
+        &mut m,
+        "$mod+Return $mod+Return $mod+v $mod+Return $mod+2 $mod+Return",
+    );
+    m
+}
+
+#[test]
+fn the_map_lists_every_workspace_s_tree() {
+    let mut m = two_workspaces();
+    press(&mut m, "$mod+Shift+Space $mod+1");
+    assert_eq!(
+        map_names(&m),
+        [
+            "workspace 1",
+            "  Table 1",
+            "  container",
+            "    Table 2",
+            "    Table 3",
+            "workspace 2",
+            "  floating Table 4"
+        ]
+    );
+    let whats: Vec<String> = m.map().into_iter().map(|row| row.what).collect();
+    assert_eq!(whats[0], "split horizontal · 2");
+    assert_eq!(whats[6], "pane · table · floating");
+    press(&mut m, "$mod+g");
+    let shown = screen(&mut m, 90, 30);
+    assert!(
+        shown.contains("Map · every workspace") && shown.contains("└ Table 3"),
+        "{shown}"
+    );
+    assert!(shown.contains("◂ focused"));
+}
+
+#[test]
+fn the_node_selected_in_the_map_is_the_focused_node_on_screen() {
+    let mut m = two_workspaces();
+    let steps = m.model().steps;
+    press(&mut m, "$mod+g");
+    assert_eq!(
+        (m.tree().current(), now(m.tree())),
+        (2, "h[4*]".to_owned()),
+        "it opens on the focused node"
+    );
+    press(&mut m, "Up");
+    assert_eq!(now(m.tree()), "^h[4*]", "the workspace's root, as a unit");
+    press(&mut m, "Up Up");
+    assert_eq!(
+        (m.tree().current(), now(m.tree())),
+        (1, "h[1 v[2* 3]]".to_owned()),
+        "the screen follows"
+    );
+    press(&mut m, "Up");
+    assert_eq!(
+        now(m.tree()),
+        "h[1 ^v[2* 3]]",
+        "a container is focused as one"
+    );
+    assert_eq!(
+        m.model().steps,
+        steps + 1,
+        "only opening the map was a step"
+    );
+    press(&mut m, "Escape");
+    assert_eq!(
+        (m.tree().current(), now(m.tree())),
+        (2, "h[4*]".to_owned()),
+        "Escape puts the focus back"
+    );
+    assert_eq!(m.model().steps, steps + 1);
+}
+
+#[test]
+fn enter_in_the_map_stays_on_the_node_and_remembers_where_it_came_from() {
+    let mut m = two_workspaces();
+    let steps = m.model().steps;
+    press(&mut m, "$mod+g Up Up Up Return");
+    assert_eq!(
+        (m.tree().current(), now(m.tree())),
+        (1, "h[1 v[2* 3]]".to_owned())
+    );
+    assert_eq!(m.tree().previous(), Some(2));
+    assert_eq!(
+        m.model().steps,
+        steps + 2,
+        "one step: from where the map opened to where it closed"
+    );
+    assert!(m.command("workspace back_and_forth").is_ok());
+    assert_eq!(m.tree().current(), 2);
+}
+
+#[test]
+fn typing_in_the_map_finds_a_node_on_any_workspace_and_focuses_it() {
+    let mut m = two_workspaces();
+    press(&mut m, "$mod+g");
+    type_in(&mut m, "tab 3");
+    assert_eq!(
+        (m.tree().current(), now(m.tree())),
+        (1, "h[1 v[2 3*]]".to_owned())
+    );
+    let shown = screen(&mut m, 90, 30);
+    assert!(
+        shown.contains("pane · table · workspace 1"),
+        "a match says where it is: {shown}"
+    );
+    press(&mut m, "Ctrl+u");
+    assert_eq!(
+        now(m.tree()),
+        "^h[1 v[2 3*]]",
+        "with nothing typed the first row is selected"
+    );
+    type_in(&mut m, "zzz");
+    assert!(screen(&mut m, 90, 30).contains("Nothing matches"));
+    assert_eq!(
+        now(m.tree()),
+        "^h[1 v[2 3*]]",
+        "with nothing to select the focus stays"
+    );
+}
+
+#[test]
+fn the_selected_node_moves_from_the_map_by_the_same_keys_and_rules() {
+    let mut m = two_workspaces();
+    press(&mut m, "$mod+g");
+    type_in(&mut m, "tab 3");
+    press(&mut m, "$mod+Shift+h");
+    assert_eq!(
+        now(m.tree()),
+        "h[1 3* 2]",
+        "out of its container, and the container of one dissolves"
+    );
+    assert!(m.overlay_open(), "the map stays open");
+    let shown = screen(&mut m, 90, 30);
+    assert!(
+        shown.contains("Moved the pane left out of its container"),
+        "{shown}"
+    );
+    press(&mut m, "$mod+Shift+2");
+    assert_eq!(
+        shape(m.tree(), 2),
+        "h[4 3*]",
+        "sent to workspace 2, and still the selected node"
+    );
+    assert_eq!(m.tree().current(), 2);
+    press(&mut m, "Escape");
+    assert_eq!(
+        now(m.tree()),
+        "h[4 3*]",
+        "Escape after a move stays where the move left it"
+    );
+    assert_eq!(
+        m.model().commands.following("move left"),
+        [("move container to workspace 2".to_owned(), 1.0)]
+    );
+}
+
+#[test]
+fn an_empty_workspace_the_map_opened_on_stays_listed_until_the_map_closes() {
+    let mut m = two_workspaces();
+    press(&mut m, "$mod+3 $mod+g");
+    assert!(map_names(&m).contains(&"workspace 3".to_owned()));
+    press(&mut m, "Up");
+    assert_eq!(m.tree().current(), 2);
+    assert!(
+        map_names(&m).contains(&"workspace 3".to_owned()),
+        "though it is empty and no longer showing"
+    );
+    assert!(matches!(
+        m.map().first().map(|row| row.node),
+        Some(MapNode::Node(_))
+    ));
+    press(&mut m, "Return");
+    assert!(
+        m.tree().workspace(3).is_none(),
+        "and goes once the map has closed"
+    );
+}
+
+#[test]
+fn stats_opens_the_model_in_a_floating_pane_or_goes_to_the_one_open() {
+    let mut m = manager();
+    press(
+        &mut m,
+        "$mod+Return $mod+Return $mod+h $mod+l $mod+h Space s",
+    );
+    assert_eq!(now(m.tree()), "h[1 2] ~3*");
+    assert_eq!(m.pane_component(focused(&m)), Some(STATS));
+    assert_eq!(m.pane_name(focused(&m)), "Stats 3");
+    let stats = m.stats();
+    assert_eq!(
+        stats[0].from.as_deref(),
+        Some("Table 1"),
+        "it reports on the pane under it, not on itself"
+    );
+    let shown = screen(&mut m, 100, 30);
+    assert!(
+        shown.contains("NODES") && shown.contains("next from Table 1") && shown.contains("KEYS"),
+        "{shown}"
+    );
+    assert!(
+        shown.contains("Alt+h"),
+        "keys are named with the real modifier: {shown}"
+    );
+    press(&mut m, "$mod+Space");
+    assert!(m.command("stats").is_ok());
+    assert_eq!(now(m.tree()), "h[1 2] ~3*", "the one open gets the focus");
+    assert_eq!(m.message(), Some("Stats"));
+    press(&mut m, "$mod+Shift+Space");
+    assert_eq!(
+        now(m.tree()),
+        "h[1 3* 2]",
+        "it is a pane like any other: tiled"
+    );
+    let mut again = manager();
+    assert_eq!(again.restore(m.state()), Ok(()));
+    assert_eq!(
+        again.pane_component(focused(&again)),
+        Some(STATS),
+        "and restored with the layout"
+    );
+    press(&mut again, "$mod+Shift+q");
+    assert_eq!(now(again.tree()), "h[1 2*]");
+}
+
+#[test]
+fn the_picker_does_not_offer_the_stats_component_to_launch() {
+    let mut m = manager();
+    press(&mut m, "$mod+d");
+    let shown = screen(&mut m, 80, 24);
+    assert!(
+        shown.contains("Launch 2") && !shown.contains("Stats"),
+        "table and chart only: {shown}"
+    );
+}
+
+#[test]
+fn the_mod_key_that_exits_leaves_from_inside_any_overlay() {
+    for open in [
+        "",
+        "$mod+Return $mod+d",
+        "$mod+Return $mod+g",
+        "$mod+Return colon",
+        "$mod+Return Space",
+        "$mod+Return ?",
+    ] {
+        let mut m = manager();
+        m.start();
+        press(&mut m, open);
+        assert!(m.overlay_open(), "{open:?} leaves an overlay open");
+        assert!(
+            press(&mut m, "$mod+Shift+e").contains(&Effect::Exit),
+            "from {open:?}"
+        );
+    }
+    let mut prefixed = crate::support::manager_with("set $mod Ctrl+a\n");
+    prefixed.start();
+    assert!(
+        press(&mut prefixed, "Ctrl+a Shift+e").contains(&Effect::Exit),
+        "with a prefix too"
+    );
+    let mut typing = manager();
+    typing.start();
+    press(&mut typing, "Shift+e");
+    assert!(
+        typing.overlay_open(),
+        "without $mod it is a letter typed into the picker"
+    );
+}
+
+#[test]
+fn the_leader_has_the_layouts_and_the_tree_s_modes() {
+    let mut m = manager();
+    press(&mut m, "$mod+Return $mod+Return Space l");
+    let shown = screen(&mut m, 80, 24);
+    assert!(
+        shown.contains("split v") && shown.contains("layout tabbed"),
+        "{shown}"
+    );
+    press(&mut m, "v");
+    press(&mut m, "Space l e");
+    assert_eq!(m.mode(), "default");
+    press(&mut m, "Space m r");
+    assert_eq!(m.mode(), "resize");
+}
+
+#[test]
+fn esc_in_normal_goes_up_a_level_and_enter_comes_back_down() {
+    let mut m = manager();
+    press(&mut m, "$mod+Return $mod+Return");
+    let pane = m.tree().focused();
+    assert!(m.tree().scoped_container().is_none());
+    press(&mut m, "Escape");
+    assert!(m.tree().scoped_container().is_some(), "up: the container");
+    press(&mut m, "Return");
+    assert!(m.tree().scoped_container().is_none(), "down: the pane");
+    assert_eq!(m.tree().focused(), pane);
+    // A pane's own Esc wins: out of INPUT, not up.
+    press(&mut m, "i Escape");
+    assert!(m.tree().scoped_container().is_none());
+}

@@ -1,0 +1,20 @@
+---
+source: crates/ctm-app/tests/gallery.rs
+expression: drawn(name)
+---
+≡  1  -- NORMAL -- ws 1 split h › progress 1                    panes 1
+≡ progress ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓
+Exporting ███████████▌░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░ 25% · 10 of 40┃
+Indexing  █████████████████████████████████░░░░░░░░░░░ 75% · 450 of 600┃
+                                                                       ┃
+                                                                       ┃
+                                                                       ┃
+                                                                       ┃
+                                                                       ┃
+                                                                       ┃
+                                                                       ┃
+                                                                       ┃
+                                                                       ┃
+                                                                       ┃
+                                                                       ╿
+ New pane: progress

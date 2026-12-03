@@ -1,0 +1,34 @@
+//! The integration tests of ctm, as one test binary.
+//!
+//! Each module below is a file under `tests/it/`; a module path narrows a
+//! run to one of them:
+//!
+//! ```text
+//! cargo test -p ctm --test it moves::
+//! ```
+//!
+//! A test that needs a process of its own (it sets an environment
+//! variable, changes the working directory, or installs something
+//! process-wide that the others must not see) stays a file of its own
+//! under `tests/`, and is listed here with why. There are none.
+
+mod chrome;
+mod items;
+mod kept;
+mod layers;
+mod manager;
+mod modes;
+mod mouse;
+mod moves;
+mod persist;
+mod props;
+mod raw;
+mod regress_chrome;
+mod regress_config;
+mod regress_core;
+mod regress_manager;
+mod screen;
+mod shape;
+mod support;
+mod timemode;
+mod tree;

@@ -1,0 +1,514 @@
+//! A list view: rows of cells under headings, a cursor on a row and a
+//! column, sorted by a column, scrolled to keep the cursor in sight.
+//!
+//! [`ListModel`] is the model: pure, tested without a terminal. Its
+//! columns are as wide as their widest cell (at most [`WIDEST`]); those
+//! that do not fit the width are left out at the right. [`ListView`]
+//! draws it in ctm's theme; [`List`] is it as a part of a pane, with its
+//! keys: `j` `k` rows, `g` `G` the first and the last, `h` `l` columns,
+//! `s` sorts by the cursor's column (up, down, off); its columns are
+//! items (`$mod+h` / `$mod+l` along them, `$mod+Shift+h` / `l` move one).
+//!
+//! ```
+//! use ctm::Theme;
+//! use ctm_widgets::list::{ListModel, ListView};
+//! use ratatui::{buffer::Buffer, layout::Rect, widgets::Widget};
+//!
+//! let mut list = ListModel::new(vec!["name".to_owned(), "born".to_owned()]);
+//! list.set_rows(vec![
+//!     ("ada".to_owned(), vec!["Ada Okafor".to_owned(), "1952".to_owned()]),
+//!     ("bo".to_owned(), vec!["Bo Lindqvist".to_owned(), "1968".to_owned()]),
+//! ]);
+//! let theme = Theme::default();
+//! let mut buf = Buffer::empty(Rect::new(0, 0, 40, 4));
+//! ListView::new(&list, &theme).render(buf.area, &mut buf);
+//! let text: String = buf.content().iter().map(|cell| cell.symbol()).collect();
+//! assert!(text.contains("NAME") && text.contains("Bo Lindqvist"));
+//! ```
+
+use std::cmp::Ordering;
+
+use ratatui::buffer::Buffer;
+use ratatui::layout::Rect;
+use ratatui::style::{Modifier, Style};
+use ratatui::widgets::Widget;
+use unicode_width::UnicodeWidthStr;
+
+use ctm::Theme;
+
+/// The widest a column is drawn.
+pub const WIDEST: usize = 40;
+
+/// The gap between two columns.
+const GAP: usize = 2;
+
+/// The least room a column cut to fit is drawn in.
+const MIN_CUT: usize = 8;
+
+/// One row: its key (what it is, to open) and its cells, a column each.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Row {
+    /// Its key.
+    pub key: String,
+    /// Its cells, in the headings' order.
+    pub cells: Vec<String>,
+}
+
+/// A list's model: its headings, its rows, its cursor and its sort.
+#[derive(Debug, Clone, Default)]
+pub struct ListModel {
+    headings: Vec<String>,
+    /// The columns' order as shown, by their place in the headings.
+    columns: Vec<usize>,
+    rows: Vec<Row>,
+    /// The rows in the order shown, by their place.
+    order: Vec<usize>,
+    /// The row the cursor is on, in the order shown.
+    cursor: usize,
+    /// The column the cursor is on, in the order shown.
+    column: usize,
+    /// The first row in sight.
+    top: usize,
+    /// The column sorted by (its place in the headings), descending or
+    /// not.
+    sort: Option<(usize, bool)>,
+}
+
+impl ListModel {
+    /// No rows yet, under `headings`.
+    #[must_use]
+    pub fn new(headings: Vec<String>) -> Self {
+        let columns = (0..headings.len()).collect();
+        Self {
+            headings,
+            columns,
+            ..Self::default()
+        }
+    }
+
+    /// Its rows (key, cells), the cursor kept on the same row.
+    pub fn set_rows(&mut self, rows: Vec<(String, Vec<String>)>) {
+        let kept = self.selected().map(|row| row.key.clone());
+        self.rows = rows
+            .into_iter()
+            .map(|(key, cells)| Row { key, cells })
+            .collect();
+        self.sorted();
+        self.cursor = kept
+            .and_then(|key| self.order.iter().position(|at| self.rows[*at].key == key))
+            .unwrap_or(0)
+            .min(self.order.len().saturating_sub(1));
+    }
+
+    /// The row the cursor is on.
+    #[must_use]
+    pub fn selected(&self) -> Option<&Row> {
+        self.rows.get(*self.order.get(self.cursor)?)
+    }
+
+    /// The heading of the column the cursor is on.
+    #[must_use]
+    pub fn column_name(&self) -> Option<&str> {
+        let at = *self.columns.get(self.column)?;
+        self.headings.get(at).map(String::as_str)
+    }
+
+    /// The rows put in the sort's order.
+    fn sorted(&mut self) {
+        self.order = (0..self.rows.len()).collect();
+        if let Some((column, down)) = self.sort {
+            let cell = |at: usize| self.rows[at].cells.get(column).map_or("", String::as_str);
+            self.order.sort_by(|a, b| {
+                let order = compare(cell(*a), cell(*b));
+                if down { order.reverse() } else { order }
+            });
+        }
+    }
+
+    /// The cursor `by` rows down (up, negative), held to the rows.
+    pub fn step(&mut self, by: isize) {
+        let last = self.order.len().saturating_sub(1);
+        self.cursor = self.cursor.saturating_add_signed(by).min(last);
+    }
+
+    /// The cursor to the first row (`first`) or the last.
+    pub const fn to_end(&mut self, first: bool) {
+        self.cursor = if first {
+            0
+        } else {
+            self.order.len().saturating_sub(1)
+        };
+    }
+
+    /// The cursor a column left (or right): whether there was one.
+    pub fn step_column(&mut self, right: bool) -> bool {
+        let next = if right {
+            Some(self.column + 1).filter(|next| *next < self.columns.len())
+        } else {
+            self.column.checked_sub(1)
+        };
+        next.is_some_and(|next| {
+            self.column = next;
+            true
+        })
+    }
+
+    /// The cursor's column moved a place left (or right): whether it
+    /// moved.
+    pub fn move_column(&mut self, right: bool) -> bool {
+        let next = if right {
+            Some(self.column + 1).filter(|next| *next < self.columns.len())
+        } else {
+            self.column.checked_sub(1)
+        };
+        next.is_some_and(|next| {
+            self.columns.swap(self.column, next);
+            self.column = next;
+            true
+        })
+    }
+
+    /// Sorted by the cursor's column: up, then down, then not.
+    pub fn sort_step(&mut self) {
+        let Some(column) = self.columns.get(self.column).copied() else {
+            return;
+        };
+        self.sort = match self.sort {
+            Some((at, false)) if at == column => Some((column, true)),
+            Some((at, true)) if at == column => None,
+            _ => Some((column, false)),
+        };
+        let kept = self.selected().map(|row| row.key.clone());
+        self.sorted();
+        if let Some(key) = kept {
+            self.cursor = self
+                .order
+                .iter()
+                .position(|at| self.rows[*at].key == key)
+                .unwrap_or(0);
+        }
+    }
+
+    /// Each shown column (its place in the headings) and its width, as
+    /// many as fit `width`.
+    #[must_use]
+    pub fn fitted(&self, width: usize) -> Vec<(usize, usize)> {
+        let mut fitted = Vec::new();
+        let mut used = 0;
+        for &column in &self.columns {
+            let wide = self
+                .rows
+                .iter()
+                .filter_map(|row| row.cells.get(column))
+                .map(|cell| cell.width())
+                .chain([self.headings[column].width() + 2])
+                .max()
+                .unwrap_or(0)
+                .min(WIDEST);
+            let gap = if fitted.is_empty() { 0 } else { GAP };
+            if used + gap + wide > width && !fitted.is_empty() {
+                // The room left, when there is enough of it: the column
+                // cut to it.
+                let left = width.saturating_sub(used + gap);
+                if left >= MIN_CUT {
+                    fitted.push((column, left));
+                }
+                break;
+            }
+            used += gap + wide;
+            fitted.push((column, wide));
+        }
+        fitted
+    }
+
+    /// The first row in sight for a view of `rows` rows, the cursor kept
+    /// in it.
+    pub fn keep_in_sight(&mut self, rows: usize) -> usize {
+        let rows = rows.max(1);
+        if self.cursor < self.top {
+            self.top = self.cursor;
+        } else if self.cursor >= self.top + rows {
+            self.top = self.cursor + 1 - rows;
+        }
+        self.top
+    }
+}
+
+/// Two cells compared: as numbers when both read as one, else as text,
+/// case folded.
+fn compare(a: &str, b: &str) -> Ordering {
+    match (a.trim().parse::<f64>(), b.trim().parse::<f64>()) {
+        (Ok(a), Ok(b)) => a.partial_cmp(&b).unwrap_or(Ordering::Equal),
+        _ => a.to_lowercase().cmp(&b.to_lowercase()),
+    }
+}
+
+/// A [`ListModel`] drawn in ctm's theme: its headings (the sort's arrow
+/// beside its column), then its rows from the first in sight, the
+/// cursor's reversed when it is focused.
+pub struct ListView<'a> {
+    list: &'a ListModel,
+    theme: &'a Theme,
+    focused: bool,
+}
+
+impl<'a> ListView<'a> {
+    /// `list`, drawn in `theme`, its cursor shown.
+    #[must_use]
+    pub const fn new(list: &'a ListModel, theme: &'a Theme) -> Self {
+        Self {
+            list,
+            theme,
+            focused: true,
+        }
+    }
+
+    /// Its cursor shown (`focused`), or not.
+    #[must_use]
+    pub const fn focused(mut self, focused: bool) -> Self {
+        self.focused = focused;
+        self
+    }
+}
+
+impl Widget for ListView<'_> {
+    fn render(self, area: Rect, buf: &mut Buffer) {
+        if area.is_empty() {
+            return;
+        }
+        let list = self.list;
+        let fitted = list.fitted(usize::from(area.width));
+        let heading = Style::default()
+            .fg(self.theme.heading)
+            .add_modifier(Modifier::BOLD);
+        let mut x = area.x;
+        for (column, wide) in &fitted {
+            let arrow = match list.sort {
+                Some((at, false)) if at == *column => " ▲",
+                Some((at, true)) if at == *column => " ▼",
+                _ => "",
+            };
+            let text = format!("{}{arrow}", list.headings[*column].to_uppercase());
+            let mut style = heading;
+            if self.focused && list.columns.get(list.column) == Some(column) {
+                style = style.add_modifier(Modifier::UNDERLINED);
+            }
+            let room = usize::from(area.right().saturating_sub(x));
+            buf.set_stringn(x, area.y, text, (*wide).min(room), style);
+            x = x.saturating_add(u16::try_from(wide + GAP).unwrap_or(u16::MAX));
+        }
+        let rows = usize::from(area.height.saturating_sub(1));
+        let top = list.top.min(list.order.len());
+        for (line, &at) in list.order.iter().enumerate().skip(top).take(rows) {
+            let y = area.y + 1 + u16::try_from(line - top).unwrap_or(0);
+            let row = &list.rows[at];
+            let style = if self.focused && line == list.cursor {
+                Style::default()
+                    .fg(self.theme.text)
+                    .add_modifier(Modifier::REVERSED)
+            } else {
+                Style::default().fg(self.theme.text)
+            };
+            buf.set_style(Rect::new(area.x, y, area.width, 1), style);
+            let mut x = area.x;
+            for (column, wide) in &fitted {
+                let cell = row.cells.get(*column).map_or("", String::as_str);
+                let room = usize::from(area.right().saturating_sub(x));
+                buf.set_stringn(x, y, ctm::text::fit(cell, *wide), (*wide).min(room), style);
+                x = x.saturating_add(u16::try_from(wide + GAP).unwrap_or(u16::MAX));
+            }
+        }
+    }
+}
+
+/// A list as a part of a pane (a ctm widget), with its keys.
+pub struct List<A: ctm::App = ctm::NoApp> {
+    model: ListModel,
+    theme: Theme,
+    actions: std::rc::Rc<ctm::actions::Actions<Self, A>>,
+}
+
+impl<A: ctm::App> List<A> {
+    /// `model`, drawn in `theme`.
+    #[must_use]
+    pub fn new(model: ListModel, theme: Theme) -> Self {
+        Self {
+            model,
+            theme,
+            actions: std::rc::Rc::new(Self::actions()),
+        }
+    }
+
+    /// Its model.
+    #[must_use]
+    pub const fn model(&self) -> &ListModel {
+        &self.model
+    }
+
+    /// Its model, to change (its rows).
+    pub const fn model_mut(&mut self) -> &mut ListModel {
+        &mut self.model
+    }
+
+    fn actions() -> ctm::actions::Actions<Self, A> {
+        use ctm::Bind;
+        ctm::actions::Actions::new("list")
+            .mode(ctm::ModeMap::new("normal", "NORMAL").counts())
+            .bind(Bind::motion("j", "row-down", "the row below"), Self::rows)
+            .bind(Bind::motion("k", "row-up", "the row above"), Self::rows)
+            .bind(Bind::motion("g", "first", "the first row"), Self::rows)
+            .bind(Bind::motion("G", "last", "the last row"), Self::rows)
+            .bind(
+                Bind::motion("h", "column-left", "the column left"),
+                Self::columns,
+            )
+            .bind(
+                Bind::motion("l", "column-right", "the column right"),
+                Self::columns,
+            )
+            .bind(
+                Bind::act("s", "sort", "sort by this column: up, down, off"),
+                Self::sort,
+            )
+    }
+
+    fn rows(&mut self, act: &ctm::Act, _pane: &mut ctm::PaneCtx<'_>) -> ctm::Outcome<A> {
+        let times = isize::try_from(act.count.unwrap_or(1)).unwrap_or(1);
+        match act.action.as_str() {
+            "row-down" => self.model.step(times),
+            "row-up" => self.model.step(-times),
+            "first" => self.model.to_end(true),
+            _ => self.model.to_end(false),
+        }
+        ctm::Outcome::Handled
+    }
+
+    fn columns(&mut self, act: &ctm::Act, _pane: &mut ctm::PaneCtx<'_>) -> ctm::Outcome<A> {
+        self.model.step_column(act.action == "column-right");
+        ctm::Outcome::Handled
+    }
+
+    fn sort(&mut self, _act: &ctm::Act, _pane: &mut ctm::PaneCtx<'_>) -> ctm::Outcome<A> {
+        self.model.sort_step();
+        ctm::Outcome::Handled
+    }
+}
+
+impl<A: ctm::App> ctm::widget::Widget<A> for List<A> {
+    fn render(&mut self, area: Rect, buf: &mut Buffer, view: &ctm::PaneView<'_>) {
+        self.model
+            .keep_in_sight(usize::from(area.height.saturating_sub(1)));
+        ListView::new(&self.model, &self.theme)
+            .focused(view.focused)
+            .render(area, buf);
+    }
+
+    fn keymaps(&self) -> ctm::Keymaps {
+        self.actions.keymaps()
+    }
+
+    fn act(&mut self, act: &ctm::Act, pane: &mut ctm::PaneCtx<'_>) -> ctm::Outcome<A> {
+        let actions = std::rc::Rc::clone(&self.actions);
+        actions.run(self, act, pane)
+    }
+
+    fn has_items(&self) -> bool {
+        !self.model.columns.is_empty()
+    }
+
+    fn focus_item(&mut self, direction: ctm::Direction) -> bool {
+        match direction {
+            ctm::Direction::Left | ctm::Direction::Right => {
+                self.model.step_column(direction == ctm::Direction::Right)
+            }
+            ctm::Direction::Up | ctm::Direction::Down => false,
+        }
+    }
+
+    fn enter_items(&mut self, from: ctm::Direction) {
+        if from == ctm::Direction::Left {
+            self.model.column = 0;
+        } else if from == ctm::Direction::Right {
+            self.model.column = self.model.columns.len().saturating_sub(1);
+        }
+    }
+
+    fn move_item(&mut self, direction: ctm::Direction) -> bool {
+        match direction {
+            ctm::Direction::Left | ctm::Direction::Right => {
+                self.model.move_column(direction == ctm::Direction::Right)
+            }
+            ctm::Direction::Up | ctm::Direction::Down => false,
+        }
+    }
+
+    fn item_name(&self) -> Option<String> {
+        self.model.column_name().map(str::to_uppercase)
+    }
+
+    fn status(&self) -> Option<String> {
+        Some(format!("{} rows", self.model.rows.len()))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn people() -> ListModel {
+        let mut list = ListModel::new(vec!["name".to_owned(), "born".to_owned()]);
+        list.set_rows(vec![
+            (
+                "ada".to_owned(),
+                vec!["Ada Okafor".to_owned(), "1952".to_owned()],
+            ),
+            (
+                "bo".to_owned(),
+                vec!["Bo Lindqvist".to_owned(), "1968".to_owned()],
+            ),
+            (
+                "chen".to_owned(),
+                vec!["Chen Wei".to_owned(), "1975".to_owned()],
+            ),
+        ]);
+        list
+    }
+
+    #[test]
+    fn a_sort_by_a_column_goes_up_down_and_off_the_cursor_kept_on_its_row() {
+        let mut list = people();
+        list.step(1);
+        assert_eq!(list.selected().map(|row| row.key.as_str()), Some("bo"));
+        assert!(list.step_column(true));
+        list.sort_step();
+        list.sort_step();
+        // Born, descending: Chen, Bo, Ada; the cursor still on Bo.
+        assert_eq!(list.selected().map(|row| row.key.as_str()), Some("bo"));
+        assert_eq!(list.order, vec![2, 1, 0]);
+        list.sort_step();
+        assert_eq!(list.order, vec![0, 1, 2]);
+    }
+
+    #[test]
+    fn columns_that_do_not_fit_are_left_out_at_the_right_and_one_moves() {
+        let mut list = people();
+        assert_eq!(list.fitted(40).len(), 2);
+        assert_eq!(list.fitted(14).len(), 1);
+        // A long column with room for some of it: cut to what is left.
+        let mut long = ListModel::new(vec!["a".to_owned(), "message".to_owned()]);
+        long.set_rows(vec![(
+            "1".to_owned(),
+            vec!["xx".to_owned(), "a very long message indeed".to_owned()],
+        )]);
+        assert_eq!(long.fitted(14), vec![(0, 3), (1, 9)]);
+        assert!(list.move_column(true));
+        assert_eq!(list.column_name(), Some("name"));
+        assert_eq!(list.fitted(40)[0].0, 1, "born first now");
+    }
+
+    #[test]
+    fn numbers_sort_as_numbers() {
+        assert_eq!(compare("9", "10"), Ordering::Less);
+        assert_eq!(compare("b", "A"), Ordering::Greater);
+    }
+}

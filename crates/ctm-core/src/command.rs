@@ -1,0 +1,586 @@
+//! [`Command`]: everything ctm does, by name.
+//!
+//! The Command pattern: a key binding, the picker, the command line, the
+//! leader, a binding mode and the map all name the same commands, in
+//! i3's words where i3 has them (`focus left`, `move container to
+//! workspace 3`, `layout toggle split`). A command is read from text
+//! ([`FromStr`]) and written back as its canonical text ([`Display`]),
+//! which is also its name in the model's chain of commands.
+//!
+//! [`Display`]: std::fmt::Display
+
+use std::fmt;
+use std::str::FromStr;
+
+use crate::ops::{Dimension, LayoutArg};
+use crate::tree::{Direction, Layout};
+
+/// What `focus` is asked for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum FocusArg {
+    /// The pane, or with a container focused the node, that way.
+    Direction(Direction),
+    /// The container above the focused node.
+    Parent,
+    /// One level down again, towards the pane.
+    Child,
+    /// Between the tiling and the floating layer.
+    ModeToggle,
+    /// The next tiled pane of the workspace.
+    Next,
+    /// The tiled pane before.
+    Prev,
+    /// The pane the model finds most likely to follow.
+    Predicted,
+    /// The pane focused before, on the jump list (vim's `Ctrl-o`).
+    Back,
+    /// The pane focused after, on the jump list (vim's `Ctrl-i`).
+    Forward,
+}
+
+/// What `workspace` is asked for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum WorkspaceArg {
+    /// That workspace.
+    Number(u16),
+    /// The one shown before this one.
+    BackAndForth,
+    /// The one the model finds most likely to follow.
+    Predicted,
+}
+
+/// A tab of the picker.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum PickerTab {
+    /// What a session starts with: restoring the last one.
+    Start,
+    /// The open panes, to go to.
+    Open,
+    /// The components, to open in a new pane: the host's first group.
+    Launch,
+    /// One group of the host's components, by its word.
+    Group(String),
+    /// The commands, to run.
+    Commands,
+}
+
+impl PickerTab {
+    /// Its name in a command: `start`, `open`, `launch`, a group's word,
+    /// `commands`.
+    #[must_use]
+    pub fn word(&self) -> &str {
+        match self {
+            Self::Start => "start",
+            Self::Open => "open",
+            Self::Launch => "launch",
+            Self::Group(word) => word,
+            Self::Commands => "commands",
+        }
+    }
+}
+
+/// A command.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum Command {
+    /// `focus …`.
+    Focus(FocusArg),
+    /// `move left|right|up|down`: moves the focused node.
+    Move(Direction),
+    /// `move container to workspace N`: sends the focused node there.
+    MoveToWorkspace(u16),
+    /// `workspace …`.
+    Workspace(WorkspaceArg),
+    /// `rename workspace to NAME`: names the workspace showing.
+    RenameWorkspace(String),
+    /// `split h|v`.
+    Split(Layout),
+    /// `layout …`.
+    Layout(LayoutArg),
+    /// `kill`: closes the focused node.
+    Kill,
+    /// `resize grow|shrink width|height`.
+    Resize(Dimension, bool),
+    /// `resize even`.
+    ResizeEven,
+    /// `floating toggle`.
+    FloatingToggle,
+    /// `fullscreen toggle`.
+    FullscreenToggle,
+    /// `mode NAME`: enters a binding mode; `default` leaves it.
+    Mode(String),
+    /// `open [COMPONENT]`: a new pane, of the default component when none
+    /// is named.
+    Open(Option<String>),
+    /// `collapse`: folds the focused pane's split into tabs.
+    Collapse,
+    /// `expand`: unfolds it.
+    Expand,
+    /// `undo`: brings back what the last `kill` closed.
+    Undo,
+    /// `restore`: restores the last session.
+    Restore,
+    /// `label [TEXT]`: names the focused node, asking for the name when
+    /// none is given.
+    Label(Option<String>),
+    /// `picker [TAB]`: opens the picker.
+    Picker(PickerTab),
+    /// `map`: opens the map of every workspace.
+    Map,
+    /// `settings`: opens the settings of the focused node.
+    Settings,
+    /// `help`: lists the keys.
+    Help,
+    /// `stats`: opens the model in a floating pane.
+    Stats,
+    /// `metrics`: opens the debug metrics in a floating pane, recording
+    /// while it is open; again, closes it.
+    Metrics,
+    /// `leader`: opens the which-key panel.
+    Leader,
+    /// `cmdline [text]`: starts typing a command on the global command
+    /// line, `text` (and a space) typed already: `cmdline layout save`.
+    CommandLine(String),
+    /// `menu`: opens the focused pane's menu (as a click on its `≡`).
+    Menu,
+    /// `menu workspace`: opens the workspace menu (as a click on the bar's
+    /// `≡`).
+    WorkspaceMenu,
+    /// `close workspace`: closes every pane of the workspace showing.
+    CloseWorkspace,
+    /// `timeline mode`: TIMELINE mode, a time range set live (`t`).
+    TimelineMode,
+    /// `tab next` / `tab previous`: the next or the previous tab of the
+    /// nearest tabbed container (`gt` `gT`).
+    Tab(bool),
+    /// `statusbar`: the focused pane's status bar, pinned shown or
+    /// hidden (`zS`).
+    StatusBar,
+    /// `lock`: locks what the scope is on, or unlocks it: an item stays in
+    /// its place, a tiled pane stays in its place (others jump over it),
+    /// a container moves and closes as one, its inside kept. In a locked
+    /// group, unlocks the group.
+    Lock,
+    /// `host <text>`: hands `text` to the host as its own command, as a
+    /// command line it does not know would (`host layouts`).
+    Host(String),
+    /// `pane-cmdline [text]`: starts typing one of the focused pane's
+    /// commands in its own box, `text` typed already (a query to change);
+    /// the global command line for a pane with none.
+    PaneCommandLine(String),
+    /// `pane <line>`: runs `line` in the focused pane's component, as its
+    /// command box would (a `$mod` key that reaches a terminal pane).
+    Pane(String),
+    /// `exit`: asks the host to end.
+    Exit,
+    /// `nop`: nothing, to unbind a key.
+    Nop,
+}
+
+/// Text that is no command.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CommandError(pub String);
+
+impl fmt::Display for CommandError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "no command {:?}", self.0)
+    }
+}
+
+impl std::error::Error for CommandError {}
+
+fn direction(word: &str) -> Option<Direction> {
+    Direction::ALL.into_iter().find(|dir| dir.word() == word)
+}
+
+fn workspace_number(words: &[&str]) -> Option<u16> {
+    match words {
+        ["number", n] | [n] => number_of_workspace(n),
+        _ => None,
+    }
+}
+
+/// A workspace's number written as digits alone, 1 to
+/// [`Tree::WORKSPACES`]: no sign, nothing past the last workspace.
+pub(crate) fn number_of_workspace(text: &str) -> Option<u16> {
+    if text.is_empty() || !text.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    text.parse::<u16>()
+        .ok()
+        .filter(|n| (1..=crate::tree::Tree::WORKSPACES).contains(n))
+}
+
+impl FromStr for Command {
+    type Err = CommandError;
+
+    fn from_str(text: &str) -> Result<Self, Self::Err> {
+        let words: Vec<&str> = text.split_whitespace().collect();
+        parse(&words).ok_or_else(|| CommandError(text.trim().to_owned()))
+    }
+}
+
+fn parse(words: &[&str]) -> Option<Command> {
+    let rest = |from: usize| {
+        words
+            .get(from..)
+            .map(|rest| rest.join(" "))
+            .filter(|s| !s.is_empty())
+    };
+    Some(match words {
+        ["focus", arg] => Command::Focus(match *arg {
+            "parent" => FocusArg::Parent,
+            "child" => FocusArg::Child,
+            "mode_toggle" => FocusArg::ModeToggle,
+            "next" => FocusArg::Next,
+            "prev" => FocusArg::Prev,
+            "predicted" => FocusArg::Predicted,
+            "back" => FocusArg::Back,
+            "forward" => FocusArg::Forward,
+            word => FocusArg::Direction(direction(word)?),
+        }),
+        ["move", "container", "to", "workspace", n @ ..] => {
+            Command::MoveToWorkspace(workspace_number(n)?)
+        }
+        ["move", word] => Command::Move(direction(word)?),
+        ["workspace", "back_and_forth"] => Command::Workspace(WorkspaceArg::BackAndForth),
+        ["workspace", "predicted"] => Command::Workspace(WorkspaceArg::Predicted),
+        ["workspace", n @ ..] => Command::Workspace(WorkspaceArg::Number(workspace_number(n)?)),
+        ["rename", "workspace", "to", ..] => Command::RenameWorkspace(rest(3)?),
+        ["split", "h" | "horizontal"] => Command::Split(Layout::SplitH),
+        ["split", "v" | "vertical"] => Command::Split(Layout::SplitV),
+        ["layout", "default"] => Command::Layout(LayoutArg::Default),
+        ["layout", "toggle", "split"] => Command::Layout(LayoutArg::ToggleSplit),
+        ["layout", "splith"] => Command::Layout(LayoutArg::Set(Layout::SplitH)),
+        ["layout", "splitv"] => Command::Layout(LayoutArg::Set(Layout::SplitV)),
+        ["layout", "tabbed"] | ["layout", "tabbed", "h"] => {
+            Command::Layout(LayoutArg::Set(Layout::TabbedH))
+        }
+        ["layout", "tabbed", "v"] => Command::Layout(LayoutArg::Set(Layout::TabbedV)),
+        ["layout", "stacking"] => Command::Layout(LayoutArg::Set(Layout::Stacking)),
+        ["kill"] => Command::Kill,
+        ["resize", "even"] => Command::ResizeEven,
+        [
+            "resize",
+            change @ ("grow" | "shrink"),
+            dimension @ ("width" | "height"),
+        ] => Command::Resize(
+            if *dimension == "width" {
+                Dimension::Width
+            } else {
+                Dimension::Height
+            },
+            *change == "grow",
+        ),
+        ["floating", "toggle"] => Command::FloatingToggle,
+        ["fullscreen"] | ["fullscreen", "toggle"] => Command::FullscreenToggle,
+        ["mode", name] if !name.trim_matches('"').is_empty() => {
+            Command::Mode(name.trim_matches('"').to_owned())
+        }
+        ["open"] => Command::Open(None),
+        // A component's name may have spaces in it (a relation's, say):
+        // the rest of the line is the name.
+        ["open", ..] => Command::Open(rest(1)),
+        ["collapse"] => Command::Collapse,
+        ["expand"] => Command::Expand,
+        ["undo"] => Command::Undo,
+        ["restore"] => Command::Restore,
+        ["label", ..] => Command::Label(rest(1)),
+        ["picker"] => Command::Picker(PickerTab::Launch),
+        ["picker", tab] => Command::Picker(match *tab {
+            "start" => PickerTab::Start,
+            "open" => PickerTab::Open,
+            "launch" => PickerTab::Launch,
+            "commands" => PickerTab::Commands,
+            word => PickerTab::Group(word.to_owned()),
+        }),
+        ["map"] => Command::Map,
+        ["settings"] => Command::Settings,
+        ["help"] => Command::Help,
+        ["stats"] => Command::Stats,
+        ["metrics"] => Command::Metrics,
+        ["lock"] => Command::Lock,
+        ["menu"] => Command::Menu,
+        ["menu", "workspace"] => Command::WorkspaceMenu,
+        ["close", "workspace"] => Command::CloseWorkspace,
+        ["timeline", "mode"] => Command::TimelineMode,
+        ["tab", "next"] => Command::Tab(true),
+        ["tab", "previous"] => Command::Tab(false),
+        ["statusbar"] => Command::StatusBar,
+        ["leader"] => Command::Leader,
+        ["cmdline", typed @ ..] => Command::CommandLine(typed.join(" ")),
+        ["host", said @ ..] if !said.is_empty() => Command::Host(said.join(" ")),
+        ["pane-cmdline", typed @ ..] => Command::PaneCommandLine(typed.join(" ")),
+        ["pane", line @ ..] if !line.is_empty() => Command::Pane(line.join(" ")),
+        ["exit" | "quit" | "q"] => Command::Exit,
+        ["nop"] => Command::Nop,
+        _ => return None,
+    })
+}
+
+impl fmt::Display for Command {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Focus(arg) => {
+                let word = match arg {
+                    FocusArg::Direction(dir) => dir.word(),
+                    FocusArg::Parent => "parent",
+                    FocusArg::Child => "child",
+                    FocusArg::ModeToggle => "mode_toggle",
+                    FocusArg::Next => "next",
+                    FocusArg::Prev => "prev",
+                    FocusArg::Predicted => "predicted",
+                    FocusArg::Back => "back",
+                    FocusArg::Forward => "forward",
+                };
+                write!(f, "focus {word}")
+            }
+            Self::Move(dir) => write!(f, "move {}", dir.word()),
+            Self::MoveToWorkspace(n) => write!(f, "move container to workspace {n}"),
+            Self::Workspace(WorkspaceArg::Number(n)) => write!(f, "workspace {n}"),
+            Self::Workspace(WorkspaceArg::BackAndForth) => f.write_str("workspace back_and_forth"),
+            Self::Workspace(WorkspaceArg::Predicted) => f.write_str("workspace predicted"),
+            Self::RenameWorkspace(name) => write!(f, "rename workspace to {name}"),
+            Self::Split(layout) => {
+                write!(
+                    f,
+                    "split {}",
+                    if *layout == Layout::SplitV { "v" } else { "h" }
+                )
+            }
+            Self::Layout(LayoutArg::Default) => f.write_str("layout default"),
+            Self::Layout(LayoutArg::ToggleSplit) => f.write_str("layout toggle split"),
+            Self::Layout(LayoutArg::Set(layout)) => {
+                let word = match layout {
+                    Layout::SplitH => "splith",
+                    Layout::SplitV => "splitv",
+                    Layout::TabbedH => "tabbed",
+                    Layout::TabbedV => "tabbed v",
+                    Layout::Stacking => "stacking",
+                };
+                write!(f, "layout {word}")
+            }
+            Self::Kill => f.write_str("kill"),
+            Self::Resize(dimension, grow) => write!(
+                f,
+                "resize {} {}",
+                if *grow { "grow" } else { "shrink" },
+                if *dimension == Dimension::Width {
+                    "width"
+                } else {
+                    "height"
+                }
+            ),
+            Self::ResizeEven => f.write_str("resize even"),
+            Self::FloatingToggle => f.write_str("floating toggle"),
+            Self::FullscreenToggle => f.write_str("fullscreen toggle"),
+            Self::Mode(name) => write!(f, "mode {name}"),
+            Self::Open(None) => f.write_str("open"),
+            Self::Open(Some(component)) => write!(f, "open {component}"),
+            Self::Collapse => f.write_str("collapse"),
+            Self::Expand => f.write_str("expand"),
+            Self::Undo => f.write_str("undo"),
+            Self::Restore => f.write_str("restore"),
+            Self::Label(None) => f.write_str("label"),
+            Self::Label(Some(text)) => write!(f, "label {text}"),
+            Self::Picker(tab) => write!(f, "picker {}", tab.word()),
+            Self::Map => f.write_str("map"),
+            Self::Settings => f.write_str("settings"),
+            Self::Help => f.write_str("help"),
+            Self::Stats => f.write_str("stats"),
+            Self::Metrics => f.write_str("metrics"),
+            Self::Lock => f.write_str("lock"),
+            Self::Menu => f.write_str("menu"),
+            Self::WorkspaceMenu => f.write_str("menu workspace"),
+            Self::CloseWorkspace => f.write_str("close workspace"),
+            Self::TimelineMode => f.write_str("timeline mode"),
+            Self::Tab(true) => f.write_str("tab next"),
+            Self::Tab(false) => f.write_str("tab previous"),
+            Self::StatusBar => f.write_str("statusbar"),
+            Self::Leader => f.write_str("leader"),
+            Self::CommandLine(typed) if typed.is_empty() => f.write_str("cmdline"),
+            Self::CommandLine(typed) => write!(f, "cmdline {typed}"),
+            Self::Host(said) => write!(f, "host {said}"),
+            Self::PaneCommandLine(typed) if typed.is_empty() => f.write_str("pane-cmdline"),
+            Self::PaneCommandLine(typed) => write!(f, "pane-cmdline {typed}"),
+            Self::Pane(line) => write!(f, "pane {line}"),
+            Self::Exit => f.write_str("exit"),
+            Self::Nop => f.write_str("nop"),
+        }
+    }
+}
+
+impl Command {
+    /// The action the model observes when the command runs: what kind of
+    /// step it is, whichever node it lands on.
+    #[must_use]
+    pub const fn action(&self) -> &'static str {
+        match self {
+            Self::Focus(FocusArg::Parent) => "parent",
+            Self::Focus(FocusArg::Child) => "child",
+            Self::Focus(FocusArg::ModeToggle) => "layer",
+            Self::Focus(FocusArg::Predicted) => crate::model::PREDICT,
+            Self::Focus(_) => "focus",
+            Self::Move(_) => "move",
+            Self::MoveToWorkspace(_) => "send",
+            Self::Workspace(WorkspaceArg::Predicted) => crate::model::PREDICT_WORKSPACE,
+            Self::Workspace(_) | Self::RenameWorkspace(_) => "workspace",
+            Self::Split(_) => "split",
+            Self::Layout(_) => "layout",
+            Self::Kill => "kill",
+            Self::Resize(..) | Self::ResizeEven => "resize",
+            Self::FloatingToggle => "float",
+            Self::FullscreenToggle => "fullscreen",
+            Self::Mode(_) => "mode",
+            Self::Open(_) => "new",
+            Self::Collapse | Self::Expand => "fold",
+            Self::Undo => "undo",
+            Self::Label(_) => "label",
+            Self::Restore
+            | Self::Picker(_)
+            | Self::Map
+            | Self::Settings
+            | Self::Help
+            | Self::Stats
+            | Self::Metrics
+            | Self::Lock
+            | Self::Menu
+            | Self::WorkspaceMenu
+            | Self::CloseWorkspace
+            | Self::TimelineMode
+            | Self::Tab(_)
+            | Self::StatusBar
+            | Self::Leader
+            | Self::CommandLine(_)
+            | Self::Host(_)
+            | Self::PaneCommandLine(_)
+            | Self::Pane(_)
+            | Self::Exit
+            | Self::Nop => "command",
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// One of every command, by its canonical text.
+    const CANONICAL: &[&str] = &[
+        "focus left",
+        "focus right",
+        "focus up",
+        "focus down",
+        "focus back",
+        "focus forward",
+        "focus parent",
+        "focus child",
+        "focus mode_toggle",
+        "focus next",
+        "focus prev",
+        "focus predicted",
+        "move left",
+        "move down",
+        "move container to workspace 3",
+        "workspace 10",
+        "workspace back_and_forth",
+        "workspace predicted",
+        "rename workspace to news desk",
+        "split h",
+        "split v",
+        "layout default",
+        "layout toggle split",
+        "layout splith",
+        "layout splitv",
+        "layout tabbed",
+        "layout tabbed v",
+        "layout stacking",
+        "kill",
+        "resize grow width",
+        "resize shrink height",
+        "resize even",
+        "floating toggle",
+        "fullscreen toggle",
+        "mode resize",
+        "open",
+        "open table",
+        "open relation:works for",
+        "collapse",
+        "expand",
+        "undo",
+        "restore",
+        "label",
+        "label the wire",
+        "picker start",
+        "picker open",
+        "picker launch",
+        "picker commands",
+        "map",
+        "settings",
+        "help",
+        "stats",
+        "metrics",
+        "lock",
+        "menu",
+        "menu workspace",
+        "close workspace",
+        "timeline mode",
+        "tab next",
+        "tab previous",
+        "statusbar",
+        "leader",
+        "cmdline",
+        "pane-cmdline",
+        "exit",
+        "nop",
+    ];
+
+    #[test]
+    fn a_command_s_text_reads_back_as_the_same_command() {
+        for text in CANONICAL {
+            let command: Result<Command, _> = text.parse();
+            assert_eq!(
+                command.map(|command| command.to_string()),
+                Ok((*text).to_owned())
+            );
+        }
+    }
+
+    #[test]
+    fn i3_s_other_spellings_are_read() {
+        for (text, canonical) in [
+            (
+                "move container to workspace number 2",
+                "move container to workspace 2",
+            ),
+            ("workspace number 4", "workspace 4"),
+            ("split horizontal", "split h"),
+            ("split vertical", "split v"),
+            ("fullscreen", "fullscreen toggle"),
+            ("mode \"resize\"", "mode resize"),
+            ("  focus   left ", "focus left"),
+            ("picker", "picker launch"),
+            ("quit", "exit"),
+        ] {
+            let command: Result<Command, _> = text.parse();
+            assert_eq!(
+                command.map(|command| command.to_string()),
+                Ok(canonical.to_owned())
+            );
+        }
+    }
+
+    #[test]
+    fn text_that_is_no_command_is_refused_by_what_was_typed() {
+        for text in [
+            "",
+            "focus",
+            "focus sideways",
+            "workspace 0",
+            "workspace x",
+            "move",
+            "frobnicate",
+        ] {
+            assert_eq!(text.parse::<Command>(), Err(CommandError(text.to_owned())));
+        }
+    }
+}

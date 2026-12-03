@@ -1,0 +1,29 @@
+---
+source: crates/ctm/tests/it/screen.rs
+assertion_line: 14
+expression: terminal.backend()
+---
+"≡  1  2:mail  -- COMMAND -- ws 1 split h › Table 1                      panes 4 "
+"≡ Table ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓≡ Table ───────────────────────────────┐"
+"Table 1                                ┃Table 2                                │"
+"  ┌ Map · every workspace ───────────────────────────────────────────────────┐ │"
+"  │ ↑↓ · Alt+Shift+hjkl move · Alt+Shift+1-9 send · Enter stays · Esc back   │ │"
+"  │> tab                                                                     │ │"
+"  │ Table 1                             pane · table · workspace 1 ◂ focused │ │"
+"  │ Table 2                                       pane · table · workspace 1 │ │"
+"  │ Table 3                                       pane · table · workspace 1 │ │"
+"  │ Table 4                                       pane · table · workspace 2 │ │"
+"  │                                                                          │ │"
+"  └──────────────────────────────────────────────────────────────────────────┘ │"
+"                                       ┃≡ Table ───────────────────────────────┐"
+"                                       ┃Table 3                                │"
+"                                       ┃                                       │"
+"                                       ┃                                       │"
+"                                       ┃                                       │"
+"                                       ┃                                       │"
+"                                       ┃                                       │"
+"                                       ┃                                       │"
+"                                       ┃                                       │"
+"                                       ┃                                       │"
+"                                       ╿                                       │"
+"                                                                                "

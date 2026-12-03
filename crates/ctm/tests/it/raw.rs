@@ -1,0 +1,115 @@
+//! A component that takes every key as it is pressed (a terminal): it is
+//! handed each key but `$mod`'s, pasted text, `pane <line>`, and its pane
+//! closes once it has ended.
+
+use std::borrow::Cow;
+use std::cell::RefCell;
+use std::rc::Rc;
+
+use ctm::{Chord, Component, Components, Config, Event, Manager, Outcome, PaneCtx, PaneView};
+use ratatui::buffer::Buffer;
+use ratatui::layout::Rect;
+
+use crate::support::{press, some};
+
+/// What the raw panes were handed, shared with the test.
+#[derive(Default)]
+struct Seen {
+    keys: Vec<String>,
+    pasted: String,
+    lines: Vec<String>,
+    ended: bool,
+}
+
+struct Raw(Rc<RefCell<Seen>>);
+
+impl Component for Raw {
+    fn title(&self) -> Cow<'_, str> {
+        Cow::Borrowed("Raw")
+    }
+
+    fn render(&mut self, _: Rect, _: &mut Buffer, _: &PaneView<'_>) {}
+
+    fn raw_keys(&self) -> bool {
+        true
+    }
+
+    fn key(&mut self, chord: Chord, _: &mut PaneCtx<'_>) -> Outcome {
+        self.0.borrow_mut().keys.push(chord.to_string());
+        Outcome::Handled
+    }
+
+    fn paste(&mut self, text: &str) {
+        self.0.borrow_mut().pasted.push_str(text);
+    }
+
+    fn run(&mut self, line: &str, _: &mut PaneCtx<'_>) -> Outcome {
+        self.0.borrow_mut().lines.push(line.to_owned());
+        Outcome::Handled
+    }
+
+    fn ended(&self) -> bool {
+        self.0.borrow().ended
+    }
+}
+
+struct Parts(Rc<RefCell<Seen>>);
+
+impl Components for Parts {
+    fn names(&self) -> Vec<String> {
+        vec!["raw".to_owned()]
+    }
+
+    fn default_name(&self) -> String {
+        "raw".to_owned()
+    }
+
+    fn title(&self, _: &str) -> Option<String> {
+        Some("Raw".to_owned())
+    }
+
+    fn create(&mut self, _: &str, _: Option<&serde_json::Value>) -> Option<Box<dyn Component>> {
+        Some(Box::new(Raw(Rc::clone(&self.0))))
+    }
+}
+
+fn raw_manager() -> (Manager, Rc<RefCell<Seen>>) {
+    let seen = Rc::new(RefCell::new(Seen::default()));
+    let manager = Manager::new(Config::default(), Box::new(Parts(Rc::clone(&seen))));
+    (manager, seen)
+}
+
+#[test]
+fn every_key_but_mod_s_goes_to_the_pane() {
+    let (mut m, seen) = raw_manager();
+    press(&mut m, "$mod+Return");
+    // ctm's own plain keys (`:`, Space, `?`, Esc) are the pane's here.
+    press(&mut m, "colon space question Escape ctrl+c Up");
+    assert_eq!(seen.borrow().keys.len(), 6, "{:?}", seen.borrow().keys);
+    assert!(!m.overlay_open(), "no command line, leader or help opened");
+    // A `$mod` key is ctm's still: a split and a second pane.
+    press(&mut m, "$mod+v $mod+Return");
+    assert_eq!(m.tree().panes().len(), 2);
+    assert_eq!(seen.borrow().keys.len(), 6);
+}
+
+#[test]
+fn pasted_text_and_pane_lines_reach_the_pane() {
+    let (mut m, seen) = raw_manager();
+    press(&mut m, "$mod+Return");
+    m.update(Event::Paste("echo hi".to_owned()));
+    assert_eq!(seen.borrow().pasted, "echo hi");
+    let _ = some(m.command("pane scroll").ok(), "pane is a command");
+    assert_eq!(seen.borrow().lines, ["scroll"]);
+}
+
+#[test]
+fn an_ended_pane_is_reaped() {
+    let (mut m, seen) = raw_manager();
+    press(&mut m, "$mod+Return $mod+Return");
+    assert_eq!(m.tree().panes().len(), 2);
+    assert!(!m.reap());
+    seen.borrow_mut().ended = true;
+    assert!(m.reap());
+    assert!(m.tree().panes().is_empty(), "both panes ended");
+}

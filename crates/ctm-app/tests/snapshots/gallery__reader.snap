@@ -1,0 +1,20 @@
+---
+source: crates/ctm-app/tests/gallery.rs
+expression: drawn(name)
+---
+≡  1  -- NORMAL -- ws 1 split h › reader 1                      panes 1
+≡ reader ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓
+The gallery                                                            ┃
+                                                                       ┃
+Every widget of ctm-widgets, a tab each.                               ┃
+                                                                       ┃
+• Tab the next part                                                    ┃
+• / searches                                                           ┃
+                                                                       ┃
+                                                                       ┃
+                                                                       ┃
+                                                                       ┃
+                                                                       ┃
+                                                                       ┃
+ line 1 of 6                                                           ╿
+ New pane: reader

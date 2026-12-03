@@ -1,0 +1,35 @@
+[package]
+name = "ctm"
+description = "ctm, the component tile manager: an i3-style tiling framework for terminal interfaces, with its chrome; a host registers components and ctm places them"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+readme = "README.md"
+keywords = ["tui", "tiling", "i3", "ratatui", "terminal"]
+categories = ["command-line-interface"]
+
+[dependencies]
+# The pure core: the tree, keys, keymaps, the config, the model.
+ctm-core.workspace = true
+# Drawing, and the terminal's key events as ratatui re-exports them
+# (`ratatui::crossterm`), so the tree holds the one crossterm ratatui
+# draws with. Only `keys`, `component`, `manager`, `render` and `chrome`
+# name it: the tree, scope, moves and model are pure.
+ratatui.workspace = true
+serde.workspace = true
+# A component's saved state is a JSON value, and the state file is JSON.
+serde_json.workspace = true
+# The width of text in cells, to truncate a title or a row to its column.
+unicode-width.workspace = true
+
+[dev-dependencies]
+insta.workspace = true
+proptest.workspace = true
+# A folder of its own for each state-file test.
+tempfile.workspace = true
+
+[lints]
+workspace = true

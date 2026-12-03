@@ -1,0 +1,29 @@
+---
+source: crates/ctm/tests/it/screen.rs
+assertion_line: 14
+expression: terminal.backend()
+---
+"≡  1  -- NORMAL -- ws 1 split h › Table 2                               panes 2 "
+"≡ Table ───────────────────────────────┲≡ Table ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓"
+"Table 1                                ┃Table 2                                ┃"
+"                    ┌ Help · default — [This pane] Tree Lea┐                   ┃"
+"                    │find: type to find · Tab tabs · Ente… │                   ┃"
+"                    │ x          ask for k… Table · NORMAL │                   ┃"
+"                    │ y          ask the h… Table · NORMAL │                   ┃"
+"                    │ i          take text  Table · NORMAL │                   ┃"
+"                    │ Tab        the predi… Table · NORMAL │                   ┃"
+"                    │ Ctrl+o     choose one Table · NORMAL │                   ┃"
+"                    │ Ctrl+k     choose se… Table · NORMAL │                   ┃"
+"                    │ 0          go to tha… Table · NORMAL │                   ┃"
+"                    │ 1          go to tha… Table · NORMAL │                   ┃"
+"                    │ 2          go to tha… Table · NORMAL │                   ┃"
+"                    │ 3          go to tha… Table · NORMAL │                   ┃"
+"                    │ 4          go to tha… Table · NORMAL │                   ┃"
+"                    │ 5          go to tha… Table · NORMAL │                   ┃"
+"                    │ 6          go to tha… Table · NORMAL │                   ┃"
+"                    │ 7          go to tha… Table · NORMAL │                   ┃"
+"                    │ 8          go to tha… Table · NORMAL │                   ┃"
+"                    └──────────────────────────────────────┘                   ┃"
+"                                       ┃                                       ┃"
+"                                       ╿                                       ╿"
+"                                                                                "

@@ -1,0 +1,220 @@
+//! [`Rows`]: a source's rows, kept as its changes say, each change saying
+//! what it did ([`Applied`]) so what is drawn from them is changed in
+//! place, not made again.
+//!
+//! ```
+//! use ctm_data::cell::{Cell, Change, Record};
+//! use ctm_data::store::{Applied, Rows};
+//!
+//! let mut rows = Rows::default();
+//! rows.apply(Change::Reset(vec![Record::new("ada", vec![Cell::text("Ada")])]));
+//! let bo = Record::new("bo", vec![Cell::text("Bo")]);
+//! assert_eq!(rows.apply(Change::Upsert(bo)), Applied::Inserted(1));
+//! assert_eq!(rows.apply(Change::Delete("ada".into())), Applied::Deleted(0));
+//! assert_eq!(rows.len(), 1);
+//! ```
+
+use std::collections::HashMap;
+use std::sync::Arc;
+
+use crate::cell::{Change, Record};
+
+/// What a change did to the rows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Applied {
+    /// All of them are new.
+    Reset,
+    /// A row came, at this place (the last).
+    Inserted(usize),
+    /// The row at this place is another.
+    Updated(usize),
+    /// The row at this place went; those after it moved up one.
+    Deleted(usize),
+    /// Nothing: the very same row again, or a row gone that was not here.
+    Nothing,
+}
+
+/// A source's rows, in the order they came, each kept once by its id.
+#[derive(Debug, Clone, Default)]
+pub struct Rows {
+    records: Vec<Record>,
+    places: HashMap<Arc<str>, usize>,
+    version: u64,
+}
+
+impl Rows {
+    /// Applies `change`: what it did.
+    pub fn apply(&mut self, change: Change) -> Applied {
+        let applied = match change {
+            Change::Reset(records) => {
+                self.records = records;
+                self.reindex(0);
+                Applied::Reset
+            }
+            Change::Upsert(record) => match self.places.get(&record.id).copied() {
+                Some(at) if self.records[at].same(&record) => Applied::Nothing,
+                Some(at) => {
+                    self.records[at] = record;
+                    Applied::Updated(at)
+                }
+                None => {
+                    let at = self.records.len();
+                    self.places.insert(Arc::clone(&record.id), at);
+                    self.records.push(record);
+                    Applied::Inserted(at)
+                }
+            },
+            Change::Delete(id) => match self.places.remove(&id) {
+                Some(at) => {
+                    self.records.remove(at);
+                    self.reindex(at);
+                    Applied::Deleted(at)
+                }
+                None => Applied::Nothing,
+            },
+        };
+        if applied != Applied::Nothing {
+            self.version = self.version.wrapping_add(1);
+        }
+        applied
+    }
+
+    /// Takes `records`, a whole fresh read, as the changes it comes to:
+    /// rows gone deleted, rows changed (by value) or new upserted, the
+    /// rest left as they are. The first read into no rows is a reset.
+    pub fn merge(&mut self, records: Vec<Record>) -> Vec<Applied> {
+        if self.records.is_empty() {
+            return vec![self.apply(Change::Reset(records))];
+        }
+        let fresh: std::collections::HashSet<&str> =
+            records.iter().map(|record| &*record.id).collect();
+        let gone: Vec<Arc<str>> = self
+            .records
+            .iter()
+            .filter(|record| !fresh.contains(&*record.id))
+            .map(|record| Arc::clone(&record.id))
+            .collect();
+        let mut applied: Vec<Applied> = gone
+            .into_iter()
+            .map(|id| self.apply(Change::Delete(id)))
+            .collect();
+        for record in records {
+            let same = self
+                .get(&record.id)
+                .is_some_and(|held| held.cells == record.cells);
+            if !same {
+                applied.push(self.apply(Change::Upsert(record)));
+            }
+        }
+        applied
+    }
+
+    /// Places from `from` on, found again.
+    fn reindex(&mut self, from: usize) {
+        if from == 0 {
+            self.places.clear();
+        }
+        for (at, record) in self.records.iter().enumerate().skip(from) {
+            self.places.insert(Arc::clone(&record.id), at);
+        }
+    }
+
+    /// The rows, in the order they came.
+    #[must_use]
+    pub fn records(&self) -> &[Record] {
+        &self.records
+    }
+
+    /// The row of id `id`.
+    #[must_use]
+    pub fn get(&self, id: &str) -> Option<&Record> {
+        self.places.get(id).map(|at| &self.records[*at])
+    }
+
+    /// How many times what it holds changed.
+    #[must_use]
+    pub const fn version(&self) -> u64 {
+        self.version
+    }
+
+    /// How many rows.
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.records.len()
+    }
+
+    /// Whether it has none.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.records.is_empty()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::cell::Cell;
+
+    fn row(id: &str, name: &str) -> Record {
+        Record::new(id, vec![Cell::text(name)])
+    }
+
+    #[test]
+    fn a_fresh_read_merges_as_deletes_and_upserts_and_leaves_the_rest() {
+        let mut rows = Rows::default();
+        assert_eq!(
+            rows.merge(vec![row("a", "A"), row("b", "B"), row("c", "C")]),
+            [Applied::Reset]
+        );
+        let kept = rows.get("c").cloned();
+        let applied = rows.merge(vec![row("b", "B2"), row("c", "C"), row("d", "D")]);
+        assert_eq!(
+            applied,
+            [
+                Applied::Deleted(0),
+                Applied::Updated(0),
+                Applied::Inserted(2)
+            ]
+        );
+        // c, equal by value, was left as it was: the very same row.
+        assert!(
+            rows.get("c")
+                .zip(kept.as_ref())
+                .is_some_and(|(now, then)| now.same(then))
+        );
+    }
+
+    #[test]
+    fn changes_keep_each_row_once_and_say_what_they_did() {
+        let mut rows = Rows::default();
+        assert_eq!(
+            rows.apply(Change::Reset(vec![row("a", "A"), row("b", "B")])),
+            Applied::Reset
+        );
+        assert_eq!(
+            rows.apply(Change::Upsert(row("c", "C"))),
+            Applied::Inserted(2)
+        );
+        assert_eq!(
+            rows.apply(Change::Upsert(row("a", "A2"))),
+            Applied::Updated(0)
+        );
+        let same = rows.records()[0].clone();
+        let version = rows.version();
+        assert_eq!(rows.apply(Change::Upsert(same)), Applied::Nothing);
+        assert_eq!(rows.version(), version, "nothing moved");
+        assert_eq!(rows.apply(Change::Delete("a".into())), Applied::Deleted(0));
+        assert_eq!(
+            rows.get("c").map(|r| r.get(0).clone()),
+            Some(Cell::text("C"))
+        );
+        assert_eq!(rows.apply(Change::Delete("zz".into())), Applied::Nothing);
+        let ids: Vec<&str> = rows.records().iter().map(|r| &*r.id).collect();
+        assert_eq!(ids, ["b", "c"]);
+        // After a delete, the rows behind it are found at their new places.
+        assert_eq!(
+            rows.apply(Change::Upsert(row("c", "C2"))),
+            Applied::Updated(1)
+        );
+    }
+}

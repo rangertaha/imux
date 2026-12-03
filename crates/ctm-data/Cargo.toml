@@ -1,0 +1,25 @@
+[package]
+name = "ctm-data"
+description = "Live data for ctm, an i3-style tiling framework for terminal interfaces: feeds paced as their panes are seen, on tokio"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+readme = "README.md"
+keywords = ["tui", "data", "tokio", "ratatui", "terminal"]
+categories = ["command-line-interface", "asynchronous"]
+
+[dependencies]
+# A source's reads and changes are async, held as `dyn Source`.
+async-trait.workspace = true
+# Dates and moments in JSON read as times.
+chrono.workspace = true
+# The JSON adapter: objects as rows.
+serde_json.workspace = true
+# The runtime the feeds run on: its notify and timers.
+tokio.workspace = true
+
+[lints]
+workspace = true

@@ -1,0 +1,48 @@
+[package]
+name = "ctm-widgets"
+description = "Widgets for ctm, an i3-style tiling framework for terminal interfaces: lists, forms, text, trees, logs, charts, a file browser, feedback and more, drawn in ctm's theme"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+readme = "README.md"
+keywords = ["tui", "widgets", "ratatui", "charts", "terminal"]
+categories = ["command-line-interface"]
+
+[dependencies]
+# The theme's colours by role, which every widget draws in.
+ctm.workspace = true
+# Drawing: each widget is a ratatui widget over a buffer.
+ratatui.workspace = true
+# The width of text in cells, to fit a label to its room.
+unicode-width.workspace = true
+# The inspector's values: any JSON, or any serde value made one.
+serde.workspace = true
+serde_json.workspace = true
+# Markdown read into the text viewer's lines (the `markdown` feature).
+pulldown-cmark = { version = "0.13.6", default-features = false, optional = true }
+# Images drawn in the terminal (the `images` feature): kitty, iTerm2 and
+# sixel where the terminal has them, half blocks elsewhere.
+ratatui-image = { version = "11.1.0", default-features = false, features = ["crossterm"], optional = true }
+image = { version = "0.25.10", default-features = false, features = ["png", "jpeg", "gif", "webp"], optional = true }
+# Text highlighted by its language (the `highlight` feature): pure Rust
+# regexes, the bundled syntaxes and themes.
+syntect = { version = "5.3.0", default-features = false, features = ["parsing", "default-syntaxes", "default-themes", "regex-fancy", "dump-load"], optional = true }
+
+[features]
+default = ["markdown"]
+# The text viewer reads CommonMark.
+markdown = ["dep:pulldown-cmark"]
+# Previews highlight text by its language.
+highlight = ["dep:syntect"]
+# Previews draw images.
+images = ["dep:ratatui-image", "dep:image"]
+
+[dev-dependencies]
+# Files made for the previews' tests.
+tempfile.workspace = true
+
+[lints]
+workspace = true
