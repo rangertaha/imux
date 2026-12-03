@@ -23,7 +23,7 @@ use ratatui::crossterm::event::{Event, KeyEventKind};
 use ratatui::layout::Rect;
 use ratatui::{Terminal, TerminalOptions, Viewport};
 
-use crate::proto::{self, Info, Reply, Request};
+use crate::proto::{self, Control, Info, Reply, Request};
 use crate::script::{self, Action};
 use crate::shell::{self, Shell, TermEvent};
 use crate::term::{self, Spawn, Terminal as TermPane};
@@ -144,6 +144,11 @@ enum Msg {
     Info { replies: mpsc::SyncSender<Reply> },
     /// Someone asked the session to end.
     Kill,
+    /// A program drives the session.
+    Control {
+        control: Control,
+        replies: mpsc::SyncSender<Reply>,
+    },
     /// A pane's program wrote.
     Data,
 }
@@ -293,25 +298,143 @@ impl Session {
             Event::Paste(text) => ctm::Event::Paste(text),
             Event::FocusGained | Event::FocusLost => return,
         };
-        for effect in self.manager.update(handed) {
+        let effects = self.manager.update(handed);
+        self.effects(Some(id), effects);
+    }
+
+    /// Does what ctm asked of the host, after client `by`'s key (none: a
+    /// script's or a program's command).
+    fn effects(&mut self, by: Option<u64>, effects: Vec<Effect>) {
+        for effect in effects {
             match effect {
                 Effect::Exit => self.ending = Some("the session ended".to_owned()),
                 Effect::Copy(text) => self.copy(&text),
-                Effect::Host(line) => self.host(id, &line),
+                Effect::Host(line) => self.host(by, &line),
                 _ => {}
             }
         }
     }
 
-    /// Runs one of imux's own commands, typed by client `id`.
-    fn host(&mut self, id: u64, line: &str) {
+    /// Runs one of imux's own commands, typed by client `by` (none: every
+    /// client is meant).
+    fn host(&mut self, by: Option<u64>, line: &str) {
         if script::host(line) {
             return;
         }
         match line.trim() {
-            DETACH => self.detach(id, "detached"),
+            DETACH => {
+                let ids: Vec<u64> = match by {
+                    Some(id) => vec![id],
+                    None => self.clients.keys().copied().collect(),
+                };
+                for id in ids {
+                    self.detach(id, "detached");
+                }
+            }
             KILL_SESSION => self.ending = Some("the session was killed".to_owned()),
             _ => {}
+        }
+    }
+
+    /// Runs `line` on ctm's command line for a script or a program.
+    fn command(&mut self, line: &str) -> Result<(), String> {
+        let effects = self
+            .manager
+            .command(line)
+            .map_err(|err| format!("{line}: {err:?}"))?;
+        self.effects(None, effects);
+        Ok(())
+    }
+
+    /// The pane numbered `number`, or the focused one.
+    fn pane(&self, number: Option<u32>) -> Result<ctm::PaneId, String> {
+        let panes = self.manager.tree().panes();
+        match number {
+            Some(n) => panes
+                .into_iter()
+                .find(|id| id.get() == n)
+                .ok_or_else(|| format!("no pane {n}")),
+            None => self
+                .manager
+                .tree()
+                .focused()
+                .ok_or_else(|| "no pane has the focus".to_owned()),
+        }
+    }
+
+    /// Does what a program asked.
+    fn control(&mut self, control: Control) -> Result<serde_json::Value, String> {
+        use serde_json::json;
+        match control {
+            Control::Panes => {
+                let tree = self.manager.tree();
+                let focused = tree.focused();
+                let panes: Vec<serde_json::Value> = tree
+                    .panes()
+                    .into_iter()
+                    .map(|id| {
+                        json!({
+                            "pane": id.get(),
+                            "workspace": tree.workspace_of(id),
+                            "title": self.manager.pane_title(id),
+                            "kind": self.manager.pane_component(id),
+                            "focused": Some(id) == focused,
+                        })
+                    })
+                    .collect();
+                Ok(json!(panes))
+            }
+            Control::Read { pane, scrollback } => {
+                let id = self.pane(pane)?;
+                let text = self
+                    .manager
+                    .pane_text(id, scrollback)
+                    .ok_or_else(|| format!("pane {id} shows no text"))?;
+                Ok(json!({ "pane": id.get(), "text": text }))
+            }
+            Control::Type { pane, text } => {
+                let id = self.pane(pane)?;
+                self.in_pane(id, &format!("send {}", shell::escape(&text)))
+            }
+            Control::Keys { pane, keys } => {
+                let id = self.pane(pane)?;
+                self.in_pane(id, &format!("key {}", keys.join(" ")))
+            }
+            Control::Command(line) => {
+                self.command(&line)?;
+                Ok(json!({ "said": self.manager.message() }))
+            }
+            Control::Open { command, cwd } => {
+                let spawn = Spawn {
+                    command,
+                    cwd: cwd.map(PathBuf::from),
+                };
+                let id = self
+                    .manager
+                    .open_saved(term::NAME, &spawn.to_saved())
+                    .ok_or_else(|| "the terminal did not open".to_owned())?;
+                Ok(json!({ "pane": id.get() }))
+            }
+            Control::Focus { pane } => {
+                let id = self.pane(Some(pane))?;
+                self.manager.focus_pane(id);
+                Ok(json!({ "pane": pane }))
+            }
+            Control::Close { pane } => {
+                let id = self.pane(Some(pane))?;
+                self.manager.focus_pane(id);
+                self.command("kill")?;
+                Ok(json!({ "pane": pane }))
+            }
+        }
+    }
+
+    /// Runs `line` in pane `id`'s terminal.
+    fn in_pane(&mut self, id: ctm::PaneId, line: &str) -> Result<serde_json::Value, String> {
+        if self.manager.pane_run(id, line) {
+            Ok(serde_json::json!({ "pane": id.get() }))
+        } else {
+            Err(format!("pane {id} is not a terminal"))
         }
     }
 
@@ -375,6 +498,9 @@ impl Session {
                 let _ = replies.try_send(Reply::Info(self.info()));
             }
             Msg::Kill => self.ending = Some("the session was killed".to_owned()),
+            Msg::Control { control, replies } => {
+                let _ = replies.try_send(Reply::Control(self.control(control)));
+            }
             Msg::Data => {}
         }
     }
@@ -428,8 +554,8 @@ impl Session {
     fn act(&mut self, action: Action) {
         match action {
             Action::Command(line) => {
-                if let Err(err) = self.manager.command(&line) {
-                    self.manager.say(format!("script: {line}: {err:?}"));
+                if let Err(err) = self.command(&line) {
+                    self.manager.say(format!("script: {err}"));
                 }
             }
             Action::Open(command) => {
@@ -490,7 +616,7 @@ fn serve(id: u64, stream: UnixStream, msgs: &mpsc::Sender<Msg>) {
     let (replies, outbox) = mpsc::sync_channel::<Reply>(BACKLOG);
     std::thread::spawn(move || {
         for reply in outbox {
-            let last = matches!(reply, Reply::Exit(_) | Reply::Info(_));
+            let last = matches!(reply, Reply::Exit(_) | Reply::Info(_) | Reply::Control(_));
             if proto::send_reply(&mut writer, &reply).is_err() || last {
                 break;
             }
@@ -515,6 +641,10 @@ fn serve(id: u64, stream: UnixStream, msgs: &mpsc::Sender<Msg>) {
                 replies: replies.clone(),
             },
             Ok(Some(Request::Kill)) => Msg::Kill,
+            Ok(Some(Request::Control(control))) => Msg::Control {
+                control,
+                replies: replies.clone(),
+            },
             Ok(Some(_)) => continue,
             Ok(None) | Err(_) => break,
         };

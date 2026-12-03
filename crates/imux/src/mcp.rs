@@ -1,0 +1,551 @@
+//! `imux mcp`: a Model Context Protocol server on stdin and stdout, for an
+//! AI agent to drive imux as a person would. It starts and ends sessions,
+//! lists their panes, reads what a pane shows, types and presses keys in
+//! it, opens and closes panes, runs ctm's command line, and waits for
+//! output to appear or settle.
+//!
+//! Each message is a line of JSON-RPC 2.0. The server speaks to sessions
+//! as any client does, over their sockets ([`client::control`]), so the
+//! agent's sessions are the person's: `imux attach` shows what it does.
+
+use std::io::{self, BufRead, Write};
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+use serde_json::{Value, json};
+
+use crate::client;
+use crate::paths;
+use crate::proto::Control;
+
+/// The protocol revisions spoken, newest first: the client's is answered
+/// when it is one of them, else the newest.
+const VERSIONS: [&str; 4] = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
+
+/// How often a wait reads the pane again.
+const POLL: Duration = Duration::from_millis(100);
+/// The longest a wait may be asked to take.
+const LONGEST: Duration = Duration::from_secs(300);
+
+/// What the server tells an agent about using it.
+const INSTRUCTIONS: &str = "imux is a terminal multiplexer: sessions hold panes, each a \
+terminal running a program. A pane is named by its number (list_panes); leave it out for \
+the focused pane. To run a shell command: type_text with enter, then wait_for (with the \
+text you expect, or none to wait for the output to settle), then read_pane. press_keys \
+takes key names: Return, Tab, Escape, BackSpace, Up, Ctrl+c, Alt+x, F5. The person can \
+watch with `imux attach -t SESSION`.";
+
+/// Starts a session detached: its name, its first command, where.
+pub(crate) type Starter<'a> = &'a dyn Fn(&str, &[String], Option<&Path>) -> Result<(), String>;
+
+/// Serves the protocol on stdin and stdout until stdin ends.
+pub(crate) fn serve(dir: &Path, start: Starter<'_>) -> io::Result<()> {
+    let stdin = io::stdin().lock();
+    let mut out = io::stdout().lock();
+    for line in stdin.lines() {
+        let line = line?;
+        if line.trim().is_empty() {
+            continue;
+        }
+        let answer = match serde_json::from_str::<Value>(&line) {
+            Ok(message) => answer(dir, start, &message),
+            Err(err) => Some(failure(&Value::Null, -32700, &format!("not JSON: {err}"))),
+        };
+        if let Some(answer) = answer {
+            serde_json::to_writer(&mut out, &answer)?;
+            out.write_all(b"\n")?;
+            out.flush()?;
+        }
+    }
+    Ok(())
+}
+
+fn failure(id: &Value, code: i64, message: &str) -> Value {
+    json!({ "jsonrpc": "2.0", "id": id, "error": { "code": code, "message": message } })
+}
+
+/// The answer to `message`: none for a notification.
+fn answer(dir: &Path, start: Starter<'_>, message: &Value) -> Option<Value> {
+    let method = message.get("method").and_then(Value::as_str).unwrap_or("");
+    let id = message.get("id")?.clone();
+    let params = message.get("params").cloned().unwrap_or(Value::Null);
+    let result = match method {
+        "initialize" => {
+            let asked = params
+                .get("protocolVersion")
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            let version = VERSIONS
+                .iter()
+                .find(|known| **known == asked)
+                .unwrap_or(&VERSIONS[0]);
+            json!({
+                "protocolVersion": version,
+                "capabilities": { "tools": { "listChanged": false } },
+                "serverInfo": { "name": "imux", "version": env!("CARGO_PKG_VERSION") },
+                "instructions": INSTRUCTIONS,
+            })
+        }
+        "ping" => json!({}),
+        "tools/list" => json!({ "tools": tools() }),
+        "tools/call" => {
+            let name = params.get("name").and_then(Value::as_str).unwrap_or("");
+            let args = params
+                .get("arguments")
+                .cloned()
+                .unwrap_or_else(|| json!({}));
+            let (text, error) = match call(dir, start, name, &args) {
+                Ok(text) => (text, false),
+                Err(why) => (why, true),
+            };
+            json!({ "content": [{ "type": "text", "text": text }], "isError": error })
+        }
+        _ => return Some(failure(&id, -32601, &format!("no method {method}"))),
+    };
+    Some(json!({ "jsonrpc": "2.0", "id": id, "result": result }))
+}
+
+/// A tool's description, with its arguments' schema.
+fn tool(name: &str, description: &str, properties: &Value, required: &[&str]) -> Value {
+    json!({
+        "name": name,
+        "description": description,
+        "inputSchema": {
+            "type": "object",
+            "properties": properties,
+            "required": required,
+        },
+    })
+}
+
+fn tools() -> Vec<Value> {
+    let session = json!({
+        "type": "string",
+        "description": "The session's name; the only one running when left out",
+    });
+    let pane = json!({
+        "type": "integer",
+        "description": "The pane's number (list_panes); the focused pane when left out",
+    });
+    let command = json!({
+        "type": "array",
+        "items": { "type": "string" },
+        "description": "The program and its arguments; the person's shell when left out",
+    });
+    let mut tools = vec![
+        tool(
+            "list_sessions",
+            "The sessions running: their names, panes, attached clients",
+            &json!({}),
+            &[],
+        ),
+        tool(
+            "start_session",
+            "Starts a session in the background; the person can attach to it",
+            &json!({
+                "name": { "type": "string", "description": "Its name; the first free number when left out" },
+                "command": command,
+                "cwd": { "type": "string", "description": "Where its first pane starts" },
+            }),
+            &[],
+        ),
+        tool(
+            "kill_session",
+            "Ends a session and every program in it",
+            &json!({ "session": { "type": "string", "description": "The session's name" } }),
+            &["session"],
+        ),
+    ];
+    tools.extend(pane_tools(&session, &pane, &command));
+    tools
+}
+
+/// The tools of a session's panes.
+fn pane_tools(session: &Value, pane: &Value, command: &Value) -> Vec<Value> {
+    let needed_pane = json!({ "type": "integer", "description": "The pane's number" });
+    vec![
+        tool(
+            "list_panes",
+            "A session's panes: number, workspace, title, kind, which has the focus",
+            &json!({ "session": session }),
+            &[],
+        ),
+        tool(
+            "read_pane",
+            "What a pane shows, as text, with scrollback before it when asked",
+            &json!({
+                "session": session,
+                "pane": pane,
+                "scrollback": { "type": "integer", "description": "Lines from before the screen to include (default 0)" },
+            }),
+            &[],
+        ),
+        tool(
+            "type_text",
+            "Types text into a pane's program, as if pasted key by key",
+            &json!({
+                "session": session,
+                "pane": pane,
+                "text": { "type": "string", "description": "What to type; \\n is Return" },
+                "enter": { "type": "boolean", "description": "Press Return after it" },
+            }),
+            &["text"],
+        ),
+        tool(
+            "press_keys",
+            "Presses keys in a pane's program, in turn: Return, Tab, Escape, BackSpace, Up, Down, PageUp, F1, Ctrl+c, Ctrl+d, Alt+b",
+            &json!({
+                "session": session,
+                "pane": pane,
+                "keys": { "type": "array", "items": { "type": "string" } },
+            }),
+            &["keys"],
+        ),
+        tool(
+            "wait_for",
+            "Waits until a pane shows some text, or, with none given, until its output settles; then answers with what it shows",
+            &json!({
+                "session": session,
+                "pane": pane,
+                "text": { "type": "string", "description": "What to wait for; when left out, waits for the screen to stop changing" },
+                "timeout_ms": { "type": "integer", "description": "How long to wait at most (default 10000)" },
+                "quiet_ms": { "type": "integer", "description": "How long the screen must stay the same, waiting without text (default 500)" },
+                "scrollback": { "type": "integer", "description": "Lines of scrollback to search and show too (default 0)" },
+            }),
+            &[],
+        ),
+        tool(
+            "open_pane",
+            "Opens a terminal pane beside the focused one; answers with its number",
+            &json!({
+                "session": session,
+                "command": command,
+                "cwd": { "type": "string", "description": "Where it starts" },
+            }),
+            &[],
+        ),
+        tool(
+            "focus_pane",
+            "Puts the focus on a pane, showing its workspace",
+            &json!({ "session": session, "pane": needed_pane }),
+            &["pane"],
+        ),
+        tool(
+            "close_pane",
+            "Closes a pane, ending its program",
+            &json!({ "session": session, "pane": needed_pane }),
+            &["pane"],
+        ),
+        tool(
+            "run_command",
+            "Runs a line of imux's command line, as Alt+: does: split h, split v, layout tabbed, workspace 2, move left, fullscreen toggle, kill",
+            &json!({
+                "session": session,
+                "command": { "type": "string" },
+            }),
+            &["command"],
+        ),
+    ]
+}
+
+/// What tool `name` answers for `args`: its text, or why it failed.
+fn call(dir: &Path, start: Starter<'_>, name: &str, args: &Value) -> Result<String, String> {
+    let text = |key: &str| args.get(key).and_then(Value::as_str);
+    match name {
+        "list_sessions" => Ok(serde_json::to_string_pretty(&sessions(dir)).unwrap_or_default()),
+        "start_session" => {
+            let name = match text("name") {
+                Some(name) if paths::valid_name(name) => name.to_owned(),
+                Some(name) => return Err(format!("{name:?} names no session")),
+                None => free_name(dir),
+            };
+            let cwd = text("cwd").map(PathBuf::from);
+            start(&name, &words(args, "command"), cwd.as_deref())?;
+            Ok(format!(
+                "session {name} started; the person can watch with `imux attach -t {name}`"
+            ))
+        }
+        "kill_session" => {
+            let session = text("session").ok_or("which session?")?;
+            if !paths::valid_name(session) {
+                return Err(format!("{session:?} names no session"));
+            }
+            client::kill(&paths::socket(dir, session))
+                .map_err(|err| format!("session {session}: {err}"))?;
+            Ok(format!("session {session} ended"))
+        }
+        _ => pane_call(dir, name, args),
+    }
+}
+
+/// What tool `name`, one of a session's panes', answers for `args`.
+fn pane_call(dir: &Path, name: &str, args: &Value) -> Result<String, String> {
+    let text = |key: &str| args.get(key).and_then(Value::as_str);
+    let number = |key: &str| args.get(key).and_then(Value::as_u64);
+    let pane = || {
+        number("pane")
+            .map(|n| u32::try_from(n).map_err(|_| format!("no pane {n}")))
+            .transpose()
+    };
+    let shown = |value: Value| serde_json::to_string_pretty(&value).unwrap_or_default();
+    match name {
+        "list_panes" => Ok(shown(control(dir, args, Control::Panes)?)),
+        "read_pane" => {
+            let answer = control(
+                dir,
+                args,
+                Control::Read {
+                    pane: pane()?,
+                    scrollback: number("scrollback").map_or(0, saturate),
+                },
+            )?;
+            Ok(screen(&answer))
+        }
+        "type_text" => {
+            let mut typed = text("text").ok_or("what text?")?.to_owned();
+            if args.get("enter").and_then(Value::as_bool) == Some(true) {
+                typed.push('\n');
+            }
+            let answer = control(
+                dir,
+                args,
+                Control::Type {
+                    pane: pane()?,
+                    text: typed,
+                },
+            )?;
+            Ok(format!("typed into pane {}", answer["pane"]))
+        }
+        "press_keys" => {
+            let keys = words(args, "keys");
+            if keys.is_empty() {
+                return Err("which keys?".to_owned());
+            }
+            let answer = control(
+                dir,
+                args,
+                Control::Keys {
+                    pane: pane()?,
+                    keys,
+                },
+            )?;
+            Ok(format!("pressed in pane {}", answer["pane"]))
+        }
+        "wait_for" => wait(dir, args, pane()?),
+        "open_pane" => {
+            let answer = control(
+                dir,
+                args,
+                Control::Open {
+                    command: words(args, "command"),
+                    cwd: text("cwd").map(str::to_owned),
+                },
+            )?;
+            Ok(format!("opened pane {}", answer["pane"]))
+        }
+        "focus_pane" | "close_pane" => {
+            let pane = pane()?.ok_or("which pane?")?;
+            let control_of = if name == "focus_pane" {
+                Control::Focus { pane }
+            } else {
+                Control::Close { pane }
+            };
+            control(dir, args, control_of)?;
+            Ok(format!(
+                "pane {pane} {}",
+                if name == "focus_pane" {
+                    "has the focus"
+                } else {
+                    "closed"
+                }
+            ))
+        }
+        "run_command" => {
+            let line = text("command").ok_or("what command?")?;
+            let answer = control(dir, args, Control::Command(line.to_owned()))?;
+            Ok(answer["said"]
+                .as_str()
+                .map_or_else(|| "done".to_owned(), str::to_owned))
+        }
+        _ => Err(format!("no tool {name}")),
+    }
+}
+
+/// The strings of array `key` in `args`.
+fn words(args: &Value, key: &str) -> Vec<String> {
+    args.get(key)
+        .and_then(Value::as_array)
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(|item| item.as_str().map(str::to_owned))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn saturate(n: u64) -> usize {
+    usize::try_from(n).unwrap_or(usize::MAX)
+}
+
+/// The text of a [`Control::Read`] answer, headed by its pane.
+fn screen(answer: &Value) -> String {
+    format!(
+        "pane {}:\n{}",
+        answer["pane"],
+        answer["text"].as_str().unwrap_or("")
+    )
+}
+
+/// The running sessions, as an agent reads them.
+fn sessions(dir: &Path) -> Vec<Value> {
+    paths::sessions(dir)
+        .into_iter()
+        .filter_map(|name| {
+            let info = client::info(&paths::socket(dir, &name)).ok()?;
+            Some(json!({
+                "name": info.name,
+                "panes": info.panes,
+                "clients": info.clients,
+                "size": info.size,
+            }))
+        })
+        .collect()
+}
+
+/// The first number no running session is named.
+fn free_name(dir: &Path) -> String {
+    let running = paths::sessions(dir);
+    (0..10_000u32)
+        .map(|n| n.to_string())
+        .find(|name| !running.contains(name))
+        .unwrap_or_else(|| paths::DEFAULT_SESSION.to_owned())
+}
+
+/// The socket of the session `args` names, or of the only one running.
+fn socket(dir: &Path, args: &Value) -> Result<PathBuf, String> {
+    if let Some(name) = args.get("session").and_then(Value::as_str) {
+        if !paths::valid_name(name) {
+            return Err(format!("{name:?} names no session"));
+        }
+        return Ok(paths::socket(dir, name));
+    }
+    let live: Vec<String> = sessions(dir)
+        .into_iter()
+        .filter_map(|session| session["name"].as_str().map(str::to_owned))
+        .collect();
+    match live.as_slice() {
+        [only] => Ok(paths::socket(dir, only)),
+        [] => Err("no session is running: start_session starts one".to_owned()),
+        many => Err(format!("which session? {} are running", many.join(", "))),
+    }
+}
+
+fn control(dir: &Path, args: &Value, control: Control) -> Result<Value, String> {
+    client::control(&socket(dir, args)?, control)
+}
+
+/// Waits as `wait_for` asks, reading pane `pane`.
+fn wait(dir: &Path, args: &Value, pane: Option<u32>) -> Result<String, String> {
+    let ms = |key: &str, default: u64| {
+        Duration::from_millis(args.get(key).and_then(Value::as_u64).unwrap_or(default))
+    };
+    let timeout = ms("timeout_ms", 10_000).min(LONGEST);
+    let quiet = ms("quiet_ms", 500);
+    let scrollback = args
+        .get("scrollback")
+        .and_then(Value::as_u64)
+        .map_or(0, saturate);
+    let wanted = args.get("text").and_then(Value::as_str);
+    let socket = socket(dir, args)?;
+    let since = Instant::now();
+    let mut last = String::new();
+    let mut same_since = Instant::now();
+    loop {
+        let answer = client::control(&socket, Control::Read { pane, scrollback })?;
+        let text = answer["text"].as_str().unwrap_or("").to_owned();
+        let done = if let Some(wanted) = wanted {
+            text.contains(wanted)
+        } else {
+            if text != last {
+                same_since = Instant::now();
+            }
+            same_since.elapsed() >= quiet
+        };
+        if done {
+            return Ok(screen(&answer));
+        }
+        if since.elapsed() >= timeout {
+            let what = wanted.map_or_else(
+                || "the output to settle".to_owned(),
+                |wanted| format!("{wanted:?}"),
+            );
+            return Err(format!(
+                "waited {}ms for {what}; {}",
+                timeout.as_millis(),
+                screen(&answer)
+            ));
+        }
+        last = text;
+        std::thread::sleep(POLL);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[expect(clippy::unnecessary_wraps, reason = "a Starter's signature")]
+    fn nothing(_: &str, _: &[String], _: Option<&Path>) -> Result<(), String> {
+        Ok(())
+    }
+
+    #[test]
+    fn it_introduces_itself_and_its_tools() {
+        let dir = Path::new("/nonexistent");
+        let hello = json!({"jsonrpc": "2.0", "id": 1, "method": "initialize",
+            "params": {"protocolVersion": "2025-06-18", "capabilities": {}}});
+        let Some(answer) = answer(dir, &nothing, &hello) else {
+            panic!("initialize is answered");
+        };
+        assert_eq!(answer["result"]["protocolVersion"], "2025-06-18");
+        assert_eq!(answer["result"]["serverInfo"]["name"], "imux");
+
+        let note = json!({"jsonrpc": "2.0", "method": "notifications/initialized"});
+        assert!(super::answer(dir, &nothing, &note).is_none());
+
+        let list = json!({"jsonrpc": "2.0", "id": 2, "method": "tools/list"});
+        let Some(answer) = super::answer(dir, &nothing, &list) else {
+            panic!("tools/list is answered");
+        };
+        let names: Vec<&str> = answer["result"]["tools"]
+            .as_array()
+            .map(|tools| tools.iter().filter_map(|t| t["name"].as_str()).collect())
+            .unwrap_or_default();
+        for name in [
+            "list_sessions",
+            "read_pane",
+            "type_text",
+            "wait_for",
+            "run_command",
+        ] {
+            assert!(names.contains(&name), "{name} is listed");
+        }
+    }
+
+    #[test]
+    fn failures_are_said_as_tool_errors() {
+        let dir = Path::new("/nonexistent");
+        let call = json!({"jsonrpc": "2.0", "id": 3, "method": "tools/call",
+            "params": {"name": "read_pane", "arguments": {}}});
+        let Some(answer) = answer(dir, &nothing, &call) else {
+            panic!("tools/call is answered");
+        };
+        assert_eq!(answer["result"]["isError"], true);
+        let unknown = json!({"jsonrpc": "2.0", "id": 4, "method": "nope"});
+        let Some(answer) = super::answer(dir, &nothing, &unknown) else {
+            panic!("an unknown method is answered");
+        };
+        assert_eq!(answer["error"]["code"], -32601);
+    }
+}

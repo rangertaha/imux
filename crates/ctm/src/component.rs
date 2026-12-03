@@ -613,6 +613,14 @@ pub trait Component<A: App = NoApp> {
         false
     }
 
+    /// What it shows, as plain text, a line a row: for a program reading
+    /// the pane (a script, an agent). With `scrollback`, up to as many
+    /// lines from before the screen come first. None by default.
+    fn text(&self, scrollback: usize) -> Option<String> {
+        let _ = scrollback;
+        None
+    }
+
     /// Whether what it shows has ended (its process exited): ctm closes
     /// its pane at the next [`crate::Manager::reap`]. False by default.
     fn ended(&self) -> bool {

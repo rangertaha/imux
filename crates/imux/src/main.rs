@@ -7,6 +7,7 @@
 
 mod client;
 mod keys;
+mod mcp;
 mod paths;
 mod proto;
 mod script;
@@ -86,6 +87,9 @@ enum Command {
         #[arg(short = 't', long = "target", default_value = paths::DEFAULT_SESSION)]
         name: String,
     },
+    /// Serves the Model Context Protocol on stdin and stdout, for an AI
+    /// agent to drive sessions
+    Mcp,
     /// Runs a session's server (what `new` starts)
     #[command(hide = true)]
     Server {
@@ -156,6 +160,7 @@ fn start(
     command: &[String],
     config: Option<&PathBuf>,
     fresh: bool,
+    cwd: Option<&Path>,
 ) -> Result<(), String> {
     let socket = paths::socket(dir, name);
     if running(&socket) {
@@ -173,6 +178,9 @@ fn start(
         server.arg("--fresh");
     }
     server.arg("--").args(command);
+    if let Some(cwd) = cwd {
+        server.current_dir(cwd);
+    }
     // A process group of its own: the terminal's signals are not its.
     std::os::unix::process::CommandExt::process_group(&mut server, 0);
     let mut child = server
@@ -272,7 +280,7 @@ fn run(cli: Cli) -> Result<(), String> {
             let socket = paths::socket(&dir, name);
             if !running(&socket) {
                 not_nested()?;
-                start(&dir, name, &[], cli.config.as_ref(), false)?;
+                start(&dir, name, &[], cli.config.as_ref(), false, None)?;
             }
             attach(&socket, name)
         }
@@ -289,7 +297,7 @@ fn run(cli: Cli) -> Result<(), String> {
             if !detached {
                 not_nested()?;
             }
-            start(&dir, &name, &command, cli.config.as_ref(), fresh)?;
+            start(&dir, &name, &command, cli.config.as_ref(), fresh, None)?;
             if detached {
                 return Ok(());
             }
@@ -302,6 +310,13 @@ fn run(cli: Cli) -> Result<(), String> {
                 return Err(format!("no session {name}: `imux ls` lists them"));
             }
             attach(&socket, name)
+        }
+        Some(Command::Mcp) => {
+            let config = cli.config.clone();
+            let starter = |name: &str, command: &[String], cwd: Option<&Path>| {
+                start(&dir, name, command, config.as_ref(), false, cwd)
+            };
+            mcp::serve(&dir, &starter).map_err(|err| err.to_string())
         }
         Some(Command::List) => {
             list(&dir);

@@ -2243,6 +2243,46 @@ impl<A: App> Manager<A> {
         ))
     }
 
+    /// What pane `id` shows, as text ([`Component::text`]).
+    #[must_use]
+    pub fn pane_text(&self, id: PaneId, scrollback: usize) -> Option<String> {
+        self.panes.get(&id)?.instance.text(scrollback)
+    }
+
+    /// Runs `line` in pane `id`'s component as a program would, kept in
+    /// no history and said nowhere: whether the component took it.
+    pub fn pane_run(&mut self, id: PaneId, line: &str) -> bool {
+        let name = self.pane_name(id);
+        let Some(pane) = self.panes.get_mut(&id) else {
+            return false;
+        };
+        let mut ctx = PaneCtx {
+            id,
+            name: &name,
+            model: &mut pane.model,
+            message: &mut self.message,
+            mode: &mut pane.mode,
+        };
+        let outcome = pane.instance.run(line, &mut ctx);
+        let took = !matches!(outcome, Outcome::Ignored);
+        self.follow(id, outcome);
+        took
+    }
+
+    /// Puts the focus on pane `id`, showing its workspace: whether it is
+    /// there.
+    pub fn focus_pane(&mut self, id: PaneId) -> bool {
+        if !self.panes.contains_key(&id) || !self.tree.set_focus(id) {
+            return false;
+        }
+        if let Some(n) = self.tree.workspace_of(id)
+            && n != self.tree.current()
+        {
+            self.tree.goto_workspace(n);
+        }
+        true
+    }
+
     /// Runs `line` in pane `id`'s component, kept in its kind's history;
     /// a line it does not know is said.
     pub(crate) fn run_in_pane(&mut self, id: PaneId, line: &str) {

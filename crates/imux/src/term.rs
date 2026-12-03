@@ -580,6 +580,10 @@ impl Component for Terminal {
                 "send <text>".to_owned(),
                 "type text into the program (\\n is Return)".to_owned(),
             ),
+            (
+                "key <keys>".to_owned(),
+                "press keys in the program (Return, Ctrl+c, Up)".to_owned(),
+            ),
             ("clear".to_owned(), "forget the scrollback".to_owned()),
         ]
     }
@@ -589,6 +593,24 @@ impl Component for Terminal {
         match word {
             "scroll" => self.set_scrolling(true, pane),
             "send" => self.send(&unescape(rest)),
+            "key" => {
+                let modes = Modes {
+                    application_cursor: self.shared.parser().screen().application_cursor(),
+                };
+                let mut bytes = Vec::new();
+                for word in rest.split_whitespace() {
+                    let Some(sent) = word
+                        .parse::<Chord>()
+                        .ok()
+                        .and_then(|chord| keys::encode(&chord, modes))
+                    else {
+                        pane.say(format!("no key {word}"));
+                        return Outcome::Handled;
+                    };
+                    bytes.extend(sent);
+                }
+                self.send(&bytes);
+            }
             "clear" => {
                 self.scroll_to(0);
                 self.shared.parser().screen_mut().clear_scrollback();
@@ -596,6 +618,37 @@ impl Component for Terminal {
             _ => return Outcome::Ignored,
         }
         Outcome::Handled
+    }
+
+    fn text(&self, scrollback: usize) -> Option<String> {
+        let mut parser = self.shared.parser();
+        let (rows, cols) = parser.screen().size();
+        let (height, cols) = (usize::from(rows.get()), cols.get());
+        let mut lines: Vec<String> = Vec::new();
+        if scrollback > 0 {
+            // A window `back` lines up shows them first, oldest at the top.
+            parser.screen_mut().set_scrollback(usize::MAX);
+            let mut back = parser.screen().scrollback().min(scrollback);
+            while back > 0 {
+                parser.screen_mut().set_scrollback(back);
+                let take = back.min(height);
+                lines.extend(parser.screen().rows(0, cols).take(take));
+                back -= take;
+            }
+        }
+        parser.screen_mut().set_scrollback(0);
+        lines.extend(parser.screen().rows(0, cols));
+        parser.screen_mut().set_scrollback(self.offset);
+        drop(parser);
+        while lines.last().is_some_and(|line| line.trim().is_empty()) {
+            lines.pop();
+        }
+        let mut text = String::new();
+        for line in &lines {
+            text.push_str(line.trim_end());
+            text.push('\n');
+        }
+        Some(text)
     }
 
     fn focus_lost(&mut self) {

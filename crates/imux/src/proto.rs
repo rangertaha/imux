@@ -29,6 +29,58 @@ pub(crate) enum Request {
     Info,
     /// End the session, every program in it.
     Kill,
+    /// Drive the session as a program would: answered with
+    /// [`Reply::Control`], then closed.
+    Control(Control),
+}
+
+/// What a program (a script outside, an agent) asks of a session. A pane
+/// is named by its number; none means the focused one.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) enum Control {
+    /// The panes: number, workspace, title, kind, focus.
+    Panes,
+    /// What a pane shows, as text, with up to `scrollback` lines before.
+    Read {
+        /// The pane.
+        pane: Option<u32>,
+        /// Lines of scrollback before the screen.
+        scrollback: usize,
+    },
+    /// Types `text` into a pane's program, as it is.
+    Type {
+        /// The pane.
+        pane: Option<u32>,
+        /// What to type.
+        text: String,
+    },
+    /// Presses keys in a pane's program, by name (`Return`, `Ctrl+c`).
+    Keys {
+        /// The pane.
+        pane: Option<u32>,
+        /// The keys, in turn.
+        keys: Vec<String>,
+    },
+    /// Runs a line of ctm's command line (`split v`, `workspace 2`).
+    Command(String),
+    /// Opens a terminal running `command` (the shell when empty) in
+    /// `cwd`, beside the focused pane: answered with its number.
+    Open {
+        /// The program and its arguments.
+        command: Vec<String>,
+        /// Where it starts.
+        cwd: Option<String>,
+    },
+    /// Puts the focus on a pane, showing its workspace.
+    Focus {
+        /// The pane.
+        pane: u32,
+    },
+    /// Closes a pane, ending its program.
+    Close {
+        /// The pane.
+        pane: u32,
+    },
 }
 
 /// What a session tells of itself.
@@ -55,12 +107,15 @@ pub(crate) enum Reply {
     Exit(String),
     /// The session, as asked.
     Info(Info),
+    /// What a [`Request::Control`] came to: a value, or why not.
+    Control(Result<serde_json::Value, String>),
 }
 
 const REQUEST: u8 = 1;
 const OUTPUT: u8 = 2;
 const EXIT: u8 = 3;
 const INFO: u8 = 4;
+const CONTROL: u8 = 5;
 
 /// Writes one frame.
 fn write_frame(out: &mut impl Write, tag: u8, payload: &[u8]) -> io::Result<()> {
@@ -119,6 +174,10 @@ pub(crate) fn send_reply(out: &mut impl Write, reply: &Reply) -> io::Result<()> 
             let payload = serde_json::to_vec(info).map_err(io::Error::other)?;
             write_frame(out, INFO, &payload)
         }
+        Reply::Control(answer) => {
+            let payload = serde_json::to_vec(answer).map_err(io::Error::other)?;
+            write_frame(out, CONTROL, &payload)
+        }
     }
 }
 
@@ -129,6 +188,9 @@ pub(crate) fn read_reply(input: &mut impl Read) -> io::Result<Option<Reply>> {
         Some((OUTPUT, payload)) => Some(Reply::Output(payload)),
         Some((EXIT, payload)) => Some(Reply::Exit(String::from_utf8_lossy(&payload).into_owned())),
         Some((INFO, payload)) => Some(Reply::Info(
+            serde_json::from_slice(&payload).map_err(io::Error::other)?,
+        )),
+        Some((CONTROL, payload)) => Some(Reply::Control(
             serde_json::from_slice(&payload).map_err(io::Error::other)?,
         )),
         Some((tag, _)) => return Err(io::Error::other(format!("no reply is tagged {tag}"))),
@@ -150,6 +212,10 @@ mod tests {
             ))),
             Request::Event(Event::Paste("a\nb".to_owned())),
             Request::Info,
+            Request::Control(Control::Keys {
+                pane: Some(2),
+                keys: vec!["Ctrl+c".to_owned()],
+            }),
         ];
         let mut wire = Vec::new();
         for request in &requests {
@@ -174,6 +240,8 @@ mod tests {
                 size: Some((80, 24)),
                 started: 1,
             }),
+            Reply::Control(Ok(serde_json::json!({"pane": 3}))),
+            Reply::Control(Err("no pane 9".to_owned())),
         ];
         let mut wire = Vec::new();
         for reply in &replies {
