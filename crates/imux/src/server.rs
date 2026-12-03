@@ -24,6 +24,8 @@ use ratatui::layout::Rect;
 use ratatui::{Terminal, TerminalOptions, Viewport};
 
 use crate::proto::{self, Info, Reply, Request};
+use crate::script::{self, Action};
+use crate::shell::{self, Shell, TermEvent};
 use crate::term::{self, Spawn, Terminal as TermPane};
 
 /// The slowest the loop looks for work (the clock, a stale pane).
@@ -47,18 +49,20 @@ pub(crate) struct Options {
     pub(crate) first: Spawn,
     /// ctm's config.
     pub(crate) config: Config,
+    /// The Rune scripts to run as it starts.
+    pub(crate) scripts: Vec<PathBuf>,
 }
 
-/// The components a session opens: terminals.
+/// The components a session opens: terminals, and the scripts' panes.
 struct Parts {
-    waker: Waker,
-    /// The environment each program is given (`IMUX`: the socket).
-    env: Vec<(String, String)>,
+    shell: Arc<Shell>,
 }
 
 impl Components for Parts {
     fn names(&self) -> Vec<String> {
-        vec![term::NAME.to_owned()]
+        let mut names = vec![term::NAME.to_owned()];
+        names.extend(script::panes().into_iter().map(|(name, _)| name));
+        names
     }
 
     fn default_name(&self) -> String {
@@ -66,15 +70,31 @@ impl Components for Parts {
     }
 
     fn commands(&self) -> Vec<String> {
-        vec![DETACH.to_owned(), KILL_SESSION.to_owned()]
+        let mut commands = vec![
+            DETACH.to_owned(),
+            KILL_SESSION.to_owned(),
+            script::BIND.to_owned(),
+        ];
+        commands.extend(script::commands());
+        commands
     }
 
     fn title(&self, name: &str) -> Option<String> {
-        (name == term::NAME).then(|| "Terminal".to_owned())
+        if name == term::NAME {
+            return Some("Terminal".to_owned());
+        }
+        script::panes()
+            .into_iter()
+            .find(|(known, _)| known == name)
+            .map(|(_, title)| title)
     }
 
     fn describe(&self, name: &str) -> Option<String> {
-        (name == term::NAME).then(|| "a shell in a new pane".to_owned())
+        if name == term::NAME {
+            Some("a shell in a new pane".to_owned())
+        } else {
+            self.title(name).map(|_| "a script's pane".to_owned())
+        }
     }
 
     fn create(
@@ -83,10 +103,16 @@ impl Components for Parts {
         saved: Option<&serde_json::Value>,
     ) -> Option<Box<dyn Component>> {
         if name != term::NAME {
-            return None;
+            let pane = script::ScriptPane::new(name)?;
+            script::emit("pane-open", name);
+            return Some(Box::new(pane));
         }
-        match TermPane::spawn(Spawn::from_saved(saved), self.waker.clone(), &self.env) {
-            Ok(pane) => Some(Box::new(pane)),
+        let spawn = Spawn::from_saved(saved);
+        match TermPane::spawn(spawn.clone(), &self.shell) {
+            Ok(pane) => {
+                script::emit("pane-open", &spawn.program());
+                Some(Box::new(pane))
+            }
             Err(why) => {
                 eprintln!("imux: {why}");
                 None
@@ -173,6 +199,8 @@ struct Session {
     name: String,
     manager: Manager,
     clients: BTreeMap<u64, Client>,
+    /// The pane focused, as the scripts were last told.
+    focused: Option<ctm::PaneId>,
     /// The size every client draws at: the smallest client's.
     area: Rect,
     started: u64,
@@ -225,12 +253,14 @@ impl Session {
         // A newcomer gets its first frame whole even when the size stays.
         self.area = Rect::default();
         self.fit();
+        script::emit("attach", &self.clients.len().to_string());
     }
 
     /// Lets client `id` go, telling it why.
     fn detach(&mut self, id: u64, why: &str) {
         if let Some(client) = self.clients.remove(&id) {
             let _ = client.send(Reply::Exit(why.to_owned()));
+            script::emit("detach", &self.clients.len().to_string());
         }
         self.fit();
     }
@@ -263,6 +293,9 @@ impl Session {
 
     /// Runs one of imux's own commands, typed by client `id`.
     fn host(&mut self, id: u64, line: &str) {
+        if script::host(line) {
+            return;
+        }
         match line.trim() {
             DETACH => self.detach(id, "detached"),
             KILL_SESSION => self.ending = Some("the session was killed".to_owned()),
@@ -293,7 +326,9 @@ impl Session {
             } => self.attach(id, cols, rows, replies),
             Msg::Event { id, event } => self.event(id, event),
             Msg::Gone { id } => {
-                self.clients.remove(&id);
+                if self.clients.remove(&id).is_some() {
+                    script::emit("detach", &self.clients.len().to_string());
+                }
                 self.fit();
             }
             Msg::Info { replies } => {
@@ -301,6 +336,78 @@ impl Session {
             }
             Msg::Kill => self.ending = Some("the session was killed".to_owned()),
             Msg::Data => {}
+        }
+    }
+
+    /// What the scripts are told and asked for after the session's work:
+    /// the terminals' events, a new focus, then the scripts' actions
+    /// (which may tell them more), and what went wrong, said.
+    fn scripts(&mut self, shell: &Shell) {
+        for event in shell.take_events() {
+            match event {
+                TermEvent::Output {
+                    program,
+                    pattern,
+                    line,
+                    ..
+                } => script::output(&pattern, &line, &program),
+                TermEvent::Exited { program, .. } => script::emit("pane-exit", &program),
+            }
+        }
+        let focused = self.manager.tree().focused();
+        if focused != self.focused {
+            self.focused = focused;
+            if let Some(title) = focused.and_then(|id| self.manager.pane_title(id)) {
+                script::emit("focus", &title);
+            }
+        }
+        // A hook's action may run a hook: as deep as this, no deeper.
+        for _ in 0..8 {
+            let actions = script::take_actions();
+            if actions.is_empty() {
+                break;
+            }
+            for action in actions {
+                self.act(action);
+            }
+        }
+        for pattern in script::patterns() {
+            shell.watch(pattern);
+        }
+        let errors = script::take_errors();
+        for error in &errors {
+            eprintln!("imux: {error}");
+        }
+        if let Some(last) = errors.last() {
+            let first = last.lines().next().unwrap_or(last);
+            self.manager.say(format!("script: {first}"));
+        }
+    }
+
+    /// Does what a script asked.
+    fn act(&mut self, action: Action) {
+        match action {
+            Action::Command(line) => {
+                if let Err(err) = self.manager.command(&line) {
+                    self.manager.say(format!("script: {line}: {err:?}"));
+                }
+            }
+            Action::Open(command) => {
+                let spawn = Spawn { command, cwd: None };
+                if self
+                    .manager
+                    .open_saved(term::NAME, &spawn.to_saved())
+                    .is_none()
+                {
+                    self.manager.say("script: the terminal did not open");
+                }
+            }
+            Action::Send(text) => {
+                let _ = self
+                    .manager
+                    .command(&format!("pane send {}", shell::escape(&text)));
+            }
+            Action::Say(text) => self.manager.say(text),
         }
     }
 
@@ -425,6 +532,60 @@ pub(crate) fn bind(socket: &Path) -> io::Result<UnixListener> {
     UnixListener::bind(socket)
 }
 
+/// Makes the session: its scripts run, ctm made over their config, and
+/// its first panes opened.
+fn start(options: Options, waker: Waker) -> io::Result<(Session, Arc<Shell>)> {
+    let shell = Arc::new(Shell::new(
+        waker,
+        vec![
+            ("IMUX".to_owned(), options.socket.display().to_string()),
+            ("IMUX_SESSION".to_owned(), options.name.clone()),
+        ],
+    ));
+    // The scripts run before ctm is made: their config lines are its.
+    let mut config = options.config;
+    for line in script::start(&options.name, &options.scripts) {
+        if let Err(err) = config.extend(&line) {
+            eprintln!("imux: a script's config {line:?}: {err:?}");
+        }
+    }
+    let parts = Parts {
+        shell: Arc::clone(&shell),
+    };
+    let mut session = Session {
+        name: options.name,
+        manager: Manager::new(config, Box::new(parts)),
+        clients: BTreeMap::new(),
+        focused: None,
+        area: Rect::default(),
+        started: SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |since| since.as_secs()),
+        ending: None,
+    };
+    // A command named on the command line opens first; else the shell,
+    // unless the scripts opened panes of their own.
+    let named = !options.first.command.is_empty();
+    if named {
+        open_first(&mut session, &options.first)?;
+    }
+    session.scripts(&shell);
+    if !named && session.manager.tree().panes().is_empty() {
+        open_first(&mut session, &options.first)?;
+        session.scripts(&shell);
+    }
+    Ok((session, shell))
+}
+
+/// Opens the session's first terminal, running `first`.
+fn open_first(session: &mut Session, first: &Spawn) -> io::Result<()> {
+    session
+        .manager
+        .open_saved(term::NAME, &first.to_saved())
+        .map(drop)
+        .ok_or_else(|| io::Error::other("the first pane's program did not start"))
+}
+
 /// Runs the session until it ends: its last pane closed, `exit`, `imux
 /// kill`, or a signal to end.
 pub(crate) fn run(options: Options, listener: UnixListener) -> io::Result<()> {
@@ -449,30 +610,7 @@ pub(crate) fn run(options: Options, listener: UnixListener) -> io::Result<()> {
     }
     accept(listener, msgs);
 
-    let parts = Parts {
-        waker,
-        env: vec![
-            ("IMUX".to_owned(), options.socket.display().to_string()),
-            ("IMUX_SESSION".to_owned(), options.name.clone()),
-        ],
-    };
-    let mut session = Session {
-        name: options.name,
-        manager: Manager::new(options.config, Box::new(parts)),
-        clients: BTreeMap::new(),
-        area: Rect::default(),
-        started: SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map_or(0, |since| since.as_secs()),
-        ending: None,
-    };
-    if session
-        .manager
-        .open_saved(term::NAME, &options.first.to_saved())
-        .is_none()
-    {
-        return Err(io::Error::other("the first pane's program did not start"));
-    }
+    let (mut session, shell) = start(options, waker)?;
 
     let mut dirty = true;
     let mut minute = String::new();
@@ -513,6 +651,7 @@ pub(crate) fn run(options: Options, listener: UnixListener) -> io::Result<()> {
             session.handle(msg);
             dirty = true;
         }
+        session.scripts(&shell);
         if session.manager.reap() {
             dirty = true;
             if session.manager.tree().panes().is_empty() {

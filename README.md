@@ -23,7 +23,7 @@ Built on **ctm**, the component tile manager (from gnstui), in `crates/`:
    pane from a `$mod` key.
 2. [x] Terminal pane: a PTY and vt100, in process.
 3. [x] Server and client: named sessions, attach and detach.
-4. [ ] Rune: config, commands and keybinds, event hooks, plugin panes.
+4. [x] Rune: config, commands and keybinds, event hooks, plugin panes.
 
 ## Use
 
@@ -63,6 +63,47 @@ The mouse wheel scrolls back too (or sends arrows to a full-screen
 program). A pane closes when its program exits; the session ends with the last.
 A config in i3's grammar is read from `$XDG_CONFIG_HOME/imux/config`
 (`set $mod Ctrl+a` for a tmux-style prefix).
+
+## Scripting (Rune)
+
+A session runs `~/.config/imux/init.rn`, then `~/.config/imux/plugins/*.rn`
+by name, as it starts: each script's `pub fn main()`. Scripts are
+[Rune](https://rune-rs.github.io). A script that fails does not stop the
+session: what went wrong shows on the command line, and in full in the
+session's log (`$XDG_RUNTIME_DIR/imux/NAME.log`). See `examples/rune/`.
+
+| function                              | does                                              |
+|---------------------------------------|---------------------------------------------------|
+| `imux::command(line)`                 | runs one of ctm's commands (`"split v"`, `"workspace 2"`) |
+| `imux::open(["htop"])`, `open([])`    | a terminal running a program, or the shell        |
+| `imux::send(text)`                    | types into the focused terminal (`"\n"` is Return) |
+| `imux::notify(text)`                  | says it on the command line                       |
+| `imux::session()`                     | the session's name                                |
+| `imux::config(line)`                  | a config line, in i3's grammar (while starting)   |
+| `imux::bind(keys, \|\| ...)`            | binds keys to a function (while starting)         |
+| `imux::define(name, \|args\| ...)`      | a command for the command line: `:name args`      |
+| `imux::on(event, \|arg\| ...)`          | `attach`, `detach` (clients left), `focus` (title), `pane-open`, `pane-exit` (program) |
+| `imux::on_output(text, \|line, program\| ...)` | a line of any terminal's output holding `text` |
+| `imux::pane(#{ name, title, render, key, every })` | a pane of its own: `:open name`     |
+
+Panes a script's `main` opens replace the default shell, so `init.rn`
+can lay a session out. A script pane's `render(width, height)` returns
+its text; `key(key)` gets each key pressed in it (`"j"`, `"Ctrl+c"`);
+`every` redraws it every so many milliseconds. Closures keep state in
+objects they capture:
+
+```rust
+pub fn main() {
+    let state = #{ n: 0 };
+    imux::pane(#{
+        name: "counter",
+        render: |w, h| `count: ${state.n}`,
+        key: |key| if key == "j" { state.n += 1 },
+    });
+    imux::define("run", |args| imux::send(`${args}\n`));
+    imux::on_output("FAILED", |line, program| imux::notify(`${program}: ${line}`));
+}
+```
 
 ## Build
 

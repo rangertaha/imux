@@ -31,6 +31,8 @@ signal-hook.workspace = true
 portable-pty = "0.9.0"
 # The screen a pane's program draws, read from its output.
 vt100 = "0.18.1"
+# Scripting: init.rn and plugins (commands, keys, hooks, panes).
+rune = "0.14.2"
 
 [lints]
 workspace = true

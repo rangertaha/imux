@@ -13,13 +13,13 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use ctm::{Act, Bind, Border, Chord, Component, Keymaps, ModeMap, Outcome, PaneCtx, PaneView};
-use ctm_data::waker::Waker;
 use portable_pty::{Child, CommandBuilder, MasterPty, PtySize, native_pty_system};
 use ratatui::buffer::Buffer;
 use ratatui::layout::{Position, Rect};
 use ratatui::style::{Color, Modifier, Style};
 
 use crate::keys::{self, Modes};
+use crate::shell::{Shell, TermEvent, unescape};
 
 /// The component's name, as `open` names it.
 pub(crate) const NAME: &str = "terminal";
@@ -76,7 +76,7 @@ impl Spawn {
     }
 
     /// The name of what it runs: the program's file name.
-    fn program(&self) -> String {
+    pub(crate) fn program(&self) -> String {
         let program = self
             .command
             .first()
@@ -176,13 +176,9 @@ pub(crate) struct Terminal {
 }
 
 impl Terminal {
-    /// Starts `spawn` in a new pseudo-terminal, with `env` added to its
-    /// environment; `waker` wakes the loop as its output arrives.
-    pub(crate) fn spawn(
-        spawn: Spawn,
-        waker: Waker,
-        env: &[(String, String)],
-    ) -> Result<Self, String> {
+    /// Starts `spawn` in a new pseudo-terminal, `shell`'s environment
+    /// added; its output wakes `shell`'s loop as it arrives.
+    pub(crate) fn spawn(spawn: Spawn, shell: &Arc<Shell>) -> Result<Self, String> {
         let size = (24, 80);
         let pair = native_pty_system()
             .openpty(PtySize {
@@ -202,7 +198,7 @@ impl Terminal {
         };
         command.env("TERM", "xterm-256color");
         command.env("COLORTERM", "truecolor");
-        for (key, value) in env {
+        for (key, value) in &shell.env {
             command.env(key, value);
         }
         let cwd = spawn.cwd.clone().or_else(|| std::env::current_dir().ok());
@@ -237,7 +233,17 @@ impl Terminal {
             dirty: AtomicBool::new(true),
             exited: AtomicBool::new(false),
         });
-        read_output(reader, Arc::clone(&shared), Arc::clone(&writer), waker);
+        let id = shell.next_id();
+        read_output(
+            Reader {
+                id,
+                program: spawn.program(),
+                shared: Arc::clone(&shared),
+                writer: Arc::clone(&writer),
+                shell: Arc::clone(shell),
+            },
+            reader,
+        );
         Ok(Self {
             spawn: Spawn { cwd, ..spawn },
             shared,
@@ -310,14 +316,19 @@ impl Drop for Terminal {
     }
 }
 
-/// Reads the program's output into the screen on a thread of its own,
-/// answering its queries and waking the loop, until it ends.
-fn read_output(
-    mut reader: Box<dyn Read + Send>,
+/// What a pane's reader thread holds.
+struct Reader {
+    id: u64,
+    program: String,
     shared: Arc<Shared>,
     writer: Writer,
-    waker: Waker,
-) {
+    shell: Arc<Shell>,
+}
+
+/// Reads the program's output into the screen on a thread of its own,
+/// answering its queries, telling the scripts of watched lines, and
+/// waking the loop, until it ends.
+fn read_output(reading: Reader, mut reader: Box<dyn Read + Send>) {
     std::thread::spawn(move || {
         let mut buf = vec![0; 64 * 1024];
         loop {
@@ -326,20 +337,24 @@ fn read_output(
                 Ok(n) => n,
             };
             let replies = {
-                let mut parser = shared.parser();
+                let mut parser = reading.shared.parser();
                 parser.process(&buf[..n]);
                 std::mem::take(&mut parser.callbacks_mut().replies)
             };
             if !replies.is_empty() {
-                write_all(&writer, &replies);
+                write_all(&reading.writer, &replies);
             }
+            reading.shell.scan(reading.id, &reading.program, &buf[..n]);
             // One wake a frame: a pane already due to draw needs no more.
-            if !shared.dirty.swap(true, Ordering::AcqRel) {
-                waker.wake();
+            if !reading.shared.dirty.swap(true, Ordering::AcqRel) {
+                reading.shell.waker.wake();
             }
         }
-        shared.exited.store(true, Ordering::Release);
-        waker.wake();
+        reading.shared.exited.store(true, Ordering::Release);
+        reading.shell.push(TermEvent::Exited {
+            id: reading.id,
+            program: reading.program,
+        });
     });
 }
 
@@ -537,7 +552,7 @@ impl Component for Terminal {
             ),
             (
                 "send <text>".to_owned(),
-                "type text into the program".to_owned(),
+                "type text into the program (\\n is Return)".to_owned(),
             ),
             ("clear".to_owned(), "forget the scrollback".to_owned()),
         ]
@@ -547,7 +562,7 @@ impl Component for Terminal {
         let (word, rest) = line.trim().split_once(' ').unwrap_or((line.trim(), ""));
         match word {
             "scroll" => self.set_scrolling(true, pane),
-            "send" => self.send(rest.as_bytes()),
+            "send" => self.send(&unescape(rest)),
             "clear" => {
                 self.scroll_to(0);
                 self.shared.parser().screen_mut().clear_scrollback();

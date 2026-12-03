@@ -561,7 +561,7 @@ impl<A: App> Manager<A> {
     }
 
     /// Shows `text` on the command line.
-    pub(crate) fn say(&mut self, text: impl Into<String>) {
+    pub fn say(&mut self, text: impl Into<String>) {
         self.message = Some(text.into());
     }
 

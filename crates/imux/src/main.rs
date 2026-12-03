@@ -9,7 +9,9 @@ mod client;
 mod keys;
 mod paths;
 mod proto;
+mod script;
 mod server;
+mod shell;
 mod term;
 
 use std::path::{Path, PathBuf};
@@ -88,12 +90,17 @@ enum Command {
     },
 }
 
-/// The config file read when none is named, if it is there.
-fn default_config() -> Option<PathBuf> {
+/// imux's config folder: `$XDG_CONFIG_HOME/imux`, else `~/.config/imux`.
+fn config_dir() -> Option<PathBuf> {
     let base = std::env::var_os("XDG_CONFIG_HOME")
         .map(PathBuf::from)
         .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".config")))?;
-    Some(base.join("imux").join("config")).filter(|path| path.is_file())
+    Some(base.join("imux"))
+}
+
+/// The config file read when none is named, if it is there.
+fn default_config() -> Option<PathBuf> {
+    Some(config_dir()?.join("config")).filter(|path| path.is_file())
 }
 
 /// ctm's defaults, imux's, then the person's file.
@@ -292,6 +299,9 @@ fn run(cli: Cli) -> Result<(), String> {
                     socket,
                     first: Spawn { command, cwd: None },
                     config,
+                    scripts: config_dir()
+                        .map(|dir| script::scripts(&dir))
+                        .unwrap_or_default(),
                 },
                 listener,
             )
