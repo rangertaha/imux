@@ -1,0 +1,66 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1006 567" width="1006" height="567" role="img" aria-label="Step 8 · the theme"><defs><marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" fill="#2563eb"/></marker></defs><rect width="100%" height="100%" fill="#ffffff"/>
+<text x="24" y="32" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="17" fill="#0f172a" font-weight="bold" text-anchor="start">Step 8 · the theme</text>
+<text x="24" y="54" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="12" fill="#475569" font-weight="normal" text-anchor="start">Panes draw in the theme's colours, never fixed ones; one command switches the chrome and the panes together.</text>
+<text x="24" y="93" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="12" fill="#475569" font-weight="bold" text-anchor="start">what it holds</text>
+<rect x="303.0" y="103" width="172" height="46" rx="6" fill="#f1f5f9" stroke="#64748b" stroke-width="1.2"/>
+<text x="389.0" y="122" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="12.5" fill="#0f172a" font-weight="bold" text-anchor="middle">Tutorial</text>
+<text x="389.0" y="138" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11" fill="#475569" font-weight="normal" text-anchor="middle">Application</text>
+<path d="M389.0 149 V166.0 H203.0 V183" fill="none" stroke="#64748b" stroke-width="1.4"/>
+<rect x="117.0" y="183" width="172" height="46" rx="6" fill="#f1f5f9" stroke="#64748b" stroke-width="1.2"/>
+<text x="203.0" y="202" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="12.5" fill="#0f172a" font-weight="bold" text-anchor="middle">Manager</text>
+<text x="203.0" y="218" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11" fill="#475569" font-weight="normal" text-anchor="middle">set_theme()</text>
+<path d="M203.0 229 V246.0 H110.0 V263" fill="none" stroke="#64748b" stroke-width="1.4"/>
+<rect x="24.0" y="263" width="172" height="46" rx="6" fill="#f1f5f9" stroke="#64748b" stroke-width="1.2"/>
+<text x="110.0" y="290.0" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="12.5" fill="#0f172a" font-weight="bold" text-anchor="middle">workspace 1</text>
+<path d="M110.0 309 V326.0 H110.0 V343" fill="none" stroke="#64748b" stroke-width="1.4"/>
+<rect x="24.0" y="343" width="172" height="46" rx="6" fill="#f1f5f9" stroke="#64748b" stroke-width="1.2"/>
+<text x="110.0" y="362" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="12.5" fill="#0f172a" font-weight="bold" text-anchor="middle">…</text>
+<text x="110.0" y="378" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11" fill="#475569" font-weight="normal" text-anchor="middle">panes</text>
+<path d="M203.0 229 V246.0 H296.0 V263" fill="none" stroke="#64748b" stroke-width="1.4"/>
+<rect x="210.0" y="263" width="172" height="46" rx="6" fill="#f1f5f9" stroke="#64748b" stroke-width="1.2"/>
+<text x="296.0" y="290.0" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="12.5" fill="#0f172a" font-weight="bold" text-anchor="middle">workspace 2</text>
+<path d="M296.0 309 V326.0 H296.0 V343" fill="none" stroke="#64748b" stroke-width="1.4"/>
+<rect x="210.0" y="343" width="172" height="46" rx="6" fill="#f1f5f9" stroke="#64748b" stroke-width="1.2"/>
+<text x="296.0" y="362" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="12.5" fill="#0f172a" font-weight="bold" text-anchor="middle">…</text>
+<text x="296.0" y="378" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11" fill="#475569" font-weight="normal" text-anchor="middle">tabs</text>
+<path d="M389.0 149 V166.0 H482.0 V183" fill="none" stroke="#64748b" stroke-width="1.4"/>
+<rect x="396.0" y="183" width="172" height="46" rx="6" fill="#f1f5f9" stroke="#64748b" stroke-width="1.2"/>
+<text x="482.0" y="202" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="12.5" fill="#0f172a" font-weight="bold" text-anchor="middle">Parts</text>
+<text x="482.0" y="218" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11" fill="#475569" font-weight="normal" text-anchor="middle">commands: theme</text>
+<path d="M389.0 149 V166.0 H668.0 V183" fill="none" stroke="#b45309" stroke-width="1.4"/>
+<rect x="582.0" y="183" width="172" height="46" rx="6" fill="#fef3c7" stroke="#b45309" stroke-width="2.2"/>
+<text x="668.0" y="202" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="12.5" fill="#0f172a" font-weight="bold" text-anchor="middle">theme</text>
+<text x="668.0" y="218" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11" fill="#475569" font-weight="normal" text-anchor="middle">Rc&lt;Cell&lt;Theme&gt;&gt;</text>
+<text x="24" y="431" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="12" fill="#1e3a8a" font-weight="bold" text-anchor="start">a palette switched</text>
+<rect x="24" y="439" width="168" height="46" rx="6" fill="#eff6ff" stroke="#2563eb" stroke-width="1.2"/>
+<text x="108.0" y="458" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="12.5" fill="#0f172a" font-weight="bold" text-anchor="middle">Space : theme light</text>
+<text x="108.0" y="474" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11" fill="#475569" font-weight="normal" text-anchor="middle">global line</text>
+<path d="M194 462.0 H215" stroke="#2563eb" stroke-width="1.8" marker-end="url(#arrow)"/>
+<rect x="218" y="439" width="132" height="46" rx="6" fill="#eff6ff" stroke="#2563eb" stroke-width="1.2"/>
+<text x="284.0" y="458" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="12.5" fill="#0f172a" font-weight="bold" text-anchor="middle">Effect::Host</text>
+<text x="284.0" y="474" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11" fill="#475569" font-weight="normal" text-anchor="middle">"theme light"</text>
+<path d="M352 462.0 H373" stroke="#2563eb" stroke-width="1.8" marker-end="url(#arrow)"/>
+<rect x="376" y="439" width="132" height="46" rx="6" fill="#fef3c7" stroke="#b45309" stroke-width="2.2"/>
+<text x="442.0" y="458" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="12.5" fill="#0f172a" font-weight="bold" text-anchor="middle">Theme::named</text>
+<text x="442.0" y="474" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11" fill="#475569" font-weight="normal" text-anchor="middle">"light"</text>
+<path d="M510 462.0 H531" stroke="#2563eb" stroke-width="1.8" marker-end="url(#arrow)"/>
+<rect x="534" y="439" width="132" height="46" rx="6" fill="#fef3c7" stroke="#b45309" stroke-width="2.2"/>
+<text x="600.0" y="458" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="12.5" fill="#0f172a" font-weight="bold" text-anchor="middle">set_theme</text>
+<text x="600.0" y="474" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11" fill="#475569" font-weight="normal" text-anchor="middle">bar, borders</text>
+<path d="M668 462.0 H689" stroke="#2563eb" stroke-width="1.8" marker-end="url(#arrow)"/>
+<rect x="692" y="439" width="132" height="46" rx="6" fill="#fef3c7" stroke="#b45309" stroke-width="2.2"/>
+<text x="758.0" y="458" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="12.5" fill="#0f172a" font-weight="bold" text-anchor="middle">theme.set</text>
+<text x="758.0" y="474" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11" fill="#475569" font-weight="normal" text-anchor="middle">the panes'</text>
+<path d="M826 462.0 H847" stroke="#2563eb" stroke-width="1.8" marker-end="url(#arrow)"/>
+<rect x="850" y="439" width="132" height="46" rx="6" fill="#fef3c7" stroke="#b45309" stroke-width="2.2"/>
+<text x="916.0" y="458" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="12.5" fill="#0f172a" font-weight="bold" text-anchor="middle">render</text>
+<text x="916.0" y="474" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11" fill="#475569" font-weight="normal" text-anchor="middle">theme.get()</text>
+<rect x="24" y="531" width="26" height="18" rx="6" fill="#f1f5f9" stroke="#64748b" stroke-width="1.2"/>
+<text x="37.0" y="544.0" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="12.5" fill="#0f172a" font-weight="bold" text-anchor="middle"></text>
+<text x="58" y="544" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11.5" fill="#475569" font-weight="normal" text-anchor="start">there before</text>
+<rect x="170" y="531" width="26" height="18" rx="6" fill="#fef3c7" stroke="#b45309" stroke-width="2.2"/>
+<text x="183.0" y="544.0" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="12.5" fill="#0f172a" font-weight="bold" text-anchor="middle"></text>
+<text x="204" y="544" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11.5" fill="#475569" font-weight="normal" text-anchor="start">added in this step</text>
+<path d="M352 540 H388" stroke="#2563eb" stroke-width="1.8" marker-end="url(#arrow)"/>
+<text x="398" y="544" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11.5" fill="#475569" font-weight="normal" text-anchor="start">what happens, in order</text>
+</svg>

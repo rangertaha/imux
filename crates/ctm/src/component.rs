@@ -186,8 +186,8 @@ pub trait ChooserSource<A: App = NoApp> {
     /// The chooser's title.
     fn title(&self) -> String;
 
-    /// The rows for `text`, as typed so far: a source that searches gns
-    /// answers from what it has, its search running on its own, and is
+    /// The rows for `text`, as typed so far: a source that searches something
+    /// slow answers from what it has, its search running on its own, and is
     /// asked again at each key and draw.
     fn rows(&mut self, text: &str) -> Vec<Choice>;
 

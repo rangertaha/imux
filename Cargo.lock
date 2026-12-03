@@ -1062,7 +1062,6 @@ dependencies = [
  "clap",
  "crossterm",
  "ctm",
- "ctm-app",
  "ctm-data",
  "portable-pty",
  "ratatui",

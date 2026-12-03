@@ -140,7 +140,7 @@ impl Demo {
             KeyCode::Char('q') => return true,
             KeyCode::Char('i') => Some(toast(Level::Info, "a new story names Ada Okafor")),
             KeyCode::Char('o') => Some(toast(Level::Ok, "saved")),
-            KeyCode::Char('w') => Some(toast(Level::Warning, "gns is slow to answer")),
+            KeyCode::Char('w') => Some(toast(Level::Warning, "the server is slow to answer")),
             KeyCode::Char('e') => Some(toast(Level::Error, "the export failed: disk full")),
             _ => None,
         };

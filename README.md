@@ -5,7 +5,7 @@ Workspaces, split/tabbed/stacked containers and floating panes hold
 terminals; a server keeps a session alive while clients attach and
 detach; Rune scripts configure it and add commands, hooks and panes.
 
-Built on **ctm**, the component tile manager (from gnstui), in `crates/`:
+Built on **ctm**, the component tile manager, in `crates/`:
 
 | crate         | what it is                                                  |
 |---------------|-------------------------------------------------------------|
@@ -125,3 +125,11 @@ $ cargo test --workspace
 ```
 
 GPL-3.0-or-later.
+
+## Development
+
+`make help` lists the tasks: `make check` runs what CI runs (format,
+clippy, tests), `make run SESSION=dev` starts a session from a debug
+build, `make install` puts a release build in `~/.local/bin`.
+`docs/ui-tutorial.rst` builds a small ctm application a step at a time;
+`make example NAME=tutorial-1` runs its first step.

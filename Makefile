@@ -13,7 +13,7 @@ ARGS    ?=
 BIN     := target/release/imux
 
 .DEFAULT_GOAL := help
-.PHONY: help build release run attach ls test test-imux clippy fmt fmt-check \
+.PHONY: help build release example examples-list run attach ls test test-imux clippy fmt fmt-check \
         check doc deny install uninstall examples clean
 
 ##@ General
@@ -32,6 +32,12 @@ build: ## Build a debug binary
 
 release: ## Build an optimized binary at target/release/imux
 	$(CARGO) build -p imux --release
+
+example: ## Run a ctm example (NAME=tutorial-1; see make examples-list)
+	$(CARGO) run -q --example $(or $(NAME),tutorial-1)
+
+examples-list: ## List the ctm examples
+	@$(CARGO) run --example 2>&1 | sed -n 's/^    //p'
 
 doc: ## Build the API docs and open them
 	$(CARGO) doc --workspace --no-deps --open

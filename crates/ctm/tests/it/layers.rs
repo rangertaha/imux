@@ -1,6 +1,6 @@
 //! The layer guard of ctm's crates, one table for all of them: each
-//! depends only on the ctm crates before it ([`LAYERS`]), none on a gns
-//! crate or gnstui, only those from `ctm-data` on run a runtime, and
+//! depends only on the ctm crates before it ([`LAYERS`]), none on the
+//! application built on them, only those from `ctm-data` on run a runtime, and
 //! `ctm-core` is pure, free of the terminal. Each rule reads the
 //! manifests and sources, so a dependency or an import that breaks a
 //! layer fails here, not in review.
@@ -15,10 +15,8 @@ const LAYERS: [&str; 5] = ["ctm-core", "ctm", "ctm-data", "ctm-widgets", "ctm-ap
 /// The crates from which on a runtime is allowed (tokio, built in).
 const FIRST_WITH_A_RUNTIME: &str = "ctm-data";
 
-/// What no ctm crate names: gns's crates and the app built on ctm.
-const NEVER: [&str; 7] = [
-    "client", "service", "crawl", "topics", "spiders", "gns", "gnstui",
-];
+/// What no ctm crate names: the application built on ctm.
+const NEVER: [&str; 1] = ["imux"];
 
 /// Runtimes, which a crate before [`FIRST_WITH_A_RUNTIME`] does not run.
 const RUNTIMES: [&str; 5] = ["tokio", "async-std", "smol", "futures", "async-trait"];

@@ -354,7 +354,7 @@ fn views(name: &str) -> Option<Box<dyn Component>> {
         "toasts" => {
             let mut toasts = Toasts::default();
             toasts.push(ToastLevel::Ok, "saved", start);
-            toasts.push(ToastLevel::Warning, "gns is slow to answer", start);
+            toasts.push(ToastLevel::Warning, "the server is slow to answer", start);
             pane(name, Box::new(Show::Toasts(toasts)))
         }
         "dialog" => pane(
