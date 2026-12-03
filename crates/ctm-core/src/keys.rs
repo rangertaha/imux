@@ -1,0 +1,427 @@
+//! Keys: a [`Chord`] is one key with its modifiers, as a binding names it
+//! and as the terminal sends it.
+//!
+//! A binding is written as i3 writes it: `$mod+Shift+h`, `$mod+Return`,
+//! `Escape`. `$mod` is the modifier every tree command hangs on
+//! ([`ModKey`]): a key held (Alt), or a prefix chord pressed first
+//! (`Ctrl+a`, as tmux has it), for the terminals and desktops that keep
+//! Alt for themselves.
+//!
+//! A terminal sends characters, not keys, so a chord is normalised when
+//! it is read from an event (`input.rs`): an upper-case letter is the
+//! letter with Shift, and with `$mod` the characters a US keyboard has
+//! over the digits (`!` … `)`) are the digits with Shift.
+
+use std::fmt;
+use std::str::FromStr;
+
+/// A key, without its modifiers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Key {
+    /// A character key, lower case for a letter.
+    Char(char),
+    /// Return.
+    Enter,
+    /// Escape.
+    Esc,
+    /// Tab.
+    Tab,
+    /// The space bar.
+    Space,
+    /// Backspace.
+    Backspace,
+    /// Delete.
+    Delete,
+    /// The left arrow.
+    Left,
+    /// The right arrow.
+    Right,
+    /// The up arrow.
+    Up,
+    /// The down arrow.
+    Down,
+    /// Home.
+    Home,
+    /// End.
+    End,
+    /// Page Up.
+    PageUp,
+    /// Page Down.
+    PageDown,
+    /// A function key.
+    F(u8),
+}
+
+/// The names a config may give a key that is not written as itself: i3's
+/// (X11's) and the plain ones.
+const NAMES: &[(&str, Key)] = &[
+    ("return", Key::Enter),
+    ("enter", Key::Enter),
+    ("escape", Key::Esc),
+    ("esc", Key::Esc),
+    ("tab", Key::Tab),
+    ("space", Key::Space),
+    ("backspace", Key::Backspace),
+    ("delete", Key::Delete),
+    ("left", Key::Left),
+    ("right", Key::Right),
+    ("up", Key::Up),
+    ("down", Key::Down),
+    ("home", Key::Home),
+    ("end", Key::End),
+    ("prior", Key::PageUp),
+    ("pageup", Key::PageUp),
+    ("next", Key::PageDown),
+    ("pagedown", Key::PageDown),
+    ("comma", Key::Char(',')),
+    ("period", Key::Char('.')),
+    ("colon", Key::Char(':')),
+    ("semicolon", Key::Char(';')),
+    ("question", Key::Char('?')),
+    ("slash", Key::Char('/')),
+    ("plus", Key::Char('+')),
+    ("minus", Key::Char('-')),
+    ("equal", Key::Char('=')),
+    ("bracketleft", Key::Char('[')),
+    ("bracketright", Key::Char(']')),
+    ("backslash", Key::Char('\\')),
+];
+
+/// The characters a US keyboard has over the digits, with their digits.
+const SHIFTED_DIGITS: &[(char, char)] = &[
+    ('!', '1'),
+    ('@', '2'),
+    ('#', '3'),
+    ('$', '4'),
+    ('%', '5'),
+    ('^', '6'),
+    ('&', '7'),
+    ('*', '8'),
+    ('(', '9'),
+    (')', '0'),
+];
+
+impl fmt::Display for Key {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Char(c) => write!(f, "{c}"),
+            Self::Enter => f.write_str("Return"),
+            Self::Esc => f.write_str("Escape"),
+            Self::Tab => f.write_str("Tab"),
+            Self::Space => f.write_str("Space"),
+            Self::Backspace => f.write_str("BackSpace"),
+            Self::Delete => f.write_str("Delete"),
+            Self::Left => f.write_str("Left"),
+            Self::Right => f.write_str("Right"),
+            Self::Up => f.write_str("Up"),
+            Self::Down => f.write_str("Down"),
+            Self::Home => f.write_str("Home"),
+            Self::End => f.write_str("End"),
+            Self::PageUp => f.write_str("PageUp"),
+            Self::PageDown => f.write_str("PageDown"),
+            Self::F(n) => write!(f, "F{n}"),
+        }
+    }
+}
+
+impl FromStr for Key {
+    type Err = KeyError;
+
+    fn from_str(text: &str) -> Result<Self, Self::Err> {
+        let lower = text.to_lowercase();
+        if let Some((_, key)) = NAMES.iter().find(|(name, _)| *name == lower) {
+            return Ok(*key);
+        }
+        if let Some(n) = lower.strip_prefix('f').and_then(|n| n.parse::<u8>().ok())
+            && (1..=12).contains(&n)
+        {
+            return Ok(Self::F(n));
+        }
+        let mut chars = text.chars();
+        match (chars.next(), chars.next()) {
+            // The case stays: a chord reads an upper-case letter as the
+            // letter with Shift, and a leader key keeps it as written.
+            (Some(c), None) if !c.is_whitespace() => Ok(Self::Char(c)),
+            _ => Err(KeyError(text.to_owned())),
+        }
+    }
+}
+
+/// A key name no key has.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct KeyError(pub String);
+
+impl fmt::Display for KeyError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "no key is named {:?}", self.0)
+    }
+}
+
+impl std::error::Error for KeyError {}
+
+/// One key with its modifiers.
+// Four modifiers, each held or not, independently: flags are what they are.
+#[allow(clippy::struct_excessive_bools)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct Chord {
+    /// `$mod`: held with the key, or pressed before it as the prefix.
+    pub modifier: bool,
+    /// Ctrl.
+    pub ctrl: bool,
+    /// Alt, when it is not `$mod`.
+    pub alt: bool,
+    /// Shift.
+    pub shift: bool,
+    /// The key.
+    pub key: Key,
+}
+
+impl Chord {
+    /// `key` alone.
+    #[must_use]
+    pub const fn plain(key: Key) -> Self {
+        Self {
+            modifier: false,
+            ctrl: false,
+            alt: false,
+            shift: false,
+            key,
+        }
+    }
+
+    /// `$mod` and `key`.
+    #[must_use]
+    pub const fn with_mod(key: Key) -> Self {
+        Self {
+            modifier: true,
+            ..Self::plain(key)
+        }
+    }
+
+    /// This chord with Shift.
+    #[must_use]
+    pub const fn shifted(mut self) -> Self {
+        self.shift = true;
+        self
+    }
+
+    /// The character this chord types into a line of text, when it types
+    /// one: a character key or the space bar, with Shift at most.
+    #[must_use]
+    pub fn typed(&self) -> Option<char> {
+        if self.modifier || self.ctrl || self.alt {
+            return None;
+        }
+        match self.key {
+            Key::Space => Some(' '),
+            Key::Char(c) if self.shift => c.to_uppercase().next(),
+            Key::Char(c) => Some(c),
+            _ => None,
+        }
+    }
+
+    /// The shifted-digit form of a chord whose key is the character over
+    /// a digit (`!` for Shift+1), as a terminal sends it: None for any
+    /// other chord.
+    #[must_use]
+    pub fn shifted_digit(self) -> Option<Self> {
+        let Key::Char(c) = self.key else { return None };
+        let (_, digit) = SHIFTED_DIGITS.iter().find(|(over, _)| *over == c)?;
+        Some(Self {
+            key: Key::Char(*digit),
+            shift: true,
+            ..self
+        })
+    }
+
+    /// Whether a terminal can ever send this chord: Shift with a key that
+    /// is neither a letter nor a digit arrives as the character it makes
+    /// (`Shift+comma` is `<`), and `$mod` with the character over a digit
+    /// arrives as `$mod+Shift+` the digit. Bound as written, either would
+    /// never fire.
+    #[must_use]
+    pub fn can_arrive(&self) -> bool {
+        let Key::Char(c) = self.key else { return true };
+        let symbol_with_shift = self.shift && !c.is_alphabetic() && !c.is_ascii_digit();
+        let digit_symbol_under_mod =
+            self.modifier && SHIFTED_DIGITS.iter().any(|(over, _)| *over == c);
+        !(symbol_with_shift || digit_symbol_under_mod)
+    }
+
+    /// This chord as one `$mod` was held or prefixed for: a character
+    /// over a digit is the digit with Shift.
+    #[must_use]
+    pub fn under_mod(mut self) -> Self {
+        self.modifier = true;
+        if let Key::Char(c) = self.key
+            && let Some((_, digit)) = SHIFTED_DIGITS.iter().find(|(over, _)| *over == c)
+        {
+            self.key = Key::Char(*digit);
+            self.shift = true;
+        }
+        self
+    }
+}
+
+impl fmt::Display for Chord {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        for (held, name) in [
+            (self.modifier, "$mod"),
+            (self.ctrl, "Ctrl"),
+            (self.alt, "Alt"),
+            (self.shift, "Shift"),
+        ] {
+            if held {
+                write!(f, "{name}+")?;
+            }
+        }
+        self.key.fmt(f)
+    }
+}
+
+impl FromStr for Chord {
+    type Err = KeyError;
+
+    /// Reads `$mod+Shift+h`: modifiers, then one key, joined by `+`.
+    fn from_str(text: &str) -> Result<Self, Self::Err> {
+        let (mods, key) = match text.rsplit_once('+') {
+            // `$mod+plus` is the way to write the plus key; a trailing
+            // `+` is the key itself.
+            Some((mods, "")) => (mods.strip_suffix('+').unwrap_or(mods), "+"),
+            Some((mods, key)) => (mods, key),
+            None => ("", text),
+        };
+        let mut chord = Self::plain(key.parse()?);
+        // An upper-case letter is the letter with Shift, as a terminal
+        // sends it (`H` is `Shift+h`), so it never replaces the
+        // lower-case binding; any letter, not only ASCII.
+        if let Key::Char(c) = chord.key
+            && c.is_uppercase()
+        {
+            chord.key = Key::Char(c.to_lowercase().next().unwrap_or(c));
+            chord.shift = true;
+        }
+        for name in mods.split('+').filter(|name| !name.is_empty()) {
+            match name.to_lowercase().as_str() {
+                "$mod" => chord.modifier = true,
+                "ctrl" | "control" => chord.ctrl = true,
+                "alt" | "mod1" => chord.alt = true,
+                "shift" => chord.shift = true,
+                _ => return Err(KeyError(name.to_owned())),
+            }
+        }
+        Ok(chord)
+    }
+}
+
+/// What `$mod` is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ModKey {
+    /// Alt, held with the key: i3's `Mod1`.
+    Alt,
+    /// A chord pressed before the key, as tmux's prefix is.
+    Prefix(Chord),
+}
+
+impl ModKey {
+    /// Its name, as help shows it: `Alt`, `Ctrl+a`.
+    #[must_use]
+    pub fn name(self) -> String {
+        match self {
+            Self::Alt => "Alt".to_owned(),
+            Self::Prefix(chord) => chord.to_string(),
+        }
+    }
+}
+
+impl FromStr for ModKey {
+    type Err = KeyError;
+
+    /// Reads what `set $mod` is given: `Mod1` or `Alt`, or a chord to
+    /// use as the prefix (`Ctrl+a`).
+    fn from_str(text: &str) -> Result<Self, Self::Err> {
+        match text.to_lowercase().as_str() {
+            "mod1" | "alt" => Ok(Self::Alt),
+            _ => {
+                let chord: Chord = text.parse()?;
+                if chord.modifier || !(chord.ctrl || chord.alt) {
+                    return Err(KeyError(text.to_owned()));
+                }
+                Ok(Self::Prefix(chord))
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_binding_reads_as_i3_writes_it_and_prints_back() {
+        for (text, shown) in [
+            ("$mod+Shift+h", "$mod+Shift+h"),
+            ("$mod+Return", "$mod+Return"),
+            ("$mod+comma", "$mod+,"),
+            ("Escape", "Escape"),
+            ("$mod+Shift+space", "$mod+Shift+Space"),
+            ("question", "?"),
+            ("Ctrl+a", "Ctrl+a"),
+            ("$mod++", "$mod++"),
+            ("F5", "F5"),
+        ] {
+            assert_eq!(
+                text.parse::<Chord>().map(|chord| chord.to_string()),
+                Ok(shown.to_owned())
+            );
+        }
+    }
+
+    #[test]
+    fn a_name_no_key_or_modifier_has_is_refused() {
+        assert_eq!(
+            "$mod+nokey".parse::<Chord>(),
+            Err(KeyError("nokey".to_owned()))
+        );
+        assert_eq!(
+            "Hyper+h".parse::<Chord>(),
+            Err(KeyError("Hyper".to_owned()))
+        );
+        assert!("".parse::<Chord>().is_err());
+    }
+
+    #[test]
+    fn a_digit_typed_under_mod_with_shift_is_read_from_the_character_over_it() {
+        let bang = Chord::plain(Key::Char('!'));
+        assert_eq!(bang.under_mod(), Chord::with_mod(Key::Char('1')).shifted());
+        assert_eq!(
+            Chord::plain(Key::Char('h')).under_mod(),
+            Chord::with_mod(Key::Char('h'))
+        );
+    }
+
+    #[test]
+    fn a_chord_types_its_character_unless_a_modifier_is_held() {
+        assert_eq!(Chord::plain(Key::Char('h')).typed(), Some('h'));
+        assert_eq!(Chord::plain(Key::Char('h')).shifted().typed(), Some('H'));
+        assert_eq!(Chord::plain(Key::Space).typed(), Some(' '));
+        assert_eq!(Chord::with_mod(Key::Char('h')).typed(), None);
+        assert_eq!(Chord::plain(Key::Enter).typed(), None);
+    }
+
+    #[test]
+    fn mod_is_alt_or_a_prefix_chord_with_a_modifier_of_its_own() {
+        assert_eq!("Mod1".parse(), Ok(ModKey::Alt));
+        assert_eq!(
+            "Ctrl+a".parse(),
+            Ok(ModKey::Prefix(Chord {
+                ctrl: true,
+                ..Chord::plain(Key::Char('a'))
+            }))
+        );
+        assert!(
+            "a".parse::<ModKey>().is_err(),
+            "a plain key would take every key typed"
+        );
+    }
+}

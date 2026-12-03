@@ -1,0 +1,233 @@
+//! What every terminal of a session shares with it: the loop's waker, the
+//! programs' environment, the patterns the scripts watch output for, and
+//! what the terminals tell the scripts.
+
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Mutex, PoisonError, RwLock};
+
+use ctm_data::waker::Waker;
+
+/// What a terminal pane tells the session's scripts, from its reader.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum TermEvent {
+    /// Pane `id`'s program wrote a line holding a watched pattern.
+    Output {
+        /// The pane, as its terminal numbers it.
+        id: u64,
+        /// What it runs.
+        program: String,
+        /// The pattern.
+        pattern: String,
+        /// The line, its escapes taken out.
+        line: String,
+    },
+    /// Pane `id`'s program ended.
+    Exited {
+        /// The pane.
+        id: u64,
+        /// What it ran.
+        program: String,
+    },
+}
+
+/// The session's side of its terminals.
+#[derive(Default)]
+pub(crate) struct Shell {
+    /// Wakes the session's loop.
+    pub(crate) waker: Waker,
+    /// Added to each program's environment.
+    pub(crate) env: Vec<(String, String)>,
+    /// Substrings a line of output is watched for.
+    pub(crate) patterns: RwLock<Vec<String>>,
+    /// What happened, for the loop to take.
+    events: Mutex<Vec<TermEvent>>,
+    /// The last pane number given.
+    next: AtomicU64,
+}
+
+impl Shell {
+    /// A shell waking the loop with `waker`, giving programs `env`.
+    pub(crate) fn new(waker: Waker, env: Vec<(String, String)>) -> Self {
+        Self {
+            waker,
+            env,
+            ..Self::default()
+        }
+    }
+
+    /// A number for a new pane.
+    pub(crate) fn next_id(&self) -> u64 {
+        self.next.fetch_add(1, Ordering::Relaxed) + 1
+    }
+
+    /// Takes the events waiting.
+    pub(crate) fn take_events(&self) -> Vec<TermEvent> {
+        std::mem::take(&mut self.events.lock().unwrap_or_else(PoisonError::into_inner))
+    }
+
+    /// Tells the loop of `event`.
+    pub(crate) fn push(&self, event: TermEvent) {
+        self.events
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(event);
+        self.waker.wake();
+    }
+
+    /// Watches output for `pattern` too.
+    pub(crate) fn watch(&self, pattern: String) {
+        let mut patterns = self
+            .patterns
+            .write()
+            .unwrap_or_else(PoisonError::into_inner);
+        if !patterns.contains(&pattern) {
+            patterns.push(pattern);
+        }
+    }
+
+    /// Tells the scripts of the lines in `bytes`, pane `id`'s output,
+    /// that hold a watched pattern.
+    pub(crate) fn scan(&self, id: u64, program: &str, bytes: &[u8]) {
+        let found: Vec<TermEvent> = {
+            let patterns = self.patterns.read().unwrap_or_else(PoisonError::into_inner);
+            if patterns.is_empty() {
+                return;
+            }
+            let text = plain(&String::from_utf8_lossy(bytes));
+            text.lines()
+                .flat_map(|line| {
+                    patterns
+                        .iter()
+                        .filter(|pattern| line.contains(pattern.as_str()))
+                        .map(|pattern| TermEvent::Output {
+                            id,
+                            program: program.to_owned(),
+                            pattern: pattern.clone(),
+                            line: line.trim_end().to_owned(),
+                        })
+                })
+                .collect()
+        };
+        if found.is_empty() {
+            return;
+        }
+        self.events
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .extend(found);
+    }
+}
+
+/// `text` with its escape sequences and control characters taken out.
+pub(crate) fn plain(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            '\x1b' => match chars.next() {
+                // CSI: to its final byte.
+                Some('[') => {
+                    for c in chars.by_ref() {
+                        if ('@'..='~').contains(&c) {
+                            break;
+                        }
+                    }
+                }
+                // OSC: to BEL or ST.
+                Some(']') => {
+                    while let Some(c) = chars.next() {
+                        if c == '\x07' || (c == '\x1b' && chars.next_if_eq(&'\\').is_some()) {
+                            break;
+                        }
+                    }
+                }
+                _ => {}
+            },
+            '\n' | '\t' => out.push(c),
+            c if c.is_control() => {}
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+/// What `send` types for `text`: `\n` as Return, `\t`, `\e` (Escape),
+/// `\s` (a space) and `\\`, so a line survives the command line's words.
+pub(crate) fn unescape(text: &str) -> Vec<u8> {
+    let mut out = Vec::with_capacity(text.len());
+    let mut chars = text.chars();
+    while let Some(c) = chars.next() {
+        let c = if c == '\\' {
+            match chars.next() {
+                Some('n' | 'r') => '\r',
+                Some('t') => '\t',
+                Some('e') => '\x1b',
+                Some('s') => ' ',
+                Some(other) => other,
+                None => '\\',
+            }
+        } else {
+            c
+        };
+        let mut buf = [0; 4];
+        out.extend_from_slice(c.encode_utf8(&mut buf).as_bytes());
+    }
+    out
+}
+
+/// `text` as one word that `send` types back ([`unescape`]): a newline
+/// as Return.
+pub(crate) fn escape(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for c in text.chars() {
+        match c {
+            '\\' => out.push_str("\\\\"),
+            '\n' | '\r' => out.push_str("\\n"),
+            '\t' => out.push_str("\\t"),
+            '\x1b' => out.push_str("\\e"),
+            ' ' => out.push_str("\\s"),
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn escapes_survive_the_command_line() {
+        for text in ["ls -la\n", "a  b\tc", "back\\slash", "\x1b:wq\n"] {
+            let escaped = escape(text);
+            let words: Vec<&str> = escaped.split_whitespace().collect();
+            assert_eq!(words.len(), 1, "{text:?} is one word");
+            let typed = unescape(&words.join(" "));
+            assert_eq!(typed, text.replace('\n', "\r").into_bytes());
+        }
+    }
+
+    #[test]
+    fn plain_text_has_no_escapes() {
+        assert_eq!(plain("\x1b[1;31merror\x1b[0m: no"), "error: no");
+        assert_eq!(plain("\x1b]0;title\x07ok\r\n"), "ok\n");
+    }
+
+    #[test]
+    fn watched_lines_are_told() {
+        let shell = Shell::default();
+        shell.scan(1, "sh", b"error: nothing watched\n");
+        assert_eq!(shell.take_events(), Vec::new());
+        shell.watch("error".to_owned());
+        shell.scan(1, "sh", b"ok\n\x1b[31merror\x1b[0m: disk full\r\n");
+        assert_eq!(
+            shell.take_events(),
+            [TermEvent::Output {
+                id: 1,
+                program: "sh".to_owned(),
+                pattern: "error".to_owned(),
+                line: "error: disk full".to_owned(),
+            }]
+        );
+    }
+}

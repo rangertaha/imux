@@ -1,0 +1,316 @@
+//! The chrome: what ctm draws that is not a pane.
+//!
+//! The bar, the command line with its completions, the which-key panel
+//! of the leader, and the overlays (picker, settings, help, the map).
+//! Each of the ones that take keys is an [`Overlay`]: the State pattern.
+//! While one is open it is handed every key, and what it returns
+//! ([`Flow`]) says whether it stays, closes, or closes and has the
+//! manager do something.
+//!
+//! An overlay is a plain list: rows with a label and a note, one of them
+//! selected, found by typing ([`fuzzy`]).
+
+pub(crate) mod away;
+pub(crate) mod bar;
+pub(crate) mod chooser;
+pub(crate) mod cmdline;
+pub(crate) mod colours;
+pub(crate) mod frame;
+pub(crate) mod fuzzy;
+pub(crate) mod help;
+pub(crate) mod list;
+pub(crate) mod map;
+pub(crate) mod menu;
+pub(crate) mod panebox;
+pub(crate) mod picker;
+pub(crate) mod settings;
+pub(crate) mod timemode;
+pub(crate) mod whichkey;
+
+use ratatui::buffer::Buffer;
+use ratatui::layout::Position;
+
+use crate::app::App;
+use crate::command::Command;
+use crate::keys::{Chord, Key};
+use crate::layout::Screen;
+use crate::manager::Manager;
+use crate::theme::Theme;
+use crate::tree::PaneId;
+
+/// What an overlay asks for after a key.
+pub(crate) enum Flow {
+    /// It stays open.
+    Stay,
+    /// It closes.
+    Close,
+    /// It closes, and the command runs.
+    Run(Command),
+    /// It closes, and the pane gets the focus.
+    Focus(PaneId),
+    /// It closes, and the key goes on as if it had not been open: a card
+    /// nothing needs.
+    Pass,
+}
+
+/// Something over the tiling that takes every key while it is open.
+pub(crate) trait Overlay<A: App> {
+    /// Takes a key, `$mod` already told from the key.
+    fn key(&mut self, chord: Chord, manager: &mut Manager<A>) -> Flow;
+
+    /// Draws itself, and gives where the text cursor is when it has a
+    /// line of text.
+    fn draw(
+        &mut self,
+        manager: &Manager<A>,
+        screen: &Screen,
+        theme: &Theme,
+        buf: &mut Buffer,
+    ) -> Option<Position>;
+
+    /// What the bar's chip says while it is open.
+    fn chip(&self) -> &'static str {
+        "COMMAND"
+    }
+
+    /// Called when it goes, however it goes.
+    fn closed(&mut self, _manager: &mut Manager<A>) {}
+
+    /// Its keys, for the idle command line while it is open (the command
+    /// line's own: Tab, Enter, Esc). None by default.
+    fn line_keys(&self) -> Option<&'static str> {
+        None
+    }
+
+    /// Takes a left click at `at`, on the screen: by default a click
+    /// anywhere closes it, as Esc would.
+    fn click(&mut self, at: Position, manager: &mut Manager<A>) -> Flow {
+        let _ = (at, manager);
+        Flow::Close
+    }
+
+    /// Whether it would draw differently now with no key (an answer it
+    /// waited for came): the loop draws again.
+    fn stale(&self) -> bool {
+        false
+    }
+
+    /// Whether it is a which-key panel, which rises from the command line.
+    fn rises(&self) -> bool {
+        false
+    }
+
+    /// The pane it is drawn in, for a pane's command box: that pane's
+    /// mode word is COMMAND while it is open.
+    fn pane(&self) -> Option<crate::tree::PaneId> {
+        None
+    }
+}
+
+/// A line of text being typed: the picker's, the map's, the command
+/// line's, a label's.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct Input {
+    /// What was typed.
+    pub(crate) text: String,
+}
+
+impl Input {
+    /// A line holding `text`.
+    pub(crate) fn of(text: &str) -> Self {
+        Self {
+            text: text.to_owned(),
+        }
+    }
+
+    /// Takes a key that edits the line: a character typed, Backspace, or
+    /// Ctrl+u to empty it. True when the line took it.
+    pub(crate) fn key(&mut self, chord: Chord) -> bool {
+        if let Some(c) = chord.typed() {
+            self.text.push(c);
+            return true;
+        }
+        match (chord.key, chord.ctrl) {
+            (Key::Backspace, _) => {
+                self.text.pop();
+                true
+            }
+            (Key::Char('u'), true) => {
+                self.text.clear();
+                true
+            }
+            _ => false,
+        }
+    }
+}
+
+/// Which way a key moves the selection of a list, if it does: the
+/// arrows, Ctrl+n and Ctrl+p, Ctrl+j and Ctrl+k (what moves while typing).
+/// Tab never moves a row: it is a tab's, or a completion's.
+pub(crate) fn step_of(chord: Chord) -> Option<isize> {
+    match (chord.key, chord.ctrl) {
+        (Key::Down, _) | (Key::Char('n' | 'j'), true) => Some(1),
+        (Key::Up, _) | (Key::Char('p' | 'k'), true) => Some(-1),
+        _ => None,
+    }
+}
+
+/// What a key moves in a list that takes text: the arrows, Ctrl+n Ctrl+p,
+/// Ctrl+j Ctrl+k, Page Down and Page Up, and Tab for tabs.
+pub(crate) fn typing_nav(chord: Chord) -> Option<Nav> {
+    NavKeys::default().read(chord, true)
+}
+
+/// A movement a list's key asks for: ctm's navigation, the same in every
+/// overlay as in every pane.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Nav {
+    /// Rows down (up when negative).
+    Step(isize),
+    /// The first row.
+    First,
+    /// The last row.
+    Last,
+    /// Half a page down (up when negative).
+    Half(isize),
+    /// A page down (up when negative).
+    Page(isize),
+    /// The next tab (the one before when negative).
+    Tab(isize),
+}
+
+impl Nav {
+    /// Where the selection `on` of `len` rows, `page` of them shown,
+    /// goes; none for a tab's movement.
+    pub(crate) fn moved(self, on: usize, len: usize, page: usize) -> Option<usize> {
+        let page = page.max(1);
+        let by = |rows: isize| moved(on, rows, len);
+        let signed = |n: usize| isize::try_from(n).unwrap_or(isize::MAX);
+        Some(match self {
+            Self::Step(rows) => by(rows),
+            Self::First => 0,
+            Self::Last => len.saturating_sub(1),
+            Self::Half(sign) => by(sign * signed(page / 2).max(1)),
+            Self::Page(sign) => by(sign * signed(page)),
+            Self::Tab(_) => return None,
+        })
+    }
+}
+
+/// The navigation of a list in an overlay, as a pane's: `j` `k` and the
+/// arrows, `gg` `G` and Home End, Ctrl+d Ctrl+u, Ctrl+f Ctrl+b and Page
+/// Down and Page Up; `gt` `gT` and Tab Shift+Tab for tabs. While text is typed,
+/// only what typing leaves free: the arrows, Ctrl+n Ctrl+p, Ctrl+j
+/// Ctrl+k, Page Down and Page Up, and Tab for tabs. Keeps a pending `g`.
+#[derive(Debug, Default)]
+pub(crate) struct NavKeys {
+    g: bool,
+}
+
+impl NavKeys {
+    /// What `chord` moves, in a list that takes text (`typing`) or not;
+    /// none when it is not a movement (and then it is the list's).
+    pub(crate) fn read(&mut self, chord: Chord, typing: bool) -> Option<Nav> {
+        // Shift with a letter is the capital (`G`, `gT`).
+        let chord = match chord.key {
+            Key::Char(c) if chord.shift && c.is_ascii_lowercase() => Chord {
+                key: Key::Char(c.to_ascii_uppercase()),
+                ..chord
+            },
+            _ => chord,
+        };
+        let plain = !chord.ctrl && !chord.alt;
+        if std::mem::take(&mut self.g) && plain {
+            return match chord.key {
+                Key::Char('g') => Some(Nav::First),
+                Key::Char('t') => Some(Nav::Tab(1)),
+                Key::Char('T') => Some(Nav::Tab(-1)),
+                _ => None,
+            };
+        }
+        if let Some(rows) = step_of(chord) {
+            return Some(Nav::Step(rows));
+        }
+        match (chord.key, chord.ctrl, chord.shift) {
+            (Key::Tab, false, false) => return Some(Nav::Tab(1)),
+            (Key::Tab, false, true) => return Some(Nav::Tab(-1)),
+            (Key::PageDown, ..) => return Some(Nav::Page(1)),
+            (Key::PageUp, ..) => return Some(Nav::Page(-1)),
+            _ => {}
+        }
+        if typing {
+            return None;
+        }
+        match (chord.key, chord.ctrl) {
+            (Key::Char('j'), false) => Some(Nav::Step(1)),
+            (Key::Char('k'), false) => Some(Nav::Step(-1)),
+            (Key::Char('g'), false) => {
+                self.g = true;
+                None
+            }
+            (Key::Char('G'), false) | (Key::End, _) => Some(Nav::Last),
+            (Key::Home, _) => Some(Nav::First),
+            (Key::Char('d'), true) => Some(Nav::Half(1)),
+            (Key::Char('u'), true) => Some(Nav::Half(-1)),
+            (Key::Char('f'), true) => Some(Nav::Page(1)),
+            (Key::Char('b'), true) => Some(Nav::Page(-1)),
+            _ => None,
+        }
+    }
+}
+
+/// `on` moved by `step` within a list of `len` rows.
+pub(crate) fn moved(on: usize, step: isize, len: usize) -> usize {
+    on.saturating_add_signed(step).min(len.saturating_sub(1))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn chord(text: &str) -> Chord {
+        match text.parse::<Chord>() {
+            Ok(chord) => chord,
+            Err(err) => panic!("{text}: {err:?}"),
+        }
+    }
+
+    fn read(keys: &[&str], typing: bool) -> Option<Nav> {
+        let mut nav = NavKeys::default();
+        let mut last = None;
+        for key in keys {
+            last = nav.read(chord(key), typing);
+        }
+        last
+    }
+
+    #[test]
+    fn an_overlay_s_list_moves_as_a_pane_does() {
+        assert_eq!(read(&["j"], false), Some(Nav::Step(1)));
+        assert_eq!(read(&["Down"], false), Some(Nav::Step(1)));
+        assert_eq!(read(&["k"], false), Some(Nav::Step(-1)));
+        assert_eq!(read(&["g", "g"], false), Some(Nav::First));
+        assert_eq!(read(&["Home"], false), Some(Nav::First));
+        assert_eq!(read(&["G"], false), Some(Nav::Last));
+        assert_eq!(read(&["End"], false), Some(Nav::Last));
+        assert_eq!(read(&["Ctrl+d"], false), Some(Nav::Half(1)));
+        assert_eq!(read(&["Ctrl+b"], false), Some(Nav::Page(-1)));
+        assert_eq!(read(&["PageDown"], false), Some(Nav::Page(1)));
+        assert_eq!(read(&["g", "t"], false), Some(Nav::Tab(1)));
+        assert_eq!(read(&["Tab"], false), Some(Nav::Tab(1)));
+        assert_eq!(read(&["Shift+Tab"], false), Some(Nav::Tab(-1)));
+    }
+
+    #[test]
+    fn while_typing_only_what_typing_leaves_free_moves_and_tab_never_steps() {
+        assert_eq!(read(&["j"], true), None, "j is typed");
+        assert_eq!(read(&["Home"], true), None, "Home is the text's");
+        assert_eq!(read(&["Down"], true), Some(Nav::Step(1)));
+        assert_eq!(read(&["Ctrl+n"], true), Some(Nav::Step(1)));
+        assert_eq!(read(&["Ctrl+k"], true), Some(Nav::Step(-1)));
+        assert_eq!(read(&["PageUp"], true), Some(Nav::Page(-1)));
+        assert_eq!(step_of(chord("Tab")), None, "Tab is a tab's");
+        assert_eq!(Nav::Tab(1).moved(3, 10, 5), None);
+        assert_eq!(Nav::Half(1).moved(3, 10, 6), Some(6));
+    }
+}

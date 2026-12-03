@@ -1,0 +1,244 @@
+//! What is drawn: the screen at 80 by 24 as snapshots, and the colours
+//! that tell the focused pane, the focused container and the edge the
+//! next pane opens at.
+
+use ctm::Theme;
+use ratatui::layout::Rect;
+use ratatui::style::Color;
+
+use crate::support::{manager, manager_with, press, screen, terminal, type_in};
+
+/// Draws `m` at 80 by 24 and holds the screen to the snapshot `name`.
+fn snapshot(name: &str, m: &mut ctm::Manager) {
+    let terminal = terminal(m, 80, 24);
+    insta::assert_snapshot!(name, terminal.backend());
+}
+
+/// The colour of the cell at `x`, `y` of what `m` draws at 80 by 24.
+fn colour_at(m: &mut ctm::Manager, x: u16, y: u16) -> Option<Color> {
+    terminal(m, 80, 24).backend().buffer()[(x, y)].style().fg
+}
+
+/// Whether the cell at `x`, `y` is underlined: a pane's last row marked
+/// as the edge the next pane opens at (a pane has no bottom line).
+fn underlined_at(m: &mut ctm::Manager, x: u16, y: u16) -> bool {
+    terminal(m, 80, 24).backend().buffer()[(x, y)]
+        .modifier
+        .contains(ratatui::style::Modifier::UNDERLINED)
+}
+
+#[test]
+fn a_session_starts_empty_with_the_picker() {
+    let mut m = manager();
+    m.start();
+    snapshot("start", &mut m);
+}
+
+#[test]
+fn panes_are_tiled_in_splits_with_titles_and_the_scope_line() {
+    let mut m = manager();
+    press(&mut m, "$mod+Return $mod+Return $mod+v $mod+Return a b");
+    snapshot("tiling", &mut m);
+}
+
+#[test]
+fn tabs_take_a_line_and_a_stack_a_line_a_pane() {
+    let mut m = manager();
+    press(
+        &mut m,
+        "$mod+Return $mod+Return $mod+v $mod+Return $mod+Return $mod+w $mod+h",
+    );
+    press(&mut m, "$mod+b $mod+Return $mod+Return $mod+s");
+    snapshot("tabs_and_stack", &mut m);
+}
+
+#[test]
+fn a_fullscreen_pane_takes_the_whole_tiling() {
+    let mut m = manager();
+    press(&mut m, "$mod+Return $mod+Return $mod+f");
+    snapshot("fullscreen", &mut m);
+}
+
+#[test]
+fn stats_floats_over_the_tiling() {
+    let mut m = manager();
+    press(
+        &mut m,
+        "$mod+Return $mod+Return $mod+h $mod+l $mod+h 1 2 Space s",
+    );
+    snapshot("stats", &mut m);
+}
+
+#[test]
+fn the_map_lists_every_workspace_over_the_tiling() {
+    let mut m = manager_with("workspace 2 mail\n");
+    press(
+        &mut m,
+        "$mod+Return $mod+Return $mod+v $mod+Return $mod+2 $mod+Return $mod+g",
+    );
+    snapshot("map", &mut m);
+    type_in(&mut m, "tab");
+    snapshot("map_finding", &mut m);
+}
+
+#[test]
+fn the_command_line_shows_completions_above_it() {
+    let mut m = manager();
+    press(&mut m, "$mod+Return colon");
+    type_in(&mut m, "lay");
+    snapshot("cmdline", &mut m);
+}
+
+#[test]
+fn the_leader_s_panel_sits_above_the_command_line() {
+    let mut m = manager();
+    press(&mut m, "$mod+Return Space");
+    snapshot("leader", &mut m);
+}
+
+#[test]
+fn help_and_settings_are_lists_over_the_tiling() {
+    let mut m = manager();
+    press(&mut m, "$mod+Return $mod+Return ?");
+    snapshot("help", &mut m);
+    press(&mut m, "Escape $mod+a $mod+comma");
+    snapshot("settings", &mut m);
+}
+
+#[test]
+fn a_binding_mode_shows_on_the_bar_and_its_keys_on_the_command_line() {
+    let mut m = manager_with("bar {\n  position bottom\n}\n");
+    press(&mut m, "$mod+Return $mod+r");
+    snapshot("mode_with_the_bar_at_the_bottom", &mut m);
+}
+
+#[test]
+fn a_small_screen_is_drawn_without_a_panic() {
+    let mut m = manager();
+    press(
+        &mut m,
+        "$mod+Return $mod+Return $mod+v $mod+Return $mod+w Space s $mod+g",
+    );
+    for (width, height) in [(1, 1), (2, 2), (10, 3), (20, 5), (40, 8)] {
+        let _ = terminal(&mut m, width, height);
+    }
+    assert_eq!(
+        m.shown(Rect::new(0, 0, 80, 24)).len(),
+        3,
+        "pane 1, the tab showing and the floating one"
+    );
+}
+
+#[test]
+fn colours_tell_the_focused_pane_and_the_edge_the_next_pane_opens_at() {
+    let theme = Theme::default();
+    let mut m = manager();
+    m.set_borders(ctm::Outline::All);
+    press(&mut m, "$mod+Return $mod+Return");
+    assert_eq!(
+        colour_at(&mut m, 39, 1),
+        Some(theme.unfocused),
+        "pane 1's corner"
+    );
+    assert_eq!(
+        colour_at(&mut m, 79, 1),
+        Some(theme.focused),
+        "pane 2's corner"
+    );
+    assert_eq!(
+        colour_at(&mut m, 79, 10),
+        Some(theme.indicator),
+        "its right edge: a horizontal split"
+    );
+    assert!(!underlined_at(&mut m, 60, 22), "not its bottom");
+    press(&mut m, "$mod+v");
+    assert!(underlined_at(&mut m, 60, 22), "after split v, its last row");
+    assert_eq!(colour_at(&mut m, 79, 10), Some(theme.focused));
+}
+
+#[test]
+fn the_panes_of_a_focused_container_are_outlined_as_one() {
+    let theme = Theme::default();
+    let mut m = manager();
+    m.set_borders(ctm::Outline::All);
+    press(&mut m, "$mod+Return $mod+Return $mod+v $mod+Return $mod+a");
+    assert_eq!(
+        colour_at(&mut m, 39, 1),
+        Some(theme.unfocused),
+        "pane 1, outside it"
+    );
+    assert_eq!(
+        colour_at(&mut m, 79, 1),
+        Some(theme.scope),
+        "pane 2, inside it"
+    );
+    assert_eq!(
+        colour_at(&mut m, 79, 12),
+        Some(theme.scope),
+        "pane 3, inside it"
+    );
+    assert_eq!(
+        colour_at(&mut m, 79, 15),
+        Some(theme.scope),
+        "no edge is marked: the container is the node"
+    );
+}
+
+#[test]
+fn the_config_s_colours_are_the_ones_drawn() {
+    let mut m = manager_with("client.focused #ff0000\nclient.unfocused #00ff00\n");
+    m.set_borders(ctm::Outline::All);
+    press(&mut m, "$mod+Return $mod+Return");
+    assert_eq!(colour_at(&mut m, 39, 1), Some(Color::Rgb(0, 0xff, 0)));
+    assert_eq!(colour_at(&mut m, 79, 1), Some(Color::Rgb(0xff, 0, 0)));
+}
+
+/// The symbol drawn at `x`, `y` on an 80 by 24 screen.
+fn symbol_at(m: &mut ctm::Manager, x: u16, y: u16) -> String {
+    let terminal = terminal(m, 80, 24);
+    terminal.backend().buffer()[(x, y)].symbol().to_owned()
+}
+
+#[test]
+fn by_default_the_focused_pane_alone_is_outlined_heavy_in_the_accent() {
+    let theme = Theme::default();
+    let mut m = manager();
+    press(&mut m, "$mod+Return $mod+Return $mod+Return");
+    // h[1 2 3*]: pane 2's right line is pane 3's left edge, so it is the
+    // outline; pane 1's right line is faint.
+    // Pane 2's light corner, the outline turning right and down from it.
+    assert_eq!(symbol_at(&mut m, 52, 1), "┲", "{}", screen(&mut m, 80, 24));
+    assert_eq!(colour_at(&mut m, 52, 5), Some(theme.focused));
+    assert_eq!(symbol_at(&mut m, 52, 5), "┃");
+    assert_eq!(symbol_at(&mut m, 79, 5), "┃", "its own right line");
+    assert_eq!(symbol_at(&mut m, 26, 5), "│", "pane 1's: faint");
+    assert_eq!(colour_at(&mut m, 26, 5), Some(theme.unfocused));
+    // The titles stay: pane 1's name on its line.
+    assert!(screen(&mut m, 80, 24).contains("Table 1"));
+}
+
+#[test]
+fn a_focused_container_is_outlined_round_its_whole_area() {
+    let theme = Theme::default();
+    let mut m = manager();
+    // h[1 v[2 3]], the v container focused: its outline goes round both,
+    // the line between them faint.
+    press(&mut m, "$mod+Return $mod+Return $mod+v $mod+Return $mod+a");
+    let shown = screen(&mut m, 80, 24);
+    assert_eq!(
+        colour_at(&mut m, 39, 5),
+        Some(theme.scope),
+        "its left: {shown}"
+    );
+    assert_eq!(colour_at(&mut m, 79, 15), Some(theme.scope), "its right");
+    assert_eq!(symbol_at(&mut m, 60, 1), "━", "its top");
+    assert_eq!(symbol_at(&mut m, 60, 12), "─", "between its panes: faint");
+}
+
+#[test]
+fn a_mode_s_own_line_stays_in_the_outline() {
+    let mut m = manager();
+    // The probe's INPUT draws double lines: recoloured, not made heavy.
+    press(&mut m, "$mod+Return i");
+    assert_eq!(symbol_at(&mut m, 40, 1), "═", "{}", screen(&mut m, 80, 24));
+}

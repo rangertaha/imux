@@ -1,0 +1,802 @@
+//! Where everything goes on the screen: the tree laid out in cells.
+//!
+//! The screen is the bar (one line), the tiling, and the command line
+//! (one line). A split shares its area among its children by their
+//! weights; a tabbed container gives its first line to its tabs and the
+//! rest to the child that has its focus; a stacking one gives a line to
+//! each child's title. A floating pane takes its hundredths of the
+//! tiling.
+//!
+//! Every pane gets at least its minimum ([`Mins`]: its component's
+//! inside, and its border): a split's parts are raised to theirs, taken
+//! from siblings with room to spare. A tiling too small for every
+//! minimum shows the focused pane alone ([`Placement::too_small`]).
+
+use ratatui::layout::Rect;
+
+use crate::config::BarPosition;
+use crate::tree::{Axis, Float, Kind, Layout, NodeId, PaneId, Tree};
+
+/// The parts of the screen.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Screen {
+    /// The bar: workspaces, the mode, the scope line.
+    pub(crate) bar: Rect,
+    /// The tiling, with the floating layer over it.
+    pub(crate) tiling: Rect,
+    /// The command line.
+    pub(crate) line: Rect,
+}
+
+impl Screen {
+    /// The parts of `area`, the bar where the config puts it.
+    pub(crate) fn of(area: Rect, bar: BarPosition) -> Self {
+        let row = |y: u16, height: u16| Rect::new(area.x, y, area.width, height.min(area.height));
+        let bottom = area.y + area.height.saturating_sub(1);
+        let middle = area.height.saturating_sub(2);
+        match bar {
+            BarPosition::Top => Self {
+                bar: row(area.y, 1),
+                tiling: row(area.y + 1, middle),
+                line: row(bottom, 1),
+            },
+            BarPosition::Bottom => Self {
+                bar: row(bottom.saturating_sub(1).max(area.y), 1),
+                tiling: row(area.y, middle),
+                line: row(bottom, 1),
+            },
+        }
+    }
+}
+
+/// A pane on the screen.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Placed {
+    /// The pane.
+    pub(crate) pane: PaneId,
+    /// Its area, border and all.
+    pub(crate) area: Rect,
+    /// Whether it is drawn with its title: not directly under tabs or a
+    /// stack, where its tab is its title.
+    pub(crate) titled: bool,
+    /// Whether it is in the focused container.
+    pub(crate) scoped: bool,
+    /// Whether it floats.
+    pub(crate) floating: bool,
+}
+
+/// The tabs of a tabbed container, or the titles of a stacking one.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Tabs {
+    /// The container.
+    pub(crate) node: NodeId,
+    /// One line for tabs; a line a child for a stack.
+    pub(crate) area: Rect,
+    /// Tabs side by side, or titles one above another.
+    pub(crate) axis: Axis,
+    /// Tabs in a column at the left (`tabbed v`): one row each, the
+    /// column on the tab band's colour.
+    pub(crate) column: bool,
+    /// Each child's panes, to name it by, and whether it is the one
+    /// shown.
+    pub(crate) children: Vec<(Vec<PaneId>, bool)>,
+    /// Each child, in the same order: what a click on its tab shows.
+    pub(crate) nodes: Vec<NodeId>,
+    /// Whether the container is, or is in, the focused container.
+    pub(crate) scoped: bool,
+}
+
+/// A workspace laid out.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct Placement {
+    /// The panes shown, the floating ones last: the order to draw in.
+    pub(crate) panes: Vec<Placed>,
+    /// The tab rows and title stacks shown.
+    pub(crate) tabs: Vec<Tabs>,
+    /// Whether the tiling was too small for every pane's minimum, and
+    /// the focused pane is shown alone.
+    pub(crate) too_small: bool,
+}
+
+/// What the layout asks of each pane: its least inside, and whether it
+/// takes no more than that.
+pub(crate) trait Sizes {
+    /// Pane `pane`'s minimum inside, width by height: its component's.
+    fn least(&self, pane: PaneId) -> (u16, u16);
+
+    /// Whether pane `pane` takes its own height in a split one above
+    /// another, the rest going to its siblings.
+    fn fits(&self, _pane: PaneId) -> bool {
+        false
+    }
+
+    /// The inside height a fitting pane `pane` takes when there is room;
+    /// none, its minimum.
+    fn wanted(&self, _pane: PaneId) -> Option<u16> {
+        None
+    }
+
+    /// How many cells pane `pane`'s name takes on a tab.
+    fn caption_width(&self, _pane: PaneId) -> u16 {
+        8
+    }
+}
+
+/// The widest a column of tabs is.
+pub(crate) const TAB_COLUMN_MAX: u16 = 20;
+
+/// The width of container `con`'s column of tabs: its longest name with
+/// a cell each side (and the lock's mark), at most [`TAB_COLUMN_MAX`].
+fn tab_column(tree: &Tree, con: &crate::tree::Container, mins: Mins<'_>) -> u16 {
+    con.children
+        .iter()
+        .filter_map(|child| tree.panes_under(*child).first().copied())
+        .map(|pane| {
+            let lock = if tree.pane_locked(pane) { 2 } else { 0 };
+            mins.caption_width(pane).saturating_add(2 + lock)
+        })
+        .max()
+        .unwrap_or(0)
+        .clamp(4, TAB_COLUMN_MAX)
+}
+
+/// A plain minimum, no pane fitting.
+impl<F: Fn(PaneId) -> (u16, u16)> Sizes for F {
+    fn least(&self, pane: PaneId) -> (u16, u16) {
+        self(pane)
+    }
+}
+
+/// Each pane's minimum inside and fit.
+pub(crate) type Mins<'a> = &'a dyn Sizes;
+
+/// Whether node `id` is a pane that fits its height.
+fn fitted(tree: &Tree, id: NodeId, mins: Mins<'_>) -> bool {
+    matches!(tree.node(id).map(|found| &found.kind), Some(Kind::Pane(pane)) if mins.fits(*pane))
+}
+
+/// A split's weights: in one above another, a fitting pane's none (it
+/// is raised to its minimum, the rest shared by the others).
+fn weights_of(tree: &Tree, children: &[NodeId], axis: Axis, mins: Mins<'_>) -> Vec<f32> {
+    let fitting =
+        axis == Axis::Vertical && children.iter().any(|child| !fitted(tree, *child, mins));
+    children
+        .iter()
+        .map(|child| {
+            if fitting && fitted(tree, *child, mins) {
+                0.0
+            } else {
+                tree.node(*child).map_or(1.0, |found| found.weight)
+            }
+        })
+        .collect()
+}
+
+/// Each fitting pane of `children` (one above another, in `length`
+/// lines) raised from its minimum toward the height it wants, as far as
+/// the others' minimums leave room: it takes what it holds when it can,
+/// and scrolls when it cannot.
+fn grown(tree: &Tree, children: &[NodeId], least: &mut [u16], length: u16, mins: Mins<'_>) {
+    let fitting: Vec<bool> = children
+        .iter()
+        .map(|child| fitted(tree, *child, mins))
+        .collect();
+    if fitting.iter().all(|fits| *fits) {
+        return;
+    }
+    let taken: u16 = least
+        .iter()
+        .fold(0u16, |sum, height| sum.saturating_add(*height));
+    let mut room = length.saturating_sub(taken);
+    for ((child, fits), height) in children.iter().zip(&fitting).zip(least.iter_mut()) {
+        let wanted = match tree.node(*child).map(|found| &found.kind) {
+            Some(Kind::Pane(pane)) if *fits => mins.wanted(*pane),
+            _ => None,
+        };
+        let Some(wanted) = wanted.map(|inside| inside.saturating_add(BORDER)) else {
+            continue;
+        };
+        let more = wanted.saturating_sub(*height).min(room);
+        *height += more;
+        room -= more;
+    }
+}
+
+/// A pane's border, each way: a top line and a right line alone.
+pub(crate) const BORDER: u16 = 1;
+
+/// The smallest node `id` can be, width by height: a pane its inside
+/// and its border; a split its children's along its axis, the largest
+/// across it; tabs or a stack their largest child and their lines.
+pub(crate) fn min_of(tree: &Tree, id: NodeId, mins: Mins<'_>) -> (u16, u16) {
+    match tree.node(id).map(|found| &found.kind) {
+        Some(Kind::Pane(pane)) => {
+            let (w, h) = mins.least(*pane);
+            (w.saturating_add(BORDER), h.saturating_add(BORDER))
+        }
+        Some(Kind::Container(con)) => {
+            let children: Vec<(u16, u16)> = con
+                .children
+                .iter()
+                .map(|child| min_of(tree, *child, mins))
+                .collect();
+            let widest = children.iter().map(|(w, _)| *w).max().unwrap_or(0);
+            let tallest = children.iter().map(|(_, h)| *h).max().unwrap_or(0);
+            let sum = |of: fn(&(u16, u16)) -> u16| {
+                children.iter().map(of).fold(0u16, u16::saturating_add)
+            };
+            match con.layout {
+                Layout::SplitH => (sum(|(w, _)| *w), tallest),
+                Layout::SplitV => (widest, sum(|(_, h)| *h)),
+                Layout::TabbedH => (widest, tallest.saturating_add(1)),
+                Layout::TabbedV => (widest.saturating_add(tab_column(tree, con, mins)), tallest),
+                Layout::Stacking => (
+                    widest,
+                    tallest.saturating_add(u16::try_from(children.len()).unwrap_or(u16::MAX)),
+                ),
+            }
+        }
+        None => (0, 0),
+    }
+}
+
+/// Whether the weights of workspace `n`'s splits give every part at
+/// least its minimum in `area` before any part is raised to one: a
+/// resize that does not is a step past a minimum, refused.
+pub(crate) fn weights_fit(tree: &Tree, n: u16, area: Rect, mins: Mins<'_>) -> bool {
+    tree.workspace(n)
+        .is_none_or(|ws| ws.fullscreen.is_some() || node_fits(tree, ws.root, area, mins))
+}
+
+fn node_fits(tree: &Tree, id: NodeId, area: Rect, mins: Mins<'_>) -> bool {
+    let Some(Kind::Container(con)) = tree.node(id).map(|found| &found.kind) else {
+        return true;
+    };
+    if !con.layout.is_split() {
+        let rows = match con.layout {
+            Layout::Stacking => u16::try_from(con.children.len()).unwrap_or(u16::MAX),
+            Layout::TabbedV => 0,
+            _ => 1,
+        };
+        let column = if con.layout == Layout::TabbedV {
+            tab_column(tree, con, mins)
+        } else {
+            0
+        };
+        let body = Rect::new(
+            area.x,
+            area.y,
+            area.width.saturating_sub(column),
+            area.height.saturating_sub(rows),
+        );
+        return con
+            .children
+            .iter()
+            .all(|child| node_fits(tree, *child, body, mins));
+    }
+    let axis = con.layout.axis();
+    let weights = weights_of(tree, &con.children, axis, mins);
+    let length = if axis == Axis::Horizontal {
+        area.width
+    } else {
+        area.height
+    };
+    con.children
+        .iter()
+        .zip(sizes(length, &weights))
+        .all(|(child, size)| {
+            let (w, h) = min_of(tree, *child, mins);
+            let least = if axis == Axis::Horizontal { w } else { h };
+            let part = if axis == Axis::Horizontal {
+                Rect::new(area.x, area.y, size, area.height)
+            } else {
+                Rect::new(area.x, area.y, area.width, size)
+            };
+            // A fitting pane is raised to its minimum: it always fits.
+            (size >= least || fitted(tree, *child, mins)) && node_fits(tree, *child, part, mins)
+        })
+}
+
+/// Lays workspace `n` of `tree` out in `area`, each pane at least its
+/// minimum (`mins`).
+pub(crate) fn place(tree: &Tree, n: u16, area: Rect, mins: Mins<'_>) -> Placement {
+    let mut out = Placement::default();
+    let Some(ws) = tree.workspace(n) else {
+        return out;
+    };
+    let (need_w, need_h) = min_of(tree, ws.root, mins);
+    let alone = ws.fullscreen.or_else(|| {
+        // Too small for every minimum: the focused pane alone.
+        (need_w > area.width || need_h > area.height)
+            .then(|| tree.focused())
+            .flatten()
+            .filter(|pane| {
+                tree.leaf(*pane)
+                    .is_some_and(|leaf| tree.workspace_of_node(leaf) == Some(n))
+            })
+    });
+    out.too_small = ws.fullscreen.is_none() && alone.is_some();
+    if let Some(pane) = alone {
+        out.panes.push(Placed {
+            pane,
+            area,
+            titled: true,
+            scoped: false,
+            floating: false,
+        });
+        return out;
+    }
+    let scope = if n == tree.current() {
+        tree.scoped_container()
+    } else {
+        None
+    };
+    node(tree, ws.root, area, true, false, scope, mins, &mut out);
+    for float in &ws.floating {
+        out.panes.push(Placed {
+            pane: float.pane,
+            area: float_area(float, area),
+            titled: true,
+            scoped: false,
+            floating: true,
+        });
+    }
+    out
+}
+
+/// The area of floating pane `float` over `tiling`.
+fn float_area(float: &Float, tiling: Rect) -> Rect {
+    let part = |whole: u16, hundredths: u16| -> u16 {
+        u16::try_from(u32::from(whole) * u32::from(hundredths) / 100).unwrap_or(whole)
+    };
+    Rect::new(
+        tiling.x + part(tiling.width, float.x),
+        tiling.y + part(tiling.height, float.y),
+        part(tiling.width, float.w).max(1),
+        part(tiling.height, float.h).max(1),
+    )
+    .intersection(tiling)
+}
+
+#[expect(clippy::too_many_arguments, reason = "one recursive walk's state")]
+fn node(
+    tree: &Tree,
+    id: NodeId,
+    area: Rect,
+    titled: bool,
+    scoped: bool,
+    scope: Option<NodeId>,
+    mins: Mins<'_>,
+    out: &mut Placement,
+) {
+    if area.is_empty() {
+        return;
+    }
+    let scoped = scoped || scope == Some(id);
+    let con = match tree.node(id).map(|found| &found.kind) {
+        Some(Kind::Pane(pane)) => {
+            out.panes.push(Placed {
+                pane: *pane,
+                area,
+                titled,
+                scoped,
+                floating: false,
+            });
+            return;
+        }
+        Some(Kind::Container(con)) => con,
+        None => return,
+    };
+    if con.layout.is_split() {
+        let axis = con.layout.axis();
+        let weights = weights_of(tree, &con.children, axis, mins);
+        let mut least: Vec<u16> = con
+            .children
+            .iter()
+            .map(|child| {
+                let (w, h) = min_of(tree, *child, mins);
+                if axis == Axis::Horizontal { w } else { h }
+            })
+            .collect();
+        if axis == Axis::Vertical {
+            grown(tree, &con.children, &mut least, area.height, mins);
+        }
+        for (child, part) in con.children.iter().zip(share(area, axis, &weights, &least)) {
+            node(tree, *child, part, true, scoped, scope, mins, out);
+        }
+        return;
+    }
+    let active = con.focus.min(con.children.len().saturating_sub(1));
+    let children: Vec<(Vec<PaneId>, bool)> = con
+        .children
+        .iter()
+        .enumerate()
+        .map(|(index, child)| (tree.panes_under(*child), index == active))
+        .collect();
+    // Tabs in a column: the column at the left, the shown child beside.
+    if con.layout == Layout::TabbedV {
+        let column = tab_column(tree, con, mins).min(area.width / 2);
+        out.tabs.push(Tabs {
+            node: id,
+            area: Rect::new(area.x, area.y, column, area.height),
+            axis: Axis::Vertical,
+            column: true,
+            children,
+            nodes: con.children.clone(),
+            scoped,
+        });
+        let body = Rect::new(area.x + column, area.y, area.width - column, area.height);
+        if let Some(child) = con.children.get(active) {
+            node(tree, *child, body, false, scoped, scope, mins, out);
+        }
+        return;
+    }
+    let rows = match con.layout {
+        Layout::Stacking => u16::try_from(con.children.len()).unwrap_or(u16::MAX),
+        _ => 1,
+    }
+    .min(area.height.saturating_sub(1));
+    out.tabs.push(Tabs {
+        node: id,
+        area: Rect::new(area.x, area.y, area.width, rows),
+        axis: con.layout.axis(),
+        column: false,
+        children,
+        nodes: con.children.clone(),
+        scoped,
+    });
+    let body = Rect::new(area.x, area.y + rows, area.width, area.height - rows);
+    if let Some(child) = con.children.get(active) {
+        node(tree, *child, body, false, scoped, scope, mins, out);
+    }
+}
+
+/// The lengths `length` shared by `weights`: each part ends where its
+/// running share of the weights ends, rounded, so rounding never piles up
+/// on one part (equal weights differ by at most a cell, and no part is
+/// squeezed out while another has more than its share); the last part
+/// ends at the end.
+fn sizes(length: u16, weights: &[f32]) -> Vec<u16> {
+    let total: f32 = weights.iter().sum();
+    let mut sizes = Vec::with_capacity(weights.len());
+    let mut used = 0u16;
+    let mut running = 0.0_f32;
+    for (index, weight) in weights.iter().enumerate() {
+        running += weight;
+        let end = if index + 1 == weights.len() {
+            length
+        } else {
+            cells_of(f32::from(length) * running / total.max(f32::EPSILON)).clamp(used, length)
+        };
+        sizes.push(end - used);
+        used = end;
+    }
+    sizes
+}
+
+/// `sizes` with each raised to its `least`, the cells taken one at a time
+/// from the part with the most to spare; when there is not room for
+/// every least, as they were.
+fn raised(mut sizes: Vec<u16>, least: &[u16]) -> Vec<u16> {
+    let need: u32 = least.iter().map(|least| u32::from(*least)).sum();
+    let have: u32 = sizes.iter().map(|size| u32::from(*size)).sum();
+    if need > have {
+        return sizes;
+    }
+    for at in 0..sizes.len() {
+        while sizes[at] < least[at] {
+            let spare = (0..sizes.len())
+                .filter(|other| sizes[*other] > least[*other])
+                .max_by_key(|other| (sizes[*other] - least[*other], std::cmp::Reverse(*other)));
+            let Some(spare) = spare else {
+                return sizes;
+            };
+            sizes[spare] -= 1;
+            sizes[at] += 1;
+        }
+    }
+    sizes
+}
+
+/// `area` shared along `axis` by `weights`, each part at least its
+/// `least` cells along it.
+fn share(area: Rect, axis: Axis, weights: &[f32], least: &[u16]) -> Vec<Rect> {
+    let length = match axis {
+        Axis::Horizontal => area.width,
+        Axis::Vertical => area.height,
+    };
+    let mut parts = Vec::with_capacity(weights.len());
+    let mut used = 0u16;
+    for size in raised(sizes(length, weights), least) {
+        parts.push(match axis {
+            Axis::Horizontal => Rect::new(area.x + used, area.y, size, area.height),
+            Axis::Vertical => Rect::new(area.x, area.y + used, area.width, size),
+        });
+        used += size;
+    }
+    parts
+}
+
+/// A share of cells, rounded to whole ones.
+fn cells_of(share: f32) -> u16 {
+    // A share is between nothing and the screen's length: it fits.
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    let whole = share.round().clamp(0.0, f32::from(u16::MAX)) as u16;
+    whole
+}
+
+/// The box in the middle of `area` with a tenth of the height clear
+/// above and below it and a quarter of the width at either side: where
+/// help and settings go. At least one cell.
+pub(crate) fn centred(area: Rect) -> Rect {
+    let margin_x = area.width / 4;
+    let margin_y = area.height / 10;
+    let width = area
+        .width
+        .saturating_sub(margin_x * 2)
+        .max(1)
+        .min(area.width);
+    let height = area
+        .height
+        .saturating_sub(margin_y * 2)
+        .max(1)
+        .min(area.height);
+    Rect::new(
+        area.x + (area.width - width) / 2,
+        area.y + (area.height - height) / 2,
+        width,
+        height,
+    )
+}
+
+/// A box of at most `width` by `height` cells in `area`, centred across
+/// and a little below its top: where an overlay goes.
+pub(crate) fn overlay(area: Rect, width: u16, height: u16) -> Rect {
+    let width = width
+        .min(area.width.saturating_sub(2))
+        .max(1)
+        .min(area.width);
+    let height = height
+        .min(area.height.saturating_sub(2))
+        .max(1)
+        .min(area.height);
+    let top = area.y + (area.height - height).min(2);
+    Rect::new(area.x + (area.width - width) / 2, top, width, height)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Every pane's inside at least a cell by a line.
+    fn one(_: PaneId) -> (u16, u16) {
+        (1, 1)
+    }
+    use crate::tree::{Direction, Layout};
+
+    fn opened(count: usize) -> Tree {
+        let mut tree = Tree::new();
+        for _ in 0..count {
+            let pane = tree.new_pane();
+            tree.insert_pane(pane);
+        }
+        tree
+    }
+
+    fn areas(placement: &Placement) -> Vec<(u32, Rect)> {
+        placement
+            .panes
+            .iter()
+            .map(|placed| (placed.pane.get(), placed.area))
+            .collect()
+    }
+
+    #[test]
+    fn the_screen_is_the_bar_the_tiling_and_the_command_line() {
+        let area = Rect::new(0, 0, 80, 24);
+        let top = Screen::of(area, BarPosition::Top);
+        assert_eq!(
+            (top.bar.y, top.tiling.y, top.tiling.height, top.line.y),
+            (0, 1, 22, 23)
+        );
+        let bottom = Screen::of(area, BarPosition::Bottom);
+        assert_eq!(
+            (
+                bottom.tiling.y,
+                bottom.tiling.height,
+                bottom.bar.y,
+                bottom.line.y
+            ),
+            (0, 22, 22, 23)
+        );
+    }
+
+    #[test]
+    fn a_split_shares_its_area_by_weight_and_leaves_no_cell_over() {
+        let mut tree = opened(3);
+        let area = Rect::new(0, 1, 80, 22);
+        let even = place(&tree, 1, area, &one);
+        assert_eq!(
+            areas(&even),
+            [
+                (1, Rect::new(0, 1, 27, 22)),
+                (2, Rect::new(27, 1, 26, 22)),
+                (3, Rect::new(53, 1, 27, 22))
+            ]
+        );
+        tree.split(Layout::SplitV);
+        let pane = tree.new_pane();
+        tree.insert_pane(pane);
+        let nested = place(&tree, 1, area, &one);
+        assert_eq!(
+            areas(&nested)[2..],
+            [
+                (3, Rect::new(53, 1, 27, 11)),
+                (4, Rect::new(53, 12, 27, 11))
+            ]
+        );
+        let cells: u32 = nested
+            .panes
+            .iter()
+            .map(|placed| u32::from(placed.area.width) * u32::from(placed.area.height))
+            .sum();
+        assert_eq!(cells, 80 * 22);
+    }
+
+    /// Pane 1 fits at three lines inside; the others take a line.
+    struct Fitting;
+
+    impl Sizes for Fitting {
+        fn least(&self, pane: PaneId) -> (u16, u16) {
+            if pane.get() == 1 { (1, 3) } else { (1, 1) }
+        }
+
+        fn fits(&self, pane: PaneId) -> bool {
+            pane.get() == 1
+        }
+    }
+
+    /// Pane 1 fits, wanting ten lines inside, at the least three.
+    struct Wanting;
+
+    impl Sizes for Wanting {
+        fn least(&self, pane: PaneId) -> (u16, u16) {
+            if pane.get() == 1 { (1, 3) } else { (1, 4) }
+        }
+
+        fn fits(&self, pane: PaneId) -> bool {
+            pane.get() == 1
+        }
+
+        fn wanted(&self, pane: PaneId) -> Option<u16> {
+            (pane.get() == 1).then_some(10)
+        }
+    }
+
+    #[test]
+    fn a_fitting_pane_takes_what_it_wants_with_room_and_shrinks_without() {
+        let mut tree = opened(1);
+        tree.split(Layout::SplitV);
+        let pane = tree.new_pane();
+        tree.insert_pane(pane);
+        // Room: its ten lines and its border.
+        assert_eq!(
+            areas(&place(&tree, 1, Rect::new(0, 1, 80, 22), &Wanting)),
+            [(1, Rect::new(0, 1, 80, 11)), (2, Rect::new(0, 12, 80, 11))]
+        );
+        // Short: what the other's minimum (four and its border) leaves.
+        assert_eq!(
+            areas(&place(&tree, 1, Rect::new(0, 1, 80, 12), &Wanting)),
+            [(1, Rect::new(0, 1, 80, 7)), (2, Rect::new(0, 8, 80, 5))]
+        );
+    }
+
+    #[test]
+    fn a_fitting_pane_takes_its_minimum_height_and_the_rest_go_below() {
+        let mut tree = opened(1);
+        tree.split(Layout::SplitV);
+        let pane = tree.new_pane();
+        tree.insert_pane(pane);
+        let area = Rect::new(0, 1, 80, 22);
+        assert_eq!(
+            areas(&place(&tree, 1, area, &Fitting)),
+            [(1, Rect::new(0, 1, 80, 4)), (2, Rect::new(0, 5, 80, 18))]
+        );
+        assert!(weights_fit(&tree, 1, area, &Fitting));
+        // Side by side, it shares as any pane does.
+        let mut tree = opened(2);
+        tree.split(Layout::SplitH);
+        assert_eq!(
+            areas(&place(&tree, 1, area, &Fitting)),
+            [(1, Rect::new(0, 1, 40, 22)), (2, Rect::new(40, 1, 40, 22))]
+        );
+    }
+
+    #[test]
+    fn tabs_take_a_line_and_show_the_focused_child_without_its_title() {
+        let mut tree = opened(3);
+        tree.set_layout(crate::ops::LayoutArg::Set(Layout::TabbedH));
+        tree.focus_direction(Direction::Left);
+        let placement = place(&tree, 1, Rect::new(0, 1, 80, 22), &one);
+        assert_eq!(areas(&placement), [(2, Rect::new(0, 2, 80, 21))]);
+        assert!(!placement.panes[0].titled);
+        let tabs = &placement.tabs[0];
+        assert_eq!(
+            (tabs.area, tabs.axis),
+            (Rect::new(0, 1, 80, 1), Axis::Horizontal)
+        );
+        assert_eq!(
+            tabs.children
+                .iter()
+                .map(|(_, shown)| *shown)
+                .collect::<Vec<_>>(),
+            [false, true, false]
+        );
+        tree.set_layout(crate::ops::LayoutArg::Set(Layout::Stacking));
+        let stacked = place(&tree, 1, Rect::new(0, 1, 80, 22), &one);
+        assert_eq!(
+            stacked.tabs[0].area,
+            Rect::new(0, 1, 80, 3),
+            "a line a child"
+        );
+        assert_eq!(areas(&stacked), [(2, Rect::new(0, 4, 80, 19))]);
+    }
+
+    #[test]
+    fn a_floating_pane_is_drawn_last_over_its_hundredths_of_the_tiling() {
+        let mut tree = opened(2);
+        tree.toggle_floating();
+        let placement = place(&tree, 1, Rect::new(0, 1, 100, 50), &one);
+        let Some(float) = placement.panes.last() else {
+            panic!("the floating pane is placed");
+        };
+        assert!(float.floating);
+        assert_eq!(float.area, Rect::new(22, 8, 56, 31));
+    }
+
+    #[test]
+    fn fullscreen_shows_one_pane_over_the_whole_tiling() {
+        let mut tree = opened(3);
+        tree.fullscreen_toggle();
+        let area = Rect::new(0, 1, 80, 22);
+        assert_eq!(areas(&place(&tree, 1, area, &one)), [(3, area)]);
+    }
+
+    #[test]
+    fn the_panes_of_the_focused_container_are_marked() {
+        let mut tree = opened(2);
+        tree.split(Layout::SplitV);
+        let pane = tree.new_pane();
+        tree.insert_pane(pane);
+        tree.focus_parent();
+        let placement = place(&tree, 1, Rect::new(0, 1, 80, 22), &one);
+        assert_eq!(
+            placement
+                .panes
+                .iter()
+                .map(|placed| placed.scoped)
+                .collect::<Vec<_>>(),
+            [false, true, true]
+        );
+    }
+
+    #[test]
+    fn an_overlay_is_centred_and_fits_a_small_screen() {
+        assert_eq!(
+            overlay(Rect::new(0, 0, 80, 24), 60, 12),
+            Rect::new(10, 2, 60, 12)
+        );
+        assert_eq!(
+            overlay(Rect::new(0, 0, 20, 6), 60, 12),
+            Rect::new(1, 2, 18, 4)
+        );
+    }
+
+    #[test]
+    fn a_centred_box_keeps_a_tenth_above_and_below_and_a_quarter_at_each_side() {
+        assert_eq!(centred(Rect::new(0, 1, 80, 20)), Rect::new(20, 3, 40, 16));
+        assert_eq!(centred(Rect::new(0, 0, 100, 30)), Rect::new(25, 3, 50, 24));
+        // A tiny screen still has a box.
+        assert_eq!(centred(Rect::new(0, 0, 3, 1)), Rect::new(0, 0, 3, 1));
+    }
+}

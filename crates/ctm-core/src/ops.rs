@@ -1,0 +1,454 @@
+//! The tree's other commands: opening and closing, split, layout,
+//! resize, fullscreen, folding, and going to a workspace.
+
+use crate::note::{Note, Resized};
+use crate::tree::{Axis, Direction, Kind, Layout, NodeId, PaneId, Tree};
+
+/// What `layout` is asked for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum LayoutArg {
+    /// `layout default`: a tabbed or stacking container goes back to the
+    /// split it had; a split stays.
+    Default,
+    /// `layout toggle split`: a split flips between horizontal and
+    /// vertical; a tabbed or stacking container goes back to its split.
+    ToggleSplit,
+    /// `layout splith`, `splitv`, `tabbed`, `stacking`: that layout.
+    Set(Layout),
+}
+
+/// The dimension a resize changes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Dimension {
+    /// The width.
+    Width,
+    /// The height.
+    Height,
+}
+
+/// A subtree to place: panes, made already, in splits and tabs.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Shape {
+    /// A pane.
+    Pane(PaneId),
+    /// A container of `layout`, its parts with their shares.
+    Container {
+        /// Its layout.
+        layout: Layout,
+        /// Its parts, each with its share.
+        parts: Vec<(f32, Shape)>,
+        /// Whether it is locked: it moves and closes as one.
+        locked: bool,
+    },
+}
+
+impl Shape {
+    /// Its first pane.
+    #[must_use]
+    pub fn first(&self) -> Option<PaneId> {
+        match self {
+            Self::Pane(pane) => Some(*pane),
+            Self::Container { parts, .. } => parts.first().and_then(|(_, part)| part.first()),
+        }
+    }
+
+    /// Its panes, in order.
+    #[must_use]
+    pub fn panes(&self) -> Vec<PaneId> {
+        match self {
+            Self::Pane(pane) => vec![*pane],
+            Self::Container { parts, .. } => {
+                parts.iter().flat_map(|(_, part)| part.panes()).collect()
+            }
+        }
+    }
+}
+
+impl Tree {
+    /// How much one `resize` changes a weight.
+    const RESIZE_STEP: f32 = 0.2;
+
+    /// Puts a new pane in the tiling of the workspace showing and gives
+    /// it the focus: inside the focused container when one is focused,
+    /// else right after the focused tiled pane, else in the empty root.
+    pub fn insert_pane(&mut self, pane: PaneId) {
+        let n = self.current;
+        let leaf = self.new_leaf(pane);
+        let beside = self.focused_tiled(n).and_then(|focused| self.leaf(focused));
+        if let Some(into) = self.scoped_container() {
+            self.attach(into, usize::MAX, leaf);
+        } else if let Some((parent, index)) = beside.and_then(|beside| self.place(beside)) {
+            self.attach(parent, index + 1, leaf);
+        } else {
+            let root = self.ensure_workspace(n);
+            self.attach(root, usize::MAX, leaf);
+        }
+        self.set_focus(pane);
+    }
+
+    /// Puts a new pane toward `toward` of the focused pane and gives it
+    /// the focus: a pop-out. Before or after it in a split that runs that
+    /// way, else the focused pane wrapped in a split that does, the new
+    /// pane on that side.
+    pub fn insert_pane_toward(&mut self, pane: PaneId, toward: Direction) {
+        let leaf = self.new_leaf(pane);
+        self.insert_node_toward(leaf, toward);
+        self.set_focus(pane);
+    }
+
+    /// Builds `shape` and puts it beside the focused pane toward
+    /// `toward`, as a pane is put; its first pane takes the focus. Gives
+    /// its top node.
+    pub fn insert_shape_toward(&mut self, shape: &Shape, toward: Direction) -> NodeId {
+        let top = self.build(shape);
+        self.insert_node_toward(top, toward);
+        if let Some(first) = shape.first() {
+            self.set_focus(first);
+        }
+        top
+    }
+
+    /// `shape`'s nodes, built and not yet placed: its top node.
+    fn build(&mut self, shape: &Shape) -> NodeId {
+        match shape {
+            Shape::Pane(pane) => self.new_leaf(*pane),
+            Shape::Container {
+                layout,
+                parts,
+                locked,
+            } => {
+                let con = self.new_container(*layout, None);
+                if *locked {
+                    self.set_locked(con, true);
+                }
+                for (share, part) in parts {
+                    let child = self.build(part);
+                    self.attach(con, usize::MAX, child);
+                    self.set_weight(child, *share);
+                }
+                con
+            }
+        }
+    }
+
+    /// Puts node `node`, built and not yet placed, beside the focused
+    /// pane toward `toward`: in its split of that axis, or one made
+    /// around it.
+    fn insert_node_toward(&mut self, leaf: NodeId, toward: Direction) {
+        let n = self.current;
+        let layout = match toward.axis() {
+            Axis::Horizontal => Layout::SplitH,
+            Axis::Vertical => Layout::SplitV,
+        };
+        let after = matches!(toward, Direction::Right | Direction::Down);
+        let beside = self.focused_tiled(n).and_then(|focused| self.leaf(focused));
+        let placed = beside.and_then(|beside| {
+            let (parent, index) = self.place(beside)?;
+            if self
+                .container(parent)
+                .is_some_and(|con| con.layout == layout)
+            {
+                return Some((parent, if after { index + 1 } else { index }));
+            }
+            let into = self.wrap(beside, layout)?;
+            Some((into, if after { usize::MAX } else { 0 }))
+        });
+        if let Some((parent, index)) = placed {
+            self.attach(parent, index, leaf);
+        } else {
+            let root = self.ensure_workspace(n);
+            self.attach(root, usize::MAX, leaf);
+        }
+    }
+
+    /// `shape`'s nodes, built and put below node `above`: after it in its
+    /// parent when that is one above another, else in such a container
+    /// made around it. The first pane has the focus; gives the top node.
+    pub fn insert_shape_below(&mut self, shape: &Shape, above: NodeId) -> NodeId {
+        let top = self.build(shape);
+        let placed = self.place(above).and_then(|(parent, index)| {
+            if self
+                .container(parent)
+                .is_some_and(|con| con.layout == Layout::SplitV)
+            {
+                return Some((parent, index + 1));
+            }
+            let into = self.wrap(above, Layout::SplitV)?;
+            Some((into, usize::MAX))
+        });
+        match placed {
+            Some((parent, index)) => self.attach(parent, index, top),
+            None => self.insert_node_toward(top, Direction::Down),
+        }
+        if let Some(first) = shape.first() {
+            self.set_focus(first);
+        }
+        top
+    }
+
+    /// Puts a new pane right after node `beside` among its siblings and
+    /// gives it the focus: a host opening something next to a container
+    /// of its own. False when `beside` is not a tiled node with a parent.
+    pub fn insert_pane_beside(&mut self, beside: NodeId, pane: PaneId) -> bool {
+        let Some((parent, index)) = self.place(beside) else {
+            return false;
+        };
+        let leaf = self.new_leaf(pane);
+        self.attach(parent, index + 1, leaf);
+        self.set_focus(pane);
+        true
+    }
+
+    /// `kill`: closes the focused node, a pane or a container with every
+    /// pane in it. The note names the panes that went, for the caller to
+    /// drop what it keeps of them.
+    pub fn kill(&mut self) -> Option<Note> {
+        let pane = self.focused()?;
+        if let Some(node) = self.scoped_container() {
+            return Some(self.kill_container(node));
+        }
+        if let Some((n, _)) = self.float(pane) {
+            let ws = self.ws_mut(n)?;
+            ws.floating.retain(|float| float.pane != pane);
+            ws.float_focus = None;
+        } else if let Some(leaf) = self.leaf(pane) {
+            self.detach(leaf);
+            self.free(leaf);
+        }
+        self.tidy();
+        Some(Note::Killed(vec![pane], false))
+    }
+
+    fn kill_container(&mut self, node: NodeId) -> Note {
+        let panes = self.panes_under(node);
+        // The focus goes where i3 sends it: to the killed container's
+        // neighbour (the next sibling, else the one before), chosen by
+        // pane since `tidy` may dissolve the containers around it.
+        let neighbour = self.place(node).and_then(|(parent, index)| {
+            let siblings = &self.container(parent)?.children;
+            let near = siblings
+                .get(index + 1)
+                .or_else(|| index.checked_sub(1).and_then(|before| siblings.get(before)))?;
+            self.pane_at(self.focused_leaf_under(*near)?)
+        });
+        if self.parent(node).is_some() {
+            self.detach(node);
+            self.free(node);
+        } else if let Some(children) = self
+            .con_mut(node)
+            .map(|con| std::mem::take(&mut con.children))
+        {
+            for child in children {
+                self.free(child);
+            }
+        }
+        if let Some(ws) = self.ws_mut(self.current) {
+            ws.scope = None;
+        }
+        self.tidy();
+        let target = neighbour.or_else(|| self.tiled(self.current).first().copied());
+        if let Some(pane) = target {
+            self.set_focus(pane);
+        }
+        Note::Killed(panes, true)
+    }
+
+    /// `split h|v`: the next pane opens beside the focused node, along
+    /// `layout`. A node alone in its container, or the root, takes the
+    /// layout itself; any other is wrapped in a new container that waits
+    /// for the pane.
+    pub fn split(&mut self, layout: Layout) -> Option<Note> {
+        let pane = self.focused()?;
+        let node = self.scope_node()?;
+        let is_container = self.container(node).is_some();
+        self.wrap(node, layout)?;
+        self.keep_scope(node, pane);
+        Some(Note::Split(layout, is_container))
+    }
+
+    /// Puts node `id` under a container of `layout` that waits for a
+    /// second node, and gives that container: what `split` does to the
+    /// focused node. A node alone in a split container, or a root, has
+    /// its container's layout set instead, and that container is given
+    /// (as i3 does; a node alone in tabs or a stack is wrapped, since a
+    /// split set on its container would dissolve with it). None when
+    /// there is no such node.
+    pub fn wrap(&mut self, id: NodeId, layout: Layout) -> Option<NodeId> {
+        match self.place(id) {
+            None => {
+                // A root of two or more children split another way keeps
+                // them as they were, in a container of the old layout,
+                // and waits for the next pane beside it (i3's
+                // `workspace_encapsulate`).
+                let con = self.container(id)?;
+                if con.children.len() >= 2 && con.layout != layout {
+                    let (old, focus, children) = (con.layout, con.focus, con.children.clone());
+                    let inner = self.new_container(old, Some(id));
+                    for child in &children {
+                        if let Some(node) = self.nodes.get_mut(*child) {
+                            node.parent = Some(inner);
+                        }
+                    }
+                    let held = self.con_mut(inner)?;
+                    held.children = children;
+                    held.focus = focus;
+                    let root = self.con_mut(id)?;
+                    root.children = vec![inner];
+                    root.focus = 0;
+                    root.keep = true;
+                }
+                self.con_mut(id)?.layout = layout;
+                Some(id)
+            }
+            Some((parent, _))
+                if self.container(parent)?.children.len() == 1
+                    && self.container(parent)?.layout.is_split() =>
+            {
+                self.con_mut(parent)?.layout = layout;
+                Some(parent)
+            }
+            Some((parent, index)) => {
+                let weight = self.node(id)?.weight;
+                let wrap = self.new_container(layout, Some(parent));
+                self.set_weight(wrap, weight);
+                self.con_mut(wrap)?.keep = true;
+                *self.con_mut(parent)?.children.get_mut(index)? = wrap;
+                self.con_mut(wrap)?.children.push(id);
+                let inner = self.nodes.get_mut(id)?;
+                inner.parent = Some(wrap);
+                inner.weight = 1.0;
+                Some(wrap)
+            }
+        }
+    }
+
+    /// `layout …`: sets the layout of the focused container, or of the
+    /// focused pane's container.
+    pub fn set_layout(&mut self, arg: LayoutArg) -> Option<Note> {
+        self.focused()?;
+        let Some(node) = self.scope_node() else {
+            return Some(Note::FloatingNoLayout);
+        };
+        let is_container = self.container(node).is_some();
+        let target = if is_container {
+            node
+        } else {
+            self.parent(node)?
+        };
+        let con = self.con_mut(target)?;
+        let back = con.last_split.unwrap_or(Layout::SplitH);
+        con.layout = match (arg, con.layout) {
+            (LayoutArg::Default, now) if now.is_split() => now,
+            (LayoutArg::ToggleSplit, Layout::SplitH) => Layout::SplitV,
+            (LayoutArg::ToggleSplit, Layout::SplitV) => Layout::SplitH,
+            (LayoutArg::Default | LayoutArg::ToggleSplit, _) => back,
+            (LayoutArg::Set(layout), now) => {
+                if now.is_split() {
+                    con.last_split = Some(now);
+                }
+                layout
+            }
+        };
+        Some(Note::LayoutSet(is_container, con.layout))
+    }
+
+    /// `resize grow|shrink width|height`: changes the weight of the
+    /// focused node, or of the nearest branch above it whose container
+    /// splits along that dimension. A floating pane changes its size
+    /// instead.
+    pub fn resize(&mut self, dimension: Dimension, grow: bool) -> Option<Note> {
+        self.focused()?;
+        if let Some(note) = self.float_resize(dimension, grow) {
+            return Some(note);
+        }
+        let node = self.scope_node()?;
+        let axis = match dimension {
+            Dimension::Width => Layout::SplitH,
+            Dimension::Height => Layout::SplitV,
+        };
+        let mut branch = node;
+        while let Some((parent, _)) = self.place(branch) {
+            let con = self.container(parent)?;
+            if con.layout == axis && con.children.len() > 1 {
+                let step = if grow {
+                    Self::RESIZE_STEP
+                } else {
+                    -Self::RESIZE_STEP
+                };
+                self.set_weight(branch, self.node(branch)?.weight + step);
+                let who = match (branch == node, &self.node(node)?.kind) {
+                    (false, _) => Resized::Ancestor,
+                    (true, Kind::Container(_)) => Resized::Container,
+                    (true, Kind::Pane(_)) => Resized::Pane,
+                };
+                return Some(Note::Resized(who, self.node(branch)?.weight));
+            }
+            branch = parent;
+        }
+        Some(Note::NothingToResize)
+    }
+
+    /// `resize even`: gives the focused pane and its siblings the same
+    /// weight.
+    pub fn resize_even(&mut self) -> Option<Note> {
+        let leaf = self.leaf(self.focused()?)?;
+        let parent = self.parent(leaf)?;
+        for child in self.container(parent)?.children.clone() {
+            self.set_weight(child, 1.0);
+        }
+        Some(Note::Even)
+    }
+
+    /// `fullscreen toggle`: shows the focused pane alone, or everything
+    /// again.
+    pub fn fullscreen_toggle(&mut self) {
+        let pane = self.focused();
+        if let Some(ws) = self.ws_mut(self.current) {
+            ws.fullscreen = if ws.fullscreen.is_some() { None } else { pane };
+        }
+    }
+
+    /// `collapse`: folds the focused pane's split into tabs.
+    pub fn collapse(&mut self) -> Option<Note> {
+        let leaf = self.leaf(self.focused()?)?;
+        let con = self.con_mut(self.parent(leaf)?)?;
+        if con.children.len() < 2 {
+            return Some(Note::NothingToFold);
+        }
+        if !con.layout.is_split() {
+            return Some(Note::AlreadyFolded);
+        }
+        con.last_split = Some(con.layout);
+        con.layout = Layout::TabbedH;
+        Some(Note::Folded(con.children.len()))
+    }
+
+    /// `expand`: unfolds the nearest tabbed or stacking container above
+    /// the focused pane into the split it had.
+    pub fn expand(&mut self) -> Option<Note> {
+        let leaf = self.leaf(self.focused()?)?;
+        let folded = self.ancestors(leaf).into_iter().find(|id| {
+            self.container(*id)
+                .is_some_and(|con| !con.layout.is_split())
+        });
+        let Some(con) = folded.and_then(|id| self.con_mut(id)) else {
+            return Some(Note::NotFolded);
+        };
+        con.layout = con.last_split.unwrap_or(Layout::SplitH);
+        Some(Note::Unfolded(con.layout))
+    }
+
+    /// `workspace N`: shows workspace `n`, making it if it does not
+    /// exist. Asked for the workspace already showing, it goes back to
+    /// the one shown before, as i3's `workspace back_and_forth` does.
+    pub fn goto_workspace(&mut self, n: u16) {
+        let target = if n == self.current {
+            self.previous.unwrap_or(n)
+        } else {
+            n
+        };
+        self.ensure_workspace(target);
+        self.show(target);
+        self.tidy();
+    }
+}

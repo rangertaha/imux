@@ -1,0 +1,8 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc 8b0a025a425063f779ac351ce342473e963d07fce6c25a04835db6bf10ff5a83 # shrinks to pressed = ["$mod+Return", "$mod+Return", "$mod+Return", "$mod+Return", "$mod+Return", "$mod+b", "$mod+m", "$mod+Return", "$mod+Return", "$mod+Return"], size = (40, 10)
+cc 4d86e67d5628578acf86c4cf27e963f2475c17631b31cf43dbf62c0ed0fdeb39 # shrinks to pressed = ["Return", "$mod+Return", "$mod+Shift+m", "$mod+a"], size = (3, 2)

@@ -1,0 +1,730 @@
+//! Running a [`Command`]: the one place a command's name becomes what
+//! it does.
+
+use super::{Effect, Manager, Pane, Undo};
+use crate::app::App;
+use crate::chrome::cmdline::CmdLine;
+use crate::chrome::help::Help;
+use crate::chrome::map::Map;
+use crate::chrome::picker::Picker;
+use crate::chrome::settings::Settings;
+use crate::chrome::whichkey::WhichKey;
+use crate::command::{Command, FocusArg, WorkspaceArg};
+use crate::component::STATS;
+use crate::config::DEFAULT_MODE;
+use crate::model::Table;
+use crate::note::Note;
+use crate::tree::PaneId;
+
+impl<A: App> Manager<A> {
+    /// Where the stats pane floats when it opens: its left, top, width
+    /// and height, in hundredths of the tiling.
+    const STATS_AT: (u16, u16, u16, u16) = (46, 6, 52, 72);
+
+    /// Runs `command`: the model's chain of commands counts it, and its
+    /// action is the step's unless one was named already.
+    pub(crate) fn run(&mut self, command: &Command) {
+        if self.action.is_none() {
+            self.action = Some(command.action());
+        }
+        if !matches!(
+            command,
+            Command::Leader | Command::CommandLine(_) | Command::PaneCommandLine(_) | Command::Nop
+        ) {
+            self.model.ran(&command.to_string());
+        }
+        let note = match command {
+            Command::Focus(arg) => self.focus(*arg),
+            Command::Move(dir) => {
+                if self.pop_out(*dir) {
+                    return;
+                }
+                // The scope on items: the item moves, never the pane.
+                if self.on_items() {
+                    let moved = self
+                        .focused_instance()
+                        .is_some_and(|instance| instance.move_item(*dir));
+                    if !moved {
+                        self.message = Some("it stays: locked, or at its end".to_owned());
+                    }
+                    return;
+                }
+                self.as_group(|manager| manager.tree.move_direction(*dir))
+            }
+            Command::MoveToWorkspace(n) => {
+                self.as_group(|manager| manager.tree.move_to_workspace(*n))
+            }
+            Command::Lock if self.on_items() => {
+                let locked = self
+                    .focused_instance()
+                    .and_then(|instance| instance.lock_item());
+                self.message = Some(
+                    match locked {
+                        Some(true) => "locked: it stays where it is",
+                        Some(false) => "unlocked",
+                        None => "nothing here to lock",
+                    }
+                    .to_owned(),
+                );
+                None
+            }
+            Command::Lock => self.toggle_lock(),
+            Command::Tab(forward) => {
+                self.step_tab(*forward);
+                None
+            }
+            Command::StatusBar => {
+                self.toggle_bar();
+                None
+            }
+            Command::WorkspaceMenu | Command::CloseWorkspace | Command::TimelineMode => {
+                self.workspace_command(command);
+                None
+            }
+            Command::Menu => {
+                if let Some(pane) = self.tree.focused() {
+                    self.overlay = Some(Box::new(crate::chrome::menu::Menu::of(self, pane)));
+                }
+                None
+            }
+            Command::Split(_) | Command::Layout(_) | Command::FloatingToggle
+                if self.tree.focused_lock().is_some() =>
+            {
+                self.message = Some("locked: :lock unlocks it".to_owned());
+                None
+            }
+            Command::Workspace(arg) => self.workspace(*arg),
+            Command::RenameWorkspace(name) => {
+                self.tree.name_workspace(self.tree.current(), name);
+                None
+            }
+            Command::Split(layout) => self.tree.split(*layout),
+            Command::Layout(arg) => self.tree.set_layout(*arg),
+            Command::Kill => self.as_group(Self::kill),
+            Command::Resize(dimension, grow) => {
+                // A step past a pane's minimum is refused.
+                let before = self.tree.clone();
+                let note = self.tree.resize(*dimension, *grow);
+                if !self.weights_fit() {
+                    self.tree = before;
+                    self.message = Some("refused: no room".to_owned());
+                    return;
+                }
+                note
+            }
+            Command::ResizeEven => self.tree.resize_even(),
+            Command::FloatingToggle => self.tree.toggle_floating(),
+            Command::FullscreenToggle => {
+                self.tree.fullscreen_toggle();
+                None
+            }
+            Command::Collapse => self.tree.collapse(),
+            Command::Expand => self.tree.expand(),
+            _ => return self.run_other(command),
+        };
+        if let Some(note) = note {
+            self.message = Some(self.describe(&note));
+        }
+    }
+
+    /// The commands that are not the tree's alone.
+    fn run_other(&mut self, command: &Command) {
+        match command {
+            Command::Mode(name) => self.enter_mode(name),
+            Command::Open(component) => {
+                self.open(component.as_deref());
+            }
+            Command::Undo => self.undo(),
+            Command::Restore => self.restore_offered(),
+            Command::Label(Some(text)) => self.label(text),
+            Command::Stats => self.open_stats(),
+            Command::Metrics => self.toggle_metrics(),
+            Command::Exit => self.effects.push(Effect::Exit),
+            _ => self.open_chrome(command),
+        }
+    }
+
+    /// The commands that open an overlay.
+    fn open_chrome(&mut self, command: &Command) {
+        match command {
+            Command::Picker(tab) => self.overlay = Some(Box::new(Picker::new(self, tab))),
+            Command::Map => {
+                let map = Map::open(self);
+                self.overlay = Some(Box::new(map));
+            }
+            Command::Settings | Command::Label(None) => {
+                let Some(settings) = Settings::of_focused(self) else {
+                    self.message = Some("Nothing to configure".to_owned());
+                    return;
+                };
+                let settings = if *command == Command::Settings {
+                    settings
+                } else {
+                    settings.editing_label(self)
+                };
+                self.overlay = Some(Box::new(settings));
+            }
+            Command::Help => {
+                let has_pane = self.tree.focused().is_some();
+                self.overlay = Some(Box::new(Help::new(&self.mode, has_pane)));
+            }
+            Command::Leader => self.overlay = Some(Box::new(WhichKey::of(self))),
+            Command::CommandLine(typed) => {
+                self.overlay = Some(Box::new(CmdLine::typed(typed)));
+            }
+            Command::Host(said) => self.effects.push(Effect::Host(said.clone())),
+            Command::Pane(line) => {
+                if let Some(id) = self.tree.focused() {
+                    self.run_in_pane(id, line);
+                }
+            }
+            Command::PaneCommandLine(typed) => {
+                let pane = self.tree.focused().filter(|id| {
+                    self.panes
+                        .get(id)
+                        .is_some_and(|pane| !pane.instance.commands().is_empty())
+                });
+                self.overlay = Some(match pane {
+                    Some(id) => Box::new(crate::chrome::panebox::PaneBox::typed(id, typed)),
+                    None => Box::new(CmdLine::default()),
+                });
+            }
+            _ => {}
+        }
+    }
+
+    /// `stats`: the model in a pane, floating over the tiling; with one
+    /// open already, goes to it.
+    /// Runs `act` on the locked group the focus is in, as a whole (a move
+    /// or a kill of one of its panes moves or closes it all), the focus
+    /// put back where it was inside after; on the focused node else.
+    fn as_group(&mut self, act: impl FnOnce(&mut Self) -> Option<Note>) -> Option<Note> {
+        let Some(lock) = self.tree.focused_lock() else {
+            return act(self);
+        };
+        let n = self.tree.current();
+        let before = self.tree.workspace(n).and_then(|ws| ws.scope);
+        self.tree.set_workspace_scope(n, Some(lock));
+        let note = act(self);
+        // Moved, the group keeps its inner focus; closed, nothing to keep.
+        let n = self.tree.current();
+        let kept = before.filter(|node| self.tree.node(*node).is_some());
+        if self
+            .tree
+            .workspace(n)
+            .is_some_and(|ws| ws.scope == Some(lock))
+        {
+            self.tree.set_workspace_scope(n, kept);
+        }
+        note
+    }
+
+    /// `lock`, on what the scope is on (its items aside): a container
+    /// locked as a group or unlocked; in a locked group, the group
+    /// unlocked; a tiled pane locked in its place or unlocked.
+    fn toggle_lock(&mut self) -> Option<Note> {
+        let root = self.tree.workspace(self.tree.current()).map(|ws| ws.root);
+        // The scope on a container: it, locked as a group or unlocked.
+        if let Some(node) = self.tree.scoped_container() {
+            if Some(node) == root {
+                self.message = Some("the workspace does not lock".to_owned());
+                return None;
+            }
+            let locked = !self.tree.container(node).is_some_and(|con| con.locked);
+            self.tree.set_locked(node, locked);
+            self.message = Some(
+                if locked {
+                    "locked: it moves and closes as one"
+                } else {
+                    "unlocked"
+                }
+                .to_owned(),
+            );
+            return None;
+        }
+        // In a locked group, which the scope passes over: the group freed.
+        if let Some(lock) = self.tree.focused_lock() {
+            self.tree.set_locked(lock, false);
+            self.message = Some("unlocked".to_owned());
+            return None;
+        }
+        // The scope on a tiled pane: it, locked in its place or unlocked.
+        let pane = self.tree.focused()?;
+        if self.tree.float(pane).is_some() {
+            self.message = Some("a floating pane does not lock".to_owned());
+            return None;
+        }
+        let locked = !self.tree.pane_locked(pane);
+        self.tree.set_pane_locked(pane, locked);
+        self.message = Some(
+            if locked {
+                "locked: it stays where it is"
+            } else {
+                "unlocked"
+            }
+            .to_owned(),
+        );
+        None
+    }
+
+    /// `menu workspace`: the workspace menu; `close workspace`: its panes
+    /// closed; `timeline mode`: TIMELINE mode.
+    fn workspace_command(&mut self, command: &Command) {
+        match command {
+            Command::WorkspaceMenu => {
+                self.overlay = Some(Box::new(crate::chrome::menu::Menu::workspaces(self)));
+            }
+            Command::TimelineMode => {
+                let mode = crate::chrome::timemode::TimeMode::open(self);
+                self.overlay = Some(Box::new(mode));
+            }
+            _ => self.close_workspace(),
+        }
+    }
+
+    /// `close workspace`: every pane of the workspace showing closed, one
+    /// by one as `kill` closes each (a locked group as one).
+    fn close_workspace(&mut self) {
+        let n = self.tree.current();
+        let count = self.tree.panes().len();
+        for _ in 0..=count {
+            let pane = self.tree.workspace(n).and_then(|ws| {
+                ws.floating
+                    .first()
+                    .map(|float| float.pane)
+                    .or_else(|| self.tree.tiled(n).first().copied())
+            });
+            let Some(pane) = pane else {
+                break;
+            };
+            self.tree.set_focus(pane);
+            self.run(&Command::Kill);
+        }
+        self.message = Some(format!("workspace {n} closed"));
+    }
+
+    /// `metrics`: opens the metrics pane floating and records, or closes
+    /// it and stops.
+    fn toggle_metrics(&mut self) {
+        let open = self
+            .tree
+            .panes()
+            .into_iter()
+            .find(|pane| self.pane_component(*pane) == Some(crate::METRICS));
+        if let Some(pane) = open {
+            self.tree.set_focus(pane);
+            self.kill();
+            self.metrics.set_on(false);
+            self.message = Some("metrics: off".to_owned());
+            return;
+        }
+        let Some(pane) = self.add_pane(crate::METRICS) else {
+            return;
+        };
+        self.tree.add_float(pane, Self::STATS_AT);
+        self.metrics.set_on(true);
+        self.message = Some(if cfg!(debug_assertions) {
+            "metrics: recording · :metrics dump writes them · :metrics closes".to_owned()
+        } else {
+            "metrics record in a debug build only".to_owned()
+        });
+    }
+
+    fn open_stats(&mut self) {
+        let open = self
+            .tree
+            .panes()
+            .into_iter()
+            .find(|pane| self.pane_component(*pane) == Some(STATS));
+        if let Some(pane) = open {
+            self.tree.set_focus(pane);
+            self.message = Some("Stats".to_owned());
+            return;
+        }
+        let Some(pane) = self.add_pane(STATS) else {
+            return;
+        };
+        self.tree.add_float(pane, Self::STATS_AT);
+        let modkey = self.config.modkey.name();
+        self.message = Some(format!(
+            "Stats, floating: {modkey}+Space back to the tiling · {modkey}+Shift+Space tiles it"
+        ));
+    }
+
+    fn focus(&mut self, arg: FocusArg) -> Option<Note> {
+        match arg {
+            FocusArg::Direction(dir) => self.focus_toward(dir),
+            // From items, up to their pane.
+            FocusArg::Parent if self.on_items() => {
+                self.items = false;
+                self.tree.focused().map(Note::ScopePane)
+            }
+            FocusArg::Parent => {
+                let note = self.tree.focus_parent();
+                self.past_locks(true);
+                note
+            }
+            // From a pane with items, down to them.
+            FocusArg::Child
+                if self.tree.scoped_container().is_none()
+                    && !self.items
+                    && self
+                        .tree
+                        .focused()
+                        .and_then(|pane| self.panes.get(&pane))
+                        .is_some_and(|pane| pane.instance.has_items()) =>
+            {
+                self.items = true;
+                None
+            }
+            FocusArg::Child => {
+                let note = self.tree.focus_child();
+                self.past_locks(false);
+                note
+            }
+            FocusArg::ModeToggle => self.tree.focus_mode_toggle(),
+            FocusArg::Next => self.tree.focus_cycle(true),
+            FocusArg::Prev => self.tree.focus_cycle(false),
+            FocusArg::Predicted => {
+                self.focus_predicted();
+                None
+            }
+            FocusArg::Back => {
+                self.jump(false);
+                None
+            }
+            FocusArg::Forward => {
+                self.jump(true);
+                None
+            }
+        }
+    }
+
+    /// `$mod+hjkl`: from item to item while the scope is on items; past
+    /// the last that way (or from a pane), on to the pane that way, its
+    /// cursor on the first item seen coming in from this side.
+    fn focus_toward(&mut self, dir: crate::tree::Direction) -> Option<Note> {
+        if self.on_items()
+            && self
+                .focused_instance()
+                .is_some_and(|instance| instance.focus_item(dir))
+        {
+            return None;
+        }
+        let before = self.tree.focused();
+        let note = self.tree.focus_direction(dir);
+        if self.tree.focused() != before {
+            self.items = true;
+            let from = opposite(dir);
+            if let Some(instance) = self.focused_instance() {
+                instance.enter_items(from);
+            }
+        }
+        note
+    }
+
+    /// The scope past locked containers, which are no level of their own:
+    /// on up (`up`) or on down while the focused node is one.
+    fn past_locks(&mut self, up: bool) {
+        for _ in 0..64 {
+            let locked = self
+                .tree
+                .scoped_container()
+                .and_then(|node| self.tree.container(node))
+                .is_some_and(|con| con.locked);
+            if !locked {
+                return;
+            }
+            let moved = if up {
+                self.tree.focus_parent()
+            } else {
+                self.tree.focus_child()
+            };
+            if matches!(moved, None | Some(Note::TopOfTree)) {
+                return;
+            }
+        }
+    }
+
+    /// `focus back` / `focus forward`: the pane focused before (or after)
+    /// on the jump list, a closed one passed over.
+    fn jump(&mut self, forward: bool) {
+        let mut at = self.jumps.at;
+        loop {
+            let next = if forward {
+                at.checked_add(1)
+                    .filter(|next| *next < self.jumps.panes.len())
+            } else {
+                at.checked_sub(1)
+            };
+            let Some(next) = next else {
+                self.message = Some(
+                    if forward {
+                        "no later pane"
+                    } else {
+                        "no earlier pane"
+                    }
+                    .to_owned(),
+                );
+                return;
+            };
+            at = next;
+            let pane = self.jumps.panes[at];
+            if self.panes.contains_key(&pane) && self.tree.set_focus(pane) {
+                if let Some(n) = self.tree.workspace_of(pane)
+                    && n != self.tree.current()
+                {
+                    self.tree.goto_workspace(n);
+                }
+                self.jumps.at = at;
+                self.jumps.jumping = true;
+                return;
+            }
+        }
+    }
+
+    fn workspace(&mut self, arg: WorkspaceArg) -> Option<Note> {
+        match arg {
+            WorkspaceArg::Number(n) => self.tree.goto_workspace(n),
+            WorkspaceArg::BackAndForth => self.tree.goto_workspace(self.tree.current()),
+            WorkspaceArg::Predicted => self.workspace_predicted(),
+        }
+        None
+    }
+
+    fn enter_mode(&mut self, name: &str) {
+        if name == DEFAULT_MODE {
+            DEFAULT_MODE.clone_into(&mut self.mode);
+        } else if self.config.modes.contains_key(name) {
+            // The bar and the border say the mode; `?` has its keys.
+            name.clone_into(&mut self.mode);
+        } else {
+            self.message = Some(format!("No mode {name}"));
+        }
+    }
+
+    /// Opens a new pane of component `name`, or of the default one, in
+    /// the tiling: inside the focused container when one is focused,
+    /// else after the focused pane.
+    pub fn open(&mut self, name: Option<&str>) -> Option<PaneId> {
+        let name = name.map_or_else(|| self.components.default_name(), str::to_owned);
+        let into_container = self.tree.scoped_container().is_some();
+        let Some(id) = self.add_pane(&name) else {
+            self.message = Some(format!("No component {name}"));
+            return None;
+        };
+        if !self.insert_or_refuse(id) {
+            return None;
+        }
+        let title = self
+            .panes
+            .get(&id)
+            .map(|pane| pane.instance.title().into_owned());
+        self.message = Some(if into_container {
+            "New pane in this container".to_owned()
+        } else {
+            format!("New pane: {}", title.unwrap_or_default())
+        });
+        Some(id)
+    }
+
+    /// Opens a new pane of component `name`, made from `saved`, where
+    /// `open` would put one, and gives it the focus: a host opening a
+    /// pane with something in it. None when there is no such component.
+    pub fn open_saved(&mut self, name: &str, saved: &serde_json::Value) -> Option<PaneId> {
+        let id = self.add_pane_from(name, Some(saved))?;
+        self.insert_or_refuse(id).then_some(id)
+    }
+
+    /// A move with a selection in the focused pane: the selection opens in
+    /// a pane of its own toward `toward`, and takes the focus. Whether
+    /// there was one.
+    fn pop_out(&mut self, toward: crate::tree::Direction) -> bool {
+        let Some(id) = self.tree.focused() else {
+            return false;
+        };
+        let Some((name, saved)) = self
+            .panes
+            .get_mut(&id)
+            .and_then(|pane| pane.instance.take_selection())
+        else {
+            return false;
+        };
+        self.action = Some("pop");
+        let Some(new) = self.add_pane_from(&name, Some(&saved)) else {
+            self.message = Some(format!("No component {name}"));
+            return true;
+        };
+        let before = self.tree.clone();
+        self.tree.insert_pane_toward(new, toward);
+        if !self.fits() {
+            self.tree = before;
+            self.panes.remove(&new);
+            self.message = Some("refused: no room".to_owned());
+            return true;
+        }
+        self.message = Some("popped out".to_owned());
+        true
+    }
+
+    /// Puts pane `id`, made but not yet placed, where a new pane goes,
+    /// unless that leaves a pane below its minimum on the screen as last
+    /// drawn: then it is dropped and refused. Whether it was placed.
+    fn insert_or_refuse(&mut self, id: PaneId) -> bool {
+        let before = self.tree.clone();
+        // From inside a locked group: beside it, never into it.
+        match self.tree.focused_lock() {
+            Some(lock) => {
+                self.tree.insert_pane_beside(lock, id);
+            }
+            None => self.tree.insert_pane(id),
+        }
+        if self.fits() {
+            return true;
+        }
+        self.tree = before;
+        self.panes.remove(&id);
+        self.message = Some("refused: no room".to_owned());
+        false
+    }
+
+    /// Makes a pane of component `name`, not yet in the tree.
+    pub(super) fn add_pane(&mut self, name: &str) -> Option<PaneId> {
+        self.add_pane_from(name, None)
+    }
+
+    /// Makes a pane of component `name` from `saved`, not yet in the tree.
+    pub(super) fn add_pane_from(
+        &mut self,
+        name: &str,
+        saved: Option<&serde_json::Value>,
+    ) -> Option<PaneId> {
+        let instance = self.make(name, saved)?;
+        let id = self.tree.new_pane();
+        let pane = Pane::new(name.to_owned(), None, Table::default(), instance);
+        self.panes.insert(id, pane);
+        self.lint_pane(id);
+        Some(id)
+    }
+
+    /// `kill`: closes the focused node, remembering the session as it
+    /// was for `undo`.
+    pub(crate) fn kill(&mut self) -> Option<Note> {
+        let before = self.state();
+        let groups = self.groups_now();
+        let note = self.tree.kill()?;
+        if let Note::Killed(panes, container) = &note {
+            for pane in panes {
+                self.panes.remove(pane);
+            }
+            // A group's head gone: the group with it.
+            self.close_groups_of(panes, &groups);
+            let label = if *container {
+                format!("close {} panes", panes.len())
+            } else {
+                "kill the pane".to_owned()
+            };
+            self.undo.push(Undo {
+                label,
+                state: before,
+            });
+            if self.undo.len() > Self::UNDO_DEPTH {
+                self.undo.remove(0);
+            }
+        }
+        Some(note)
+    }
+
+    /// `undo`: brings back the panes the last `kill` closed, in the tree
+    /// as it was then. Only the closed panes come from that moment: every
+    /// pane that survived keeps what its component and its model hold
+    /// now, a pane opened since stays open beside them, and no pane id is
+    /// given twice.
+    fn undo(&mut self) {
+        let Some(Undo { label, state }) = self.undo.pop() else {
+            self.message = Some("Nothing to undo".to_owned());
+            return;
+        };
+        let mut panes = std::mem::take(&mut self.panes);
+        for (id, stored) in &state.panes {
+            if panes.contains_key(id) {
+                continue;
+            }
+            let Some(instance) = self.make(&stored.component, Some(&stored.state)) else {
+                self.panes = panes;
+                self.message = Some(format!("Cannot undo: no component {}", stored.component));
+                return;
+            };
+            panes.insert(*id, {
+                let mut pane = Pane::new(
+                    stored.component.clone(),
+                    stored.label.clone(),
+                    stored.model.clone(),
+                    instance,
+                );
+                pane.bar = stored.bar;
+                pane
+            });
+        }
+        let opened: Vec<crate::tree::PaneId> = panes
+            .keys()
+            .filter(|id| !state.panes.contains_key(id))
+            .copied()
+            .collect();
+        let live = std::mem::replace(&mut self.tree, state.tree);
+        self.tree.give_ids_past(&live);
+        if !opened.is_empty() {
+            let focused = self.tree.focused();
+            for id in &opened {
+                self.tree.insert_pane(*id);
+            }
+            if let Some(pane) = focused {
+                self.tree.set_focus(pane);
+            }
+        }
+        self.panes = panes;
+        self.message = Some(format!("Undid: {label}"));
+    }
+
+    /// Restores the offered session. One that cannot be restored stays
+    /// offered: taken, nothing would keep the empty session from being
+    /// written over the file it came from.
+    fn restore_offered(&mut self) {
+        let Some(state) = self.offered.clone() else {
+            self.message = Some("Nothing saved yet".to_owned());
+            return;
+        };
+        self.message = Some(match self.restore(state) {
+            Ok(()) => {
+                self.offered = None;
+                // What changed while you were away, as the panes read.
+                self.overlay = Some(Box::new(crate::chrome::away::Away::default()));
+                "Restored the last session".to_owned()
+            }
+            Err(why) => format!("Cannot restore: {why}"),
+        });
+    }
+
+    /// `label TEXT`: names the focused node; an empty text takes the
+    /// name away.
+    pub(super) fn label(&mut self, text: &str) {
+        let text = text.trim();
+        let label = (!text.is_empty()).then(|| text.to_owned());
+        if let Some(container) = self.tree.scoped_container() {
+            self.tree.label_container(container, label);
+        } else if let Some(pane) = self.tree.focused().and_then(|id| self.panes.get_mut(&id)) {
+            pane.label = label;
+        }
+    }
+}
+
+/// The way opposite `dir`: the side the focus comes in from.
+const fn opposite(dir: crate::tree::Direction) -> crate::tree::Direction {
+    use crate::tree::Direction;
+    match dir {
+        Direction::Left => Direction::Right,
+        Direction::Right => Direction::Left,
+        Direction::Up => Direction::Down,
+        Direction::Down => Direction::Up,
+    }
+}

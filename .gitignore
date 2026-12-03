@@ -1,0 +1,12 @@
+/target
+**/*.rs.bk
+rustc-ice-*.txt
+**/mutants.out*/
+
+# Claude Code's local state
+.claude/
+
+# Plan files: never committed
+plans/
+PLAN.md
+*.plan.md

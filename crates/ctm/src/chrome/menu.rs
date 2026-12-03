@@ -1,0 +1,638 @@
+//! The menu: a pane's keys and commands, to reach by the mouse or the
+//! keyboard. It opens from the `≡` on a pane's top-left corner (every
+//! pane has one; `$mod+Shift+m`, `menu`, the focused pane's): a one-line
+//! bar on the pane's top line, rightward from the `≡`, never wider than
+//! the pane; an item drops its submenu below it, and a deeper one
+//! cascades sideways (left where there is no room to the right).
+//!
+//! It is made when it opens, from what is there (the composite pattern:
+//! a tree of items, each running something or opening more): the
+//! component's keys in its mode, grouped as the Space panel groups them
+//! (Move, Modes, Actions), what the component adds of its own
+//! ([`crate::Component::menu`]: its subject's actions), and Pane, ctm's
+//! commands for the pane. Each item shows its key.
+
+use ratatui::buffer::Buffer;
+use ratatui::layout::{Position, Rect};
+use ratatui::style::{Modifier, Style};
+
+use super::{Flow, Overlay};
+use crate::app::App;
+use crate::command::Command;
+use crate::keymap::Role;
+use crate::keys::{Chord, Key};
+use crate::layout::Screen;
+use crate::manager::Manager;
+use crate::text::{cells, fit, width};
+use crate::theme::Theme;
+use crate::tree::PaneId;
+
+/// What an item does when chosen.
+#[derive(Debug, Clone)]
+enum Does {
+    /// The pane's component's action, as its key would.
+    Act(String),
+    /// One of ctm's commands.
+    Run(Command),
+    /// Its items, a level down.
+    Open(Vec<Item>),
+    /// The mode the pane is in: marked, nothing to do.
+    Here,
+    /// A mode no key of this mode enters (something else opens it):
+    /// listed dimmed, not chosen.
+    Dimmed,
+}
+
+/// An item: what it says, its key, what it does.
+#[derive(Debug, Clone)]
+struct Item {
+    label: String,
+    key: String,
+    does: Does,
+}
+
+impl Item {
+    fn new(label: &str, key: String, does: Does) -> Self {
+        Self {
+            label: label.to_owned(),
+            key,
+            does,
+        }
+    }
+}
+
+/// ctm's commands for a pane, in its Pane menu: what it says, the
+/// command.
+const PANE: [(&str, &str); 7] = [
+    ("Split right", "split h"),
+    ("Split down", "split v"),
+    ("Lock", "lock"),
+    ("Float", "floating toggle"),
+    ("Fullscreen", "fullscreen toggle"),
+    ("Status bar", "statusbar"),
+    ("Close", "kill"),
+];
+
+/// The layouts its Pane menu's Layout offers.
+const LAYOUTS: [(&str, &str); 5] = [
+    ("Turn split", "layout toggle split"),
+    ("Tabbed", "layout tabbed"),
+    ("Tabs at the left", "layout tabbed v"),
+    ("Stacked", "layout stacking"),
+    ("Default", "layout default"),
+];
+
+/// The menu, open on a pane.
+pub(crate) struct Menu {
+    /// The pane it is the menu of; none for the workspace menu.
+    pane: Option<PaneId>,
+    items: Vec<Item>,
+    /// The item chosen at each level open: the bar's first.
+    open: Vec<usize>,
+    /// Where each item was drawn, by its path: what a click chooses.
+    drawn: Vec<(Rect, Vec<usize>)>,
+    /// The workspace menu: laid out from the main bar's left end, its
+    /// drop-down below it (above, the bar at the foot).
+    corner: bool,
+}
+
+impl Menu {
+    /// The widest a drop-down is: compact, its labels cut to fit.
+    const WIDEST: u16 = 44;
+
+    /// The workspace menu, opened on its list: each workspace (the one
+    /// showing marked) to go to, New (the first number free), Rename,
+    /// Close (on the command line, to confirm with Enter), Save layout,
+    /// Load layout (where the config binds it), Map.
+    pub(crate) fn workspaces<A: App>(manager: &Manager<A>) -> Self {
+        use crate::command::WorkspaceArg;
+        let tree = manager.tree();
+        let run = |label: &str, command: Command| {
+            let key = manager.key_of(&command).unwrap_or_default();
+            Item::new(label, key, Does::Run(command))
+        };
+        let mut list: Vec<Item> = tree
+            .workspaces()
+            .map(|(n, ws)| {
+                let mark = if n == tree.current() { "●" } else { " " };
+                let label = if ws.name.is_empty() {
+                    format!("{mark} {n}")
+                } else {
+                    format!("{mark} {n} {}", ws.name)
+                };
+                run(&label, Command::Workspace(WorkspaceArg::Number(n)))
+            })
+            .collect();
+        let numbers: Vec<u16> = tree.workspaces().map(|(n, _)| n).collect();
+        if let Some(free) = (1..=10).find(|n| !numbers.contains(n)) {
+            list.push(run("New", Command::Workspace(WorkspaceArg::Number(free))));
+        }
+        list.push(run(
+            "Rename",
+            Command::CommandLine("rename workspace to".to_owned()),
+        ));
+        list.push(run(
+            "Close",
+            Command::CommandLine("close workspace".to_owned()),
+        ));
+        list.push(run(
+            "Save layout",
+            Command::CommandLine("layout save".to_owned()),
+        ));
+        let load = Command::Host("layouts".to_owned());
+        if manager.key_of(&load).is_some() {
+            list.push(run("Load layout", load));
+        }
+        list.push(run("Map", Command::Map));
+        Self {
+            pane: None,
+            items: vec![Item::new("WORKSPACES", String::new(), Does::Open(list))],
+            open: vec![0, 0],
+            drawn: Vec::new(),
+            corner: true,
+        }
+    }
+
+    /// The menu of pane `pane` (the focused one): its component's keys
+    /// in its mode, what it adds, and Pane.
+    pub(crate) fn of<A: App>(manager: &Manager<A>, pane: PaneId) -> Self {
+        let mut items = Vec::new();
+        if let Some((_, mode, keymaps)) = manager.focused_keymaps()
+            && let Some(binds) = keymaps.mode(&mode).map(|mode| mode.binds.clone())
+        {
+            let group = |keep: &dyn Fn(&crate::keymap::Bind) -> bool| -> Vec<Item> {
+                binds
+                    .iter()
+                    .filter(|bind| bind.role != Role::Operator && keep(bind))
+                    .map(|bind| {
+                        Item::new(
+                            &bind.title(),
+                            bind.keys_text(),
+                            Does::Act(bind.action.clone()),
+                        )
+                    })
+                    .collect()
+            };
+            for (title, inside) in [
+                (
+                    "MOVE",
+                    group(&|bind| bind.role == Role::Motion && bind.enters.is_none()),
+                ),
+                ("MODES", modes(&keymaps, &mode, &binds)),
+                (
+                    "ACTIONS",
+                    group(&|bind| bind.role == Role::Act && bind.enters.is_none()),
+                ),
+            ] {
+                if !inside.is_empty() {
+                    items.push(Item::new(title, String::new(), Does::Open(inside)));
+                }
+            }
+        }
+        for (title, entries) in manager.pane_menu(pane) {
+            let inside: Vec<Item> = entries
+                .into_iter()
+                .map(|entry| Item::new(&entry.label, entry.key, Does::Act(entry.action)))
+                .collect();
+            if !inside.is_empty() {
+                // One word, in capitals, as the bar's others.
+                let word = title.split_whitespace().next().unwrap_or("").to_uppercase();
+                items.push(Item::new(&word, String::new(), Does::Open(inside)));
+            }
+        }
+        let run = |label: &str, text: &str| -> Option<Item> {
+            let command: Command = text.parse().ok()?;
+            let key = if command == Command::StatusBar {
+                "zS".to_owned()
+            } else {
+                manager.key_of(&command).unwrap_or_default()
+            };
+            Some(Item::new(label, key, Does::Run(command)))
+        };
+        let mut pane_items: Vec<Item> = PANE
+            .iter()
+            .filter_map(|(label, text)| run(label, text))
+            .collect();
+        // A level further: its layout, and the workspace to send it to.
+        let layouts: Vec<Item> = LAYOUTS
+            .iter()
+            .filter_map(|(label, text)| run(label, text))
+            .collect();
+        pane_items.insert(2, Item::new("Layout", String::new(), Does::Open(layouts)));
+        let send: Vec<Item> = (1..=9)
+            .filter_map(|n| {
+                run(
+                    &format!("Workspace {n}"),
+                    &format!("move container to workspace {n}"),
+                )
+            })
+            .collect();
+        pane_items.insert(3, Item::new("Send to", String::new(), Does::Open(send)));
+        items.push(Item::new("PANE", String::new(), Does::Open(pane_items)));
+        Self {
+            pane: Some(pane),
+            items,
+            open: vec![0],
+            drawn: Vec::new(),
+            corner: false,
+        }
+    }
+
+    /// The menu's ground: the tab line's band, its text muted.
+    fn band(theme: &Theme) -> Style {
+        Style::default().fg(theme.muted).bg(theme.tabs)
+    }
+
+    /// The items of the level `depth` levels down the open path.
+    fn level(&self, depth: usize) -> &[Item] {
+        let mut items: &[Item] = &self.items;
+        for at in self.open.iter().take(depth) {
+            match items.get(*at).map(|item| &item.does) {
+                Some(Does::Open(inside)) => items = inside,
+                _ => return &[],
+            }
+        }
+        items
+    }
+
+    /// Chooses the item the open path ends on: its submenu opens, or it
+    /// runs and the menu closes.
+    fn choose<A: App>(&mut self, manager: &mut Manager<A>) -> Flow {
+        let depth = self.open.len() - 1;
+        let Some(item) = self.level(depth).get(self.open[depth]).cloned() else {
+            return Flow::Stay;
+        };
+        match item.does {
+            Does::Open(inside) if !inside.is_empty() => {
+                self.open.push(0);
+                Flow::Stay
+            }
+            Does::Open(_) | Does::Here | Does::Dimmed => Flow::Stay,
+            Does::Run(command) => Flow::Run(command),
+            Does::Act(action) => {
+                if let Some(pane) = self.pane {
+                    manager.act_on_pane(pane, &action);
+                }
+                Flow::Close
+            }
+        }
+    }
+
+    /// Each item's underlined letter at a level: its first not taken by
+    /// one before it, nor one of the keys that move (`h` `j` `k` `l`).
+    fn letters(items: &[Item]) -> Vec<Option<(usize, char)>> {
+        let mut taken: Vec<char> = Vec::new();
+        items
+            .iter()
+            .map(|item| {
+                let found = item.label.chars().enumerate().find(|(_, c)| {
+                    c.is_alphanumeric()
+                        && !matches!(c.to_ascii_lowercase(), 'h' | 'j' | 'k' | 'l')
+                        && !taken.contains(&c.to_ascii_lowercase())
+                });
+                if let Some((_, c)) = found {
+                    taken.push(c.to_ascii_lowercase());
+                }
+                found
+            })
+            .collect()
+    }
+
+    /// Draws `text` at (`x`, `y`), its letter `letter` underlined.
+    fn put(
+        buf: &mut Buffer,
+        (x, y): (u16, u16),
+        text: &str,
+        letter: Option<(usize, char)>,
+        style: Style,
+    ) {
+        // Off the screen (a terminal too small for it): nothing.
+        if !buf.area.contains(Position::new(x, y)) {
+            return;
+        }
+        let room = usize::from(buf.area.right() - x);
+        buf.set_stringn(x, y, text, room, style);
+        if let Some((at, _)) = letter
+            && let Some(cell) = buf.cell_mut((x + cells(at + 1), y))
+        {
+            cell.set_style(style.add_modifier(Modifier::UNDERLINED));
+        }
+    }
+
+    /// Draws the drop-down of level `depth` at `area`, recording where
+    /// each item went.
+    fn draw_box(&mut self, depth: usize, area: Rect, theme: &Theme, buf: &mut Buffer) -> usize {
+        // Within the screen, or not at all.
+        let area = area.intersection(buf.area);
+        if area.width < 3 || area.height < 1 {
+            return 0;
+        }
+        let items = self.level(depth).to_vec();
+        let letters = Self::letters(&items);
+        crate::text::clear(buf, area);
+        // The tab line's colours: its band, the chosen one inverted in
+        // the accent, keys in the accent; no border, the band its edge.
+        let band = Self::band(theme);
+        buf.set_style(area, band);
+        let inner = area;
+        let wide = usize::from(inner.width);
+        // Longer than its room: it scrolls, the chosen item in sight.
+        let room = usize::from(inner.height).max(1);
+        let chosen = self.open.get(depth).copied().unwrap_or(0);
+        let first = chosen.saturating_sub(room - 1);
+        for (at, item) in items.iter().enumerate().skip(first).take(room) {
+            let y = inner.y + cells(at - first);
+            let on = self.open.get(depth) == Some(&at);
+            let (label_style, key_style) = if on {
+                let chosen = Theme::chip(theme.focused).add_modifier(Modifier::BOLD);
+                (chosen, chosen)
+            } else if matches!(item.does, Does::Dimmed) {
+                let dim = band.fg(theme.muted).add_modifier(Modifier::DIM);
+                (dim, dim)
+            } else if matches!(item.does, Does::Here) {
+                let here = band.fg(theme.text).add_modifier(Modifier::BOLD);
+                (here, here)
+            } else {
+                (band.fg(theme.text), band.fg(theme.focused))
+            };
+            let more = if matches!(item.does, Does::Open(_)) {
+                "›"
+            } else {
+                item.key.as_str()
+            };
+            let more = fit(more, wide / 2);
+            let label_room = wide.saturating_sub(width(&more) + 3);
+            let label = format!(" {:<label_room$} ", fit(&item.label, label_room));
+            buf.set_style(Rect::new(inner.x, y, inner.width, 1), label_style);
+            Self::put(buf, (inner.x, y), &label, letters[at], label_style);
+            let key_x = inner.x + inner.width.saturating_sub(cells(width(&more) + 1));
+            Self::put(buf, (key_x, y), &more, None, key_style);
+            let mut path: Vec<usize> = self.open.iter().take(depth).copied().collect();
+            path.push(at);
+            self.drawn
+                .push((Rect::new(inner.x, y, inner.width, 1), path));
+        }
+        first
+    }
+}
+
+/// The width a drop-down of `items` takes, within `most`: a label and
+/// its key, a space either side and between.
+fn box_width(items: &[Item], most: u16) -> u16 {
+    let wide = items
+        .iter()
+        .map(|item| {
+            let more = if matches!(item.does, Does::Open(_)) {
+                1
+            } else {
+                width(&item.key)
+            };
+            width(&item.label) + more + 3
+        })
+        .max()
+        .unwrap_or(10);
+    u16::try_from(wide).unwrap_or(u16::MAX).min(most).max(6)
+}
+
+impl<A: App> Overlay<A> for Menu {
+    fn key(&mut self, chord: Chord, manager: &mut Manager<A>) -> Flow {
+        let depth = self.open.len() - 1;
+        let count = self.level(depth).len().max(1);
+        let on = self.open[depth];
+        let bar = depth == 0;
+        // Enter; on the bar down; in a drop-down across: open or run.
+        let opens = chord.key == Key::Enter
+            || (bar && matches!(chord.key, Key::Down | Key::Char('j')))
+            || (!bar && matches!(chord.key, Key::Right | Key::Char('l')));
+        if opens {
+            return self.choose(manager);
+        }
+        match chord.key {
+            Key::Esc => {
+                return if bar {
+                    Flow::Close
+                } else {
+                    self.open.pop();
+                    Flow::Stay
+                };
+            }
+            Key::Left | Key::Char('h') if bar => self.open[0] = (on + count - 1) % count,
+            Key::Right | Key::Char('l') if bar => self.open[0] = (on + 1) % count,
+            Key::Left | Key::Char('h') => {
+                self.open.pop();
+            }
+            Key::Down | Key::Char('j') => self.open[depth] = (on + 1) % count,
+            Key::Up | Key::Char('k') => self.open[depth] = (on + count - 1) % count,
+            Key::Char(c) => {
+                let letters = Self::letters(self.level(depth));
+                if let Some(at) = letters
+                    .iter()
+                    .position(|letter| letter.is_some_and(|(_, l)| l.eq_ignore_ascii_case(&c)))
+                {
+                    self.open[depth] = at;
+                    return self.choose(manager);
+                }
+            }
+            _ => {}
+        }
+        Flow::Stay
+    }
+
+    fn click(&mut self, at: Position, manager: &mut Manager<A>) -> Flow {
+        let Some(path) = self
+            .drawn
+            .iter()
+            .rev()
+            .find(|(area, _)| area.contains(at))
+            .map(|(_, path)| path.clone())
+        else {
+            return Flow::Close;
+        };
+        self.open = path;
+        self.choose(manager)
+    }
+
+    fn draw(
+        &mut self,
+        manager: &Manager<A>,
+        screen: &Screen,
+        theme: &Theme,
+        buf: &mut Buffer,
+    ) -> Option<Position> {
+        self.drawn.clear();
+        let tiling = screen.tiling;
+        let inside = if self.corner {
+            tiling
+        } else {
+            manager.hits.inside_of(self.pane?)?
+        };
+        let letters = Self::letters(&self.items);
+        let labels: Vec<String> = self
+            .items
+            .iter()
+            .map(|item| format!(" {} ", item.label))
+            .collect();
+        let total: u16 = labels.iter().map(|label| cells(width(label))).sum();
+        // The bar: rightward from the `≡` it opened from, on the pane's
+        // top line or at the main bar's left end.
+        let (y, right) = if self.corner {
+            (screen.bar.y, screen.bar.x + total + 1)
+        } else {
+            (
+                inside.y.saturating_sub(1).max(tiling.y),
+                (inside.x + total + 2).min(inside.x + inside.width),
+            )
+        };
+        let up = self.corner && screen.bar.y > tiling.y;
+        let room = inside.width.saturating_sub(2);
+        let mut x = right.saturating_sub(1 + total.min(room));
+        let start = x;
+        let band = Self::band(theme);
+        buf.set_style(
+            Rect::new(start, y, right.saturating_sub(1) - start, 1),
+            band,
+        );
+        for (at, label) in labels.iter().enumerate() {
+            let wide = cells(width(label)).min(right.saturating_sub(1).saturating_sub(x));
+            if wide == 0 {
+                break;
+            }
+            let style = if self.open[0] == at {
+                Theme::chip(theme.focused).add_modifier(Modifier::BOLD)
+            } else {
+                band.add_modifier(Modifier::BOLD)
+            };
+            Self::put(
+                buf,
+                (x, y),
+                &fit(label, usize::from(wide)),
+                letters[at],
+                style,
+            );
+            self.drawn.push((Rect::new(x, y, wide, 1), vec![at]));
+            x += wide;
+        }
+        // The drop-downs, each below or beside the one before.
+        let mut parent: Option<(Rect, usize)> = None;
+        for depth in 1..self.open.len() {
+            let items = self.level(depth).to_vec();
+            if items.is_empty() {
+                break;
+            }
+            let wide = box_width(&items, inside.width.clamp(6, Self::WIDEST));
+            // Within the tiling: below the bar, above the command line; or
+            // from the main bar at the foot, above it.
+            let bottom = if up { y } else { tiling.y + tiling.height };
+            let room = if up {
+                y.saturating_sub(tiling.y)
+            } else {
+                bottom.saturating_sub(y + 1)
+            };
+            let high = u16::try_from(items.len()).unwrap_or(u16::MAX).min(room);
+            let area = match parent {
+                None => {
+                    let under = self
+                        .drawn
+                        .iter()
+                        .find(|(_, path)| path.as_slice() == [self.open[0]])
+                        .map_or(start, |(area, _)| area.x);
+                    let x = under.min((right + 1).saturating_sub(wide)).max(inside.x);
+                    let top = if up { y.saturating_sub(high) } else { y + 1 };
+                    Rect::new(x, top, wide, high)
+                }
+                Some((parent, first)) => {
+                    let row = parent.y + cells(self.open[depth - 1].saturating_sub(first));
+                    let x = if parent.x + parent.width + wide <= tiling.x + tiling.width {
+                        parent.x + parent.width
+                    } else {
+                        parent.x.saturating_sub(wide)
+                    };
+                    let row = row.min(bottom.saturating_sub(high));
+                    Rect::new(x, row, wide, high.min(bottom.saturating_sub(row)))
+                }
+            };
+            let first = self.draw_box(depth, area, theme, buf);
+            parent = Some((area, first));
+        }
+        None
+    }
+
+    fn chip(&self) -> &'static str {
+        "MENU"
+    }
+}
+
+/// The MODES submenu: each of the pane's modes by its word (its name
+/// beside when another mode shares the word: `INPUT (filter)`, the
+/// default mode's word alone), the one
+/// it is in marked. A mode a key of this one enters runs that key (a
+/// submenu of them when several do); the default mode is `Esc`'s; one
+/// nothing here enters is dimmed.
+fn modes(
+    keymaps: &crate::keymap::Keymaps,
+    current: &str,
+    binds: &[crate::keymap::Bind],
+) -> Vec<Item> {
+    let default = keymaps.default_mode().unwrap_or_default();
+    let mut items: Vec<Item> = keymaps
+        .modes
+        .iter()
+        .map(|mode| {
+            let shared = keymaps
+                .modes
+                .iter()
+                .filter(|other| other.word == mode.word)
+                .count()
+                > 1;
+            let word = if shared && mode.name != default {
+                format!("{} ({})", mode.word, mode.name)
+            } else {
+                mode.word.clone()
+            };
+            if mode.name == current {
+                return Item::new(&format!("● {word}"), String::new(), Does::Here);
+            }
+            let label = format!("  {word}");
+            let entering: Vec<&crate::keymap::Bind> = if mode.name == default {
+                // Back to the default mode: the key leaving this one.
+                binds
+                    .iter()
+                    .filter(|bind| bind.keys_text() == "Esc")
+                    .take(1)
+                    .collect()
+            } else {
+                binds
+                    .iter()
+                    .filter(|bind| bind.enters.as_deref() == Some(mode.name.as_str()))
+                    .collect()
+            };
+            match entering.as_slice() {
+                [] => Item::new(&label, String::new(), Does::Dimmed),
+                [bind] => Item::new(&label, bind.keys_text(), Does::Act(bind.action.clone())),
+                several => Item::new(
+                    &label,
+                    String::new(),
+                    Does::Open(
+                        several
+                            .iter()
+                            .map(|bind| {
+                                Item::new(
+                                    &bind.title(),
+                                    bind.keys_text(),
+                                    Does::Act(bind.action.clone()),
+                                )
+                            })
+                            .collect(),
+                    ),
+                ),
+            }
+        })
+        .collect();
+    // ctm's own, in every pane: a time range set live.
+    items.push(Item::new(
+        "  TIMELINE",
+        "t".to_owned(),
+        Does::Run(Command::TimelineMode),
+    ));
+    items
+}

@@ -1,0 +1,32 @@
+// imux's init script: copy to ~/.config/imux/init.rn.
+//
+// `main` runs as a session starts. Panes it opens replace the default
+// shell; keys it binds and config lines it adds hold for the session.
+
+pub fn main() {
+    // Config in i3's grammar, read over imux's defaults.
+    imux::config("bindsym $mod+Shift+Return split v");
+
+    // The layout: an editor's shell on the left, two shells on the right;
+    // not when the session came back from its saved layout.
+    if !imux::restored() {
+        imux::open([]);
+        imux::open([]);
+        imux::command("split v");
+        imux::open([]);
+        imux::command("focus left");
+    }
+
+    // A key bound to a function: tabs, or splits again.
+    let tabbed = #{ on: false };
+    imux::bind("$mod+t", || {
+        tabbed.on = !tabbed.on;
+        imux::command(if tabbed.on { "layout tabbed" } else { "layout toggle split" });
+    });
+
+    // Commands for the command line ($mod+:): `:run make test`.
+    imux::define("run", |args| imux::send(`${args}\n`));
+    imux::define("htop", |args| imux::open(["htop"]));
+
+    imux::notify(`imux: session ${imux::session()} ready`);
+}

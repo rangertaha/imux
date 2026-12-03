@@ -1,0 +1,196 @@
+//! A component's modes: shown in its border's line, its title and the
+//! bar, read through its keymap, back to the default when the pane loses
+//! the focus, and the person's `map` lines over its keys.
+
+use ctm::{Manager, PaneId};
+
+use crate::support::{keys_of, manager, manager_with, press, screen, some};
+
+fn focused(m: &Manager) -> PaneId {
+    some(m.tree().focused(), "a pane is focused")
+}
+
+#[test]
+fn a_mode_shows_in_the_border_s_line_its_title_and_the_bar() {
+    let mut m = manager();
+    press(&mut m, "$mod+Return");
+    // NORMAL's plain line, heavy as the outline of what has the focus.
+    let normal = screen(&mut m, 60, 12);
+    assert!(
+        normal.contains('┓') && !normal.contains("INPUT"),
+        "{normal}"
+    );
+    assert_eq!(m.chip(), "NORMAL");
+    press(&mut m, "i");
+    let input = screen(&mut m, 60, 12);
+    assert!(input.contains('╗'), "INPUT is a double line: {input}");
+    assert!(input.contains("Table · INPUT"), "{input}");
+    assert_eq!(m.chip(), "INPUT");
+    press(&mut m, "Escape");
+    assert_eq!(m.chip(), "NORMAL");
+    assert!(screen(&mut m, 60, 12).contains('┓'));
+}
+
+#[test]
+fn a_mode_taking_text_takes_the_keys_ctm_would() {
+    let mut m = manager();
+    press(&mut m, "$mod+Return i");
+    // `:`, Space and `?` open ctm's command line, leader and help in
+    // NORMAL; in INPUT they are typed.
+    press(&mut m, ": ? Space q");
+    assert!(!m.overlay_open(), "nothing opened");
+    assert_eq!(keys_of(&m, focused(&m)), "i:? q");
+    // `$mod` keys stay the tree's.
+    press(&mut m, "$mod+Return");
+    assert_eq!(m.tree().panes().len(), 2);
+}
+
+#[test]
+fn a_pane_that_loses_the_focus_goes_back_to_its_default_mode() {
+    let mut m = manager();
+    press(&mut m, "$mod+Return i");
+    let first = focused(&m);
+    assert_eq!(
+        m.pane_mode(first).map(|(word, ..)| word),
+        Some("INPUT".into())
+    );
+    press(&mut m, "$mod+Return");
+    assert_eq!(
+        m.pane_mode(first).map(|(word, ..)| word),
+        Some("NORMAL".into())
+    );
+    // Back to it: NORMAL, so `x` is an action again, not text.
+    press(&mut m, "$mod+h x");
+    assert_eq!(m.tree().panes().len(), 1);
+}
+
+#[test]
+fn a_key_no_sequence_names_says_so_in_the_mode() {
+    let mut m = manager();
+    press(&mut m, "$mod+Return");
+    press(&mut m, "!");
+    assert_eq!(m.message(), Some("!: not a key in NORMAL"));
+}
+
+#[test]
+fn a_map_line_moves_an_action_to_the_person_s_key() {
+    let mut m = manager_with("map probe.normal Q input\n");
+    press(&mut m, "$mod+Return");
+    press(&mut m, "i");
+    assert_eq!(m.chip(), "NORMAL", "i is no longer the action's key");
+    press(&mut m, "Shift+q");
+    assert_eq!(m.chip(), "INPUT");
+    assert!(
+        m.help()
+            .iter()
+            .any(|row| row.place == "Table · INPUT" && row.does == "stop taking text"),
+        "help lists the mode's keys"
+    );
+}
+
+#[test]
+fn a_map_line_that_names_no_mode_is_refused() {
+    let Err(err) = ctm::Config::parse("map probe gh kill\n") else {
+        panic!("a map without a mode reads");
+    };
+    assert_eq!(err.line, 1);
+    assert!(ctm::Config::parse("map probe.normal gh\n").is_err());
+}
+
+#[test]
+fn keys_pending_past_timeoutlen_show_what_can_follow() {
+    let mut m = manager_with("timeoutlen 0\nmap probe.normal !i input\n");
+    press(&mut m, "$mod+Return !");
+    let shown = screen(&mut m, 80, 20);
+    assert!(
+        shown.contains("!…") && shown.contains(" i ") && shown.contains("take text"),
+        "{shown}"
+    );
+    // Backspace steps back: nothing pending, no panel.
+    press(&mut m, "Backspace");
+    assert!(!screen(&mut m, 80, 20).contains("!…"));
+    press(&mut m, "! i");
+    assert_eq!(m.chip(), "INPUT");
+}
+
+#[test]
+fn a_map_that_makes_a_key_wait_is_said_when_the_pane_opens() {
+    let mut m = manager_with("map probe.normal gq kill\n");
+    press(&mut m, "$mod+Return");
+    let said = m.message().unwrap_or_default().to_owned();
+    assert!(
+        said.contains("your map") && said.contains("starts gq"),
+        "{said}"
+    );
+}
+
+#[test]
+fn help_finds_across_its_tabs() {
+    let mut m = manager();
+    press(&mut m, "$mod+Return ?");
+    let before = screen(&mut m, 100, 40);
+    assert!(before.contains("[This pane]"), "{before}");
+    crate::support::type_in(&mut m, "fullscreen");
+    let found = screen(&mut m, 100, 40);
+    assert!(
+        found.contains("fullscreen"),
+        "a command, found from This pane: {found}"
+    );
+    // Above the command line, whose hint lists the pane's keys.
+    let above: String = found.lines().take(39).collect::<Vec<_>>().join("\n");
+    assert!(!above.contains("go to that row"), "{found}");
+}
+
+#[test]
+fn a_resize_or_a_pane_past_the_minimum_is_refused() {
+    let mut m = manager();
+    press(&mut m, "$mod+Return $mod+Return");
+    // Eight columns: two panes of four, at least two each (a cell
+    // inside and the right line).
+    let _ = screen(&mut m, 8, 8);
+    press(&mut m, "$mod+r");
+    // Each step grows the weight a fifth; 3:1 still leaves three cells.
+    for _ in 0..40 {
+        press(&mut m, "l");
+    }
+    assert_eq!(m.message(), Some("refused: no room"));
+    press(&mut m, "Escape");
+    let shown = m.shown(ratatui::layout::Rect::new(0, 0, 8, 8));
+    assert!(shown.iter().all(|(_, area)| area.width >= 2), "{shown:?}");
+    // Two more fit (four of two); a fifth does not.
+    press(&mut m, "$mod+Return $mod+Return");
+    assert_eq!(m.tree().panes().len(), 4);
+    press(&mut m, "$mod+Return");
+    assert_eq!(m.message(), Some("refused: no room"));
+    assert_eq!(m.tree().panes().len(), 4);
+}
+
+#[test]
+fn a_chooser_searches_as_typed_and_runs_what_a_pick_comes_to() {
+    let mut m = manager();
+    press(&mut m, "$mod+Return Ctrl+o");
+    let shown = screen(&mut m, 80, 20);
+    assert!(
+        shown.contains("Choose a word") && shown.contains("beta"),
+        "{shown}"
+    );
+    assert_eq!(m.chip(), "CHOOSE");
+    crate::support::type_in(&mut m, "ga");
+    let shown = screen(&mut m, 80, 20);
+    assert!(
+        shown.contains("gamma") && !shown.contains("beta"),
+        "{shown}"
+    );
+    press(&mut m, "Return");
+    assert!(!m.overlay_open());
+    assert_eq!(m.pane_label(focused(&m)).as_deref(), Some("gamma"));
+}
+
+#[test]
+fn a_chooser_of_several_ticks_with_tab() {
+    let mut m = manager();
+    press(&mut m, "$mod+Return Ctrl+k Tab Down Tab");
+    assert!(screen(&mut m, 80, 20).contains("[x] beta"));
+    press(&mut m, "Return");
+    assert_eq!(m.pane_label(focused(&m)).as_deref(), Some("alpha,beta"));
+}

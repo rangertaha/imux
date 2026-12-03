@@ -1,0 +1,42 @@
+[package]
+name = "ctm-app"
+description = "The application runner for ctm, an i3-style tiling framework for terminal interfaces: the terminal set up and put back on any exit or panic, the loop, the clipboard, signals"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+readme = "README.md"
+keywords = ["tui", "ratatui", "terminal", "runner", "tiling"]
+categories = ["command-line-interface"]
+
+[dependencies]
+# A copy to the system clipboard, as OSC 52 carries it.
+base64.workspace = true
+# The clock on the bar.
+chrono.workspace = true
+# The tiling framework the application is built on.
+ctm.workspace = true
+# What wakes the loop when background work lands.
+ctm-data.workspace = true
+# The terminal, and its events as ratatui re-exports them.
+ratatui.workspace = true
+# Only its feature: the terminal read so that a hang-up ends the read.
+crossterm.workspace = true
+# A signal to end as a flag the loop reads: it ends as a key to leave does.
+signal-hook.workspace = true
+# A URL a component asks for, opened in the system's browser.
+open.workspace = true
+
+[dev-dependencies]
+# The examples' components save and read what they keep as JSON.
+serde_json.workspace = true
+# The examples show ctm-widgets' widgets as panes, highlighted text and
+# images among them.
+ctm-widgets = { workspace = true, features = ["highlight", "images"] }
+# The gallery's parts, snapshot-tested.
+insta.workspace = true
+
+[lints]
+workspace = true

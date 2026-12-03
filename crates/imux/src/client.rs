@@ -1,0 +1,138 @@
+//! A client: the person's terminal, attached to a session's server. It
+//! sends the terminal's events and writes what the server draws, until it
+//! is detached, the session ends, or the terminal goes.
+
+use std::io::{self, Write};
+use std::os::unix::net::UnixStream;
+use std::path::Path;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
+
+use ratatui::crossterm::cursor::{SetCursorStyle, Show};
+use ratatui::crossterm::event::{
+    self, DisableBracketedPaste, DisableMouseCapture, EnableBracketedPaste, EnableMouseCapture,
+    Event, KeyEventKind,
+};
+use ratatui::crossterm::execute;
+use ratatui::crossterm::style::ResetColor;
+use ratatui::crossterm::terminal::{
+    self, EnterAlternateScreen, LeaveAlternateScreen, disable_raw_mode, enable_raw_mode,
+};
+
+use crate::proto::{self, Info, Reply, Request};
+
+/// How often the input thread looks whether the client is ending.
+const POLL: Duration = Duration::from_millis(50);
+
+/// The terminal in raw mode on the alternate screen, the mouse and pastes
+/// reported; put back when dropped, a panic's unwinding included.
+struct Raw;
+
+impl Raw {
+    fn on() -> io::Result<Self> {
+        enable_raw_mode()?;
+        let guard = Self;
+        execute!(
+            io::stdout(),
+            EnterAlternateScreen,
+            EnableMouseCapture,
+            EnableBracketedPaste,
+            SetCursorStyle::DefaultUserShape
+        )?;
+        Ok(guard)
+    }
+}
+
+impl Drop for Raw {
+    fn drop(&mut self) {
+        let _ = execute!(
+            io::stdout(),
+            ResetColor,
+            DisableBracketedPaste,
+            DisableMouseCapture,
+            LeaveAlternateScreen,
+            SetCursorStyle::DefaultUserShape,
+            Show
+        );
+        let _ = disable_raw_mode();
+    }
+}
+
+/// Connects to the session at `socket`.
+pub(crate) fn connect(socket: &Path) -> io::Result<UnixStream> {
+    UnixStream::connect(socket)
+}
+
+/// Asks the session at `socket` what it is.
+pub(crate) fn info(socket: &Path) -> io::Result<Info> {
+    let mut stream = connect(socket)?;
+    proto::send_request(&mut stream, &Request::Info)?;
+    match proto::read_reply(&mut stream)? {
+        Some(Reply::Info(info)) => Ok(info),
+        _ => Err(io::Error::other("the session did not answer")),
+    }
+}
+
+/// Asks the session at `socket` to end.
+pub(crate) fn kill(socket: &Path) -> io::Result<()> {
+    let mut stream = connect(socket)?;
+    proto::send_request(&mut stream, &Request::Kill)
+}
+
+/// Attaches this terminal to the session at `socket` until it lets the
+/// client go: why it did.
+pub(crate) fn attach(socket: &Path) -> io::Result<String> {
+    let mut stream = connect(socket)?;
+    let (cols, rows) = terminal::size()?;
+    let raw = Raw::on()?;
+    proto::send_request(&mut stream, &Request::Attach { cols, rows })?;
+
+    let done = Arc::new(AtomicBool::new(false));
+    let input = {
+        let mut stream = stream.try_clone()?;
+        let done = Arc::clone(&done);
+        std::thread::spawn(move || {
+            while !done.load(Ordering::Relaxed) {
+                match event::poll(POLL) {
+                    Ok(false) => continue,
+                    Ok(true) => {}
+                    Err(_) => break,
+                }
+                let Ok(read) = event::read() else {
+                    break;
+                };
+                if let Event::Key(key) = &read
+                    && key.kind == KeyEventKind::Release
+                {
+                    continue;
+                }
+                if proto::send_request(&mut stream, &Request::Event(read)).is_err() {
+                    break;
+                }
+            }
+            // The terminal is gone, or the client ends: the server is told
+            // by the socket closing.
+            let _ = stream.shutdown(std::net::Shutdown::Write);
+        })
+    };
+
+    let mut out = io::stdout().lock();
+    let why = loop {
+        match proto::read_reply(&mut stream) {
+            Ok(Some(Reply::Output(bytes))) => {
+                out.write_all(&bytes)?;
+                out.flush()?;
+            }
+            Ok(Some(Reply::Exit(why))) => break why,
+            Ok(Some(Reply::Info(_))) => {}
+            Ok(None) => break "the server went".to_owned(),
+            Err(err) => break format!("lost the server: {err}"),
+        }
+    };
+    drop(out);
+    done.store(true, Ordering::Relaxed);
+    let _ = input.join();
+    drop(raw);
+    Ok(why)
+}

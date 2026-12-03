@@ -1,0 +1,12 @@
+// Hooks: say when a build fails in any pane, and when a pane's program
+// ends.
+
+pub fn main() {
+    imux::on_output("FAILED", |line, program| {
+        imux::notify(`${program}: ${line}`);
+    });
+    imux::on("pane-exit", |program| imux::notify(`${program} ended`));
+    imux::on("attach", |clients| {
+        if clients == "1" { imux::notify("welcome back"); }
+    });
+}

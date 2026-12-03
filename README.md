@@ -1,1 +1,127 @@
 # imux
+
+An i3-style tiling terminal multiplexer: tmux's sessions, i3's tree.
+Workspaces, split/tabbed/stacked containers and floating panes hold
+terminals; a server keeps a session alive while clients attach and
+detach; Rune scripts configure it and add commands, hooks and panes.
+
+Built on **ctm**, the component tile manager (from gnstui), in `crates/`:
+
+| crate         | what it is                                                  |
+|---------------|-------------------------------------------------------------|
+| `ctm-core`    | the tree, commands, keys, vim-grammar keymaps, i3 config    |
+| `ctm`         | the manager, the `Component` trait, the chrome              |
+| `ctm-app`     | the terminal loop, signals, clipboard                       |
+| `ctm-data`    | background feeds and the loop's waker                       |
+| `ctm-widgets` | widgets to build panes from                                 |
+
+## Status
+
+1. [x] Workspace; ctm hooks for terminal panes: raw key passthrough
+   (`Component::raw_keys`/`key`), bracketed paste (`paste`), panes that
+   end (`ended`, `Manager::reap`), and `pane <line>` to reach the focused
+   pane from a `$mod` key.
+2. [x] Terminal pane: a PTY and vt100, in process.
+3. [x] Server and client: named sessions, attach and detach.
+4. [x] Rune: config, commands and keybinds, event hooks, plugin panes.
+
+## Use
+
+```console
+$ imux                          # attach to session 0, starting it if needed
+$ imux new -s work              # a new session named work
+$ imux new -s logs -d -- htop   # started detached, running htop
+$ imux ls                       # the running sessions
+$ imux attach -t work           # back to one (alias: a)
+$ imux kill -t work             # end one, every program in it
+```
+
+A session is a server of its own (a socket in `$XDG_RUNTIME_DIR/imux/`,
+or `$IMUX_DIR`): its programs run on while no terminal is attached.
+Several terminals may attach at once; the session takes the smallest
+one's size. Programs inside see `IMUX` (the socket) and `IMUX_SESSION`.
+
+A session's layout is saved as it changes, in `$XDG_STATE_HOME/imux/`
+(each terminal's program and directory). A session that was *stopped*
+(a signal, the machine going down, a crash) keeps it: `imux ls` lists
+it, and `imux new -s NAME` brings its panes back (`--fresh` forgets it).
+A session that *ended* (`imux kill`, `:kill-session`, its last pane
+closed) forgets it.
+
+Every key goes to the focused terminal except `$mod` (Alt) keys, which
+are i3's:
+
+| keys                   | does                                        |
+|------------------------|---------------------------------------------|
+| `Alt+Return`           | a new terminal beside the focused one       |
+| `Alt+h/j/k/l`          | focus left/down/up/right                    |
+| `Alt+Shift+h/j/k/l`    | move the pane                               |
+| `Alt+b` / `Alt+v`      | next pane opens to the right / below        |
+| `Alt+w` / `Alt+s` / `Alt+e` | tabbed / stacked / split layout       |
+| `Alt+f`                | fullscreen                                  |
+| `Alt+1`…`Alt+0`        | workspace 1…10                              |
+| `Alt+r`                | resize mode                                 |
+| `Alt+y`, `Alt+PageUp`  | SCROLL mode: `j/k`, `Ctrl+u/d`, `gg/G`, `q` |
+| `Alt+Shift+q`          | close the pane (`Alt+u` undoes)             |
+| `Alt+:`                | ctm's command line                          |
+| `Alt+?`, `Alt+.`       | help, the leader's keys                     |
+| `Alt+Shift+d`, `Alt+Shift+e` | detach                                |
+
+The mouse goes to a program that asked for it (vim, htop, less with
+`--mouse`); hold Shift for imux's own (focus, tabs). Otherwise the wheel
+scrolls back, or sends arrows to a full-screen program. A copy (OSC 52)
+reaches every attached terminal's clipboard. A pane closes when its program exits; the session ends with the last.
+A config in i3's grammar is read from `$XDG_CONFIG_HOME/imux/config`
+(`set $mod Ctrl+a` for a tmux-style prefix).
+
+## Scripting (Rune)
+
+A session runs `~/.config/imux/init.rn`, then `~/.config/imux/plugins/*.rn`
+by name, as it starts: each script's `pub fn main()`. Scripts are
+[Rune](https://rune-rs.github.io). A script that fails does not stop the
+session: what went wrong shows on the command line, and in full in the
+session's log (`$XDG_RUNTIME_DIR/imux/NAME.log`). See `examples/rune/`.
+
+| function                              | does                                              |
+|---------------------------------------|---------------------------------------------------|
+| `imux::command(line)`                 | runs one of ctm's commands (`"split v"`, `"workspace 2"`) |
+| `imux::open(["htop"])`, `open([])`    | a terminal running a program, or the shell        |
+| `imux::send(text)`                    | types into the focused terminal (`"\n"` is Return) |
+| `imux::notify(text)`                  | says it on the command line                       |
+| `imux::session()`                     | the session's name                                |
+| `imux::restored()`                    | whether it came back from a saved layout          |
+| `imux::config(line)`                  | a config line, in i3's grammar (while starting)   |
+| `imux::bind(keys, \|\| ...)`            | binds keys to a function (while starting)         |
+| `imux::define(name, \|args\| ...)`      | a command for the command line: `:name args`      |
+| `imux::on(event, \|arg\| ...)`          | `attach`, `detach` (clients left), `focus` (title), `pane-open`, `pane-exit` (program) |
+| `imux::on_output(text, \|line, program\| ...)` | a line of any terminal's output holding `text` |
+| `imux::pane(#{ name, title, render, key, every })` | a pane of its own: `:open name`     |
+
+Panes a script's `main` opens replace the default shell, so `init.rn`
+can lay a session out (guarded by `if !imux::restored()`, so a restored
+session keeps its own). A script pane's `render(width, height)` returns
+its text; `key(key)` gets each key pressed in it (`"j"`, `"Ctrl+c"`);
+`every` redraws it every so many milliseconds. Closures keep state in
+objects they capture:
+
+```rust
+pub fn main() {
+    let state = #{ n: 0 };
+    imux::pane(#{
+        name: "counter",
+        render: |w, h| `count: ${state.n}`,
+        key: |key| if key == "j" { state.n += 1 },
+    });
+    imux::define("run", |args| imux::send(`${args}\n`));
+    imux::on_output("FAILED", |line, program| imux::notify(`${program}: ${line}`));
+}
+```
+
+## Build
+
+```console
+$ cargo build --workspace     # toolchain pinned in rust-toolchain.toml
+$ cargo test --workspace
+```
+
+GPL-3.0-or-later.

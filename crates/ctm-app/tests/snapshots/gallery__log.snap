@@ -1,0 +1,20 @@
+---
+source: crates/ctm-app/tests/gallery.rs
+expression: drawn(name)
+---
+≡  1  -- NORMAL -- ws 1 split h › log 1                         panes 1
+≡ log ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓
+INFO  order placed                                                     ┃
+DEBUG cache hit                                                        ┃
+WARN  slow query: 2.4 s                                                ┃
+ERROR payment refused by the gateway                                   ┃
+INFO  invoice sent                                                     ┃
+                                                                       ┃
+                                                                       ┃
+                                                                       ┃
+                                                                       ┃
+                                                                       ┃
+                                                                       ┃
+                                                                       ┃
+ 5 of 5 · ERROR WARN INFO DEBUG TRACE · following                      ╿
+ New pane: log

@@ -1,0 +1,159 @@
+//! Regressions in the pure tree core: each test holds a bug the bug hunt of
+//! 2026-11-28 found and that is fixed, its comment saying what went wrong.
+
+use ctm::{Dimension, Direction, Layout, LayoutArg, Note, Tree};
+
+use crate::shape::{now, open, opened};
+use crate::support::{ok, some};
+
+fn json_of(tree: &Tree) -> String {
+    ok(serde_json::to_string(tree), "a tree is written as JSON")
+}
+
+#[test]
+fn check_on_a_stored_float_far_off_the_workspace_says_invalid_not_panic() {
+    let mut tree = opened(1);
+    tree.toggle_floating();
+    let text = json_of(&tree).replace("\"x\":22", "\"x\":65535");
+    let back: Tree = ok(serde_json::from_str(&text), "it still reads");
+    let result = std::panic::catch_unwind(|| back.check());
+    assert!(
+        matches!(result, Ok(Err(_))),
+        "check panics instead of refusing"
+    );
+}
+
+#[test]
+fn a_stored_next_pane_at_the_top_is_refused_or_new_pane_does_not_panic() {
+    let tree = opened(1);
+    let text = json_of(&tree).replace("\"next_pane\":2", "\"next_pane\":4294967295");
+    let mut back: Tree = ok(serde_json::from_str(&text), "it still reads");
+    if back.check().is_ok() {
+        let result = std::panic::catch_unwind(move || back.new_pane());
+        assert!(result.is_ok(), "check passed, then new_pane panicked");
+    }
+}
+
+#[test]
+fn check_refuses_a_previous_workspace_that_does_not_exist() {
+    let mut tree = opened(1);
+    tree.goto_workspace(2);
+    open(&mut tree);
+    let text = json_of(&tree).replace("\"previous\":1", "\"previous\":9");
+    let mut back: Tree = ok(serde_json::from_str(&text), "it still reads");
+    let ok = back.check().is_ok();
+    back.goto_workspace(2); // back_and_forth
+    assert!(
+        !ok || back.workspace(9).is_none(),
+        "check passed and back_and_forth made workspace 9 from nothing"
+    );
+}
+
+#[test]
+fn shrinking_a_small_floating_pane_does_not_grow_it() {
+    let mut tree = Tree::new();
+    let pane = tree.new_pane();
+    tree.add_float(pane, (0, 0, 10, 10));
+    let Some(Note::FloatSize(w, h)) = tree.resize(Dimension::Width, false) else {
+        panic!("a floating pane is resized");
+    };
+    assert!(w <= 10, "shrink took width 10 to {w} (h {h})");
+}
+
+#[test]
+fn split_on_a_focused_workspace_of_two_keeps_their_layout() {
+    // i3's tree_split on a workspace of 2+ children encapsulates them,
+    // then sets the workspace's orientation: v[h[1 2]].
+    let mut tree = opened(2);
+    tree.focus_parent();
+    assert_eq!(now(&tree), "^h[1 2*]");
+    tree.split(Layout::SplitV);
+    tree.tidy();
+    let shape = now(&tree);
+    assert!(
+        shape.contains("h[1 2*]"),
+        "panes 1 and 2 were re-laid out: {shape}"
+    );
+}
+
+#[test]
+fn moving_the_only_pane_leaves_the_workspace_as_it_was() {
+    let mut tree = opened(1);
+    tree.set_layout(LayoutArg::Set(Layout::TabbedH));
+    let root = some(tree.current_workspace(), "a workspace shows").root;
+    tree.label_container(root, Some("mine".to_owned()));
+    let note = tree.move_direction(Direction::Up);
+    let ws = some(tree.current_workspace(), "a workspace shows");
+    let con = some(tree.container(ws.root), "its root");
+    assert_eq!(
+        (note, con.layout, con.label.clone()),
+        (
+            Some(Note::AtEdge(Direction::Up)),
+            Layout::TabbedH,
+            Some("mine".to_owned())
+        ),
+        "shape now {}",
+        now(&tree)
+    );
+}
+
+#[test]
+fn focus_does_not_leave_a_fullscreen_pane_for_a_hidden_one() {
+    let mut tree = opened(2);
+    tree.fullscreen_toggle();
+    assert_eq!(now(&tree), "h[1 2*!]");
+    tree.focus_direction(Direction::Left);
+    let full = tree.current_workspace().and_then(|ws| ws.fullscreen);
+    assert!(
+        full.is_none() || full == tree.focused(),
+        "focus on a pane the fullscreen one hides: {}",
+        now(&tree)
+    );
+}
+
+#[test]
+fn killing_a_container_focuses_its_neighbour_not_the_first_pane() {
+    let mut tree = opened(3);
+    tree.split(Layout::SplitV);
+    open(&mut tree);
+    tree.focus_parent();
+    assert_eq!(now(&tree), "h[1 2 ^v[3 4*]]");
+    tree.kill();
+    assert_eq!(now(&tree), "h[1 2*]", "i3 focuses the sibling");
+}
+
+#[test]
+fn a_floating_focus_on_another_workspace_is_kept() {
+    let mut tree = opened(2);
+    tree.goto_workspace(2);
+    open(&mut tree);
+    let float = tree.new_pane();
+    tree.add_float(float, (10, 10, 30, 30));
+    assert_eq!(tree.focused(), Some(float));
+    tree.goto_workspace(1);
+    tree.focus_direction(Direction::Left);
+    tree.goto_workspace(2);
+    assert_eq!(
+        tree.focused(),
+        Some(float),
+        "workspace 2's floating focus was forgotten: {}",
+        now(&tree)
+    );
+}
+
+#[test]
+fn floating_a_fullscreen_pane_keeps_it_fullscreen() {
+    let mut tree = opened(2);
+    tree.fullscreen_toggle();
+    tree.toggle_floating();
+    let full = tree.current_workspace().and_then(|ws| ws.fullscreen);
+    assert_eq!(full, tree.focused(), "shape now {}", now(&tree));
+}
+
+#[test]
+fn resize_node_by_a_nan_step_keeps_the_weight_in_bounds() {
+    let mut tree = opened(2);
+    let leaf = some(tree.scope_node(), "a focused leaf");
+    tree.resize_node(leaf, f32::NAN);
+    assert_eq!(tree.check(), Ok(()));
+}

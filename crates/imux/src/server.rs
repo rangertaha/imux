@@ -1,0 +1,761 @@
+//! A session's server: it holds the panes, their programs and ctm's
+//! tree, and draws the screen for every client attached.
+//!
+//! The server lives apart from any terminal, so its programs run on while
+//! no client is attached. Each client has its own ratatui terminal whose
+//! output is bytes sent over its socket; the session is as large as the
+//! smallest client attached, and a larger client shows it in its top-left.
+
+use std::cell::RefCell;
+use std::collections::BTreeMap;
+use std::io::{self, Write};
+use std::os::unix::net::{UnixListener, UnixStream};
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, mpsc};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+use ctm::{Component, Components, Config, Effect, Manager};
+use ctm_data::waker::Waker;
+use ratatui::backend::CrosstermBackend;
+use ratatui::crossterm::event::{Event, KeyEventKind};
+use ratatui::layout::Rect;
+use ratatui::{Terminal, TerminalOptions, Viewport};
+
+use crate::proto::{self, Info, Reply, Request};
+use crate::script::{self, Action};
+use crate::shell::{self, Shell, TermEvent};
+use crate::term::{self, Spawn, Terminal as TermPane};
+
+/// The slowest the loop looks for work (the clock, a stale pane).
+const SLOW: Duration = Duration::from_millis(250);
+/// How soon it draws again while something moves in steps.
+const FRAME: Duration = Duration::from_millis(16);
+/// How often the layout is written, when it changed.
+const SAVE: Duration = Duration::from_secs(2);
+/// How many frames a client may fall behind before it is let go.
+const BACKLOG: usize = 512;
+
+/// The host commands imux answers: words the command line hands over.
+const DETACH: &str = "detach";
+const KILL_SESSION: &str = "kill-session";
+
+/// What a session starts with.
+pub(crate) struct Options {
+    /// Its name.
+    pub(crate) name: String,
+    /// Its socket.
+    pub(crate) socket: PathBuf,
+    /// What its first pane runs.
+    pub(crate) first: Spawn,
+    /// ctm's config.
+    pub(crate) config: Config,
+    /// The Rune scripts to run as it starts.
+    pub(crate) scripts: Vec<PathBuf>,
+    /// Where its layout is saved, and restored from: none, not kept.
+    pub(crate) saved: Option<PathBuf>,
+    /// Start afresh: a saved layout is forgotten, not restored.
+    pub(crate) fresh: bool,
+}
+
+/// The components a session opens: terminals, and the scripts' panes.
+struct Parts {
+    shell: Arc<Shell>,
+}
+
+impl Components for Parts {
+    fn names(&self) -> Vec<String> {
+        let mut names = vec![term::NAME.to_owned()];
+        names.extend(script::panes().into_iter().map(|(name, _)| name));
+        names
+    }
+
+    fn default_name(&self) -> String {
+        term::NAME.to_owned()
+    }
+
+    fn commands(&self) -> Vec<String> {
+        let mut commands = vec![
+            DETACH.to_owned(),
+            KILL_SESSION.to_owned(),
+            script::BIND.to_owned(),
+        ];
+        commands.extend(script::commands());
+        commands
+    }
+
+    fn title(&self, name: &str) -> Option<String> {
+        if name == term::NAME {
+            return Some("Terminal".to_owned());
+        }
+        script::panes()
+            .into_iter()
+            .find(|(known, _)| known == name)
+            .map(|(_, title)| title)
+    }
+
+    fn describe(&self, name: &str) -> Option<String> {
+        if name == term::NAME {
+            Some("a shell in a new pane".to_owned())
+        } else {
+            self.title(name).map(|_| "a script's pane".to_owned())
+        }
+    }
+
+    fn create(
+        &mut self,
+        name: &str,
+        saved: Option<&serde_json::Value>,
+    ) -> Option<Box<dyn Component>> {
+        if name != term::NAME {
+            let pane = script::ScriptPane::new(name)?;
+            script::emit("pane-open", name);
+            return Some(Box::new(pane));
+        }
+        let spawn = Spawn::from_saved(saved);
+        match TermPane::spawn(spawn.clone(), &self.shell) {
+            Ok(pane) => {
+                script::emit("pane-open", &spawn.program());
+                Some(Box::new(pane))
+            }
+            Err(why) => {
+                eprintln!("imux: {why}");
+                None
+            }
+        }
+    }
+}
+
+/// What wakes the loop.
+enum Msg {
+    /// A client attached, `cols` by `rows`; `replies` reaches it.
+    Attach {
+        id: u64,
+        cols: u16,
+        rows: u16,
+        replies: mpsc::SyncSender<Reply>,
+    },
+    /// A client's terminal sent an event.
+    Event { id: u64, event: Event },
+    /// A client went.
+    Gone { id: u64 },
+    /// Someone asked what the session is.
+    Info { replies: mpsc::SyncSender<Reply> },
+    /// Someone asked the session to end.
+    Kill,
+    /// A pane's program wrote.
+    Data,
+}
+
+/// Where a client's terminal writes: the bytes of a frame, taken after.
+#[derive(Clone, Default)]
+struct Sink(Rc<RefCell<Vec<u8>>>);
+
+impl Sink {
+    fn take(&self) -> Vec<u8> {
+        std::mem::take(&mut self.0.borrow_mut())
+    }
+}
+
+impl Write for Sink {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        self.0.borrow_mut().extend_from_slice(buf);
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+/// An attached client.
+struct Client {
+    /// Its terminal's size, columns by rows.
+    size: (u16, u16),
+    replies: mpsc::SyncSender<Reply>,
+    sink: Sink,
+    /// What draws for it, at the session's size.
+    terminal: Terminal<CrosstermBackend<Sink>>,
+}
+
+impl Client {
+    /// A terminal drawing into `sink`, `area` large, with nothing drawn:
+    /// its screen is cleared first, so the next frame draws whole.
+    fn terminal(sink: &Sink, area: Rect) -> io::Result<Terminal<CrosstermBackend<Sink>>> {
+        sink.0
+            .borrow_mut()
+            .extend_from_slice(b"\x1b[0m\x1b[H\x1b[2J");
+        Terminal::with_options(
+            CrosstermBackend::new(sink.clone()),
+            TerminalOptions {
+                viewport: Viewport::Fixed(area),
+            },
+        )
+    }
+
+    /// Sends `reply`: false when the client is gone or too far behind.
+    fn send(&self, reply: Reply) -> bool {
+        self.replies.try_send(reply).is_ok()
+    }
+}
+
+/// The session: its tree, its clients, and whether it is ending.
+struct Session {
+    name: String,
+    manager: Manager,
+    clients: BTreeMap<u64, Client>,
+    /// The pane focused, as the scripts were last told.
+    focused: Option<ctm::PaneId>,
+    /// The size every client draws at: the smallest client's.
+    area: Rect,
+    started: u64,
+    ending: Option<String>,
+    /// Where its layout is saved, and what was written there last.
+    saved: Option<PathBuf>,
+    last_saved: String,
+    /// Whether the saved layout outlives the session: it was stopped
+    /// (a signal, the machine going down), not ended.
+    keep: bool,
+}
+
+impl Session {
+    /// The size the clients agree on: the smallest of each side.
+    fn agreed(&self) -> Option<Rect> {
+        let cols = self.clients.values().map(|client| client.size.0).min()?;
+        let rows = self.clients.values().map(|client| client.size.1).min()?;
+        Some(Rect::new(0, 0, cols.max(1), rows.max(1)))
+    }
+
+    /// Sizes the session to its clients, every client's screen redrawn
+    /// whole when that changes it.
+    fn fit(&mut self) {
+        let Some(area) = self.agreed() else {
+            return;
+        };
+        if area == self.area {
+            return;
+        }
+        self.area = area;
+        self.clients
+            .retain(|_, client| match Client::terminal(&client.sink, area) {
+                Ok(terminal) => {
+                    client.terminal = terminal;
+                    true
+                }
+                Err(_) => false,
+            });
+    }
+
+    fn attach(&mut self, id: u64, cols: u16, rows: u16, replies: mpsc::SyncSender<Reply>) {
+        let sink = Sink::default();
+        let area = Rect::new(0, 0, cols.max(1), rows.max(1));
+        let Ok(terminal) = Client::terminal(&sink, area) else {
+            return;
+        };
+        self.clients.insert(
+            id,
+            Client {
+                size: (cols, rows),
+                replies,
+                sink,
+                terminal,
+            },
+        );
+        // A newcomer gets its first frame whole even when the size stays.
+        self.area = Rect::default();
+        self.fit();
+        script::emit("attach", &self.clients.len().to_string());
+    }
+
+    /// Lets client `id` go, telling it why.
+    fn detach(&mut self, id: u64, why: &str) {
+        if let Some(client) = self.clients.remove(&id) {
+            let _ = client.send(Reply::Exit(why.to_owned()));
+            script::emit("detach", &self.clients.len().to_string());
+        }
+        self.fit();
+    }
+
+    /// Hands `event` from client `id` to the tree.
+    fn event(&mut self, id: u64, event: Event) {
+        let handed = match event {
+            Event::Resize(cols, rows) => {
+                if let Some(client) = self.clients.get_mut(&id) {
+                    client.size = (cols, rows);
+                }
+                self.fit();
+                return;
+            }
+            Event::Key(key) if key.kind == KeyEventKind::Release => return,
+            Event::Key(key) => ctm::Event::Key(key),
+            Event::Mouse(mouse) => ctm::Event::Mouse(mouse),
+            Event::Paste(text) => ctm::Event::Paste(text),
+            Event::FocusGained | Event::FocusLost => return,
+        };
+        for effect in self.manager.update(handed) {
+            match effect {
+                Effect::Exit => self.ending = Some("the session ended".to_owned()),
+                Effect::Copy(text) => self.copy(&text),
+                Effect::Host(line) => self.host(id, &line),
+                _ => {}
+            }
+        }
+    }
+
+    /// Runs one of imux's own commands, typed by client `id`.
+    fn host(&mut self, id: u64, line: &str) {
+        if script::host(line) {
+            return;
+        }
+        match line.trim() {
+            DETACH => self.detach(id, "detached"),
+            KILL_SESSION => self.ending = Some("the session was killed".to_owned()),
+            _ => {}
+        }
+    }
+
+    /// Puts `text` on the clipboard of every client attached, by OSC 52
+    /// through its terminal: whichever the person copies from.
+    fn copy(&self, text: &str) {
+        use base64::Engine as _;
+        let encoded = base64::engine::general_purpose::STANDARD.encode(text);
+        let osc = format!("\x1b]52;c;{encoded}\x07").into_bytes();
+        for client in self.clients.values() {
+            let _ = client.send(Reply::Output(osc.clone()));
+        }
+    }
+
+    /// Writes the layout to its file, when it changed since it was last
+    /// written.
+    fn persist(&mut self) {
+        let Some(path) = &self.saved else {
+            return;
+        };
+        let state = self.manager.state();
+        let Ok(json) = serde_json::to_string(&state) else {
+            return;
+        };
+        if json == self.last_saved {
+            return;
+        }
+        match ctm::persist::save(path, &state) {
+            Ok(()) => self.last_saved = json,
+            Err(err) => eprintln!("imux: {}: {err}", path.display()),
+        }
+    }
+
+    /// Keeps the layout to come back to if the session was stopped;
+    /// forgets it if the session was ended.
+    fn finish(&mut self) {
+        if self.keep {
+            self.persist();
+        } else if let Some(path) = &self.saved {
+            let _ = std::fs::remove_file(path);
+        }
+    }
+
+    /// Does what woke the loop.
+    fn handle(&mut self, msg: Msg) {
+        match msg {
+            Msg::Attach {
+                id,
+                cols,
+                rows,
+                replies,
+            } => self.attach(id, cols, rows, replies),
+            Msg::Event { id, event } => self.event(id, event),
+            Msg::Gone { id } => {
+                if self.clients.remove(&id).is_some() {
+                    script::emit("detach", &self.clients.len().to_string());
+                }
+                self.fit();
+            }
+            Msg::Info { replies } => {
+                let _ = replies.try_send(Reply::Info(self.info()));
+            }
+            Msg::Kill => self.ending = Some("the session was killed".to_owned()),
+            Msg::Data => {}
+        }
+    }
+
+    /// What the scripts are told and asked for after the session's work:
+    /// the terminals' events, a new focus, then the scripts' actions
+    /// (which may tell them more), and what went wrong, said.
+    fn scripts(&mut self, shell: &Shell) {
+        for event in shell.take_events() {
+            match event {
+                TermEvent::Output {
+                    program,
+                    pattern,
+                    line,
+                    ..
+                } => script::output(&pattern, &line, &program),
+                TermEvent::Exited { program, .. } => script::emit("pane-exit", &program),
+            }
+        }
+        let focused = self.manager.tree().focused();
+        if focused != self.focused {
+            self.focused = focused;
+            if let Some(title) = focused.and_then(|id| self.manager.pane_title(id)) {
+                script::emit("focus", &title);
+            }
+        }
+        // A hook's action may run a hook: as deep as this, no deeper.
+        for _ in 0..8 {
+            let actions = script::take_actions();
+            if actions.is_empty() {
+                break;
+            }
+            for action in actions {
+                self.act(action);
+            }
+        }
+        for pattern in script::patterns() {
+            shell.watch(pattern);
+        }
+        let errors = script::take_errors();
+        for error in &errors {
+            eprintln!("imux: {error}");
+        }
+        if let Some(last) = errors.last() {
+            let first = last.lines().next().unwrap_or(last);
+            self.manager.say(format!("script: {first}"));
+        }
+    }
+
+    /// Does what a script asked.
+    fn act(&mut self, action: Action) {
+        match action {
+            Action::Command(line) => {
+                if let Err(err) = self.manager.command(&line) {
+                    self.manager.say(format!("script: {line}: {err:?}"));
+                }
+            }
+            Action::Open(command) => {
+                let spawn = Spawn { command, cwd: None };
+                if self
+                    .manager
+                    .open_saved(term::NAME, &spawn.to_saved())
+                    .is_none()
+                {
+                    self.manager.say("script: the terminal did not open");
+                }
+            }
+            Action::Send(text) => {
+                let _ = self
+                    .manager
+                    .command(&format!("pane send {}", shell::escape(&text)));
+            }
+            Action::Say(text) => self.manager.say(text),
+        }
+    }
+
+    fn info(&self) -> Info {
+        Info {
+            name: self.name.clone(),
+            panes: self.manager.tree().panes().len(),
+            clients: self.clients.len(),
+            size: (!self.clients.is_empty()).then_some((self.area.width, self.area.height)),
+            started: self.started,
+        }
+    }
+
+    /// Draws the screen for every client; one too far behind is let go.
+    fn draw(&mut self) {
+        let manager = &mut self.manager;
+        let mut behind = Vec::new();
+        for (id, client) in &mut self.clients {
+            if client.terminal.draw(|frame| manager.view(frame)).is_err() {
+                behind.push(*id);
+                continue;
+            }
+            let bytes = client.sink.take();
+            if !bytes.is_empty() && !client.send(Reply::Output(bytes)) {
+                behind.push(*id);
+            }
+        }
+        for id in behind {
+            self.detach(id, "the client fell behind");
+        }
+    }
+}
+
+/// Serves connection `stream` as client `id`: its replies written on a
+/// thread of their own, its requests read here and handed to the loop.
+fn serve(id: u64, stream: UnixStream, msgs: &mpsc::Sender<Msg>) {
+    let Ok(mut writer) = stream.try_clone() else {
+        return;
+    };
+    let (replies, outbox) = mpsc::sync_channel::<Reply>(BACKLOG);
+    std::thread::spawn(move || {
+        for reply in outbox {
+            let last = matches!(reply, Reply::Exit(_) | Reply::Info(_));
+            if proto::send_reply(&mut writer, &reply).is_err() || last {
+                break;
+            }
+        }
+        let _ = writer.shutdown(std::net::Shutdown::Both);
+    });
+    let mut reader = stream;
+    let mut attached = false;
+    loop {
+        let msg = match proto::read_request(&mut reader) {
+            Ok(Some(Request::Attach { cols, rows })) if !attached => {
+                attached = true;
+                Msg::Attach {
+                    id,
+                    cols,
+                    rows,
+                    replies: replies.clone(),
+                }
+            }
+            Ok(Some(Request::Event(event))) if attached => Msg::Event { id, event },
+            Ok(Some(Request::Info)) => Msg::Info {
+                replies: replies.clone(),
+            },
+            Ok(Some(Request::Kill)) => Msg::Kill,
+            Ok(Some(_)) => continue,
+            Ok(None) | Err(_) => break,
+        };
+        if msgs.send(msg).is_err() {
+            return;
+        }
+    }
+    if attached {
+        let _ = msgs.send(Msg::Gone { id });
+    }
+}
+
+/// Takes connections on `listener`, each served on a thread of its own.
+fn accept(listener: UnixListener, msgs: mpsc::Sender<Msg>) {
+    std::thread::spawn(move || {
+        let mut next = 0;
+        for stream in listener.incoming() {
+            let Ok(stream) = stream else {
+                continue;
+            };
+            next += 1;
+            let id = next;
+            let msgs = msgs.clone();
+            std::thread::spawn(move || serve(id, stream, &msgs));
+        }
+    });
+}
+
+/// Removes the socket however the server ends, and its log when it
+/// said nothing.
+struct Bound(PathBuf);
+
+impl Drop for Bound {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+        let log = self.0.with_extension("log");
+        if std::fs::metadata(&log).is_ok_and(|meta| meta.len() == 0) {
+            let _ = std::fs::remove_file(log);
+        }
+    }
+}
+
+/// Binds `socket`: an old socket nobody answers on is taken over; one a
+/// live session answers on is an error.
+pub(crate) fn bind(socket: &Path) -> io::Result<UnixListener> {
+    if socket.exists() {
+        if UnixStream::connect(socket).is_ok() {
+            return Err(io::Error::new(
+                io::ErrorKind::AddrInUse,
+                "a session of that name is running",
+            ));
+        }
+        std::fs::remove_file(socket)?;
+    }
+    UnixListener::bind(socket)
+}
+
+/// Makes the session: its scripts run, ctm made over their config, and
+/// its first panes opened.
+fn start(options: Options, waker: Waker) -> io::Result<(Session, Arc<Shell>)> {
+    let shell = Arc::new(Shell::new(
+        waker,
+        vec![
+            ("IMUX".to_owned(), options.socket.display().to_string()),
+            ("IMUX_SESSION".to_owned(), options.name.clone()),
+        ],
+    ));
+    let named = !options.first.command.is_empty();
+    let restoring = match &options.saved {
+        Some(path) if options.fresh => {
+            let _ = std::fs::remove_file(path);
+            None
+        }
+        // A command named starts the session anew; its layout is kept.
+        Some(path) if !named => match ctm::persist::load(path) {
+            Ok(ctm::persist::Loaded::Session(state)) => Some(*state),
+            Ok(ctm::persist::Loaded::Missing) => None,
+            Ok(ctm::persist::Loaded::SetAside { to, why }) => {
+                eprintln!(
+                    "imux: the saved layout did not read ({why:?}); moved to {}",
+                    to.display()
+                );
+                None
+            }
+            Err(err) => {
+                eprintln!("imux: {}: {err}", path.display());
+                None
+            }
+        },
+        _ => None,
+    };
+    // The scripts run before ctm is made: their config lines are its.
+    let mut config = options.config;
+    for line in script::start(&options.name, &options.scripts, restoring.is_some()) {
+        if let Err(err) = config.extend(&line) {
+            eprintln!("imux: a script's config {line:?}: {err:?}");
+        }
+    }
+    let parts = Parts {
+        shell: Arc::clone(&shell),
+    };
+    let mut session = Session {
+        name: options.name,
+        manager: Manager::new(config, Box::new(parts)),
+        clients: BTreeMap::new(),
+        focused: None,
+        area: Rect::default(),
+        started: SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |since| since.as_secs()),
+        ending: None,
+        saved: options.saved,
+        last_saved: String::new(),
+        keep: false,
+    };
+    if let Some(state) = restoring {
+        let panes = state.panes.len();
+        match session.manager.restore(state) {
+            Ok(()) => session.manager.say(format!(
+                "restored {panes} panes of session {}",
+                session.name
+            )),
+            Err(err) => {
+                eprintln!("imux: the saved layout: {err:?}");
+                session.manager.say("the saved layout did not restore");
+            }
+        }
+    }
+    // A command named on the command line opens first; else the shell,
+    // unless the layout or the scripts opened panes.
+    if named {
+        open_first(&mut session, &options.first)?;
+    }
+    session.scripts(&shell);
+    if !named && session.manager.tree().panes().is_empty() {
+        open_first(&mut session, &options.first)?;
+        session.scripts(&shell);
+    }
+    Ok((session, shell))
+}
+
+/// Opens the session's first terminal, running `first`.
+fn open_first(session: &mut Session, first: &Spawn) -> io::Result<()> {
+    session
+        .manager
+        .open_saved(term::NAME, &first.to_saved())
+        .map(drop)
+        .ok_or_else(|| io::Error::other("the first pane's program did not start"))
+}
+
+/// Runs the session until it ends: its last pane closed, `exit`, `imux
+/// kill`, or a signal to end.
+pub(crate) fn run(options: Options, listener: UnixListener) -> io::Result<()> {
+    let _bound = Bound(options.socket.clone());
+    let stop = Arc::new(AtomicBool::new(false));
+    for signal in [signal_hook::consts::SIGTERM, signal_hook::consts::SIGINT] {
+        signal_hook::flag::register(signal, Arc::clone(&stop))?;
+    }
+    // A hang-up is not the session's: it outlives terminals.
+    signal_hook::flag::register(
+        signal_hook::consts::SIGHUP,
+        Arc::new(AtomicBool::new(false)),
+    )?;
+
+    let (msgs, inbox) = mpsc::channel();
+    let waker = Waker::default();
+    {
+        let msgs = msgs.clone();
+        waker.set(move || {
+            let _ = msgs.send(Msg::Data);
+        });
+    }
+    accept(listener, msgs);
+
+    let (mut session, shell) = start(options, waker)?;
+
+    let mut dirty = true;
+    let mut minute = String::new();
+    let mut saved_at = Instant::now();
+    while session.ending.is_none() {
+        if stop.load(Ordering::Relaxed) {
+            session.ending = Some("the server was stopped".to_owned());
+            session.keep = true;
+            break;
+        }
+        if saved_at.elapsed() >= SAVE {
+            saved_at = Instant::now();
+            session.persist();
+        }
+        let clock = chrono::Local::now().format("%H:%M").to_string();
+        if clock != minute {
+            session.manager.set_status(clock.clone());
+            minute = clock;
+            dirty = true;
+        }
+        if !session.clients.is_empty()
+            && (dirty || session.manager.animating() || session.manager.stale())
+        {
+            dirty = false;
+            session.draw();
+        }
+        let wait = if session.manager.animating() {
+            FRAME
+        } else {
+            SLOW
+        };
+        let first = match inbox.recv_timeout(wait) {
+            Ok(msg) => Some(msg),
+            Err(mpsc::RecvTimeoutError::Timeout) => None,
+            Err(mpsc::RecvTimeoutError::Disconnected) => {
+                session.keep = true;
+                break;
+            }
+        };
+        // Everything waiting is taken before the next frame.
+        let started = Instant::now();
+        for msg in first.into_iter().chain(std::iter::from_fn(|| {
+            (started.elapsed() < FRAME)
+                .then(|| inbox.try_recv().ok())
+                .flatten()
+        })) {
+            session.handle(msg);
+            dirty = true;
+        }
+        session.scripts(&shell);
+        if session.manager.reap() {
+            dirty = true;
+            if session.manager.tree().panes().is_empty() {
+                session.ending = Some("the last pane closed".to_owned());
+            }
+        }
+    }
+    session.finish();
+    let why = session
+        .ending
+        .take()
+        .unwrap_or_else(|| "the session ended".to_owned());
+    for client in session.clients.values() {
+        let _ = client.send(Reply::Exit(why.clone()));
+    }
+    // The writers send the last word before the server goes.
+    std::thread::sleep(Duration::from_millis(100));
+    Ok(())
+}

@@ -1,0 +1,29 @@
+---
+source: crates/ctm/tests/it/screen.rs
+assertion_line: 14
+expression: terminal.backend()
+---
+"≡  1  -- NORMAL -- ws 1 split h › split v › Table 3                     panes 3 "
+"≡ Table ───────────────────────────────┐≡ Table ───────────────────────────────┐"
+"Table 1                                │Table 2                                │"
+"                                       │                                       │"
+"                                       │                                       │"
+"                                       │                                       │"
+"                                       │                                       │"
+"                                       │                                       │"
+"                                       │                                       │"
+"                                       │                                       │"
+"                                       │                                       │"
+"                                       │                                       │"
+"                                       ┢≡ Table ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓"
+"                                       ┃Table 3 ab                             ┃"
+"                                       ┃                                       ┃"
+"                                       ┃                                       ┃"
+"                                       ┃                                       ┃"
+"                                       ┃                                       ┃"
+"                                       ┃                                       ┃"
+"                                       ┃                                       ┃"
+"                                       ┃                                       ┃"
+"                                       ┃                                       ┃"
+"                                       ╿                                       ╿"
+" Space keys · Space : command · ? help · Alt+o back                             "

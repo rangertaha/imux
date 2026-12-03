@@ -1,0 +1,111 @@
+[workspace]
+resolver = "3"
+members = ["crates/ctm-core", "crates/ctm", "crates/ctm-data", "crates/ctm-widgets", "crates/ctm-app", "crates/imux"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.95"
+license = "GPL-3.0-or-later"
+repository = "https://github.com/rangertaha/imux"
+authors = ["Rangertaha"]
+
+[workspace.dependencies]
+ctm-core = { path = "crates/ctm-core", version = "0.1.0" }
+ctm = { path = "crates/ctm", version = "0.1.0" }
+ctm-data = { path = "crates/ctm-data", version = "0.1.0" }
+ctm-widgets = { path = "crates/ctm-widgets", version = "0.1.0" }
+ctm-app = { path = "crates/ctm-app", version = "0.1.0" }
+# The data port's methods are async, held as `dyn Api`.
+async-trait = "0.1"
+# The clock at the right end of the bar, and the time a record is shown at.
+chrono = "0.4"
+# The time zones `:set tz` names (`Asia/Dubai`).
+chrono-tz = "0.10.4"
+# OSC 52: copied text to the terminal's clipboard, base64.
+base64 = "0.23.1"
+# The binary's command line: the connection flags, from their doc comments.
+clap = { version = "4", features = ["derive", "env", "wrap_help"] }
+# The config folder under the platform's per-user config directory.
+directories = "6.0"
+# Drawing, and the terminal through the crossterm it re-exports.
+ratatui = "0.30"
+# The crossterm ratatui re-exports (the one version), its terminal read by
+# poll(2) on /dev/tty: its mio reader spins on a hung-up terminal (a
+# read's EIO never ends its loop), so a closed terminal's program never
+# ended.
+crossterm = { version = "0.29.0", default-features = false, features = ["use-dev-tty"] }
+serde = { version = "1", features = ["derive"] }
+# A signal to end (SIGTERM, SIGHUP, SIGINT) as a flag the loop reads, so
+# the session is written and the terminal put back.
+signal-hook = "0.4.6"
+# A URL opened in the system's browser, by the platform's own opener.
+open = "5.4.5"
+# `preserve_order`: a record's props are shown in the order the service
+# sent them.
+serde_json = { version = "1", features = ["preserve_order"] }
+# The node arena of ctm's tree.
+slotmap = "1.1"
+# The background runtime the panes' fetches run on.
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time"] }
+# settings.toml.
+toml = "1.2.3"
+# The width of text in cells.
+unicode-width = "0.2"
+# Tests: snapshots of the screen, property tests of the tree, a folder of
+# its own for each test's files.
+insta = "1.48"
+proptest = "1.11"
+tempfile = "3"
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+missing_docs = "warn"
+rust_2018_idioms = { level = "warn", priority = -1 }
+unreachable_pub = "warn"
+
+[workspace.lints.clippy]
+all = { level = "warn", priority = -1 }
+pedantic = { level = "warn", priority = -1 }
+unwrap_used = "warn"
+expect_used = "warn"
+missing_errors_doc = "allow"
+module_name_repetitions = "allow"
+unnecessary_literal_bound = "allow"
+large_enum_variant = "allow"
+
+[profile.release]
+lto = "fat"
+codegen-units = 1
+strip = true
+
+# What `make metrics` builds: a debug build (its checks and its metrics
+# on) with gnstui and ctm optimised a little, so the fake's data streams
+# in near the speed you would see built for use (opt-level 1).
+[profile.metrics]
+inherits = "dev"
+
+[profile.metrics.package.ctm]
+opt-level = 1
+[profile.metrics.package.ctm-core]
+opt-level = 1
+
+# What `make run` and `make fake` build: optimised as a release is, but
+# without its whole-program link step, so it builds in a fraction of the
+# time and memory.
+[profile.quick]
+inherits = "release"
+lto = false
+codegen-units = 16
+incremental = true
+
+# Dev and test builds keep file and line numbers in backtraces, not full
+# debug info, and build the dependencies (the gns client brings the
+# service and its database engine) optimised and without debug info; the
+# workspace's own crates stay at opt-level 0 for fast rebuilds.
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+opt-level = 2
+debug = false

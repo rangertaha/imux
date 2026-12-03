@@ -1,0 +1,703 @@
+//! Scripting in Rune: `init.rn` and the plugins in `plugins/*.rn`, under
+//! imux's config folder, configure a session and add to it.
+//!
+//! Each script's `pub fn main()` runs when the session starts. Through
+//! the `imux` module it can
+//!
+//! - tell whether the session came back from a saved layout
+//!   (`imux::restored()`), and leave its panes be;
+//! - run ctm's commands (`imux::command("split v")`), open terminals
+//!   (`imux::open(["htop"])`), type into the focused one (`imux::send`)
+//!   and say something on the command line (`imux::notify`);
+//! - add config lines (`imux::config`) and bind keys to its functions
+//!   (`imux::bind("$mod+t", || ...)`), while the session starts;
+//! - add commands to the command line (`imux::define("name", |args| ...)`);
+//! - hook the session's events (`imux::on("focus", |title| ...)`) and
+//!   watch the terminals' output (`imux::on_output("error", |line| ...)`);
+//! - add panes of its own, drawn by its functions (`imux::pane(#{..})`).
+//!
+//! Every script runs on the server's thread. A script's calls are queued
+//! and done after it returns, so a script never runs inside ctm.
+
+use std::borrow::Cow;
+use std::cell::RefCell;
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use ctm::{Chord, Component, Outcome, PaneCtx, PaneView};
+use ratatui::buffer::Buffer;
+use ratatui::layout::Rect;
+use ratatui::style::Style;
+use rune::runtime::{Function, Object, Value};
+use rune::termcolor::Buffer as Diagnosed;
+use rune::{Context, Diagnostics, Module, Source, Sources, Vm};
+
+/// What a script asked the session to do, done after it returns.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Action {
+    /// One of ctm's commands.
+    Command(String),
+    /// A terminal running this (the shell when empty).
+    Open(Vec<String>),
+    /// Text typed into the focused terminal.
+    Send(String),
+    /// Something to say on the command line.
+    Say(String),
+}
+
+/// A pane a script defined: drawn by its `render`, its keys to `key`.
+#[derive(Clone)]
+struct PaneDef {
+    name: String,
+    title: String,
+    render: Rc<Function>,
+    key: Option<Rc<Function>>,
+    every: Option<Duration>,
+}
+
+/// Everything the scripts registered, and what they asked for.
+#[derive(Default)]
+struct Registry {
+    /// Whether the session is still starting: config lines count.
+    starting: bool,
+    /// Whether the session came back from a saved layout.
+    restored: bool,
+    session: String,
+    config: Vec<String>,
+    binds: Vec<Rc<Function>>,
+    commands: Vec<(String, Rc<Function>)>,
+    hooks: Vec<(String, Rc<Function>)>,
+    watches: Vec<(String, Rc<Function>)>,
+    panes: Vec<PaneDef>,
+    actions: Vec<Action>,
+    /// What went wrong, to say.
+    errors: Vec<String>,
+}
+
+thread_local! {
+    /// The session's scripts: all of them run on the server's thread.
+    static REGISTRY: RefCell<Registry> = RefCell::new(Registry::default());
+}
+
+fn with<T>(f: impl FnOnce(&mut Registry) -> T) -> T {
+    REGISTRY.with(|registry| f(&mut registry.borrow_mut()))
+}
+
+/// The host command a key bound by a script runs.
+pub(crate) const BIND: &str = "rune-bind";
+
+/// The events `imux::on` hooks.
+pub(crate) const EVENTS: &[&str] = &["attach", "detach", "focus", "pane-open", "pane-exit"];
+
+// The `imux` module's functions.
+
+fn command(line: &str) {
+    with(|r| r.actions.push(Action::Command(line.to_owned())));
+}
+
+fn open(command: Vec<String>) {
+    with(|r| r.actions.push(Action::Open(command)));
+}
+
+fn send(text: &str) {
+    with(|r| r.actions.push(Action::Send(text.to_owned())));
+}
+
+fn notify(text: &str) {
+    with(|r| r.actions.push(Action::Say(text.to_owned())));
+}
+
+fn session() -> String {
+    with(|r| r.session.clone())
+}
+
+fn restored() -> bool {
+    with(|r| r.restored)
+}
+
+fn config(line: &str) {
+    with(|r| {
+        if r.starting {
+            r.config.push(line.to_owned());
+        } else {
+            r.errors.push(format!(
+                "imux::config({line:?}): only while the session starts"
+            ));
+        }
+    });
+}
+
+fn bind(keys: &str, f: Function) {
+    with(|r| {
+        if !r.starting {
+            r.errors.push(format!(
+                "imux::bind({keys:?}): only while the session starts"
+            ));
+            return;
+        }
+        let n = r.binds.len();
+        r.binds.push(Rc::new(f));
+        r.config.push(format!("bindsym {keys} host {BIND} {n}"));
+    });
+}
+
+fn define(name: &str, f: Function) {
+    with(|r| {
+        let name = name.trim().to_owned();
+        if name.is_empty() || name.contains(char::is_whitespace) {
+            r.errors
+                .push(format!("imux::define({name:?}): a command is one word"));
+            return;
+        }
+        r.commands.retain(|(known, _)| *known != name);
+        r.commands.push((name, Rc::new(f)));
+    });
+}
+
+fn on(event: &str, f: Function) {
+    with(|r| {
+        if EVENTS.contains(&event) {
+            r.hooks.push((event.to_owned(), Rc::new(f)));
+        } else {
+            r.errors.push(format!(
+                "imux::on({event:?}): no such event; there are {}",
+                EVENTS.join(", ")
+            ));
+        }
+    });
+}
+
+fn on_output(pattern: &str, f: Function) {
+    with(|r| r.watches.push((pattern.to_owned(), Rc::new(f))));
+}
+
+/// The field `key` of `object`, as `T`.
+fn field<T: rune::FromValue>(object: &Object, key: &str) -> Result<Option<T>, String> {
+    object
+        .get(key)
+        .cloned()
+        .map(|value| rune::from_value::<T>(value).map_err(|err| format!("{key}: {err}")))
+        .transpose()
+}
+
+fn pane(def: &Object) {
+    let read = || -> Result<PaneDef, String> {
+        let name: String = field(def, "name")?.ok_or("a pane needs a name")?;
+        let render: Function = field(def, "render")?.ok_or("a pane needs a render function")?;
+        let title: Option<String> = field(def, "title")?;
+        let key: Option<Function> = field(def, "key")?;
+        let every: Option<i64> = field(def, "every")?;
+        Ok(PaneDef {
+            title: title.unwrap_or_else(|| name.clone()),
+            name,
+            render: Rc::new(render),
+            key: key.map(Rc::new),
+            every: every
+                .and_then(|ms| u64::try_from(ms).ok())
+                .filter(|ms| *ms > 0)
+                .map(Duration::from_millis),
+        })
+    };
+    with(|r| match read() {
+        Ok(def) if def.name == crate::term::NAME => r
+            .errors
+            .push(format!("imux::pane: {:?} is imux's own", def.name)),
+        Ok(def) => {
+            r.panes.retain(|known| known.name != def.name);
+            r.panes.push(def);
+        }
+        Err(why) => r.errors.push(format!("imux::pane: {why}")),
+    });
+}
+
+/// The `imux` module.
+fn module() -> Result<Module, rune::ContextError> {
+    let mut m = Module::with_crate("imux")?;
+    m.function("command", command).build()?;
+    m.function("open", open).build()?;
+    m.function("send", send).build()?;
+    m.function("notify", notify).build()?;
+    m.function("session", session).build()?;
+    m.function("restored", restored).build()?;
+    m.function("config", config).build()?;
+    m.function("bind", bind).build()?;
+    m.function("define", define).build()?;
+    m.function("on", on).build()?;
+    m.function("on_output", on_output).build()?;
+    m.function("pane", pane).build()?;
+    Ok(m)
+}
+
+/// The scripts of a config folder: `init.rn`, then `plugins/*.rn` by
+/// name.
+pub(crate) fn scripts(dir: &Path) -> Vec<PathBuf> {
+    let mut found = Vec::new();
+    let init = dir.join("init.rn");
+    if init.is_file() {
+        found.push(init);
+    }
+    let mut plugins: Vec<PathBuf> = std::fs::read_dir(dir.join("plugins"))
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|entry| entry.path())
+        .filter(|path| path.extension().is_some_and(|ext| ext == "rn"))
+        .collect();
+    plugins.sort();
+    found.extend(plugins);
+    found
+}
+
+/// Runs the scripts `files` for session `session` as it starts (from a
+/// saved layout when `restored`): each one's `main`. The config lines
+/// they gave come back; what went wrong is kept to say ([`take_errors`]).
+pub(crate) fn start(session: &str, files: &[PathBuf], restored: bool) -> Vec<String> {
+    with(|r| {
+        *r = Registry {
+            starting: true,
+            restored,
+            session: session.to_owned(),
+            ..Registry::default()
+        };
+    });
+    match prepare() {
+        Ok((context, runtime)) => {
+            for file in files {
+                if let Err(why) = run_file(&context, &runtime, file) {
+                    with(|r| r.errors.push(why));
+                }
+            }
+        }
+        Err(why) => with(|r| r.errors.push(format!("rune: {why}"))),
+    }
+    with(|r| {
+        r.starting = false;
+        std::mem::take(&mut r.config)
+    })
+}
+
+type Runtime = Arc<rune::runtime::RuntimeContext>;
+
+fn prepare() -> Result<(Context, Runtime), String> {
+    let mut context = Context::with_default_modules().map_err(|err| err.to_string())?;
+    context
+        .install(module().map_err(|err| err.to_string())?)
+        .map_err(|err| err.to_string())?;
+    let runtime = Arc::new(context.runtime().map_err(|err| err.to_string())?);
+    Ok((context, runtime))
+}
+
+/// Compiles `file` and runs its `main`, if it has one.
+fn run_file(context: &Context, runtime: &Runtime, file: &Path) -> Result<(), String> {
+    let shown = file.display();
+    let source = Source::from_path(file).map_err(|err| format!("{shown}: {err}"))?;
+    let mut sources = Sources::new();
+    sources
+        .insert(source)
+        .map_err(|err| format!("{shown}: {err}"))?;
+    let mut diagnostics = Diagnostics::new();
+    let unit = rune::prepare(&mut sources)
+        .with_context(context)
+        .with_diagnostics(&mut diagnostics)
+        .build();
+    if diagnostics.has_error() || unit.is_err() {
+        let mut said = Diagnosed::no_color();
+        let _ = diagnostics.emit(&mut said, &sources);
+        let said = String::from_utf8_lossy(said.as_slice()).trim().to_owned();
+        return Err(if said.is_empty() {
+            format!("{shown}: it does not compile")
+        } else {
+            said
+        });
+    }
+    let unit = unit.map_err(|err| format!("{shown}: {err}"))?;
+    let mut vm = Vm::new(Arc::clone(runtime), Arc::new(unit));
+    if vm.lookup_function(["main"]).is_err() {
+        return Ok(());
+    }
+    vm.call(["main"], ())
+        .map(drop)
+        .map_err(|err| format!("{shown}: main: {err}"))
+}
+
+/// Calls `f` with `args`, a failure kept to say.
+fn call<T: rune::FromValue>(
+    what: &str,
+    f: &Function,
+    args: impl rune::runtime::GuardedArgs,
+) -> Option<T> {
+    match f.call::<T>(args).into_result() {
+        Ok(value) => Some(value),
+        Err(err) => {
+            with(|r| r.errors.push(format!("{what}: {err}")));
+            None
+        }
+    }
+}
+
+/// The patterns the scripts watch output for.
+pub(crate) fn patterns() -> Vec<String> {
+    with(|r| {
+        r.watches
+            .iter()
+            .map(|(pattern, _)| pattern.clone())
+            .collect()
+    })
+}
+
+/// The commands the scripts defined, by name.
+pub(crate) fn commands() -> Vec<String> {
+    with(|r| r.commands.iter().map(|(name, _)| name.clone()).collect())
+}
+
+/// The panes the scripts defined: name and title.
+pub(crate) fn panes() -> Vec<(String, String)> {
+    with(|r| {
+        r.panes
+            .iter()
+            .map(|def| (def.name.clone(), def.title.clone()))
+            .collect()
+    })
+}
+
+/// Runs the host line `line` if it is the scripts': a bound key or a
+/// defined command. Whether it was theirs.
+pub(crate) fn host(line: &str) -> bool {
+    let (word, rest) = line.trim().split_once(' ').unwrap_or((line.trim(), ""));
+    if word == BIND {
+        let f = rest
+            .trim()
+            .parse::<usize>()
+            .ok()
+            .and_then(|n| with(|r| r.binds.get(n).cloned()));
+        if let Some(f) = f {
+            let _: Option<Value> = call("a bound key", &f, ());
+        }
+        return true;
+    }
+    let f = with(|r| {
+        r.commands
+            .iter()
+            .find(|(name, _)| name == word)
+            .map(|(_, f)| Rc::clone(f))
+    });
+    let Some(f) = f else {
+        return false;
+    };
+    let _: Option<Value> = call(&format!(":{word}"), &f, (rest.trim().to_owned(),));
+    true
+}
+
+/// Tells the hooks of `event` that it happened, with `arg`.
+pub(crate) fn emit(event: &str, arg: &str) {
+    let hooks: Vec<Rc<Function>> = with(|r| {
+        r.hooks
+            .iter()
+            .filter(|(hooked, _)| hooked == event)
+            .map(|(_, f)| Rc::clone(f))
+            .collect()
+    });
+    for f in hooks {
+        let _: Option<Value> = call(&format!("on {event}"), &f, (arg.to_owned(),));
+    }
+}
+
+/// Tells the watchers of `pattern` of `line`, written by `program`.
+pub(crate) fn output(pattern: &str, line: &str, program: &str) {
+    let watchers: Vec<Rc<Function>> = with(|r| {
+        r.watches
+            .iter()
+            .filter(|(watched, _)| watched == pattern)
+            .map(|(_, f)| Rc::clone(f))
+            .collect()
+    });
+    for f in watchers {
+        let _: Option<Value> = call(
+            &format!("on_output {pattern:?}"),
+            &f,
+            (line.to_owned(), program.to_owned()),
+        );
+    }
+}
+
+/// Takes what the scripts asked for.
+pub(crate) fn take_actions() -> Vec<Action> {
+    with(|r| std::mem::take(&mut r.actions))
+}
+
+/// Takes what went wrong.
+pub(crate) fn take_errors() -> Vec<String> {
+    with(|r| std::mem::take(&mut r.errors))
+}
+
+/// A pane drawn by a script's `render(width, height)`, its keys handed to
+/// its `key(key)`.
+pub(crate) struct ScriptPane {
+    def: PaneDef,
+    lines: Vec<String>,
+    /// When it last drew, and how large.
+    drawn: Option<(Instant, u16, u16)>,
+    /// A key came since: draw again.
+    changed: bool,
+}
+
+impl ScriptPane {
+    /// The pane `name` a script defined.
+    pub(crate) fn new(name: &str) -> Option<Self> {
+        let def = with(|r| r.panes.iter().find(|def| def.name == name).cloned())?;
+        Some(Self {
+            def,
+            lines: Vec::new(),
+            drawn: None,
+            changed: true,
+        })
+    }
+}
+
+impl Component for ScriptPane {
+    fn title(&self) -> Cow<'_, str> {
+        Cow::Borrowed(&self.def.title)
+    }
+
+    fn render(&mut self, area: Rect, buf: &mut Buffer, _: &PaneView<'_>) {
+        let due = match self.drawn {
+            None => true,
+            Some((at, width, height)) => {
+                self.changed
+                    || (width, height) != (area.width, area.height)
+                    || self.def.every.is_some_and(|every| at.elapsed() >= every)
+            }
+        };
+        if due {
+            self.changed = false;
+            self.drawn = Some((Instant::now(), area.width, area.height));
+            let what = format!("pane {}", self.def.name);
+            let text: Option<String> = call(
+                &what,
+                &self.def.render,
+                (i64::from(area.width), i64::from(area.height)),
+            );
+            self.lines = text
+                .unwrap_or_else(|| "(its render failed: see the command line)".to_owned())
+                .lines()
+                .map(str::to_owned)
+                .collect();
+        }
+        for (y, line) in (area.y..area.bottom()).zip(&self.lines) {
+            buf.set_stringn(area.x, y, line, usize::from(area.width), Style::default());
+        }
+    }
+
+    fn raw_keys(&self) -> bool {
+        self.def.key.is_some()
+    }
+
+    fn key(&mut self, chord: Chord, _: &mut PaneCtx<'_>) -> Outcome {
+        let Some(key) = &self.def.key else {
+            return Outcome::Ignored;
+        };
+        let what = format!("pane {} key", self.def.name);
+        let _: Option<Value> = call(&what, key, (chord.to_string(),));
+        self.changed = true;
+        Outcome::Handled
+    }
+
+    fn stale(&self) -> bool {
+        self.changed
+            || match (self.drawn, self.def.every) {
+                (Some((at, ..)), Some(every)) => at.elapsed() >= every,
+                (None, _) => true,
+                (Some(_), None) => false,
+            }
+    }
+
+    fn save(&self) -> serde_json::Value {
+        serde_json::Value::Null
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn run(text: &str) -> Vec<String> {
+        let dir = tempdir();
+        let file = dir.join("init.rn");
+        assert!(std::fs::write(&file, text).is_ok());
+        start("test", &[file], false)
+    }
+
+    /// A folder of its own for a test's files.
+    fn tempdir() -> PathBuf {
+        use std::sync::atomic::{AtomicU32, Ordering};
+        static N: AtomicU32 = AtomicU32::new(0);
+        let dir = std::env::temp_dir().join(format!(
+            "imux-script-{}-{}",
+            std::process::id(),
+            N.fetch_add(1, Ordering::Relaxed)
+        ));
+        let _ = std::fs::create_dir_all(&dir);
+        dir
+    }
+
+    #[test]
+    fn main_queues_actions_and_config() {
+        let config = run(r#"
+            pub fn main() {
+                imux::config("set $mod Ctrl+a");
+                imux::command("split v");
+                imux::open(["htop"]);
+                imux::send("ls\n");
+                imux::notify(`hello ${imux::session()}`);
+                imux::bind("$mod+t", || imux::command("layout tabbed"));
+            }
+        "#);
+        assert_eq!(take_errors(), Vec::<String>::new());
+        assert_eq!(
+            config,
+            ["set $mod Ctrl+a", "bindsym $mod+t host rune-bind 0"]
+        );
+        assert_eq!(
+            take_actions(),
+            [
+                Action::Command("split v".to_owned()),
+                Action::Open(vec!["htop".to_owned()]),
+                Action::Send("ls\n".to_owned()),
+                Action::Say("hello test".to_owned()),
+            ]
+        );
+        assert!(host("rune-bind 0"));
+        assert_eq!(
+            take_actions(),
+            [Action::Command("layout tabbed".to_owned())]
+        );
+    }
+
+    #[test]
+    fn commands_hooks_and_watches_run_later() {
+        run(r#"
+            pub fn main() {
+                imux::define("greet", |args| imux::notify(`hi ${args}`));
+                imux::on("focus", |title| imux::notify(`focus ${title}`));
+                imux::on_output("error", |line, program| imux::notify(`${program}: ${line}`));
+            }
+        "#);
+        assert_eq!(take_errors(), Vec::<String>::new());
+        assert_eq!(commands(), ["greet"]);
+        assert_eq!(patterns(), ["error"]);
+        assert!(host("greet you all"));
+        assert!(!host("nothing"));
+        emit("focus", "vim");
+        output("error", "error: disk full", "make");
+        assert_eq!(
+            take_actions(),
+            [
+                Action::Say("hi you all".to_owned()),
+                Action::Say("focus vim".to_owned()),
+                Action::Say("make: error: disk full".to_owned()),
+            ]
+        );
+        // After it started, config is refused, and said.
+        config("set $mod Ctrl+b");
+        assert_eq!(take_errors().len(), 1);
+    }
+
+    #[test]
+    fn a_script_pane_draws_and_takes_keys() {
+        run(r#"
+            pub fn main() {
+                let state = #{ count: 0 };
+                imux::pane(#{
+                    name: "counter",
+                    title: "Counter",
+                    render: |w, h| `count ${state.count} in ${w}x${h}`,
+                    key: |key| { if key == "j" { state.count += 1; } },
+                });
+            }
+        "#);
+        assert_eq!(take_errors(), Vec::<String>::new());
+        assert_eq!(panes(), [("counter".to_owned(), "Counter".to_owned())]);
+        let Some(mut pane) = ScriptPane::new("counter") else {
+            panic!("the pane is defined");
+        };
+        let area = Rect::new(0, 0, 30, 3);
+        let mut buf = Buffer::empty(area);
+        let model = ctm::Table::default();
+        let book = ctm::metrics::Book::default();
+        let view = PaneView {
+            id: ctm::Tree::new().new_pane(),
+            name: "counter",
+            focused: true,
+            model: &model,
+            stats: &[],
+            metrics: &book,
+        };
+        pane.render(area, &mut buf, &view);
+        assert_eq!(pane.lines, ["count 0 in 30x3"]);
+        assert!(pane.raw_keys());
+        // A key without a pane's context: called as ctm would.
+        let f = pane.def.key.clone();
+        if let Some(f) = f {
+            let _: Option<Value> = call("key", &f, ("j".to_owned(),));
+        }
+        pane.changed = true;
+        pane.render(area, &mut buf, &view);
+        assert_eq!(pane.lines, ["count 1 in 30x3"]);
+    }
+
+    #[test]
+    fn the_examples_run() {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/rune");
+        let files = scripts(&dir);
+        assert_eq!(files.len(), 3, "{files:?}");
+        let config = start("example", &files, false);
+        assert_eq!(take_errors(), Vec::<String>::new());
+        assert_eq!(config.len(), 2, "{config:?}");
+        assert_eq!(commands(), ["run", "htop"]);
+        assert_eq!(panes(), [("clock".to_owned(), "Clock".to_owned())]);
+        assert_eq!(patterns(), ["FAILED"]);
+        assert!(host("rune-bind 0"));
+        let actions = take_actions();
+        assert_eq!(
+            actions.last(),
+            Some(&Action::Command("layout tabbed".to_owned()))
+        );
+        let Some(clock) = ScriptPane::new("clock") else {
+            panic!("the clock is defined");
+        };
+        let text: Option<String> = call("clock", &clock.def.render, (40_i64, 4_i64));
+        assert_eq!(take_errors(), Vec::<String>::new());
+        assert_eq!(
+            text.as_deref(),
+            Some("up 1s in a 40x4 pane\ncount: 0  (j/k)")
+        );
+    }
+
+    #[test]
+    fn scripts_know_a_restored_session() {
+        let dir = tempdir();
+        let file = dir.join("init.rn");
+        let text = "pub fn main() { if !imux::restored() { imux::open([]); } }";
+        assert!(std::fs::write(&file, text).is_ok());
+        start("fresh", std::slice::from_ref(&file), false);
+        assert_eq!(take_actions(), [Action::Open(Vec::new())]);
+        start("back", &[file], true);
+        assert_eq!(take_errors(), Vec::<String>::new());
+        assert_eq!(take_actions(), Vec::new());
+    }
+
+    #[test]
+    fn errors_are_said_not_fatal() {
+        run("pub fn main() { imux::on(\"nope\", || 1); this does not parse");
+        let errors = take_errors();
+        assert_ne!(errors.len(), 0);
+        run("pub fn main() { imux::on(\"nope\", || 1); }");
+        let errors = take_errors();
+        assert!(
+            errors.iter().any(|e| e.contains("no such event")),
+            "{errors:?}"
+        );
+    }
+}

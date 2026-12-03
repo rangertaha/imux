@@ -1,0 +1,591 @@
+//! The colours, by role: one [`Theme`], from the config's
+//! `client.<role>` lines over the defaults, and the glyph set.
+//!
+//! Colours are given by role, never by component: the chrome's (focused,
+//! unfocused, the bar…) and the UX system's tokens (`text`, `dim` as
+//! `muted`, `accent` as `focused`, `line` as `unfocused`, the meanings
+//! `danger` `warning` `ok` `info` `new`, `rule.1`–`rule.4` for highlight
+//! rules, `series.1`–`series.5` for charts). No meaning rests on a colour
+//! alone: each has its glyph or word, so [`Theme::without_colour`]
+//! (`NO_COLOR`) loses nothing.
+
+use ratatui::style::{Color, Modifier, Style};
+
+use crate::config::{Config, Rgb, Role};
+
+/// The colours ctm draws with.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Theme {
+    /// The border and title of the focused pane, and what is selected.
+    pub focused: Color,
+    /// The border and title of every other pane.
+    pub unfocused: Color,
+    /// The edge of the focused pane the next pane opens at.
+    pub indicator: Color,
+    /// The panes of the focused container.
+    pub scope: Color,
+    /// The background of the bar and the command line.
+    pub bar: Color,
+    /// The ground every pane is drawn on.
+    pub ground: Color,
+    /// A tab line's background: the tabs not selected are drawn on it.
+    pub tabs: Color,
+    /// A table's heading row's background.
+    pub heading: Color,
+    /// The tint of the cursor's column.
+    pub column: Color,
+    /// Text.
+    pub text: Color,
+    /// Text that matters less.
+    pub muted: Color,
+    /// The bar's chip while a binding mode is on.
+    pub mode: Color,
+    /// A refused write.
+    pub danger: Color,
+    /// A failure, a conflict.
+    pub warning: Color,
+    /// Written.
+    pub ok: Color,
+    /// A crossing, a link.
+    pub info: Color,
+    /// New since seen.
+    pub new: Color,
+    /// A target's text: what the person monitors.
+    pub target: Color,
+    /// The highlight rules' styles, `rule.1` to `rule.4`.
+    pub rule: [Color; 4],
+    /// A chart's series, `series.1` to `series.5`.
+    pub series: [Color; 5],
+    /// The glyphs drawn for states and marks: one of the two sets.
+    pub glyphs: &'static Glyphs,
+    /// Whether colours are off (`NO_COLOR`): every style keeps its
+    /// weight, and selection is reversed rather than coloured.
+    pub no_colour: bool,
+}
+
+/// The glyphs drawn for states and marks: Unicode, or plain stand-ins
+/// for a terminal or font without them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Glyphs {
+    /// The cursor's row.
+    pub cursor: &'static str,
+    /// New since seen.
+    pub new: &'static str,
+    /// A target: what the person monitors.
+    pub target: &'static str,
+    /// Something locked: a group (it moves and closes as one), or a pane,
+    /// field or column kept in its place.
+    pub locked: &'static str,
+    /// A rule matched.
+    pub rule: &'static str,
+    /// Followed.
+    pub follow: &'static str,
+    /// Moved up, down.
+    pub up: &'static str,
+    /// Moved down.
+    pub down: &'static str,
+    /// Crossed into an area.
+    pub into: &'static str,
+    /// Crossed out of one.
+    pub out: &'static str,
+    /// A time range.
+    pub time: &'static str,
+    /// Writable.
+    pub write: &'static str,
+    /// From a peer.
+    pub peer: &'static str,
+    /// A cut, at a cell's end.
+    pub cut: &'static str,
+    /// An open group.
+    pub open: &'static str,
+    /// A folded group.
+    pub folded: &'static str,
+}
+
+impl Glyphs {
+    /// The Unicode set: the default.
+    pub const UNICODE: &'static Self = &Self {
+        cursor: "▸",
+        new: "●",
+        target: "◎",
+        locked: "◈",
+        rule: "◆",
+        follow: "⚑",
+        up: "▲",
+        down: "▼",
+        into: "→",
+        out: "←",
+        time: "⏱",
+        write: "✎",
+        peer: "⇄",
+        cut: "…",
+        open: "▾",
+        folded: "▸",
+    };
+
+    /// The ASCII set (`:set glyphs ascii`).
+    pub const ASCII: &'static Self = &Self {
+        cursor: ">",
+        new: "*",
+        target: "@",
+        locked: "#",
+        rule: "+",
+        follow: "F",
+        up: "^",
+        down: "v",
+        into: ">",
+        out: "<",
+        time: "T",
+        write: "e",
+        peer: "<>",
+        cut: "~",
+        open: "v",
+        folded: ">",
+    };
+}
+
+impl Default for Theme {
+    /// The `tron` palette.
+    fn default() -> Self {
+        Self::TRON
+    }
+}
+
+pub use crate::config::THEMES;
+
+/// The relative luminance of `colour` (WCAG 2); 0 for one not given as
+/// red, green and blue.
+fn luminance(colour: Color) -> f64 {
+    let Color::Rgb(r, g, b) = colour else {
+        return 0.0;
+    };
+    let channel = |c: u8| {
+        let c = f64::from(c) / 255.0;
+        if c <= 0.039_28 {
+            c / 12.92
+        } else {
+            ((c + 0.055) / 1.055).powf(2.4)
+        }
+    };
+    0.2126 * channel(r) + 0.7152 * channel(g) + 0.0722 * channel(b)
+}
+
+/// How far apart two colours read, from 1 to 21 (WCAG 2): text wants
+/// 4.5 on its ground, a line 3.
+#[must_use]
+pub fn contrast(a: Color, b: Color) -> f64 {
+    let (la, lb) = (luminance(a), luminance(b));
+    (la.max(lb) + 0.05) / (la.min(lb) + 0.05)
+}
+
+impl Theme {
+    /// The `tron` palette.
+    const TRON: Self = Self {
+        focused: Color::Rgb(0x00, 0xe5, 0xff),
+        unfocused: Color::Rgb(0x2f, 0x8a, 0x99),
+        indicator: Color::Rgb(0xff, 0x9a, 0x1f),
+        scope: Color::Rgb(0x7d, 0xf9, 0xff),
+        bar: Color::Rgb(0x0a, 0x14, 0x18),
+        ground: Color::Rgb(0x05, 0x07, 0x0a),
+        tabs: Color::Rgb(0x0b, 0x2a, 0x33),
+        heading: Color::Rgb(0x10, 0x1c, 0x24),
+        column: Color::Rgb(0x0d, 0x1f, 0x27),
+        text: Color::Rgb(0xd8, 0xf6, 0xff),
+        muted: Color::Rgb(0x7a, 0x9a, 0xa8),
+        mode: Color::Rgb(0xff, 0x9a, 0x1f),
+        danger: Color::Rgb(0xff, 0x4d, 0x5e),
+        warning: Color::Rgb(0xff, 0x9a, 0x1f),
+        ok: Color::Rgb(0x3d, 0xff, 0x9a),
+        info: Color::Rgb(0x4d, 0x9d, 0xff),
+        new: Color::Rgb(0x4f, 0xc3, 0xff),
+        target: Color::Rgb(0xff, 0x5f, 0xd7),
+        rule: [
+            Color::Rgb(0xff, 0x4f, 0xd8),
+            Color::Rgb(0xb6, 0xff, 0x3d),
+            Color::Rgb(0xb4, 0x8c, 0xff),
+            Color::Rgb(0xff, 0xd2, 0x3f),
+        ],
+        series: [
+            Color::Rgb(0x00, 0xe5, 0xff),
+            Color::Rgb(0xff, 0x9a, 0x1f),
+            Color::Rgb(0xff, 0x4f, 0xd8),
+            Color::Rgb(0xb6, 0xff, 0x3d),
+            Color::Rgb(0xb4, 0x8c, 0xff),
+        ],
+        glyphs: Glyphs::UNICODE,
+        no_colour: false,
+    };
+    /// The `amber` palette.
+    const AMBER: Self = Self {
+        focused: Color::Rgb(0xe3, 0xa8, 0x57),
+        unfocused: Color::Rgb(0x5c, 0x73, 0x89),
+        indicator: Color::Rgb(0x62, 0xb4, 0xc6),
+        scope: Color::Rgb(0x8f, 0xc9, 0xa3),
+        bar: Color::Rgb(0x0d, 0x13, 0x18),
+        ground: Color::Rgb(0x0b, 0x0f, 0x14),
+        tabs: Color::Rgb(0x1a, 0x27, 0x33),
+        heading: Color::Rgb(0x15, 0x1d, 0x26),
+        column: Color::Rgb(0x18, 0x22, 0x2c),
+        text: Color::Rgb(0xd7, 0xde, 0xe7),
+        muted: Color::Rgb(0x85, 0x92, 0xa1),
+        mode: Color::Rgb(0xe0, 0x70, 0x7a),
+        danger: Color::Rgb(0xe8, 0x74, 0x7d),
+        warning: Color::Rgb(0xf0, 0x88, 0x4a),
+        ok: Color::Rgb(0x98, 0xc3, 0x79),
+        info: Color::Rgb(0x61, 0xaf, 0xef),
+        new: Color::Rgb(0x56, 0xb6, 0xc2),
+        target: Color::Rgb(0xff, 0x87, 0x5f),
+        rule: [
+            Color::Rgb(0xc6, 0x78, 0xdd),
+            Color::Rgb(0xff, 0x79, 0xc6),
+            Color::Rgb(0xa9, 0xb6, 0x65),
+            Color::Rgb(0xbd, 0x93, 0xf9),
+        ],
+        series: [
+            Color::Rgb(0x61, 0xaf, 0xef),
+            Color::Rgb(0xe5, 0xc0, 0x7b),
+            Color::Rgb(0x98, 0xc3, 0x79),
+            Color::Rgb(0xc6, 0x78, 0xdd),
+            Color::Rgb(0xe0, 0x6c, 0x75),
+        ],
+        glyphs: Glyphs::UNICODE,
+        no_colour: false,
+    };
+    /// The `mono` palette.
+    const MONO: Self = Self {
+        focused: Color::Rgb(0xff, 0xff, 0xff),
+        unfocused: Color::Rgb(0x6e, 0x6e, 0x6e),
+        indicator: Color::Rgb(0xcf, 0xcf, 0xcf),
+        scope: Color::Rgb(0xbd, 0xbd, 0xbd),
+        bar: Color::Rgb(0x1a, 0x1a, 0x1a),
+        ground: Color::Rgb(0x0b, 0x0b, 0x0b),
+        tabs: Color::Rgb(0x26, 0x26, 0x26),
+        heading: Color::Rgb(0x1c, 0x1c, 0x1c),
+        column: Color::Rgb(0x20, 0x20, 0x20),
+        text: Color::Rgb(0xe6, 0xe6, 0xe6),
+        muted: Color::Rgb(0x9e, 0x9e, 0x9e),
+        mode: Color::Rgb(0xff, 0xff, 0xff),
+        danger: Color::Rgb(0xf2, 0xf2, 0xf2),
+        warning: Color::Rgb(0xd9, 0xd9, 0xd9),
+        ok: Color::Rgb(0xc4, 0xc4, 0xc4),
+        info: Color::Rgb(0xb0, 0xb0, 0xb0),
+        new: Color::Rgb(0xe0, 0xe0, 0xe0),
+        target: Color::Rgb(0xff, 0xff, 0xff),
+        rule: [
+            Color::Rgb(0xff, 0xff, 0xff),
+            Color::Rgb(0xd0, 0xd0, 0xd0),
+            Color::Rgb(0xb8, 0xb8, 0xb8),
+            Color::Rgb(0xa0, 0xa0, 0xa0),
+        ],
+        series: [
+            Color::Rgb(0xff, 0xff, 0xff),
+            Color::Rgb(0xcf, 0xcf, 0xcf),
+            Color::Rgb(0xaf, 0xaf, 0xaf),
+            Color::Rgb(0x8f, 0x8f, 0x8f),
+            Color::Rgb(0xdc, 0xdc, 0xdc),
+        ],
+        glyphs: Glyphs::UNICODE,
+        no_colour: false,
+    };
+    /// The `light` palette.
+    const LIGHT: Self = Self {
+        focused: Color::Rgb(0x00, 0x6e, 0x85),
+        unfocused: Color::Rgb(0x5c, 0x77, 0x82),
+        indicator: Color::Rgb(0xb8, 0x57, 0x00),
+        scope: Color::Rgb(0x2b, 0x7a, 0x78),
+        bar: Color::Rgb(0xe3, 0xea, 0xee),
+        ground: Color::Rgb(0xfa, 0xfa, 0xfa),
+        tabs: Color::Rgb(0xd5, 0xe2, 0xe8),
+        heading: Color::Rgb(0xe8, 0xee, 0xf1),
+        column: Color::Rgb(0xee, 0xf3, 0xf5),
+        text: Color::Rgb(0x1b, 0x24, 0x30),
+        muted: Color::Rgb(0x56, 0x62, 0x6e),
+        mode: Color::Rgb(0xb8, 0x57, 0x00),
+        danger: Color::Rgb(0xb3, 0x26, 0x1e),
+        warning: Color::Rgb(0x9a, 0x48, 0x00),
+        ok: Color::Rgb(0x1e, 0x6b, 0x30),
+        info: Color::Rgb(0x1a, 0x5f, 0xb4),
+        new: Color::Rgb(0x00, 0x6e, 0x85),
+        target: Color::Rgb(0xa0, 0x1c, 0x7c),
+        rule: [
+            Color::Rgb(0x8e, 0x24, 0xaa),
+            Color::Rgb(0xad, 0x14, 0x57),
+            Color::Rgb(0x4d, 0x66, 0x00),
+            Color::Rgb(0x5e, 0x35, 0xb1),
+        ],
+        series: [
+            Color::Rgb(0x00, 0x6e, 0x85),
+            Color::Rgb(0x9a, 0x48, 0x00),
+            Color::Rgb(0x8e, 0x24, 0xaa),
+            Color::Rgb(0x4d, 0x66, 0x00),
+            Color::Rgb(0x1a, 0x5f, 0xb4),
+        ],
+        glyphs: Glyphs::UNICODE,
+        no_colour: false,
+    };
+
+    /// The palette named `name`, if there is one (`THEMES`).
+    #[must_use]
+    pub fn named(name: &str) -> Option<Self> {
+        match name {
+            "tron" => Some(Self::TRON),
+            "amber" => Some(Self::AMBER),
+            "mono" => Some(Self::MONO),
+            "light" => Some(Self::LIGHT),
+            _ => None,
+        }
+    }
+
+    /// What is drawn on a ground of `colour`: dark or light, whichever
+    /// reads better on it.
+    fn on(colour: Color) -> Color {
+        let (dark, light) = (Color::Rgb(0x11, 0x16, 0x1c), Color::Rgb(0xff, 0xff, 0xff));
+        if contrast(dark, colour) >= contrast(light, colour) {
+            dark
+        } else {
+            light
+        }
+    }
+
+    /// The config's palette (`theme`, else `tron`) with its
+    /// `client.<role>` colours over it.
+    #[must_use]
+    pub fn of(config: &Config) -> Self {
+        config
+            .theme
+            .as_deref()
+            .and_then(Self::named)
+            .unwrap_or_default()
+            .with_colours(&config.colours)
+    }
+
+    /// This theme with `colours` over it, by role.
+    #[must_use]
+    pub fn with_colours<'a>(
+        mut self,
+        colours: impl IntoIterator<Item = (&'a Role, &'a Rgb)>,
+    ) -> Self {
+        for (role, Rgb(r, g, b)) in colours {
+            *self.slot(*role) = Color::Rgb(*r, *g, *b);
+        }
+        self
+    }
+
+    /// The colour of `role`.
+    #[must_use]
+    pub fn colour(&self, role: Role) -> Color {
+        let mut copy = *self;
+        *copy.slot(role)
+    }
+
+    /// Where `role`'s colour is kept; a rule or series out of range is
+    /// the text's.
+    fn slot(&mut self, role: Role) -> &mut Color {
+        match role {
+            Role::Focused => &mut self.focused,
+            Role::Unfocused => &mut self.unfocused,
+            Role::Indicator => &mut self.indicator,
+            Role::Scope => &mut self.scope,
+            Role::Bar => &mut self.bar,
+            Role::Ground => &mut self.ground,
+            Role::Tabs => &mut self.tabs,
+            Role::Heading => &mut self.heading,
+            Role::Column => &mut self.column,
+            Role::Text => &mut self.text,
+            Role::Muted => &mut self.muted,
+            Role::Mode => &mut self.mode,
+            Role::Danger => &mut self.danger,
+            Role::Warning => &mut self.warning,
+            Role::Ok => &mut self.ok,
+            Role::Info => &mut self.info,
+            Role::New => &mut self.new,
+            Role::Target => &mut self.target,
+            Role::Rule(n) => match usize::from(n).checked_sub(1).filter(|at| *at < 4) {
+                Some(at) => &mut self.rule[at],
+                None => &mut self.text,
+            },
+            Role::Series(n) => match usize::from(n).checked_sub(1).filter(|at| *at < 5) {
+                Some(at) => &mut self.series[at],
+                None => &mut self.text,
+            },
+        }
+    }
+
+    /// What is wrong with `role`'s colour against what it is drawn on,
+    /// if anything: text under 4.5:1 on the ground or the bar, a line
+    /// under 3:1 on the ground. Said, never refused.
+    #[must_use]
+    pub fn contrast_issue(&self, role: Role) -> Option<String> {
+        let colour = self.colour(role);
+        let line = matches!(role, Role::Unfocused | Role::Indicator | Role::Scope);
+        let grounds: &[(&str, Color)] = match role {
+            Role::Ground | Role::Bar | Role::Tabs | Role::Heading | Role::Column => return None,
+            _ if line => &[("the ground", self.ground)],
+            _ => &[("the ground", self.ground), ("the bar", self.bar)],
+        };
+        let least = if line { 3.0 } else { 4.5 };
+        grounds.iter().find_map(|(name, ground)| {
+            let ratio = contrast(colour, *ground);
+            (ratio < least).then(|| format!("{ratio:.1}:1 on {name}, under {least}:1"))
+        })
+    }
+
+    /// This theme with no colour (`NO_COLOR`): every colour the
+    /// terminal's own, selection reversed; the glyphs and words stay.
+    #[must_use]
+    pub const fn without_colour(self) -> Self {
+        let none = Color::Reset;
+        Self {
+            focused: none,
+            unfocused: none,
+            indicator: none,
+            scope: none,
+            bar: none,
+            ground: none,
+            tabs: none,
+            heading: none,
+            column: none,
+            text: none,
+            muted: none,
+            mode: none,
+            danger: none,
+            warning: none,
+            ok: none,
+            info: none,
+            new: none,
+            target: none,
+            rule: [none; 4],
+            series: [none; 5],
+            no_colour: true,
+            ..self
+        }
+    }
+
+    /// This theme with the glyph set `glyphs`.
+    #[must_use]
+    pub const fn with_glyphs(self, glyphs: &'static Glyphs) -> Self {
+        Self { glyphs, ..self }
+    }
+
+    /// A highlight rule's colour, `rule.1` to `rule.4`.
+    #[must_use]
+    pub fn rule(&self, slot: u8) -> Color {
+        self.rule
+            .get(usize::from(slot).wrapping_sub(1))
+            .copied()
+            .unwrap_or(self.text)
+    }
+
+    /// Plain text.
+    #[must_use]
+    pub fn plain(&self) -> Style {
+        Style::default().fg(self.text).bg(self.ground)
+    }
+
+    /// Text that matters less.
+    #[must_use]
+    pub fn dim(&self) -> Style {
+        Style::default().fg(self.muted)
+    }
+
+    /// Text on the bar or the command line.
+    #[must_use]
+    pub fn on_bar(&self) -> Style {
+        Style::default().fg(self.muted).bg(self.bar)
+    }
+
+    /// Something in `colour`.
+    #[must_use]
+    pub fn coloured(colour: Color) -> Style {
+        Style::default().fg(colour)
+    }
+
+    /// A chip, or a selected row: dark text on `colour`; reversed when
+    /// `colour` is the terminal's own (`NO_COLOR`).
+    #[must_use]
+    pub fn chip(colour: Color) -> Style {
+        if colour == Color::Reset {
+            return Style::default().add_modifier(Modifier::BOLD | Modifier::REVERSED);
+        }
+        Style::default()
+            .fg(Self::on(colour))
+            .bg(colour)
+            .add_modifier(Modifier::BOLD)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_text_colour_meets_four_and_a_half_to_one_on_the_ground() {
+        for name in THEMES {
+            let theme = Theme::named(name).unwrap_or_default();
+            check(name, &theme);
+        }
+    }
+
+    fn check(name: &str, theme: &Theme) {
+        let mut text = vec![
+            ("text", theme.text),
+            ("dim", theme.muted),
+            ("accent", theme.focused),
+            ("danger", theme.danger),
+            ("warning", theme.warning),
+            ("ok", theme.ok),
+            ("info", theme.info),
+            ("new", theme.new),
+        ];
+        text.extend(theme.rule.iter().map(|colour| ("rule", *colour)));
+        text.extend(theme.series.iter().map(|colour| ("series", *colour)));
+        for (label, colour) in text {
+            for ground in [theme.bar, theme.ground, theme.heading, theme.column] {
+                let ratio = contrast(colour, ground);
+                assert!(
+                    ratio >= 4.5,
+                    "{name}: {label} {colour:?} on {ground:?}: {ratio:.2}"
+                );
+            }
+        }
+        // The tabs not selected, muted, on the tab line.
+        assert!(contrast(theme.muted, theme.tabs) >= 4.5, "{name}: tabs");
+        // A line (unfocused, the indicator) meets 3:1 on the ground.
+        for line in [theme.unfocused, theme.indicator] {
+            assert!(contrast(line, theme.ground) >= 3.0, "{line:?}");
+        }
+        for role in [Role::Focused, Role::Text, Role::Warning] {
+            assert_eq!(theme.contrast_issue(role), None, "{name} {role:?}");
+        }
+        assert!(
+            contrast(Theme::on(theme.focused), theme.focused) >= 4.5,
+            "{name}: a chip's text"
+        );
+    }
+
+    #[test]
+    fn no_colour_keeps_the_glyphs_and_reverses_selection() {
+        let theme = Theme::default().without_colour().with_glyphs(Glyphs::ASCII);
+        assert_eq!(theme.text, Color::Reset);
+        assert_eq!(theme.glyphs.cursor, ">");
+        assert!(
+            Theme::chip(theme.focused)
+                .add_modifier
+                .contains(Modifier::REVERSED)
+        );
+    }
+
+    #[test]
+    fn a_config_s_theme_names_a_palette_its_client_lines_go_over() {
+        let Ok(config) = Config::parse("theme light\nclient.text #000000\n") else {
+            panic!("it reads");
+        };
+        let theme = Theme::of(&config);
+        let light = Theme::named("light").unwrap_or_default();
+        assert_eq!(theme.ground, light.ground);
+        assert_eq!(theme.text, Color::Rgb(0, 0, 0));
+        for name in THEMES {
+            assert!(Theme::named(name).is_some(), "{name}");
+        }
+    }
+}
