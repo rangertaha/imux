@@ -1,0 +1,27 @@
+[package]
+name = "imux"
+description = "An i3-style tiling terminal multiplexer built on ctm"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+readme = "../../README.md"
+keywords = ["terminal", "multiplexer", "tmux", "i3", "tui"]
+categories = ["command-line-utilities"]
+
+[dependencies]
+ctm.workspace = true
+ctm-app.workspace = true
+ctm-data.workspace = true
+ratatui.workspace = true
+serde_json.workspace = true
+clap.workspace = true
+# The pseudo-terminal each pane's program runs in.
+portable-pty = "0.9.0"
+# The screen a pane's program draws, read from its output.
+vt100 = "0.18.1"
+
+[lints]
+workspace = true

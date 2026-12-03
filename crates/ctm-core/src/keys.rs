@@ -82,6 +82,9 @@ const NAMES: &[(&str, Key)] = &[
     ("plus", Key::Char('+')),
     ("minus", Key::Char('-')),
     ("equal", Key::Char('=')),
+    ("bracketleft", Key::Char('[')),
+    ("bracketright", Key::Char(']')),
+    ("backslash", Key::Char('\\')),
 ];
 
 /// The characters a US keyboard has over the digits, with their digits.

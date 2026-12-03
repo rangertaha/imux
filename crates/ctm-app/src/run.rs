@@ -317,6 +317,10 @@ fn turn_until_ended<T: Application>(
             }
         }
         dirty |= app.tick(Instant::now());
+        // Its own work may end it (the last of its panes gone).
+        if app.exiting() {
+            return Ok(());
+        }
     }
 }
 
