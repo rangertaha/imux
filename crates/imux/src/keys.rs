@@ -1,6 +1,7 @@
 //! A key as a terminal program reads it: the bytes an xterm sends.
 
 use ctm::{Chord, Key};
+use ratatui::crossterm::event::{KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 
 /// What the terminal's modes change in how keys are sent.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -127,6 +128,66 @@ fn tilde(out: &mut Vec<u8>, code: u8, chord: &Chord) {
     }
 }
 
+/// The bytes the mouse's `event` sends to a program that asked for the
+/// mouse in `mode`, encoded as `encoding`: none for an event the mode
+/// does not report, or a cell the encoding cannot name.
+pub(crate) fn mouse(
+    event: MouseEvent,
+    mode: vt100::MouseProtocolMode,
+    encoding: vt100::MouseProtocolEncoding,
+) -> Option<Vec<u8>> {
+    use vt100::MouseProtocolMode as Mode;
+    let button = |button: MouseButton| match button {
+        MouseButton::Left => 0,
+        MouseButton::Middle => 1,
+        MouseButton::Right => 2,
+    };
+    let (code, release) = match event.kind {
+        _ if mode == Mode::None => return None,
+        MouseEventKind::Down(b) => (button(b), false),
+        MouseEventKind::Up(b) if mode != Mode::Press => (button(b), true),
+        MouseEventKind::Drag(b) if matches!(mode, Mode::ButtonMotion | Mode::AnyMotion) => {
+            (button(b) + 32, false)
+        }
+        MouseEventKind::Moved if mode == Mode::AnyMotion => (3 + 32, false),
+        MouseEventKind::ScrollUp => (64, false),
+        MouseEventKind::ScrollDown => (65, false),
+        MouseEventKind::ScrollLeft => (66, false),
+        MouseEventKind::ScrollRight => (67, false),
+        _ => return None,
+    };
+    let mut code: u16 = code;
+    if event.modifiers.contains(KeyModifiers::ALT) {
+        code += 8;
+    }
+    if event.modifiers.contains(KeyModifiers::CONTROL) {
+        code += 16;
+    }
+    let (col, row) = (event.column + 1, event.row + 1);
+    match encoding {
+        vt100::MouseProtocolEncoding::Sgr => {
+            let last = if release { 'm' } else { 'M' };
+            Some(format!("\x1b[<{code};{col};{row}{last}").into_bytes())
+        }
+        legacy => {
+            // Before SGR a release names no button.
+            let code = if release { 3 + (code & !3) } else { code };
+            let mut out = b"\x1b[M".to_vec();
+            for value in [code, col, row] {
+                let value = u32::from(value) + 32;
+                if legacy == vt100::MouseProtocolEncoding::Utf8 {
+                    let c = char::from_u32(value).filter(|_| value < 2048)?;
+                    let mut buf = [0; 4];
+                    out.extend_from_slice(c.encode_utf8(&mut buf).as_bytes());
+                } else {
+                    out.push(u8::try_from(value).ok()?);
+                }
+            }
+            Some(out)
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -174,5 +235,53 @@ mod tests {
         assert_eq!(sent("Up", app), b"\x1bOA");
         assert_eq!(sent("Ctrl+Left", app), b"\x1b[1;5D");
         assert_eq!(sent("Shift+Right", Modes::default()), b"\x1b[1;2C");
+    }
+
+    fn at(kind: MouseEventKind, column: u16, row: u16) -> MouseEvent {
+        MouseEvent {
+            kind,
+            column,
+            row,
+            modifiers: KeyModifiers::NONE,
+        }
+    }
+
+    #[test]
+    fn the_mouse_as_programs_asked_for_it() {
+        use vt100::{MouseProtocolEncoding as E, MouseProtocolMode as M};
+        let click = at(MouseEventKind::Down(MouseButton::Left), 4, 2);
+        let release = at(MouseEventKind::Up(MouseButton::Left), 4, 2);
+        let drag = at(MouseEventKind::Drag(MouseButton::Left), 5, 2);
+        let wheel = at(MouseEventKind::ScrollUp, 0, 0);
+        assert_eq!(mouse(click, M::None, E::Sgr), None);
+        assert_eq!(
+            mouse(click, M::Press, E::Sgr),
+            Some(b"\x1b[<0;5;3M".to_vec())
+        );
+        assert_eq!(mouse(release, M::Press, E::Sgr), None);
+        assert_eq!(
+            mouse(release, M::PressRelease, E::Sgr),
+            Some(b"\x1b[<0;5;3m".to_vec())
+        );
+        assert_eq!(mouse(drag, M::PressRelease, E::Sgr), None);
+        assert_eq!(
+            mouse(drag, M::ButtonMotion, E::Sgr),
+            Some(b"\x1b[<32;6;3M".to_vec())
+        );
+        assert_eq!(
+            mouse(wheel, M::Press, E::Sgr),
+            Some(b"\x1b[<64;1;1M".to_vec())
+        );
+        assert_eq!(
+            mouse(click, M::Press, E::Default),
+            Some(vec![0x1b, b'[', b'M', 32, 32 + 5, 32 + 3])
+        );
+        assert_eq!(
+            mouse(release, M::PressRelease, E::Default),
+            Some(vec![0x1b, b'[', b'M', 32 + 3, 32 + 5, 32 + 3])
+        );
+        let far = at(MouseEventKind::Down(MouseButton::Left), 300, 0);
+        assert_eq!(mouse(far, M::Press, E::Default), None);
+        assert!(mouse(far, M::Press, E::Utf8).is_some());
     }
 }

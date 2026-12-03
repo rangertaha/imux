@@ -29,6 +29,9 @@ const DEFAULTS: &str = "\
 # Alt+[: a terminal sends it as ESC [, the start of every escape.)
 bindsym $mod+y pane scroll
 bindsym $mod+Prior pane scroll
+# ctm's plain keys (`?` help, Space leader) are the terminal's: on $mod too.
+bindsym $mod+question help
+bindsym $mod+period leader
 # Detach: the session runs on; `imux attach` comes back to it.
 bindsym $mod+Shift+d host detach
 bindsym $mod+Shift+e host detach
@@ -60,6 +63,9 @@ enum Command {
         /// Start it without attaching
         #[arg(short, long)]
         detached: bool,
+        /// Start afresh, forgetting a layout saved under its name
+        #[arg(long)]
+        fresh: bool,
         /// The program its first pane runs; the shell when none
         #[arg(trailing_var_arg = true, value_name = "COMMAND")]
         command: Vec<String>,
@@ -85,6 +91,8 @@ enum Command {
     Server {
         #[arg(short = 's', long = "session")]
         name: String,
+        #[arg(long)]
+        fresh: bool,
         #[arg(trailing_var_arg = true)]
         command: Vec<String>,
     },
@@ -147,6 +155,7 @@ fn start(
     name: &str,
     command: &[String],
     config: Option<&PathBuf>,
+    fresh: bool,
 ) -> Result<(), String> {
     let socket = paths::socket(dir, name);
     if running(&socket) {
@@ -159,7 +168,11 @@ fn start(
     if let Some(config) = config {
         server.arg("--config").arg(config);
     }
-    server.args(["server", "-s", name, "--"]).args(command);
+    server.args(["server", "-s", name]);
+    if fresh {
+        server.arg("--fresh");
+    }
+    server.arg("--").args(command);
     // A process group of its own: the terminal's signals are not its.
     std::os::unix::process::CommandExt::process_group(&mut server, 0);
     let mut child = server
@@ -226,6 +239,16 @@ fn list(dir: &Path) {
             age(info.started)
         );
     }
+    let running = paths::sessions(dir);
+    for name in paths::state_dir()
+        .map(|state| paths::saved_sessions(&state))
+        .unwrap_or_default()
+    {
+        if !running.contains(&name) {
+            any = true;
+            println!("{name}: saved (imux new -s {name} restores it)");
+        }
+    }
     if !any {
         println!("no sessions");
     }
@@ -249,13 +272,14 @@ fn run(cli: Cli) -> Result<(), String> {
             let socket = paths::socket(&dir, name);
             if !running(&socket) {
                 not_nested()?;
-                start(&dir, name, &[], cli.config.as_ref())?;
+                start(&dir, name, &[], cli.config.as_ref(), false)?;
             }
             attach(&socket, name)
         }
         Some(Command::New {
             name,
             detached,
+            fresh,
             command,
         }) => {
             let name = match name {
@@ -265,7 +289,7 @@ fn run(cli: Cli) -> Result<(), String> {
             if !detached {
                 not_nested()?;
             }
-            start(&dir, &name, &command, cli.config.as_ref())?;
+            start(&dir, &name, &command, cli.config.as_ref(), fresh)?;
             if detached {
                 return Ok(());
             }
@@ -287,10 +311,18 @@ fn run(cli: Cli) -> Result<(), String> {
             let name = session_name(&name)?;
             client::kill(&paths::socket(&dir, name)).map_err(|err| format!("session {name}: {err}"))
         }
-        Some(Command::Server { name, command }) => {
+        Some(Command::Server {
+            name,
+            fresh,
+            command,
+        }) => {
             let name = session_name(&name)?.to_owned();
             let config = config(cli.config.as_ref())?;
             let socket = paths::socket(&dir, &name);
+            let saved = paths::state_dir()
+                .map_err(|err| eprintln!("imux: the saved layouts' folder: {err}"))
+                .ok()
+                .map(|state| paths::saved(&state, &name));
             let listener =
                 server::bind(&socket).map_err(|err| format!("{}: {err}", socket.display()))?;
             server::run(
@@ -302,6 +334,8 @@ fn run(cli: Cli) -> Result<(), String> {
                     scripts: config_dir()
                         .map(|dir| script::scripts(&dir))
                         .unwrap_or_default(),
+                    saved,
+                    fresh,
                 },
                 listener,
             )
@@ -338,6 +372,7 @@ mod tests {
             name,
             detached,
             command,
+            ..
         }) = cli.command
         else {
             panic!("new reads");

@@ -41,6 +41,13 @@ or `$IMUX_DIR`): its programs run on while no terminal is attached.
 Several terminals may attach at once; the session takes the smallest
 one's size. Programs inside see `IMUX` (the socket) and `IMUX_SESSION`.
 
+A session's layout is saved as it changes, in `$XDG_STATE_HOME/imux/`
+(each terminal's program and directory). A session that was *stopped*
+(a signal, the machine going down, a crash) keeps it: `imux ls` lists
+it, and `imux new -s NAME` brings its panes back (`--fresh` forgets it).
+A session that *ended* (`imux kill`, `:kill-session`, its last pane
+closed) forgets it.
+
 Every key goes to the focused terminal except `$mod` (Alt) keys, which
 are i3's:
 
@@ -57,10 +64,13 @@ are i3's:
 | `Alt+y`, `Alt+PageUp`  | SCROLL mode: `j/k`, `Ctrl+u/d`, `gg/G`, `q` |
 | `Alt+Shift+q`          | close the pane (`Alt+u` undoes)             |
 | `Alt+:`                | ctm's command line                          |
+| `Alt+?`, `Alt+.`       | help, the leader's keys                     |
 | `Alt+Shift+d`, `Alt+Shift+e` | detach                                |
 
-The mouse wheel scrolls back too (or sends arrows to a full-screen
-program). A pane closes when its program exits; the session ends with the last.
+The mouse goes to a program that asked for it (vim, htop, less with
+`--mouse`); hold Shift for imux's own (focus, tabs). Otherwise the wheel
+scrolls back, or sends arrows to a full-screen program. A copy (OSC 52)
+reaches every attached terminal's clipboard. A pane closes when its program exits; the session ends with the last.
 A config in i3's grammar is read from `$XDG_CONFIG_HOME/imux/config`
 (`set $mod Ctrl+a` for a tmux-style prefix).
 
@@ -79,6 +89,7 @@ session's log (`$XDG_RUNTIME_DIR/imux/NAME.log`). See `examples/rune/`.
 | `imux::send(text)`                    | types into the focused terminal (`"\n"` is Return) |
 | `imux::notify(text)`                  | says it on the command line                       |
 | `imux::session()`                     | the session's name                                |
+| `imux::restored()`                    | whether it came back from a saved layout          |
 | `imux::config(line)`                  | a config line, in i3's grammar (while starting)   |
 | `imux::bind(keys, \|\| ...)`            | binds keys to a function (while starting)         |
 | `imux::define(name, \|args\| ...)`      | a command for the command line: `:name args`      |
@@ -87,7 +98,8 @@ session's log (`$XDG_RUNTIME_DIR/imux/NAME.log`). See `examples/rune/`.
 | `imux::pane(#{ name, title, render, key, every })` | a pane of its own: `:open name`     |
 
 Panes a script's `main` opens replace the default shell, so `init.rn`
-can lay a session out. A script pane's `render(width, height)` returns
+can lay a session out (guarded by `if !imux::restored()`, so a restored
+session keeps its own). A script pane's `render(width, height)` returns
 its text; `key(key)` gets each key pressed in it (`"j"`, `"Ctrl+c"`);
 `every` redraws it every so many milliseconds. Closures keep state in
 objects they capture:

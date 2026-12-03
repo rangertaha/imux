@@ -7,12 +7,15 @@ pub fn main() {
     // Config in i3's grammar, read over imux's defaults.
     imux::config("bindsym $mod+Shift+Return split v");
 
-    // The layout: an editor's shell on the left, two shells on the right.
-    imux::open([]);
-    imux::open([]);
-    imux::command("split v");
-    imux::open([]);
-    imux::command("focus left");
+    // The layout: an editor's shell on the left, two shells on the right;
+    // not when the session came back from its saved layout.
+    if !imux::restored() {
+        imux::open([]);
+        imux::open([]);
+        imux::command("split v");
+        imux::open([]);
+        imux::command("focus left");
+    }
 
     // A key bound to a function: tabs, or splits again.
     let tabbed = #{ on: false };

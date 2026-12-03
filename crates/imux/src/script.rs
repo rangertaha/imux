@@ -4,6 +4,8 @@
 //! Each script's `pub fn main()` runs when the session starts. Through
 //! the `imux` module it can
 //!
+//! - tell whether the session came back from a saved layout
+//!   (`imux::restored()`), and leave its panes be;
 //! - run ctm's commands (`imux::command("split v")`), open terminals
 //!   (`imux::open(["htop"])`), type into the focused one (`imux::send`)
 //!   and say something on the command line (`imux::notify`);
@@ -60,6 +62,8 @@ struct PaneDef {
 struct Registry {
     /// Whether the session is still starting: config lines count.
     starting: bool,
+    /// Whether the session came back from a saved layout.
+    restored: bool,
     session: String,
     config: Vec<String>,
     binds: Vec<Rc<Function>>,
@@ -107,6 +111,10 @@ fn notify(text: &str) {
 
 fn session() -> String {
     with(|r| r.session.clone())
+}
+
+fn restored() -> bool {
+    with(|r| r.restored)
 }
 
 fn config(line: &str) {
@@ -212,6 +220,7 @@ fn module() -> Result<Module, rune::ContextError> {
     m.function("send", send).build()?;
     m.function("notify", notify).build()?;
     m.function("session", session).build()?;
+    m.function("restored", restored).build()?;
     m.function("config", config).build()?;
     m.function("bind", bind).build()?;
     m.function("define", define).build()?;
@@ -241,13 +250,14 @@ pub(crate) fn scripts(dir: &Path) -> Vec<PathBuf> {
     found
 }
 
-/// Runs the scripts `files` for session `session` as it starts: each
-/// one's `main`. The config lines they gave come back; what went wrong
-/// is kept to say ([`take_errors`]).
-pub(crate) fn start(session: &str, files: &[PathBuf]) -> Vec<String> {
+/// Runs the scripts `files` for session `session` as it starts (from a
+/// saved layout when `restored`): each one's `main`. The config lines
+/// they gave come back; what went wrong is kept to say ([`take_errors`]).
+pub(crate) fn start(session: &str, files: &[PathBuf], restored: bool) -> Vec<String> {
     with(|r| {
         *r = Registry {
             starting: true,
+            restored,
             session: session.to_owned(),
             ..Registry::default()
         };
@@ -516,7 +526,7 @@ mod tests {
         let dir = tempdir();
         let file = dir.join("init.rn");
         assert!(std::fs::write(&file, text).is_ok());
-        start("test", &[file])
+        start("test", &[file], false)
     }
 
     /// A folder of its own for a test's files.
@@ -642,7 +652,7 @@ mod tests {
         let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/rune");
         let files = scripts(&dir);
         assert_eq!(files.len(), 3, "{files:?}");
-        let config = start("example", &files);
+        let config = start("example", &files, false);
         assert_eq!(take_errors(), Vec::<String>::new());
         assert_eq!(config.len(), 2, "{config:?}");
         assert_eq!(commands(), ["run", "htop"]);
@@ -663,6 +673,19 @@ mod tests {
             text.as_deref(),
             Some("up 1s in a 40x4 pane\ncount: 0  (j/k)")
         );
+    }
+
+    #[test]
+    fn scripts_know_a_restored_session() {
+        let dir = tempdir();
+        let file = dir.join("init.rn");
+        let text = "pub fn main() { if !imux::restored() { imux::open([]); } }";
+        assert!(std::fs::write(&file, text).is_ok());
+        start("fresh", std::slice::from_ref(&file), false);
+        assert_eq!(take_actions(), [Action::Open(Vec::new())]);
+        start("back", &[file], true);
+        assert_eq!(take_errors(), Vec::<String>::new());
+        assert_eq!(take_actions(), Vec::new());
     }
 
     #[test]

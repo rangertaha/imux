@@ -602,6 +602,15 @@ pub trait Component<A: App = NoApp> {
         let _ = text;
     }
 
+    /// Takes `mouse` inside its focused pane, its column and row from the
+    /// pane's inside top-left, before ctm: whether it took it (a terminal
+    /// whose program asked for the mouse). Not asked with Shift held,
+    /// which keeps the mouse ctm's. False by default.
+    fn mouse(&mut self, mouse: ratatui::crossterm::event::MouseEvent) -> bool {
+        let _ = mouse;
+        false
+    }
+
     /// Whether what it shows has ended (its process exited): ctm closes
     /// its pane at the next [`crate::Manager::reap`]. False by default.
     fn ended(&self) -> bool {

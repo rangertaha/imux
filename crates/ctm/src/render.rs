@@ -697,6 +697,12 @@ impl<A: App> Manager<A> {
         if let Some(said) = self.line_said.get(&key) {
             return said;
         }
+        // A pane that takes every key: only `$mod`'s reach ctm.
+        if self.focused_takes_raw() {
+            let said = self.raw_hint();
+            self.line_said.keep(key, said.clone());
+            return said;
+        }
         let typing = self.focused_keymaps().and_then(|(_, mode, keymaps)| {
             let mode = keymaps.mode(&mode)?;
             mode.text.then(|| {
@@ -725,6 +731,30 @@ impl<A: App> Manager<A> {
         });
         self.line_said.keep(key, said.clone());
         said
+    }
+
+    /// The hint while the focused pane takes every key: ctm's commands
+    /// on `$mod` keys, the only keys that reach it.
+    fn raw_hint(&self) -> String {
+        use crate::command::{Command, FocusArg};
+        let modded = |command: &Command| {
+            self.config()
+                .chords_of(command)
+                .into_iter()
+                .find(|chord| chord.modifier)
+                .map(|chord| self.show_chord(chord))
+        };
+        [
+            (Command::CommandLine(String::new()), "command"),
+            (Command::Open(None), "new"),
+            (Command::Help, "help"),
+            (Command::Picker(crate::command::PickerTab::Launch), "open"),
+            (Command::Focus(FocusArg::Back), "back"),
+        ]
+        .iter()
+        .filter_map(|(command, word)| modded(command).map(|key| format!("{key} {word}")))
+        .collect::<Vec<_>>()
+        .join(" · ")
     }
 
     /// The panes shown on a screen of `area`, each with where it is, the

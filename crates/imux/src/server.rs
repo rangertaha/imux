@@ -32,6 +32,8 @@ use crate::term::{self, Spawn, Terminal as TermPane};
 const SLOW: Duration = Duration::from_millis(250);
 /// How soon it draws again while something moves in steps.
 const FRAME: Duration = Duration::from_millis(16);
+/// How often the layout is written, when it changed.
+const SAVE: Duration = Duration::from_secs(2);
 /// How many frames a client may fall behind before it is let go.
 const BACKLOG: usize = 512;
 
@@ -51,6 +53,10 @@ pub(crate) struct Options {
     pub(crate) config: Config,
     /// The Rune scripts to run as it starts.
     pub(crate) scripts: Vec<PathBuf>,
+    /// Where its layout is saved, and restored from: none, not kept.
+    pub(crate) saved: Option<PathBuf>,
+    /// Start afresh: a saved layout is forgotten, not restored.
+    pub(crate) fresh: bool,
 }
 
 /// The components a session opens: terminals, and the scripts' panes.
@@ -205,6 +211,12 @@ struct Session {
     area: Rect,
     started: u64,
     ending: Option<String>,
+    /// Where its layout is saved, and what was written there last.
+    saved: Option<PathBuf>,
+    last_saved: String,
+    /// Whether the saved layout outlives the session: it was stopped
+    /// (a signal, the machine going down), not ended.
+    keep: bool,
 }
 
 impl Session {
@@ -284,7 +296,7 @@ impl Session {
         for effect in self.manager.update(handed) {
             match effect {
                 Effect::Exit => self.ending = Some("the session ended".to_owned()),
-                Effect::Copy(text) => self.copy(id, &text),
+                Effect::Copy(text) => self.copy(&text),
                 Effect::Host(line) => self.host(id, &line),
                 _ => {}
             }
@@ -303,15 +315,43 @@ impl Session {
         }
     }
 
-    /// Puts `text` on client `id`'s clipboard, by OSC 52 through its
-    /// terminal.
-    fn copy(&self, id: u64, text: &str) {
+    /// Puts `text` on the clipboard of every client attached, by OSC 52
+    /// through its terminal: whichever the person copies from.
+    fn copy(&self, text: &str) {
         use base64::Engine as _;
         let encoded = base64::engine::general_purpose::STANDARD.encode(text);
-        if let Some(client) = self.clients.get(&id) {
-            let _ = client.send(Reply::Output(
-                format!("\x1b]52;c;{encoded}\x07").into_bytes(),
-            ));
+        let osc = format!("\x1b]52;c;{encoded}\x07").into_bytes();
+        for client in self.clients.values() {
+            let _ = client.send(Reply::Output(osc.clone()));
+        }
+    }
+
+    /// Writes the layout to its file, when it changed since it was last
+    /// written.
+    fn persist(&mut self) {
+        let Some(path) = &self.saved else {
+            return;
+        };
+        let state = self.manager.state();
+        let Ok(json) = serde_json::to_string(&state) else {
+            return;
+        };
+        if json == self.last_saved {
+            return;
+        }
+        match ctm::persist::save(path, &state) {
+            Ok(()) => self.last_saved = json,
+            Err(err) => eprintln!("imux: {}: {err}", path.display()),
+        }
+    }
+
+    /// Keeps the layout to come back to if the session was stopped;
+    /// forgets it if the session was ended.
+    fn finish(&mut self) {
+        if self.keep {
+            self.persist();
+        } else if let Some(path) = &self.saved {
+            let _ = std::fs::remove_file(path);
         }
     }
 
@@ -542,9 +582,33 @@ fn start(options: Options, waker: Waker) -> io::Result<(Session, Arc<Shell>)> {
             ("IMUX_SESSION".to_owned(), options.name.clone()),
         ],
     ));
+    let named = !options.first.command.is_empty();
+    let restoring = match &options.saved {
+        Some(path) if options.fresh => {
+            let _ = std::fs::remove_file(path);
+            None
+        }
+        // A command named starts the session anew; its layout is kept.
+        Some(path) if !named => match ctm::persist::load(path) {
+            Ok(ctm::persist::Loaded::Session(state)) => Some(*state),
+            Ok(ctm::persist::Loaded::Missing) => None,
+            Ok(ctm::persist::Loaded::SetAside { to, why }) => {
+                eprintln!(
+                    "imux: the saved layout did not read ({why:?}); moved to {}",
+                    to.display()
+                );
+                None
+            }
+            Err(err) => {
+                eprintln!("imux: {}: {err}", path.display());
+                None
+            }
+        },
+        _ => None,
+    };
     // The scripts run before ctm is made: their config lines are its.
     let mut config = options.config;
-    for line in script::start(&options.name, &options.scripts) {
+    for line in script::start(&options.name, &options.scripts, restoring.is_some()) {
         if let Err(err) = config.extend(&line) {
             eprintln!("imux: a script's config {line:?}: {err:?}");
         }
@@ -562,10 +626,25 @@ fn start(options: Options, waker: Waker) -> io::Result<(Session, Arc<Shell>)> {
             .duration_since(UNIX_EPOCH)
             .map_or(0, |since| since.as_secs()),
         ending: None,
+        saved: options.saved,
+        last_saved: String::new(),
+        keep: false,
     };
+    if let Some(state) = restoring {
+        let panes = state.panes.len();
+        match session.manager.restore(state) {
+            Ok(()) => session.manager.say(format!(
+                "restored {panes} panes of session {}",
+                session.name
+            )),
+            Err(err) => {
+                eprintln!("imux: the saved layout: {err:?}");
+                session.manager.say("the saved layout did not restore");
+            }
+        }
+    }
     // A command named on the command line opens first; else the shell,
-    // unless the scripts opened panes of their own.
-    let named = !options.first.command.is_empty();
+    // unless the layout or the scripts opened panes.
     if named {
         open_first(&mut session, &options.first)?;
     }
@@ -614,10 +693,16 @@ pub(crate) fn run(options: Options, listener: UnixListener) -> io::Result<()> {
 
     let mut dirty = true;
     let mut minute = String::new();
+    let mut saved_at = Instant::now();
     while session.ending.is_none() {
         if stop.load(Ordering::Relaxed) {
             session.ending = Some("the server was stopped".to_owned());
+            session.keep = true;
             break;
+        }
+        if saved_at.elapsed() >= SAVE {
+            saved_at = Instant::now();
+            session.persist();
         }
         let clock = chrono::Local::now().format("%H:%M").to_string();
         if clock != minute {
@@ -639,7 +724,10 @@ pub(crate) fn run(options: Options, listener: UnixListener) -> io::Result<()> {
         let first = match inbox.recv_timeout(wait) {
             Ok(msg) => Some(msg),
             Err(mpsc::RecvTimeoutError::Timeout) => None,
-            Err(mpsc::RecvTimeoutError::Disconnected) => break,
+            Err(mpsc::RecvTimeoutError::Disconnected) => {
+                session.keep = true;
+                break;
+            }
         };
         // Everything waiting is taken before the next frame.
         let started = Instant::now();
@@ -659,6 +747,7 @@ pub(crate) fn run(options: Options, listener: UnixListener) -> io::Result<()> {
             }
         }
     }
+    session.finish();
     let why = session
         .ending
         .take()

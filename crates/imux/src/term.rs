@@ -516,6 +516,28 @@ impl Component for Terminal {
         self.send(&bytes);
     }
 
+    fn mouse(&mut self, mouse: ratatui::crossterm::event::MouseEvent) -> bool {
+        if self.scrolling {
+            return false;
+        }
+        let bytes = {
+            let parser = self.shared.parser();
+            let screen = parser.screen();
+            keys::mouse(
+                mouse,
+                screen.mouse_protocol_mode(),
+                screen.mouse_protocol_encoding(),
+            )
+        };
+        match bytes {
+            Some(bytes) => {
+                self.send(&bytes);
+                true
+            }
+            None => false,
+        }
+    }
+
     fn scroll(&mut self, down: bool, lines: usize, pane: &mut PaneCtx<'_>) -> Outcome {
         let alternate = self.shared.parser().screen().alternate_screen();
         if alternate && !self.scrolling {
@@ -602,7 +624,17 @@ impl Component for Terminal {
         (2, 1)
     }
 
+    /// What it runs, in the directory its program is in now (a shell
+    /// that changed directory comes back there).
     fn save(&self) -> serde_json::Value {
-        self.spawn.to_saved()
+        let mut spawn = self.spawn.clone();
+        if let Some(cwd) = self
+            .child
+            .process_id()
+            .and_then(|pid| std::fs::read_link(format!("/proc/{pid}/cwd")).ok())
+        {
+            spawn.cwd = Some(cwd);
+        }
+        spawn.to_saved()
     }
 }

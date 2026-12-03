@@ -372,6 +372,9 @@ pub struct Manager<A: App = NoApp> {
     prefix_pending: bool,
     /// What the command line shows.
     pub(crate) message: Option<String>,
+    /// The pane whose component took the mouse's button down: its drag
+    /// and release are its too, outside it.
+    mouse_held: Option<PaneId>,
     undo: Vec<Undo>,
     /// The last session, offered to be restored.
     offered: Option<State>,
@@ -474,6 +477,7 @@ impl<A: App> Manager<A> {
             mode: DEFAULT_MODE.to_owned(),
             prefix_pending: false,
             message: None,
+            mouse_held: None,
             undo: Vec::new(),
             offered: None,
             action: None,
@@ -1038,6 +1042,34 @@ impl<A: App> Manager<A> {
 
     /// A left click goes to what is under it, as the last draw placed it;
     /// the wheel scrolls the pane under it, without focusing it.
+    /// Hands `mouse`, at `at` on the screen, to the focused pane's
+    /// component when it is inside it (or its button went down there):
+    /// whether it took it. Shift keeps the mouse ctm's.
+    fn mouse_to_pane(&mut self, mouse: MouseEvent, at: Position) -> bool {
+        if !mouse.modifiers.contains(KeyModifiers::SHIFT)
+            && let Some(id) = self.tree.focused()
+            && let Some(inside) = self.hits.inside_of(id)
+            && (inside.contains(at) || self.mouse_held == Some(id))
+            && let Some(pane) = self.panes.get_mut(&id)
+        {
+            let mut within = mouse;
+            within.column =
+                at.x.saturating_sub(inside.x)
+                    .min(inside.width.saturating_sub(1));
+            within.row =
+                at.y.saturating_sub(inside.y)
+                    .min(inside.height.saturating_sub(1));
+            if pane.instance.mouse(within) {
+                self.mouse_held = match mouse.kind {
+                    MouseEventKind::Down(_) | MouseEventKind::Drag(_) => Some(id),
+                    _ => None,
+                };
+                return true;
+            }
+        }
+        false
+    }
+
     fn mouse(&mut self, mouse: MouseEvent) {
         let at = Position::new(mouse.column, mouse.row);
         // An overlay takes the click: a row of a list, or outside it.
@@ -1050,6 +1082,10 @@ impl<A: App> Manager<A> {
             }
             return;
         }
+        if self.mouse_to_pane(mouse, at) {
+            return;
+        }
+        self.mouse_held = None;
         let down = match mouse.kind {
             MouseEventKind::Down(MouseButton::Left) => None,
             MouseEventKind::ScrollDown => Some(true),
@@ -1557,7 +1593,7 @@ impl<A: App> Manager<A> {
     }
 
     /// Whether the focused pane takes every key ([`crate::Component::raw_keys`]).
-    fn focused_takes_raw(&self) -> bool {
+    pub(crate) fn focused_takes_raw(&self) -> bool {
         self.tree
             .focused()
             .and_then(|id| self.panes.get(&id))

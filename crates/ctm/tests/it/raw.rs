@@ -10,7 +10,7 @@ use ctm::{Chord, Component, Components, Config, Event, Manager, Outcome, PaneCtx
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 
-use crate::support::{press, some};
+use crate::support::{press, screen, some};
 
 /// What the raw panes were handed, shared with the test.
 #[derive(Default)]
@@ -19,6 +19,7 @@ struct Seen {
     pasted: String,
     lines: Vec<String>,
     ended: bool,
+    mice: Vec<(u16, u16)>,
 }
 
 struct Raw(Rc<RefCell<Seen>>);
@@ -46,6 +47,11 @@ impl Component for Raw {
     fn run(&mut self, line: &str, _: &mut PaneCtx<'_>) -> Outcome {
         self.0.borrow_mut().lines.push(line.to_owned());
         Outcome::Handled
+    }
+
+    fn mouse(&mut self, mouse: ratatui::crossterm::event::MouseEvent) -> bool {
+        self.0.borrow_mut().mice.push((mouse.column, mouse.row));
+        true
     }
 
     fn ended(&self) -> bool {
@@ -112,4 +118,34 @@ fn an_ended_pane_is_reaped() {
     seen.borrow_mut().ended = true;
     assert!(m.reap());
     assert!(m.tree().panes().is_empty(), "both panes ended");
+}
+
+#[test]
+fn the_hint_names_mod_keys_and_the_mouse_is_the_pane_s() {
+    use ratatui::crossterm::event::{KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
+    let (mut m, seen) = raw_manager();
+    // A key clears what opening said: the hint shows.
+    press(&mut m, "$mod+Return a");
+    let drawn = screen(&mut m, 60, 12);
+    assert!(drawn.contains("Alt+: command"), "{drawn}");
+    assert!(!drawn.contains("Space keys"), "{drawn}");
+    let Some(inside) = m
+        .shown(ratatui::layout::Rect::new(0, 0, 60, 12))
+        .first()
+        .map(|(_, area)| *area)
+    else {
+        panic!("a pane is shown");
+    };
+    let click = |modifiers| MouseEvent {
+        kind: MouseEventKind::Down(MouseButton::Left),
+        column: inside.x + 5,
+        row: inside.y + 3,
+        modifiers,
+    };
+    m.update(Event::Mouse(click(KeyModifiers::NONE)));
+    let mice = seen.borrow().mice.clone();
+    assert_eq!(mice.len(), 1, "{mice:?}");
+    // Shift keeps the mouse ctm's.
+    m.update(Event::Mouse(click(KeyModifiers::SHIFT)));
+    assert_eq!(seen.borrow().mice.len(), 1);
 }
