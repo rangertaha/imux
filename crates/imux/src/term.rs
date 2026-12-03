@@ -485,6 +485,10 @@ impl Component for Terminal {
         Outcome::Handled
     }
 
+    fn menu(&self) -> Vec<(String, Vec<ctm::MenuEntry>)> {
+        crate::shell::session_menu()
+    }
+
     fn raw_keys(&self) -> bool {
         !self.scrolling
     }

@@ -118,6 +118,23 @@ impl Shell {
     }
 }
 
+/// The session's own items in every pane's `≡` menu: detach, and end
+/// the session; each shows the key bound to it.
+pub(crate) fn session_menu() -> Vec<(String, Vec<ctm::MenuEntry>)> {
+    let entry = |label: &str, line: &str| ctm::MenuEntry {
+        label: label.to_owned(),
+        key: String::new(),
+        action: format!(":host {line}"),
+    };
+    vec![(
+        "Session".to_owned(),
+        vec![
+            entry("Detach", "detach"),
+            entry("Kill session", "kill-session"),
+        ],
+    )]
+}
+
 /// `text` with its escape sequences and control characters taken out.
 pub(crate) fn plain(text: &str) -> String {
     let mut out = String::with_capacity(text.len());

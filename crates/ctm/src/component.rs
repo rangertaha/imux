@@ -164,7 +164,9 @@ pub struct MenuEntry {
     pub label: String,
     /// Its key, as shown.
     pub key: String,
-    /// The action it runs.
+    /// The action it runs: the component's own, or, after a `:`, one of
+    /// ctm's commands as the command line takes it (`:host detach`), its
+    /// key then the one bound to it when `key` is empty.
     pub action: String,
 }
 

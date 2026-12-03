@@ -67,6 +67,10 @@ are i3's:
 | `Alt+?`, `Alt+.`       | help, the leader's keys                     |
 | `Alt+Shift+d`, `Alt+Shift+e` | detach                                |
 
+The `≡` menu (`Alt+Shift+m`, or a click on any pane's `≡`) has a
+SESSION entry: Detach, and Kill session, which ends every program in it
+(as `imux kill -t NAME` does from outside).
+
 The mouse goes to a program that asked for it (vim, htop, less with
 `--mouse`); hold Shift for imux's own (focus, tabs). Otherwise the wheel
 scrolls back, or sends arrows to a full-screen program. A copy (OSC 52)

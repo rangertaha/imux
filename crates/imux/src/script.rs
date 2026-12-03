@@ -457,6 +457,10 @@ impl ScriptPane {
 }
 
 impl Component for ScriptPane {
+    fn menu(&self) -> Vec<(String, Vec<ctm::MenuEntry>)> {
+        crate::shell::session_menu()
+    }
+
     fn title(&self) -> Cow<'_, str> {
         Cow::Borrowed(&self.def.title)
     }
