@@ -320,7 +320,13 @@ fn the_bar_s_menu_lists_the_binding_modes_and_enters_one() {
     let (x, y) = find(&shown, "MODES");
     click(&mut m, x + 1, y);
     let shown = crate::support::screen(&mut m, 80, 24);
-    for mode in ["COMMAND", "MOVE", "RESIZE"] {
+    assert!(shown.contains("COMMAND"), "{shown}");
+    // MOVE and RESIZE are under COMMAND.
+    assert!(!shown.contains("RESIZE"), "{shown}");
+    let (x, y) = find(&shown, "COMMAND");
+    click(&mut m, x + 1, y);
+    let shown = crate::support::screen(&mut m, 80, 24);
+    for mode in ["Command line", "MOVE", "RESIZE"] {
         assert!(shown.contains(mode), "{mode}: {shown}");
     }
     // The pane's own modes (a table's: NORMAL, INPUT), never a
@@ -333,4 +339,11 @@ fn the_bar_s_menu_lists_the_binding_modes_and_enters_one() {
     let (x, y) = find(&shown, "RESIZE");
     click(&mut m, x + 1, y);
     assert_eq!(m.mode(), "resize");
+    // On again: COMMAND marked, and RESIZE inside it.
+    click(&mut m, 77, 0);
+    let shown = crate::support::screen(&mut m, 80, 24);
+    let (x, y) = find(&shown, "MODES");
+    click(&mut m, x + 1, y);
+    let shown = crate::support::screen(&mut m, 80, 24);
+    assert!(shown.contains("● COMMAND"), "{shown}");
 }

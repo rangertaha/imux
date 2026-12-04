@@ -155,8 +155,9 @@ impl Menu {
         }
         list.push(run("Map", Command::Map));
         // Every mode, as the bar's chip names them: the active pane's own
-        // (TERM, SCROLL), COMMAND, then the session's binding modes (MOVE,
-        // RESIZE, the config's and extensions' own); the one on marked.
+        // (TERM, SCROLL), then COMMAND, and under it the session's binding
+        // modes (MOVE, RESIZE, the config's and extensions' own); the one
+        // on marked.
         let on = manager.mode();
         let binding = on != crate::config::DEFAULT_MODE;
         let mut modes: Vec<Item> = Vec::new();
@@ -174,19 +175,25 @@ impl Menu {
                 modes.push(item);
             }
         }
-        modes.push(run("  COMMAND", Command::CommandLine(String::new())));
+        let mut command = vec![run("Command line", Command::CommandLine(String::new()))];
         for name in manager.config().modes.keys() {
             // A container's own keys (`layout:tabbed`) are no mode to enter.
             if name == crate::config::DEFAULT_MODE || name.contains(':') {
                 continue;
             }
             let word = name.to_uppercase();
-            modes.push(if name == on {
+            command.push(if name == on {
                 Item::new(&format!("● {word}"), String::new(), Does::Here)
             } else {
                 run(&format!("  {word}"), Command::Mode(name.clone()))
             });
         }
+        let mark = if binding { "●" } else { " " };
+        modes.push(Item::new(
+            &format!("{mark} COMMAND"),
+            String::new(),
+            Does::Open(command),
+        ));
         Self {
             pane: None,
             items: vec![

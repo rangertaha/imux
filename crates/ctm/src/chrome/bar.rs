@@ -134,8 +134,9 @@ pub(crate) fn chip(
     if prefix_pending {
         return "PREFIX".to_owned();
     }
+    // A binding mode is under the command mode: `COMMAND › RESIZE`.
     if mode != DEFAULT_MODE {
-        return mode.to_uppercase();
+        return format!("COMMAND › {}", mode.to_uppercase());
     }
     overlay.or(pane).unwrap_or("NORMAL").to_owned()
 }
