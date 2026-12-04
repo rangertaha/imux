@@ -146,6 +146,8 @@ struct Shared {
     dirty: AtomicBool,
     /// The program's output ended: it has exited.
     exited: AtomicBool,
+    /// When it last wrote, in milliseconds since the Unix epoch.
+    wrote: std::sync::atomic::AtomicU64,
 }
 
 impl Shared {
@@ -271,6 +273,7 @@ impl Terminal {
             )),
             dirty: AtomicBool::new(true),
             exited: AtomicBool::new(false),
+            wrote: std::sync::atomic::AtomicU64::new(now_ms()),
         });
         let id = shell.next_id();
         read_output(
@@ -745,6 +748,7 @@ fn read_output(reading: Reader, mut reader: Box<dyn Read + Send>) {
                 write_all(&reading.writer, &replies);
             }
             reading.shell.scan(reading.id, &reading.program, &buf[..n]);
+            reading.shared.wrote.store(now_ms(), Ordering::Relaxed);
             // One wake a frame: a pane already due to draw needs no more.
             if !reading.shared.dirty.swap(true, Ordering::AcqRel) {
                 reading.shell.waker.wake();
@@ -756,6 +760,33 @@ fn read_output(reading: Reader, mut reader: Box<dyn Read + Send>) {
             program: reading.program,
         });
     });
+}
+
+/// Now, in milliseconds since the Unix epoch.
+fn now_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |since| {
+            u64::try_from(since.as_millis()).unwrap_or(u64::MAX)
+        })
+}
+
+/// The name of process `pid`'s program, where the system tells.
+fn program_of(pid: u32) -> Option<String> {
+    if let Ok(name) = std::fs::read_to_string(format!("/proc/{pid}/comm")) {
+        return Some(name.trim().to_owned());
+    }
+    if cfg!(any(windows, target_os = "linux")) {
+        return None;
+    }
+    let out = std::process::Command::new("ps")
+        .args(["-o", "comm=", "-p", &pid.to_string()])
+        .stdin(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .output()
+        .ok()?;
+    let name = String::from_utf8_lossy(&out.stdout).trim().to_owned();
+    (!name.is_empty()).then(|| name.rsplit('/').next().unwrap_or(&name).to_owned())
 }
 
 /// A vt100 colour as ratatui draws it.
@@ -1232,6 +1263,37 @@ impl Component for Terminal {
 
     fn stale(&self) -> bool {
         self.shared.dirty.load(Ordering::Acquire)
+    }
+
+    /// Its program, what runs in the foreground (a command the shell
+    /// started: it is busy), when it last wrote, its bell, its directory.
+    fn report(&self) -> Option<serde_json::Value> {
+        let pid = self.child.process_id();
+        #[cfg(unix)]
+        let foreground = self
+            .master
+            .process_group_leader()
+            .and_then(|leader| u32::try_from(leader).ok())
+            .filter(|leader| Some(*leader) != pid)
+            .map(|leader| program_of(leader).unwrap_or_else(|| leader.to_string()));
+        #[cfg(not(unix))]
+        let foreground: Option<String> = None;
+        let wrote = self.shared.wrote.load(Ordering::Relaxed);
+        let (bell, lines) = {
+            let parser = self.shared.parser();
+            (parser.callbacks().bell, parser.screen().scrollback_len())
+        };
+        Some(serde_json::json!({
+            "program": self.spawn.program(),
+            "pid": pid,
+            "running": foreground,
+            "idle_ms": now_ms().saturating_sub(wrote),
+            "bell": bell,
+            "exited": self.shared.exited.load(Ordering::Relaxed),
+            "copy_mode": self.scrolling,
+            "cwd": self.cwd().map(|cwd| cwd.display().to_string()),
+            "scrollback": lines,
+        }))
     }
 
     fn ended(&self) -> bool {

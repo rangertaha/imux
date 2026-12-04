@@ -2322,6 +2322,47 @@ impl<A: App> Manager<A> {
         true
     }
 
+    /// What pane `id`'s component reports of itself
+    /// ([`crate::Component::report`]).
+    #[must_use]
+    pub fn pane_report(&self, id: PaneId) -> Option<serde_json::Value> {
+        self.panes.get(&id)?.instance.report()
+    }
+
+    /// Whether pane `id` shows now: on the workspace shown, floating or
+    /// the shown child of each tabbed, stacked or cards container above.
+    #[must_use]
+    pub fn pane_shown(&self, id: PaneId) -> bool {
+        let tree = &self.tree;
+        if tree.workspace_of(id) != Some(tree.current()) {
+            return false;
+        }
+        let Some(mut at) = tree.leaf(id) else {
+            return tree.float(id).is_some();
+        };
+        while let Some((parent, index)) = tree.place(at) {
+            if let Some(con) = tree.container(parent)
+                && !con.layout.is_split()
+                && con.focus.min(con.children.len().saturating_sub(1)) != index
+            {
+                return false;
+            }
+            at = parent;
+        }
+        true
+    }
+
+    /// Brings `panes` to the focused pane as a deck of cards
+    /// ([`ctm_core::tree::Tree::gather`]): whether it could.
+    pub fn bring(&mut self, panes: &[PaneId]) -> bool {
+        let panes: Vec<PaneId> = panes
+            .iter()
+            .copied()
+            .filter(|pane| self.panes.contains_key(pane))
+            .collect();
+        self.tree.gather(&panes)
+    }
+
     /// Runs `line` in pane `id`'s component, kept in its kind's history;
     /// a line it does not know is said.
     pub(crate) fn run_in_pane(&mut self, id: PaneId, line: &str) {

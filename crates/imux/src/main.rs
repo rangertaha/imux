@@ -16,6 +16,7 @@ mod proto;
 mod script;
 mod server;
 mod shell;
+mod status;
 mod term;
 mod transport;
 
@@ -46,6 +47,9 @@ bindsym $mod+Shift+d host detach
 bindsym $mod+Shift+e host detach
 # The sessions: choose one to switch to, or name a new one.
 bindsym $mod+Shift+s host sessions
+# The panes and how each is: Enter goes to one; Tab ticks, Enter brings.
+bindsym $mod+Shift+i host panes
+bindsym $mod+Shift+b host panes bring
 # A deck of cards: one pane open, the others' titles above and below.
 bindsym $mod+x layout cards
 # Find in the panes, their output and the shell's history.
@@ -572,17 +576,24 @@ fn remote(dir: &Path, command: Command) -> Result<(), String> {
                 return Ok(());
             }
             for pane in panes.as_array().into_iter().flatten() {
+                let status = &pane["status"];
+                let doing = match status["running"].as_str() {
+                    Some(program) => format!("running {program}"),
+                    None if status.is_null() => "a script's pane".to_owned(),
+                    None => "idle".to_owned(),
+                };
+                let place = if pane["focused"] == true {
+                    "focused"
+                } else if pane["shown"] == true {
+                    "shown"
+                } else {
+                    "hidden"
+                };
                 println!(
-                    "{}: {} [{}] workspace {}{}",
+                    "{}: {} [{doing}] workspace {}, {place}",
                     pane["pane"],
                     pane["title"].as_str().unwrap_or_default(),
-                    pane["kind"].as_str().unwrap_or_default(),
                     pane["workspace"],
-                    if pane["focused"] == true {
-                        " (focused)"
-                    } else {
-                        ""
-                    }
                 );
             }
             Ok(())

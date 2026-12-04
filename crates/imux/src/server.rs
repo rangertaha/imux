@@ -47,6 +47,8 @@ const SWITCH: &str = "switch";
 const NEW_SESSION: &str = "new-session";
 const POPUP: &str = "popup";
 const FIND: &str = "find";
+const PANES: &str = "panes";
+const BRING: &str = "bring";
 const REVEAL: &str = "reveal";
 
 /// What a session starts with.
@@ -100,6 +102,8 @@ impl Components for Parts {
             NEW_SESSION.to_owned(),
             POPUP.to_owned(),
             FIND.to_owned(),
+            PANES.to_owned(),
+            BRING.to_owned(),
             REVEAL.to_owned(),
             script::BIND.to_owned(),
         ];
@@ -476,6 +480,12 @@ impl Session {
                         .map(|()| format!("the session is {} now", self.name)),
                     SWITCH => self.switch(by, rest),
                     REVEAL => self.reveal(rest).map(|()| String::new()),
+                    PANES => {
+                        let list = crate::status::Panes::new(self.rows(), rest == BRING);
+                        self.manager.choose(Box::new(list));
+                        Ok(String::new())
+                    }
+                    BRING => self.bring(rest),
                     NEW_SESSION => self
                         .new_session(rest)
                         .and_then(|name| self.switch(by, &name)),
@@ -547,6 +557,41 @@ impl Session {
         }
         let flag = if float { "-f " } else { "" };
         self.in_pane(id, &format!("reveal {flag}{line}")).map(drop)
+    }
+
+    /// Every pane as the list of panes shows it.
+    fn rows(&self) -> Vec<crate::status::Row> {
+        let tree = self.manager.tree();
+        let focused = tree.focused();
+        tree.panes()
+            .into_iter()
+            .map(|id| crate::status::Row {
+                pane: id.get(),
+                title: self.manager.pane_title(id).unwrap_or_default(),
+                workspace: tree.workspace_of(id).unwrap_or(0),
+                focused: Some(id) == focused,
+                shown: self.manager.pane_shown(id),
+                report: self.manager.pane_report(id),
+            })
+            .collect()
+    }
+
+    /// Brings panes (`bring 3 5`) to the focused one as a deck of cards.
+    fn bring(&mut self, numbers: &str) -> Result<String, String> {
+        let panes = numbers
+            .split_whitespace()
+            .map(|number| {
+                let n = number
+                    .parse()
+                    .map_err(|_| format!("bring: {number} is no pane number"))?;
+                self.pane(Some(n))
+            })
+            .collect::<Result<Vec<_>, String>>()?;
+        if self.manager.bring(&panes) {
+            Ok(String::new())
+        } else {
+            Err("bring: nothing to bring here (focus a tiled pane)".to_owned())
+        }
     }
 
     /// The folder the session's socket is in, with every other's.
@@ -749,6 +794,8 @@ impl Session {
                             "title": self.manager.pane_title(id),
                             "kind": self.manager.pane_component(id),
                             "focused": Some(id) == focused,
+                            "shown": self.manager.pane_shown(id),
+                            "status": self.manager.pane_report(id),
                         })
                     })
                     .collect();

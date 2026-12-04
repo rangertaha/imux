@@ -184,7 +184,9 @@ impl<A: App> Overlay<A> for Chooser<A> {
                 return run(made, manager);
             }
             (Key::Enter, _) => {
-                let picks = if self.source.several() {
+                let picks = if self.source.several()
+                    && !(self.ticked.is_empty() && self.source.row_when_none_ticked())
+                {
                     self.ticked.clone()
                 } else {
                     rows.get(self.on)

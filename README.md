@@ -91,6 +91,8 @@ are i3's:
 | `Alt+Shift+d`, `Alt+Shift+e` | detach                                |
 | `Alt+Shift+s`          | the sessions: switch to one, or name a new one |
 | `Alt+Shift+f`          | find: panes, every pane's output, shell history |
+| `Alt+Shift+i`          | the panes and their status: go to one, or bring some here |
+| `Alt+Shift+b`          | bring panes here, as stacked cards          |
 
 SCROLL mode is copy mode, as vi's: `hjkl`, `w/b/e`, `0 ^ $`, `H/M/L`,
 `Ctrl+u/d/b/f`, `gg/G` move a cursor back through the scrollback; `/` and
@@ -99,6 +101,14 @@ select, `o` swaps the ends; `y` (or Return) copies the selection, `Y` the
 line, to every attached terminal's clipboard and a new paste buffer; `p`
 pastes the last; `E` opens the whole scrollback in `$EDITOR`; `q` or
 Escape goes back. A session keeps 50 paste buffers (`:pane buffers`).
+
+`Alt+Shift+i` lists every pane with its status: active (focused, shown,
+or written to in the last 10 s) or inactive; running a command (the
+terminal's foreground program, when it is not the shell) or idle; its
+bell, copy mode, workspace, and how long since it wrote. Type to search
+it (`inactive`, `running make`, a title); Enter goes to a pane, Tab ticks
+several and Enter brings them to the focused pane as a deck of stacked
+cards (`Alt+Shift+b` brings even one). `imux panes` prints the same.
 
 `Alt+Shift+f` is a fuzzy finder over the session's panes, every line of
 every terminal's output (scrollback and screen: what its programs wrote
