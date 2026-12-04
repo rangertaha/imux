@@ -45,9 +45,15 @@ you attach again.
 * [README](https://github.com/rangertaha/imux#readme): keys, config,
   Rune API, MCP tools, performance
 
-## Build
+## Install
+
+Download a release's archive for your platform from
+[GitHub releases](https://github.com/rangertaha/imux/releases) (Linux,
+macOS, Windows; the core for FreeBSD) and put its programs on your
+`PATH`, or build from the source:
 
 ```console
+$ cargo install --locked --git https://github.com/rangertaha/imux imux
 $ git clone https://github.com/rangertaha/imux && cd imux
 $ make install        # a release build in ~/.local/bin
 $ make help           # every task

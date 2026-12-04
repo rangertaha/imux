@@ -16,3 +16,6 @@ __pycache__/
 # Editors' swap files.
 *.swp
 *.swo
+
+# Release archives (contrib/release/package.sh).
+/dist/

@@ -1,0 +1,67 @@
+#!/usr/bin/env bash
+# Build imux's programs for one target and pack them for a release.
+#
+#   contrib/release/package.sh [TARGET] [PROGRAM...]
+#
+# TARGET defaults to the host's triple; PROGRAM defaults to every program
+# imux ships. Writes dist/imux-VERSION-TARGET.tar.gz (.zip on Windows) and
+# its .sha256 next to it. NO_BUILD=1 packs what target/TARGET/release
+# already holds. Run from anywhere: it works from the repository's root.
+set -euo pipefail
+
+cd "$(dirname "$0")/../.."
+
+host=$(rustc -vV | sed -n 's/^host: //p')
+target=${1:-$host}
+shift || true
+programs=("$@")
+if [ ${#programs[@]} -eq 0 ]; then
+    programs=(imux imux-dag imux-agents imux-fleet imux-store imux-search imux-mesh)
+fi
+
+version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n 1)
+name="imux-$version-$target"
+
+if [ -z "${NO_BUILD:-}" ]; then
+    packages=()
+    for program in "${programs[@]}"; do packages+=(-p "$program"); done
+    ${CARGO:-cargo} build --release --locked --target "$target" "${packages[@]}"
+fi
+
+exe=""
+case "$target" in *windows*) exe=".exe" ;; esac
+
+stage="dist/$name"
+rm -rf "$stage"
+mkdir -p "$stage"
+for program in "${programs[@]}"; do
+    cp "target/$target/release/$program$exe" "$stage/"
+done
+cp README.md LICENSE-MIT LICENSE-APACHE "$stage/"
+mkdir -p "$stage/contrib"
+cp -R contrib/systemd "$stage/contrib/"
+
+cd dist
+case "$target" in
+*windows*)
+    archive="$name.zip"
+    rm -f "$archive"
+    if command -v 7z > /dev/null; then
+        7z a -tzip -bso0 "$archive" "$name"
+    else
+        zip -qr "$archive" "$name"
+    fi
+    ;;
+*)
+    archive="$name.tar.gz"
+    tar -czf "$archive" "$name"
+    ;;
+esac
+rm -rf "$name"
+
+if command -v sha256sum > /dev/null; then
+    sha256sum "$archive" > "$archive.sha256"
+else
+    shasum -a 256 "$archive" > "$archive.sha256"
+fi
+echo "dist/$archive"
