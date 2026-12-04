@@ -429,6 +429,19 @@ typing where (`⌨ ci → pane 4`). Every request answered is written to
 never what was typed or read. `mesh.peers` lists this node's ID, where
 it listens and its peers.
 
+A pane's streams reach across too, as bytes, on libp2p streams of their
+own:
+
+```sh
+imux-mesh stream laptop -p 3              # what pane 3 there writes, here
+imux open -- imux-mesh stream laptop -p 3 # ...in a pane of its own
+echo 'make test' | imux-mesh stream ci -p 4 input   # typed into it
+imux-mesh stream laptop events            # its title, bell, exit as JSON
+```
+
+`output` and `events` are a viewer's; `input` an operator's (a narrowed
+one's only into its own panes), held to its `typing` rate.
+
 ## Agents: imux-agents
 
 `imux-agents` (`crates/imux-agents`) runs AI agent CLIs in panes, each in

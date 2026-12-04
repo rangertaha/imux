@@ -8,7 +8,7 @@
 //! node, with at most the caller's role). `imux-mesh id` prints this
 //! machine's peer ID, the key made when there is none.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::mpsc as std_mpsc;
 use std::time::{Duration, Instant};
@@ -16,7 +16,7 @@ use std::time::{Duration, Instant};
 use clap::{Parser, Subcommand};
 use imux_kernel::client::{Session, imux_program};
 use imux_kernel::{FromKernel, Role, ToKernel};
-use imux_mesh::{Ask, Audit, Config, Local, Node, config};
+use imux_mesh::{Ask, Audit, Config, Here, Local, Node, config};
 use serde_json::{Value, json};
 use tokio::sync::{mpsc, oneshot};
 
@@ -45,6 +45,92 @@ enum Command {
     /// Print this node's peer ID (its key made when there is none), to
     /// put in other nodes' allow lists
     Id,
+    /// Connect stdin and stdout to a pane's stream on another node:
+    /// `output` (what its program writes), `events`, or `input` (an
+    /// operator's: stdin typed into it)
+    Stream {
+        /// The node: a peer's name in mesh.toml
+        node: String,
+        /// The stream
+        #[arg(default_value = "output", value_parser = ["output", "events", "input"])]
+        kind: String,
+        /// The pane, by number [default: the focused one]
+        #[arg(short = 'p', long)]
+        pane: Option<u64>,
+    },
+}
+
+/// `imux-mesh stream`: a node of its own for the while, with this
+/// machine's key, listening on nothing.
+fn stream(
+    cli: &Cli,
+    path: &Path,
+    node: String,
+    kind: String,
+    pane: Option<u64>,
+) -> Result<(), String> {
+    use futures::{AsyncReadExt as _, AsyncWriteExt as _};
+    use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+    let key = config::key(&key_path(cli)?)?;
+    let mut config =
+        Config::load(path)?.ok_or_else(|| format!("the mesh is off: no {}", path.display()))?;
+    config.listen.clear();
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()
+        .map_err(|err| err.to_string())?;
+    runtime.block_on(async {
+        let (local, _unused) = mpsc::channel(1);
+        let started = Node::start(config, key, Here::default(), local, Audit::open(None)?).await?;
+        let (reply, opened) = oneshot::channel();
+        let input = kind == "input";
+        started
+            .asks
+            .send(Ask::Open {
+                node,
+                kind,
+                pane,
+                reply,
+            })
+            .await
+            .map_err(|_| "the node stopped".to_owned())?;
+        let mut stream = opened.await.map_err(|_| "the node stopped".to_owned())??;
+        let mut buffer = vec![0; 16 * 1024];
+        if input {
+            let mut stdin = tokio::io::stdin();
+            loop {
+                let read = stdin
+                    .read(&mut buffer)
+                    .await
+                    .map_err(|err| err.to_string())?;
+                if read == 0 {
+                    break;
+                }
+                stream
+                    .write_all(&buffer[..read])
+                    .await
+                    .map_err(|err| err.to_string())?;
+            }
+            stream.close().await.map_err(|err| err.to_string())
+        } else {
+            let mut stdout = tokio::io::stdout();
+            loop {
+                let read = stream
+                    .read(&mut buffer)
+                    .await
+                    .map_err(|err| err.to_string())?;
+                if read == 0 {
+                    return Ok(());
+                }
+                stdout
+                    .write_all(&buffer[..read])
+                    .await
+                    .map_err(|err| err.to_string())?;
+                stdout.flush().await.map_err(|err| err.to_string())?;
+            }
+        }
+    })
 }
 
 fn key_path(cli: &Cli) -> Result<PathBuf, String> {
@@ -206,6 +292,9 @@ fn run(cli: &Cli) -> Result<(), String> {
         .clone()
         .or_else(config::default_path)
         .ok_or_else(|| "neither XDG_CONFIG_HOME nor HOME is set".to_owned())?;
+    if let Some(Command::Stream { node, kind, pane }) = &cli.command {
+        return stream(cli, &path, node.clone(), kind.clone(), *pane);
+    }
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
         .enable_all()
@@ -221,8 +310,11 @@ fn run(cli: &Cli) -> Result<(), String> {
     let (node, off) = match Config::load(&path)? {
         Some(config) => {
             let audit = Audit::open(imux_mesh::node::audit_path().as_deref())?;
-            let started =
-                runtime.block_on(Node::start(config, key, &session.name, to_session, audit))?;
+            let here = Here {
+                session: session.name.clone(),
+                imux: Some(imux.clone()),
+            };
+            let started = runtime.block_on(Node::start(config, key, here, to_session, audit))?;
             for addr in &started.listening {
                 eprintln!("imux-mesh: {id} listening on {addr}");
             }

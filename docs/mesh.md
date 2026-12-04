@@ -1,7 +1,7 @@
 # The mesh: design and threat model
 
-Status: steps 1 and 2 (but pane streams) of the build order below are
-built (`crates/imux-mesh`); the rest is design. The mesh (`imux-mesh`, use cases U3, U6,
+Status: steps 1 and 2 of the build order below are built
+(`crates/imux-mesh`); the rest is design. The mesh (`imux-mesh`, use cases U3, U6,
 U9) connects imux sessions on many machines over libp2p, so a client on
 one machine can list, read, type into, open and close panes on hundreds
 of others, and an orchestrator (`imux-dag`, an agent) can run work across
@@ -196,13 +196,19 @@ them unchanged. The reserved `fleet.*` namespace stays the fleet's.
    as Protobuf (`wire.rs`), framed by length, at most 1 MiB (answers
    32 MiB).
 2. Operator methods, narrowing (`sessions`, `open`), rate limits; pane
-   streams. **Built**, but streams: `sessions` makes a peer a viewer
+   streams. **Built**: `sessions` makes a peer a viewer
    outside the sessions named; `open` lets it open panes with the
    programs named (argv[0] as written, no `env`, terminals only), type
    into, close and focus only the panes it opened (forgotten when they
    close), and call anything else as a viewer. Typing has a rate of its
    own (`typing`, bytes a second), and the bar shows who types where
-   (T9).
+   (T9). Streams (`imux-mesh stream NODE [-p PANE] output|events|input`)
+   travel on `/imux/mesh/stream/0`: a header (a request, checked by the
+   guard as reading the pane, or as typing into it for `input`), then
+   bytes as they are, piped to the pane's own stream on the node that
+   owns it; `input` is held to the peer's typing rate. The command is a
+   node of its own for the while, with the machine's key, listening on
+   nothing.
 3. Kademlia, bootstrap, relays and DCUtR; then mDNS; pnet.
 4. Gossipsub events and signed fleet-wide messages (U6), revocations.
 5. A tree view of hundreds of nodes; the fleet's `via = "mesh"`.

@@ -7,7 +7,8 @@ use std::collections::HashMap;
 use std::fs::File;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::process::Stdio;
+use std::time::{Duration, Instant};
 
 use futures::StreamExt as _;
 use futures::stream::FuturesUnordered;
@@ -51,6 +52,18 @@ pub enum Ask {
         request: Request,
         /// Where the answer goes.
         reply: oneshot::Sender<Answer>,
+    },
+    /// Open stream `kind` (`output`, `events`, `input`) of pane `pane`
+    /// (the focused one, when none) on node `node`.
+    Open {
+        /// The node.
+        node: String,
+        /// The stream.
+        kind: String,
+        /// The pane.
+        pane: Option<u64>,
+        /// Where the stream goes, open, or why not.
+        reply: oneshot::Sender<Result<libp2p::Stream, String>>,
     },
     /// Pane `pane` closed: no peer's any longer.
     Closed {
@@ -132,7 +145,21 @@ struct Behaviour {
     allowed: allow_block_list::Behaviour<allow_block_list::AllowedPeers>,
     limits: connection_limits::Behaviour,
     calls: request_response::Behaviour<Codec>,
+    streams: libp2p_stream::Behaviour,
 }
+
+/// The session a node is part of.
+#[derive(Debug, Clone, Default)]
+pub struct Here {
+    /// Its name.
+    pub session: String,
+    /// The imux program its panes' streams are read and written with:
+    /// none, peers' streams are refused.
+    pub imux: Option<PathBuf>,
+}
+
+/// A stream a peer asked for, its header read.
+type StreamAsked = (PeerId, Request, libp2p::Stream);
 
 /// Milliseconds since the Unix epoch.
 #[must_use]
@@ -178,6 +205,9 @@ pub struct Node {
     audit: Audit,
     waiting: HashMap<OutboundRequestId, oneshot::Sender<Answer>>,
     answering: FuturesUnordered<Answering>,
+    here: Here,
+    control: libp2p_stream::Control,
+    headers: (mpsc::Sender<StreamAsked>, mpsc::Receiver<StreamAsked>),
 }
 
 /// What [`Node::start`] gives: where to ask it, where it listens.
@@ -192,13 +222,13 @@ pub struct Started {
 }
 
 impl Node {
-    /// Starts a node of `config` with `key`, for session `session`, on the current Tokio
+    /// Starts a node of `config` with `key`, for the session `here`, on the current Tokio
     /// runtime: it runs until every [`Started::asks`] is dropped. The
     /// session's methods are asked of `local`.
     pub async fn start(
         config: Config,
         key: Keypair,
-        session: &str,
+        here: Here,
         local: mpsc::Sender<Local>,
         audit: Audit,
     ) -> Result<Started, String> {
@@ -226,6 +256,7 @@ impl Node {
                         .with_request_timeout(Duration::from_secs(30))
                         .with_max_concurrent_streams(64),
                 ),
+                streams: libp2p_stream::Behaviour::new(),
             })
             .map_err(|err| format!("the swarm: {err}"))?
             .with_swarm_config(|swarm| swarm.with_idle_connection_timeout(Duration::from_secs(60)))
@@ -255,16 +286,23 @@ impl Node {
         }
         let id = *swarm.local_peer_id();
         let (asks, asked) = mpsc::channel(256);
+        let mut control = swarm.behaviour().streams.new_control();
+        let incoming = control
+            .accept(wire::STREAM)
+            .map_err(|err| format!("streams: {err}"))?;
         let node = Self {
             swarm,
-            guard: Guard::new(&config, session),
+            guard: Guard::new(&config, &here.session),
+            here,
+            control,
+            headers: mpsc::channel(64),
             config,
             local,
             audit,
             waiting: HashMap::new(),
             answering: FuturesUnordered::new(),
         };
-        tokio::spawn(node.run(asked));
+        tokio::spawn(node.run(asked, incoming));
         Ok(Started {
             asks,
             id,
@@ -272,9 +310,30 @@ impl Node {
         })
     }
 
-    async fn run(mut self, mut asked: mpsc::Receiver<Ask>) {
+    async fn run(
+        mut self,
+        mut asked: mpsc::Receiver<Ask>,
+        mut incoming: libp2p_stream::IncomingStreams,
+    ) {
         loop {
             tokio::select! {
+                Some((peer, mut stream)) = incoming.next() => {
+                    // Its header, read aside: a peer slow to say it
+                    // holds up nothing else, and is dropped.
+                    let headers = self.headers.0.clone();
+                    tokio::spawn(async move {
+                        let header = tokio::time::timeout(
+                            Duration::from_secs(10),
+                            wire::receive::<_, Request>(&mut stream, wire::MOST_REQUEST),
+                        );
+                        if let Ok(Ok(request)) = header.await {
+                            let _ = headers.send((peer, request, stream)).await;
+                        }
+                    });
+                }
+                Some((peer, request, stream)) = self.headers.1.recv() => {
+                    self.stream_asked(peer, &request, stream);
+                }
                 event = self.swarm.select_next_some() => self.event(event),
                 ask = asked.recv() => match ask {
                     Some(ask) => self.ask(ask),
@@ -348,6 +407,39 @@ impl Node {
                 reply,
             } => self.send(&node, request, reply),
             Ask::Closed { pane } => self.guard.closed(pane),
+            Ask::Open {
+                node,
+                kind,
+                pane,
+                reply,
+            } => {
+                let Some((_, peer)) = self.config.peer(&node) else {
+                    let _ = reply.send(Err(format!("{node}: no such peer in mesh.toml")));
+                    return;
+                };
+                let (peer, mut control) = (peer.id, self.control.clone());
+                let header = request(&kind, &json!({ "pane": pane }), None);
+                tokio::spawn(async move {
+                    let opened = async {
+                        let mut stream = control
+                            .open_stream(peer, wire::STREAM)
+                            .await
+                            .map_err(|err| format!("{node}: {err}"))?;
+                        wire::send(&mut stream, &header)
+                            .await
+                            .map_err(|err| format!("{node}: {err}"))?;
+                        let answer: Response = wire::receive(&mut stream, wire::MOST_REQUEST)
+                            .await
+                            .map_err(|err| format!("{node}: {err}"))?;
+                        if answer.ok {
+                            Ok(stream)
+                        } else {
+                            Err(answer.result)
+                        }
+                    };
+                    let _ = reply.send(opened.await);
+                });
+            }
             Ask::Peers { reply } => {
                 let peers: Vec<Value> = self
                     .config
@@ -432,6 +524,88 @@ impl Node {
         }
     }
 
+    /// A peer asked for a pane's stream: checked as reading the pane
+    /// (`output`, `events`) or typing into it (`input`, an operator's,
+    /// at its typing rate), then piped to the session's.
+    fn stream_asked(&mut self, peer: PeerId, request: &Request, mut stream: libp2p::Stream) {
+        let params: Value = serde_json::from_str(&request.params).unwrap_or(Value::Null);
+        let pane = params.get("pane").and_then(Value::as_u64);
+        let mut entry = json!({
+            "at_ms": now_ms(),
+            "peer": self.guard.name(&peer).unwrap_or("?"),
+            "id": peer.to_string(),
+            "method": format!("stream {}", request.method),
+            "pane": pane,
+        });
+        let kind = request.method.clone();
+        let checked = match kind.as_str() {
+            "output" | "events" => Ok("pane.read"),
+            "input" => Ok("pane.type"),
+            other => Err(format!("{other}: not a stream (output, events, input)")),
+        }
+        .and_then(|method| {
+            let checked = Request {
+                method: method.to_owned(),
+                ..request.clone()
+            };
+            self.guard.check(&peer, &checked, &params, now_ms())
+        })
+        .and_then(|lets| {
+            if kind == "input" && lets.role < Role::Operator {
+                Err("input needs the operator role".to_owned())
+            } else {
+                Ok(lets)
+            }
+        })
+        .and_then(|lets| {
+            self.here
+                .imux
+                .clone()
+                .map(|imux| (lets, imux))
+                .ok_or_else(|| "streams are off on this node".to_owned())
+        });
+        match checked {
+            Err(why) => {
+                entry["status"] = format!("refused: {why}").into();
+                self.audited(entry);
+                tokio::spawn(async move {
+                    let _ = wire::send(
+                        &mut stream,
+                        &Response {
+                            ok: false,
+                            result: why,
+                        },
+                    )
+                    .await;
+                    let _ = futures::AsyncWriteExt::close(&mut stream).await;
+                });
+            }
+            Ok((lets, imux)) => {
+                entry["status"] = "ok".into();
+                entry["role"] = lets.role.name().into();
+                self.audited(entry);
+                if lets.typed {
+                    let _ = self.local.try_send(Local::Typed {
+                        peer: lets.peer,
+                        pane: pane.map_or(Value::Null, Value::from),
+                    });
+                }
+                let typing = self
+                    .config
+                    .peers
+                    .values()
+                    .find(|known| known.id == peer)
+                    .map_or(crate::config::TYPING, |known| known.typing);
+                let session = self.here.session.clone();
+                tokio::spawn(async move {
+                    if let Err(err) = pipe(&imux, &session, pane, &kind, typing, stream).await {
+                        eprintln!("imux-mesh: a peer's {kind} stream: {err}");
+                    }
+                });
+            }
+        }
+    }
+
     /// A peer's request: checked, then made of the session.
     fn request(&mut self, peer: PeerId, request: &Request, channel: ResponseChannel<Response>) {
         let params: Value = if request.params.is_empty() {
@@ -487,6 +661,96 @@ impl Node {
             (answer, channel, asked)
         }));
     }
+}
+
+/// Pipes pane `pane`'s stream `kind` of session `session` and a peer's
+/// `stream`, through `imux stream`: output and events to the peer; input
+/// from it, at `typing` bytes a second at most.
+async fn pipe(
+    imux: &Path,
+    session: &str,
+    pane: Option<u64>,
+    kind: &str,
+    typing: f64,
+    mut stream: libp2p::Stream,
+) -> Result<(), String> {
+    use futures::{AsyncReadExt as _, AsyncWriteExt as _};
+    use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+    let mut command = tokio::process::Command::new(imux);
+    command.args(["stream", "-t", session]);
+    if let Some(pane) = pane {
+        command.args(["-p", &pane.to_string()]);
+    }
+    let input = kind == "input";
+    if input {
+        command.arg("--send");
+    }
+    command
+        .arg(kind)
+        .stdin(if input { Stdio::piped() } else { Stdio::null() })
+        .stdout(if input { Stdio::null() } else { Stdio::piped() })
+        .kill_on_drop(true);
+    let mut child = command
+        .spawn()
+        .map_err(|err| format!("{}: {err}", imux.display()))?;
+    wire::send(
+        &mut stream,
+        &Response {
+            ok: true,
+            result: "{}".to_owned(),
+        },
+    )
+    .await
+    .map_err(|err| err.to_string())?;
+    let mut buffer = vec![0; 16 * 1024];
+    if input {
+        let mut to = child.stdin.take().ok_or("no way into the stream")?;
+        // An allowance of bytes, refilled at `typing` a second, to sixteen
+        // seconds' worth.
+        let (most, mut allowance, mut at) = (typing * 16.0, typing * 16.0, Instant::now());
+        loop {
+            let read = stream
+                .read(&mut buffer)
+                .await
+                .map_err(|err| err.to_string())?;
+            if read == 0 {
+                break;
+            }
+            #[expect(clippy::cast_precision_loss, reason = "a length")]
+            let bytes = read as f64;
+            allowance = (allowance + at.elapsed().as_secs_f64() * typing).min(most);
+            at = Instant::now();
+            if allowance < bytes {
+                tokio::time::sleep(Duration::from_secs_f64((bytes - allowance) / typing)).await;
+                allowance = bytes;
+                at = Instant::now();
+            }
+            allowance -= bytes;
+            to.write_all(&buffer[..read])
+                .await
+                .map_err(|err| err.to_string())?;
+        }
+        drop(to);
+        let _ = child.wait().await;
+    } else {
+        let mut from = child.stdout.take().ok_or("no way out of the stream")?;
+        loop {
+            let read = from
+                .read(&mut buffer)
+                .await
+                .map_err(|err| err.to_string())?;
+            if read == 0 {
+                break;
+            }
+            // The peer gone: the pane's stream is let go.
+            stream
+                .write_all(&buffer[..read])
+                .await
+                .map_err(|err| err.to_string())?;
+        }
+        let _ = stream.close().await;
+    }
+    Ok(())
 }
 
 /// The audit log's usual place: `audit.log` in the mesh's state folder.

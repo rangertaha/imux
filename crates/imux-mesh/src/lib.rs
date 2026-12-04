@@ -12,4 +12,4 @@ pub mod node;
 pub mod wire;
 
 pub use config::{Config, Peer};
-pub use node::{Answer, Ask, Audit, Local, Node, Started};
+pub use node::{Answer, Ask, Audit, Here, Local, Node, Started};

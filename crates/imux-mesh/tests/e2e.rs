@@ -3,7 +3,7 @@
 //! the operator types into the other's pane; the viewer reads, and its
 //! typing is refused by the session itself; both are audited.
 #![cfg(unix)]
-#![expect(clippy::unwrap_used, reason = "tests")]
+#![expect(clippy::unwrap_used, clippy::too_many_lines, reason = "tests: one scenario, start to end")]
 
 use std::path::PathBuf;
 use std::process::Command;
@@ -61,6 +61,19 @@ impl Node {
         let out = command.output().unwrap();
         assert!(out.status.success(), "{out:?}");
         String::from_utf8(out.stdout).unwrap().trim().to_owned()
+    }
+
+    /// `imux-mesh stream ARGS`, started.
+    fn stream(&self, args: &[&str]) -> std::process::Child {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_imux-mesh"));
+        command
+            .arg("stream")
+            .args(args)
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped());
+        self.env(&mut command);
+        command.spawn().unwrap()
     }
 
     fn imux(&self, args: &[&str]) -> std::process::Output {
@@ -184,4 +197,70 @@ fn two_sessions_call_each_other_within_their_roles() {
             .unwrap_err()
             .contains("no such peer")
     );
+
+    // Streams: b watches a pane of a's as its program writes.
+    let out = a.imux(&[
+        "open",
+        "-t",
+        a.name,
+        "--",
+        "sh",
+        "-c",
+        "sleep 2; echo streamed-out; sleep 30",
+    ]);
+    let pane = String::from_utf8_lossy(&out.stdout).trim().to_owned();
+    let mut watching = b.stream(&["a", "-p", &pane]);
+    let mut stdout = watching.stdout.take().unwrap();
+    let seen = std::thread::spawn(move || {
+        use std::io::Read as _;
+        let (mut seen, mut buffer) = (Vec::new(), [0; 4096]);
+        while let Ok(read) = stdout.read(&mut buffer) {
+            if read == 0 {
+                break;
+            }
+            seen.extend_from_slice(&buffer[..read]);
+            if String::from_utf8_lossy(&seen).contains("streamed-out") {
+                return true;
+            }
+        }
+        false
+    });
+    let found = (0..100).any(|_| {
+        std::thread::sleep(Duration::from_millis(100));
+        seen.is_finished()
+    });
+    let _ = watching.kill();
+    let _ = watching.wait();
+    assert!(found && seen.join().unwrap(), "b never saw a's pane write");
+
+    // b may not type into a's panes by a stream either.
+    let refused = b.stream(&["a", "input"]).wait_with_output().unwrap();
+    assert!(!refused.status.success());
+    assert!(
+        String::from_utf8_lossy(&refused.stderr).contains("operator"),
+        "{refused:?}"
+    );
+
+    // a, an operator on b, types into b's pane through one.
+    let mut typing = a.stream(&["b", "-p", &pane_b(&b), "input"]);
+    {
+        use std::io::Write as _;
+        let mut stdin = typing.stdin.take().unwrap();
+        stdin.write_all(b"echo via-stream\n").unwrap();
+    }
+    assert!(typing.wait().unwrap().success());
+    b.until(
+        "pane.read",
+        &format!("{{\"pane\":{}}}", pane_b(&b)),
+        |read| {
+            read.as_ref()
+                .is_ok_and(|read| read["text"].as_str().unwrap().contains("\nvia-stream"))
+        },
+    )
+    .unwrap();
+}
+
+/// The first pane of `node`'s session.
+fn pane_b(node: &Node) -> String {
+    node.call("pane.list", "{}").unwrap()[0]["pane"].to_string()
 }

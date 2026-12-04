@@ -10,6 +10,11 @@ use libp2p::StreamProtocol;
 /// The protocol a call is made over.
 pub const PROTOCOL: StreamProtocol = StreamProtocol::new("/imux/mesh/call/0");
 
+/// The protocol a pane's stream is opened over: a [`Request`] naming the
+/// stream (`output`, `events`, `input`) and `{"pane"}`, a [`Response`],
+/// then the stream's bytes as they are.
+pub const STREAM: StreamProtocol = StreamProtocol::new("/imux/mesh/stream/0");
+
 /// The largest request read: a method's parameters are small.
 pub const MOST_REQUEST: usize = 1 << 20;
 /// The largest answer read: a pane's screen and scrollback.
@@ -53,7 +58,8 @@ pub struct Response {
 #[derive(Debug, Clone, Copy, Default)]
 pub struct Codec;
 
-async fn read<T, M>(io: &mut T, most: usize) -> io::Result<M>
+/// Reads one message of at most `most` bytes.
+pub async fn receive<T, M>(io: &mut T, most: usize) -> io::Result<M>
 where
     T: AsyncRead + Unpin + Send,
     M: prost::Message + Default,
@@ -72,7 +78,8 @@ where
     M::decode(bytes.as_slice()).map_err(|err| io::Error::new(io::ErrorKind::InvalidData, err))
 }
 
-async fn write<T, M>(io: &mut T, message: &M) -> io::Result<()>
+/// Writes one message, leaving the stream open.
+pub async fn send<T, M>(io: &mut T, message: &M) -> io::Result<()>
 where
     T: AsyncWrite + Unpin + Send,
     M: prost::Message,
@@ -82,6 +89,16 @@ where
         .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "too long"))?;
     io.write_all(&length.to_be_bytes()).await?;
     io.write_all(&bytes).await?;
+    io.flush().await
+}
+
+/// Writes one message and closes the stream's writing half.
+async fn write<T, M>(io: &mut T, message: &M) -> io::Result<()>
+where
+    T: AsyncWrite + Unpin + Send,
+    M: prost::Message,
+{
+    send(io, message).await?;
     io.close().await
 }
 
@@ -94,14 +111,14 @@ impl libp2p::request_response::Codec for Codec {
     where
         T: AsyncRead + Unpin + Send,
     {
-        read(io, MOST_REQUEST).await
+        receive(io, MOST_REQUEST).await
     }
 
     async fn read_response<T>(&mut self, _: &Self::Protocol, io: &mut T) -> io::Result<Response>
     where
         T: AsyncRead + Unpin + Send,
     {
-        read(io, MOST_RESPONSE).await
+        receive(io, MOST_RESPONSE).await
     }
 
     async fn write_request<T>(
@@ -148,13 +165,15 @@ mod tests {
             write(&mut bytes, &request).await.unwrap();
             let mut back = futures::io::Cursor::new(bytes.into_inner());
             assert_eq!(
-                read::<_, Request>(&mut back, MOST_REQUEST).await.unwrap(),
+                receive::<_, Request>(&mut back, MOST_REQUEST)
+                    .await
+                    .unwrap(),
                 request
             );
 
             // A length past the most is refused before anything is read.
             let mut huge = futures::io::Cursor::new(u32::MAX.to_be_bytes().to_vec());
-            let err = read::<_, Request>(&mut huge, MOST_REQUEST)
+            let err = receive::<_, Request>(&mut huge, MOST_REQUEST)
                 .await
                 .unwrap_err();
             assert_eq!(err.kind(), io::ErrorKind::InvalidData);

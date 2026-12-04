@@ -21,6 +21,14 @@ use tokio::sync::{mpsc, oneshot};
 /// `pane.type` below operator as the real one does.
 type Kept<T> = Arc<Mutex<Vec<T>>>;
 
+/// Session `main`, its streams off (no imux to read them with).
+fn here() -> imux_mesh::Here {
+    imux_mesh::Here {
+        session: "main".into(),
+        imux: None,
+    }
+}
+
 fn session(mut local: mpsc::Receiver<Local>) -> (Kept<Value>, Kept<String>) {
     let audited = Arc::new(Mutex::new(Vec::new()));
     let kept = Arc::clone(&audited);
@@ -64,7 +72,7 @@ async fn caller(key: Keypair, home: &Started) -> mpsc::Sender<Ask> {
     ))
     .unwrap();
     let (local, _) = mpsc::channel(8);
-    Node::start(config, key, "main", local, Audit::open(None).unwrap())
+    Node::start(config, key, here(), local, Audit::open(None).unwrap())
         .await
         .unwrap()
         .asks
@@ -129,7 +137,7 @@ async fn hostile_peers_get_nothing_they_may_not_have() {
     let home = Node::start(
         config,
         Keypair::generate_ed25519(),
-        "main",
+        here(),
         local,
         Audit::open(Some(&log)).unwrap(),
     )
@@ -232,6 +240,26 @@ async fn hostile_peers_get_nothing_they_may_not_have() {
     // A stranger's connection is closed before it can ask anything.
     let nobody = caller(stranger, &home).await;
     assert!(call(&nobody, "pane.list", json!({}), None).await.is_err());
+
+    // Streams: a stranger's never opens; on a node without them, none do.
+    let open = |node: mpsc::Sender<Ask>| async move {
+        let (reply, opened) = oneshot::channel();
+        let ask = Ask::Open {
+            node: "home".into(),
+            kind: "output".into(),
+            pane: Some(1),
+            reply,
+        };
+        node.send(ask).await.unwrap();
+        opened.await.unwrap().map(|_| ())
+    };
+    assert!(open(nobody.clone()).await.is_err());
+    assert!(
+        open(dash.clone())
+            .await
+            .unwrap_err()
+            .contains("streams are off")
+    );
 
     // A flood: cut to the peer's rate, the others not slowed.
     let noisy = caller(flooder, &home).await;
