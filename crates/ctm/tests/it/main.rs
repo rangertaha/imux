@@ -32,3 +32,4 @@ mod shape;
 mod support;
 mod timemode;
 mod tree;
+mod views;

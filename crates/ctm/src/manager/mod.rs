@@ -25,6 +25,9 @@ mod layouts;
 mod messages;
 mod predict;
 mod run;
+mod view;
+
+pub use view::View;
 
 use std::collections::{BTreeMap, HashMap};
 

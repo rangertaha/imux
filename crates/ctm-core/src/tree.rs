@@ -506,6 +506,34 @@ impl Tree {
         self.next_pane = self.next_pane.max(other.next_pane);
     }
 
+    /// Takes pane `pane` out of the tree, wherever it is (tiled or
+    /// floating), and tidies: what a pane closed elsewhere leaves. Whether
+    /// it was there.
+    pub fn forget_pane(&mut self, pane: PaneId) -> bool {
+        let mut found = false;
+        if let Some(leaf) = self.leaf(pane) {
+            self.remove_node(leaf);
+            found = true;
+        }
+        for ws in self.workspaces.values_mut() {
+            let before = ws.floating.len();
+            ws.floating.retain(|float| float.pane != pane);
+            if ws.float_focus == Some(pane) {
+                ws.float_focus = None;
+            }
+            found |= ws.floating.len() != before;
+        }
+        if found {
+            self.tidy();
+        }
+        found
+    }
+
+    /// Gives out pane numbers past `n`: when panes come from elsewhere.
+    pub fn number_past(&mut self, n: u32) {
+        self.next_pane = self.next_pane.max(n.saturating_add(1));
+    }
+
     /// How many workspaces there are: numbered 1 to this.
     pub const WORKSPACES: u16 = 10;
 

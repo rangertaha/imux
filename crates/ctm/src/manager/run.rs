@@ -570,7 +570,7 @@ impl<A: App> Manager<A> {
     /// Puts pane `id`, made but not yet placed, where a new pane goes,
     /// unless that leaves a pane below its minimum on the screen as last
     /// drawn: then it is dropped and refused. Whether it was placed.
-    fn insert_or_refuse(&mut self, id: PaneId) -> bool {
+    pub(super) fn insert_or_refuse(&mut self, id: PaneId) -> bool {
         let before = self.tree.clone();
         // From inside a locked group: beside it, never into it.
         match self.tree.focused_lock() {
