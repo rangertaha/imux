@@ -25,5 +25,10 @@ needs = ["smoke"]
 approve = "Deploy to production?"
 ```
 
+<div class="cast" data-src="../casts/approve.cast"></div>
+
+`examples/dag/approve.toml`: the deployment waits in a pane of its own
+until `y`.
+
 Read more: `examples/dag/approve.toml`,
 [README: DAG orchestration](https://github.com/rangertaha/imux#dag-orchestration-imux-dag).

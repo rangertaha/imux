@@ -16,7 +16,7 @@ voice and posts it, linking the repository.
 | 2 | Sessions that outlive you | detach, `imux ls`, attach from another terminal | (to record: `sessions`) | 0:45 |
 | 3 | A plan of tasks (U1) | `imux-dag examples/dag/demo.toml`: cards filling in | `dag` | 1:15 |
 | 4 | Streams (U2) | a pane's output filtered by another | `streams` | 1:00 |
-| 5 | Approval (U7) | a rollout stopping at "Deploy to production?" | (to record: `approve`) | 0:45 |
+| 5 | Approval (U7) | a rollout stopping at "Deploy to production?" | `approve` | 0:45 |
 | 6 | Agents in panes (U4) | Claude spawning two agents; one waits for you | (to record by hand: needs an agent CLI) | 2:00 |
 | 7 | A fleet (U3, U5, U8) | `:fleet run tag:web uptime` as cards | (to record: needs hosts) | 1:30 |
 | 8 | The mesh (U3, U6, U9) | `:mesh` tree, a remote pane streamed, `mesh.say` | (to record: two sessions, as the e2e test) | 2:00 |
@@ -60,8 +60,8 @@ voice and posts it, linking the repository.
 ## Making it
 
 - The recordings marked "to record" become scenarios in `record.py` as
-  they can run unattended (`sessions`, `approve`, `mesh` with two local
-  sessions, `pki`); agents and real hosts are recorded by hand.
+  they can run unattended (`sessions`, `mesh` with two local sessions,
+  `pki`); agents and real hosts are recorded by hand.
 - Captures: play each cast at 100×28 in a clean terminal (asciinema-player
   or `agg` to a GIF), or record the screen while `record.py` runs.
 - Text on screen, in the scene's corner: the use case's number and name,

@@ -98,7 +98,12 @@ def streams():
     keys("M-h", "C-c", pause=1.0)
 
 
-SCENARIOS = {"tiling": tiling, "dag": dag, "streams": streams}
+def approve():
+    type_line("imux-dag examples/dag/approve.toml", 3.0)
+    keys("y", pause=4.0)       # in the pane that asks
+
+
+SCENARIOS = {"tiling": tiling, "dag": dag, "streams": streams, "approve": approve}
 
 
 def record(name):
