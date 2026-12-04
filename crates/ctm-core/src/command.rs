@@ -183,6 +183,9 @@ pub enum Command {
     /// `cards`: every pane as a card in a carousel over the screen, to
     /// turn with ← → (h l) and go to with Enter.
     Cards,
+    /// `explore`: the files under the focused pane's directory, as a tree,
+    /// a path picked typed into the pane (`:Ex`, as Neovim's).
+    Explore,
     /// `a; b`: commands run one after another, as i3 chains them
     /// (`layout tabbed; mode "default"`). A `;` inside double quotes is
     /// the command's own.
@@ -384,6 +387,7 @@ fn parse(words: &[&str]) -> Option<Command> {
         }),
         ["map"] => Command::Map,
         ["cards"] => Command::Cards,
+        ["explore" | "Explore" | "Ex" | "Explorer" | "Lexplore" | "Lex"] => Command::Explore,
         ["settings"] => Command::Settings,
         ["stats"] => Command::Stats,
         ["metrics"] => Command::Metrics,
@@ -486,6 +490,7 @@ impl fmt::Display for Command {
             Self::Picker(tab) => write!(f, "picker {}", tab.word()),
             Self::Map => f.write_str("map"),
             Self::Cards => f.write_str("cards"),
+            Self::Explore => f.write_str("explore"),
             Self::Settings => f.write_str("settings"),
             Self::Help => f.write_str("help"),
             Self::Stats => f.write_str("stats"),
@@ -568,6 +573,7 @@ impl Command {
             | Self::Exit
             | Self::Nop
             | Self::Cards
+            | Self::Explore
             | Self::Chain(_) => "command",
         }
     }
@@ -632,6 +638,7 @@ mod tests {
         "picker commands",
         "map",
         "cards",
+        "explore",
         "settings",
         "help",
         "stats",

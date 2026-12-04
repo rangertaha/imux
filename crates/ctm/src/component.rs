@@ -651,6 +651,12 @@ pub trait Component<A: App = NoApp> {
         let _ = text;
     }
 
+    /// The directory it works in (a terminal's program's): where the
+    /// explorer opens. None by default.
+    fn cwd(&self) -> Option<std::path::PathBuf> {
+        None
+    }
+
     /// Takes `mouse` inside its focused pane, its column and row from the
     /// pane's inside top-left, before ctm: whether it took it (a terminal
     /// whose program asked for the mouse). Not asked with Shift held,

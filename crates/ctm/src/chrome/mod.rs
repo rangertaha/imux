@@ -16,6 +16,7 @@ pub(crate) mod cards;
 pub(crate) mod chooser;
 pub(crate) mod cmdline;
 pub(crate) mod colours;
+pub(crate) mod explorer;
 pub(crate) mod frame;
 pub(crate) mod fuzzy;
 pub(crate) mod help;
@@ -49,6 +50,10 @@ pub(crate) enum Flow {
     Run(Command),
     /// It closes, and the pane gets the focus.
     Focus(PaneId),
+    /// It closes, the pane gets the focus, and the text is pasted into it
+    /// as a terminal's paste is (the explorer's path, typed for the
+    /// shell).
+    Paste(PaneId, String),
     /// It closes, and the key goes on as if it had not been open: a card
     /// nothing needs.
     Pass,

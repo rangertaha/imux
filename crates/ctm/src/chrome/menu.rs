@@ -155,6 +155,7 @@ impl Menu {
         }
         list.push(run("Map", Command::Map));
         list.push(run("Cards", Command::Cards));
+        list.push(run("Explorer", Command::Explore));
         // Every mode, as the bar's chip names them: the active pane's own
         // (TERM, SCROLL), then COMMAND, and under it the session's binding
         // modes (MOVE, RESIZE, the config's and extensions' own); the one

@@ -769,7 +769,7 @@ impl Terminal {
     }
 
     /// The directory the program is in now, as the system tells.
-    fn cwd(&self) -> Option<PathBuf> {
+    fn program_cwd(&self) -> Option<PathBuf> {
         let pid = self.pid?;
         if cfg!(target_os = "linux") {
             return crate::shell::cwd_of(pid);
@@ -1344,6 +1344,10 @@ impl Component for Terminal {
         }
     }
 
+    fn cwd(&self) -> Option<PathBuf> {
+        self.program_cwd()
+    }
+
     fn paste(&mut self, text: &str) {
         let bracketed = self.shared.parser().screen().bracketed_paste();
         let mut bytes = Vec::with_capacity(text.len() + 12);
@@ -1587,7 +1591,7 @@ impl Component for Terminal {
             "exit_code": *self.shared.code.lock().unwrap_or_else(PoisonError::into_inner),
             "hold": self.spawn.hold,
             "copy_mode": self.scrolling,
-            "cwd": self.cwd().map(|cwd| cwd.display().to_string()),
+            "cwd": self.program_cwd().map(|cwd| cwd.display().to_string()),
             "scrollback": lines,
         }))
     }
@@ -1607,7 +1611,7 @@ impl Component for Terminal {
         let mut spawn = self.spawn.clone();
         // A pane brought back from a saved layout starts at once.
         spawn.gate = false;
-        if let Some(cwd) = self.cwd() {
+        if let Some(cwd) = self.program_cwd() {
             spawn.cwd = Some(cwd);
         }
         spawn.to_saved()

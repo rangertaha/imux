@@ -337,3 +337,58 @@ fn the_cards_show_every_pane_in_a_carousel_turned_by_h_and_l() {
     assert!(!m.overlay_open());
     assert_ne!(m.tree().focused(), first);
 }
+
+#[test]
+fn the_explorer_shows_a_tree_and_offers_a_files_path_to_insert() {
+    let root = std::env::temp_dir().join(format!("ctm-explorer-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(root.join("src/core")).unwrap_or_else(|err| panic!("{err}"));
+    for file in [
+        "README.md",
+        "src/main.rs",
+        "src/core/util.rs",
+        "my notes.txt",
+    ] {
+        std::fs::write(root.join(file), "").unwrap_or_else(|err| panic!("{err}"));
+    }
+    let mut m = manager();
+    press(&mut m, "$mod+Return");
+    m.explore(root.clone());
+    let shown = screen(&mut m, 100, 30);
+    // Folders first, then files, a guide before each.
+    let src = shown.find("├─▸ src").unwrap_or_else(|| panic!("{shown}"));
+    let readme = shown.find("README.md").unwrap_or_else(|| panic!("{shown}"));
+    assert!(src < readme, "{shown}");
+    // Down to src, open it: its folder and file under it.
+    press(&mut m, "j l");
+    let shown = screen(&mut m, 100, 30);
+    assert!(
+        shown.contains("▾ src") && shown.contains("main.rs") && shown.contains("▸ core"),
+        "{shown}"
+    );
+    // A filter: util, found under src/core.
+    press(&mut m, "slash");
+    type_in(&mut m, "util");
+    press(&mut m, "Return");
+    let shown = screen(&mut m, 100, 30);
+    assert!(shown.contains("src/core/util.rs"), "{shown}");
+    // Enter on it: what to insert, each form of its path.
+    press(&mut m, "Return");
+    let shown = screen(&mut m, 100, 30);
+    assert!(shown.contains("Insert into the terminal"), "{shown}");
+    assert!(
+        shown.contains("1. BASENAME: util") && shown.contains("3. FILENAME: util.rs"),
+        "{shown}"
+    );
+    assert!(
+        shown.contains(&format!(
+            "4. PATH: {}",
+            root.join("src/core/util.rs").display()
+        )),
+        "{shown}"
+    );
+    // 3: the filename typed into the pane, the explorer gone.
+    press(&mut m, "3");
+    assert!(!m.overlay_open());
+    let _ = std::fs::remove_dir_all(&root);
+}

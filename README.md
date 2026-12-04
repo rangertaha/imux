@@ -105,6 +105,7 @@ are i3's:
 | `Alt+Shift+w`          | tabs at the left; `layout tabbed top\|left\|bottom\|right` (or the pane menu's Layout › Tabbed) puts them on any side |
 | `Alt+x`                | stacked cards: one open, the rest's titles above and below |
 | `Alt+z`                | a carousel: one open in the middle, the rest's titles at its sides; `Alt+h/l` turns it |
+| `Alt+\`, `:Ex`         | the explorer: the files under the pane's directory as a tree (as snacks.nvim's); `j`/`k`, `l` opens, `h` closes, `-` goes up, `/` filters; Enter on a file offers its name, its path (from here, from home), its URI, typed into the terminal |
 | ``Alt+` ``             | the cards: every pane, every workspace's, as a card in a carousel over the whole screen; `←`/`→` (`h`/`l`) turn it, Enter goes there |
 | `Alt+f`                | fullscreen                                  |
 | `Alt+1`…`Alt+0`        | workspace 1…10                              |

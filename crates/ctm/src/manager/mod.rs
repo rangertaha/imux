@@ -1487,6 +1487,13 @@ impl<A: App> Manager<A> {
                 overlay.closed(self);
                 self.tree.set_focus(pane);
             }
+            Flow::Paste(pane, text) => {
+                overlay.closed(self);
+                self.tree.set_focus(pane);
+                if let Some(pane) = self.panes.get_mut(&pane) {
+                    pane.instance.paste(&text);
+                }
+            }
         }
         self.after();
     }
@@ -2411,6 +2418,24 @@ impl<A: App> Manager<A> {
             .filter(|pane| self.panes.contains_key(pane))
             .collect();
         self.tree.gather(&panes)
+    }
+
+    /// The directory pane `id` works in, as its component tells.
+    #[must_use]
+    pub fn pane_cwd(&self, id: PaneId) -> Option<std::path::PathBuf> {
+        self.panes.get(&id).and_then(|pane| pane.instance.cwd())
+    }
+
+    /// Opens the explorer at `root`, for the focused pane: what
+    /// `explore` does at the pane's directory.
+    pub fn explore(&mut self, root: std::path::PathBuf) {
+        let target = self.tree.focused();
+        let cwd = target
+            .and_then(|id| self.pane_cwd(id))
+            .unwrap_or_else(|| root.clone());
+        self.overlay = Some(Box::new(crate::chrome::explorer::Explorer::new(
+            root, cwd, target,
+        )));
     }
 
     /// The command line's history, the oldest first.
