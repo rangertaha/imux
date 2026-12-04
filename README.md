@@ -211,8 +211,9 @@ else in its directory, in a pane of its own. The leader's panel (Space, or `$mod
 slides up from the foot, the same on every pane.
 
 The `MENU` at the bar's right end opens the workspace menu: the
-workspaces, and MODES: TERM, SCROLL (the active pane's own) and
-COMMAND, with MOVE, RESIZE and the config's own modes under it (the
+workspaces, and MODES: every mode with the key that enters it, the
+active pane's own (TERM, SCROLL), COMMAND (`$mod+:`), MOVE (`$mod+m`),
+RESIZE (`$mod+r`), TREE (`$mod+t`) and the config's own modes (the
 status line reads `COMMAND › RESIZE` in one); the one on is marked; and
 SESSION: Detach, and Kill session, which ends every program in it (as
 `imux kill -t NAME` does from outside). The pane's `MENU` menu

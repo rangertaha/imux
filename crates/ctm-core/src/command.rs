@@ -261,8 +261,6 @@ pub enum Command {
     WorkspaceMenu,
     /// `close workspace`: closes every pane of the workspace showing.
     CloseWorkspace,
-    /// `timeline mode`: TIMELINE mode, a time range set live (`t`).
-    TimelineMode,
     /// `tab next` / `tab previous`: the next or the previous tab of the
     /// nearest tabbed container (`gt` `gT`).
     Tab(bool),
@@ -525,7 +523,6 @@ fn parse(words: &[&str]) -> Option<Command> {
         ["menu"] => Command::Menu,
         ["menu", "workspace"] => Command::WorkspaceMenu,
         ["close", "workspace"] => Command::CloseWorkspace,
-        ["timeline", "mode"] => Command::TimelineMode,
         ["tab", "next"] => Command::Tab(true),
         ["tab", "previous"] => Command::Tab(false),
         ["statusbar"] => Command::StatusBar,
@@ -657,7 +654,6 @@ impl fmt::Display for Command {
             Self::Menu => f.write_str("menu"),
             Self::WorkspaceMenu => f.write_str("menu workspace"),
             Self::CloseWorkspace => f.write_str("close workspace"),
-            Self::TimelineMode => f.write_str("timeline mode"),
             Self::Tab(true) => f.write_str("tab next"),
             Self::Tab(false) => f.write_str("tab previous"),
             Self::StatusBar => f.write_str("statusbar"),
@@ -732,7 +728,6 @@ impl Command {
             | Self::Menu
             | Self::WorkspaceMenu
             | Self::CloseWorkspace
-            | Self::TimelineMode
             | Self::Tab(_)
             | Self::StatusBar
             | Self::Leader
@@ -866,7 +861,6 @@ mod tests {
         "menu",
         "menu workspace",
         "close workspace",
-        "timeline mode",
         "tab next",
         "tab previous",
         "statusbar",

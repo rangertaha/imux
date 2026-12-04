@@ -395,10 +395,6 @@ pub struct Manager<A: App = NoApp> {
     /// A floating pane held by its top border: it, where the button went
     /// down, and where it was then.
     float_grab: Option<(PaneId, Position, crate::tree::Float)>,
-    /// The time range set (TIMELINE mode), Unix seconds from and until,
-    /// and the step it moves by.
-    pub(crate) range: Option<(i64, i64)>,
-    pub(crate) range_step: crate::time::Step,
     /// The panes focused, in turn: `focus back` and `focus forward` walk
     /// it.
     jumps: Jumps,
@@ -503,8 +499,6 @@ impl<A: App> Manager<A> {
             last_click: None,
             dragging: None,
             float_grab: None,
-            range: None,
-            range_step: crate::time::Step::Day,
             jumps: Jumps::default(),
             shows: Shows::default(),
             statusbars: crate::chrome::frame::Bars::default(),
@@ -1733,19 +1727,6 @@ impl<A: App> Manager<A> {
                 self.run(&Command::Focus(FocusArg::Parent));
                 true
             }
-            // `t` in a pane's NORMAL with nothing pending, where the pane
-            // has no `t` of its own: TIMELINE mode.
-            None if chord.key == Key::Char('t')
-                && !chord.ctrl
-                && !chord.alt
-                && !chord.shift
-                && !chord.modifier
-                && self.reader.is_idle()
-                && self.focused_lacks("t") =>
-            {
-                self.run(&Command::TimelineMode);
-                true
-            }
             // A container's own keys (arrows in tabs), while the pane is
             // in its first mode with nothing pending.
             None if let Some(command) = self.container_key(chord) => {
@@ -2878,7 +2859,6 @@ impl<A: App> Manager<A> {
                 .collect(),
             model: self.model.clone(),
             histories: self.histories.clone(),
-            range: self.range,
             view: None,
             views: BTreeMap::new(),
             // A host keeping other views takes theirs out of this.
@@ -2889,21 +2869,6 @@ impl<A: App> Manager<A> {
                 .filter(|id| self.tree.leaf(*id).is_none() && self.tree.float(*id).is_none())
                 .collect(),
         }
-    }
-
-    /// The time range set (TIMELINE mode), if any.
-    #[must_use]
-    pub const fn time_range(&self) -> Option<(i64, i64)> {
-        self.range
-    }
-
-    /// Sets the time range (or none), every pane told.
-    pub fn set_time_range(&mut self, range: Option<(i64, i64)>) {
-        self.range = range;
-        for pane in self.panes.values_mut() {
-            pane.instance.time_range(range);
-        }
-        self.effects.push(Effect::Save);
     }
 
     /// Replaces the session with a stored one: every pane's component is
@@ -2924,7 +2889,6 @@ impl<A: App> Manager<A> {
         self.panes = panes;
         self.model = state.model;
         self.histories = state.histories;
-        self.set_time_range(state.range);
         self.model.begin_session();
         // The session restored is no longer offered: `restore` would bring
         // the file back over the live one.
@@ -2990,12 +2954,7 @@ impl<A: App> Manager<A> {
                 saved, self.theme,
             )));
         }
-        let mut made = self.components.create(name, saved);
-        // A new pane narrows to the range set as the others do.
-        if let Some(made) = &mut made {
-            made.time_range(self.range);
-        }
-        made
+        self.components.create(name, saved)
     }
 }
 

@@ -314,32 +314,33 @@ fn the_bar_s_menu_lists_the_binding_modes_and_enters_one() {
     let (x, y) = find(&shown, "MODES");
     click(&mut m, x + 1, y);
     let shown = crate::support::screen(&mut m, 80, 24);
-    assert!(shown.contains("COMMAND"), "{shown}");
-    // MOVE and RESIZE are under COMMAND.
-    assert!(!shown.contains("RESIZE"), "{shown}");
-    let (x, y) = find(&shown, "COMMAND");
-    click(&mut m, x + 1, y);
-    let shown = crate::support::screen(&mut m, 80, 24);
-    for mode in ["Command line", "MOVE", "RESIZE"] {
-        assert!(shown.contains(mode), "{mode}: {shown}");
+    // Every mode in one list, each with the key that enters it.
+    for (mode, key) in [
+        ("COMMAND", "Alt+:"),
+        ("MOVE", "Alt+m"),
+        ("RESIZE", "Alt+r"),
+        ("TREE", "Alt+t"),
+    ] {
+        let line = shown
+            .lines()
+            .find(|line| line.contains(&format!("  {mode} ")))
+            .unwrap_or_else(|| panic!("{mode}: {shown}"));
+        assert!(line.contains(key), "{mode} {key}: {shown}");
     }
     // The pane's own modes (a table's: NORMAL, INPUT), never a
-    // container's key block or the timeline.
+    // container's key block.
     assert!(shown.contains("● NORMAL"), "{shown}");
-    assert!(
-        !shown.contains("LAYOUT:") && !shown.contains("TIMELINE"),
-        "{shown}"
-    );
+    assert!(!shown.contains("LAYOUT:"), "{shown}");
     let (x, y) = find(&shown, "RESIZE");
     click(&mut m, x + 1, y);
     assert_eq!(m.mode(), "resize");
-    // On again: COMMAND marked, and RESIZE inside it.
+    // On again: RESIZE marked.
     click(&mut m, 77, 0);
     let shown = crate::support::screen(&mut m, 80, 24);
     let (x, y) = find(&shown, "MODES");
     click(&mut m, x + 1, y);
     let shown = crate::support::screen(&mut m, 80, 24);
-    assert!(shown.contains("● COMMAND"), "{shown}");
+    assert!(shown.contains("● RESIZE"), "{shown}");
 }
 
 #[test]

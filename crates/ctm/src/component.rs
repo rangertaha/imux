@@ -569,13 +569,6 @@ pub trait Component<A: App = NoApp> {
         None
     }
 
-    /// The time range set (TIMELINE mode), Unix seconds from and until,
-    /// or none: a component with a time narrows what it shows to it. Told
-    /// at every change and when it is made. Nothing by default.
-    fn time_range(&mut self, range: Option<(i64, i64)>) {
-        let _ = range;
-    }
-
     /// Takes a pick of the mouse at `at`, inside its pane (its top-left
     /// 0, 0), the pane focused: a drag from where the button went down
     /// ([`Pick::Drag`], `at` kept to the pane's inside as the pane

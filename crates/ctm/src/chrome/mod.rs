@@ -27,7 +27,6 @@ pub(crate) mod panebox;
 pub(crate) mod picker;
 pub(crate) mod settings;
 pub(crate) mod status;
-pub(crate) mod timemode;
 pub(crate) mod timer;
 pub(crate) mod whichkey;
 

@@ -39,14 +39,6 @@ pub(crate) fn draw<A: App>(manager: &Manager<A>, area: Rect, theme: &Theme, buf:
                 .add_modifier(Modifier::BOLD),
         ));
     }
-    // The time range set (TIMELINE mode), after the mode is left.
-    if let Some((from, until)) = manager.time_range().filter(|_| word != "TIMELINE") {
-        let day = |time: i64| crate::time::date_text(time)[5..].to_owned();
-        spans.push(Span::styled(
-            format!(" ⏱ {} → {} ", day(from), day(until)),
-            Theme::coloured(theme.scope).bg(theme.bar),
-        ));
-    }
     let keys = manager.status_keys();
     if !keys.is_empty() {
         spans.push(Span::styled(format!(" {keys}"), theme.on_bar()));

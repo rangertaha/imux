@@ -125,11 +125,6 @@ pub trait Widget<A: App = NoApp> {
         let _ = saved;
     }
 
-    /// The time range set ([`Component::time_range`]).
-    fn time_range(&mut self, range: Option<(i64, i64)>) {
-        let _ = range;
-    }
-
     /// A key of everything it draws ([`Component::drawn_key`]).
     fn drawn_key(&self) -> Option<u64> {
         None
@@ -190,9 +185,6 @@ impl<A: App> Widget<A> for Box<dyn Widget<A>> {
     }
     fn arrange(&mut self, saved: &serde_json::Value) {
         (**self).arrange(saved);
-    }
-    fn time_range(&mut self, range: Option<(i64, i64)>) {
-        (**self).time_range(range);
     }
     fn drawn_key(&self) -> Option<u64> {
         (**self).drawn_key()
@@ -291,9 +283,6 @@ impl<A: App, W: Widget<A>> Component<A> for WidgetPane<W> {
     /// Its widget's arrangement: the order and locks of its parts.
     fn save(&self) -> serde_json::Value {
         self.widget.arrangement().unwrap_or_default()
-    }
-    fn time_range(&mut self, range: Option<(i64, i64)>) {
-        self.widget.time_range(range);
     }
     fn drawn_key(&self) -> Option<u64> {
         self.widget.drawn_key()

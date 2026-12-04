@@ -158,10 +158,11 @@ impl Menu {
         list.push(run("Cards", Command::Cards));
         list.push(run("Explorer", Command::Explore));
         list.push(run("Timer", Command::CommandLine("timer ".to_owned())));
-        // Every mode, as the bar's chip names them: the active pane's own
-        // (TERM, SCROLL), then COMMAND, and under it the session's binding
-        // modes (MOVE, RESIZE, the config's and extensions' own); the one
-        // on marked.
+        // Every mode, as the bar's chip names them, each with the key that
+        // enters it: the active pane's own (TERM, SCROLL), then COMMAND
+        // (the command line) and the session's binding modes (MOVE,
+        // RESIZE, TREE, the config's and extensions' own); the one on
+        // marked.
         let on = manager.mode();
         let binding = on != crate::config::DEFAULT_MODE;
         let mut modes: Vec<Item> = Vec::new();
@@ -169,9 +170,6 @@ impl Menu {
             && let Some(binds) = keymaps.mode(&pane_mode).map(|mode| mode.binds.clone())
         {
             for mut item in self::modes(&keymaps, &pane_mode, &binds) {
-                if item.label.contains("TIMELINE") {
-                    continue;
-                }
                 // In a binding mode, that is the one on, not the pane's.
                 if binding && let Some(word) = item.label.strip_prefix("● ") {
                     item.label = format!("  {word}");
@@ -179,25 +177,19 @@ impl Menu {
                 modes.push(item);
             }
         }
-        let mut command = vec![run("Command line", Command::CommandLine(String::new()))];
+        modes.push(run("  COMMAND", Command::CommandLine(String::new())));
         for name in manager.config().modes.keys() {
             // A container's own keys (`layout:tabbed`) are no mode to enter.
             if name == crate::config::DEFAULT_MODE || name.contains(':') {
                 continue;
             }
             let word = name.to_uppercase();
-            command.push(if name == on {
+            modes.push(if name == on {
                 Item::new(&format!("● {word}"), String::new(), Does::Here)
             } else {
                 run(&format!("  {word}"), Command::Mode(name.clone()))
             });
         }
-        let mark = if binding { "●" } else { " " };
-        modes.push(Item::new(
-            &format!("{mark} COMMAND"),
-            String::new(),
-            Does::Open(command),
-        ));
         let mut items = vec![
             Item::new("WORKSPACES", String::new(), Does::Open(list)),
             Item::new("MODES", String::new(), Does::Open(modes)),
@@ -676,7 +668,7 @@ fn modes(
     binds: &[crate::keymap::Bind],
 ) -> Vec<Item> {
     let default = keymaps.default_mode().unwrap_or_default();
-    let mut items: Vec<Item> = keymaps
+    let items: Vec<Item> = keymaps
         .modes
         .iter()
         .map(|mode| {
@@ -734,11 +726,5 @@ fn modes(
             }
         })
         .collect();
-    // ctm's own, in every pane: a time range set live.
-    items.push(Item::new(
-        "  TIMELINE",
-        "t".to_owned(),
-        Does::Run(Command::TimelineMode),
-    ));
     items
 }

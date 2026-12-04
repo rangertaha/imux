@@ -30,6 +30,5 @@ mod regress_manager;
 mod screen;
 mod shape;
 mod support;
-mod timemode;
 mod tree;
 mod views;

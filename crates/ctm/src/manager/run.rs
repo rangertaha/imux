@@ -77,7 +77,7 @@ impl<A: App> Manager<A> {
                 self.toggle_bar();
                 None
             }
-            Command::WorkspaceMenu | Command::CloseWorkspace | Command::TimelineMode => {
+            Command::WorkspaceMenu | Command::CloseWorkspace => {
                 self.workspace_command(command);
                 None
             }
@@ -286,15 +286,11 @@ impl<A: App> Manager<A> {
     }
 
     /// `menu workspace`: the workspace menu; `close workspace`: its panes
-    /// closed; `timeline mode`: TIMELINE mode.
+    /// closed.
     fn workspace_command(&mut self, command: &Command) {
         match command {
             Command::WorkspaceMenu => {
                 self.overlay = Some(Box::new(crate::chrome::menu::Menu::workspaces(self)));
-            }
-            Command::TimelineMode => {
-                let mode = crate::chrome::timemode::TimeMode::open(self);
-                self.overlay = Some(Box::new(mode));
             }
             _ => self.close_workspace(),
         }
