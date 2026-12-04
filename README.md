@@ -165,6 +165,51 @@ A service in another language joins the same way, or over the socket: a
 `exec-service NAME CMD…` lines keep such programs running (`$IMUX` names
 the socket): one that ends is started again after a wait.
 
+## DAG orchestration: imux-dag
+
+`imux-dag` (`crates/imux-dag`) runs a DAG of tasks in a session, each in a
+pane of its own once the tasks it needs have succeeded: a program outside
+imux, a service of its kernel. A plan is TOML:
+
+```toml
+[settings]
+parallel = 4            # tasks at once
+on_failure = "stop"     # or "continue": what does not need a failed task runs
+keep = true             # a task's pane stays when it ends: done, or its exit code
+layout = "cards"        # the tasks' panes: cards, tabbed, stacking, splitv, splith
+# workspace = 5         # open them there
+
+[task.fetch]
+run = "git pull"
+
+[task.build]
+run = "cargo build"
+needs = ["fetch"]
+retry = 1               # once more if it fails
+timeout = "10m"         # Ctrl+C past it, the pane closed 5 s later: a failure
+cwd = "~/src/app"
+env = { RUST_LOG = "info" }
+
+[task.test]
+run = "cargo test"
+needs = ["build"]
+```
+
+```console
+$ imux-dag --dry-run plan.toml          # the levels: what can run together
+$ imux-dag -t work plan.toml            # run it in session work
+start fetch in pane 2: git pull
+done  fetch in 1.2s
+start build in pane 3: cargo build
+…
+```
+
+The tasks' panes open beside each other as stacked cards named by their
+tasks; a task that fails skips what needs it, and the run exits 1. Each
+task's state is published on the kernel as `dag.task` (`running`, `done`,
+`failed`, `skipped`), and each task sees `IMUX_DAG_TASK`.
+`examples/dag/demo.toml` is a plan to try.
+
 ## Streams
 
 Every terminal pane has named streams that programs outside connect to:

@@ -113,25 +113,14 @@ pub(crate) fn stream(socket: &Path, pane: Option<u32>, name: &str) -> Result<(),
         let mut sending = stream.try_clone().map_err(|err| err.to_string())?;
         let input = name == crate::streams::INPUT;
         std::thread::spawn(move || {
-            let _ = io::copy(&mut io::stdin().lock(), &mut sending);
+            copy_in(&mut sending);
             // Input ended: so does a connection that only writes.
             if input {
                 let _ = sending.shutdown(std::net::Shutdown::Both);
             }
         });
     }
-    let mut out = io::stdout().lock();
-    let mut buf = vec![0; 16 * 1024];
-    loop {
-        match io::Read::read(&mut stream, &mut buf) {
-            Ok(0) | Err(_) => break,
-            Ok(n) => {
-                if out.write_all(&buf[..n]).and_then(|()| out.flush()).is_err() {
-                    break;
-                }
-            }
-        }
-    }
+    pass_through(&mut stream);
     Ok(())
 }
 
@@ -149,11 +138,48 @@ pub(crate) fn service(socket: &Path, name: &str) -> Result<(), String> {
     .map_err(|err| err.to_string())?;
     let mut sending = stream.try_clone().map_err(|err| err.to_string())?;
     std::thread::spawn(move || {
-        let _ = io::copy(&mut io::stdin().lock(), &mut sending);
+        copy_in(&mut sending);
         let _ = sending.shutdown(std::net::Shutdown::Write);
     });
-    let _ = io::copy(&mut stream, &mut io::stdout().lock());
+    // Each message out as it comes: a pipe is not left holding it.
+    pass_through(&mut stream);
     Ok(())
+}
+
+/// Sends what stdin reads to `stream` as it arrives, until either ends.
+fn copy_in(stream: &mut impl Write) {
+    let mut input = io::stdin().lock();
+    let mut buf = vec![0; 16 * 1024];
+    loop {
+        match io::Read::read(&mut input, &mut buf) {
+            Ok(0) | Err(_) => break,
+            Ok(n) => {
+                if stream
+                    .write_all(&buf[..n])
+                    .and_then(|()| stream.flush())
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        }
+    }
+}
+
+/// Writes what `stream` sends to stdout as it arrives, until it ends.
+fn pass_through(stream: &mut impl io::Read) {
+    let mut out = io::stdout().lock();
+    let mut buf = vec![0; 16 * 1024];
+    loop {
+        match stream.read(&mut buf) {
+            Ok(0) | Err(_) => break,
+            Ok(n) => {
+                if out.write_all(&buf[..n]).and_then(|()| out.flush()).is_err() {
+                    break;
+                }
+            }
+        }
+    }
 }
 
 /// Asks the session at `socket` to end.

@@ -1,0 +1,24 @@
+[package]
+name = "imux-dag"
+description = "Runs a DAG of tasks in an imux session: each task in a pane, once what it needs has succeeded"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[[bin]]
+name = "imux-dag"
+path = "src/main.rs"
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+clap.workspace = true
+imux-kernel.workspace = true
+# The DAG file.
+toml = "1"
+
+[lints]
+workspace = true

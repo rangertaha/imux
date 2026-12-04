@@ -104,6 +104,9 @@ pub(crate) enum Control {
         /// focused one when none.
         #[serde(default)]
         beside: Option<u32>,
+        /// The pane's name, its title.
+        #[serde(default)]
+        name: Option<String>,
     },
     /// Puts the focus on a pane, showing its workspace.
     Focus {

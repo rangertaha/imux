@@ -665,6 +665,7 @@ fn open(
             env: Vec::new(),
             hold,
             beside: None,
+            name: None,
         },
     )?;
     println!("{}", opened["pane"]);

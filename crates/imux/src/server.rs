@@ -864,12 +864,14 @@ impl Session {
                 env,
                 hold,
                 beside,
+                name,
             } => {
                 let spawn = Spawn {
                     command,
                     cwd: cwd.map(PathBuf::from),
                     env,
                     hold,
+                    name,
                 };
                 // Beside a pane named: it takes the focus first.
                 if let Some(beside) = beside {

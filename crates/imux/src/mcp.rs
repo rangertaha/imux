@@ -342,6 +342,7 @@ fn pane_call(dir: &Path, name: &str, args: &Value) -> Result<String, String> {
                     env: Vec::new(),
                     hold: false,
                     beside: None,
+                    name: None,
                 },
             )?;
             Ok(format!("opened pane {}", answer["pane"]))

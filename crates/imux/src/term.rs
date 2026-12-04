@@ -49,6 +49,8 @@ pub(crate) struct Spawn {
     /// The pane stays when the program ends, showing how it ended,
     /// until a key closes it (tmux's remain-on-exit).
     pub(crate) hold: bool,
+    /// The pane's name: its title, before any the program sets.
+    pub(crate) name: Option<String>,
 }
 
 impl Spawn {
@@ -86,11 +88,16 @@ impl Spawn {
             .get("hold")
             .and_then(serde_json::Value::as_bool)
             .unwrap_or(false);
+        let name = saved
+            .get("name")
+            .and_then(serde_json::Value::as_str)
+            .map(str::to_owned);
         Self {
             command,
             cwd,
             env,
             hold,
+            name,
         }
     }
 
@@ -113,6 +120,9 @@ impl Spawn {
         }
         if self.hold {
             saved.insert("hold".to_owned(), true.into());
+        }
+        if let Some(name) = &self.name {
+            saved.insert("name".to_owned(), name.clone().into());
         }
         saved.into()
     }
@@ -975,6 +985,9 @@ fn text_of<C: vt100::Callbacks>(
 
 impl Component for Terminal {
     fn title(&self) -> Cow<'_, str> {
+        if let Some(name) = &self.spawn.name {
+            return Cow::Owned(name.clone());
+        }
         let parser = self.shared.parser();
         match parser.callbacks().title.as_deref() {
             Some(title) if !title.trim().is_empty() => Cow::Owned(title.to_owned()),
@@ -1028,7 +1041,12 @@ impl Component for Terminal {
                 Some(code) => (format!("failed: exit {code}"), Color::Red),
                 None => ("ended".to_owned(), Color::Yellow),
             };
-            let banner = format!(" {} {said} · q closes ", self.spawn.program());
+            let who = self
+                .spawn
+                .name
+                .clone()
+                .unwrap_or_else(|| self.spawn.program());
+            let banner = format!(" {who} {said} · q closes ");
             let style = Style::default().fg(Color::Black).bg(colour);
             let y = area.bottom() - 1;
             for x in area.left()..area.right() {
