@@ -272,7 +272,27 @@ impl Store {
             return;
         };
         let feed = self.feed.clone();
+        // What the pane shows already, with its scrollback: the stream,
+        // open before it, holds what comes after (a line may be kept twice,
+        // none lost).
+        let mut capture = Command::new(&self.imux);
+        capture.arg("capture");
+        if let Some(target) = &self.target {
+            capture.args(["-t", target]);
+        }
+        capture.args(["-p", &pane.to_string(), "-S", "100000"]);
         std::thread::spawn(move || {
+            if let Ok(shown) = capture.stderr(Stdio::null()).output()
+                && shown.status.success()
+                && !shown.stdout.is_empty()
+            {
+                let mut text = String::from_utf8_lossy(&shown.stdout).into_owned();
+                text.truncate(text.trim_end().len());
+                text.push('\n');
+                if feed.send((pane, text)).is_err() {
+                    return;
+                }
+            }
             let mut buf = vec![0; 16 * 1024];
             while let Ok(n) = out.read(&mut buf) {
                 if n == 0
@@ -368,8 +388,8 @@ impl Store {
                 Ok(Value::Array(hits))
             }
             "store.events" => Ok(first(self.query(
-                "SELECT topic, data, at FROM event WHERE $topic = NONE OR string::starts_with(topic, $topic) ORDER BY at DESC LIMIT $limit",
-                json!({ "topic": params["topic"], "limit": limit }),
+                "SELECT topic, data, at FROM event WHERE string::starts_with(topic, $topic) ORDER BY at DESC LIMIT $limit",
+                json!({ "topic": params["topic"].as_str().unwrap_or_default(), "limit": limit }),
             )?)),
             "store.runs" => Ok(first(self.query(
                 "SELECT record::id(id) AS run, plan, state, began, ended FROM dag_run ORDER BY began DESC LIMIT $limit",
