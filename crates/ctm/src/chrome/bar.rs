@@ -53,7 +53,7 @@ pub(crate) fn draw<A: App>(
     let chip_style = match chip.as_str() {
         "NORMAL" => theme.on_bar(),
         "COMMAND" | "PREFIX" => Theme::chip(theme.indicator),
-        _ => Theme::chip(theme.mode),
+        _ => Theme::chip(manager.mode_colour().unwrap_or(theme.mode)),
     };
     spans.push(Span::styled(format!(" -- {chip} -- "), chip_style));
     // The time range set (TIMELINE mode), after the mode is left.

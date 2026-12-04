@@ -503,6 +503,7 @@ impl<A: App> Manager<A> {
         } else if self.config.modes.contains_key(name) {
             // The bar and the border say the mode; `?` has its keys.
             name.clone_into(&mut self.mode);
+            self.mode_since = std::time::Instant::now();
         } else {
             self.message = Some(format!("No mode {name}"));
         }

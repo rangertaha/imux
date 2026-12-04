@@ -2585,6 +2585,7 @@ pub(crate) fn run(options: Options, listener: Listener) -> io::Result<()> {
         // A program's end is told before its pane is seen to end: what
         // came since is heard now, while its pane is still there.
         session.scripts(&shell);
+        dirty |= session.manager.expire_mode();
         if session.manager.reap() {
             dirty = true;
             if session.manager.all_panes().is_empty() {

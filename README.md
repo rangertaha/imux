@@ -164,6 +164,10 @@ mode "layout" {
 }
 ```
 
+A mode can end by itself and colour the bar: `mode "launch" --timeout
+3s --colour #e0a030 {` leaves for the default mode when no key comes for
+three seconds, its chip amber meanwhile.
+
 Commands chain with `;`, as in i3 (a `;` in double quotes is the
 command's own). `exec LINE` runs the line in a pane of its own, as i3's
 opens a window. An extension binds keys in a mode of its own with
