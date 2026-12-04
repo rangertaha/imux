@@ -1,0 +1,173 @@
+//! The CA's commands, as a person runs them: a CA made, a node's
+//! certificate signed and shown, its chain checking out for that node.
+#![expect(clippy::unwrap_used, reason = "tests")]
+
+use std::process::Command;
+
+fn mesh(args: &[&str], state: &std::path::Path) -> String {
+    let out = Command::new(env!("CARGO_BIN_EXE_imux-mesh"))
+        .args(args)
+        .env("XDG_STATE_HOME", state)
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{args:?}: {out:?}");
+    String::from_utf8(out.stdout).unwrap()
+}
+
+#[test]
+fn a_ca_signs_a_node_whose_chain_checks_out() {
+    let dir = std::env::temp_dir().join(format!("imux-mesh-pki-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let ca = dir.join("ca");
+    let ca = ca.to_str().unwrap();
+    let said = mesh(&["ca", "init", "--dir", ca], &dir);
+    let root = said
+        .lines()
+        .find_map(|line| line.strip_prefix("root = \""))
+        .and_then(|rest| rest.strip_suffix('"'))
+        .unwrap();
+    let peer = mesh(&["id"], &dir);
+    let chain = mesh(
+        &[
+            "ca",
+            "sign",
+            "--dir",
+            ca,
+            "node",
+            "web1",
+            "--key",
+            peer.trim(),
+            "--tags",
+            "web,prod",
+        ],
+        &dir,
+    );
+    let file = dir.join("web1.chain");
+    std::fs::write(&file, &chain).unwrap();
+    let shown: serde_json::Value =
+        serde_json::from_str(&mesh(&["cert", "show", file.to_str().unwrap()], &dir)).unwrap();
+    assert_eq!(shown[0]["kind"], "node");
+    assert_eq!(shown[0]["peer"], peer.trim());
+    assert_eq!(shown[0]["tags"], serde_json::json!(["web", "prod"]));
+    assert_eq!(shown[1]["kind"], "ca");
+
+    let chain = imux_mesh::cert::chain_from_text(&chain).unwrap();
+    let root = imux_mesh::cert::key_from_text(root).unwrap();
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    let grant = imux_mesh::cert::check(
+        &chain,
+        &root,
+        &peer.trim().parse().unwrap(),
+        now,
+        &|_, _| false,
+    )
+    .unwrap();
+    assert_eq!(grant.name, "web1");
+    // Revoked: the CA's list names it, signed, up to the root.
+    let serial = shown[0]["serial"].as_str().unwrap().to_owned();
+    mesh(&["ca", "revoke", "--dir", ca, &serial], &dir);
+    let text = std::fs::read_to_string(dir.join("ca/revocations")).unwrap();
+    let revocations = imux_mesh::cert::check_revocations(&text, &root, now).unwrap();
+    let bytes: Vec<u8> = (0..32)
+        .step_by(2)
+        .map(|at| u8::from_str_radix(&serial[at..at + 2], 16).unwrap())
+        .collect();
+    assert!(revocations.revokes(&bytes, &peer.trim().parse().unwrap()));
+    let grant = imux_mesh::cert::check(
+        &chain,
+        &root,
+        &peer.trim().parse().unwrap(),
+        now,
+        &|serial, key| revocations.revokes(serial, key),
+    );
+    assert!(grant.unwrap_err().contains("revoked"));
+    // A second CA in the same place is refused.
+    let again = Command::new(env!("CARGO_BIN_EXE_imux-mesh"))
+        .args(["ca", "init", "--dir", ca])
+        .env("XDG_STATE_HOME", &dir)
+        .output()
+        .unwrap();
+    assert!(!again.status.success());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_person_logs_in_with_their_key_and_chain() {
+    let dir = std::env::temp_dir().join(format!("imux-mesh-login-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let path = |name: &str| dir.join(name).to_str().unwrap().to_owned();
+    let said = mesh(&["ca", "init", "--dir", &path("ca")], &dir);
+    let root = said
+        .lines()
+        .find_map(|line| line.strip_prefix("root = \""))
+        .and_then(|rest| rest.strip_suffix('"'))
+        .unwrap()
+        .to_owned();
+    let alice = mesh(&["key", "new", &path("alice.key")], &dir);
+    assert_eq!(mesh(&["key", "show", &path("alice.key")], &dir), alice);
+    let user = mesh(
+        &[
+            "ca",
+            "sign",
+            "--dir",
+            &path("ca"),
+            "user",
+            "alice",
+            "--key",
+            alice.trim(),
+            "--role",
+            "operator",
+        ],
+        &dir,
+    );
+    std::fs::write(dir.join("alice.chain"), &user).unwrap();
+    mesh(
+        &[
+            "login",
+            "--user-key",
+            &path("alice.key"),
+            "--user-chain",
+            &path("alice.chain"),
+            "--hours",
+            "2",
+            "--out",
+            &path("session.chain"),
+        ],
+        &dir,
+    );
+    let chain = imux_mesh::cert::chain_from_text(
+        &std::fs::read_to_string(dir.join("session.chain")).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(chain.len(), 3, "session, user, CA");
+    let peer: libp2p::PeerId = mesh(&["id"], &dir).trim().parse().unwrap();
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    let root = imux_mesh::cert::key_from_text(&root).unwrap();
+    let grant = imux_mesh::cert::check(&chain, &root, &peer, now, &|_, _| false).unwrap();
+    assert_eq!(
+        (grant.name.as_str(), grant.role),
+        ("alice", Some(imux_kernel::Role::Operator))
+    );
+    assert!(grant.until <= now + 2 * 3600 + 1);
+    // Someone else's key with alice's chain: refused.
+    mesh(&["key", "new", &path("mallory.key")], &dir);
+    let out = Command::new(env!("CARGO_BIN_EXE_imux-mesh"))
+        .args([
+            "login",
+            "--user-key",
+            &path("mallory.key"),
+            "--user-chain",
+            &path("alice.chain"),
+        ])
+        .env("XDG_STATE_HOME", &dir)
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    let _ = std::fs::remove_dir_all(&dir);
+}

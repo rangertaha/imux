@@ -436,6 +436,9 @@ pub struct Manager<A: App = NoApp> {
     /// When keys became pending in the focused pane: its which-key panel
     /// shows `timeoutlen` after.
     pending_since: Option<std::time::Instant>,
+    /// When the mode that is on last took a key (or was entered): one
+    /// with a `--timeout` ends that long after.
+    pub(crate) mode_since: std::time::Instant,
     /// The lines run in panes' command boxes, by the panes' kind.
     histories: BTreeMap<String, Vec<String>>,
     /// The groups each pane shows beside it, in the order opened: one a
@@ -506,6 +509,7 @@ impl<A: App> Manager<A> {
             last_focused: None,
             items: true,
             pending_since: None,
+            mode_since: std::time::Instant::now(),
             histories: BTreeMap::new(),
             beside: BTreeMap::new(),
             panel_since: None,
@@ -1008,6 +1012,31 @@ impl<A: App> Manager<A> {
         &self.mode
     }
 
+    /// The colour the mode that is on gives the bar's chip (`--colour`).
+    #[must_use]
+    pub fn mode_colour(&self) -> Option<ratatui::style::Color> {
+        self.config
+            .mode_options
+            .get(&self.mode)
+            .and_then(|options| options.colour)
+            .map(|crate::config::Rgb(r, g, b)| ratatui::style::Color::Rgb(r, g, b))
+    }
+
+    /// Back to the default mode when the mode that is on has a
+    /// `--timeout` and no key came for that long: whether it was.
+    pub fn expire_mode(&mut self) -> bool {
+        let timeout = self
+            .config
+            .mode_options
+            .get(&self.mode)
+            .and_then(|options| options.timeout);
+        if timeout.is_some_and(|timeout| self.mode_since.elapsed() >= timeout) {
+            DEFAULT_MODE.clone_into(&mut self.mode);
+            return true;
+        }
+        false
+    }
+
     /// What the command line shows.
     #[must_use]
     pub fn message(&self) -> Option<&str> {
@@ -1428,6 +1457,7 @@ impl<A: App> Manager<A> {
         let handled = if self.mode == DEFAULT_MODE {
             self.key_in_default(chord)
         } else {
+            self.mode_since = std::time::Instant::now();
             self.key_in_mode(chord)
         };
         if handled {

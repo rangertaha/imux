@@ -21,7 +21,7 @@ imux-kernel.workspace = true
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "process", "io-util", "io-std"] }
 # The mesh: QUIC, and TCP with Noise and Yamux where UDP is blocked;
 # requests and answers over request-response.
-libp2p = { version = "0.57.1", default-features = false, features = ["tokio", "quic", "tcp", "noise", "yamux", "request-response", "macros", "ed25519", "identify", "kad", "mdns", "relay", "dcutr", "pnet", "ping", "gossipsub"] }
+libp2p = { version = "0.57.1", default-features = false, features = ["tokio", "quic", "tcp", "noise", "yamux", "request-response", "macros", "ed25519", "ecdsa", "identify", "kad", "mdns", "relay", "dcutr", "pnet", "ping", "gossipsub"] }
 futures = "0.3"
 # The terminal made raw for imux-mesh run --tty.
 crossterm.workspace = true
@@ -30,6 +30,13 @@ libp2p-stream = "0.5.0-alpha"
 # The wire: messages as Protobuf (docs/mesh.md), declared in Rust.
 prost = "0.14"
 rand = "0.9"
+# Keys and certificates written as text.
+base64.workspace = true
+# YubiKeys (and other tokens) over PKCS#11: keys that never leave them.
+cryptoki = "0.12"
+sha2 = "0.10"
+# A token's P-256 signature (r, s) as the DER libp2p checks.
+p256 = { version = "0.13", default-features = false, features = ["ecdsa", "std"] }
 
 [lints]
 workspace = true

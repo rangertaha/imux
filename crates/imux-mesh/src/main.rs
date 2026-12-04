@@ -15,6 +15,7 @@ use std::time::{Duration, Instant};
 
 use clap::{Parser, Subcommand};
 
+mod pki;
 mod remote;
 mod tree;
 use imux_kernel::client::{Session, imux_program};
@@ -48,6 +49,36 @@ enum Command {
     /// Print this node's peer ID (its key made when there is none), to
     /// put in other nodes' allow lists
     Id,
+    /// The fleet's CA: made, and signing certificates (docs/pki.md)
+    Ca {
+        #[command(subcommand)]
+        what: pki::Ca,
+        /// The CA's folder [default: `$XDG_STATE_HOME/imux/mesh/ca`]
+        #[arg(long, global = true)]
+        dir: Option<PathBuf>,
+        #[command(flatten)]
+        token: pki::TokenArgs,
+    },
+    /// A person's keys: made, shown
+    Key {
+        #[command(subcommand)]
+        what: pki::Keys,
+        #[command(flatten)]
+        token: pki::TokenArgs,
+    },
+    /// A session certificate for this machine's key, signed by a
+    /// person's: their rights here for some hours (docs/pki.md)
+    Login {
+        #[command(flatten)]
+        how: pki::LoginHow,
+        #[command(flatten)]
+        token: pki::TokenArgs,
+    },
+    /// Certificates: shown
+    Cert {
+        #[command(subcommand)]
+        what: pki::Certs,
+    },
     /// Print a new private network key (swarm.key): every node of the
     /// network names the same one (`pnet = "PATH"`); keep it secret
     PnetKey,
@@ -126,7 +157,8 @@ const TYPED_SHOWN: Duration = Duration::from_secs(10);
 const SAID_SHOWN: Duration = Duration::from_secs(30);
 
 /// The methods it provides, and the role each needs of its caller.
-const METHODS: [(&str, Role); 7] = [
+const METHODS: [(&str, Role); 8] = [
+    ("mesh.revocations", Role::Admin),
     ("command.mesh", Role::Viewer),
     ("mesh.peers", Role::Viewer),
     ("mesh.call", Role::Viewer),
@@ -327,6 +359,12 @@ impl Extension {
                 None => Err("mesh.revoke takes {peer, why?}".to_owned()),
             },
             "mesh.reload" => self.reload(),
+            "mesh.revocations" => match text("text") {
+                Some(text) => self
+                    .ask(|reply| Ask::Revocations { text, reply })
+                    .and_then(|taken| taken),
+                None => Err("mesh.revocations takes {text}: imux-mesh ca revoke's list".to_owned()),
+            },
             "command.mesh" => self.show_tree().map(|()| json!({})),
             "mesh.peers" => match &self.node {
                 Some(node) => {
@@ -514,9 +552,31 @@ impl Extension {
 }
 
 fn run(cli: &Cli) -> Result<(), String> {
-    if matches!(cli.command, Some(Command::PnetKey)) {
-        print!("{}", config::new_pnet_key());
-        return Ok(());
+    match &cli.command {
+        Some(Command::PnetKey) => {
+            print!("{}", config::new_pnet_key());
+            return Ok(());
+        }
+        Some(Command::Ca { what, dir, token }) => {
+            println!("{}", pki::ca(what, &pki::ca_dir(dir.as_deref())?, token)?);
+            return Ok(());
+        }
+        Some(Command::Cert { what }) => {
+            println!("{}", pki::certs(what)?);
+            return Ok(());
+        }
+        Some(Command::Key { what, token }) => {
+            println!("{}", pki::keys(what, token)?);
+            return Ok(());
+        }
+        Some(Command::Login { how, token }) => {
+            println!(
+                "{}",
+                pki::login(how, token, &config::key(&key_path(cli)?)?)?
+            );
+            return Ok(());
+        }
+        _ => {}
     }
     let key = config::key(&key_path(cli)?)?;
     let id = key.public().to_peer_id().to_string();

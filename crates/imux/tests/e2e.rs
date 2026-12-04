@@ -471,3 +471,38 @@ fn proof_an_example_extension_draws_its_feed_pane() {
             })
     });
 }
+
+#[test]
+fn modes_chained_commands_exec_and_an_extensions_own_mode() {
+    let session = Session::start("modes");
+    let run = |line: &str| {
+        let out = session.imux(&["run", "-t", "modes", line]);
+        assert!(out.status.success(), "{line}: {out:?}");
+        String::from_utf8_lossy(&out.stdout).into_owned()
+    };
+    let panes = || session.call("pane.list", "{}").as_array().unwrap().len();
+    // Two commands chained, each an exec (its `;` quoted, its own).
+    run(r#"exec "echo exec-ran; sleep 30"; exec "sleep 31""#);
+    wait_for("two panes more", || panes() == 3);
+    wait_for("the first exec's output", || {
+        session
+            .imux(&["capture", "-t", "modes", "-p", "2"])
+            .stdout
+            .windows(8)
+            .any(|w| w == b"exec-ran")
+    });
+    // An extension binds a key in a mode of its own: the mode is there.
+    assert!(run("mode launch").contains("No mode launch"));
+    let said = service_says(
+        &session,
+        &[
+            r#"{"call":{"id":1,"method":"keys.bind","params":{"keys":"x","command":"exec sleep 5; mode default","mode":"launch"}}}"#,
+        ],
+    );
+    let reply = said
+        .iter()
+        .find(|message| message["reply"]["id"] == 1)
+        .unwrap();
+    assert!(reply["reply"]["result"]["Ok"].is_object(), "{reply}");
+    assert!(!run("mode launch").contains("No mode"));
+}

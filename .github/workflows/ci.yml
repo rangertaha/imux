@@ -64,6 +64,26 @@ jobs:
       - run: cargo check -p imux --target x86_64-unknown-freebsd
       - run: cargo check -p imux --target x86_64-unknown-netbsd
 
+  token:
+    name: A CA on a token (SoftHSM over PKCS#11)
+    runs-on: ubuntu-latest
+    env:
+      SOFTHSM2_CONF: ${{ github.workspace }}/softhsm2.conf
+      IMUX_TEST_PKCS11: /usr/lib/softhsm/libsofthsm2.so
+      IMUX_TEST_PKCS11_PIN: "123456"
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup show active-toolchain || rustup toolchain install
+      - run: sudo apt-get update && sudo apt-get install -y softhsm2 opensc
+      - run: |
+          mkdir -p tokens
+          printf 'directories.tokendir = %s/tokens\nobjectstore.backend = file\n' "$PWD" > softhsm2.conf
+          softhsm2-util --init-token --free --label imux --pin 123456 --so-pin 654321
+          # P-256 with ID 02: where libykcs11 puts PIV slot 9c.
+          pkcs11-tool --module "$IMUX_TEST_PKCS11" --login --pin 123456 --keypairgen --key-type EC:prime256v1 --id 02 --label ca
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo test -p imux-mesh --test token -- --nocapture
+
   perf:
     name: Performance gates
     runs-on: ubuntu-latest

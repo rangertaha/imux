@@ -130,6 +130,29 @@ fn a_binding_mode_reads_its_own_keys_and_the_mod_keys() {
 }
 
 #[test]
+fn a_mode_with_a_timeout_ends_by_itself_and_colours_the_bar() {
+    let mut m = manager_with(
+        "mode \"quick\" --timeout 100ms --colour #e0a030 {\n  bindsym q mode \"default\"\n}\n\
+         mode \"slow\" {\n  bindsym q mode \"default\"\n}\n",
+    );
+    assert!(m.command("mode quick").is_ok());
+    assert_eq!(m.mode(), "quick");
+    assert_eq!(
+        m.mode_colour(),
+        Some(ratatui::style::Color::Rgb(0xe0, 0xa0, 0x30))
+    );
+    assert!(!m.expire_mode(), "not yet");
+    std::thread::sleep(std::time::Duration::from_millis(150));
+    assert!(m.expire_mode());
+    assert_eq!(m.mode(), "default");
+    // A mode without one stays until it is left.
+    assert!(m.command("mode slow").is_ok());
+    std::thread::sleep(std::time::Duration::from_millis(150));
+    assert!(!m.expire_mode());
+    assert_eq!((m.mode(), m.mode_colour()), ("slow", None));
+}
+
+#[test]
 fn an_unknown_mode_is_refused_by_name() {
     let mut m = manager();
     assert!(m.command("mode sideways").is_ok());

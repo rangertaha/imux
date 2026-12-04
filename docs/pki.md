@@ -1,0 +1,163 @@
+# The fleet's PKI: design
+
+Status: built, steps 1 to 5 of the build order below; keys on a
+YubiKey are tested against SoftHSM (in CI), not yet a YubiKey. Today each node lists the peers it allows
+in `mesh.toml`, by peer ID ([the mesh](mesh.md)). That stays, for
+development and small fleets. For hundreds of nodes and many people it
+does not scale, and a node's key is a file that can be copied. The PKI
+replaces the lists with certificates from a fleet CA whose key never
+leaves a YubiKey, and gives people keys of their own on YubiKeys too.
+
+## Decisions
+
+The plan left four questions for the owner. The owner asked for the best
+recommendations instead, so they are made here; each can be changed, and
+a change is a change to this document first.
+
+| Question | Decision | Why |
+|---|---|---|
+| PIV or FIDO2 for people | **PIV** (slot 9a, signing with touch) | PIV signs any data, through PKCS#11 (`libykcs11`), the same way for people and the CA; FIDO2 signs only WebAuthn or SSH-shaped challenges and needs its own protocol. |
+| An offline root and an intermediate | **Yes**: a root on a YubiKey kept offline signs the fleet CA (another YubiKey, slot 9c) | The fleet CA can be replaced, its certificates revoked, without re-enrolling every node by hand. |
+| Key type | **P-256 (ECDSA)** on YubiKeys, which every firmware has; **Ed25519** for software keys (development, CI) | Ed25519 on a YubiKey needs firmware 5.7. Verification takes both. |
+| How roles map to permissions | A certificate carries the role and its limits (tags of nodes, `sessions`, `open`, `publish`); a node takes them, capped by its own `ca.most` | One place says what a person may do; each node can still say less. |
+
+## What a certificate is
+
+imux's own, Protobuf-encoded (as the mesh's wire), signed by its issuer:
+not X.509, so that verifying it is a page of code, not an ASN.1 parser.
+
+```text
+Cert {
+  kind         root | ca | node | user | session
+  serial       16 random bytes
+  name         "web1", "alice"
+  key          the subject's public key (node, session: its libp2p key)
+  role         none | viewer | operator | admin
+  tags         nodes it applies to (["web"]: nodes tagged web); empty: all
+  sessions, open, publish, typing     as in mesh.toml
+  not_before, not_after               seconds since the epoch
+  issuer       the issuer's key, by its hash
+}
+signature by the issuer's key
+```
+
+- **root** signs **ca**. A **ca** signs **node** and **user**
+  certificates.
+- A **user** certificate binds a person's PIV key to their name and role.
+- A **session** certificate is signed by the user's key (touch on their
+  YubiKey). It binds the libp2p key of the node or command they use, for
+  eight hours by default. That way a person's rights travel with them,
+  not with their laptop's node key.
+- A **node** certificate binds a node's libp2p key: its name, its tags
+  and the role it has on other nodes (usually `none` or `viewer`).
+
+A chain is presented, leaf first: `[session, user, ca]` or `[node, ca]`.
+A node holds the root's public key and checks each chain up to it:
+
+- every signature;
+- the time window;
+- each certificate's kind against its issuer's;
+- the leaf's key matching the peer's libp2p key (proved by the Noise
+  or TLS handshake);
+- no serial or key revoked;
+- the node's tags among the certificate's.
+
+## Admission
+
+With `ca` set in mesh.toml:
+
+```toml
+[ca]
+root = "p256:BASE64…"     # or ed25519:…; the root's public key
+most = "operator"         # the most any certificate gets here
+```
+
+(`tags`: this node's own; `chain`: its own chain, presented to the
+peers it calls; `wait`: seconds a stranger has, default 10), a peer not
+on the allow list may connect. Then:
+
+- It must present a chain on `/imux/mesh/cert/0` within 10 s, or its
+  connection is closed.
+- Until a chain checks out, the guard has no entry for it, so its calls
+  are refused.
+- A chain that checks out gives the peer the certificate's role (at most
+  `most`), its limits and a rate. The peer is named in the audit log by
+  certificate name and serial.
+
+This loosens T1 (deny by default) for the handshake only: strangers can
+finish one, then are dropped. A node that listens where strangers can
+reach it should also use `pnet`.
+
+## Revocation, expiry, renewal
+
+- **Revocation** (T5): the fleet CA signs a revocation list (serials and
+  keys). It is gossiped on the mesh's `revoke` topic, now taken only when
+  the CA signed it, and kept as a file each node loads at start.
+  `mesh.revoke` stays for peers on allow lists.
+- **Expiry**: node certificates last 90 days, user certificates a year,
+  session certificates 8 hours.
+  - `imux-mesh cert renew` asks the CA for a new node certificate (a
+    touch on the CA's YubiKey).
+  - `imux-mesh login` makes a new session certificate (a touch on the
+    person's).
+
+## Commands
+
+```sh
+IMUX_PKCS11_PIN=… imux-mesh ca init --pkcs11 /usr/lib/libykcs11.so --slot 9c   # the CA's key, on the YubiKey
+imux-mesh ca sign node web1 --key 12D3KooW… --tags web --days 90 > web1.cert
+imux-mesh ca sign user alice --key p256:… --role operator --tags web
+imux-mesh login --user-key alice.key --user-chain alice.chain   # 8 h
+                                          # (on a YubiKey: --pkcs11 … --slot 9a)
+imux-mesh cert show web1.cert
+imux-mesh ca revoke SERIAL                # into the signed list, gossiped
+```
+
+Without `--pkcs11`, keys are software keys in files (mode 0600), for
+development and CI.
+
+## Build order
+
+1. The certificate format, signing and checking with software keys;
+   `ca init`, `ca sign`, `cert show`. Tests: forged, expired, wrong kind,
+   wrong key, wrong issuer. **Built**: software keys are P-256 (as
+   on a YubiKey) for the root and the CA, kept in the CA's folder (mode
+   0600); a node's key may be given as its peer ID (an Ed25519 one holds
+   the key).
+2. Admission by certificate: the `cert` protocol, the guard built from
+   chains, the audit naming certificates. **Built**: chains travel as
+   `mesh.cert` on the call protocol, a node presenting its own before its
+   first call to a peer (and taking the peer's back, both ways); a peer
+   that checks out is added to the node's peers under its certificate's
+   name (`alice@xxxxxx` when the name is taken by another key) until its
+   certificate ends; the allow list is off with `[ca]`, a peer not proven
+   within `wait` seconds closed. Tests with a hostile peer:
+   - no chain, or a chain for another key;
+   - an expired chain, or a revoked one;
+   - a session certificate past its user's.
+3. People: user and session certificates, `login`. **Built**:
+   `imux-mesh key new FILE` makes a person's key (P-256) and prints it
+   for `ca sign user`; `imux-mesh login --user-key … --user-chain …`
+   signs a session certificate for this machine's mesh key (8 hours by
+   default, the role asked for never more than the person's) and writes
+   the chain `[ca] chain` names; `mesh.reload` presents it afresh.
+4. YubiKeys over PKCS#11 (`cryptoki`): P-256 signing with touch. Tested
+   in CI against SoftHSM (no YubiKey there), by hand against a YubiKey.
+   **Built**: `--pkcs11 MODULE --slot SLOT` (the PIN in
+   `IMUX_PKCS11_PIN`) on `ca init` (`--root-slot` for the root too),
+   `ca sign`, `ca revoke`, `key show` and `login`: the token signs
+   (ECDSA over SHA-256, its `r‖s` made DER, as libp2p checks), the key
+   never leaves it. A slot is a PIV slot as `libykcs11` numbers them
+   (`9a` 1, `9c` 2, `9d` 3, `9e` 4) or `id:HEX` for any token. CI makes a
+   SoftHSM token and signs a CA's certificates and revocation list on
+   it; with a YubiKey, the module is `libykcs11.so`.
+5. The CA's signed revocation list, gossiped and kept; renewal.
+   **Built** (renewal is signing again): `imux-mesh ca revoke SERIAL|ID…`
+   signs the CA's list again; `mesh.revocations {text}` gives it to a
+   node, which takes it when it checks out up to its root and is newer
+   than the one it holds, keeps it (`revocations` in its state folder,
+   and `[ca] revocations` names one to start with), closes every admitted
+   peer whose key or any certificate of whose chain it names (a person
+   revoked takes their sessions with them), and gossips it on
+   `revocations`, which every node takes from any peer: the CA's
+   signature is what counts.

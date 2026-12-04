@@ -35,6 +35,52 @@ pub const DEFAULT_MODE: &str = "default";
 /// and `resize` modes and the leader's keys. It opens no pane.
 pub const DEFAULT_CONFIG: &str = include_str!("default.config");
 
+/// What a mode's block says of it besides its keys.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ModeOptions {
+    /// Back to the default mode when no key comes for this long
+    /// (`--timeout 3s`, `500ms`, `2m`; a number alone is seconds).
+    pub timeout: Option<std::time::Duration>,
+    /// The bar's chip in it (`--colour #e0a030`).
+    pub colour: Option<Rgb>,
+}
+
+impl ModeOptions {
+    /// The options as written after a mode's name.
+    fn parse(words: &[&str]) -> Result<Self, String> {
+        let mut options = Self::default();
+        let mut words = words.iter();
+        while let Some(word) = words.next() {
+            let value = words
+                .next()
+                .ok_or_else(|| format!("{word} takes a value"))?;
+            match *word {
+                "--timeout" => options.timeout = Some(duration(value)?),
+                "--colour" | "--color" => {
+                    options.colour = Some(value.parse::<Rgb>()?);
+                }
+                other => return Err(format!("no mode option {other}: --timeout, --colour")),
+            }
+        }
+        Ok(options)
+    }
+}
+
+/// `3s`, `500ms`, `2m`, or `3` (seconds).
+fn duration(text: &str) -> Result<std::time::Duration, String> {
+    let bad = || format!("{text}: a time, as 3s, 500ms or 2m");
+    let (number, unit) = text
+        .find(|c: char| !c.is_ascii_digit())
+        .map_or((text, ""), |at| text.split_at(at));
+    let number: u64 = number.parse().map_err(|_| bad())?;
+    match unit {
+        "" | "s" => Ok(std::time::Duration::from_secs(number)),
+        "ms" => Ok(std::time::Duration::from_millis(number)),
+        "m" => Ok(std::time::Duration::from_secs(number * 60)),
+        _ => Err(bad()),
+    }
+}
+
 /// A colour, as `#rrggbb`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Rgb(pub u8, pub u8, pub u8);
@@ -196,6 +242,9 @@ pub struct Config {
     /// Each mode's keys, in the order the config gives them: the order
     /// help and a mode's hint list them in.
     pub modes: BTreeMap<String, Vec<(Chord, Command)>>,
+    /// What modes' blocks say of them besides their keys
+    /// (`mode "launch" --timeout 3s --colour #e0a030 {`).
+    pub mode_options: BTreeMap<String, ModeOptions>,
     /// The leader's keys, under Space.
     pub leader: BTreeMap<Key, Leader>,
     /// The names of workspaces.
@@ -253,6 +302,7 @@ impl Config {
         Self {
             modkey: ModKey::Alt,
             modes: BTreeMap::from([(DEFAULT_MODE.to_owned(), Vec::new())]),
+            mode_options: BTreeMap::new(),
             leader: BTreeMap::new(),
             workspaces: BTreeMap::new(),
             theme: None,
@@ -337,9 +387,13 @@ impl Config {
                 vars.insert((*name).to_owned(), value.join(" "));
                 Ok(Block::Top)
             }
-            (Block::Top, ["mode", name, "{"]) => {
+            (Block::Top, ["mode", name, options @ .., "{"]) => {
                 let name = name.trim_matches('"').to_owned();
+                let options = ModeOptions::parse(options)?;
                 self.modes.entry(name.clone()).or_default();
+                if options != ModeOptions::default() {
+                    self.mode_options.insert(name.clone(), options);
+                }
                 Ok(Block::Mode(name))
             }
             (Block::Top, ["bar", "{"]) => Ok(Block::Bar),
@@ -815,5 +869,32 @@ mod tests {
             "#00E5ff".parse::<Rgb>().map(|rgb| rgb.to_string()),
             Ok("#00e5ff".to_owned())
         );
+    }
+
+    #[test]
+    fn a_modes_block_takes_a_timeout_and_a_colour() {
+        let config = Config::parse(
+            "mode \"launch\" --timeout 3s --colour #e0a030 {\n bindsym q mode \"default\"\n}\n",
+        );
+        let Ok(config) = config else {
+            panic!("{config:?}");
+        };
+        assert_eq!(
+            config.mode_options.get("launch"),
+            Some(&ModeOptions {
+                timeout: Some(std::time::Duration::from_secs(3)),
+                colour: Some(Rgb(0xe0, 0xa0, 0x30)),
+            })
+        );
+        for (text, timeout) in [("500ms", 500), ("2m", 120_000), ("4", 4000)] {
+            assert_eq!(
+                duration(text),
+                Ok(std::time::Duration::from_millis(timeout))
+            );
+        }
+        for bad in ["--timeout soon", "--timeout", "--blink 3"] {
+            let text = format!("mode \"x\" {bad} {{\n}}\n");
+            assert!(Config::parse(&text).is_err(), "{bad}");
+        }
     }
 }

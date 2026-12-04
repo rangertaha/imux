@@ -250,4 +250,5 @@ to a default is a change to this document first.
 - Keys held in a YubiKey, the node's and people's (PKI), so a key cannot
   be copied off its machine (T5).
 - A remote pane's size following the pane watching it (`run --tty`).
-- The store keeping fleet-wide events, and the tree showing them.
+- The tree showing fleet-wide events (the store keeps them:
+  `store.events {"topic":"mesh.event"}`).

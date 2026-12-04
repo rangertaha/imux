@@ -157,11 +157,21 @@ Modes are i3's: `$mod+r` is RESIZE (`h/j/k/l` resize, Escape leaves),
 ```
 bindsym $mod+x mode "layout"
 mode "layout" {
-    bindsym c layout cards
-    bindsym t layout tabbed
+    bindsym c layout cards; mode "default"
+    bindsym t layout tabbed; mode "default"
+    bindsym b exec "make build; make test"; mode "default"
     bindsym Escape mode "default"
 }
 ```
+
+A mode can end by itself and colour the bar: `mode "launch" --timeout
+3s --colour #e0a030 {` leaves for the default mode when no key comes for
+three seconds, its chip amber meanwhile.
+
+Commands chain with `;`, as in i3 (a `;` in double quotes is the
+command's own). `exec LINE` runs the line in a pane of its own, as i3's
+opens a window. An extension binds keys in a mode of its own with
+`keys.bind {keys, command, mode}`, the mode made when there is none.
 
 A config in i3's grammar is read from `$XDG_CONFIG_HOME/imux/config`
 (`set $mod Ctrl+a` for a tmux-style prefix; `set $scrollback 5000` for
@@ -499,6 +509,30 @@ imux call mesh.revoke '{"peer":"ci","why":"key leaked"}'   # here, and told
 imux call mesh.reload                               # mesh.toml read again
 ```
 
+For many nodes and people, certificates replace the lists: a fleet CA
+signs nodes' and people's keys with their roles and limits, and a node
+with `[ca] root = "…"` lets in whoever presents a chain up to that root
+([docs/pki.md](docs/pki.md)):
+
+```sh
+imux-mesh ca init                                   # a root and a CA; prints [ca]
+imux-mesh ca sign node web1 --key 12D3KooW… --tags web > web1.chain
+imux-mesh ca sign user alice --key ecdsa:… --role operator --open make,cargo
+imux-mesh cert show web1.chain
+imux-mesh key new alice.key                         # a person's key; prints it
+imux-mesh login --user-key alice.key --user-chain alice.chain   # 8 hours here
+imux-mesh ca revoke 983d61a5f1d6223b93eaee7a862f258d   # by serial, or peer ID
+imux call mesh.revocations "$(jq -Rs '{text: .}' ~/.local/state/imux/mesh/ca/revocations)"
+```
+
+Keys can live on a YubiKey instead of in files: `--pkcs11
+/usr/lib/libykcs11.so --slot 9c` (the PIN in `IMUX_PKCS11_PIN`) on `ca`,
+`key show` and `login`, and the token signs.
+
+The CA's revocation list reaches every node by gossip, taken from anyone
+since the CA's signature is what counts; a person revoked takes their
+sessions with them.
+
 A revocation ends the peer's access at once (its connections closed)
 and for good (kept in `$XDG_STATE_HOME/imux/mesh/revoked`), here and on
 every node that lets the revoker publish `revoke`. Nothing heard runs a
@@ -805,7 +839,8 @@ out is the only one running.
 The site in `docs/` (GitHub Pages) compares imux with tmux, zellij and GNU
 screen side by side: [docs/comparison.md](docs/comparison.md). Extensions'
 contracts: [docs/extending.md](docs/extending.md). The libp2p mesh, its
-design and threat model before its code: [docs/mesh.md](docs/mesh.md).
+design and threat model before its code: [docs/mesh.md](docs/mesh.md). The fleet's PKI
+(certificates from a CA on a YubiKey) is designed in [docs/pki.md](docs/pki.md).
 
 ## Development
 
