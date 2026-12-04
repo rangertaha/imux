@@ -1880,7 +1880,8 @@ impl Session {
         }
     }
 
-    /// The bar's right end: the extensions' segments, then the clock.
+    /// The status line's right end: the extensions' segments, then the
+    /// clock.
     fn show_status(&mut self) {
         let mut status: Vec<&str> = self
             .segments

@@ -127,7 +127,7 @@ a shell.
 | `command.run` | operator | `{"line"}` | `{"said"}` | runs a line of the command line (`split v`, `layout cards`, `workspace 2`) |
 | `command.register` | operator | `{"name", "help"?, "method"?}` | `{"command", "method"}` | adds a command to the command line; running it calls `method` (default `command.NAME`, which the extension provides) with `{"args"}`, its answer said |
 | `keys.bind` | operator | `{"keys", "command", "mode"?}` | `{"keys", "command"}` | binds keys (`$mod+g`) to a line of the command line (`a; b` chained) or a registered command, in `mode` (made when there is none) or the default one |
-| `bar.set` | operator | `{"segment", "text"}` | `{"segment"}` | shows `text` at the bar's right end, before the clock; empty text removes it |
+| `bar.set` | operator | `{"segment", "text"}` | `{"segment"}` | shows `text` at the status line's right end, before the clock; empty text removes it |
 | `session.rename` | admin | `{"name"}` | `{"session"}` | renames the session |
 | `session.reload` | admin | `{}` | `{"said"}` | reads the config again |
 | `session.metrics` | viewer | `{}` | `{"uptime_s", "frames", "fps", "draw_us", "input_to_frame_us", "bytes_in", "bytes_out", "messages", "clients", "rss_kb", "cpu_ms", "panes": [{"pane", "bytes_in", "parse_us"}]}` | what the session costs: frames and their draw times, input-to-frame latency (p50, p95, max in µs), bytes, memory, CPU, each pane's counters |
@@ -226,7 +226,7 @@ extension's `command.greet` (or the `method` it registered) with
 `{"args":"world"}`; a string it answers is said on the command line, an
 error said as one. imux's own commands cannot be taken. A key bound to a
 line of the command line runs it as a key in the config would. A bar
-segment shows at the bar's right end, before the clock, until it is set
+segment shows at the status line's right end, before the clock, until it is set
 to empty text. What an extension registered and set goes when it does.
 
 ## Extensions: manifests and lifecycle
@@ -236,7 +236,7 @@ A session starts and keeps running the extensions in
 
 ```toml
 # ~/.config/imux/extensions/builds.toml
-description = "Shows the last build on the bar"
+description = "Shows the last build on the status line"
 command = ["builds-extension", "--interval", "30"]   # or one string
 role = "operator"        # viewer, operator (the default), admin
 autostart = true         # the default

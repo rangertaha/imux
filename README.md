@@ -364,7 +364,7 @@ task's state is published on the kernel as `dag.task` (`running`, `done`,
 `approve.toml`).
 
 As an extension, `imux-dag --serve` runs plans from imux's own command
-line: `:dag ~/plans/release.toml`, its outcome on the bar.
+line: `:dag ~/plans/release.toml`, its outcome on the status line.
 
 ```toml
 # ~/.config/imux/extensions/dag.toml
@@ -496,7 +496,7 @@ names where it is one (elsewhere it is a viewer); `open` names the
 programs it may open panes with (as written: `make`, not a path, no
 `env`), and then it may type only into the panes it opened and do
 nothing else an operator may. What a peer types is held to `typing`
-bytes a second (default 4096), and the session's bar shows who is
+bytes a second (default 4096), and the session's status line shows who is
 typing where (`⌨ ci → pane 4`). Every request answered is written to
 `$XDG_STATE_HOME/imux/mesh/audit.log` and published as `mesh.audit`
 (which `imux-store` keeps): who, which method, which pane, how it went,
@@ -565,7 +565,7 @@ publish = ["message", "revoke"]         # what it may publish here
 ```
 
 ```sh
-imux call mesh.say '{"text":"deploying at 5"}'     # every node's bar shows it
+imux call mesh.say '{"text":"deploying at 5"}'     # every node's status line shows it
 imux call mesh.publish '{"topic":"build.done","data":{"ok":true}}'
 imux call mesh.revoke '{"peer":"ci","why":"key leaked"}'   # here, and told
 imux call mesh.reload                               # mesh.toml read again
