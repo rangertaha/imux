@@ -356,6 +356,12 @@ pub fn state_dir() -> Option<PathBuf> {
 /// The node's key at `path`, made (Ed25519, mode 0600) when there is
 /// none. A key others may read is refused, as ssh refuses one.
 pub fn key(path: &Path) -> Result<Keypair, String> {
+    key_of_kind(path, false)
+}
+
+/// The key at `path`, made when there is none: P-256 when `ecdsa` (as a
+/// `YubiKey` holds them), else Ed25519.
+pub fn key_of_kind(path: &Path, ecdsa: bool) -> Result<Keypair, String> {
     let shown = path.display();
     match std::fs::read(path) {
         Ok(bytes) => {
@@ -363,7 +369,11 @@ pub fn key(path: &Path) -> Result<Keypair, String> {
             Keypair::from_protobuf_encoding(&bytes).map_err(|err| format!("{shown}: {err}"))
         }
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
-            let key = Keypair::generate_ed25519();
+            let key = if ecdsa {
+                Keypair::generate_ecdsa()
+            } else {
+                Keypair::generate_ed25519()
+            };
             let bytes = key
                 .to_protobuf_encoding()
                 .map_err(|err| format!("{shown}: {err}"))?;

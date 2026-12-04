@@ -15,6 +15,7 @@ use std::time::{Duration, Instant};
 
 use clap::{Parser, Subcommand};
 
+mod pki;
 mod remote;
 mod tree;
 use imux_kernel::client::{Session, imux_program};
@@ -48,6 +49,19 @@ enum Command {
     /// Print this node's peer ID (its key made when there is none), to
     /// put in other nodes' allow lists
     Id,
+    /// The fleet's CA: made, and signing certificates (docs/pki.md)
+    Ca {
+        #[command(subcommand)]
+        what: pki::Ca,
+        /// The CA's folder [default: `$XDG_STATE_HOME/imux/mesh/ca`]
+        #[arg(long, global = true)]
+        dir: Option<PathBuf>,
+    },
+    /// Certificates: shown
+    Cert {
+        #[command(subcommand)]
+        what: pki::Certs,
+    },
     /// Print a new private network key (swarm.key): every node of the
     /// network names the same one (`pnet = "PATH"`); keep it secret
     PnetKey,
@@ -514,9 +528,20 @@ impl Extension {
 }
 
 fn run(cli: &Cli) -> Result<(), String> {
-    if matches!(cli.command, Some(Command::PnetKey)) {
-        print!("{}", config::new_pnet_key());
-        return Ok(());
+    match &cli.command {
+        Some(Command::PnetKey) => {
+            print!("{}", config::new_pnet_key());
+            return Ok(());
+        }
+        Some(Command::Ca { what, dir }) => {
+            println!("{}", pki::ca(what, &pki::ca_dir(dir.as_deref())?)?);
+            return Ok(());
+        }
+        Some(Command::Cert { what }) => {
+            println!("{}", pki::certs(what)?);
+            return Ok(());
+        }
+        _ => {}
     }
     let key = config::key(&key_path(cli)?)?;
     let id = key.public().to_peer_id().to_string();

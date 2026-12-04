@@ -6,6 +6,7 @@
 //! `docs/mesh.md`; this is its first step: identity, the allow list,
 //! roles, the audit log, and calls between static peers.
 
+pub mod cert;
 pub mod config;
 pub mod guard;
 pub mod node;

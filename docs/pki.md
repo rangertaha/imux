@@ -1,6 +1,7 @@
 # The fleet's PKI: design
 
-Status: design, before code. Today each node lists the peers it allows
+Status: step 1 of the build order below is built (`imux-mesh ca`,
+`imux-mesh cert`, `crates/imux-mesh/src/cert.rs`); the rest is design. Today each node lists the peers it allows
 in `mesh.toml`, by peer ID ([the mesh](mesh.md)). That stays, for
 development and small fleets. For hundreds of nodes and many people it
 does not scale, and a node's key is a file that can be copied. The PKI
@@ -116,7 +117,10 @@ development and CI.
 
 1. The certificate format, signing and checking with software keys;
    `ca init`, `ca sign`, `cert show`. Tests: forged, expired, wrong kind,
-   wrong key, wrong issuer.
+   wrong key, wrong issuer. **Built**: software keys are P-256 (as
+   on a YubiKey) for the root and the CA, kept in the CA's folder (mode
+   0600); a node's key may be given as its peer ID (an Ed25519 one holds
+   the key).
 2. Admission by certificate: the `cert` protocol, the guard built from
    chains, the audit naming certificates. Tests with a hostile peer:
    - no chain, or a chain for another key;
