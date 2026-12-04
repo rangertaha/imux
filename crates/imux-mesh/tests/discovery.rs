@@ -23,6 +23,7 @@ async fn node(config: &str, key: Keypair, session: &'static str) -> Started {
     let here = Here {
         session: session.into(),
         imux: None,
+        state: None,
     };
     Node::start(
         Config::parse(config).unwrap(),

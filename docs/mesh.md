@@ -1,6 +1,6 @@
 # The mesh: design and threat model
 
-Status: steps 1 to 3 of the build order below are built
+Status: steps 1 to 4 of the build order below are built
 (`crates/imux-mesh`); the rest is design. The mesh (`imux-mesh`, use cases U3, U6,
 U9) connects imux sessions on many machines over libp2p, so a client on
 one machine can list, read, type into, open and close panes on hundreds
@@ -221,6 +221,17 @@ them unchanged. The reserved `fleet.*` namespace stays the fleet's.
    which cannot carry it. Bootstrap nodes and relays connect through the
    allow list like anyone, and `role = "none"` gives them no calls.
 4. Gossipsub events and signed fleet-wide messages (U6), revocations.
+   **Built**: gossipsub with strict signing and validation by the node:
+   a message is taken (and passed on) only when its author, proved by
+   its signature, is a peer allowed to `publish` its topic here, and the
+   node `subscribe`s to it; else it is rejected, scoring against the
+   peer that sent it, and audited. Taken events are published in the
+   session as `mesh.event.TOPIC` with who sent them; `message` shows in
+   the bar (`mesh.say`). `share` sends a session's events out.
+   `mesh.revoke` revokes a peer here (closed at once, kept in `revoked`
+   across restarts, over whatever mesh.toml says) and gossips `revoke`,
+   which every node that lets the revoker publish it applies too.
+   `mesh.reload` takes mesh.toml again: peers gone are disconnected (T5).
 5. A tree view of hundreds of nodes; the fleet's `via = "mesh"`.
 
 Each step is reviewed against this document before it merges; a change

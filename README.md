@@ -461,6 +461,32 @@ A bootstrap node or relay must be allowed by the nodes using it, but
 needs no rights there: `role = "none"` lets a peer connect and call
 nothing. With `pnet`, a stranger cannot finish even a handshake.
 
+Events across the fleet travel by gossip, each signed by its author; a
+node takes one only from a peer it lets publish that topic, and only
+the topics it subscribes to:
+
+```toml
+subscribe = ["message", "build.done"]   # taken, as mesh.event.TOPIC here
+share = ["build.done"]                  # this session's events, sent out
+
+[peer.laptop]
+id = "12D3KooW…"
+publish = ["message", "revoke"]         # what it may publish here
+```
+
+```sh
+imux call mesh.say '{"text":"deploying at 5"}'     # every node's bar shows it
+imux call mesh.publish '{"topic":"build.done","data":{"ok":true}}'
+imux call mesh.revoke '{"peer":"ci","why":"key leaked"}'   # here, and told
+imux call mesh.reload                               # mesh.toml read again
+```
+
+A revocation ends the peer's access at once (its connections closed)
+and for good (kept in `$XDG_STATE_HOME/imux/mesh/revoked`), here and on
+every node that lets the revoker publish `revoke`. Nothing heard runs a
+command by itself: a session reacts to `mesh.event.*` only as its own
+config or extensions say.
+
 ## Agents: imux-agents
 
 `imux-agents` (`crates/imux-agents`) runs AI agent CLIs in panes, each in

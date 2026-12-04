@@ -26,6 +26,7 @@ fn here() -> imux_mesh::Here {
     imux_mesh::Here {
         session: "main".into(),
         imux: None,
+        state: None,
     }
 }
 
@@ -58,6 +59,7 @@ fn session(mut local: mpsc::Receiver<Local>) -> (Kept<Value>, Kept<String>) {
                 Local::Typed { peer, pane } => {
                     typed.lock().unwrap().push(format!("{peer} {pane}"));
                 }
+                Local::Event { .. } => {}
             }
         }
     });

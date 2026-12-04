@@ -3,7 +3,7 @@
 //! the guard each request passes, and the session's methods called for
 //! the peers it lets through.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs::File;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
@@ -21,8 +21,8 @@ use libp2p::request_response::{self, OutboundRequestId, ProtocolSupport, Respons
 use libp2p::swarm::behaviour::toggle::Toggle;
 use libp2p::swarm::{NetworkBehaviour, SwarmEvent};
 use libp2p::{
-    Multiaddr, PeerId, StreamProtocol, Swarm, allow_block_list, connection_limits, dcutr, identify,
-    kad, mdns, noise, relay, tcp, yamux,
+    Multiaddr, PeerId, StreamProtocol, Swarm, allow_block_list, connection_limits, dcutr,
+    gossipsub, identify, kad, mdns, noise, relay, tcp, yamux,
 };
 use serde_json::{Value, json};
 use tokio::sync::{mpsc, oneshot};
@@ -77,6 +77,33 @@ pub enum Ask {
         /// The pane.
         pane: u64,
     },
+    /// Publish `data` on the mesh's topic `topic`, signed by this node.
+    Publish {
+        /// The topic.
+        topic: String,
+        /// What it says.
+        data: Value,
+        /// Whether it went out, or why not.
+        reply: oneshot::Sender<Result<(), String>>,
+    },
+    /// Revoke peer `peer` (a name or ID) here, for good, and tell the
+    /// mesh (`revoke`).
+    Revoke {
+        /// The peer.
+        peer: String,
+        /// Why, for the audit trail.
+        why: String,
+        /// Whether it was told to the mesh, or why not.
+        reply: oneshot::Sender<Result<Value, String>>,
+    },
+    /// Take `config` as the configuration from now: peers, their roles,
+    /// topics (listening, relays, mDNS and pnet need a restart).
+    Reload {
+        /// The configuration.
+        config: Box<Config>,
+        /// What changed.
+        reply: oneshot::Sender<Value>,
+    },
     /// The peers, and which are connected.
     Peers {
         /// Where the answer goes.
@@ -106,6 +133,14 @@ pub enum Local {
         peer: String,
         /// The pane.
         pane: Value,
+    },
+    /// An event from the mesh, its author allowed to publish it here:
+    /// `{from, id, data}`.
+    Event {
+        /// The mesh topic.
+        topic: String,
+        /// Who published it, and what it says.
+        data: Value,
     },
 }
 
@@ -166,7 +201,17 @@ struct Behaviour {
     relay: Toggle<relay::Behaviour>,
     /// Allowed peers found on the LAN (`mdns = true`).
     mdns: Toggle<mdns::tokio::Behaviour>,
+    /// Events across the mesh, each signed by its author.
+    events: gossipsub::Behaviour,
 }
+
+/// The gossipsub topic of mesh topic `topic`.
+fn gossip_topic(topic: &str) -> gossipsub::IdentTopic {
+    gossipsub::IdentTopic::new(format!("imux/{topic}"))
+}
+
+/// The largest event: a message, not a file.
+const MOST_EVENT: usize = 64 * 1024;
 
 /// A relay's limits for a circuit: long and large enough for a pane's
 /// stream (libp2p's defaults, two minutes and 128 KiB, are for hole
@@ -193,6 +238,9 @@ pub struct Here {
     /// The imux program its panes' streams are read and written with:
     /// none, peers' streams are refused.
     pub imux: Option<PathBuf>,
+    /// Where revocations are kept (`revoked`, a peer ID a line): none,
+    /// only until it stops.
+    pub state: Option<PathBuf>,
 }
 
 /// A stream a peer asked for, its header read.
@@ -290,6 +338,16 @@ fn behaviour(
                 .with_max_concurrent_streams(64),
         ),
         streams: libp2p_stream::Behaviour::new(),
+        events: gossipsub::Behaviour::new(
+            // Signed by its author, checked strictly; each one judged
+            // here before it is passed on.
+            gossipsub::MessageAuthenticity::Signed(key.clone()),
+            gossipsub::ConfigBuilder::default()
+                .validation_mode(gossipsub::ValidationMode::Strict)
+                .validate_messages()
+                .max_transmit_size(MOST_EVENT)
+                .build()?,
+        )?,
     })
 }
 
@@ -344,6 +402,8 @@ pub struct Node {
     lookups: HashMap<kad::QueryId, PeerId>,
     /// What waits for a peer to be found.
     queued: HashMap<PeerId, Vec<Pending>>,
+    /// Peers revoked: never allowed again, whatever mesh.toml says.
+    revoked: HashSet<PeerId>,
 }
 
 /// What [`Node::start`] gives: where to ask it, where it listens.
@@ -368,6 +428,8 @@ impl Node {
         local: mpsc::Sender<Local>,
         audit: Audit,
     ) -> Result<Started, String> {
+        let revoked = load_revoked(here.state.as_deref());
+        let config = without(config, &revoked);
         let mut swarm = swarm(&config, key)?;
         for peer in config.peers.values() {
             swarm.behaviour_mut().allowed.allow_peer(peer.id);
@@ -398,6 +460,18 @@ impl Node {
         if !config.listen.is_empty() {
             // It answers others' lookups, as it is reachable.
             swarm.behaviour_mut().kad.set_mode(Some(kad::Mode::Server));
+        }
+        for topic in config
+            .subscribe
+            .iter()
+            .map(String::as_str)
+            .chain(["revoke"])
+        {
+            swarm
+                .behaviour_mut()
+                .events
+                .subscribe(&gossip_topic(topic))
+                .map_err(|err| format!("subscribe {topic}: {err}"))?;
         }
         if !config.bootstrap.is_empty() {
             // Known to the bootstrap nodes, so others find it.
@@ -434,6 +508,7 @@ impl Node {
             control,
             headers: mpsc::channel(64),
             lookups: HashMap::new(),
+            revoked,
             queued: HashMap::new(),
             config,
             local,
@@ -585,6 +660,32 @@ impl Node {
                     }),
                 );
             }
+            Ask::Publish { topic, data, reply } => {
+                let _ = reply.send(self.publish(&topic, &data));
+            }
+            Ask::Revoke { peer, why, reply } => {
+                let Some(id) = self
+                    .config
+                    .peer(&peer)
+                    .map(|(_, known)| known.id)
+                    .or_else(|| peer.parse().ok())
+                else {
+                    let _ = reply.send(Err(format!("{peer}: no such peer")));
+                    return;
+                };
+                self.revoke(id, &format!("revoked here: {why}"));
+                // Told to the mesh: each node that lets this one publish
+                // `revoke` revokes it too.
+                let told = self.publish("revoke", &json!({ "id": id.to_string(), "why": why }));
+                let _ = reply.send(Ok(json!({
+                    "revoked": id.to_string(),
+                    "told": told.is_ok(),
+                    "why_not": told.err(),
+                })));
+            }
+            Ask::Reload { config, reply } => {
+                let _ = reply.send(self.reload(*config));
+            }
             Ask::Peers { reply } => {
                 let peers: Vec<Value> = self
                     .config
@@ -692,6 +793,14 @@ impl Node {
                 }
                 return;
             }
+            SwarmEvent::Behaviour(BehaviourEvent::Events(gossipsub::Event::Message {
+                propagation_source,
+                message_id,
+                message,
+            })) => {
+                self.heard(&propagation_source, &message_id, &message);
+                return;
+            }
             SwarmEvent::Behaviour(BehaviourEvent::Mdns(mdns::Event::Discovered(found))) => {
                 // Only peers it allows: the LAN's others are no one.
                 for (peer, addr) in found {
@@ -753,6 +862,164 @@ impl Node {
             }
             _ => {}
         }
+    }
+
+    /// Publishes `data` on mesh topic `topic`.
+    fn publish(&mut self, topic: &str, data: &Value) -> Result<(), String> {
+        let payload = json!({ "topic": topic, "data": data }).to_string();
+        self.swarm
+            .behaviour_mut()
+            .events
+            .publish(gossip_topic(topic), payload)
+            .map(|_| ())
+            .map_err(|err| format!("{topic}: {err}"))
+    }
+
+    /// An event heard: taken (and passed on) when its author, proved by
+    /// its signature, may publish its topic here; else dropped, counting
+    /// against the peer that sent it.
+    fn heard(&mut self, from: &PeerId, id: &gossipsub::MessageId, message: &gossipsub::Message) {
+        let author = message.source;
+        let name = author
+            .and_then(|author| self.config.name_of(&author).map(str::to_owned))
+            .unwrap_or_else(|| author.map_or_else(|| "?".to_owned(), |author| author.to_string()));
+        let payload: Value = serde_json::from_slice(&message.data).unwrap_or(Value::Null);
+        let topic = payload["topic"].as_str().unwrap_or_default().to_owned();
+        let judged = (|| {
+            let author = author.ok_or("unsigned")?;
+            if self.revoked.contains(&author) {
+                return Err("its author is revoked".to_owned());
+            }
+            if gossip_topic(&topic).hash() != message.topic {
+                return Err("its topic is not the one it was sent on".to_owned());
+            }
+            let peer = self
+                .config
+                .peers
+                .values()
+                .find(|peer| peer.id == author)
+                .ok_or("its author is not allowed here")?;
+            if !peer.may_publish(&topic) {
+                return Err(format!("its author may not publish {topic} here"));
+            }
+            Ok(author)
+        })();
+        let entry = json!({
+            "at_ms": now_ms(),
+            "peer": name,
+            "id": author.map(|author| author.to_string()),
+            "method": format!("event {topic}"),
+            "pane": null,
+            "status": judged.as_ref().map_or_else(|why| format!("refused: {why}"), |_| "ok".to_owned()),
+        });
+        self.audited(entry);
+        let acceptance = if judged.is_ok() {
+            gossipsub::MessageAcceptance::Accept
+        } else {
+            gossipsub::MessageAcceptance::Reject
+        };
+        self.swarm
+            .behaviour_mut()
+            .events
+            .report_message_validation_result(id, from, acceptance);
+        let Ok(author) = judged else {
+            return;
+        };
+        if topic == "revoke" {
+            if let Some(revoked) = payload["data"]["id"]
+                .as_str()
+                .and_then(|id| id.parse::<PeerId>().ok())
+                .filter(|revoked| revoked != self.swarm.local_peer_id())
+            {
+                let why = payload["data"]["why"].as_str().unwrap_or_default();
+                self.revoke(revoked, &format!("revoked by {name}: {why}"));
+            }
+            return;
+        }
+        let _ = self.local.try_send(Local::Event {
+            topic,
+            data: json!({ "from": name, "id": author.to_string(), "data": payload["data"] }),
+        });
+    }
+
+    /// Revokes `peer` here: never allowed again (kept in `revoked`),
+    /// disconnected now.
+    fn revoke(&mut self, peer: PeerId, why: &str) {
+        if self.revoked.insert(peer)
+            && let Some(dir) = &self.here.state
+        {
+            let kept = std::fs::create_dir_all(dir).and_then(|()| {
+                let mut file = std::fs::OpenOptions::new()
+                    .append(true)
+                    .create(true)
+                    .open(dir.join("revoked"))?;
+                writeln!(file, "{peer}")
+            });
+            if let Err(err) = kept {
+                eprintln!("imux-mesh: keeping a revocation: {err}");
+            }
+        }
+        let name = self.config.name_of(&peer).unwrap_or("?").to_owned();
+        self.config = without(std::mem::take(&mut self.config), &self.revoked);
+        self.guard.reload(&self.config);
+        self.swarm.behaviour_mut().allowed.disallow_peer(peer);
+        let _ = self.swarm.disconnect_peer_id(peer);
+        self.audited(json!({
+            "at_ms": now_ms(),
+            "peer": name,
+            "id": peer.to_string(),
+            "method": "revoke",
+            "pane": null,
+            "status": why,
+        }));
+    }
+
+    /// Takes `config` from now: peers no longer allowed disconnected, new
+    /// ones allowed, topics subscribed to and left.
+    fn reload(&mut self, config: Config) -> Value {
+        let config = without(config, &self.revoked);
+        let kept: HashSet<PeerId> = config
+            .peers
+            .values()
+            .map(|peer| peer.id)
+            .chain(config.bootstrap.iter().map(|(id, _)| *id))
+            .chain(config.relays.iter().map(|(id, _)| *id))
+            .collect();
+        let mut gone = Vec::new();
+        for peer in self.config.peers.values() {
+            if !kept.contains(&peer.id) {
+                gone.push(peer.id.to_string());
+                self.swarm.behaviour_mut().allowed.disallow_peer(peer.id);
+                let _ = self.swarm.disconnect_peer_id(peer.id);
+            }
+        }
+        for peer in config.peers.values() {
+            self.swarm.behaviour_mut().allowed.allow_peer(peer.id);
+            for addr in &peer.addrs {
+                self.swarm.add_peer_address(peer.id, addr.clone());
+            }
+        }
+        let events = &mut self.swarm.behaviour_mut().events;
+        for topic in &self.config.subscribe {
+            if !config.subscribe.contains(topic) {
+                events.unsubscribe(&gossip_topic(topic));
+            }
+        }
+        for topic in &config.subscribe {
+            let _ = events.subscribe(&gossip_topic(topic));
+        }
+        let restart = self.config.listen != config.listen
+            || self.config.relays != config.relays
+            || self.config.mdns != config.mdns
+            || self.config.relay != config.relay
+            || self.config.pnet != config.pnet;
+        self.config = config;
+        self.guard.reload(&self.config);
+        json!({
+            "peers": self.config.peers.len(),
+            "gone": gone,
+            "restart": restart.then_some("listen, relays, relay, mdns and pnet take effect at a restart"),
+        })
     }
 
     /// A peer asked for a pane's stream: checked as reading the pane
@@ -982,6 +1249,26 @@ async fn pipe(
         let _ = stream.close().await;
     }
     Ok(())
+}
+
+/// The peers revoked, kept in `dir`'s `revoked`.
+fn load_revoked(dir: Option<&Path>) -> HashSet<PeerId> {
+    dir.and_then(|dir| std::fs::read_to_string(dir.join("revoked")).ok())
+        .map(|text| {
+            text.lines()
+                .filter_map(|line| line.trim().parse().ok())
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// `config` without the peers `revoked`, as peers, bootstrap nodes or
+/// relays.
+fn without(mut config: Config, revoked: &HashSet<PeerId>) -> Config {
+    config.peers.retain(|_, peer| !revoked.contains(&peer.id));
+    config.bootstrap.retain(|(id, _)| !revoked.contains(id));
+    config.relays.retain(|(id, _)| !revoked.contains(id));
+    config
 }
 
 /// The audit log's usual place: `audit.log` in the mesh's state folder.

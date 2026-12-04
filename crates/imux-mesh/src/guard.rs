@@ -141,6 +141,22 @@ impl Guard {
         }
     }
 
+    /// Takes `config`'s peers from now: what it remembers of the ones
+    /// still there (requests seen, panes opened, allowances) kept.
+    pub fn reload(&mut self, config: &Config) {
+        let mut fresh = Self::new(config, &self.session);
+        for (id, allowed) in &mut fresh.peers {
+            if let Some(known) = self.peers.remove(id) {
+                allowed.opened = known.opened;
+                allowed.bucket = known.bucket;
+                allowed.typing = known.typing;
+            }
+        }
+        self.peers = fresh.peers;
+        self.seen
+            .retain(|(peer, _), _| self.peers.contains_key(peer));
+    }
+
     /// What `request` from `peer` (its parameters `params`) may do at
     /// `now_ms`: refused with why.
     pub fn check(
@@ -566,5 +582,24 @@ mod tests {
                 .contains("no calls")
         );
         assert_eq!(guard.name(&hub), Some("hub"));
+    }
+
+    #[test]
+    fn a_reload_keeps_what_it_knew_of_peers_that_stay() {
+        let (mut guard, viewer, operator) = guard();
+        guard.opened(&operator, 4);
+        check(&mut guard, &viewer, &request(1, NOW), NOW).unwrap();
+        // The operator gone, the viewer kept: its request still seen.
+        let config = Config::parse(&format!("[peer.dash]\nid = \"{viewer}\"\n")).unwrap();
+        guard.reload(&config);
+        assert!(
+            check(&mut guard, &viewer, &request(1, NOW), NOW)
+                .unwrap_err()
+                .starts_with("replayed")
+        );
+        assert_eq!(
+            check(&mut guard, &operator, &request(2, NOW), NOW).unwrap_err(),
+            "not allowed"
+        );
     }
 }

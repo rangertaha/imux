@@ -21,7 +21,7 @@ imux-kernel.workspace = true
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "process", "io-util", "io-std"] }
 # The mesh: QUIC, and TCP with Noise and Yamux where UDP is blocked;
 # requests and answers over request-response.
-libp2p = { version = "0.57.1", default-features = false, features = ["tokio", "quic", "tcp", "noise", "yamux", "request-response", "macros", "ed25519", "identify", "kad", "mdns", "relay", "dcutr", "pnet", "ping"] }
+libp2p = { version = "0.57.1", default-features = false, features = ["tokio", "quic", "tcp", "noise", "yamux", "request-response", "macros", "ed25519", "identify", "kad", "mdns", "relay", "dcutr", "pnet", "ping", "gossipsub"] }
 futures = "0.3"
 # Pane streams between nodes: bytes as they are, on streams of their own.
 libp2p-stream = "0.5.0-alpha"

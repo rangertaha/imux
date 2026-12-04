@@ -158,14 +158,113 @@ struct Extension {
     answers: (std_mpsc::Sender<Answered>, std_mpsc::Receiver<Answered>),
     /// When the bar last said a peer typed: cleared a while after.
     typed: Option<Instant>,
+    /// When the bar last showed a message from the mesh.
+    said: Option<Instant>,
+    /// The configuration's place, read again by `mesh.reload`.
+    path: PathBuf,
+    /// This session's events sent to the mesh.
+    share: Vec<String>,
 }
 
 /// How long the bar says a peer typed.
 const TYPED_SHOWN: Duration = Duration::from_secs(10);
+/// How long the bar shows a message from the mesh.
+const SAID_SHOWN: Duration = Duration::from_secs(30);
+
+/// The methods it provides, and the role each needs of its caller.
+const METHODS: [(&str, Role); 6] = [
+    ("mesh.peers", Role::Viewer),
+    ("mesh.call", Role::Viewer),
+    ("mesh.publish", Role::Operator),
+    ("mesh.say", Role::Operator),
+    ("mesh.revoke", Role::Admin),
+    ("mesh.reload", Role::Admin),
+];
 
 impl Extension {
+    /// Asks the node, and waits for its answer.
+    fn ask<T>(&self, make: impl FnOnce(oneshot::Sender<T>) -> Ask) -> Result<T, String> {
+        let Some(node) = &self.node else {
+            return Err(format!("the mesh is off: {}", self.off));
+        };
+        let (reply, answer) = oneshot::channel();
+        node.try_send(make(reply))
+            .map_err(|_| "the node is busy or stopped".to_owned())?;
+        self.runtime
+            .block_on(answer)
+            .map_err(|_| "the node stopped".to_owned())
+    }
+
+    /// `mesh.reload`: mesh.toml read again; the topics shared follow it.
+    fn reload(&mut self) -> Result<Value, String> {
+        let config = Config::load(&self.path)?.ok_or_else(|| {
+            format!(
+                "no {}: to stop the mesh, stop imux-mesh",
+                self.path.display()
+            )
+        })?;
+        let (before, after) = (std::mem::take(&mut self.share), config.share.clone());
+        let gone: Vec<String> = before
+            .iter()
+            .filter(|topic| !after.contains(topic))
+            .cloned()
+            .collect();
+        if !gone.is_empty() {
+            self.session.send(&ToKernel::Unsubscribe { topics: gone })?;
+        }
+        self.session.send(&ToKernel::Subscribe {
+            topics: after.clone(),
+        })?;
+        self.share = after;
+        self.ask(|reply| Ask::Reload {
+            config: Box::new(config),
+            reply,
+        })
+    }
+
     fn call(&mut self, id: u64, method: &str, params: &Value, role: Role) -> Result<(), String> {
+        if let Some((_, needs)) = METHODS.iter().find(|(name, _)| *name == method)
+            && role < *needs
+        {
+            let refused = Err(format!("{method} needs the {} role", needs.name()));
+            return self.session.send(&ToKernel::Reply {
+                id,
+                result: refused,
+            });
+        }
+        let text = |key: &str| params.get(key).and_then(Value::as_str).map(str::to_owned);
         let answer = match method {
+            "mesh.publish" => match text("topic") {
+                Some(topic) => self
+                    .ask(|reply| Ask::Publish {
+                        topic,
+                        data: params.get("data").cloned().unwrap_or(Value::Null),
+                        reply,
+                    })
+                    .and_then(|published| published.map(|()| json!({}))),
+                None => Err("mesh.publish takes {topic, data}".to_owned()),
+            },
+            "mesh.say" => match text("text") {
+                Some(said) => self
+                    .ask(|reply| Ask::Publish {
+                        topic: "message".to_owned(),
+                        data: json!({ "text": said }),
+                        reply,
+                    })
+                    .and_then(|published| published.map(|()| json!({}))),
+                None => Err("mesh.say takes {text}".to_owned()),
+            },
+            "mesh.revoke" => match text("peer") {
+                Some(peer) => self
+                    .ask(|reply| Ask::Revoke {
+                        peer,
+                        why: text("why").unwrap_or_default(),
+                        reply,
+                    })
+                    .and_then(|revoked| revoked),
+                None => Err("mesh.revoke takes {peer, why?}".to_owned()),
+            },
+            "mesh.reload" => self.reload(),
             "mesh.peers" => match &self.node {
                 Some(node) => {
                     let (reply, answer) = oneshot::channel();
@@ -230,7 +329,7 @@ impl Extension {
 
     fn serve(&mut self, mut local: mpsc::Receiver<Local>) -> Result<(), String> {
         self.session.send(&ToKernel::Provide {
-            methods: vec!["mesh.peers".to_owned(), "mesh.call".to_owned()],
+            methods: METHODS.iter().map(|(name, _)| (*name).to_owned()).collect(),
         })?;
         loop {
             // Peers' calls, made of the session with their roles.
@@ -253,7 +352,31 @@ impl Extension {
                             .call("bar.set", json!({"segment": "mesh", "text": text}));
                         self.typed = Some(Instant::now());
                     }
+                    Local::Event { topic, data } => {
+                        if topic == "message" {
+                            // A message to every node (U6): in the bar.
+                            let said: String = data["data"]["text"]
+                                .as_str()
+                                .unwrap_or_default()
+                                .chars()
+                                .take(80)
+                                .collect();
+                            let from = data["from"].as_str().unwrap_or("?");
+                            let text = format!("✉ {from}: {said}");
+                            let _ = self
+                                .session
+                                .call("bar.set", json!({"segment": "mesh-message", "text": text}));
+                            self.said = Some(Instant::now());
+                        }
+                        self.session.publish(&format!("mesh.event.{topic}"), data)?;
+                    }
                 }
+            }
+            if self.said.is_some_and(|at| at.elapsed() >= SAID_SHOWN) {
+                let _ = self
+                    .session
+                    .call("bar.set", json!({"segment": "mesh-message", "text": ""}));
+                self.said = None;
             }
             if self.typed.is_some_and(|at| at.elapsed() >= TYPED_SHOWN) {
                 let _ = self
@@ -274,6 +397,13 @@ impl Extension {
                 Some(FromKernel::Event { topic, data }) if topic == "pane.closed" => {
                     if let (Some(node), Some(pane)) = (&self.node, data["pane"].as_u64()) {
                         let _ = node.try_send(Ask::Closed { pane });
+                    }
+                }
+                Some(FromKernel::Event { topic, data }) if self.share.contains(&topic) => {
+                    // This session's event, to the mesh.
+                    if let Some(node) = &self.node {
+                        let (reply, _) = oneshot::channel();
+                        let _ = node.try_send(Ask::Publish { topic, data, reply });
                     }
                 }
                 None if self.session.gone() => return Err("the session ended".to_owned()),
@@ -312,14 +442,24 @@ fn run(cli: &Cli) -> Result<(), String> {
         .session
         .clone()
         .or_else(|| std::env::var("IMUX_SESSION").ok());
-    let session = Session::join(&imux, target.as_deref(), "mesh", &["pane.closed"])?;
+    let config = Config::load(&path)?;
+    let share = config
+        .as_ref()
+        .map(|config| config.share.clone())
+        .unwrap_or_default();
+    let topics: Vec<&str> = ["pane.closed"]
+        .into_iter()
+        .chain(share.iter().map(String::as_str))
+        .collect();
+    let session = Session::join(&imux, target.as_deref(), "mesh", &topics)?;
     let (to_session, local) = mpsc::channel(256);
-    let (node, off) = match Config::load(&path)? {
+    let (node, off) = match config {
         Some(config) => {
             let audit = Audit::open(imux_mesh::node::audit_path().as_deref())?;
             let here = Here {
                 session: session.name.clone(),
                 imux: Some(imux.clone()),
+                state: config::state_dir(),
             };
             let started = runtime.block_on(Node::start(config, key, here, to_session, audit))?;
             for addr in &started.listening {
@@ -337,6 +477,9 @@ fn run(cli: &Cli) -> Result<(), String> {
         runtime,
         answers: std_mpsc::channel(),
         typed: None,
+        said: None,
+        path,
+        share,
     }
     .serve(local)
 }

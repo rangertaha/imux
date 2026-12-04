@@ -39,6 +39,11 @@ pub struct Config {
     /// A private network's key: a stranger cannot even finish a
     /// handshake. TCP only.
     pub pnet: Option<PreSharedKey>,
+    /// The mesh's topics it takes (from peers allowed to publish them),
+    /// published here as `mesh.event.TOPIC`.
+    pub subscribe: Vec<String>,
+    /// This session's events it sends to the mesh, by topic.
+    pub share: Vec<String>,
 }
 
 /// A peer it allows.
@@ -63,6 +68,9 @@ pub struct Peer {
     pub open: Option<Vec<String>>,
     /// The bytes a second it may type.
     pub typing: f64,
+    /// The mesh topics it may publish to this node (`message`, `revoke`,
+    /// `*` for all): none, unless named.
+    pub publish: Vec<String>,
 }
 
 /// `mesh.toml` as written.
@@ -82,6 +90,10 @@ struct File {
     #[serde(default)]
     mdns: bool,
     pnet: Option<String>,
+    #[serde(default)]
+    subscribe: Vec<String>,
+    #[serde(default)]
+    share: Vec<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -99,10 +111,55 @@ struct PeerFile {
     sessions: Option<Vec<String>>,
     open: Option<Vec<String>>,
     typing: Option<f64>,
+    #[serde(default)]
+    publish: Vec<String>,
 }
 
 fn viewer() -> String {
     "viewer".to_owned()
+}
+
+/// Whether `topic` is a topic's name: `build.done`, not `build.*`.
+fn is_topic(topic: &str) -> bool {
+    !topic.is_empty()
+        && topic.split('.').all(|word| {
+            !word.is_empty()
+                && word
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+        })
+}
+
+impl Peer {
+    /// Whether it may publish `topic` to this node.
+    #[must_use]
+    pub fn may_publish(&self, topic: &str) -> bool {
+        self.role.is_some()
+            && self
+                .publish
+                .iter()
+                .any(|allowed| allowed == "*" || allowed == topic)
+    }
+}
+
+/// The private network key at `path`, for a node listening on `listen`
+/// (QUIC refused: it cannot carry the key).
+fn pnet_key(path: &str, listen: &[Multiaddr]) -> Result<PreSharedKey, String> {
+    let path = expand(path);
+    let text =
+        std::fs::read_to_string(&path).map_err(|err| format!("pnet {}: {err}", path.display()))?;
+    let key: PreSharedKey = text
+        .parse()
+        .map_err(|err| format!("pnet {}: {err}", path.display()))?;
+    if let Some(quic) = listen.iter().find(|addr| {
+        addr.iter()
+            .any(|part| matches!(part, libp2p::multiaddr::Protocol::QuicV1))
+    }) {
+        return Err(format!(
+            "listen {quic}: QUIC cannot carry a pnet key; listen on TCP"
+        ));
+    }
+    Ok(key)
 }
 
 /// `path`, `~/` expanded.
@@ -209,33 +266,31 @@ impl Config {
                     sessions: peer.sessions,
                     open: peer.open,
                     typing,
+                    publish: peer.publish,
                 },
             );
         }
-        let pnet = match &file.pnet {
-            None => None,
-            Some(path) => {
-                let path = expand(path);
-                let text = std::fs::read_to_string(&path)
-                    .map_err(|err| format!("pnet {}: {err}", path.display()))?;
-                let key: PreSharedKey = text
-                    .parse()
-                    .map_err(|err| format!("pnet {}: {err}", path.display()))?;
-                if let Some(quic) = listen.iter().find(|addr| {
-                    addr.iter()
-                        .any(|part| matches!(part, libp2p::multiaddr::Protocol::QuicV1))
-                }) {
-                    return Err(format!(
-                        "listen {quic}: QUIC cannot carry a pnet key; listen on TCP"
-                    ));
-                }
-                Some(key)
-            }
-        };
+        let pnet = file
+            .pnet
+            .as_deref()
+            .map(|path| pnet_key(path, &listen))
+            .transpose()?;
+        if let Some(topic) = file
+            .subscribe
+            .iter()
+            .chain(&file.share)
+            .find(|topic| !is_topic(topic))
+        {
+            return Err(format!(
+                "{topic:?}: a topic is words joined by dots (no patterns)"
+            ));
+        }
         Ok(Self {
             listen,
             peers,
             pnet,
+            subscribe: file.subscribe,
+            share: file.share,
             bootstrap: named("bootstrap", &file.bootstrap)?,
             relays: named("relays", &file.relays)?,
             relay: file.relay,
