@@ -112,6 +112,47 @@ impl Fleet {
     }
 }
 
+/// The fleet's inventory at its usual place (`$XDG_CONFIG_HOME/imux/
+/// fleet.toml`): an empty fleet when there is none.
+pub fn load_default() -> Result<Fleet, String> {
+    let Some(config) = std::env::var_os("XDG_CONFIG_HOME")
+        .map(std::path::PathBuf::from)
+        .or_else(|| {
+            std::env::var_os("HOME").map(|home| std::path::PathBuf::from(home).join(".config"))
+        })
+    else {
+        return Ok(Fleet::default());
+    };
+    let path = config.join("imux/fleet.toml");
+    if !path.is_file() {
+        return Ok(Fleet::default());
+    }
+    std::fs::read_to_string(&path)
+        .map_err(|err| format!("{}: {err}", path.display()))
+        .and_then(|text| Fleet::read(&text).map_err(|err| format!("{}: {err}", path.display())))
+}
+
+impl Fleet {
+    /// `words` run on node `name` in folder `cwd` (when given), over ssh
+    /// with a terminal: the command a pane runs.
+    pub fn remote(
+        &self,
+        name: &str,
+        words: &[String],
+        cwd: Option<&str>,
+    ) -> Result<Vec<String>, String> {
+        let mut line = words
+            .iter()
+            .map(|word| quote(word))
+            .collect::<Vec<_>>()
+            .join(" ");
+        if let Some(cwd) = cwd {
+            line = format!("cd {} && {line}", quote(cwd));
+        }
+        self.ssh(name, Some(&line), true)
+    }
+}
+
 /// Quotes `word` for a POSIX shell: as it is when it needs nothing.
 #[must_use]
 pub fn quote(word: &str) -> String {

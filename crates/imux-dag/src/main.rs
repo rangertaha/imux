@@ -131,11 +131,20 @@ impl Run {
             .iter()
             .any(|pipe| pipe.to == format!("{name}.input"));
         let run = task.run.clone();
+        // On a fleet node: over ssh, in its folder there.
+        let command = match &task.node {
+            Some(node) => imux_fleet::load_default()?.remote(
+                node,
+                &["sh".to_owned(), "-c".to_owned(), run],
+                task.cwd.as_deref(),
+            )?,
+            None => shell(&run),
+        };
         let opened = self.session.call(
             "pane.open",
             json!({
-                "command": shell(&run),
-                "cwd": task.cwd.as_deref().map(expand),
+                "command": command,
+                "cwd": task.cwd.as_deref().filter(|_| task.node.is_none()).map(expand),
                 "env": env,
                 "hold": keep,
                 "beside": self.first,

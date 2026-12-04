@@ -332,7 +332,14 @@ $ imux call fleet.result '{"run":"run1"}'
 ```
 
 Selectors: names (`web1,db1`), tags (`tag:web`, `tag:web+prod` for
-every tag), `all`. The methods are `fleet.nodes`, `fleet.open`,
+every tag), `all`.
+
+Plans and agents reach the fleet too (use case U9): an `imux-dag` task
+with `node = "web1"` runs there (in its `cwd` there), and
+`agent.spawn` / `spawn_agent` with `"node": "web1"` starts the agent CLI
+on that server, so an orchestrating agent runs sub-agents across
+machines, every one in a pane you watch. (A task's `env` reaches the
+local `ssh`, not the server: set what the server needs in its command.) The methods are `fleet.nodes`, `fleet.open`,
 `fleet.attach`, `fleet.run`, `fleet.result`, `fleet.reload`; a finished
 run is published as `fleet.run.done`.
 

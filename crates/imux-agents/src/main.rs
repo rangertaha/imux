@@ -154,13 +154,21 @@ impl Agents {
         if self.known.contains_key(&name) {
             return Err(format!("there is an agent {name} already"));
         }
-        let cwd = params["cwd"].as_str().map_or_else(
+        // On another server: over ssh, from the fleet's inventory, in the
+        // folder named there (no worktree: that is the server's).
+        let remote = params["node"].is_string();
+        if let Some(node) = params["node"].as_str() {
+            let fleet = imux_fleet::load_default()?;
+            run = fleet.remote(node, &run, params["cwd"].as_str())?;
+        }
+        let cwd = params["cwd"].as_str().filter(|_| !remote).map_or_else(
             || std::env::current_dir().unwrap_or_default(),
             PathBuf::from,
         );
-        let worktree = if params["worktree"]
-            .as_bool()
-            .unwrap_or(self.settings.worktrees)
+        let worktree = if !remote
+            && params["worktree"]
+                .as_bool()
+                .unwrap_or(self.settings.worktrees)
         {
             Self::worktree(&cwd, &name).ok()
         } else {
@@ -172,7 +180,7 @@ impl Agents {
             json!({
                 "command": run,
                 "cwd": dir.display().to_string(),
-                "name": format!("agent {name}"),
+                "name": format!("agent {name}{}", params["node"].as_str().map_or_else(String::new, |node| format!(" on {node}"))),
                 "hold": true,
                 "env": { "IMUX_AGENT": name },
             }),

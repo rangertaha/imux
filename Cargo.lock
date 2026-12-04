@@ -1079,6 +1079,7 @@ name = "imux-agents"
 version = "0.1.0"
 dependencies = [
  "clap",
+ "imux-fleet",
  "imux-kernel",
  "serde",
  "serde_json",
@@ -1090,6 +1091,7 @@ name = "imux-dag"
 version = "0.1.0"
 dependencies = [
  "clap",
+ "imux-fleet",
  "imux-kernel",
  "serde",
  "serde_json",
