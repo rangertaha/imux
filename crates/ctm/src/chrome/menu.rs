@@ -154,6 +154,7 @@ impl Menu {
             list.push(run("Load layout", load));
         }
         list.push(run("Map", Command::Map));
+        list.push(run("Cards", Command::Cards));
         // Every mode, as the bar's chip names them: the active pane's own
         // (TERM, SCROLL), then COMMAND, and under it the session's binding
         // modes (MOVE, RESIZE, the config's and extensions' own); the one
@@ -672,8 +673,12 @@ fn modes(
                 .filter(|other| other.word == mode.word)
                 .count()
                 > 1;
+            // The default mode says so: a terminal's TERM, where every key
+            // typed goes to its program.
             let word = if shared && mode.name != default {
                 format!("{} ({})", mode.word, mode.name)
+            } else if mode.name == default {
+                format!("{} (Default)", mode.word)
             } else {
                 mode.word.clone()
             };

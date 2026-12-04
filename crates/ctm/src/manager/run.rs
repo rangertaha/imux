@@ -148,6 +148,9 @@ impl<A: App> Manager<A> {
     fn open_chrome(&mut self, command: &Command) {
         match command {
             Command::Picker(tab) => self.overlay = Some(Box::new(Picker::new(self, tab))),
+            Command::Cards => {
+                self.overlay = Some(Box::new(crate::chrome::cards::Cards::open(self)));
+            }
             Command::Map => {
                 let map = Map::open(self);
                 self.overlay = Some(Box::new(map));

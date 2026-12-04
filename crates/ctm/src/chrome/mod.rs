@@ -12,6 +12,7 @@
 
 pub(crate) mod away;
 pub(crate) mod bar;
+pub(crate) mod cards;
 pub(crate) mod chooser;
 pub(crate) mod cmdline;
 pub(crate) mod colours;

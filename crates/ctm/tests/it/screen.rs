@@ -323,3 +323,17 @@ fn a_finder_floats_in_the_middle_its_prompt_below_its_preview_beside() {
     type_in(&mut m, "a");
     snapshot("finder", &mut m);
 }
+
+#[test]
+fn the_cards_show_every_pane_in_a_carousel_turned_by_h_and_l() {
+    let mut m = manager();
+    press(&mut m, "$mod+Return $mod+Return $mod+Return $mod+Return");
+    let first = m.tree().focused();
+    press(&mut m, "$mod+grave");
+    assert!(m.overlay_open());
+    snapshot("cards", &mut m);
+    // l turns it to the next, h back; Enter goes there.
+    press(&mut m, "l l h Return");
+    assert!(!m.overlay_open());
+    assert_ne!(m.tree().focused(), first);
+}

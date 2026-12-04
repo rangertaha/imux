@@ -180,6 +180,9 @@ pub enum Command {
     Exit,
     /// `nop`: nothing, to unbind a key.
     Nop,
+    /// `cards`: every pane as a card in a carousel over the screen, to
+    /// turn with ← → (h l) and go to with Enter.
+    Cards,
     /// `a; b`: commands run one after another, as i3 chains them
     /// (`layout tabbed; mode "default"`). A `;` inside double quotes is
     /// the command's own.
@@ -380,6 +383,7 @@ fn parse(words: &[&str]) -> Option<Command> {
             word => PickerTab::Group(word.to_owned()),
         }),
         ["map"] => Command::Map,
+        ["cards"] => Command::Cards,
         ["settings"] => Command::Settings,
         ["stats"] => Command::Stats,
         ["metrics"] => Command::Metrics,
@@ -481,6 +485,7 @@ impl fmt::Display for Command {
             Self::Label(Some(text)) => write!(f, "label {text}"),
             Self::Picker(tab) => write!(f, "picker {}", tab.word()),
             Self::Map => f.write_str("map"),
+            Self::Cards => f.write_str("cards"),
             Self::Settings => f.write_str("settings"),
             Self::Help => f.write_str("help"),
             Self::Stats => f.write_str("stats"),
@@ -562,6 +567,7 @@ impl Command {
             | Self::Pane(_)
             | Self::Exit
             | Self::Nop
+            | Self::Cards
             | Self::Chain(_) => "command",
         }
     }
@@ -625,6 +631,7 @@ mod tests {
         "picker launch",
         "picker commands",
         "map",
+        "cards",
         "settings",
         "help",
         "stats",

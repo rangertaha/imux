@@ -105,6 +105,7 @@ are i3's:
 | `Alt+Shift+w`          | tabs at the left; `layout tabbed top\|left\|bottom\|right` (or the pane menu's Layout › Tabbed) puts them on any side |
 | `Alt+x`                | stacked cards: one open, the rest's titles above and below |
 | `Alt+z`                | a carousel: one open in the middle, the rest's titles at its sides; `Alt+h/l` turns it |
+| ``Alt+` ``             | the cards: every pane, every workspace's, as a card in a carousel over the whole screen; `←`/`→` (`h`/`l`) turn it, Enter goes there |
 | `Alt+f`                | fullscreen                                  |
 | `Alt+1`…`Alt+0`        | workspace 1…10                              |
 | `Alt+r`                | resize mode                                 |
@@ -173,8 +174,8 @@ The mouse goes to a program that asked for it (vim, htop, less with
 scrolls back, or sends arrows to a full-screen program. A copy (OSC 52)
 reaches every attached terminal's clipboard. A pane closes when its program exits; the session ends with the last.
 
-A terminal pane is in TERM (keys go to its program) or SCROLL (copy
-mode); the command modes are i3's, under COMMAND: `$mod+r` is RESIZE (`h/j/k/l` resize, Escape leaves),
+A terminal pane is in TERM, the default mode (every key typed goes to
+its program), or SCROLL (copy mode); the command modes are i3's, under COMMAND: `$mod+r` is RESIZE (`h/j/k/l` resize, Escape leaves),
 `$mod+m` MOVE, and a config defines its own:
 
 ```
