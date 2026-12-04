@@ -142,7 +142,7 @@ focus; a line of output floats its pane in the middle of the screen, in
 copy mode on that line, highlighted (Escape puts it back in the tiling); a
 command from the history is typed into the focused terminal.
 
-The `:::` menu (`Alt+Shift+m`, or a click on any pane's `:::`) has a
+The `:::` menu (`Alt+Shift+m`, or a click on the active pane's `:::`) has a
 SESSION entry: Detach, and Kill session, which ends every program in it
 (as `imux kill -t NAME` does from outside).
 

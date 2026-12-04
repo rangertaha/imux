@@ -3,7 +3,7 @@ source: crates/ctm/tests/it/screen.rs
 expression: terminal.backend()
 ---
 ":::  1  -- NORMAL -- ws 1 split h › split v › Table 3                   panes 3 "
-"::: Table ─────────────────────────────┐::: Table ─────────────────────────────┐"
+" Table ────────────────────────────────┐ Table ────────────────────────────────┐"
 "Table 1                                │Table 2                                │"
 "                                       │                                       │"
 "                                       │                                       │"

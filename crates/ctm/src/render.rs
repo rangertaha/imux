@@ -304,7 +304,9 @@ impl<A: App> Manager<A> {
         if placed.floating {
             crate::text::clear(buf, placed.area);
         }
-        let colour = match (placed.scoped, focused) {
+        // A floating pane stands out over the tiling: in the accent, focused
+        // or not.
+        let colour = match (placed.scoped, focused || placed.floating) {
             (true, _) => theme.scope,
             (false, true) => theme.focused,
             (false, false) => theme.unfocused,
@@ -326,8 +328,14 @@ impl<A: App> Manager<A> {
         };
         // A top line (the title's) and a right line alone: the data runs
         // to the pane's left edge, and the next pane's top line closes it.
+        // A floating pane has no neighbour to close it: all four sides.
+        let sides = if placed.floating {
+            Borders::ALL
+        } else {
+            Borders::TOP | Borders::RIGHT
+        };
         let mut block = Block::new()
-            .borders(Borders::TOP | Borders::RIGHT)
+            .borders(sides)
             .border_type(line)
             .border_style(if faint {
                 Theme::coloured(theme.unfocused).add_modifier(Modifier::DIM)
@@ -369,8 +377,9 @@ impl<A: App> Manager<A> {
                 Some((badge, _)) => format!("{title}{badge} "),
                 None => title,
             };
-            // The menu's mark before it all, at the corner.
-            let title = if self.shows.menu {
+            // The menu's mark before it all, at the corner (the active
+            // pane's only).
+            let title = if self.shows.menu && focused {
                 format!("   {title}")
             } else {
                 title
@@ -391,9 +400,10 @@ impl<A: App> Manager<A> {
     }
 
     /// Pane `placed`'s menu, a `:::` on its top-left corner (`:set menu
-    /// off` hides it): the focused one's in the accent, the others' muted.
+    /// off` hides it): the focused pane's alone, in the accent.
     fn draw_menu_mark(&mut self, placed: &Placed, focused: bool, theme: &Theme, buf: &mut Buffer) {
-        if !self.shows.menu || placed.area.width <= 6 {
+        // On the active pane only: the others' corners stay quiet.
+        if !self.shows.menu || !focused || placed.area.width <= 6 {
             return;
         }
         let at = Rect::new(placed.area.x, placed.area.y, MENU_WIDTH, 1);

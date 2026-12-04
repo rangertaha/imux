@@ -3,7 +3,7 @@ source: crates/ctm/tests/it/screen.rs
 expression: terminal.backend()
 ---
 ":::  1  -- NORMAL -- ws 1 split h › tabbed › stacking › Table 6         panes 6 "
-"::: Table ─────────────────────────────┐ Table  Table  Table                    "
+" Table ────────────────────────────────┐ Table  Table  Table                    "
 "Table 1                                │ Table                                  "
 "                                       │ Table                                  "
 "                                       │ Table                                  "
