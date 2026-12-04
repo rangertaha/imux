@@ -36,3 +36,19 @@ services:
   alpine:
     <<: *workshop
     image: alpine:3
+  # Claude Code agents, under the `agents` profile (crew.py --profile
+  # agents): the repository read-only, so an agent reads and reports but
+  # changes nothing; the token from crew.py's environment.
+  claude:
+    profiles: [agents]
+    build:
+      context: .
+      dockerfile: claude.Dockerfile
+    image: imux-crew-claude
+    command: ["sleep", "infinity"]
+    init: true
+    working_dir: /work
+    volumes:
+      - ../..:/work:ro
+    environment:
+      CLAUDE_CODE_OAUTH_TOKEN: ${CLAUDE_CODE_OAUTH_TOKEN:-}

@@ -115,3 +115,25 @@ lead: agent waiting on '> 1. Yes'
 lead: answered it: 1
 lead: all passed
 ```
+
+### Claude Code agents in a container
+
+The `claude` service (`examples/mcp/claude.Dockerfile`, under the
+`agents` profile) is Claude Code run as an unprivileged user, the
+repository mounted read-only: an agent there reads and reports, and
+changes nothing. Its credential is a token from `claude setup-token`,
+kept in a file of yours and handed to the container through its
+environment only (`--token-file`), never written into the repository or
+the image. Several agents run at once, a pane each:
+
+```console
+$ examples/mcp/crew.py --compose examples/mcp/compose.yaml --profile agents \
+    --token-file ~/.config/claude-crew/token 'docs@alpine=ls docs/*.md | wc -l' \
+    --agent claude --agent-in claude \
+    --agent-args '-p --model claude-haiku-5-5 --allowedTools Read,Grep,Glob --max-turns 20' \
+    --agent-task 'kernel=Review the routing in crates/imux-kernel/src/lib.rs; at most 5 findings, file:line' \
+    --agent-task 'docs=Where do README.md and docs/usage.md disagree? At most 5, file:line'
+```
+
+The lead spawns them all, answers any that asks, waits for each to end,
+and prints what each found (`agent_result`).

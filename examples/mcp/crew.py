@@ -151,40 +151,52 @@ def run_crew(mcp, session, tasks, cwd, timeout):
     return failed
 
 
-def run_agent(mcp, session, cli, prompt, cwd, timeout, command=None, waiting=()):
+def run_agents(mcp, session, agents, cwd, timeout, cli=None, command=None, waiting=()):
+    """Spawns each of `agents` (NAME, PROMPT) at once, waits for them all
+    to finish, answering any that asks with 1, and says what each found.
+    Its failed agents' names."""
     if "spawn_agent" not in mcp.tools:
         say("no agent tools: this imux has no MCP agent tools")
-        return
-    try:
-        how = {"command": command, "waiting": waiting} if command else {"cli": cli}
-        spawned = mcp.call("spawn_agent", session=session, prompt=prompt, cwd=cwd, name="helper",
-                           worktree=not command, **how)
-    except RuntimeError as err:
-        say(f"no agent: {err} (imux-agents in the session's extensions?)")
-        return
-    say(f"agent spawned: {spawned.strip()}")
-    def state():
-        agents = json.loads(mcp.call("list_agents", session=session))
-        return next((a for a in agents if a.get("agent") == "helper"), {})
+        return [name for name, _ in agents]
+    for name, prompt in agents:
+        how = {"command": command, "waiting": list(waiting)} if command else {"cli": cli}
+        try:
+            spawned = json.loads(mcp.call("spawn_agent", session=session, prompt=prompt, cwd=cwd,
+                                          name=name, worktree=not command, **how))
+        except RuntimeError as err:
+            say(f"no agent {name}: {err} (imux-agents in the session's extensions?)")
+            return [name for name, _ in agents]
+        say(f"agent {name}: pane {spawned.get('pane')}: {prompt}")
 
-    def until(states):
-        for _ in range(timeout):
-            now = state()
-            if now.get("state") in states:
-                return now
-            mcp.call("wait_for", session=session, pane=now.get("pane"), timeout_ms=1000)
-        return state()
+    def states():
+        return {a.get("agent"): a for a in json.loads(mcp.call("list_agents", session=session))}
 
-    now = until({"waiting", "done", "failed"})
-    say(f"agent {now.get('state')}" + (f" on {now['because']!r}" if now.get("because") else ""))
-    shown = json.loads(mcp.call("read_agent", session=session, agent="helper"))["text"]
-    say("agent shows:\n" + shown.rstrip()[-600:])
-    if now.get("state") == "waiting":
-        # A real lead would decide from what it asks; this one says yes.
-        mcp.call("answer_agent", session=session, agent="helper", text="1")
-        say("answered it: 1")
-        now = until({"done", "failed"})
-        say(f"agent {now.get('state')}: {mcp.call('agent_result', session=session, agent='helper').strip()}")
+    names = [name for name, _ in agents]
+    answered = set()
+    for _ in range(timeout):
+        now = states()
+        for name in names:
+            agent = now.get(name, {})
+            if agent.get("state") == "waiting" and name not in answered:
+                # A real lead would decide from what it asks; this one says yes.
+                mcp.call("answer_agent", session=session, agent=name, text="1")
+                answered.add(name)
+                say(f"{name} asked {agent.get('because')!r}: answered 1")
+        if all(now.get(name, {}).get("state") in ("done", "failed") for name in names):
+            break
+        mcp.call("wait_for", session=session, timeout_ms=1000)
+    else:
+        say("timed out waiting for the agents")
+    failed = []
+    for name in names:
+        result = json.loads(mcp.call("agent_result", session=session, agent=name))
+        agent = result.get("agent", {})
+        state = agent.get("state")
+        if state != "done":
+            failed.append(name)
+        say(f"{name} {state} after {agent.get('running_s')}s (exit {agent.get('exit_code')}):\n"
+            + (result.get("output") or "").rstrip())
+    return failed
 
 
 def main():
@@ -195,7 +207,12 @@ def main():
     parser.add_argument("--cwd", default=os.getcwd())
     parser.add_argument("--timeout", type=int, default=600, help="seconds to wait for a worker")
     parser.add_argument("--agent", help="an agent CLI to spawn too (claude, codex, aider, gemini, a profile)")
-    parser.add_argument("--prompt", default="say what this repository is, in one line")
+    parser.add_argument("--prompt", default="say what this repository is, in one line",
+                        help="the agent's task, when no --agent-task is given")
+    parser.add_argument("--agent-task", action="append", default=[], metavar="NAME=PROMPT",
+                        help="an agent a task, all at once (repeat it)")
+    parser.add_argument("--agent-args", default="",
+                        help="more arguments for the agent CLI, after the prompt (with --agent-in)")
     parser.add_argument("--keep", action="store_true", help="leave the session running")
     parser.add_argument("--compose", help="a compose file: NAME@SERVICE runs in its service")
     parser.add_argument("--agent-in", metavar="SERVICE",
@@ -204,17 +221,25 @@ def main():
                         help="with --agent-in: text the agent shows when it waits for an answer")
     parser.add_argument("--docker", default="docker",
                         help="the docker program (default docker)")
+    parser.add_argument("--profile", action="append", default=[],
+                        help="a compose profile to bring up too (agents: the claude service)")
+    parser.add_argument("--token-file", help="a file holding CLAUDE_CODE_OAUTH_TOKEN for the containers")
     args = parser.parse_args()
+    if args.token_file:
+        # Into compose's environment only: never printed, never a file.
+        with open(os.path.expanduser(args.token_file)) as token:
+            os.environ["CLAUDE_CODE_OAUTH_TOKEN"] = token.read().strip()
     if args.compose:
         args.compose = os.path.abspath(args.compose)
+    compose = shlex.split(args.docker) + ["compose", "-f", args.compose or ""] \
+        + [word for profile in args.profile for word in ("--profile", profile)]
     tasks = [
         (name, in_container(where, command, args.cwd, args.compose, args.docker))
         for name, where, command in map(parse_task, args.tasks or DEFAULT_TASKS)
     ]
     if args.compose:
         say(f"bringing up {args.compose}")
-        subprocess.run(shlex.split(args.docker) + ["compose", "-f", args.compose, "up", "-d", "--wait"],
-                       check=True)
+        subprocess.run(compose + ["up", "-d", "--wait"], check=True)
     mcp = Mcp([args.imux, "mcp"])
     try:
         failed = run_crew(mcp, args.session, tasks, args.cwd, args.timeout)
@@ -223,9 +248,13 @@ def main():
             if args.agent_in:
                 if not args.compose:
                     sys.exit("--agent-in needs --compose")
-                command = shlex.split(args.docker) + ["compose", "-f", args.compose, "exec", "-it",
-                                                      args.agent_in, args.agent, "{prompt}"]
-            run_agent(mcp, args.session, args.agent, args.prompt, args.cwd, 60, command, args.waiting)
+                command = compose + ["exec", "-it", args.agent_in, args.agent, "{prompt}"] \
+                    + shlex.split(args.agent_args)
+            agents = [task.split("=", 1) for task in args.agent_task] or [["helper", args.prompt]]
+            if any(len(agent) != 2 for agent in agents):
+                sys.exit("an agent task is NAME=PROMPT")
+            failed += run_agents(mcp, args.session, agents, args.cwd, args.timeout,
+                                 cli=args.agent, command=command, waiting=args.waiting)
         say("all passed" if not failed else f"failed: {', '.join(failed)}")
     finally:
         if not args.keep:
@@ -234,8 +263,7 @@ def main():
             except RuntimeError:
                 pass  # it never started
             if args.compose:
-                subprocess.run(shlex.split(args.docker) + ["compose", "-f", args.compose, "down", "-t", "1"],
-                               check=False)
+                subprocess.run(compose + ["down", "-t", "1"], check=False)
         mcp.close()
     sys.exit(1 if failed else 0)
 
