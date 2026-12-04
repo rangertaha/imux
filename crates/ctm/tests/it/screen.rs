@@ -256,3 +256,23 @@ fn a_mode_s_own_line_stays_in_the_outline() {
     press(&mut m, "$mod+Return i");
     assert_eq!(symbol_at(&mut m, 40, 1), "═", "{}", screen(&mut m, 80, 24));
 }
+
+#[test]
+fn tabs_go_at_the_top_left_bottom_or_right() {
+    for (side, name) in [
+        ("bottom", "tabs_at_the_bottom"),
+        ("right", "tabs_at_the_right"),
+    ] {
+        let mut m = manager();
+        press(&mut m, "$mod+Return $mod+Return $mod+Return");
+        assert!(m.command(&format!("layout tabbed {side}")).is_ok());
+        snapshot(name, &mut m);
+    }
+    // top and left: the tabbed and tabbed v there were.
+    let mut m = manager();
+    press(&mut m, "$mod+Return $mod+Return");
+    assert!(m.command("layout tabbed top").is_ok());
+    assert_eq!(crate::shape::now(m.tree()), "t[1 2*]");
+    assert!(m.command("layout tabbed left").is_ok());
+    assert_eq!(crate::shape::now(m.tree()), "T[1 2*]");
+}

@@ -76,14 +76,20 @@ const PANE: [(&str, &str); 8] = [
 ];
 
 /// The layouts its Pane menu's Layout offers.
-const LAYOUTS: [(&str, &str); 7] = [
+const LAYOUTS: [(&str, &str); 5] = [
     ("Turn split", "layout toggle split"),
-    ("Tabbed", "layout tabbed"),
-    ("Tabs at the left", "layout tabbed v"),
     ("Stacked", "layout stacking"),
     ("Cards", "layout cards"),
     ("Carousel", "layout carousel"),
     ("Default", "layout default"),
+];
+
+/// Where the tabs go, in its Layout menu's Tabbed.
+const TABS: [(&str, &str); 4] = [
+    ("Top (Default)", "layout tabbed"),
+    ("Left", "layout tabbed left"),
+    ("Bottom", "layout tabbed bottom"),
+    ("Right", "layout tabbed right"),
 ];
 
 /// The menu, open on a pane.
@@ -235,10 +241,15 @@ impl Menu {
             .filter_map(|(label, text)| run(label, text))
             .collect();
         // A level further: its layout, and the workspace to send it to.
-        let layouts: Vec<Item> = LAYOUTS
+        let mut layouts: Vec<Item> = LAYOUTS
             .iter()
             .filter_map(|(label, text)| run(label, text))
             .collect();
+        let tabs: Vec<Item> = TABS
+            .iter()
+            .filter_map(|(label, text)| run(label, text))
+            .collect();
+        layouts.insert(1, Item::new("Tabbed", String::new(), Does::Open(tabs)));
         pane_items.insert(3, Item::new("Layout", String::new(), Does::Open(layouts)));
         let send: Vec<Item> = (1..=9)
             .filter_map(|n| {

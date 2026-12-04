@@ -233,8 +233,10 @@ pub(crate) fn min_of(tree: &Tree, id: NodeId, mins: Mins<'_>) -> (u16, u16) {
             match con.layout {
                 Layout::SplitH => (sum(|(w, _)| *w), tallest),
                 Layout::SplitV => (widest, sum(|(_, h)| *h)),
-                Layout::TabbedH => (widest, tallest.saturating_add(1)),
-                Layout::TabbedV => (widest.saturating_add(tab_column(tree, con, mins)), tallest),
+                Layout::TabbedH | Layout::TabbedB => (widest, tallest.saturating_add(1)),
+                Layout::TabbedV | Layout::TabbedR => {
+                    (widest.saturating_add(tab_column(tree, con, mins)), tallest)
+                }
                 Layout::Stacking => (
                     widest,
                     tallest.saturating_add(u16::try_from(children.len()).unwrap_or(u16::MAX)),
@@ -275,11 +277,11 @@ fn node_fits(tree: &Tree, id: NodeId, area: Rect, mins: Mins<'_>) -> bool {
             Layout::Cards => {
                 u16::try_from(con.children.len().saturating_sub(1)).unwrap_or(u16::MAX)
             }
-            Layout::TabbedV | Layout::Carousel => 0,
+            Layout::TabbedV | Layout::TabbedR | Layout::Carousel => 0,
             _ => 1,
         };
         let column = match con.layout {
-            Layout::TabbedV => tab_column(tree, con, mins),
+            Layout::TabbedV | Layout::TabbedR => tab_column(tree, con, mins),
             Layout::Carousel => 2 * carousel_side(tree, con, mins),
             _ => 0,
         };
@@ -433,24 +435,10 @@ fn node(
         .enumerate()
         .map(|(index, child)| (tree.panes_under(*child), index == active))
         .collect();
-    // Tabs in a column: the column at the left, the shown child beside.
-    if con.layout == Layout::TabbedV {
-        let column = tab_column(tree, con, mins).min(area.width / 2);
-        out.tabs.push(Tabs {
-            node: id,
-            area: Rect::new(area.x, area.y, column, area.height),
-            axis: Axis::Vertical,
-            column: true,
-            cards: false,
-            arrow: None,
-            children,
-            nodes: con.children.clone(),
-            scoped,
-        });
-        let body = Rect::new(area.x + column, area.y, area.width - column, area.height);
-        if let Some(child) = con.children.get(active) {
-            node(tree, *child, body, false, scoped, scope, mins, out);
-        }
+    // Tabs in a column: the column at the left (or right), the shown
+    // child beside.
+    if matches!(con.layout, Layout::TabbedV | Layout::TabbedR) {
+        tabs_beside(tree, id, con, area, children, scoped, scope, mins, out);
         return;
     }
     if con.layout == Layout::Cards {
@@ -466,9 +454,16 @@ fn node(
         _ => 1,
     }
     .min(area.height.saturating_sub(1));
+    // Tabs at the bottom: their line under the shown child.
+    let bottom = con.layout == Layout::TabbedB;
+    let tabs_y = if bottom {
+        area.y + area.height - rows
+    } else {
+        area.y
+    };
     out.tabs.push(Tabs {
         node: id,
-        area: Rect::new(area.x, area.y, area.width, rows),
+        area: Rect::new(area.x, tabs_y, area.width, rows),
         axis: con.layout.axis(),
         column: false,
         cards: false,
@@ -477,7 +472,48 @@ fn node(
         nodes: con.children.clone(),
         scoped,
     });
-    let body = Rect::new(area.x, area.y + rows, area.width, area.height - rows);
+    let body_y = if bottom { area.y } else { area.y + rows };
+    let body = Rect::new(area.x, body_y, area.width, area.height - rows);
+    if let Some(child) = con.children.get(active) {
+        node(tree, *child, body, false, scoped, scope, mins, out);
+    }
+}
+
+/// Lays out tabs in a column, at the left (`tabbed left`) or the right
+/// (`tabbed right`), the shown child (`active`) beside it.
+#[expect(clippy::too_many_arguments, reason = "one recursive walk's state")]
+fn tabs_beside(
+    tree: &Tree,
+    id: NodeId,
+    con: &ctm_core::tree::Container,
+    area: Rect,
+    children: Vec<(Vec<PaneId>, bool)>,
+    scoped: bool,
+    scope: Option<NodeId>,
+    mins: Mins<'_>,
+    out: &mut Placement,
+) {
+    let active = children.iter().position(|(_, shown)| *shown).unwrap_or(0);
+    let column = tab_column(tree, con, mins).min(area.width / 2);
+    let right = con.layout == Layout::TabbedR;
+    let column_x = if right {
+        area.x + area.width - column
+    } else {
+        area.x
+    };
+    out.tabs.push(Tabs {
+        node: id,
+        area: Rect::new(column_x, area.y, column, area.height),
+        axis: Axis::Vertical,
+        column: true,
+        cards: false,
+        arrow: None,
+        children,
+        nodes: con.children.clone(),
+        scoped,
+    });
+    let body_x = if right { area.x } else { area.x + column };
+    let body = Rect::new(body_x, area.y, area.width - column, area.height);
     if let Some(child) = con.children.get(active) {
         node(tree, *child, body, false, scoped, scope, mins, out);
     }

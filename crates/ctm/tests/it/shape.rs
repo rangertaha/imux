@@ -62,6 +62,8 @@ fn node(
                 Layout::SplitV => 'v',
                 Layout::TabbedH => 't',
                 Layout::TabbedV => 'T',
+                Layout::TabbedB => 'b',
+                Layout::TabbedR => 'R',
                 Layout::Stacking => 's',
                 Layout::Cards => 'c',
                 Layout::Carousel => 'r',

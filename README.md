@@ -102,6 +102,7 @@ are i3's:
 | `Alt+Shift+h/j/k/l`    | move the pane                               |
 | `Alt+b` / `Alt+v`      | next pane opens to the right / below        |
 | `Alt+w` / `Alt+s` / `Alt+e` | tabbed / stacked / split layout       |
+| `Alt+Shift+w`          | tabs at the left; `layout tabbed top\|left\|bottom\|right` (or the pane menu's Layout › Tabbed) puts them on any side |
 | `Alt+x`                | stacked cards: one open, the rest's titles above and below |
 | `Alt+z`                | a carousel: one open in the middle, the rest's titles at its sides; `Alt+h/l` turns it |
 | `Alt+f`                | fullscreen                                  |

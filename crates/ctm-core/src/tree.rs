@@ -131,6 +131,10 @@ pub enum Layout {
     TabbedH,
     /// One child at a time, beside a column of tabs on its left.
     TabbedV,
+    /// One child at a time, over a row of tabs.
+    TabbedB,
+    /// One child at a time, beside a column of tabs on its right.
+    TabbedR,
     /// One child at a time, under a stack of titles.
     Stacking,
     /// A deck of cards: one child open, the titles of those before it
@@ -144,11 +148,13 @@ pub enum Layout {
 
 impl Layout {
     /// Every layout, in the order the settings cycle through them.
-    pub const ALL: [Self; 7] = [
+    pub const ALL: [Self; 9] = [
         Self::SplitH,
         Self::SplitV,
         Self::TabbedH,
         Self::TabbedV,
+        Self::TabbedB,
+        Self::TabbedR,
         Self::Stacking,
         Self::Cards,
         Self::Carousel,
@@ -159,8 +165,10 @@ impl Layout {
     #[must_use]
     pub const fn axis(self) -> Axis {
         match self {
-            Self::SplitH | Self::TabbedH | Self::Carousel => Axis::Horizontal,
-            Self::SplitV | Self::TabbedV | Self::Stacking | Self::Cards => Axis::Vertical,
+            Self::SplitH | Self::TabbedH | Self::TabbedB | Self::Carousel => Axis::Horizontal,
+            Self::SplitV | Self::TabbedV | Self::TabbedR | Self::Stacking | Self::Cards => {
+                Axis::Vertical
+            }
         }
     }
 
@@ -187,6 +195,8 @@ impl Layout {
             Self::SplitV => "split v",
             Self::TabbedH => "tabbed",
             Self::TabbedV => "tabbed v",
+            Self::TabbedB => "tabbed bottom",
+            Self::TabbedR => "tabbed right",
             Self::Stacking => "stacking",
             Self::Cards => "cards",
             Self::Carousel => "carousel",
@@ -200,6 +210,8 @@ impl Layout {
         match self {
             Self::TabbedH => Some("tabbed"),
             Self::TabbedV => Some("tabbed-v"),
+            Self::TabbedB => Some("tabbed-bottom"),
+            Self::TabbedR => Some("tabbed-right"),
             Self::Stacking => Some("stacking"),
             Self::Cards => Some("cards"),
             Self::Carousel => Some("carousel"),
@@ -214,7 +226,9 @@ impl Layout {
             Self::SplitH => "split horizontal",
             Self::SplitV => "split vertical",
             Self::TabbedH => "tabbed",
-            Self::TabbedV => "tabbed vertical",
+            Self::TabbedV => "tabbed left",
+            Self::TabbedB => "tabbed bottom",
+            Self::TabbedR => "tabbed right",
             Self::Stacking => "stacking",
             Self::Cards => "stacked cards",
             Self::Carousel => "carousel",

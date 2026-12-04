@@ -294,10 +294,12 @@ fn parse(words: &[&str]) -> Option<Command> {
         ["layout", "toggle", "split"] => Command::Layout(LayoutArg::ToggleSplit),
         ["layout", "splith"] => Command::Layout(LayoutArg::Set(Layout::SplitH)),
         ["layout", "splitv"] => Command::Layout(LayoutArg::Set(Layout::SplitV)),
-        ["layout", "tabbed"] | ["layout", "tabbed", "h"] => {
+        ["layout", "tabbed"] | ["layout", "tabbed", "h" | "top"] => {
             Command::Layout(LayoutArg::Set(Layout::TabbedH))
         }
-        ["layout", "tabbed", "v"] => Command::Layout(LayoutArg::Set(Layout::TabbedV)),
+        ["layout", "tabbed", "v" | "left"] => Command::Layout(LayoutArg::Set(Layout::TabbedV)),
+        ["layout", "tabbed", "bottom"] => Command::Layout(LayoutArg::Set(Layout::TabbedB)),
+        ["layout", "tabbed", "right"] => Command::Layout(LayoutArg::Set(Layout::TabbedR)),
         ["layout", "stacking"] => Command::Layout(LayoutArg::Set(Layout::Stacking)),
         ["layout", "cards"] => Command::Layout(LayoutArg::Set(Layout::Cards)),
         ["layout", "carousel"] => Command::Layout(LayoutArg::Set(Layout::Carousel)),
@@ -403,6 +405,8 @@ impl fmt::Display for Command {
                     Layout::SplitV => "splitv",
                     Layout::TabbedH => "tabbed",
                     Layout::TabbedV => "tabbed v",
+                    Layout::TabbedB => "tabbed bottom",
+                    Layout::TabbedR => "tabbed right",
                     Layout::Stacking => "stacking",
                     Layout::Cards => "cards",
                     Layout::Carousel => "carousel",
@@ -553,6 +557,8 @@ mod tests {
         "layout splitv",
         "layout tabbed",
         "layout tabbed v",
+        "layout tabbed bottom",
+        "layout tabbed right",
         "layout stacking",
         "layout carousel",
         "kill",
