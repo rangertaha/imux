@@ -38,6 +38,17 @@ pub(crate) enum Request {
     /// Drive the session as a program would: answered with
     /// [`Reply::Control`], then closed.
     Control(Control),
+    /// Join the session's kernel as service `name`, in a process of its
+    /// own: from then on the connection carries the kernel's messages,
+    /// a JSON object a line each way (`imux_kernel::wire`).
+    Service {
+        /// The service's name.
+        name: String,
+        /// An extension's token (`IMUX_EXTENSION_TOKEN`): it joins with
+        /// its manifest's role.
+        #[serde(default)]
+        token: Option<String>,
+    },
     /// Connect to a terminal's stream `name` (`output`, `input`,
     /// `events`, or a channel of any other name): answered with
     /// [`Reply::Control`] (`{"pane", "terminal", "stream"}`, or why
@@ -48,6 +59,14 @@ pub(crate) enum Request {
         pane: Option<u32>,
         /// The stream.
         name: String,
+        /// The terminal, by its number among the session's terminals
+        /// (`IMUX_TERMINAL`), in place of the pane.
+        #[serde(default)]
+        terminal: Option<u64>,
+        /// Only to write: nothing is read from the stream, and the
+        /// connection ends when its writing does.
+        #[serde(default)]
+        send: bool,
     },
 }
 
@@ -87,6 +106,29 @@ pub(crate) enum Control {
         command: Vec<String>,
         /// Where it starts.
         cwd: Option<String>,
+        /// Added to its environment.
+        #[serde(default)]
+        env: Vec<(String, String)>,
+        /// The pane stays when the program ends, showing how.
+        #[serde(default)]
+        hold: bool,
+        /// The pane it opens beside, which takes the focus first; the
+        /// focused one when none.
+        #[serde(default)]
+        beside: Option<u32>,
+        /// The pane's name, its title.
+        #[serde(default)]
+        name: Option<String>,
+        /// Its stdout and stderr streams apart.
+        #[serde(default)]
+        split: bool,
+        /// It starts once its `gate` stream is written to.
+        #[serde(default)]
+        gate: bool,
+        /// What kind of pane: `terminal` (the default) or `feed`, drawn
+        /// by whoever writes to its `feed` stream.
+        #[serde(default)]
+        kind: Option<String>,
     },
     /// Puts the focus on a pane, showing its workspace.
     Focus {
@@ -100,6 +142,15 @@ pub(crate) enum Control {
     },
     /// Reads the config file again.
     Reload,
+    /// The kernel's services: names, topics, methods.
+    Services,
+    /// Calls kernel method `method`: a service's, else the session's.
+    Call {
+        /// The method.
+        method: String,
+        /// Its parameters.
+        params: serde_json::Value,
+    },
     /// A pane's terminal, by its number among the session's terminals,
     /// and its streams with readers.
     Streams {

@@ -22,11 +22,20 @@ pub(crate) enum TermEvent {
         line: String,
     },
     /// Pane `id`'s program ended.
+    /// A key was pressed in feed pane `pane`.
+    Key {
+        /// The pane, by its number.
+        pane: u32,
+        /// The key, by name.
+        key: String,
+    },
     Exited {
         /// The pane.
         id: u64,
         /// What it ran.
         program: String,
+        /// Its exit code, when known.
+        code: Option<u32>,
     },
 }
 
@@ -49,6 +58,22 @@ pub(crate) struct Shell {
     buffers: Mutex<Vec<String>>,
     /// Each terminal's named streams, for programs outside.
     pub(crate) streams: crate::streams::Hub,
+    /// The commands extensions registered: name, the service, the
+    /// method its calls go to, and its help.
+    pub(crate) commands: RwLock<Vec<Registered>>,
+}
+
+/// A command an extension registered for the command line.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Registered {
+    /// The command's name: its first word.
+    pub(crate) name: String,
+    /// The service that registered it.
+    pub(crate) service: u64,
+    /// The method a run of it calls.
+    pub(crate) method: String,
+    /// What it does.
+    pub(crate) help: String,
 }
 
 /// `line` run by the system's shell: `sh -c` (`cmd /C` on Windows).

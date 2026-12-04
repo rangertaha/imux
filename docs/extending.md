@@ -1,0 +1,291 @@
+---
+title: Extending imux
+---
+
+# Extending imux
+
+imux is a small core (the multiplexer and its kernel) that programs
+outside it extend. An **extension** is a program, in any language, that
+joins a session's kernel as a **service**: it hears the session's events,
+calls the session's methods, provides methods of its own, reads and
+writes panes' streams, and can draw panes of its own. This page is the
+contract an extension is written to: **v0** (it may change until imux
+1.0; the protocol version says which).
+
+* [Joining a session](#joining-a-session)
+* [Messages](#messages)
+* [Roles](#roles)
+* [The host API](#the-host-api)
+* [Streams](#streams)
+* [Feed panes](#feed-panes)
+* [Commands, keys and the bar](#commands-keys-and-the-bar)
+* [Extensions: manifests and lifecycle](#extensions-manifests-and-lifecycle)
+* [Reserved interfaces](#reserved-interfaces)
+* [Writing one in Python](#writing-one-in-python)
+
+## Joining a session
+
+A session listens on its socket: `$IMUX` inside its panes, else
+`$XDG_RUNTIME_DIR/imux/NAME.sock` (`$IMUX_DIR` overrides the folder). On
+Windows the socket's file holds `PORT SECRET`: connect to the port on
+127.0.0.1 and send the secret and a newline first.
+
+The first message on a connection is a **frame**: a byte `1`, the
+payload's length as 4 bytes big-endian, then the JSON
+
+```json
+{"Service": {"name": "my-extension"}}
+```
+
+From then on the connection carries the kernel's messages, **one JSON
+object a line**, each way. The simplest way in is through `imux` itself,
+which does the framing and passes the lines through stdin and stdout:
+
+```console
+$ imux service my-extension          # -t SESSION; inside a pane, its own session
+{"welcome":{"service":3,"session":"work","protocol":0,"role":"admin"}}
+```
+
+The kernel speaks first: `welcome` gives the service its number, the
+session's name, the protocol version (`0`) and the role it was given.
+The service then says `hello`, with its name, the protocol it speaks,
+and its capabilities (free words other services can read in
+`kernel.services`):
+
+```json
+{"hello":{"name":"my-extension","protocol":0,"capabilities":["feed-panes"]}}
+```
+
+A service whose connection closes is gone: its subscriptions and methods
+with it, and calls waiting on it are answered with an error.
+
+## Messages
+
+To the kernel:
+
+| message | does |
+|---|---|
+| `{"hello":{"name","protocol","capabilities"}}` | introduces the service |
+| `{"subscribe":{"topics":["pane.*"]}}` | sends it events of these topics: exact, `prefix.*`, or `*` |
+| `{"unsubscribe":{"topics":[…]}}` | no longer |
+| `{"provide":{"methods":["build.status"]}}` | calls of these methods come to it |
+| `{"publish":{"topic","data"}}` | an event, for whoever subscribes |
+| `{"call":{"id","method","params"}}` | calls a method: a service's, else the session's |
+| `{"reply":{"id","result":{"Ok":…}}}` | answers a call brought to it (`{"Err":"why"}` for a failure) |
+
+From the kernel:
+
+| message | means |
+|---|---|
+| `{"welcome":{"service","session","protocol","role"}}` | it joined |
+| `{"event":{"topic","data"}}` | an event it subscribes to |
+| `{"call":{"id","method","params","role"}}` | a call of a method it provides; `role` is the caller's |
+| `{"reply":{"id","result"}}` | the answer to its call, with the `id` it gave |
+| `{"refused":{"message"}}` | something it asked was not allowed |
+
+A method several services provide goes to the last to provide it; a
+service never receives its own calls or its own events.
+
+## Roles
+
+Every service has a role; each allows what the one before does and more.
+
+| role | may |
+|---|---|
+| `viewer` | subscribe; call methods that read (`pane.list`, `pane.read`) |
+| `operator` | also call methods that act (type, open, close, run commands); publish its own topics; provide methods of its own |
+| `admin` | also publish the session's topics (`session.*`, `client.*`, `pane.*`, `kernel.*`); provide, and so replace, the session's methods; rename and reload the session |
+
+A program that joins through the session's socket is its owner's (the
+socket's folder is the owner's alone) and is an `admin`. The host refuses
+a call from a role below the method's; a provider sees its caller's role
+in each call and refuses what it will.
+
+## The host API
+
+The methods the session answers (those no service provides) and the
+events it publishes, each only made when some service subscribes to its
+topic. `imux api` prints the same; `imux call METHOD JSON` calls one from
+a shell.
+
+<!-- api:begin -->
+| method | role | parameters | answer | does |
+|---|---|---|---|---|
+| `pane.list` | viewer | `{}` | `[{"pane", "workspace", "title", "kind", "focused", "shown", "status"}]` | every pane, with its status (a terminal's program, whether it runs a command, exit code) |
+| `pane.read` | viewer | `{"pane"?, "scrollback"?}` | `{"pane", "text"}` | what a pane shows, as text, with scrollback lines before it |
+| `pane.streams` | viewer | `{"pane"?}` | `{"pane", "terminal", "open": [{"stream", "readers"}]}` | a terminal's number and the streams being read |
+| `pane.type` | operator | `{"pane"?, "text"}` | `{"pane"}` | types text into a pane's program |
+| `pane.keys` | operator | `{"pane"?, "keys": ["Ctrl+c", "Return"]}` | `{"pane"}` | presses keys in a pane's program, by name |
+| `pane.open` | operator | `{"kind"?, "command"?, "cwd"?, "env"?, "name"?, "hold"?, "split"?, "gate"?, "beside"?}` | `{"pane"}` | opens a pane beside the focused one (or `beside`): a terminal, or a `feed` pane an extension draws |
+| `pane.popup` | operator | `{"command"?, "cwd"?}` | `{"pane"}` | opens a terminal floating over the tiling |
+| `pane.focus` | operator | `{"pane"}` | `{"pane"}` | focuses a pane, showing its workspace |
+| `pane.close` | operator | `{"pane"}` | `{"pane"}` | closes a pane, ending its program |
+| `pane.run` | operator | `{"pane"?, "line"}` | `{"pane", "said"}` | runs one of a terminal pane's commands (`clear`, `scroll`, `paste`) |
+| `command.run` | operator | `{"line"}` | `{"said"}` | runs a line of the command line (`split v`, `layout cards`, `workspace 2`) |
+| `command.register` | operator | `{"name", "help"?, "method"?}` | `{"command", "method"}` | adds a command to the command line; running it calls `method` (default `command.NAME`, which the extension provides) with `{"args"}`, its answer said |
+| `keys.bind` | operator | `{"keys", "command"}` | `{"keys", "command"}` | binds keys (`$mod+g`) to a line of the command line or a registered command |
+| `bar.set` | operator | `{"segment", "text"}` | `{"segment"}` | shows `text` at the bar's right end, before the clock; empty text removes it |
+| `session.rename` | admin | `{"name"}` | `{"session"}` | renames the session |
+| `session.reload` | admin | `{}` | `{"said"}` | reads the config again |
+| `kernel.services` | viewer | `{}` | `{"services": [{"id", "name", "remote", "role", "topics", "methods"}], "programs"}` | the kernel's services and the programs kept running |
+
+| event | data | when |
+|---|---|---|
+| `session.ending` | `{"why"}` | the session is ending |
+| `client.attached` | `{"clients"}` | a terminal attached; how many are now |
+| `client.detached` | `{"clients"}` | a terminal let go |
+| `pane.opened` | `{"pane", "title", "kind"}` | a pane opened |
+| `pane.closed` | `{"pane"}` | a pane closed |
+| `pane.focused` | `{"pane", "title"}` | the focus moved |
+| `pane.title` | `{"pane", "title"}` | a pane's title changed |
+| `pane.key` | `{"pane", "key"}` | a key was pressed in a feed pane |
+| `pane.exited` | `{"pane", "terminal", "program", "code", "title"}` | a terminal's program ended, with its exit code |
+<!-- api:end -->
+
+## Streams
+
+A pane's bytes never go through the kernel: each terminal pane has named
+**streams**, each its own connection to the session's socket. The first
+frame is
+
+```json
+{"Stream": {"pane": 2, "name": "output", "terminal": null, "send": false}}
+```
+
+(`pane` null: the focused pane; or `terminal`, the pane's number among the
+session's terminals, `$IMUX_TERMINAL` in it). The answer is a frame (a
+byte `5`, a length, `{"Ok":{"pane","terminal","stream"}}` or
+`{"Err":"why"}`); from then on the connection carries the stream's raw
+bytes, each way, until either side closes it or the pane closes.
+
+| stream | carries |
+|---|---|
+| `output` | what the pane shows: its program's output, raw (read) |
+| `input` | bytes for the program, as if typed (write) |
+| `events` | JSON lines: `title`, `bell`, `exit` with its `code` (read) |
+| `stdout`, `stderr` | a split pane's program's two outputs apart (read) |
+| `gate` | a gated pane starts its program once this is written to |
+| any other name | a channel of the pane's own: every connection reads what the others write |
+
+`send: true` makes a connection that only writes, and ends when its
+writing does; otherwise a channel's connection reads on after its own
+writing ends. A reader too far behind (4096 chunks) misses what it was
+too slow for; nothing slows the pane. `imux stream [--send] -t S -p N
+NAME` connects one from a shell.
+
+A pipeline connects its readers before its producers start: open the
+panes with `gate` (and `split` for stdout and stderr apart), connect,
+wait until `pane.streams` shows the gates read, then write to each gate.
+
+## Feed panes
+
+An extension draws a pane of its own with a **feed pane**:
+
+```console
+$ imux call pane.open '{"kind":"feed","name":"dashboard"}'
+{"pane":4}
+$ printf '\033[1mBUILD OK\033[0m\r\n' | imux stream --send -p 4 feed
+$ imux stream -p 4 events
+{"event":"key","key":"j"}
+{"event":"mouse","kind":"down","col":3,"row":1}
+{"event":"resize","cols":80,"rows":20}
+```
+
+What is written to its `feed` stream is drawn as a terminal draws its
+program's output (text, colours, cursor movement, `\033[2J` to clear);
+the keys pressed in it, its mouse and its size come back on its `events`
+stream, and keys also as the kernel's `pane.key` event. Its size at any
+time is in `pane.list` (`status.rows`, `status.cols`). It closes with
+`pane.close`; its streams end with it. One contract for every kind of pane
+an extension may want: a dashboard, an agent's view, a fleet's tree.
+
+## Commands, keys and the bar
+
+An extension adds to the command line, the keys and the bar through
+three host methods (each needs an `operator`):
+
+```json
+{"provide":{"methods":["command.greet"]}}
+{"call":{"id":1,"method":"command.register","params":{"name":"greet","help":"says hello"}}}
+{"call":{"id":2,"method":"keys.bind","params":{"keys":"$mod+z","command":"greet from-a-key"}}}
+{"call":{"id":3,"method":"bar.set","params":{"segment":"build","text":"build: ok"}}}
+```
+
+Running `:greet world` (or `imux cmd greet world`, or the key) calls the
+extension's `command.greet` (or the `method` it registered) with
+`{"args":"world"}`; a string it answers is said on the command line, an
+error said as one. imux's own commands cannot be taken. A key bound to a
+line of the command line runs it as a key in the config would. A bar
+segment shows at the bar's right end, before the clock, until it is set
+to empty text. What an extension registered and set goes when it does.
+
+## Extensions: manifests and lifecycle
+
+A session starts and keeps running the extensions in
+`~/.config/imux/extensions/`, one manifest each, named after it:
+
+```toml
+# ~/.config/imux/extensions/builds.toml
+description = "Shows the last build on the bar"
+command = ["builds-extension", "--interval", "30"]   # or one string
+role = "operator"        # viewer, operator (the default), admin
+autostart = true         # the default
+```
+
+Each is started with `IMUX` (the session's socket), `IMUX_SESSION`,
+`IMUX_EXTENSION` (its name) and `IMUX_EXTENSION_TOKEN`; joining with the
+token (`imux service` sends it) gives it its manifest's role, while any
+other program on the owner's socket joins as an admin. Its stdout and
+stderr go to `NAME.EXTENSION.log` beside the session's socket. One that
+ends is started again after a wait that doubles each time (from half a
+second to a minute), counting afresh once it has run steadily.
+
+```console
+$ imux ext list                 # manifests, roles, which run
+$ imux ext disable builds       # autostart = false, stopped now
+$ imux ext enable builds        # started again
+$ imux ext logs builds          # what it said
+```
+
+A config line `exec-service NAME CMD…` is the one-line form (an admin,
+always started). Built-in features can be switched off so an extension
+takes their place: `service finder off`, `service panes off`, `service
+sessions off`; `imux services` and `kernel.services` list them, on or off.
+
+## Reserved interfaces
+
+Three method namespaces are kept for extensions to come, so they slot in
+without changes to imux: whoever provides them is the session's store,
+fleet or agents (providing them needs an `operator`). Calling one while
+none is running answers `METHOD: no store extension is running`.
+
+| namespace | for | e.g. |
+|---|---|---|
+| `store.*` | history: past runs, an archive of panes' output, inventory, audit | `store.put`, `store.query`, `store.archive` |
+| `fleet.*` | other machines: nodes, their sessions and panes | `fleet.nodes`, `fleet.run`, `fleet.attach` |
+| `agent.*` | AI agents in panes: spawn, watch, answer, collect | `agent.spawn`, `agent.list`, `agent.result` |
+
+## Writing one in Python
+
+`examples/extensions/imux.py` is a single-file helper (no dependencies)
+for writing extensions in Python; copy it beside yours:
+
+```python
+from imux import Kernel
+
+kernel = Kernel("greeter", capabilities=["commands"])
+
+@kernel.method("command.greet")
+def greet(params, role):
+    return "hello " + params["args"]
+
+kernel.call("command.register", name="greet", help="says hello")
+kernel.call("bar.set", segment="greeter", text="greeter: ready")
+kernel.on("pane.opened", lambda data: print("opened", data["pane"]))
+kernel.run()                      # serve events and calls until the session ends
+```
+
+`Kernel.stream(pane, name, send=False)` opens a stream (a socket-like
+object of raw bytes), `Kernel.feed_pane(name)` opens a feed pane and
+returns its pane number and a stream to draw into.
+

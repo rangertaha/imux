@@ -70,9 +70,23 @@ pub(crate) struct Options {
     /// Start afresh: a saved layout is forgotten, not restored.
     pub(crate) fresh: bool,
     /// Reads the config again (`reload`): the defaults and the file.
-    pub(crate) reload: Box<dyn Fn() -> Result<Config, String>>,
+    pub(crate) reload: Box<dyn Fn() -> Result<Reloaded, String>>,
     /// The config file, watched: it is read again when it changes.
     pub(crate) watch: Option<PathBuf>,
+    /// The extensions to start and keep running.
+    pub(crate) extensions: Vec<crate::ext::Manifest>,
+    /// The built-ins switched off (`service finder off`).
+    pub(crate) off: Vec<String>,
+}
+
+/// What reading the config again gives.
+pub(crate) struct Reloaded {
+    /// ctm's config.
+    pub(crate) config: Config,
+    /// The extensions.
+    pub(crate) extensions: Vec<crate::ext::Manifest>,
+    /// The built-ins switched off.
+    pub(crate) off: Vec<String>,
 }
 
 /// The components a session opens: terminals, and the scripts' panes.
@@ -92,22 +106,20 @@ impl Components for Parts {
     }
 
     fn commands(&self) -> Vec<String> {
-        let mut commands = vec![
-            DETACH.to_owned(),
-            KILL_SESSION.to_owned(),
-            RELOAD.to_owned(),
-            RENAME.to_owned(),
-            SESSIONS.to_owned(),
-            SWITCH.to_owned(),
-            NEW_SESSION.to_owned(),
-            POPUP.to_owned(),
-            FIND.to_owned(),
-            PANES.to_owned(),
-            BRING.to_owned(),
-            REVEAL.to_owned(),
-            script::BIND.to_owned(),
-        ];
+        let mut commands: Vec<String> = Self::host_commands()
+            .iter()
+            .map(|&name| name.to_owned())
+            .collect();
+        commands.push(script::BIND.to_owned());
         commands.extend(script::commands());
+        commands.extend(
+            self.shell
+                .commands
+                .read()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .iter()
+                .map(|registered| registered.name.clone()),
+        );
         commands
     }
 
@@ -134,6 +146,10 @@ impl Components for Parts {
         name: &str,
         saved: Option<&serde_json::Value>,
     ) -> Option<Box<dyn Component>> {
+        if name == crate::feed::NAME {
+            let named = saved.and_then(|saved| saved["name"].as_str());
+            return Some(Box::new(crate::feed::Feed::new(named, &self.shell)));
+        }
         if name != term::NAME {
             let pane = script::ScriptPane::new(name)?;
             script::emit("pane-open", name);
@@ -150,6 +166,34 @@ impl Components for Parts {
                 None
             }
         }
+    }
+}
+
+/// A call the host made through the kernel, waiting for its answer.
+enum Pending {
+    /// A control request's: the answer goes back to it.
+    Control(mpsc::SyncSender<Reply>),
+    /// An extension command's run: its answer is said.
+    Command(String),
+}
+
+impl Parts {
+    /// imux's own commands, which an extension may not take.
+    const fn host_commands() -> &'static [&'static str] {
+        &[
+            DETACH,
+            KILL_SESSION,
+            RELOAD,
+            RENAME,
+            SESSIONS,
+            SWITCH,
+            NEW_SESSION,
+            POPUP,
+            FIND,
+            PANES,
+            BRING,
+            REVEAL,
+        ]
     }
 }
 
@@ -179,6 +223,22 @@ enum Msg {
     },
     /// A pane's program wrote.
     Data,
+    /// A service in another process joins: its messages go to `link`;
+    /// its number comes back on `id`.
+    Join {
+        name: String,
+        /// An extension's token: its manifest's role.
+        token: Option<String>,
+        link: mpsc::SyncSender<imux_kernel::FromKernel>,
+        id: mpsc::SyncSender<imux_kernel::ServiceId>,
+    },
+    /// Service `id` says `message`.
+    Says {
+        id: imux_kernel::ServiceId,
+        message: imux_kernel::ToKernel,
+    },
+    /// Service `id`'s connection closed.
+    Left { id: imux_kernel::ServiceId },
 }
 
 /// The running sessions, to choose one to switch to; typing a name no
@@ -316,11 +376,29 @@ struct Session {
     /// What its terminals share: the environment they start with.
     shell: Arc<Shell>,
     /// Reads the config again.
-    reload: Box<dyn Fn() -> Result<Config, String>>,
+    reload: Box<dyn Fn() -> Result<Reloaded, String>>,
+    /// The extensions as last read, each started with a token: the role
+    /// a program joining with it gets.
+    extensions: Vec<(crate::ext::Manifest, String)>,
+    /// The built-ins switched off.
+    off: Vec<String>,
     /// The config lines the scripts added as the session started.
     script_config: Vec<String>,
     /// The config file watched, and when it last changed.
     watch: Option<(PathBuf, Option<SystemTime>)>,
+    /// The kernel: the session's services and the messages between them.
+    kernel: imux_kernel::Kernel,
+    /// How the session was at the kernel's last look.
+    seen: crate::host::Seen,
+    /// Control requests waiting on a service's answer, by call number.
+    calls: std::collections::HashMap<u64, Pending>,
+    /// Bar segments extensions set: by name, whose and what.
+    segments: BTreeMap<String, (imux_kernel::ServiceId, String)>,
+    /// The clock, as the bar shows it now.
+    clock: String,
+    next_call: u64,
+    /// The services' programs, kept running.
+    supervisor: imux_kernel::Supervisor,
 }
 
 impl Session {
@@ -379,6 +457,11 @@ impl Session {
         self.area = Rect::default();
         self.fit();
         script::emit("attach", &self.clients.len().to_string());
+        if self.kernel.heard("client.attached") {
+            let clients = self.clients.len();
+            self.kernel
+                .publish("client.attached", serde_json::json!({ "clients": clients }));
+        }
     }
 
     /// Lets client `id` go, telling it why.
@@ -386,6 +469,11 @@ impl Session {
         if let Some(client) = self.clients.remove(&id) {
             let _ = client.send(Reply::Exit(why.to_owned()));
             script::emit("detach", &self.clients.len().to_string());
+            if self.kernel.heard("client.detached") {
+                let clients = self.clients.len();
+                self.kernel
+                    .publish("client.detached", serde_json::json!({ "clients": clients }));
+            }
         }
         self.fit();
     }
@@ -439,7 +527,7 @@ impl Session {
     /// Runs one of imux's own commands, typed by client `by` (none: every
     /// client is meant).
     fn host(&mut self, by: Option<u64>, line: &str) {
-        if script::host(line) {
+        if script::host(line) || self.extension_command(line) {
             return;
         }
         match line.trim() {
@@ -460,6 +548,8 @@ impl Session {
                 };
                 self.manager.say(said);
             }
+            FIND if self.switched_off("finder") => {}
+            SESSIONS if self.switched_off("sessions") => {}
             FIND => {
                 let finder = crate::find::Finder::new(self.findings());
                 self.manager.choose(Box::new(finder));
@@ -480,6 +570,7 @@ impl Session {
                         .map(|()| format!("the session is {} now", self.name)),
                     SWITCH => self.switch(by, rest),
                     REVEAL => self.reveal(rest).map(|()| String::new()),
+                    PANES if self.switched_off("panes") => Ok(String::new()),
                     PANES => {
                         let list = crate::status::Panes::new(self.rows(), rest == BRING);
                         self.manager.choose(Box::new(list));
@@ -658,6 +749,7 @@ impl Session {
         let spawn = Spawn {
             command,
             cwd: cwd.map(PathBuf::from),
+            ..Spawn::default()
         };
         let id = self
             .manager
@@ -670,12 +762,75 @@ impl Session {
 
     /// Reads the config again: keys, theme and workspace names change.
     fn reload(&mut self) -> Result<(), String> {
-        let mut config = (self.reload)()?;
+        let reloaded = (self.reload)()?;
+        let mut config = reloaded.config;
         for line in &self.script_config {
             let _ = config.extend(line);
         }
         self.manager.set_config(config);
+        self.off = reloaded.off;
+        self.extensions(reloaded.extensions);
         Ok(())
+    }
+
+    /// Keeps `extensions` running, as their manifests say: started (or
+    /// started again, changed) with tokens, the ones gone or switched off
+    /// stopped.
+    fn extensions(&mut self, extensions: Vec<crate::ext::Manifest>) {
+        let wanted: Vec<crate::ext::Manifest> = extensions
+            .into_iter()
+            .filter(|manifest| manifest.autostart)
+            .collect();
+        let kept = std::mem::take(&mut self.extensions);
+        for (manifest, token) in kept {
+            if wanted.contains(&manifest) {
+                self.extensions.push((manifest, token));
+            } else {
+                self.supervisor.remove(&manifest.name);
+            }
+        }
+        for manifest in wanted {
+            if self.extensions.iter().any(|(kept, _)| *kept == manifest) {
+                continue;
+            }
+            let token = crate::ext::token(&manifest.name);
+            let log = self
+                .dir()
+                .join(format!("{}.{}.log", self.name, manifest.name));
+            self.supervisor.add(
+                &manifest.name,
+                manifest.command.clone(),
+                vec![
+                    ("IMUX_EXTENSION".to_owned(), manifest.name.clone()),
+                    ("IMUX_EXTENSION_TOKEN".to_owned(), token.clone()),
+                ],
+                Some(log),
+            );
+            self.extensions.push((manifest, token));
+        }
+    }
+
+    /// The name and role a program joining with `token` gets: its
+    /// extension's; any other program on the owner's socket is an admin.
+    fn joining(&self, name: String, token: Option<&str>) -> (String, imux_kernel::Role) {
+        token
+            .and_then(|token| {
+                self.extensions
+                    .iter()
+                    .find(|(_, kept)| kept == token)
+                    .map(|(manifest, _)| (manifest.name.clone(), manifest.role))
+            })
+            .unwrap_or((name, imux_kernel::Role::Admin))
+    }
+
+    /// Whether built-in `name` is switched off: said if so.
+    fn switched_off(&mut self, name: &str) -> bool {
+        let off = self.off.iter().any(|off| off == name);
+        if off {
+            self.manager
+                .say(format!("the {name} is switched off (service {name} off)"));
+        }
+        off
     }
 
     /// Reads the config again if its file changed since it was last read.
@@ -747,6 +902,7 @@ impl Session {
         }
         self.socket = socket;
         to.clone_into(&mut self.name);
+        self.kernel.rename(to);
         script::emit("rename", to);
         Ok(())
     }
@@ -821,15 +977,43 @@ impl Session {
                 self.command(&line)?;
                 Ok(json!({ "said": self.manager.message() }))
             }
-            Control::Open { command, cwd } => {
+            Control::Open {
+                command,
+                cwd,
+                env,
+                hold,
+                beside,
+                name,
+                split,
+                gate,
+                kind,
+            } => {
                 let spawn = Spawn {
                     command,
                     cwd: cwd.map(PathBuf::from),
+                    env,
+                    hold,
+                    name,
+                    split,
+                    gate,
                 };
-                let id = self
-                    .manager
-                    .open_saved(term::NAME, &spawn.to_saved())
-                    .ok_or_else(|| "the terminal did not open".to_owned())?;
+                // Beside a pane named: it takes the focus first.
+                // A pane named that has gone: beside the focused one.
+                if let Some(id) = beside.and_then(|beside| self.pane(Some(beside)).ok()) {
+                    self.manager.focus_pane(id);
+                }
+                let opened = match kind.as_deref() {
+                    None | Some("terminal") => {
+                        self.manager.open_saved(term::NAME, &spawn.to_saved())
+                    }
+                    Some(crate::feed::NAME) => self
+                        .manager
+                        .open_saved(crate::feed::NAME, &json!({ "name": spawn.name })),
+                    Some(other) => {
+                        return Err(format!("no kind of pane {other}: terminal or feed"));
+                    }
+                };
+                let id = opened.ok_or_else(|| "the pane did not open".to_owned())?;
                 Ok(json!({ "pane": id.get() }))
             }
             Control::Focus { pane } => {
@@ -843,6 +1027,15 @@ impl Session {
                 self.command("kill")?;
                 Ok(json!({ "pane": pane }))
             }
+            other => self.control_session(other),
+        }
+    }
+
+    /// The control requests about the session rather than a pane: its
+    /// kernel, its config, its name.
+    fn control_session(&mut self, control: Control) -> Result<serde_json::Value, String> {
+        use serde_json::json;
+        match control {
             Control::Pane { pane, line } => {
                 let id = self.pane(pane)?;
                 self.in_pane(id, &line)?;
@@ -869,6 +1062,22 @@ impl Session {
                     .collect();
                 Ok(json!({ "pane": id.get(), "terminal": terminal, "open": open }))
             }
+            Control::Services => Ok(json!({
+                "services": self.kernel.services(),
+                "programs": self.supervisor.names(),
+                "extensions": self.extensions.iter().map(|(manifest, _)| json!({
+                    "name": manifest.name,
+                    "role": manifest.role,
+                    "running": self.supervisor.running(&manifest.name),
+                    "log": self.dir().join(format!("{}.{}.log", self.name, manifest.name)),
+                })).collect::<Vec<_>>(),
+                "built_ins": crate::ext::BUILT_INS.iter().map(|name| json!({
+                    "name": name,
+                    "on": !self.off.iter().any(|off| off == name),
+                })).collect::<Vec<_>>(),
+            })),
+            // Answered in `handle`, where a service's answer can wait.
+            Control::Call { method, .. } => Err(format!("{method}: no answer here")),
             Control::Reload => {
                 self.reload()?;
                 Ok(json!({ "said": "the config was read again" }))
@@ -877,6 +1086,7 @@ impl Session {
                 self.rename(&to)?;
                 Ok(json!({ "session": self.name }))
             }
+            _ => Err("not a session request".to_owned()),
         }
     }
 
@@ -922,6 +1132,11 @@ impl Session {
     /// Keeps the layout to come back to if the session was stopped;
     /// forgets it if the session was ended.
     fn finish(&mut self) {
+        if self.kernel.heard("session.ending") {
+            let why = self.ending.clone().unwrap_or_default();
+            self.kernel
+                .publish("session.ending", serde_json::json!({ "why": why }));
+        }
         if self.keep {
             self.persist();
         } else if let Some(path) = &self.saved {
@@ -951,11 +1166,241 @@ impl Session {
                 let _ = replies.try_send(Reply::Info(self.info()));
             }
             Msg::Kill => self.ending = Some("the session was killed".to_owned()),
+            Msg::Control {
+                control: Control::Call { method, params },
+                replies,
+            } => self.call(&method, &params, replies),
             Msg::Control { control, replies } => {
                 let _ = replies.try_send(Reply::Control(self.control(control)));
             }
             Msg::Data => {}
+            Msg::Join {
+                name,
+                token,
+                link,
+                id,
+            } => {
+                let (name, role) = self.joining(name, token.as_deref());
+                let joined =
+                    self.kernel
+                        .add_remote(&name, Box::new(crate::host::Remote(link)), role);
+                let _ = id.try_send(joined);
+            }
+            Msg::Says { id, message } => self.kernel.take(id, message),
+            Msg::Left { id } => {
+                self.kernel.remove(id);
+                self.forget(id);
+            }
         }
+    }
+
+    /// Calls kernel method `method` for a control request: a service's
+    /// answer comes later, through [`Session::kernel_turn`]; the host's
+    /// at once.
+    fn call(&mut self, method: &str, params: &serde_json::Value, replies: mpsc::SyncSender<Reply>) {
+        self.next_call += 1;
+        let id = self.next_call;
+        if self.kernel.call(id, method, params.clone()) {
+            self.calls.insert(id, Pending::Control(replies));
+        } else {
+            let answer =
+                crate::host::control_of(method, params).and_then(|control| self.control(control));
+            let _ = replies.try_send(Reply::Control(answer));
+        }
+    }
+
+    /// The kernel's turn, after the session's: what changed published,
+    /// the calls for the host answered, the answers for control requests
+    /// sent, failed services made again, services' programs kept up.
+    fn kernel_turn(&mut self) {
+        let manager = &self.manager;
+        let focused = manager.tree().focused().map(ctm::PaneId::get);
+        self.seen.observe(
+            &mut self.kernel,
+            || {
+                manager
+                    .tree()
+                    .panes()
+                    .into_iter()
+                    .map(|id| crate::host::Now {
+                        pane: id.get(),
+                        title: manager.pane_title(id).unwrap_or_default(),
+                        kind: manager.pane_component(id).unwrap_or_default().to_owned(),
+                    })
+                    .collect()
+            },
+            focused,
+        );
+        // An answer may bring another call: as deep as this, no deeper.
+        for _ in 0..16 {
+            let calls = self.kernel.take_host_calls();
+            if calls.is_empty() {
+                break;
+            }
+            for call in calls {
+                let answer = crate::api::allowed(&call.method, call.role).and_then(|()| match self
+                    .extension_method(&call)
+                {
+                    Some(answer) => answer,
+                    None => crate::host::control_of(&call.method, &call.params)
+                        .and_then(|control| self.control(control)),
+                });
+                self.kernel.answer(&call, answer);
+            }
+        }
+        for (id, answer) in self.kernel.take_host_replies() {
+            match self.calls.remove(&id) {
+                Some(Pending::Control(replies)) => {
+                    let _ = replies.try_send(Reply::Control(answer));
+                }
+                Some(Pending::Command(name)) => match answer {
+                    Ok(serde_json::Value::Null) => {}
+                    Ok(serde_json::Value::String(said)) => self.manager.say(said),
+                    Ok(said) => self.manager.say(said.to_string()),
+                    Err(why) => self.manager.say(format!("{name}: {why}")),
+                },
+                None => {}
+            }
+        }
+        let now = Instant::now();
+        self.kernel.tick(now);
+        let mut said = self.kernel.take_faults();
+        said.extend(self.supervisor.poll(now));
+        for line in &said {
+            eprintln!("imux: {line}");
+        }
+        if let Some(last) = said.last() {
+            self.manager.say(last.clone());
+        }
+    }
+
+    /// The host's methods for extensions themselves: registering
+    /// commands, binding keys, setting bar segments. None for another.
+    fn extension_method(
+        &mut self,
+        call: &imux_kernel::HostCall,
+    ) -> Option<Result<serde_json::Value, String>> {
+        use serde_json::json;
+        let text = |key: &str| call.params[key].as_str().map(str::to_owned);
+        let needs = |key: &str| text(key).ok_or_else(|| format!("{} needs \"{key}\"", call.method));
+        Some(match call.method.as_str() {
+            "command.register" => needs("name").and_then(|name| {
+                let valid = !name.is_empty()
+                    && name
+                        .chars()
+                        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'));
+                if !valid {
+                    return Err(format!("{name:?} is no command name"));
+                }
+                if Parts::host_commands().contains(&name.as_str()) {
+                    return Err(format!("{name} is imux's own command"));
+                }
+                let method = text("method").unwrap_or_else(|| format!("command.{name}"));
+                let mut commands = self
+                    .shell
+                    .commands
+                    .write()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                commands.retain(|registered| registered.name != name);
+                commands.push(shell::Registered {
+                    name: name.clone(),
+                    service: call.from,
+                    method: method.clone(),
+                    help: text("help").unwrap_or_default(),
+                });
+                Ok(json!({ "command": name, "method": method }))
+            }),
+            "keys.bind" => needs("keys").and_then(|keys| {
+                let command = needs("command")?;
+                // An extension's own command is run through the host.
+                let first = command.split_whitespace().next().unwrap_or_default();
+                let registered = self
+                    .shell
+                    .commands
+                    .read()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .iter()
+                    .any(|registered| registered.name == first);
+                let command = if registered {
+                    format!("host {command}")
+                } else {
+                    command
+                };
+                let line = format!("bindsym {keys} {command}");
+                let mut config = self.manager.config().clone();
+                config
+                    .extend(&line)
+                    .map_err(|err| format!("{line}: {err:?}"))?;
+                self.script_config.push(line);
+                self.reload()?;
+                Ok(json!({ "keys": keys, "command": command }))
+            }),
+            "bar.set" => needs("segment").map(|segment| {
+                match text("text").filter(|text| !text.is_empty()) {
+                    Some(text) => {
+                        self.segments.insert(segment.clone(), (call.from, text));
+                    }
+                    None => {
+                        self.segments.remove(&segment);
+                    }
+                }
+                self.show_status();
+                json!({ "segment": segment })
+            }),
+            _ => return None,
+        })
+    }
+
+    /// Runs extension command `line` if its first word is one an
+    /// extension registered: its method is called, its answer said.
+    fn extension_command(&mut self, line: &str) -> bool {
+        let (word, rest) = line.trim().split_once(' ').unwrap_or((line.trim(), ""));
+        let found = self
+            .shell
+            .commands
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .iter()
+            .find(|registered| registered.name == word)
+            .cloned();
+        let Some(registered) = found else {
+            return false;
+        };
+        self.next_call += 1;
+        let id = self.next_call;
+        let params = serde_json::json!({ "args": rest.trim() });
+        if self.kernel.call(id, &registered.method, params) {
+            self.calls.insert(id, Pending::Command(registered.name));
+        } else {
+            self.manager.say(format!("{word}: its extension is gone"));
+        }
+        true
+    }
+
+    /// Forgets what service `id` registered: its commands, its segments.
+    fn forget(&mut self, id: imux_kernel::ServiceId) {
+        self.shell
+            .commands
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .retain(|registered| registered.service != id);
+        let before = self.segments.len();
+        self.segments.retain(|_, (of, _)| *of != id);
+        if self.segments.len() != before {
+            self.show_status();
+        }
+    }
+
+    /// The bar's right end: the extensions' segments, then the clock.
+    fn show_status(&mut self) {
+        let mut status: Vec<&str> = self
+            .segments
+            .values()
+            .map(|(_, text)| text.as_str())
+            .collect();
+        status.push(&self.clock);
+        let status = status.join(" · ");
+        self.manager.set_status(status);
     }
 
     /// What the scripts are told and asked for after the session's work:
@@ -970,7 +1415,18 @@ impl Session {
                     line,
                     ..
                 } => script::output(&pattern, &line, &program),
-                TermEvent::Exited { program, .. } => script::emit("pane-exit", &program),
+                TermEvent::Key { pane, key } => {
+                    if self.kernel.heard("pane.key") {
+                        self.kernel
+                            .publish("pane.key", serde_json::json!({ "pane": pane, "key": key }));
+                    }
+                }
+                TermEvent::Exited { id, program, code } => {
+                    script::emit("pane-exit", &program);
+                    if self.kernel.heard("pane.exited") {
+                        self.exited(id, &program, code);
+                    }
+                }
             }
         }
         let focused = self.manager.tree().focused();
@@ -1003,6 +1459,27 @@ impl Session {
         }
     }
 
+    /// Publishes that terminal `id`'s program `program` ended with exit
+    /// code `code`, naming its pane.
+    fn exited(&mut self, id: u64, program: &str, code: Option<u32>) {
+        let pane = self.manager.tree().panes().into_iter().find(|pane| {
+            self.manager
+                .pane_report(*pane)
+                .is_some_and(|report| report["terminal"].as_u64() == Some(id))
+        });
+        let title = pane.and_then(|pane| self.manager.pane_title(pane));
+        self.kernel.publish(
+            "pane.exited",
+            serde_json::json!({
+                "pane": pane.map(ctm::PaneId::get),
+                "terminal": id,
+                "program": program,
+                "code": code,
+                "title": title,
+            }),
+        );
+    }
+
     /// Does what a script asked.
     fn act(&mut self, action: Action) {
         match action {
@@ -1012,7 +1489,10 @@ impl Session {
                 }
             }
             Action::Open(command) => {
-                let spawn = Spawn { command, cwd: None };
+                let spawn = Spawn {
+                    command,
+                    ..Spawn::default()
+                };
                 if self
                     .manager
                     .open_saved(term::NAME, &spawn.to_saved())
@@ -1071,8 +1551,17 @@ fn serve(id: u64, stream: Stream, msgs: &mpsc::Sender<Msg>, shell: &Shared) {
     let mut reader = stream;
     // A stream's connection is the stream's from its first request on.
     let first = match proto::read_request(&mut reader) {
-        Ok(Some(Request::Stream { pane, name })) => {
-            connect_stream(reader, pane, &name, msgs, shell);
+        Ok(Some(Request::Stream {
+            pane,
+            name,
+            terminal,
+            send,
+        })) => {
+            connect_stream(reader, (pane, terminal, send), &name, msgs, shell);
+            return;
+        }
+        Ok(Some(Request::Service { name, token })) => {
+            connect_service(reader, name, token, msgs);
             return;
         }
         Ok(Some(first)) => first,
@@ -1147,20 +1636,29 @@ type Shared = Arc<std::sync::OnceLock<Arc<Shell>>>;
 /// by the loop, the answer sent, then bytes each way.
 fn connect_stream(
     stream: Stream,
-    pane: Option<u32>,
+    (pane, terminal, send): (Option<u32>, Option<u64>, bool),
     name: &str,
     msgs: &mpsc::Sender<Msg>,
     shell: &Shared,
 ) {
     use std::io::Read as _;
-    let (replies, answer) = mpsc::sync_channel(1);
-    let asked = msgs.send(Msg::Control {
-        control: Control::Streams { pane },
-        replies,
-    });
-    let found = match (asked, answer.recv_timeout(Duration::from_secs(10))) {
-        (Ok(()), Ok(Reply::Control(found))) => found,
-        _ => Err("the session did not answer".to_owned()),
+    let found = if let Some(terminal) = terminal {
+        // Named by its terminal: no pane to look up.
+        if shell.get().is_some_and(|shell| shell.streams.has(terminal)) {
+            Ok(serde_json::json!({ "pane": null, "terminal": terminal }))
+        } else {
+            Err(format!("no terminal {terminal}"))
+        }
+    } else {
+        let (replies, answer) = mpsc::sync_channel(1);
+        let asked = msgs.send(Msg::Control {
+            control: Control::Streams { pane },
+            replies,
+        });
+        match (asked, answer.recv_timeout(Duration::from_secs(10))) {
+            (Ok(()), Ok(Reply::Control(found))) => found,
+            _ => Err("the session did not answer".to_owned()),
+        }
     };
     let found = found.and_then(|found| {
         let terminal = found["terminal"]
@@ -1188,10 +1686,11 @@ fn connect_stream(
     }
     let streams = &shell.streams;
     // Every stream but `input` is read: its bytes sent as they come.
-    let reading = (name != crate::streams::INPUT).then(|| {
+    let mut sender = None;
+    let reading = (name != crate::streams::INPUT && !send).then(|| {
         let (conn, chunks) = streams.subscribe(terminal, name);
         let mut writer = writer;
-        std::thread::spawn(move || {
+        sender = Some(std::thread::spawn(move || {
             for chunk in chunks {
                 if writer
                     .write_all(&chunk)
@@ -1202,7 +1701,7 @@ fn connect_stream(
                 }
             }
             let _ = writer.shutdown(std::net::Shutdown::Both);
-        });
+        }));
         conn
     });
     let mut reader = stream;
@@ -1213,7 +1712,8 @@ fn connect_stream(
             Ok(n) => n,
         };
         match name {
-            crate::streams::INPUT => {
+            // A feed pane's screen is what its input draws.
+            crate::streams::INPUT | "feed" => {
                 if !streams.input(terminal, &buf[..n]) {
                     break;
                 }
@@ -1226,10 +1726,57 @@ fn connect_stream(
             break;
         }
     }
+    // Writing ended, reading goes on: until the pane goes or the reader.
+    if let Some(sender) = sender
+        && streams.has(terminal)
+    {
+        let _ = sender.join();
+    }
     if let Some(conn) = reading {
         streams.unsubscribe(terminal, name, conn);
     }
     let _ = reader.shutdown(std::net::Shutdown::Both);
+}
+
+/// Serves a service in another process: it joins the kernel, then its
+/// messages are a JSON object a line each way until either side ends.
+fn connect_service(stream: Stream, name: String, token: Option<String>, msgs: &mpsc::Sender<Msg>) {
+    let Ok(writer) = stream.try_clone() else {
+        return;
+    };
+    let (link, outbox) = mpsc::sync_channel(crate::host::BACKLOG);
+    let (ids, joined) = mpsc::sync_channel(1);
+    if msgs
+        .send(Msg::Join {
+            name,
+            token,
+            link,
+            id: ids,
+        })
+        .is_err()
+    {
+        return;
+    }
+    let Ok(id) = joined.recv_timeout(Duration::from_secs(10)) else {
+        return;
+    };
+    std::thread::spawn(move || {
+        let mut writer = io::BufWriter::new(writer);
+        for message in outbox {
+            if imux_kernel::wire::write(&mut writer, &message).is_err() {
+                break;
+            }
+        }
+        let _ = writer.get_ref().shutdown(std::net::Shutdown::Both);
+    });
+    let mut reader = io::BufReader::new(stream);
+    // A message that does not read ends the connection, as its end does.
+    while let Ok(Some(message)) = imux_kernel::wire::read_to_kernel(&mut reader) {
+        if msgs.send(Msg::Says { id, message }).is_err() {
+            return;
+        }
+    }
+    let _ = msgs.send(Msg::Left { id });
 }
 
 /// Takes connections on `listener`, each served on a thread of its own.
@@ -1279,17 +1826,10 @@ pub(crate) fn bind(socket: &Path) -> io::Result<Listener> {
 
 /// Makes the session: its scripts run, ctm made over their config, and
 /// its first panes opened.
-fn start(options: Options, waker: Waker) -> io::Result<(Session, Arc<Shell>)> {
-    let shell = Arc::new(Shell::new(
-        waker,
-        vec![
-            ("IMUX".to_owned(), options.socket.display().to_string()),
-            ("IMUX_SESSION".to_owned(), options.name.clone()),
-        ],
-        options.scrollback,
-    ));
-    let named = !options.first.command.is_empty();
-    let restoring = match &options.saved {
+/// The layout a session starts from: the one saved under its name,
+/// unless it starts afresh or with a command of its own.
+fn restoring(options: &Options, named: bool) -> Option<ctm::State> {
+    match &options.saved {
         Some(path) if options.fresh => {
             let _ = std::fs::remove_file(path);
             None
@@ -1311,7 +1851,20 @@ fn start(options: Options, waker: Waker) -> io::Result<(Session, Arc<Shell>)> {
             }
         },
         _ => None,
-    };
+    }
+}
+
+fn start(options: Options, waker: Waker) -> io::Result<(Session, Arc<Shell>)> {
+    let shell = Arc::new(Shell::new(
+        waker,
+        vec![
+            ("IMUX".to_owned(), options.socket.display().to_string()),
+            ("IMUX_SESSION".to_owned(), options.name.clone()),
+        ],
+        options.scrollback,
+    ));
+    let named = !options.first.command.is_empty();
+    let restoring = restoring(&options, named);
     // The scripts run before ctm is made: their config lines are its.
     let mut config = options.config;
     let script_config = script::start(&options.name, &options.scripts, restoring.is_some());
@@ -1329,6 +1882,12 @@ fn start(options: Options, waker: Waker) -> io::Result<(Session, Arc<Shell>)> {
     let parts = Parts {
         shell: Arc::clone(&shell),
     };
+    let mut kernel = imux_kernel::Kernel::new(&options.name);
+    kernel.set_host_methods(
+        crate::api::METHODS
+            .iter()
+            .map(|method| method.name.to_owned()),
+    );
     let mut session = Session {
         name: options.name,
         manager: Manager::new(config, Box::new(parts)),
@@ -1347,7 +1906,19 @@ fn start(options: Options, waker: Waker) -> io::Result<(Session, Arc<Shell>)> {
         reload: options.reload,
         script_config,
         watch,
+        extensions: Vec::new(),
+        off: options.off,
+        kernel,
+        seen: crate::host::Seen::default(),
+        calls: std::collections::HashMap::new(),
+        segments: BTreeMap::new(),
+        clock: String::new(),
+        next_call: 0,
+        supervisor: imux_kernel::Supervisor::new(
+            shell.env.read().map(|env| env.clone()).unwrap_or_default(),
+        ),
     };
+    session.extensions(options.extensions);
     if let Some(state) = restoring {
         let panes = state.panes.len();
         match session.manager.restore(state) {
@@ -1429,7 +2000,8 @@ pub(crate) fn run(options: Options, listener: Listener) -> io::Result<()> {
         }
         let clock = chrono::Local::now().format("%H:%M").to_string();
         if clock != minute {
-            session.manager.set_status(clock.clone());
+            session.clock.clone_from(&clock);
+            session.show_status();
             minute = clock;
             dirty = true;
         }
@@ -1468,6 +2040,10 @@ pub(crate) fn run(options: Options, listener: Listener) -> io::Result<()> {
             session.handle(msg);
             dirty = true;
         }
+        session.scripts(&shell);
+        session.kernel_turn();
+        // A program's end is told before its pane is seen to end: what
+        // came since is heard now, while its pane is still there.
         session.scripts(&shell);
         if session.manager.reap() {
             dirty = true;

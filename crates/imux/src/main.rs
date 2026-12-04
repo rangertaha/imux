@@ -5,10 +5,14 @@
 //! key goes to the focused terminal's program. A session is a server of
 //! its own that outlives the terminals attached to it.
 
+mod api;
 mod caps;
 mod client;
 mod copy;
+mod ext;
+mod feed;
 mod find;
+mod host;
 mod keys;
 mod mcp;
 mod paths;
@@ -20,6 +24,7 @@ mod status;
 mod streams;
 mod term;
 mod transport;
+mod wrap;
 
 use std::path::{Path, PathBuf};
 use std::process::{ExitCode, Stdio};
@@ -165,6 +170,9 @@ enum Command {
         /// Where it starts
         #[arg(short = 'c', long)]
         cwd: Option<PathBuf>,
+        /// The pane stays when its program ends, showing how it ended
+        #[arg(long)]
+        hold: bool,
         /// The program it runs; the shell when none
         #[arg(trailing_var_arg = true, value_name = "COMMAND")]
         command: Vec<String>,
@@ -199,8 +207,57 @@ enum Command {
     Stream {
         #[command(flatten)]
         at: At,
+        /// Only write stdin to it, ending with stdin
+        #[arg(short, long)]
+        send: bool,
         /// The stream
         stream: String,
+    },
+    /// Lists the session kernel's services: their topics and methods
+    Services {
+        /// The session [default: this one, else 0]
+        #[arg(short = 't', long = "target")]
+        name: Option<String>,
+    },
+    /// Calls a kernel method (`pane.list`, `pane.read`, a service's own)
+    /// with JSON parameters; prints the answer
+    Call {
+        /// The session [default: this one, else 0]
+        #[arg(short = 't', long = "target")]
+        name: Option<String>,
+        /// List the session's methods and events instead (as `imux api`)
+        #[arg(long)]
+        list: bool,
+        /// The method
+        #[arg(required_unless_present = "list")]
+        method: Option<String>,
+        /// Its parameters, as JSON
+        #[arg(default_value = "{}")]
+        params: String,
+    },
+    /// Extensions: list them, switch them on or off, read their logs
+    Ext {
+        /// The session [default: this one, else 0]
+        #[arg(short = 't', long = "target", global = true)]
+        name: Option<String>,
+        #[command(subcommand)]
+        action: ExtAction,
+    },
+    /// Prints the host API: every method a service may call, with the
+    /// role it needs, and every event
+    Api {
+        /// As Markdown tables (what docs/extending.md holds)
+        #[arg(long)]
+        markdown: bool,
+    },
+    /// Joins the session's kernel as a service: stdin and stdout carry
+    /// its messages, a JSON object a line (`{"subscribe":{"topics":["pane.*"]}}`)
+    Service {
+        /// The session [default: this one, else 0]
+        #[arg(short = 't', long = "target")]
+        name: Option<String>,
+        /// The service's name
+        service: String,
     },
     /// Lists a pane's streams that programs are reading
     Streams {
@@ -223,15 +280,51 @@ enum Command {
         #[arg(short = 't', long = "target")]
         name: Option<String>,
     },
-    /// Runs a session's server (what `new` starts)
+    /// Runs a program for a pane: at a gate, its streams apart (what a
+    /// pane opened with split or gate runs)
     #[command(hide = true)]
+    TaskWrap {
+        #[arg(long)]
+        split: bool,
+        #[arg(long)]
+        gate: bool,
+        #[arg(trailing_var_arg = true, required = true)]
+        command: Vec<String>,
+    },
+    /// Runs a session's server in the foreground (what `new` starts in
+    /// the background): for a service manager, as systemd's imux@.service
     Server {
+        /// The session's name
         #[arg(short = 's', long = "session")]
         name: String,
+        /// Start afresh, forgetting a layout saved under its name
         #[arg(long)]
         fresh: bool,
-        #[arg(trailing_var_arg = true)]
+        /// The program its first pane runs; the shell when none
+        #[arg(trailing_var_arg = true, value_name = "COMMAND")]
         command: Vec<String>,
+    },
+}
+
+/// What `imux ext` does.
+#[derive(Debug, Subcommand)]
+enum ExtAction {
+    /// The extensions' manifests, and which run in the session
+    List,
+    /// Starts an extension with every session (autostart = true)
+    Enable {
+        /// The extension
+        extension: String,
+    },
+    /// Stops starting an extension (autostart = false), and stops it
+    Disable {
+        /// The extension
+        extension: String,
+    },
+    /// Prints an extension's output in the session
+    Logs {
+        /// The extension
+        extension: String,
     },
 }
 
@@ -357,13 +450,64 @@ struct Settings {
     config: Config,
     /// `set $scrollback N`: the lines each terminal keeps.
     scrollback: usize,
+    /// The extensions: `exec-service` lines and manifests.
+    extensions: Vec<ext::Manifest>,
+    /// The built-ins switched off.
+    off: Vec<String>,
 }
 
-/// ctm's defaults, imux's, then the person's file.
+/// `text` with imux's own lines (`exec-service`) taken out for ctm, and
+/// the services they name.
+fn own_lines(text: &str) -> Own {
+    let mut own = Own::default();
+    for line in text.lines() {
+        let mut words = line.split_whitespace();
+        match words.next() {
+            Some("exec-service") => {
+                if let Some(name) = words.next() {
+                    own.services
+                        .push((name.to_owned(), words.map(str::to_owned).collect()));
+                }
+                own.rest.push('\n');
+            }
+            // `service finder off`: a built-in switched off (or on).
+            Some("service") => {
+                if let (Some(name), Some(state)) = (words.next(), words.next()) {
+                    own.off.retain(|off| off != name);
+                    if state == "off" {
+                        own.off.push(name.to_owned());
+                    }
+                }
+                own.rest.push('\n');
+            }
+            _ => {
+                own.rest.push_str(line);
+                own.rest.push('\n');
+            }
+        }
+    }
+    own
+}
+
+/// A config's lines that are imux's own, not ctm's.
+#[derive(Debug, Default, PartialEq, Eq)]
+struct Own {
+    /// The rest, for ctm (imux's lines left blank: line numbers kept).
+    rest: String,
+    /// `exec-service NAME CMD…`.
+    services: Vec<(String, Vec<String>)>,
+    /// `service NAME off`: built-ins switched off.
+    off: Vec<String>,
+}
+
+/// ctm's defaults, imux's, then the person's file; the extensions from
+/// the config and the manifests.
 fn config(named: Option<&PathBuf>) -> Result<Settings, String> {
     let mut settings = Settings {
         config: Config::default(),
         scrollback: term::SCROLLBACK,
+        extensions: Vec::new(),
+        off: Vec::new(),
     };
     settings
         .config
@@ -372,15 +516,29 @@ fn config(named: Option<&PathBuf>) -> Result<Settings, String> {
     if let Some(path) = named.cloned().or_else(default_config) {
         let text =
             std::fs::read_to_string(&path).map_err(|err| format!("{}: {err}", path.display()))?;
+        let own = own_lines(&text);
+        settings.extensions = own
+            .services
+            .into_iter()
+            .map(|(name, command)| ext::Manifest::from_line(&name, command))
+            .collect();
+        settings.off = own.off;
         settings
             .config
-            .extend(&text)
+            .extend(&own.rest)
             .map_err(|err| format!("{}: {err:?}", path.display()))?;
-        if let Some(lines) = variable(&text, "$scrollback") {
+        if let Some(lines) = variable(&own.rest, "$scrollback") {
             settings.scrollback = lines
                 .parse()
                 .map_err(|_| format!("{}: $scrollback is a number of lines", path.display()))?;
         }
+    }
+    if let Some(dir) = config_dir() {
+        let (manifests, errors) = ext::load(&ext::folder(&dir));
+        for error in errors {
+            eprintln!("imux: {error}");
+        }
+        settings.extensions.extend(manifests);
     }
     Ok(settings)
 }
@@ -589,6 +747,143 @@ fn list_panes(dir: &Path, name: Option<String>, json: bool) -> Result<(), String
     Ok(())
 }
 
+/// Opens a terminal in a session; prints its number.
+fn open(
+    dir: &Path,
+    name: Option<String>,
+    cwd: Option<PathBuf>,
+    hold: bool,
+    command: Vec<String>,
+) -> Result<(), String> {
+    let socket = paths::socket(dir, &target(name)?);
+    let cwd = cwd
+        .or_else(|| std::env::current_dir().ok())
+        .map(|cwd| cwd.display().to_string());
+    let opened = client::control(
+        &socket,
+        proto::Control::Open {
+            command,
+            cwd,
+            env: Vec::new(),
+            hold,
+            beside: None,
+            name: None,
+            split: false,
+            gate: false,
+            kind: None,
+        },
+    )?;
+    println!("{}", opened["pane"]);
+    Ok(())
+}
+
+/// `imux ext`: lists, switches or reads extensions.
+fn ext_command(dir: &Path, name: Option<String>, action: ExtAction) -> Result<(), String> {
+    let folder = config_dir()
+        .map(|config| ext::folder(&config))
+        .ok_or("no config folder (neither XDG_CONFIG_HOME nor HOME is set)")?;
+    let name = target(name)?;
+    let socket = paths::socket(dir, &name);
+    let running = client::control(&socket, proto::Control::Services).ok();
+    match action {
+        ExtAction::List => {
+            let (manifests, errors) = ext::load(&folder);
+            if manifests.is_empty() {
+                println!("no extensions in {}", folder.display());
+            }
+            for manifest in &manifests {
+                let state = running.as_ref().and_then(|found| {
+                    found["extensions"]
+                        .as_array()?
+                        .iter()
+                        .find(|ext| ext["name"] == manifest.name.as_str())
+                        .map(|ext| {
+                            if ext["running"] == true {
+                                " (running)"
+                            } else {
+                                " (stopped)"
+                            }
+                        })
+                });
+                println!(
+                    "{}: {} [{}{}]{}\n    {}",
+                    manifest.name,
+                    if manifest.description.is_empty() {
+                        "-"
+                    } else {
+                        &manifest.description
+                    },
+                    manifest.role.name(),
+                    if manifest.autostart {
+                        ", autostart"
+                    } else {
+                        ""
+                    },
+                    state.unwrap_or_default(),
+                    manifest.command.join(" ")
+                );
+            }
+            for error in errors {
+                eprintln!("imux: {error}");
+            }
+            Ok(())
+        }
+        ExtAction::Enable { extension } => switch_extension(&folder, &socket, &extension, true),
+        ExtAction::Disable { extension } => switch_extension(&folder, &socket, &extension, false),
+        ExtAction::Logs { extension } => {
+            let log = dir.join(format!("{name}.{extension}.log"));
+            let text =
+                std::fs::read_to_string(&log).map_err(|err| format!("{}: {err}", log.display()))?;
+            print!("{text}");
+            Ok(())
+        }
+    }
+}
+
+/// Switches extension `extension` on or off in its manifest, and in the
+/// session at `socket` if it runs.
+fn switch_extension(folder: &Path, socket: &Path, extension: &str, on: bool) -> Result<(), String> {
+    ext::set_autostart(folder, extension, on)?;
+    if running(socket) {
+        client::control(socket, proto::Control::Reload)?;
+    }
+    println!("{extension}: {}", if on { "enabled" } else { "disabled" });
+    Ok(())
+}
+
+/// Prints the session kernel's services.
+fn list_services(dir: &Path, name: Option<String>) -> Result<(), String> {
+    let socket = paths::socket(dir, &target(name)?);
+    let found = client::control(&socket, proto::Control::Services)?;
+    for service in found["services"].as_array().into_iter().flatten() {
+        let list = |key: &str| {
+            service[key]
+                .as_array()
+                .map(|words| {
+                    words
+                        .iter()
+                        .filter_map(serde_json::Value::as_str)
+                        .collect::<Vec<_>>()
+                        .join(" ")
+                })
+                .unwrap_or_default()
+        };
+        println!(
+            "{} {}{}: topics [{}] methods [{}]",
+            service["id"],
+            service["name"].as_str().unwrap_or_default(),
+            if service["remote"] == true {
+                " (process)"
+            } else {
+                ""
+            },
+            list("topics"),
+            list("methods"),
+        );
+    }
+    Ok(())
+}
+
 /// Prints a pane's streams.
 fn list_streams(dir: &Path, at: At) -> Result<(), String> {
     let socket = paths::socket(dir, &target(at.name)?);
@@ -635,15 +930,12 @@ fn remote(dir: &Path, command: Command) -> Result<(), String> {
             Ok(())
         }
         Command::Panes { name, json } => list_panes(dir, name, json),
-        Command::Open { name, cwd, command } => {
-            let socket = paths::socket(dir, &target(name)?);
-            let cwd = cwd
-                .or_else(|| std::env::current_dir().ok())
-                .map(|cwd| cwd.display().to_string());
-            let opened = client::control(&socket, proto::Control::Open { command, cwd })?;
-            println!("{}", opened["pane"]);
-            Ok(())
-        }
+        Command::Open {
+            name,
+            cwd,
+            hold,
+            command,
+        } => open(dir, name, cwd, hold, command),
         Command::Popup { name, cwd, command } => {
             let socket = paths::socket(dir, &target(name)?);
             let cwd = cwd
@@ -653,11 +945,33 @@ fn remote(dir: &Path, command: Command) -> Result<(), String> {
             println!("{}", opened["pane"]);
             Ok(())
         }
-        Command::Stream { at, stream } => {
+        Command::Stream { at, send, stream } => {
             let socket = paths::socket(dir, &target(at.name)?);
-            client::stream(&socket, at.pane, &stream)
+            client::stream(&socket, at.pane, &stream, send)
         }
         Command::Streams { at } => list_streams(dir, at),
+        Command::Services { name } => list_services(dir, name),
+        Command::Call {
+            name,
+            list,
+            method,
+            params,
+        } => {
+            let Some(method) = method.filter(|_| !list) else {
+                print!("{}", api::text());
+                return Ok(());
+            };
+            let socket = paths::socket(dir, &target(name)?);
+            let params: serde_json::Value =
+                serde_json::from_str(&params).map_err(|err| format!("the parameters: {err}"))?;
+            let answer = client::control(&socket, proto::Control::Call { method, params })?;
+            println!("{answer}");
+            Ok(())
+        }
+        Command::Service { name, service } => {
+            let socket = paths::socket(dir, &target(name)?);
+            client::service(&socket, &service)
+        }
         Command::Pane { at, line } => {
             let socket = paths::socket(dir, &target(at.name)?);
             let done = client::control(
@@ -732,10 +1046,26 @@ fn run(cli: Cli) -> Result<(), String> {
             | Command::Rename { .. }
             | Command::Popup { .. }
             | Command::Stream { .. }
+            | Command::Services { .. }
+            | Command::Call { .. }
+            | Command::Service { .. }
             | Command::Streams { .. }
             | Command::Pane { .. }
             | Command::Reload { .. }),
         ) => remote(&dir, command),
+        Some(Command::TaskWrap { .. }) => Ok(()),
+        Some(Command::Ext { name, action }) => ext_command(&dir, name, action),
+        Some(Command::Api { markdown }) => {
+            print!(
+                "{}",
+                if markdown {
+                    api::markdown()
+                } else {
+                    api::text()
+                }
+            );
+            Ok(())
+        }
         Some(Command::Mcp) => {
             let config = cli.config.clone();
             let starter = |name: &str, command: &[String], cwd: Option<&Path>| {
@@ -779,7 +1109,10 @@ fn serve(
         server::Options {
             name,
             socket,
-            first: Spawn { command, cwd: None },
+            first: Spawn {
+                command,
+                ..Spawn::default()
+            },
             config: settings.config,
             scrollback: settings.scrollback,
             scripts: config_dir()
@@ -789,8 +1122,16 @@ fn serve(
             fresh,
             reload: {
                 let named = named.cloned();
-                Box::new(move || config(named.as_ref()).map(|settings| settings.config))
+                Box::new(move || {
+                    config(named.as_ref()).map(|settings| server::Reloaded {
+                        config: settings.config,
+                        extensions: settings.extensions,
+                        off: settings.off,
+                    })
+                })
             },
+            extensions: settings.extensions,
+            off: settings.off,
             watch: named
                 .cloned()
                 .or_else(|| config_dir().map(|dir| dir.join("config"))),
@@ -801,7 +1142,16 @@ fn serve(
 }
 
 fn main() -> ExitCode {
-    match run(Cli::parse()) {
+    let cli = Cli::parse();
+    if let Some(Command::TaskWrap {
+        split,
+        gate,
+        command,
+    }) = &cli.command
+    {
+        return wrap::run(*split, *gate, command);
+    }
+    match run(cli) {
         Ok(()) => ExitCode::SUCCESS,
         Err(why) => {
             eprintln!("imux: {why}");
@@ -835,6 +1185,25 @@ mod tests {
         assert_eq!(key("ls"), None);
         assert_eq!(key("a"), None);
         assert_eq!(key("echo hi"), None);
+    }
+
+    #[test]
+    fn imux_own_lines_are_taken_out_for_ctm() {
+        let own = own_lines(
+            "set $mod Alt\nexec-service metrics imux-metrics --fast\nservice finder off\nbindsym $mod+z kill\nservice panes off\nservice panes on\n",
+        );
+        assert_eq!(
+            own.rest, "set $mod Alt\n\n\nbindsym $mod+z kill\n\n\n",
+            "line numbers kept"
+        );
+        assert_eq!(
+            own.services,
+            [(
+                "metrics".to_owned(),
+                vec!["imux-metrics".to_owned(), "--fast".to_owned()]
+            )]
+        );
+        assert_eq!(own.off, ["finder"]);
     }
 
     #[test]

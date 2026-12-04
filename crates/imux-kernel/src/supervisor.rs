@@ -1,0 +1,186 @@
+//! Starts services' programs and starts them again when they end: the
+//! wait before each start doubles with each end in a row, and a program
+//! that ran steadily starts its count afresh.
+
+use std::process::{Child, Command, Stdio};
+use std::time::{Duration, Instant};
+
+const FIRST_WAIT: Duration = Duration::from_millis(500);
+const MOST_WAIT: Duration = Duration::from_secs(60);
+const STEADY: Duration = Duration::from_secs(30);
+
+/// One program kept running.
+struct Kept {
+    name: String,
+    command: Vec<String>,
+    /// Added to its environment.
+    env: Vec<(String, String)>,
+    /// Where its output goes: a file of its own, else nowhere.
+    log: Option<std::path::PathBuf>,
+    child: Option<Child>,
+    started: Instant,
+    /// Ends in a row.
+    ends: u32,
+    /// When it may start next.
+    next: Instant,
+}
+
+/// The programs a session keeps running.
+#[derive(Default)]
+pub struct Supervisor {
+    kept: Vec<Kept>,
+    /// Added to every program's environment.
+    env: Vec<(String, String)>,
+}
+
+impl Supervisor {
+    /// A supervisor giving its programs `env`.
+    #[must_use]
+    pub fn new(env: Vec<(String, String)>) -> Self {
+        Self {
+            kept: Vec::new(),
+            env,
+        }
+    }
+
+    /// Keeps program `command` running as service `name`, from the next
+    /// [`Supervisor::poll`]: with `env` added to its environment, its
+    /// output (stdout and stderr) appended to `log`.
+    pub fn add(
+        &mut self,
+        name: &str,
+        command: Vec<String>,
+        env: Vec<(String, String)>,
+        log: Option<std::path::PathBuf>,
+    ) {
+        self.remove(name);
+        self.kept.push(Kept {
+            name: name.to_owned(),
+            command,
+            env,
+            log,
+            child: None,
+            started: Instant::now(),
+            ends: 0,
+            next: Instant::now(),
+        });
+    }
+
+    /// The names of the programs kept.
+    #[must_use]
+    pub fn names(&self) -> Vec<String> {
+        self.kept.iter().map(|kept| kept.name.clone()).collect()
+    }
+
+    /// Whether program `name` is running now.
+    #[must_use]
+    pub fn running(&self, name: &str) -> bool {
+        self.kept
+            .iter()
+            .any(|kept| kept.name == name && kept.child.is_some())
+    }
+
+    /// Stops keeping program `name`, ending it.
+    pub fn remove(&mut self, name: &str) {
+        self.kept.retain_mut(|kept| {
+            if kept.name != name {
+                return true;
+            }
+            if let Some(child) = &mut kept.child {
+                let _ = child.kill();
+                let _ = child.wait();
+            }
+            false
+        });
+    }
+
+    /// Starts what is due and notes what ended: what happened, said.
+    pub fn poll(&mut self, now: Instant) -> Vec<String> {
+        let mut said = Vec::new();
+        for kept in &mut self.kept {
+            if let Some(child) = &mut kept.child
+                && let Ok(Some(status)) = child.try_wait()
+            {
+                kept.child = None;
+                if kept.started.elapsed() >= STEADY {
+                    kept.ends = 0;
+                }
+                let wait = FIRST_WAIT
+                    .saturating_mul(1 << kept.ends.min(16))
+                    .min(MOST_WAIT);
+                kept.ends += 1;
+                kept.next = now + wait;
+                said.push(format!(
+                    "service {} ended ({status}); started again in {:.1}s",
+                    kept.name,
+                    wait.as_secs_f32()
+                ));
+            }
+            if kept.child.is_none() && kept.next <= now {
+                let Some((program, args)) = kept.command.split_first() else {
+                    continue;
+                };
+                let (out, err) = match kept.log.as_ref().and_then(|log| {
+                    let file = std::fs::OpenOptions::new()
+                        .create(true)
+                        .append(true)
+                        .open(log)
+                        .ok()?;
+                    Some((Stdio::from(file.try_clone().ok()?), Stdio::from(file)))
+                }) {
+                    Some(files) => files,
+                    None => (Stdio::null(), Stdio::null()),
+                };
+                let started = Command::new(program)
+                    .args(args)
+                    .envs(self.env.iter().map(|(key, value)| (key, value)))
+                    .envs(kept.env.iter().map(|(key, value)| (key, value)))
+                    .stdin(Stdio::null())
+                    .stdout(out)
+                    .stderr(err)
+                    .spawn();
+                match started {
+                    Ok(child) => {
+                        kept.child = Some(child);
+                        kept.started = now;
+                    }
+                    Err(err) => {
+                        kept.ends += 1;
+                        kept.next = now + MOST_WAIT;
+                        said.push(format!("service {}: {program}: {err}", kept.name));
+                    }
+                }
+            }
+        }
+        said
+    }
+}
+
+impl Drop for Supervisor {
+    fn drop(&mut self) {
+        for kept in &mut self.kept {
+            if let Some(child) = &mut kept.child {
+                let _ = child.kill();
+                let _ = child.wait();
+            }
+        }
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_program_that_ends_is_started_again_later() {
+        let mut supervisor = Supervisor::new(Vec::new());
+        supervisor.add("quick", vec!["true".to_owned()], Vec::new(), None);
+        let now = Instant::now();
+        assert!(supervisor.poll(now).is_empty(), "started");
+        std::thread::sleep(Duration::from_millis(100));
+        let said = supervisor.poll(Instant::now());
+        assert!(said[0].contains("service quick ended"), "{said:?}");
+        assert!(supervisor.poll(Instant::now()).is_empty(), "waiting");
+        assert_eq!(supervisor.names(), ["quick"]);
+    }
+}

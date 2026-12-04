@@ -37,7 +37,7 @@ Versions compared: **imux 0.1.0** (unreleased), **tmux 3.8** (2026-09-09)
 
 | | imux | tmux | zellij | GNU screen |
 |---|---|---|---|---|
-| **Language, license** | Rust, GPL-3.0-or-later | C, ISC [1] | Rust, MIT [11] | C, GPL-3.0-or-later [25] |
+| **Language, license** | Rust, MIT or Apache-2.0 | C, ISC [1] | Rust, MIT [11] | C, GPL-3.0-or-later [25] |
 | **Platforms** | Linux, macOS, the BSDs, Windows 10+ (ConPTY; a loopback port with a secret for the socket); CI tests Linux, macOS and Windows | OpenBSD, FreeBSD, NetBSD, Linux, macOS, Solaris; no native Windows [5][2] | Linux, macOS, native Windows since 0.44 [11][13] | Unix-like systems [25] |
 | **Processes** | One server per session; the client is a thin relay | One server holding many sessions [3] | One server per session; protobuf IPC that survives upgrades since 0.44 [11][13] | One process per session [26] |
 | **Socket** | `$XDG_RUNTIME_DIR/imux/NAME.sock` (or `$IMUX_DIR`), in a folder only its owner can open | `$TMUX_TMPDIR` or `/tmp`, `tmux-UID/default`; `-L`, `-S` [3] | `$XDG_RUNTIME_DIR/zellij/…`; `ZELLIJ_SOCKET_DIR` [13] | `$SCREENDIR` or a compile-time folder [22] |
@@ -68,6 +68,7 @@ Versions compared: **imux 0.1.0** (unreleased), **tmux 3.8** (2026-09-09)
 | **Hooks, events** | `attach`, `detach`, `focus`, `pane-open`, `pane-exit`, and output lines matching a pattern | `set-hook`; events with payloads, monitor hooks, OSC 133 (3.8) [2] | Plugin events; `zellij events` streams JSON [11][19] | None [22] |
 | **Plugins** | Rune panes: a script draws a pane and takes its keys | TPM (shell scripts) [8] | WASM, permission-gated; the UI itself is plugins [11][17] | None |
 | **External control** | `imux send-keys`, `capture -S`, `open`, `panes --json`, `cmd`, `rename`, `reload`; the same requests behind `imux mcp` | `send-keys`, `capture-pane`, `list-*`, `pipe-pane`, `wait-for`; control mode `-CC` [2][3][6] | `zellij action`, `dump-screen`, `list-panes --json`, `subscribe`, `pipe` [19] | `-X stuff`, `-X hardcopy`, `-Q` [22] |
+| **DAG orchestration** | `imux-dag`: tasks in panes by dependency, parallel, retries, timeouts, failure policy, held panes with exit codes | No (scripts over `wait-for`) | No | No |
 | **Streams for programs** | Every pane: `output`, `input`, `events` (JSON lines) and named channels, over the session socket (`imux stream`) | `pipe-pane` (output, one command a pane), control mode | `zellij pipe` (to plugins), `subscribe` | `logfile` |
 | **MCP for AI agents** | Built in: `imux mcp`, 12 tools (sessions, panes, read with scrollback, type, keys by name, wait for text or quiet, command line). The agent's sessions are yours: `imux attach` watches it work | Third-party: nickgnd/tmux-mcp, bnomei/tmux-mcp, libtmux-mcp [28][29][30] | Third-party: zellij-mcp-server [31] (*unverified* maturity); an "attention inbox" for agents (0.46) [12] | Third-party: screen-manager [32] (*unverified* maturity) |
 

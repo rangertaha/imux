@@ -93,13 +93,20 @@ pub(crate) fn control(socket: &Path, control: Control) -> Result<serde_json::Val
 /// `pane` in the session at `socket`, until either side ends: what the
 /// stream sends is written out, what is read in is sent (not to the
 /// streams that are only read).
-pub(crate) fn stream(socket: &Path, pane: Option<u32>, name: &str) -> Result<(), String> {
+pub(crate) fn stream(
+    socket: &Path,
+    pane: Option<u32>,
+    name: &str,
+    send: bool,
+) -> Result<(), String> {
     let mut stream = connect(socket).map_err(|err| format!("no session answers: {err}"))?;
     proto::send_request(
         &mut stream,
         &Request::Stream {
             pane,
             name: name.to_owned(),
+            terminal: None,
+            send,
         },
     )
     .map_err(|err| err.to_string())?;
@@ -108,22 +115,101 @@ pub(crate) fn stream(socket: &Path, pane: Option<u32>, name: &str) -> Result<(),
         Ok(Some(Reply::Control(Err(why)))) => return Err(why),
         _ => return Err("the session gave no answer".to_owned()),
     }
-    let read_only = matches!(name, crate::streams::OUTPUT | crate::streams::EVENTS);
+    // Written only by the pane: nothing of this program's is sent.
+    let read_only = matches!(name, "output" | "events" | "stdout" | "stderr");
+    if send || name == crate::streams::INPUT {
+        copy_in(&mut stream);
+        let _ = stream.shutdown(std::net::Shutdown::Both);
+        return Ok(());
+    }
     if !read_only {
         let mut sending = stream.try_clone().map_err(|err| err.to_string())?;
-        let input = name == crate::streams::INPUT;
         std::thread::spawn(move || {
-            let _ = io::copy(&mut io::stdin().lock(), &mut sending);
-            // Input ended: so does a connection that only writes.
-            if input {
-                let _ = sending.shutdown(std::net::Shutdown::Both);
-            }
+            copy_in(&mut sending);
+            // Its writing ends; what it reads goes on.
+            let _ = sending.shutdown(std::net::Shutdown::Write);
         });
     }
+    pass_through(&mut stream);
+    Ok(())
+}
+
+/// Connects to stream `name` of terminal `terminal` (its number among
+/// the session's terminals) in the session at `socket`: the connection,
+/// past the session's answer.
+pub(crate) fn terminal_stream(
+    socket: &Path,
+    terminal: u64,
+    name: &str,
+    send: bool,
+) -> Result<crate::transport::Stream, String> {
+    let mut stream = connect(socket).map_err(|err| format!("no session answers: {err}"))?;
+    proto::send_request(
+        &mut stream,
+        &Request::Stream {
+            pane: None,
+            name: name.to_owned(),
+            terminal: Some(terminal),
+            send,
+        },
+    )
+    .map_err(|err| err.to_string())?;
+    match proto::read_reply(&mut stream) {
+        Ok(Some(Reply::Control(Ok(_)))) => Ok(stream),
+        Ok(Some(Reply::Control(Err(why)))) => Err(why),
+        _ => Err("the session gave no answer".to_owned()),
+    }
+}
+
+/// Joins the kernel of the session at `socket` as service `name`, this
+/// program's stdin and stdout its messages (a JSON object a line), until
+/// either side ends.
+pub(crate) fn service(socket: &Path, name: &str) -> Result<(), String> {
+    let mut stream = connect(socket).map_err(|err| format!("no session answers: {err}"))?;
+    proto::send_request(
+        &mut stream,
+        &Request::Service {
+            name: name.to_owned(),
+            token: std::env::var("IMUX_EXTENSION_TOKEN").ok(),
+        },
+    )
+    .map_err(|err| err.to_string())?;
+    let mut sending = stream.try_clone().map_err(|err| err.to_string())?;
+    std::thread::spawn(move || {
+        copy_in(&mut sending);
+        let _ = sending.shutdown(std::net::Shutdown::Write);
+    });
+    // Each message out as it comes: a pipe is not left holding it.
+    pass_through(&mut stream);
+    Ok(())
+}
+
+/// Sends what stdin reads to `stream` as it arrives, until either ends.
+fn copy_in(stream: &mut impl Write) {
+    let mut input = io::stdin().lock();
+    let mut buf = vec![0; 16 * 1024];
+    loop {
+        match io::Read::read(&mut input, &mut buf) {
+            Ok(0) | Err(_) => break,
+            Ok(n) => {
+                if stream
+                    .write_all(&buf[..n])
+                    .and_then(|()| stream.flush())
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        }
+    }
+}
+
+/// Writes what `stream` sends to stdout as it arrives, until it ends.
+fn pass_through(stream: &mut impl io::Read) {
     let mut out = io::stdout().lock();
     let mut buf = vec![0; 16 * 1024];
     loop {
-        match io::Read::read(&mut stream, &mut buf) {
+        match stream.read(&mut buf) {
             Ok(0) | Err(_) => break,
             Ok(n) => {
                 if out.write_all(&buf[..n]).and_then(|()| out.flush()).is_err() {
@@ -132,7 +218,6 @@ pub(crate) fn stream(socket: &Path, pane: Option<u32>, name: &str) -> Result<(),
             }
         }
     }
-    Ok(())
 }
 
 /// Asks the session at `socket` to end.

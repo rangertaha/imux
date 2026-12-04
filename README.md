@@ -127,11 +127,116 @@ The mouse goes to a program that asked for it (vim, htop, less with
 scrolls back, or sends arrows to a full-screen program. A copy (OSC 52)
 reaches every attached terminal's clipboard. A pane closes when its program exits; the session ends with the last.
 
+Modes are i3's: `$mod+r` is RESIZE (`h/j/k/l` resize, Escape leaves),
+`$mod+m` MOVE, and a config defines its own:
+
+```
+bindsym $mod+x mode "layout"
+mode "layout" {
+    bindsym c layout cards
+    bindsym t layout tabbed
+    bindsym Escape mode "default"
+}
+```
+
 A config in i3's grammar is read from `$XDG_CONFIG_HOME/imux/config`
 (`set $mod Ctrl+a` for a tmux-style prefix; `set $scrollback 5000` for
 more than the 2000 lines a terminal keeps by default). imux does not write
 one: without it, the defaults apply. A session reads it again when it
 changes, or on `:reload`.
+
+## As a service
+
+`imux server -s NAME` runs a session's server in the foreground, for a
+service manager. With systemd, `contrib/systemd/imux@.service` is a user
+unit for any session (`make systemd` installs it):
+
+```console
+$ systemctl --user enable --now imux@work    # session work, started at login
+$ loginctl enable-linger "$USER"             # and kept while logged out
+$ imux attach -t work
+$ journalctl --user -u imux@work             # what its server said
+```
+
+Stopping the unit keeps the session's layout, brought back at the next
+start; ending the session from inside stops the unit without a restart.
+
+## Kernel and services
+
+A session runs a small kernel (`crates/imux-kernel`) that owns no
+feature: it routes messages between the session and its services.
+Services subscribe to topics and publish events, provide methods and
+call each other's; a method no service provides is the session's own. A
+service runs in imux's process or in a process of its own, the same
+messages either way; one in imux's process that fails is caught and
+started again, waiting longer each time.
+
+The session publishes `session.started`, `session.ending`,
+`client.attached`, `client.detached`, `pane.opened`, `pane.closed`,
+`pane.focused` and `pane.title` (each only made when someone listens), and
+answers `pane.list`, `pane.read`, `pane.type`, `pane.keys`, `pane.open`,
+`pane.popup`, `pane.focus`, `pane.close`, `pane.run`, `pane.streams`,
+`command.run`, `session.rename`, `session.reload` and `kernel.services`.
+
+```console
+$ imux services                              # the kernel's services
+$ imux call pane.read '{"pane":2}'           # any method, JSON in and out
+$ imux service watcher                       # join as a service: JSON lines on stdin/stdout
+{"subscribe":{"topics":["pane.*"]}}
+{"provide":{"methods":["greet"]}}
+```
+
+A service in another language joins the same way, or over the socket: a
+`{"Service":{"name":"…"}}` frame, then a JSON object a line each way
+(`welcome`, `event`, `call`, `reply` from the kernel; `subscribe`,
+`unsubscribe`, `provide`, `publish`, `call`, `reply` to it). The config's
+`exec-service NAME CMD…` lines keep such programs running (`$IMUX` names
+the socket): one that ends is started again after a wait.
+
+## DAG orchestration: imux-dag
+
+`imux-dag` (`crates/imux-dag`) runs a DAG of tasks in a session, each in a
+pane of its own once the tasks it needs have succeeded: a program outside
+imux, a service of its kernel. A plan is TOML:
+
+```toml
+[settings]
+parallel = 4            # tasks at once
+on_failure = "stop"     # or "continue": what does not need a failed task runs
+keep = true             # a task's pane stays when it ends: done, or its exit code
+layout = "cards"        # the tasks' panes: cards, tabbed, stacking, splitv, splith
+# workspace = 5         # open them there
+
+[task.fetch]
+run = "git pull"
+
+[task.build]
+run = "cargo build"
+needs = ["fetch"]
+retry = 1               # once more if it fails
+timeout = "10m"         # Ctrl+C past it, the pane closed 5 s later: a failure
+cwd = "~/src/app"
+env = { RUST_LOG = "info" }
+
+[task.test]
+run = "cargo test"
+needs = ["build"]
+```
+
+```console
+$ imux-dag --dry-run plan.toml          # the levels: what can run together
+$ imux-dag -t work plan.toml            # run it in session work
+start fetch in pane 2: git pull
+done  fetch in 1.2s
+start build in pane 3: cargo build
+…
+```
+
+The tasks' panes open beside each other as stacked cards named by their
+tasks; a task that fails skips what needs it, and the run exits 1. Each
+task's state is published on the kernel as `dag.task` (`running`, `done`,
+`failed`, `skipped`), and each task sees `IMUX_DAG_TASK`.
+`examples/dag/demo.toml` is a plan to try.
 
 ## Streams
 
@@ -143,6 +248,8 @@ Every terminal pane has named streams that programs outside connect to:
 | `input`     | bytes for the program, as if typed (write)                 |
 | `events`    | JSON lines: `{"event":"title","title":…}`, `bell`, `exit` (read) |
 | any other   | a channel of the pane's own: each program connected to it reads what the others write |
+| `stdout`, `stderr` | a split pane's program's stdout and stderr apart (read) |
+| `gate`      | a gated pane waits until something is written to it    |
 
 ```console
 $ imux stream -t dev -p 2 output | tee build.log      # follow a pane's output
@@ -151,6 +258,14 @@ $ imux stream -t dev -p 2 events                       # its title, bell, exit
 $ imux stream -t dev -p 2 notes                        # a channel: talk to others on it
 $ imux streams -t dev -p 2                             # which streams are being read
 ```
+
+A channel's connection reads until the pane closes, after its own
+writing ends; `--send` only writes and ends with its input. A pane opened
+with `split` (`pane.open {"split": true}`) runs its program with stdout
+and stderr on pipes, both shown in the pane (stderr in red) and each its
+own stream; one opened with `gate` starts its program only once its
+`gate` stream is written to, so whatever reads its streams connects
+first. `hold` keeps a pane when its program ends, showing its exit code.
 
 Any language can connect: open the session's socket (`$IMUX`, or
 `$XDG_RUNTIME_DIR/imux/NAME.sock`), send one frame (a byte `1`, the
@@ -254,7 +369,11 @@ $ cargo build --workspace     # toolchain pinned in rust-toolchain.toml
 $ cargo test --workspace
 ```
 
-GPL-3.0-or-later.
+Licensed under either of [Apache License, Version 2.0](LICENSE-APACHE) or
+[MIT license](LICENSE-MIT) at your option. Unless you explicitly state
+otherwise, any contribution intentionally submitted for inclusion in imux,
+as defined in the Apache-2.0 license, shall be dual licensed as above,
+without any additional terms or conditions.
 
 ## AI agents (MCP)
 

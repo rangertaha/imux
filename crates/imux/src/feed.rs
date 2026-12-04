@@ -1,0 +1,189 @@
+//! A feed pane: a pane an extension draws. What the extension writes to
+//! the pane's `feed` (or `input`) stream is terminal output (text and
+//! escapes), drawn as a terminal would; the keys pressed in the pane, its
+//! clicks and its size come back as JSON lines on its `events` stream and
+//! as the kernel's `pane.key` events.
+//!
+//! One contract, so any program can provide any kind of pane (a
+//! dashboard, an agent's view, a fleet tree) without linking imux.
+
+use std::borrow::Cow;
+use std::io::{self, Write};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
+
+use ctm::{Chord, Component, Outcome, PaneCtx, PaneView};
+use ratatui::buffer::Buffer;
+use ratatui::layout::Rect;
+
+use crate::shell::{Shell, TermEvent};
+
+/// The component's name, as `pane.open {"kind": "feed"}` names it.
+pub(crate) const NAME: &str = "feed";
+
+/// What the pane and the writes to its stream share.
+struct Screen {
+    parser: Mutex<vt100::Parser>,
+    dirty: AtomicBool,
+}
+
+/// Where a feed's bytes go: into the screen, the loop woken to draw it.
+struct Feeding {
+    screen: Arc<Screen>,
+    shell: Arc<Shell>,
+}
+
+impl Write for Feeding {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        self.screen
+            .parser
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .process(bytes);
+        if !self.screen.dirty.swap(true, Ordering::AcqRel) {
+            self.shell.waker.wake();
+        }
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+/// A pane drawn by an extension.
+pub(crate) struct Feed {
+    /// Its number among the session's terminals: its streams'.
+    id: u64,
+    /// Its name, its title.
+    name: String,
+    screen: Arc<Screen>,
+    shell: Arc<Shell>,
+    /// Its size, rows by columns, as last drawn.
+    size: (u16, u16),
+}
+
+impl Feed {
+    /// A feed pane named `name`, its streams made.
+    pub(crate) fn new(name: Option<&str>, shell: &Arc<Shell>) -> Self {
+        // A terminal's size until it is first drawn (no client attached).
+        let (rows, cols) = (24, 80);
+        let size = |n: u16| std::num::NonZeroU16::MIN.saturating_add(n - 1);
+        let screen = Arc::new(Screen {
+            parser: Mutex::new(vt100::Parser::new(size(rows), size(cols), 0)),
+            dirty: AtomicBool::new(true),
+        });
+        let id = shell.next_id();
+        shell.streams.add_terminal(
+            id,
+            Arc::new(Mutex::new(Box::new(Feeding {
+                screen: Arc::clone(&screen),
+                shell: Arc::clone(shell),
+            }))),
+        );
+        Self {
+            id,
+            name: name.unwrap_or(NAME).to_owned(),
+            screen,
+            shell: Arc::clone(shell),
+            size: (rows, cols),
+        }
+    }
+
+    /// Tells the extension of `event` on the pane's `events` stream.
+    fn tell(&self, event: &serde_json::Value) {
+        self.shell.streams.event(self.id, event);
+    }
+}
+
+impl Drop for Feed {
+    fn drop(&mut self) {
+        self.shell.streams.remove_terminal(self.id);
+    }
+}
+
+impl Component for Feed {
+    fn title(&self) -> Cow<'_, str> {
+        Cow::Borrowed(&self.name)
+    }
+
+    fn render(&mut self, area: Rect, buf: &mut Buffer, _: &PaneView<'_>) {
+        let mut parser = self
+            .screen
+            .parser
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if (area.height, area.width) != self.size && area.height > 0 && area.width > 0 {
+            self.size = (area.height, area.width);
+            let rows = std::num::NonZeroU16::MIN.saturating_add(area.height - 1);
+            let cols = std::num::NonZeroU16::MIN.saturating_add(area.width - 1);
+            parser.set_size(rows, cols);
+            self.shell.streams.event(
+                self.id,
+                &serde_json::json!({ "event": "resize", "cols": area.width, "rows": area.height }),
+            );
+        }
+        self.screen.dirty.store(false, Ordering::Release);
+        crate::term::draw_screen(parser.screen(), area, buf);
+    }
+
+    fn raw_keys(&self) -> bool {
+        true
+    }
+
+    fn key(&mut self, chord: Chord, pane: &mut PaneCtx<'_>) -> Outcome {
+        let key = chord.to_string();
+        self.tell(&serde_json::json!({ "event": "key", "key": key }));
+        self.shell.push(TermEvent::Key {
+            pane: pane.id.get(),
+            key,
+        });
+        Outcome::Handled
+    }
+
+    fn mouse(&mut self, mouse: ratatui::crossterm::event::MouseEvent) -> bool {
+        use ratatui::crossterm::event::MouseEventKind;
+        let kind = match mouse.kind {
+            MouseEventKind::Down(_) => "down",
+            MouseEventKind::Up(_) => "up",
+            MouseEventKind::Drag(_) => "drag",
+            MouseEventKind::ScrollUp => "scroll-up",
+            MouseEventKind::ScrollDown => "scroll-down",
+            _ => return false,
+        };
+        self.tell(&serde_json::json!({
+            "event": "mouse", "kind": kind, "col": mouse.column, "row": mouse.row,
+        }));
+        true
+    }
+
+    fn stale(&self) -> bool {
+        self.screen.dirty.load(Ordering::Acquire)
+    }
+
+    fn text(&self, _: usize) -> Option<String> {
+        let parser = self
+            .screen
+            .parser
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        Some(parser.screen().contents())
+    }
+
+    fn report(&self) -> Option<serde_json::Value> {
+        Some(serde_json::json!({
+            "terminal": self.id,
+            "kind": NAME,
+            "rows": self.size.0,
+            "cols": self.size.1,
+        }))
+    }
+
+    fn min_size(&self) -> (u16, u16) {
+        (1, 1)
+    }
+
+    fn save(&self) -> serde_json::Value {
+        serde_json::json!({ "name": self.name })
+    }
+}

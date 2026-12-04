@@ -1,0 +1,28 @@
+# An imux session as a systemd user service: imux@NAME.service runs
+# session NAME, which `imux attach -t NAME` attaches to.
+#
+#   install -Dm644 contrib/systemd/imux@.service ~/.config/systemd/user/imux@.service
+#   systemctl --user daemon-reload
+#   systemctl --user enable --now imux@work
+#   loginctl enable-linger "$USER"    # keep it running while logged out
+#
+# Stopping it (SIGTERM) keeps the session's layout: the next start brings
+# its panes back. Ending the session from inside (imux kill, its last pane
+# closed) stops the service without a restart.
+
+[Unit]
+Description=imux session %i
+Documentation=https://github.com/rangertaha/imux#readme
+
+[Service]
+Type=simple
+ExecStart=%h/.local/bin/imux server -s %i
+Restart=on-failure
+RestartSec=2
+# The server ends its panes' programs itself on SIGTERM; what is left
+# after the timeout is killed.
+KillMode=mixed
+TimeoutStopSec=10
+
+[Install]
+WantedBy=default.target

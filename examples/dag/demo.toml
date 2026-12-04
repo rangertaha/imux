@@ -1,0 +1,28 @@
+# imux-dag examples/dag/demo.toml: run in an imux session.
+# fetch, then lint and build at once, then test after build, then ship.
+
+[settings]
+parallel = 2
+on_failure = "stop"
+keep = true
+layout = "cards"
+
+[task.fetch]
+run = "echo fetching; sleep 1; echo fetched"
+
+[task.lint]
+run = "echo linting; sleep 2; echo clean"
+needs = ["fetch"]
+
+[task.build]
+run = "echo building; sleep 2; echo built"
+needs = ["fetch"]
+
+[task.test]
+run = "echo testing; sleep 1; echo 3 passed"
+needs = ["build"]
+timeout = "1m"
+
+[task.ship]
+run = "echo shipping $IMUX_DAG_TASK; sleep 1"
+needs = ["lint", "test"]
