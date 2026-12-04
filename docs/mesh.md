@@ -1,7 +1,7 @@
 # The mesh: design and threat model
 
-Status: steps 1 to 4 of the build order below are built
-(`crates/imux-mesh`); the rest is design. The mesh (`imux-mesh`, use cases U3, U6,
+Status: the build order below is built (`crates/imux-mesh`), steps 1
+to 5; what is left is in Later. The mesh (`imux-mesh`, use cases U3, U6,
 U9) connects imux sessions on many machines over libp2p, so a client on
 one machine can list, read, type into, open and close panes on hundreds
 of others, and an orchestrator (`imux-dag`, an agent) can run work across
@@ -232,8 +232,10 @@ them unchanged. The reserved `fleet.*` namespace stays the fleet's.
    across restarts, over whatever mesh.toml says) and gossips `revoke`,
    which every node that lets the revoker publish it applies too.
    `mesh.reload` takes mesh.toml again: peers gone are disconnected (T5).
-5. A tree view of hundreds of nodes; the fleet's `via = "mesh"`. The
-   fleet's part is **built**: a node with `mesh = "PEER"` is reached by
+5. A tree view of hundreds of nodes; the fleet's `via = "mesh"`.
+   **Built**: `:mesh` draws the peers as a tree in a feed pane, grouped by
+   their first tag, a node's panes asked of it only when it is opened,
+   a pane opened watched here (`imux-mesh stream`). And a node with `mesh = "PEER"` is reached by
    `imux-mesh run PEER -- CMD`, which opens a gated, held pane there,
    reads its `output` and `events`, opens its `gate` (a stream an
    operator writes, as typing), prints the output, closes the pane at
@@ -242,3 +244,10 @@ them unchanged. The reserved `fleet.*` namespace stays the fleet's.
 
 Each step is reviewed against this document before it merges; a change
 to a default is a change to this document first.
+
+## Later
+
+- Keys held in a YubiKey, the node's and people's (PKI), so a key cannot
+  be copied off its machine (T5).
+- A remote pane's size following the pane watching it (`run --tty`).
+- The store keeping fleet-wide events, and the tree showing them.

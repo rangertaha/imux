@@ -16,6 +16,7 @@ use std::time::{Duration, Instant};
 use clap::{Parser, Subcommand};
 
 mod remote;
+mod tree;
 use imux_kernel::client::{Session, imux_program};
 use imux_kernel::{FromKernel, Role, ToKernel};
 use imux_mesh::{Ask, Audit, Config, Here, Local, Node, config};
@@ -108,7 +109,16 @@ struct Extension {
     path: PathBuf,
     /// This session's events sent to the mesh.
     share: Vec<String>,
+    /// The imux program, for the tree's pane.
+    imux: PathBuf,
+    /// The tree (`:mesh`), when it is open.
+    tree: Option<tree::Tree>,
+    /// Nodes' panes, as they answer, for the tree.
+    fetched: (std_mpsc::Sender<Fetched>, std_mpsc::Receiver<Fetched>),
 }
+
+/// A node's panes, as it answered: for the tree.
+type Fetched = (String, Result<Value, String>);
 
 /// How long the bar says a peer typed.
 const TYPED_SHOWN: Duration = Duration::from_secs(10);
@@ -116,7 +126,8 @@ const TYPED_SHOWN: Duration = Duration::from_secs(10);
 const SAID_SHOWN: Duration = Duration::from_secs(30);
 
 /// The methods it provides, and the role each needs of its caller.
-const METHODS: [(&str, Role); 6] = [
+const METHODS: [(&str, Role); 7] = [
+    ("command.mesh", Role::Viewer),
     ("mesh.peers", Role::Viewer),
     ("mesh.call", Role::Viewer),
     ("mesh.publish", Role::Operator),
@@ -137,6 +148,113 @@ impl Extension {
         self.runtime
             .block_on(answer)
             .map_err(|_| "the node stopped".to_owned())
+    }
+
+    /// `:mesh`: the tree, opened (or focused) and drawn.
+    fn show_tree(&mut self) -> Result<(), String> {
+        if let Some(tree) = &self.tree {
+            let pane = tree.pane;
+            return self
+                .session
+                .call("pane.focus", json!({ "pane": pane }))
+                .map(|_| ());
+        }
+        let opened = self
+            .session
+            .call("pane.open", json!({ "kind": "feed", "name": "mesh" }))?;
+        let pane = opened["pane"]
+            .as_u64()
+            .ok_or("pane.open answered no pane")?;
+        self.tree = Some(tree::Tree::new(&self.imux, &self.session.name, pane)?);
+        self.draw_tree()
+    }
+
+    /// The tree drawn again, at its pane's size.
+    fn draw_tree(&mut self) -> Result<(), String> {
+        let Some(pane) = self.tree.as_ref().map(|tree| tree.pane) else {
+            return Ok(());
+        };
+        let peers = self
+            .ask(|reply| Ask::Peers { reply })
+            .unwrap_or_else(|_| json!({ "id": null, "peers": [] }));
+        let listed = self.session.call("pane.list", json!({}))?;
+        let status = listed
+            .as_array()
+            .and_then(|panes| panes.iter().find(|listed| listed["pane"] == pane))
+            .map(|listed| listed["status"].clone())
+            .unwrap_or_default();
+        let size =
+            |key: &str, or: u64| usize::try_from(status[key].as_u64().unwrap_or(or)).unwrap_or(80);
+        let (rows, cols) = (size("rows", 24), size("cols", 80));
+        match &mut self.tree {
+            Some(tree) => tree.draw(&peers, rows, cols),
+            None => Ok(()),
+        }
+    }
+
+    /// Asks `node` for its panes, for the tree.
+    fn fetch(&self, node: String) {
+        let Some(asks) = self.node.clone() else {
+            return;
+        };
+        let fetched = self.fetched.0.clone();
+        self.runtime.spawn(async move {
+            let (reply, answer) = oneshot::channel();
+            let ask = Ask::Call {
+                node: node.clone(),
+                method: "pane.list".to_owned(),
+                params: json!({}),
+                role: None,
+                reply,
+            };
+            let result = match asks.send(ask).await {
+                Ok(()) => answer
+                    .await
+                    .unwrap_or_else(|_| Err("the node stopped".to_owned())),
+                Err(_) => Err("the node stopped".to_owned()),
+            };
+            let _ = fetched.send((node, result));
+        });
+    }
+
+    /// A key pressed in the tree's pane.
+    fn tree_key(&mut self, key: &str) -> Result<(), String> {
+        let Some(action) = self.tree.as_mut().and_then(|tree| tree.key(key)) else {
+            return Ok(());
+        };
+        match action {
+            tree::Action::Draw => {}
+            tree::Action::Fetch(node) => self.fetch(node),
+            tree::Action::Again => {
+                for node in self
+                    .tree
+                    .as_ref()
+                    .map(tree::Tree::open_nodes)
+                    .unwrap_or_default()
+                {
+                    self.fetch(node);
+                }
+            }
+            tree::Action::Watch(node, pane) => {
+                let me = std::env::current_exe().map_err(|err| err.to_string())?;
+                self.session.call(
+                    "pane.open",
+                    json!({
+                        "command": [me, "stream", node, "-p", pane.to_string()],
+                        "name": format!("{node}:{pane}"),
+                    }),
+                )?;
+            }
+            tree::Action::Close => {
+                if let Some(tree) = self.tree.take() {
+                    let _ = self
+                        .session
+                        .call("pane.close", json!({ "pane": tree.pane }));
+                }
+                return Ok(());
+            }
+        }
+        self.draw_tree()
     }
 
     /// `mesh.reload`: mesh.toml read again; the topics shared follow it.
@@ -209,6 +327,7 @@ impl Extension {
                 None => Err("mesh.revoke takes {peer, why?}".to_owned()),
             },
             "mesh.reload" => self.reload(),
+            "command.mesh" => self.show_tree().map(|()| json!({})),
             "mesh.peers" => match &self.node {
                 Some(node) => {
                     let (reply, answer) = oneshot::channel();
@@ -271,50 +390,61 @@ impl Extension {
         Ok(())
     }
 
+    /// What the node asks of the session: peers' calls made with their
+    /// roles, audit entries and events published, the bar told.
+    fn local(&mut self, asked: Local) -> Result<(), String> {
+        match asked {
+            Local::Call {
+                method,
+                params,
+                role,
+                reply,
+            } => {
+                let _ = reply.send(self.session.call_as(&method, params, Some(role)));
+            }
+            Local::Audited(entry) => self.session.publish("mesh.audit", entry)?,
+            Local::Typed { peer, pane } => {
+                // A person watching sees who types, and where.
+                let text = format!("⌨ {peer} → pane {pane}");
+                let _ = self
+                    .session
+                    .call("bar.set", json!({"segment": "mesh", "text": text}));
+                self.typed = Some(Instant::now());
+            }
+            Local::Event { topic, data } => {
+                if topic == "message" {
+                    // A message to every node (U6): in the bar.
+                    let said: String = data["data"]["text"]
+                        .as_str()
+                        .unwrap_or_default()
+                        .chars()
+                        .take(80)
+                        .collect();
+                    let from = data["from"].as_str().unwrap_or("?");
+                    let text = format!("✉ {from}: {said}");
+                    let _ = self
+                        .session
+                        .call("bar.set", json!({"segment": "mesh-message", "text": text}));
+                    self.said = Some(Instant::now());
+                }
+                self.session.publish(&format!("mesh.event.{topic}"), data)?;
+            }
+        }
+        Ok(())
+    }
+
     fn serve(&mut self, mut local: mpsc::Receiver<Local>) -> Result<(), String> {
         self.session.send(&ToKernel::Provide {
             methods: METHODS.iter().map(|(name, _)| (*name).to_owned()).collect(),
         })?;
+        self.session.call(
+            "command.register",
+            json!({ "name": "mesh", "help": "the mesh as a tree: its nodes, their panes" }),
+        )?;
         loop {
             // Peers' calls, made of the session with their roles.
             while let Ok(asked) = local.try_recv() {
-                match asked {
-                    Local::Call {
-                        method,
-                        params,
-                        role,
-                        reply,
-                    } => {
-                        let _ = reply.send(self.session.call_as(&method, params, Some(role)));
-                    }
-                    Local::Audited(entry) => self.session.publish("mesh.audit", entry)?,
-                    Local::Typed { peer, pane } => {
-                        // A person watching sees who types, and where.
-                        let text = format!("⌨ {peer} → pane {pane}");
-                        let _ = self
-                            .session
-                            .call("bar.set", json!({"segment": "mesh", "text": text}));
-                        self.typed = Some(Instant::now());
-                    }
-                    Local::Event { topic, data } => {
-                        if topic == "message" {
-                            // A message to every node (U6): in the bar.
-                            let said: String = data["data"]["text"]
-                                .as_str()
-                                .unwrap_or_default()
-                                .chars()
-                                .take(80)
-                                .collect();
-                            let from = data["from"].as_str().unwrap_or("?");
-                            let text = format!("✉ {from}: {said}");
-                            let _ = self
-                                .session
-                                .call("bar.set", json!({"segment": "mesh-message", "text": text}));
-                            self.said = Some(Instant::now());
-                        }
-                        self.session.publish(&format!("mesh.event.{topic}"), data)?;
-                    }
-                }
+                self.local(asked)?;
             }
             if self.said.is_some_and(|at| at.elapsed() >= SAID_SHOWN) {
                 let _ = self
@@ -331,6 +461,16 @@ impl Extension {
             while let Ok((id, result)) = self.answers.1.try_recv() {
                 self.session.send(&ToKernel::Reply { id, result })?;
             }
+            let mut redraw = false;
+            while let Ok((node, panes)) = self.fetched.1.try_recv() {
+                if let Some(tree) = &mut self.tree {
+                    tree.panes.insert(node, panes);
+                    redraw = true;
+                }
+            }
+            if redraw {
+                self.draw_tree()?;
+            }
             match self.session.next(Duration::from_millis(20)) {
                 Some(FromKernel::Call {
                     id,
@@ -342,6 +482,22 @@ impl Extension {
                     if let (Some(node), Some(pane)) = (&self.node, data["pane"].as_u64()) {
                         let _ = node.try_send(Ask::Closed { pane });
                     }
+                    if self
+                        .tree
+                        .as_ref()
+                        .is_some_and(|tree| data["pane"] == tree.pane)
+                    {
+                        self.tree = None;
+                    }
+                }
+                Some(FromKernel::Event { topic, data })
+                    if topic == "pane.key"
+                        && self
+                            .tree
+                            .as_ref()
+                            .is_some_and(|tree| data["pane"] == tree.pane) =>
+                {
+                    self.tree_key(data["key"].as_str().unwrap_or_default())?;
                 }
                 Some(FromKernel::Event { topic, data }) if self.share.contains(&topic) => {
                     // This session's event, to the mesh.
@@ -391,7 +547,7 @@ fn run(cli: &Cli) -> Result<(), String> {
         .as_ref()
         .map(|config| config.share.clone())
         .unwrap_or_default();
-    let topics: Vec<&str> = ["pane.closed"]
+    let topics: Vec<&str> = ["pane.closed", "pane.key"]
         .into_iter()
         .chain(share.iter().map(String::as_str))
         .collect();
@@ -424,6 +580,9 @@ fn run(cli: &Cli) -> Result<(), String> {
         said: None,
         path,
         share,
+        imux,
+        tree: None,
+        fetched: std_mpsc::channel(),
     }
     .serve(local)
 }

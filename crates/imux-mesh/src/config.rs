@@ -71,6 +71,8 @@ pub struct Peer {
     /// The mesh topics it may publish to this node (`message`, `revoke`,
     /// `*` for all): none, unless named.
     pub publish: Vec<String>,
+    /// Its tags: the tree groups peers by the first.
+    pub tags: Vec<String>,
 }
 
 /// `mesh.toml` as written.
@@ -113,6 +115,8 @@ struct PeerFile {
     typing: Option<f64>,
     #[serde(default)]
     publish: Vec<String>,
+    #[serde(default)]
+    tags: Vec<String>,
 }
 
 fn viewer() -> String {
@@ -267,6 +271,7 @@ impl Config {
                     open: peer.open,
                     typing,
                     publish: peer.publish,
+                    tags: peer.tags,
                 },
             );
         }

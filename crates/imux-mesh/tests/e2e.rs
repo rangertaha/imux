@@ -273,6 +273,36 @@ fn two_sessions_call_each_other_within_their_roles() {
         "{ran:?}"
     );
     assert_eq!(ran.status.code(), Some(3), "{ran:?}");
+
+    // The tree: a feed pane listing the peers, connected or not.
+    a.call("command.mesh", "{}").unwrap();
+    let tree = a.call("pane.list", "{}").unwrap();
+    let tree = tree
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|listed| listed["title"] == "mesh")
+        .map(|listed| listed["pane"].clone())
+        .unwrap_or_else(|| panic!("no tree in {tree}"));
+    a.until("pane.read", &format!("{{\"pane\":{tree}}}"), |read| {
+        read.as_ref().is_ok_and(|read| {
+            let text = read["text"].as_str().unwrap();
+            text.contains("untagged") && text.contains(" b ")
+        })
+    })
+    .unwrap();
+
+    // Keys in it: down to b, opened: b's panes, asked of b.
+    a.call(
+        "pane.keys",
+        &format!("{{\"pane\":{tree},\"keys\":[\"j\",\"Return\"]}}"),
+    )
+    .unwrap();
+    a.until("pane.read", &format!("{{\"pane\":{tree}}}"), |read| {
+        read.as_ref()
+            .is_ok_and(|read| read["text"].as_str().unwrap().contains("▾ ● b"))
+    })
+    .unwrap();
 }
 
 /// The first pane of `node`'s session.

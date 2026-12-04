@@ -696,6 +696,7 @@ impl Node {
                             "peer": name,
                             "id": peer.id.to_string(),
                             "role": peer.role.map_or("none", Role::name),
+                            "tags": peer.tags,
                             "addrs": peer.addrs.iter().map(ToString::to_string).collect::<Vec<_>>(),
                             "connected": self.swarm.is_connected(&peer.id),
                         })

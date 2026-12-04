@@ -454,6 +454,12 @@ imux-mesh run laptop -- make test      # exit code: make's
 imux-mesh run --tty laptop -- htop     # stdin too, the terminal raw
 ```
 
+`:mesh` opens the mesh as a tree, for hundreds of nodes: peers grouped
+by their first tag (`tags = ["prod"]` in mesh.toml), each with whether it
+is connected and its role here; Enter on a node asks it for its panes,
+Enter on a pane watches it here in a pane of its own (`j`/`k` move, `h`
+closes, `r` asks again, `q` quits).
+
 Finding peers, beyond fixed addresses: all named by the owner, never
 found by strangers.
 
