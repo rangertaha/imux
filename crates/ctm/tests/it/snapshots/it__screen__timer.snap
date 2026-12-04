@@ -1,0 +1,28 @@
+---
+source: crates/ctm/tests/it/screen.rs
+expression: terminal.backend()
+---
+"                                                                                "
+"                                                                                "
+"                                                                                "
+"                                                                                "
+"                                                                                "
+"                                                                                "
+"                            █   █████     █████ █████                           "
+"                           ██   █   █  █  █   █ █   █                           "
+"                            █   █   █     █   █ █   █                           "
+"                            █   █   █  █  █   █ █   █                           "
+"                           ███  █████     █████ █████                           "
+"                                                                                "
+"                           ▼ -10m · then ./script.sh                            "
+"                                                                                "
+"                    ────────────────────────────────────────                    "
+"                                                                                "
+"                         input locked until it is done                          "
+"                                                                                "
+"                                                                                "
+"                                                                                "
+"                                                                                "
+"                                                                                "
+"                                                                                "
+"                                                                                "

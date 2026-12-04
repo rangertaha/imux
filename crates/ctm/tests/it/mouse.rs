@@ -347,8 +347,14 @@ fn a_floating_pane_is_dragged_by_its_top_border_and_moved_by_keys() {
     let mut m = manager();
     press(&mut m, "$mod+Return $mod+Return");
     assert!(m.command("floating toggle").is_ok());
-    let pane = m.tree().focused().unwrap_or_else(|| panic!("a focused pane"));
-    let before = m.tree().float_of(pane).unwrap_or_else(|| panic!("it floats"));
+    let pane = m
+        .tree()
+        .focused()
+        .unwrap_or_else(|| panic!("a focused pane"));
+    let before = m
+        .tree()
+        .float_of(pane)
+        .unwrap_or_else(|| panic!("it floats"));
     // Its top border: the row its `MENU` is on, a little in from the left.
     let shown = crate::support::screen(&mut m, 80, 24);
     let (row, column) = shown
@@ -379,15 +385,25 @@ fn a_floating_pane_is_dragged_by_its_top_border_and_moved_by_keys() {
         column + 8,
         row + 4,
     )));
-    let dragged = m.tree().float_of(pane).unwrap_or_else(|| panic!("it floats"));
+    let dragged = m
+        .tree()
+        .float_of(pane)
+        .unwrap_or_else(|| panic!("it floats"));
     assert_eq!(
         (dragged.x, dragged.y),
         (before.x + 10, before.y + 19),
         "8 cells of 80 across, 4 rows of 21 down"
     );
-    assert_eq!((dragged.w, dragged.h), (before.w, before.h), "its size kept");
+    assert_eq!(
+        (dragged.w, dragged.h),
+        (before.w, before.h),
+        "its size kept"
+    );
     // $mod+Shift+h j k l: a step at a time.
     press(&mut m, "$mod+Shift+h $mod+Shift+k");
-    let moved = m.tree().float_of(pane).unwrap_or_else(|| panic!("it floats"));
+    let moved = m
+        .tree()
+        .float_of(pane)
+        .unwrap_or_else(|| panic!("it floats"));
     assert_eq!((moved.x, moved.y), (dragged.x - 4, dragged.y - 4));
 }

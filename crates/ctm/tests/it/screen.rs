@@ -67,6 +67,14 @@ fn a_carousel_shows_one_pane_between_its_neighbours_titles() {
 }
 
 #[test]
+fn a_timer_counts_over_the_whole_screen() {
+    let mut m = manager();
+    press(&mut m, "$mod+Return");
+    assert!(m.command("timer -10m ./script.sh").is_ok());
+    snapshot("timer", &mut m);
+}
+
+#[test]
 fn a_fullscreen_pane_takes_the_whole_tiling() {
     let mut m = manager();
     press(&mut m, "$mod+Return $mod+Return $mod+f");

@@ -682,10 +682,7 @@ impl<A: App> Manager<A> {
             None if !pending.is_empty() => (format!("{pending}…"), theme.plain()),
             None => (":".to_owned(), theme.dim()),
         };
-        let line = Line::from(Span::styled(
-            fit(&text, usize::from(area.width)),
-            style,
-        ));
+        let line = Line::from(Span::styled(fit(&text, usize::from(area.width)), style));
         crate::text::put_line(buf, area.x, area.y, &line, area.width);
     }
 

@@ -103,6 +103,94 @@ impl PickerTab {
     }
 }
 
+/// How long a timer runs, and which way it counts: `+10m` up from
+/// nothing, `-10m` down to nothing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct TimerSpan {
+    /// Counting up (`+`), or down (`-`).
+    pub up: bool,
+    /// Its length, in seconds.
+    pub secs: u64,
+}
+
+impl TimerSpan {
+    /// `+10m`, `-1h30m`, `-90s`: a sign and a time in hours, minutes and
+    /// seconds (`1h30m`); a number alone is minutes. None for anything
+    /// else, or no time at all.
+    #[must_use]
+    pub fn parse(text: &str) -> Option<Self> {
+        let (up, rest) = match text.as_bytes().first()? {
+            b'+' => (true, &text[1..]),
+            b'-' => (false, &text[1..]),
+            _ => return None,
+        };
+        let secs = span_secs(rest)?;
+        (secs > 0).then_some(Self { up, secs })
+    }
+}
+
+impl fmt::Display for TimerSpan {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let sign = if self.up { '+' } else { '-' };
+        let (h, m, s) = (self.secs / 3600, self.secs / 60 % 60, self.secs % 60);
+        write!(f, "{sign}")?;
+        if h > 0 {
+            write!(f, "{h}h")?;
+        }
+        if m > 0 {
+            write!(f, "{m}m")?;
+        }
+        if s > 0 || self.secs == 0 {
+            write!(f, "{s}s")?;
+        }
+        Ok(())
+    }
+}
+
+/// `1h30m`, `90s`, `10m`, `10` (minutes): seconds.
+fn span_secs(text: &str) -> Option<u64> {
+    if text.is_empty() {
+        return None;
+    }
+    if text.bytes().all(|b| b.is_ascii_digit()) {
+        return text.parse::<u64>().ok()?.checked_mul(60);
+    }
+    let mut secs: u64 = 0;
+    let mut number = String::new();
+    for c in text.chars() {
+        if c.is_ascii_digit() {
+            number.push(c);
+            continue;
+        }
+        let unit = match c {
+            'h' => 3600,
+            'm' => 60,
+            's' => 1,
+            _ => return None,
+        };
+        let n: u64 = std::mem::take(&mut number).parse().ok()?;
+        secs = secs.checked_add(n.checked_mul(unit)?)?;
+    }
+    number.is_empty().then_some(secs)
+}
+
+/// `timer …`.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum TimerArg {
+    /// `timer [+|-TIME] [LINE]`: a timer over the whole screen, taking
+    /// every key until it is done, then `LINE` run where the focused pane
+    /// runs; what is left out, the config's.
+    Start {
+        /// Its length and way; none, the config's.
+        span: Option<TimerSpan>,
+        /// The line run when it is done; none, the config's.
+        exec: Option<String>,
+    },
+    /// `timer cancel`: the timer stopped, its line not run (from outside:
+    /// `imux cmd timer cancel`).
+    Cancel,
+}
+
 /// A command.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum Command {
@@ -110,6 +198,8 @@ pub enum Command {
     Focus(FocusArg),
     /// `move left|right|up|down`: moves the focused node.
     Move(Direction),
+    /// `timer …`.
+    Timer(TimerArg),
     /// `move container to workspace N`: sends the focused node there.
     MoveToWorkspace(u16),
     /// `workspace …`.
@@ -443,6 +533,21 @@ fn parse(words: &[&str]) -> Option<Command> {
         ["cmdline", typed @ ..] => Command::CommandLine(typed.join(" ")),
         ["host", said @ ..] if !said.is_empty() => Command::Host(said.join(" ")),
         // i3's `exec`: the host runs it (imux, in a pane of its own).
+        ["timer", "cancel" | "stop"] => Command::Timer(TimerArg::Cancel),
+        ["timer", rest @ ..] => {
+            let (span, line) = match rest.first() {
+                Some(first) if first.starts_with(['+', '-']) => {
+                    (Some(TimerSpan::parse(first)?), &rest[1..])
+                }
+                _ => (None, rest),
+            };
+            let line = line.join(" ");
+            let line = line.trim_matches('"').trim();
+            Command::Timer(TimerArg::Start {
+                span,
+                exec: (!line.is_empty()).then(|| line.to_owned()),
+            })
+        }
         ["exec", line @ ..] if !line.is_empty() => {
             Command::Host(format!("exec {}", line.join(" ")))
         }
@@ -560,6 +665,17 @@ impl fmt::Display for Command {
             Self::CommandLine(typed) if typed.is_empty() => f.write_str("cmdline"),
             Self::CommandLine(typed) => write!(f, "cmdline {typed}"),
             Self::Host(said) => write!(f, "host {said}"),
+            Self::Timer(TimerArg::Cancel) => f.write_str("timer cancel"),
+            Self::Timer(TimerArg::Start { span, exec }) => {
+                f.write_str("timer")?;
+                if let Some(span) = span {
+                    write!(f, " {span}")?;
+                }
+                if let Some(exec) = exec {
+                    write!(f, " {exec}")?;
+                }
+                Ok(())
+            }
             Self::PaneCommandLine(typed) if typed.is_empty() => f.write_str("pane-cmdline"),
             Self::PaneCommandLine(typed) => write!(f, "pane-cmdline {typed}"),
             Self::Pane(line) => write!(f, "pane {line}"),
@@ -590,6 +706,7 @@ impl Command {
             Self::Focus(FocusArg::Predicted) => crate::model::PREDICT,
             Self::Focus(_) => "focus",
             Self::Move(_) => "move",
+            Self::Timer(_) => "timer",
             Self::MoveToWorkspace(_) => "send",
             Self::Workspace(WorkspaceArg::Predicted) => crate::model::PREDICT_WORKSPACE,
             Self::Workspace(_) | Self::RenameWorkspace(_) => "workspace",
@@ -636,8 +753,57 @@ impl Command {
 mod tests {
     use super::*;
 
+    #[test]
+    fn a_timer_counts_up_or_down_and_runs_a_line() {
+        let timer = |text: &str| text.parse::<Command>().ok();
+        let start = |up, secs, exec: Option<&str>| {
+            Some(Command::Timer(TimerArg::Start {
+                span: Some(TimerSpan { up, secs }),
+                exec: exec.map(str::to_owned),
+            }))
+        };
+        assert_eq!(
+            timer("timer +10m ./script.sh"),
+            start(true, 600, Some("./script.sh"))
+        );
+        assert_eq!(timer("timer -1h30m"), start(false, 5400, None));
+        assert_eq!(
+            timer("timer -90s make test"),
+            start(false, 90, Some("make test"))
+        );
+        assert_eq!(timer("timer -5"), start(false, 300, None), "minutes alone");
+        assert_eq!(
+            timer("timer"),
+            Some(Command::Timer(TimerArg::Start {
+                span: None,
+                exec: None
+            }))
+        );
+        assert_eq!(
+            timer("timer cancel"),
+            Some(Command::Timer(TimerArg::Cancel))
+        );
+        assert_eq!(timer("timer +10x"), None);
+        assert_eq!(timer("timer -0m"), None);
+        assert_eq!(
+            Command::Timer(TimerArg::Start {
+                span: Some(TimerSpan {
+                    up: false,
+                    secs: 5430
+                }),
+                exec: Some("./a.sh".into())
+            })
+            .to_string(),
+            "timer -1h30m30s ./a.sh"
+        );
+    }
+
     /// One of every command, by its canonical text.
     const CANONICAL: &[&str] = &[
+        "timer",
+        "timer cancel",
+        "timer -10m",
+        "timer +1h5s ./script.sh",
         "focus left",
         "focus right",
         "focus up",

@@ -927,6 +927,18 @@ impl Session {
         }
     }
 
+    /// As time passes: a mode with a timeout ends, an overlay with
+    /// something to do by now does it (a timer done runs its line).
+    /// Whether anything changed.
+    fn tick(&mut self) -> bool {
+        let expired = self.manager.expire_mode();
+        let (ticked, effects) = self.manager.tick();
+        if !effects.is_empty() {
+            self.effects(None, effects);
+        }
+        expired || ticked
+    }
+
     /// `exec LINE`: `LINE` (its quotes taken off) run by the shell in a
     /// pane of its own, as i3's exec opens a window.
     fn exec(&mut self, line: &str) -> Result<String, String> {
@@ -2600,7 +2612,7 @@ pub(crate) fn run(options: Options, listener: Listener) -> io::Result<()> {
         // A program's end is told before its pane is seen to end: what
         // came since is heard now, while its pane is still there.
         session.scripts(&shell);
-        dirty |= session.manager.expire_mode();
+        dirty |= session.tick();
         if session.manager.reap() {
             dirty = true;
             if session.manager.all_panes().is_empty() {

@@ -686,3 +686,43 @@ fn mod_digits_walk_down_the_tree_and_tree_mode_moves_as_vim() {
     press(&mut m, "Escape");
     assert_eq!(m.mode(), "default");
 }
+
+#[test]
+fn a_timer_takes_the_whole_screen_and_every_key_then_runs_its_line() {
+    let mut m = manager_with("timer {\n  unlock Ctrl+Alt+u\n}\n");
+    press(&mut m, "$mod+Return");
+    assert!(m.command("timer -1s ./done.sh").is_ok());
+    assert!(m.overlay_open());
+    assert_eq!(m.chip(), "TIMER");
+    let shown = crate::support::screen(&mut m, 80, 24);
+    assert!(shown.contains("▼ -1s · then ./done.sh"), "{shown}");
+    assert!(shown.contains("input locked · "), "{shown}");
+    // Every key held, `$mod`'s and the way out too.
+    press(&mut m, "$mod+Return x $mod+Shift+e Escape q");
+    assert_eq!(m.tree().panes().len(), 1, "no pane opened");
+    assert!(m.overlay_open());
+    // Not done yet: nothing to run.
+    assert_eq!(m.tick(), (false, Vec::new()));
+    std::thread::sleep(std::time::Duration::from_millis(1100));
+    let (ticked, effects) = m.tick();
+    assert!(ticked);
+    assert!(
+        effects.contains(&Effect::Host("exec ./done.sh".into())),
+        "{effects:?}"
+    );
+    assert!(!m.overlay_open(), "done: the screen back");
+    // The unlock key stops one early; so does `timer cancel`.
+    assert!(m.command("timer +10m").is_ok());
+    press(&mut m, "Ctrl+Alt+u");
+    assert!(!m.overlay_open());
+    assert!(m.command("timer").is_ok());
+    let shown = crate::support::screen(&mut m, 80, 24);
+    assert!(shown.contains("▼ -25m"), "the config's default: {shown}");
+    assert!(m.command("timer cancel").is_ok());
+    assert!(!m.overlay_open());
+    assert_eq!(
+        m.tick(),
+        (false, Vec::new()),
+        "a timer stopped runs nothing"
+    );
+}

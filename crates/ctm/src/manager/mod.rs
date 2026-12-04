@@ -1442,10 +1442,27 @@ impl<A: App> Manager<A> {
     }
 
     fn key(&mut self, event: KeyEvent) {
-        let Some(chord) = input::chord(&event) else {
+        let Some(raw) = input::chord(&event) else {
             return;
         };
-        let Some(chord) = self.resolve_mod(chord) else {
+        // A timer up holds every key but its unlock, as written or as
+        // `$mod` makes it.
+        if self.overlay.as_ref().is_some_and(|overlay| overlay.locks()) {
+            let unlock = self.config.timer.unlock;
+            let resolved = match self.config.modkey {
+                ModKey::Alt if raw.alt => Some(Chord { alt: false, ..raw }.under_mod()),
+                _ => None,
+            };
+            if unlock.is_some() && (unlock == Some(raw) || unlock == resolved) {
+                if let Some(mut overlay) = self.overlay.take() {
+                    overlay.closed(self);
+                }
+                self.message = Some("timer stopped: its line not run".to_owned());
+                self.after();
+            }
+            return;
+        }
+        let Some(chord) = self.resolve_mod(raw) else {
             return;
         };
         self.message = None;
@@ -1455,8 +1472,9 @@ impl<A: App> Manager<A> {
         if let Some(mut overlay) = self.overlay.take() {
             // The way out works from anywhere: an overlay takes every key
             // but the `$mod` key that leaves.
-            let leaves =
-                chord.modifier && self.config.binding(DEFAULT_MODE, &chord) == Some(&Command::Exit);
+            let leaves = !overlay.locks()
+                && chord.modifier
+                && self.config.binding(DEFAULT_MODE, &chord) == Some(&Command::Exit);
             let flow = if leaves {
                 Flow::Run(Command::Exit)
             } else {
@@ -1496,6 +1514,61 @@ impl<A: App> Manager<A> {
         }
     }
 
+    /// Starts a timer over the whole screen (what is left out, the
+    /// config's), or stops the one up.
+    pub(crate) fn timer(&mut self, arg: &crate::command::TimerArg) {
+        use crate::command::TimerArg;
+        let defaults = self.config.timer.clone();
+        match arg {
+            TimerArg::Cancel => {
+                if self.overlay.as_ref().is_some_and(|overlay| overlay.locks()) {
+                    if let Some(mut overlay) = self.overlay.take() {
+                        overlay.closed(self);
+                    }
+                    self.message = Some("timer stopped: its line not run".to_owned());
+                } else {
+                    self.message = Some("no timer is up".to_owned());
+                }
+            }
+            TimerArg::Start { span, exec } => {
+                let span = span.unwrap_or(defaults.span);
+                let exec = exec.clone().or(defaults.exec);
+                let label = defaults
+                    .label
+                    .clone()
+                    .or_else(|| exec.as_ref().map(|line| format!("then {line}")))
+                    .unwrap_or_default();
+                let foot = match defaults.unlock {
+                    Some(chord) => format!("input locked · {} stops it", self.show_chord(chord)),
+                    None => "input locked until it is done".to_owned(),
+                };
+                let mut timer = crate::widget::Timer::new(span, label).foot(foot);
+                if let Some(crate::config::Rgb(r, g, b)) = defaults.colour {
+                    timer = timer.colour(ratatui::style::Color::Rgb(r, g, b));
+                }
+                if let Some(mut overlay) = self.overlay.take() {
+                    overlay.closed(self);
+                }
+                self.overlay = Some(Box::new(crate::chrome::timer::TimerLock::new(timer, exec)));
+            }
+        }
+    }
+
+    /// As time passes with no key: an overlay that has something to do
+    /// by now (a timer done) does it. The effects to carry out, and
+    /// whether anything changed.
+    pub fn tick(&mut self) -> (bool, Vec<Effect<A>>) {
+        let Some(mut overlay) = self.overlay.take() else {
+            return (false, Vec::new());
+        };
+        let Some(flow) = overlay.tick(self) else {
+            self.overlay = Some(overlay);
+            return (false, Vec::new());
+        };
+        self.flow(flow, overlay);
+        (true, std::mem::take(&mut self.effects))
+    }
+
     /// Keeps the mode with its pane: when the focus has moved to another
     /// pane, the mode that was on stays with the one left and the one
     /// come to has its own back, unless `carry`, when the mode goes along.
@@ -1515,7 +1588,8 @@ impl<A: App> Manager<A> {
                 self.pane_modes.insert(left, self.mode.clone());
             }
         }
-        self.pane_modes.retain(|pane, _| self.panes.contains_key(pane));
+        self.pane_modes
+            .retain(|pane, _| self.panes.contains_key(pane));
         self.mode = now
             .and_then(|pane| self.pane_modes.remove(&pane))
             .unwrap_or_else(|| DEFAULT_MODE.to_owned());
@@ -1860,16 +1934,8 @@ impl<A: App> Manager<A> {
             let moved = i32::from(start) + by * 100 / i32::from(cells);
             u16::try_from(moved.clamp(0, 100)).unwrap_or(0)
         };
-        let x = shift(
-            float.x,
-            i32::from(at.x) - i32::from(from.x),
-            tiling.width,
-        );
-        let y = shift(
-            float.y,
-            i32::from(at.y) - i32::from(from.y),
-            tiling.height,
-        );
+        let x = shift(float.x, i32::from(at.x) - i32::from(from.x), tiling.width);
+        let y = shift(float.y, i32::from(at.y) - i32::from(from.y), tiling.height);
         if self.tree.float_to(pane, x, y) {
             self.after();
         }

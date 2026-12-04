@@ -28,6 +28,7 @@ pub(crate) mod picker;
 pub(crate) mod settings;
 pub(crate) mod status;
 pub(crate) mod timemode;
+pub(crate) mod timer;
 pub(crate) mod whichkey;
 
 use ratatui::buffer::Buffer;
@@ -105,6 +106,19 @@ pub(crate) trait Overlay<A: App> {
     /// Whether it is a which-key panel, which rises from the command line.
     fn rises(&self) -> bool {
         false
+    }
+
+    /// Whether it holds every key, `$mod`'s way out included (the
+    /// timer).
+    fn locks(&self) -> bool {
+        false
+    }
+
+    /// Called as time passes with no key: what to do now, if anything (a
+    /// timer done).
+    fn tick(&mut self, manager: &mut Manager<A>) -> Option<Flow> {
+        let _ = manager;
+        None
     }
 
     /// The pane it is drawn in, for a pane's command box: that pane's

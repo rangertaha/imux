@@ -1756,12 +1756,17 @@ mod tests {
 
     #[test]
     fn a_remote_shells_host_is_read_from_its_command_line() {
-        let host = |line: &str| {
-            remote_host(&line.split(' ').map(str::to_owned).collect::<Vec<_>>())
-        };
+        let host =
+            |line: &str| remote_host(&line.split(' ').map(str::to_owned).collect::<Vec<_>>());
         assert_eq!(host("ssh web1"), Some("web1".to_owned()));
-        assert_eq!(host("/usr/bin/ssh -p 2222 -A me@web1 uptime"), Some("web1".to_owned()));
-        assert_eq!(host("ssh -oBatchMode=yes ssh://me@db:22"), Some("db".to_owned()));
+        assert_eq!(
+            host("/usr/bin/ssh -p 2222 -A me@web1 uptime"),
+            Some("web1".to_owned())
+        );
+        assert_eq!(
+            host("ssh -oBatchMode=yes ssh://me@db:22"),
+            Some("db".to_owned())
+        );
         assert_eq!(host("mosh --ssh=ssh edge"), Some("edge".to_owned()));
         assert_eq!(host("ssh -v"), None);
         assert_eq!(host("vim notes"), None);

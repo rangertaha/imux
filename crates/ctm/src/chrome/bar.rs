@@ -96,4 +96,3 @@ pub(crate) fn chip(
     }
     overlay.or(pane).unwrap_or("NORMAL").to_owned()
 }
-

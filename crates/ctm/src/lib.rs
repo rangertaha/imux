@@ -57,7 +57,9 @@ pub use crate::component::{
 pub use crate::manager::{Effect, Event, Manager, View};
 pub use crate::state::{PaneState, State, StateError};
 pub use crate::theme::{Glyphs, THEMES, Theme, contrast};
-pub use ctm_core::command::{Command, CommandError, FocusArg, PickerTab, Sibling, WorkspaceArg};
+pub use ctm_core::command::{
+    Command, CommandError, FocusArg, PickerTab, Sibling, TimerArg, TimerSpan, WorkspaceArg,
+};
 pub use ctm_core::config::{
     BarPosition, Config, ConfigError, DEFAULT_CONFIG, DEFAULT_MODE, Leader, Map, Rgb, Role,
 };

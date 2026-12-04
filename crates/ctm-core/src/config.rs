@@ -261,6 +261,73 @@ pub struct Config {
     /// How long, in milliseconds, keys pending in a pane wait before
     /// their which-key panel shows (`timeoutlen 400`, as neovim's).
     pub timeoutlen: u64,
+    /// The timer's defaults.
+    pub timer: TimerConfig,
+}
+
+/// The timer's defaults, from the config's `timer { … }` block (or
+/// `timer duration -25m` lines): what `:timer` alone runs, and how.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TimerConfig {
+    /// Its length and way (`duration -25m`): 25 minutes down by default.
+    pub span: crate::command::TimerSpan,
+    /// The line run when it is done (`exec ./done.sh`); none, nothing.
+    pub exec: Option<String>,
+    /// The one key that stops it early (`unlock Ctrl+Alt+u`); none
+    /// (`unlock none`, the default), no key does: only `imux cmd timer
+    /// cancel` from outside.
+    pub unlock: Option<Chord>,
+    /// Its digits' colour (`colour #e0a030`); none, the theme's.
+    pub colour: Option<Rgb>,
+    /// The line under its digits (`label focus`); none, the line it runs.
+    pub label: Option<String>,
+}
+
+impl Default for TimerConfig {
+    fn default() -> Self {
+        Self {
+            span: crate::command::TimerSpan {
+                up: false,
+                secs: 25 * 60,
+            },
+            exec: None,
+            unlock: None,
+            colour: None,
+            label: None,
+        }
+    }
+}
+
+impl TimerConfig {
+    /// Reads one of its lines, `duration -25m`, `exec LINE`, `unlock
+    /// KEY`, `colour #rrggbb`, `label TEXT`.
+    fn line(&mut self, words: &[&str]) -> Result<(), String> {
+        match words {
+            ["duration", span] => {
+                self.span = crate::command::TimerSpan::parse(span)
+                    .ok_or_else(|| format!("{span}: a time as +10m (up) or -1h30m (down)"))?;
+            }
+            ["exec", "none"] => self.exec = None,
+            ["exec", line @ ..] if !line.is_empty() => {
+                self.exec = Some(line.join(" ").trim_matches('"').to_owned());
+            }
+            ["unlock", "none"] => self.unlock = None,
+            ["unlock", chord] => {
+                self.unlock = Some(chord.parse().map_err(|err| format!("{err}"))?);
+            }
+            ["colour" | "color", colour] => self.colour = Some(colour_of(colour)?),
+            ["label", text @ ..] if !text.is_empty() => {
+                self.label = Some(text.join(" ").trim_matches('"').to_owned());
+            }
+            _ => {
+                return Err(
+                    "a timer line is duration -25m, exec LINE, unlock KEY, colour #rrggbb or label TEXT"
+                        .to_owned(),
+                );
+            }
+        }
+        Ok(())
+    }
 }
 
 /// One `map` line: a component's mode, the keys, and the action they
@@ -293,6 +360,7 @@ enum Block {
     Top,
     Mode(String),
     Bar,
+    Timer,
 }
 
 impl Config {
@@ -310,6 +378,7 @@ impl Config {
             bar: BarPosition::Top,
             maps: Vec::new(),
             timeoutlen: 400,
+            timer: TimerConfig::default(),
         }
     }
 
@@ -365,6 +434,7 @@ impl Config {
     }
 
     /// Reads one line in `block`, and gives the block the next line is in.
+    #[expect(clippy::too_many_lines, reason = "one arm a kind of line")]
     fn line(
         &mut self,
         block: Block,
@@ -397,7 +467,10 @@ impl Config {
                 Ok(Block::Mode(name))
             }
             (Block::Top, ["bar", "{"]) => Ok(Block::Bar),
-            (Block::Mode(_) | Block::Bar, ["}"]) => Ok(Block::Top),
+            (Block::Top, ["timer", "{"]) => Ok(Block::Timer),
+            (Block::Mode(_) | Block::Bar | Block::Timer, ["}"]) => Ok(Block::Top),
+            (Block::Timer, line) => self.timer.line(line).map(|()| Block::Timer),
+            (Block::Top, ["timer", line @ ..]) => self.timer.line(line).map(|()| Block::Top),
             (Block::Top, ["bindsym", chord, command @ ..]) => {
                 self.bind(DEFAULT_MODE, chord, command)?;
                 Ok(Block::Top)
@@ -419,12 +492,12 @@ impl Config {
                 self.bind(&mode, chord, command)?;
                 Ok(Block::Mode(mode))
             }
-            (Block::Bar, ["position", "top"]) => {
-                self.bar = BarPosition::Top;
-                Ok(Block::Bar)
-            }
-            (Block::Bar, ["position", "bottom"]) => {
-                self.bar = BarPosition::Bottom;
+            (Block::Bar, ["position", side @ ("top" | "bottom")]) => {
+                self.bar = if *side == "top" {
+                    BarPosition::Top
+                } else {
+                    BarPosition::Bottom
+                };
                 Ok(Block::Bar)
             }
             (Block::Top, ["workspace", n, name @ ..]) if !name.is_empty() => {
@@ -678,6 +751,30 @@ mod tests {
 
     fn chord(text: &str) -> Chord {
         text.parse().unwrap_or(Chord::plain(Key::Esc))
+    }
+
+    #[test]
+    fn the_timer_block_sets_what_timer_alone_runs() {
+        let config = Config::parse(
+            "timer {\n  duration +1h30m\n  exec \"./done.sh --loud\"\n  unlock Ctrl+Alt+u\n  colour #e0a030\n}\ntimer label focus\n",
+        )
+        .unwrap_or_else(|err| panic!("{err:?}"));
+        assert_eq!(
+            config.timer.span,
+            crate::command::TimerSpan {
+                up: true,
+                secs: 5400
+            }
+        );
+        assert_eq!(config.timer.exec.as_deref(), Some("./done.sh --loud"));
+        assert_eq!(config.timer.unlock, Some(chord("Ctrl+Alt+u")));
+        assert_eq!(config.timer.colour, Some(Rgb(0xe0, 0xa0, 0x30)));
+        assert_eq!(config.timer.label.as_deref(), Some("focus"));
+        assert_eq!(Config::default().timer, TimerConfig::default());
+        assert!(
+            Config::parse("timer {\n  duration 10m\n}\n").is_err(),
+            "no sign"
+        );
     }
 
     #[test]

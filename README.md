@@ -209,6 +209,23 @@ A mode can end by itself and colour the bar: `mode "launch" --timeout
 3s --colour #e0a030 {` leaves for the default mode when no key comes for
 three seconds, its chip amber meanwhile.
 
+`:timer +10m ./script.sh` counts up to ten minutes, `:timer -10m
+./script.sh` down from ten (`1h30m`, `90s`; a number alone is minutes).
+It takes the whole screen in big digits, with how far along it is, and
+holds every key and click, `$mod`'s too, until it is done; then the line
+runs where the focused pane runs (`:!`'s way). `imux cmd timer cancel`
+stops it from outside, its line not run. Its defaults are the config's:
+
+```
+timer {
+    duration -25m           # what :timer alone runs
+    exec "notify-send 'time is up'"
+    unlock Ctrl+Alt+u       # the one key that stops it early; none by default
+    colour #e0a030          # its digits
+    label focus             # the line under them
+}
+```
+
 Commands chain with `;`, as in i3 (a `;` in double quotes is the
 command's own). `exec LINE` runs the line in a pane of its own, as i3's
 opens a window. An extension binds keys in a mode of its own with
