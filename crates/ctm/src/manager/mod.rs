@@ -123,8 +123,6 @@ pub(crate) enum Target {
     Menu(PaneId),
     /// The `MENU` at the bar's right end: the workspace menu.
     WorkspaceMenu,
-    /// Something drawn that takes no click: the bar's right end.
-    Nothing,
 }
 
 /// One tab of the picker after Open, as the host orders them: a group
@@ -394,6 +392,9 @@ pub struct Manager<A: App = NoApp> {
     /// The pane a left button went down in, while it is held: where its
     /// drag picks.
     dragging: Option<PaneId>,
+    /// A floating pane held by its top border: it, where the button went
+    /// down, and where it was then.
+    float_grab: Option<(PaneId, Position, crate::tree::Float)>,
     /// The time range set (TIMELINE mode), Unix seconds from and until,
     /// and the step it moves by.
     pub(crate) range: Option<(i64, i64)>,
@@ -438,6 +439,11 @@ pub struct Manager<A: App = NoApp> {
     /// A `$mod` digit path (`$mod+1 1 1`): when the last was pressed and
     /// the node it reached.
     path: Option<(std::time::Instant, crate::tree::NodeId)>,
+    /// Each pane's own binding mode, kept while another has the focus;
+    /// none, the default.
+    pane_modes: HashMap<PaneId, String>,
+    /// The pane the mode that is on is that of.
+    mode_pane: Option<PaneId>,
     pending_since: Option<std::time::Instant>,
     /// When the mode that is on last took a key (or was entered): one
     /// with a `--timeout` ends that long after.
@@ -496,6 +502,7 @@ impl<A: App> Manager<A> {
             overlay: None,
             last_click: None,
             dragging: None,
+            float_grab: None,
             range: None,
             range_step: crate::time::Step::Day,
             jumps: Jumps::default(),
@@ -513,6 +520,8 @@ impl<A: App> Manager<A> {
             items: true,
             pending_since: None,
             path: None,
+            pane_modes: HashMap::new(),
+            mode_pane: None,
             mode_since: std::time::Instant::now(),
             histories: BTreeMap::new(),
             beside: BTreeMap::new(),
@@ -1144,6 +1153,10 @@ impl<A: App> Manager<A> {
             MouseEventKind::ScrollDown => Some(true),
             MouseEventKind::ScrollUp => Some(false),
             MouseEventKind::Drag(MouseButton::Left) => {
+                if let Some(grab) = self.float_grab {
+                    self.drag_float(grab, at);
+                    return;
+                }
                 if let Some(pane) = self.dragging {
                     self.drag(pane, at);
                 }
@@ -1151,12 +1164,17 @@ impl<A: App> Manager<A> {
             }
             MouseEventKind::Up(MouseButton::Left) => {
                 self.dragging = None;
+                self.float_grab = None;
                 return;
             }
             _ => return,
         };
         let target = self.hits.at(at);
         self.dragging = None;
+        self.float_grab = None;
+        if down.is_none() && self.grab_float(target, at) {
+            return;
+        }
         // Shift or Ctrl and a click in a pane: a pick, not a click.
         if down.is_none()
             && let Some(Target::Pane(pane)) = target
@@ -1214,7 +1232,7 @@ impl<A: App> Manager<A> {
                 self.act("click");
                 self.overlay = Some(Box::new(crate::chrome::menu::Menu::workspaces(self)));
             }
-            Some(Target::Nothing) | None => return,
+            None => return,
         }
         self.after();
     }
@@ -1431,6 +1449,9 @@ impl<A: App> Manager<A> {
             return;
         };
         self.message = None;
+        // The focus may have moved since the last key (a click, the host):
+        // the mode is the pane's it is on now.
+        self.settle_mode(false);
         if let Some(mut overlay) = self.overlay.take() {
             // The way out works from anywhere: an overlay takes every key
             // but the `$mod` key that leaves.
@@ -1454,6 +1475,9 @@ impl<A: App> Manager<A> {
             self.hand_raw(chord);
             return;
         }
+        // A key of the mode's own (TREE's `l`) takes the mode along when
+        // it moves the focus; a `$mod` key leaves it with its pane.
+        let own = self.mode != DEFAULT_MODE && self.config.binding(&self.mode, &chord).is_some();
         let handled = if self.mode == DEFAULT_MODE {
             self.key_in_default(chord)
         } else {
@@ -1467,8 +1491,35 @@ impl<A: App> Manager<A> {
                 format!("{} {chord}", self.mode)
             };
             self.model.pressed(&pressed);
+            self.settle_mode(own);
             self.after();
         }
+    }
+
+    /// Keeps the mode with its pane: when the focus has moved to another
+    /// pane, the mode that was on stays with the one left and the one
+    /// come to has its own back, unless `carry`, when the mode goes along.
+    pub(crate) fn settle_mode(&mut self, carry: bool) {
+        let now = self.tree.focused();
+        if now == self.mode_pane {
+            return;
+        }
+        let left = std::mem::replace(&mut self.mode_pane, now);
+        if carry {
+            return;
+        }
+        if let Some(left) = left.filter(|left| self.panes.contains_key(left)) {
+            if self.mode == DEFAULT_MODE {
+                self.pane_modes.remove(&left);
+            } else {
+                self.pane_modes.insert(left, self.mode.clone());
+            }
+        }
+        self.pane_modes.retain(|pane, _| self.panes.contains_key(pane));
+        self.mode = now
+            .and_then(|pane| self.pane_modes.remove(&pane))
+            .unwrap_or_else(|| DEFAULT_MODE.to_owned());
+        self.mode_since = std::time::Instant::now();
     }
 
     /// Does what an overlay asked for after a key.
@@ -1775,6 +1826,55 @@ impl<A: App> Manager<A> {
     }
 
     /// Hands a turn of the wheel to pane `id`'s component.
+    /// A press on a floating pane's top border at `at`: the pane held,
+    /// to be dragged, and focused. Whether it was one.
+    fn grab_float(&mut self, target: Option<Target>, at: Position) -> bool {
+        let Some(Target::Pane(pane)) = target else {
+            return false;
+        };
+        let Some(float) = self.tree.float_of(pane) else {
+            return false;
+        };
+        if self
+            .hits
+            .inside_of(pane)
+            .is_none_or(|inside| at.y + 1 != inside.y)
+        {
+            return false;
+        }
+        self.float_grab = Some((pane, at, float));
+        self.tree.set_focus(pane);
+        self.after();
+        true
+    }
+
+    /// A drag of a floating pane held by its top border to `at`: it
+    /// moves as far as the mouse did since the button went down, in
+    /// hundredths of the tiling.
+    fn drag_float(&mut self, grab: (PaneId, Position, crate::tree::Float), at: Position) {
+        let (pane, from, float) = grab;
+        let Some(tiling) = self.tiling.filter(|tiling| !tiling.is_empty()) else {
+            return;
+        };
+        let shift = |start: u16, by: i32, cells: u16| {
+            let moved = i32::from(start) + by * 100 / i32::from(cells);
+            u16::try_from(moved.clamp(0, 100)).unwrap_or(0)
+        };
+        let x = shift(
+            float.x,
+            i32::from(at.x) - i32::from(from.x),
+            tiling.width,
+        );
+        let y = shift(
+            float.y,
+            i32::from(at.y) - i32::from(from.y),
+            tiling.height,
+        );
+        if self.tree.float_to(pane, x, y) {
+            self.after();
+        }
+    }
+
     /// A drag in pane `id` to `at`: past its top or its foot, it scrolls
     /// a line that way first, the pick kept to its edge.
     fn drag(&mut self, id: PaneId, at: Position) {
@@ -2442,6 +2542,32 @@ impl<A: App> Manager<A> {
         self.panes.get(&id).and_then(|pane| pane.instance.cwd())
     }
 
+    /// The host pane `id`'s program is on, when not this one
+    /// ([`crate::Component::host`]).
+    #[must_use]
+    pub fn pane_host(&self, id: PaneId) -> Option<String> {
+        self.panes.get(&id).and_then(|pane| pane.instance.host())
+    }
+
+    /// Where the focused pane runs, for the status line: `⇄ web1` on
+    /// another host, else `⌂` and its directory (home as `~`). None for a
+    /// pane that runs nowhere.
+    #[must_use]
+    pub fn focused_place(&self) -> Option<String> {
+        let id = self.tree.focused()?;
+        if let Some(host) = self.pane_host(id) {
+            return Some(format!("⇄ {host}"));
+        }
+        let cwd = self.pane_cwd(id)?;
+        let home = std::env::var_os("HOME").map(std::path::PathBuf::from);
+        let shown = match home.as_deref().and_then(|home| cwd.strip_prefix(home).ok()) {
+            Some(rest) if rest.as_os_str().is_empty() => "~".to_owned(),
+            Some(rest) => format!("~/{}", rest.display()),
+            None => cwd.display().to_string(),
+        };
+        Some(format!("⌂ {shown}"))
+    }
+
     /// Opens the explorer at `root`, for the focused pane: what
     /// `explore` does at the pane's directory.
     pub fn explore(&mut self, root: std::path::PathBuf) {
@@ -2605,6 +2731,7 @@ impl<A: App> Manager<A> {
     pub(crate) fn after(&mut self) {
         self.tree.tidy();
         self.settle_focus();
+        self.settle_mode(false);
         self.note_jump();
         if let Some(said) = self.lint_said.take() {
             self.message = Some(said);

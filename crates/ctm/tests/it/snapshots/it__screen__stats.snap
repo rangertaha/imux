@@ -2,7 +2,7 @@
 source: crates/ctm/tests/it/screen.rs
 expression: terminal.backend()
 ---
-" 1  -- NORMAL --                                                           MENU "
+" 1                                                                         MENU "
 " 1 ────────────────────────────────────┐ 2 ────────────────────────────────────┐"
 "Table 1 12                          MENU  3 ────────────────────────────────┐  │"
 "                                    │NODES                                  │  │"
@@ -24,5 +24,5 @@ expression: terminal.backend()
 "                                       │                                       │"
 "                                       │                                       │"
 "                                       │                                       │"
-"                                       │                                       │"
-" Stats, floating: Alt+Space back to the tiling · Alt+Shift+Space tiles it       "
+"Stats, floating: Alt+Space back to the tiling · Alt+Shift+Space tiles it        "
+" NORMAL  Space keys · Space : command · ? help · Alt+o back                     "

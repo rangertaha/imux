@@ -117,6 +117,12 @@ fn a_binding_mode_reads_its_own_keys_and_the_mod_keys() {
     );
     press(&mut m, "$mod+l");
     assert_eq!(now(m.tree()), "h[1 3 2*]", "$mod keys work in a mode");
+    // Each pane its own mode: the pane come to is in its own, the one
+    // left keeps MOVE for when the focus is back.
+    assert_eq!(m.mode(), "default");
+    press(&mut m, "$mod+h");
+    assert_eq!(m.mode(), "move");
+    press(&mut m, "$mod+l $mod+m");
     press(&mut m, "2");
     assert_eq!(
         (now(m.tree()), shape(m.tree(), 2)),
@@ -642,8 +648,9 @@ fn the_command_line_completes_on_tab_recalls_on_up_and_cuts_a_word() {
     assert!(
         shown
             .lines()
-            .next()
-            .is_some_and(|bar| bar.trim_end() == ":layout"),
+            .rev()
+            .nth(1)
+            .is_some_and(|line| line.trim_end() == ":layout"),
         "{shown}"
     );
     press(&mut m, "Ctrl+c");

@@ -164,9 +164,9 @@ fn colours_tell_the_focused_pane_and_the_edge_the_next_pane_opens_at() {
         Some(theme.indicator),
         "its right edge: a horizontal split"
     );
-    assert!(!underlined_at(&mut m, 60, 22), "not its bottom");
+    assert!(!underlined_at(&mut m, 60, 21), "not its bottom");
     press(&mut m, "$mod+v");
-    assert!(underlined_at(&mut m, 60, 22), "after split v, its last row");
+    assert!(underlined_at(&mut m, 60, 21), "after split v, its last row");
     assert_eq!(colour_at(&mut m, 79, 10), Some(theme.focused));
 }
 

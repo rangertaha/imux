@@ -101,7 +101,7 @@ goes to the focused terminal (TERM, the default mode) except `$mod`
 |------------------------|---------------------------------------------|
 | `Alt+Return`           | a new terminal beside the focused one       |
 | `Alt+h/j/k/l`          | focus left/down/up/right                    |
-| `Alt+Shift+h/j/k/l`    | move the pane                               |
+| `Alt+Shift+h/j/k/l`    | move the pane; a floating one a step across the screen (or drag it by its top border) |
 | `Alt+b` / `Alt+v`      | next pane opens to the right / below        |
 | `Alt+w` / `Alt+s` / `Alt+e` | tabbed / stacked / split layout       |
 | `Alt+Shift+w`          | tabs at the left; `layout tabbed top\|left\|bottom\|right` (or the pane menu's Layout › Tabbed) puts them on any side |
@@ -156,21 +156,30 @@ focus; a line of output floats its pane in the middle of the screen, in
 copy mode on that line, highlighted (Escape puts it back in the tiling); a
 command from the history is typed into the focused terminal.
 
-`:` (COMMAND mode) types a command in place of the bar, as Neovim's
-command line does: Tab and Shift+Tab step through the completions, Up and
+The screen's foot is a box of two lines: the command line, and under it
+the status line, which shows the mode the focused pane is in (`TERM`,
+`COMMAND › RESIZE`), where its terminal runs (`⌂ ~/src` here, `⇄ web1`
+while its program is `ssh web1` or `mosh web1`), the keys most used in
+that mode, and the clock. The bar at the top holds only the workspaces
+and `MENU`.
+
+`:` (COMMAND mode) types a command on the command line, as Neovim's
+does: Tab and Shift+Tab step through the completions, Up and
 Down recall the commands run before (those beginning with what is typed),
 `Ctrl+w` cuts a word, `Ctrl+u` the line, `Ctrl+c` or Esc cancels. Neovim's
 names work: `:q` closes the pane (the session ends with the last), `:qa`
 ends it all, `:sp` and `:vs` open a pane below and beside, `:bn` and `:bp`
 go to the next and previous pane, `:tabnew`, `:tabn`, `:tabp`, `:tabc`
 make, cycle and close workspaces, `:term` opens a terminal, `:h` help,
-`:ls` the panes. The leader's panel (Space, or `Alt+.` in a terminal)
-slides up from the foot.
+`:ls` the panes. `:!make test` (or `exec make test`) runs a line where
+the focused pane runs: on its host over `ssh -t` when it is on another,
+else in its directory, in a pane of its own. The leader's panel (Space, or `Alt+.` in a terminal)
+slides up from the foot, the same on every pane.
 
 The `MENU` at the bar's right end opens the workspace menu: the
 workspaces, and MODES: TERM, SCROLL (the active pane's own) and
-COMMAND, with MOVE, RESIZE and the config's own modes under it (the bar
-reads `-- COMMAND › RESIZE --` in one); the one on is marked. The `MENU` menu (`Alt+Shift+m`, or a click on the active pane's `MENU`) has a
+COMMAND, with MOVE, RESIZE and the config's own modes under it (the
+status line reads `COMMAND › RESIZE` in one); the one on is marked. The `MENU` menu (`Alt+Shift+m`, or a click on the active pane's `MENU`) has a
 SESSION entry: Detach, and Kill session, which ends every program in it
 (as `imux kill -t NAME` does from outside).
 
@@ -181,7 +190,10 @@ reaches every attached terminal's clipboard. A pane closes when its program exit
 
 A terminal pane is in TERM, the default mode (every key typed goes to
 its program), or SCROLL (copy mode); the command modes are i3's, under COMMAND: `$mod+r` is RESIZE (`h/j/k/l` resize, Escape leaves),
-`$mod+m` MOVE, and a config defines its own:
+`$mod+m` MOVE, and a config defines its own. Each pane has its own mode:
+leave a pane in RESIZE for another and that one is in its own mode, the
+first back in RESIZE when the focus returns. A mode's own keys that move
+the focus (TREE's `h`/`l`) take the mode along.
 
 ```
 bindsym $mod+x mode "layout"

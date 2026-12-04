@@ -145,6 +145,7 @@ impl<A: App> Manager<A> {
             self.hits.put(area, target);
         }
         self.draw_line(screen.line, &theme, buf);
+        crate::chrome::status::draw(self, screen.status, &theme, buf);
         // A which-key panel, the leader's or a pane's: timed from when it
         // first shows, so it rises from the command line.
         let pending = if self.overlay.is_none() {
@@ -672,35 +673,47 @@ impl<A: App> Manager<A> {
         if area.is_empty() {
             return;
         }
-        buf.set_style(area, theme.on_bar());
+        buf.set_style(area, theme.plain());
+        // A message, else the keys typed so far in the pane (`5d…`), else
+        // the input's `:`, waiting.
+        let pending = self.pending_keys();
         let (text, style) = match self.message() {
-            Some(message) => (
-                message.to_owned(),
-                Style::default().fg(theme.text).bg(theme.bar),
-            ),
-            None => (self.hint(), theme.on_bar()),
+            Some(message) => (message.to_owned(), Style::default().fg(theme.text)),
+            None if !pending.is_empty() => (format!("{pending}…"), theme.plain()),
+            None => (":".to_owned(), theme.dim()),
         };
         let line = Line::from(Span::styled(
-            format!(" {}", fit(&text, usize::from(area.width).saturating_sub(1))),
+            fit(&text, usize::from(area.width)),
             style,
         ));
         crate::text::put_line(buf, area.x, area.y, &line, area.width);
     }
 
-    /// The idle command line: the keys typed so far in the pane (`5d…`),
-    /// else, unless `:set hints off`, the keys of what has the focus: a
-    /// mode that takes text its own (`Enter write · Esc cancel`), the
-    /// command line its own, else the app's.
-    fn hint(&self) -> String {
-        let pending = self.pending_keys();
-        if !pending.is_empty() {
-            return format!("{pending}…");
-        }
+    /// The status line's keys: unless `:set hints off`, the keys most
+    /// used in what has the focus: an overlay its own, a binding mode
+    /// its own, a mode that takes text its own (`Enter write · Esc
+    /// cancel`), a terminal ctm's `$mod` keys, else the app's.
+    pub(crate) fn status_keys(&self) -> String {
         if !self.shows.hints {
             return String::new();
         }
         if let Some(overlay) = &self.overlay {
             return overlay.line_keys().unwrap_or_default().to_owned();
+        }
+        // A binding mode (RESIZE, TREE): its first keys, and the way out.
+        if self.mode() != crate::config::DEFAULT_MODE {
+            let mut keys: Vec<String> = self
+                .config()
+                .modes
+                .get(self.mode())
+                .into_iter()
+                .flatten()
+                .filter(|(_, command)| !matches!(command, crate::command::Command::Mode(_)))
+                .take(6)
+                .map(|(chord, command)| format!("{} {command}", self.show_chord(*chord)))
+                .collect();
+            keys.push("Esc back".to_owned());
+            return keys.join(" · ");
         }
         // Worked out when the focused pane or its mode changes, not at
         // every draw: a pane's keymaps are made whole to look.

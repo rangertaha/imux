@@ -657,6 +657,13 @@ pub trait Component<A: App = NoApp> {
         None
     }
 
+    /// The host its program is on when that is not this one (a terminal
+    /// whose foreground program is `ssh web1`: `web1`): where the
+    /// commands run from its pane go. None, here, by default.
+    fn host(&self) -> Option<String> {
+        None
+    }
+
     /// Takes `mouse` inside its focused pane, its column and row from the
     /// pane's inside top-left, before ctm: whether it took it (a terminal
     /// whose program asked for the mouse). Not asked with Shift held,

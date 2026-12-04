@@ -1,9 +1,8 @@
 //! The command line, as nvim has it.
 //!
-//! Idle, the bottom line shows messages and hints (`render.rs`). `:`
-//! types a command in place of the status bar, with completions in a
-//! menu beside it (below a bar at the top, above one at the foot): the picker's
-//! entries by name. With nothing typed they are ordered by what usually
+//! Idle, the line above the status line shows messages (`render.rs`).
+//! `:` types a command there, with completions in a menu above it: the
+//! picker's entries by name. With nothing typed they are ordered by what usually
 //! follows the last command, the likeliest first, each with its
 //! probability. Text that is a whole command (`workspace 3`) is offered
 //! first, whether or not the menu lists it.
@@ -275,25 +274,19 @@ impl<A: App> Overlay<A> for CmdLine {
             })
             .collect();
         let height = cells(rows.len()).min(screen.tiling.height);
-        // Beside the bar it took the place of: below one at the top,
-        // above one at the foot.
-        let top = screen.bar.y < screen.tiling.y;
-        let y = if top {
-            screen.tiling.y
-        } else {
-            screen.tiling.y + screen.tiling.height - height
-        };
+        // Over the tiling's foot, above the input at the screen's foot.
+        let y = screen.tiling.y + screen.tiling.height - height;
         let menu = Rect::new(screen.tiling.x, y, screen.tiling.width, height);
         crate::text::clear(buf, menu);
         buf.set_style(menu, theme.on_bar());
         list::draw(&rows, Some(self.on), menu, theme, buf);
-        crate::text::clear(buf, screen.bar);
-        buf.set_style(screen.bar, theme.on_bar());
+        crate::text::clear(buf, screen.line);
+        buf.set_style(screen.line, theme.plain());
         Some(list::input(
             ":",
             &self.text.text,
             "",
-            screen.bar,
+            screen.line,
             theme,
             buf,
         ))

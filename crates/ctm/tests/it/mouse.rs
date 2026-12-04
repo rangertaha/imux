@@ -155,7 +155,7 @@ fn a_click_on_a_floating_pane_over_a_tabs_line_takes_the_floating_pane() {
 }
 
 #[test]
-fn a_click_on_the_bar_s_right_end_is_on_no_workspace() {
+fn a_click_on_the_bar_s_right_end_is_on_its_menu() {
     let mut m = crate::support::manager_with(
         "workspace 1 aaaaaaaaaaaaaaaaaaaa\nworkspace 2 bbbbbbbbbbbbbbbbbbbb\n\
          workspace 3 cccccccccccccccccccc\n",
@@ -165,16 +165,13 @@ fn a_click_on_the_bar_s_right_end_is_on_no_workspace() {
         "$mod+Return $mod+2 $mod+Return $mod+3 $mod+Return $mod+1",
     );
     m.set_status("12:34");
-    // Three chips of 24 cells would run to column 72; the right end,
-    // `12:34 MENU `, is drawn over the last of them from column 69.
-    click(&mut m, 70, 0);
-    assert_eq!(
-        m.tree().current(),
-        1,
-        "the clock is nothing to click, though the third chip would reach it"
-    );
-    click(&mut m, 52, 0);
+    // Three chips of 24 cells would run to column 72; the clock is on the
+    // status line now, and `MENU ` is drawn over the bar's end from 75.
+    click(&mut m, 64, 0);
     assert_eq!(m.tree().current(), 3, "the third chip, where it is drawn");
+    click(&mut m, 77, 0);
+    assert_eq!(m.tree().current(), 3);
+    assert!(m.overlay_open(), "the workspace menu");
 }
 
 #[test]
@@ -343,4 +340,54 @@ fn the_bar_s_menu_lists_the_binding_modes_and_enters_one() {
     click(&mut m, x + 1, y);
     let shown = crate::support::screen(&mut m, 80, 24);
     assert!(shown.contains("● COMMAND"), "{shown}");
+}
+
+#[test]
+fn a_floating_pane_is_dragged_by_its_top_border_and_moved_by_keys() {
+    let mut m = manager();
+    press(&mut m, "$mod+Return $mod+Return");
+    assert!(m.command("floating toggle").is_ok());
+    let pane = m.tree().focused().unwrap_or_else(|| panic!("a focused pane"));
+    let before = m.tree().float_of(pane).unwrap_or_else(|| panic!("it floats"));
+    // Its top border: the row its `MENU` is on, a little in from the left.
+    let shown = crate::support::screen(&mut m, 80, 24);
+    let (row, column) = shown
+        .lines()
+        .enumerate()
+        .skip(1)
+        .find_map(|(row, line)| {
+            line.find(" MENU")
+                .map(|at| (row, line[..at].chars().count() + 12))
+        })
+        .unwrap_or_else(|| panic!("a floating pane's top border: {shown}"));
+    let row = u16::try_from(row).unwrap_or(0);
+    let column = u16::try_from(column).unwrap_or(0);
+    click(&mut m, column, row);
+    let held = |kind, column, row| MouseEvent {
+        kind,
+        column,
+        row,
+        modifiers: KeyModifiers::NONE,
+    };
+    m.update(Event::Mouse(held(
+        MouseEventKind::Drag(MouseButton::Left),
+        column + 8,
+        row + 4,
+    )));
+    m.update(Event::Mouse(held(
+        MouseEventKind::Up(MouseButton::Left),
+        column + 8,
+        row + 4,
+    )));
+    let dragged = m.tree().float_of(pane).unwrap_or_else(|| panic!("it floats"));
+    assert_eq!(
+        (dragged.x, dragged.y),
+        (before.x + 10, before.y + 19),
+        "8 cells of 80 across, 4 rows of 21 down"
+    );
+    assert_eq!((dragged.w, dragged.h), (before.w, before.h), "its size kept");
+    // $mod+Shift+h j k l: a step at a time.
+    press(&mut m, "$mod+Shift+h $mod+Shift+k");
+    let moved = m.tree().float_of(pane).unwrap_or_else(|| panic!("it floats"));
+    assert_eq!((moved.x, moved.y), (dragged.x - 4, dragged.y - 4));
 }

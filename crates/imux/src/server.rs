@@ -937,9 +937,20 @@ impl Session {
         if line.trim().is_empty() {
             return Err("exec: what to run".to_owned());
         }
-        let spawn = Spawn {
-            command: crate::shell::script(line),
-            ..Spawn::default()
+        // Where the focused pane runs: on its host over ssh, else in its
+        // directory.
+        let focused = self.manager.tree().focused();
+        let host = focused.and_then(|id| self.manager.pane_host(id));
+        let spawn = match host {
+            Some(host) => Spawn {
+                command: vec!["ssh".to_owned(), "-t".to_owned(), host, line.to_owned()],
+                ..Spawn::default()
+            },
+            None => Spawn {
+                command: crate::shell::script(line),
+                cwd: focused.and_then(|id| self.manager.pane_cwd(id)),
+                ..Spawn::default()
+            },
         };
         self.manager
             .open_saved(term::NAME, &spawn.to_saved())

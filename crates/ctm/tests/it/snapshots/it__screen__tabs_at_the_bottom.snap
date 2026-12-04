@@ -2,7 +2,7 @@
 source: crates/ctm/tests/it/screen.rs
 expression: terminal.backend()
 ---
-" 1  -- NORMAL --                                                           MENU "
+" 1                                                                         MENU "
 "MENU━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓"
 "Table 3                                                                        ┃"
 "                                                                               ┃"
@@ -23,6 +23,6 @@ expression: terminal.backend()
 "                                                                               ┃"
 "                                                                               ┃"
 "                                                                               ┃"
-"                                                                               ┃"
 " 1  2  3                                                                        "
-" Layout of the pane's container: tabbed bottom                                  "
+"Layout of the pane's container: tabbed bottom                                   "
+" NORMAL  Space keys · Space : command · ? help · Alt+o back                     "

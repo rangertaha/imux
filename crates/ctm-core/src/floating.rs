@@ -125,6 +125,32 @@ impl Tree {
         Some(Note::FloatSize(float.w, float.h))
     }
 
+    /// Pane `pane`'s place over the workspace showing, when it floats
+    /// there.
+    #[must_use]
+    pub fn float_of(&self, pane: PaneId) -> Option<Float> {
+        self.workspace(self.current)?
+            .floating
+            .iter()
+            .find(|float| float.pane == pane)
+            .copied()
+    }
+
+    /// Puts floating pane `pane`'s top left corner at `x`, `y` (kept on
+    /// the tiling): where a drag by its top border takes it. Whether it
+    /// floats here.
+    pub fn float_to(&mut self, pane: PaneId, x: u16, y: u16) -> bool {
+        let Some(float) = self
+            .ws_mut(self.current)
+            .and_then(|ws| ws.floating.iter_mut().find(|float| float.pane == pane))
+        else {
+            return false;
+        };
+        float.x = x.min(100 - float.w);
+        float.y = y.min(100 - float.h);
+        true
+    }
+
     fn focused_float(&mut self) -> Option<&mut Float> {
         let pane = self.focused()?;
         self.ws_mut(self.current)?

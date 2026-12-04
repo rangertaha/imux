@@ -296,6 +296,18 @@ fn chained(text: &str) -> Vec<&str> {
 /// `:tabnew` a workspace (vim's tabs).
 fn vim(words: &[&str]) -> Option<Command> {
     Some(match words {
+        // `:!make test`: run where the focused pane runs, in a pane.
+        [first, rest @ ..] if first.starts_with('!') => {
+            let line = std::iter::once(&first[1..])
+                .chain(rest.iter().copied())
+                .filter(|word| !word.is_empty())
+                .collect::<Vec<_>>()
+                .join(" ");
+            if line.is_empty() {
+                return None;
+            }
+            Command::Host(format!("exec {line}"))
+        }
         ["q" | "quit" | "clo" | "close"] => Command::Kill,
         ["qa" | "qall" | "quitall" | "qa!" | "qall!"] => Command::Exit,
         ["sp" | "split" | "new"] => {
@@ -791,6 +803,10 @@ mod tests {
         assert_eq!(
             "exec htop".parse::<Command>().ok(),
             Some(Command::Host("exec htop".into()))
+        );
+        assert_eq!(
+            "!make test".parse::<Command>().ok(),
+            Some(Command::Host("exec make test".into()))
         );
     }
 }

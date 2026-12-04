@@ -1,5 +1,6 @@
-//! The bar: the workspaces, the mode, and the path to the focused node,
-//! with the host's status at its right end.
+//! The bar: the workspaces, and the workspace menu's `MENU` at its right
+//! end. The mode and the host's status are on the status line, at the
+//! foot.
 
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
@@ -9,7 +10,7 @@ use ratatui::text::{Line, Span};
 use crate::app::App;
 use crate::config::DEFAULT_MODE;
 use crate::manager::{Manager, Target};
-use crate::text::{cells, fit, width};
+use crate::text::{cells, width};
 use crate::theme::Theme;
 
 /// Draws the bar in `area`; gives where each workspace's chip is, for a
@@ -40,49 +41,12 @@ pub(crate) fn draw<A: App>(
         x = x.saturating_add(chip.width);
         spans.push(Span::styled(name, style));
     }
-    let chip = manager.chip();
-    let chip_style = match chip.as_str() {
-        "NORMAL" => theme.on_bar(),
-        "COMMAND" | "PREFIX" => Theme::chip(theme.indicator),
-        _ => Theme::chip(manager.mode_colour().unwrap_or(theme.mode)),
-    };
-    spans.push(Span::styled(format!(" -- {chip} -- "), chip_style));
-    // The time range set (TIMELINE mode), after the mode is left.
-    if let Some((from, until)) = manager.time_range().filter(|_| chip != "TIMELINE") {
-        let day = |time: i64| crate::time::date_text(time)[5..].to_owned();
-        spans.push(Span::styled(
-            format!("⏱ {} → {}  ", day(from), day(until)),
-            Theme::coloured(theme.scope).bg(theme.bar),
-        ));
-    }
-    let status = manager.status();
-    // The focused pane's word first (`✎ WRITE`), then the panes, then the
-    // host's status.
-    let word = manager
-        .focused_bar_word()
-        .map(|word| format!("{word}  "))
-        .unwrap_or_default();
-    // The focused pane's word and the host's status (the clock): no
-    // layout path, no count of panes.
-    let right = format!("{word}{status} ");
     // The workspace menu's `MENU`, at the right end, after the rest.
     let mark = "MENU ";
     let mark_wide = cells(width(mark)).min(area.width);
-    let right = fit(&right, usize::from(area.width.saturating_sub(mark_wide)));
-    let room = area
-        .width
-        .saturating_sub(cells(width(&right)) + mark_wide + 1);
+    let room = area.width.saturating_sub(mark_wide + 1);
     crate::text::put_line(buf, area.x, area.y, &Line::from(spans), room);
     let mark_at = area.x + area.width - mark_wide;
-    let right_at = mark_at.saturating_sub(cells(width(&right)));
-    crate::text::put(
-        buf,
-        right_at,
-        area.y,
-        &right,
-        usize::from(area.width),
-        theme.on_bar(),
-    );
     crate::text::put(
         buf,
         mark_at,
@@ -92,10 +56,6 @@ pub(crate) fn draw<A: App>(
         theme.on_bar().add_modifier(Modifier::BOLD),
     );
     // Drawn over the chips' end, and so hit before them.
-    chips.push((
-        Rect::new(right_at, area.y, cells(width(&right)), 1).intersection(area),
-        Target::Nothing,
-    ));
     chips.push((
         Rect::new(mark_at, area.y, mark_wide, 1).intersection(area),
         Target::WorkspaceMenu,
