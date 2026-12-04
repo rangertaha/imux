@@ -1,15 +1,16 @@
-//! `stats`: what the model has learned, in a pane.
+//! `stats`: what the model has learned, in a pane, drawn as charts.
 //!
-//! One line a figure, cut to fit: for each level its steps, its states
-//! and how often its first guess was right, the likeliest next states
-//! from here, the states gone to most, and the actions taken most. The
+//! For each level: a gauge of how often its first guess was right, with
+//! its steps and states; then bar charts of the likeliest next states
+//! from here, the states gone to most and the actions taken most, each
+//! bar scaled to the chart's largest and drawn in eighths of a cell. The
 //! `stats` command opens it floating; it is a pane like any other.
 
 use std::borrow::Cow;
 
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
-use ratatui::style::Modifier;
+use ratatui::style::{Color, Modifier};
 
 use crate::app::App;
 use crate::component::{Component, Outcome, PaneCtx, PaneView, STATS};
@@ -30,53 +31,121 @@ fn percent(p: f64) -> String {
     format!("{:.0}%", p * 100.0)
 }
 
-/// A row of the pane: a level's name, or a figure under it.
+/// What a chart's bars are coloured by.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Hue {
+    /// The guesses' gauge.
+    Right,
+    /// The likeliest next states.
+    Next,
+    /// The states gone to most.
+    Most,
+    /// The actions taken most.
+    Actions,
+}
+
+/// A row of the pane.
+#[derive(Debug, Clone, PartialEq)]
 enum Row {
     /// A level's name.
     Level(String),
-    /// A figure: what it is, when that needs saying, and its values.
-    Figure(Option<String>, String),
+    /// What a chart under it shows.
+    Heading(String),
+    /// A line of text, dimmed.
+    Note(String),
+    /// A bar: its label, its share of the chart's largest (0 to 1), the
+    /// value written after it, and its colour.
+    Bar(String, f64, String, Hue),
 }
 
-/// A level's figures as rows: its name, what it has counted, then the
-/// likeliest next states, the states gone to most and the actions taken
-/// most.
+/// `values` as a chart's bars, each scaled to the largest.
+fn bars<T: Copy>(
+    values: &[(String, T)],
+    of: impl Fn(T) -> f64,
+    said: impl Fn(T) -> String,
+    hue: Hue,
+) -> Vec<Row> {
+    let largest = values
+        .iter()
+        .map(|(_, value)| of(*value))
+        .fold(0.0, f64::max);
+    values
+        .iter()
+        .map(|(label, value)| {
+            let share = if largest > 0.0 {
+                of(*value) / largest
+            } else {
+                0.0
+            };
+            Row::Bar(label.clone(), share, said(*value), hue)
+        })
+        .collect()
+}
+
+/// A level's figures as rows: its name, its guesses' gauge, then a chart
+/// each of the likeliest next states, the states gone to most and the
+/// actions taken most.
 fn rows(level: &LevelStats) -> Vec<Row> {
-    let guesses = level.accuracy().map_or_else(
-        || "no guesses yet".to_owned(),
-        |share| format!("{} right of {}", percent(share), level.tried),
-    );
-    let counted = format!(
-        "{} steps · {} states · {guesses}",
-        level.steps, level.states
-    );
-    let mut out = vec![
-        Row::Level(level.level.to_uppercase()),
-        Row::Figure(None, counted),
-    ];
-    let mut figure = |key: String, values: Vec<String>| {
-        if !values.is_empty() {
-            out.push(Row::Figure(Some(key), values.join(" · ")));
-        }
-    };
-    if let Some(from) = &level.from {
-        let next = level
-            .next
-            .iter()
-            .map(|(state, p)| format!("{state} {}", percent(*p)));
-        figure(format!("next from {from}"), next.collect());
+    let mut out = vec![Row::Level(level.level.to_uppercase())];
+    match level.accuracy() {
+        Some(share) => out.push(Row::Bar(
+            "right".to_owned(),
+            share,
+            percent(share),
+            Hue::Right,
+        )),
+        None => out.push(Row::Note("no guesses yet".to_owned())),
     }
-    let most = level
-        .most
-        .iter()
-        .map(|(state, count)| format!("{state} {count}"));
-    figure("most".to_owned(), most.collect());
-    let actions = level
-        .actions
-        .iter()
-        .map(|(action, count)| format!("{action} {count}"));
-    figure("actions".to_owned(), actions.collect());
+    out.push(Row::Note(format!(
+        "{} of {} guesses right · {} steps · {} states",
+        level.hit, level.tried, level.steps, level.states
+    )));
+    if let Some(from) = &level.from
+        && !level.next.is_empty()
+    {
+        out.push(Row::Heading(format!("next from {from}")));
+        // Probabilities against the whole, not the largest: 50% is half.
+        out.extend(
+            level
+                .next
+                .iter()
+                .map(|(state, p)| Row::Bar(state.clone(), *p, percent(*p), Hue::Next)),
+        );
+    }
+    if !level.most.is_empty() {
+        out.push(Row::Heading("gone to most".to_owned()));
+        out.extend(bars(&level.most, f64::from, |n| n.to_string(), Hue::Most));
+    }
+    if !level.actions.is_empty() {
+        out.push(Row::Heading("actions".to_owned()));
+        out.extend(bars(
+            &level.actions,
+            f64::from,
+            |n| n.to_string(),
+            Hue::Actions,
+        ));
+    }
     out
+}
+
+/// A bar `share` of `room` cells long, in eighths of a cell.
+fn bar_text(share: f64, room: usize) -> String {
+    const EIGHTHS: [char; 8] = ['▏', '▎', '▍', '▌', '▋', '▊', '▉', '█'];
+    #[allow(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        clippy::cast_precision_loss
+    )]
+    let eighths = (share.clamp(0.0, 1.0) * room as f64 * 8.0).round() as usize;
+    let mut text = "█".repeat(eighths / 8);
+    if !eighths.is_multiple_of(8) {
+        text.push(EIGHTHS[eighths % 8 - 1]);
+    }
+    // Something there, however small, shows.
+    if text.is_empty() && share > 0.0 {
+        text.push('▏');
+    }
+    text
 }
 
 impl Stats {
@@ -101,33 +170,76 @@ impl<A: App> Component<A> for Stats {
         let all: Vec<Row> = pane.stats.iter().flat_map(rows).collect();
         self.top = self.top.min(all.len().saturating_sub(1));
         let total = usize::from(area.width);
+        // The labels' column: as wide as the widest, at most a third.
+        let labels = all
+            .iter()
+            .filter_map(|row| match row {
+                Row::Bar(label, ..) => Some(width(label)),
+                _ => None,
+            })
+            .max()
+            .unwrap_or(0)
+            .min(total / 3);
+        // The values' column: as wide as the widest, right-aligned, so
+        // every bar starts and can end at the same column.
+        let values = all
+            .iter()
+            .filter_map(|row| match row {
+                Row::Bar(_, _, value, _) => Some(width(value)),
+                _ => None,
+            })
+            .max()
+            .unwrap_or(0);
+        let theme = &self.theme;
+        let hue = |hue: Hue| -> Color {
+            match hue {
+                Hue::Right => theme.ok,
+                Hue::Next => theme.focused,
+                Hue::Most => theme.info,
+                Hue::Actions => theme.warning,
+            }
+        };
         let shown = all.iter().skip(self.top).take(usize::from(area.height));
         for (line, row) in shown.enumerate() {
             let y = area.y + cells(line);
-            let (key, value) = match row {
+            match row {
                 Row::Level(name) => {
-                    let style = Theme::coloured(self.theme.focused).add_modifier(Modifier::BOLD);
+                    let style = Theme::coloured(theme.focused).add_modifier(Modifier::BOLD);
                     crate::text::put(buf, area.x, y, fit(name, total), total, style);
-                    continue;
                 }
-                Row::Figure(key, value) => (key.as_deref().unwrap_or_default(), value),
-            };
-            // Indented under its level; the values follow the key, so
-            // what is cut is the end of the list, the least of it.
-            let room = total.saturating_sub(2);
-            let key = fit(key, room);
-            crate::text::put(buf, area.x + 2, y, &key, room, self.theme.dim());
-            let used = if key.is_empty() { 0 } else { width(&key) + 2 };
-            let value = fit(value, room.saturating_sub(used));
-            let x = area.x + 2 + cells(used);
-            crate::text::put(
-                buf,
-                x,
-                y,
-                &value,
-                room.saturating_sub(used),
-                self.theme.plain(),
-            );
+                Row::Heading(text) => {
+                    let room = total.saturating_sub(2);
+                    let style = Theme::coloured(theme.heading).add_modifier(Modifier::BOLD);
+                    crate::text::put(buf, area.x + 2, y, fit(text, room), room, style);
+                }
+                Row::Note(text) => {
+                    let room = total.saturating_sub(4);
+                    crate::text::put(buf, area.x + 4, y, fit(text, room), room, theme.dim());
+                }
+                Row::Bar(label, share, value, colour) => {
+                    // Label, bar, value: the bar takes what is left.
+                    let x0 = area.x + 4;
+                    let room = total.saturating_sub(4);
+                    let label = fit(label, labels.min(room));
+                    crate::text::put(buf, x0, y, &label, room, theme.plain());
+                    let bar_room = room.saturating_sub(labels + 1 + values + 1);
+                    let bar = bar_text(*share, bar_room);
+                    let bar_x = x0 + cells(labels + 1);
+                    // The track the bar runs in, faint, then the bar.
+                    let track = "·".repeat(bar_room);
+                    crate::text::put(buf, bar_x, y, &track, bar_room, theme.dim());
+                    crate::text::put(buf, bar_x, y, &bar, bar_room, Theme::coloured(hue(*colour)));
+                    let value_x = bar_x + cells(bar_room + 1 + values.saturating_sub(width(value)));
+                    crate::text::put(
+                        buf,
+                        value_x,
+                        y,
+                        value,
+                        values,
+                        theme.plain().add_modifier(Modifier::BOLD),
+                    );
+                }
+            }
         }
     }
 
@@ -156,5 +268,43 @@ impl<A: App> Component<A> for Stats {
 
     fn save(&self) -> serde_json::Value {
         serde_json::json!({ "top": self.top })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_bar_is_drawn_in_eighths_and_something_small_still_shows() {
+        assert_eq!(bar_text(1.0, 4), "████");
+        assert_eq!(bar_text(0.5, 4), "██");
+        assert_eq!(bar_text(0.5625, 4), "██▎", "two and two eighths");
+        assert_eq!(bar_text(0.001, 4), "▏");
+        assert_eq!(bar_text(0.0, 4), "");
+        assert_eq!(bar_text(2.0, 3), "███", "never past its room");
+    }
+
+    #[test]
+    fn counts_are_scaled_to_the_largest_and_probabilities_to_the_whole() {
+        let level = LevelStats {
+            level: "nodes".to_owned(),
+            steps: 4,
+            states: 2,
+            tried: 2,
+            hit: 1,
+            from: Some("a".to_owned()),
+            next: vec![("b".to_owned(), 0.25)],
+            most: vec![("a".to_owned(), 4), ("b".to_owned(), 2)],
+            actions: Vec::new(),
+        };
+        let all = rows(&level);
+        assert!(all.contains(&Row::Bar("b".to_owned(), 0.25, "25%".to_owned(), Hue::Next)));
+        assert!(all.contains(&Row::Bar("a".to_owned(), 1.0, "4".to_owned(), Hue::Most)));
+        assert!(all.contains(&Row::Bar("b".to_owned(), 0.5, "2".to_owned(), Hue::Most)));
+        assert!(
+            !all.contains(&Row::Heading("actions".to_owned())),
+            "none taken"
+        );
     }
 }
