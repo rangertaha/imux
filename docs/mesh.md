@@ -1,6 +1,7 @@
 # The mesh: design and threat model
 
-Status: design, before code. The mesh (`imux-mesh`, use cases U3, U6,
+Status: step 1 of the build order below is built (`crates/imux-mesh`);
+the rest is design. The mesh (`imux-mesh`, use cases U3, U6,
 U9) connects imux sessions on many machines over libp2p, so a client on
 one machine can list, read, type into, open and close panes on hundreds
 of others, and an orchestrator (`imux-dag`, an agent) can run work across
@@ -158,6 +159,8 @@ mdns = false
 [peer.laptop]
 id = "12D3KooWLaptop…"
 role = "operator"
+addr = ["/ip4/10.0.0.2/udp/4001/quic-v1"]   # where to call it (step 1: static)
+rate = 20.0                                  # its requests a second; burst = 40
 
 [peer.ci]
 id = "12D3KooWCi…"
@@ -171,7 +174,12 @@ id = "12D3KooWDash…"           # watches only
 
 ## What it adds to the contracts
 
-Nothing new in the core: `imux-mesh` is an extension. It provides
+One thing in the core: a service's call may name a role, at most its own
+(`{"call": {…, "role": "viewer"}}`), and the kernel makes the call with
+the lower of the two. The mesh (an admin) calls the session's methods
+with each peer's role that way, so the session's own check (T4) is the
+one that refuses a viewer's typing, for host methods and extensions'
+alike. Otherwise `imux-mesh` is an extension. It provides
 `mesh.*` (`mesh.peers`, `mesh.nodes`, `mesh.call` with a `node`, and
 `mesh.stream`), and the fleet's selectors reach mesh nodes as they reach
 SSH ones (`node.via = "mesh"`), so `imux-dag` tasks and agents run on
@@ -182,7 +190,11 @@ them unchanged. The reserved `fleet.*` namespace stays the fleet's.
 1. Identity, allow list, roles, audit log, and request-response over
    QUIC between two static peers; `mesh.call` for read-only methods.
    Tested with a hostile peer: not allowed, a viewer typing, replayed and
-   stale requests, a flood.
+   stale requests, a flood. **Built**: with per-peer rate limits from
+   step 2 (the flood test needs them), and roles honoured as configured
+   (an operator peer may type; narrowing it is step 2). Requests travel
+   as Protobuf (`wire.rs`), framed by length, at most 1 MiB (answers
+   32 MiB).
 2. Operator methods, narrowing (`sessions`, `open`), rate limits; pane
    streams.
 3. Kademlia, bootstrap, relays and DCUtR; then mDNS; pnet.

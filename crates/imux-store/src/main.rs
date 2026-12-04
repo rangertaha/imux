@@ -5,7 +5,8 @@
 //! It keeps:
 //!
 //! * **events**: every event of the topics it hears (plans, agents, the
-//!   fleet, panes, clients): the session's history and audit log;
+//!   fleet, the mesh's audit trail, panes, clients): the session's
+//!   history and audit log;
 //! * **runs**: each `imux-dag` run as a graph: `dag_run`, its `dag_task`s,
 //!   `needs` edges between them, `pipe` edges, each task's state;
 //! * **archive**: what panes write, as text, searchable: every plan task's
@@ -29,7 +30,8 @@ use surrealdb::Surreal;
 use surrealdb::engine::local::{Db, SurrealKv};
 
 /// The topics kept.
-const TOPICS: [&str; 8] = [
+const TOPICS: [&str; 9] = [
+    "mesh.audit",
     "metrics.sample",
     "dag.*",
     "agent.*",

@@ -1,0 +1,228 @@
+//! `imux-mesh`: a node of the mesh, as an extension of its session
+//! (manifest `role = "admin"`: it calls the session's methods for its
+//! peers, each call made with the peer's role, so the session refuses
+//! what the peer may not do).
+//!
+//! It provides `mesh.peers` (this node's ID, where it listens, its
+//! peers) and `mesh.call {node, method, params}` (a method of another
+//! node, with at most the caller's role). `imux-mesh id` prints this
+//! machine's peer ID, the key made when there is none.
+
+use std::path::PathBuf;
+use std::process::ExitCode;
+use std::sync::mpsc as std_mpsc;
+use std::time::Duration;
+
+use clap::{Parser, Subcommand};
+use imux_kernel::client::{Session, imux_program};
+use imux_kernel::{FromKernel, Role, ToKernel};
+use imux_mesh::{Ask, Audit, Config, Local, Node, config};
+use serde_json::{Value, json};
+use tokio::sync::{mpsc, oneshot};
+
+/// A node of the imux mesh: sessions on many machines, over libp2p
+#[derive(Debug, Parser)]
+#[command(version, about)]
+struct Cli {
+    #[command(subcommand)]
+    command: Option<Command>,
+    /// The session [default: the one this runs in, else 0]
+    #[arg(short = 't', long = "target")]
+    session: Option<String>,
+    /// The mesh's configuration [default: ~/.config/imux/mesh.toml]
+    #[arg(long)]
+    config: Option<PathBuf>,
+    /// The node's key [default: `$XDG_STATE_HOME/imux/mesh/key`]
+    #[arg(long)]
+    key: Option<PathBuf>,
+    /// The imux program [default: beside this one, else imux on PATH]
+    #[arg(long, env = "IMUX_BIN")]
+    imux: Option<PathBuf>,
+}
+
+#[derive(Debug, Subcommand)]
+enum Command {
+    /// Print this node's peer ID (its key made when there is none), to
+    /// put in other nodes' allow lists
+    Id,
+}
+
+fn key_path(cli: &Cli) -> Result<PathBuf, String> {
+    cli.key
+        .clone()
+        .or_else(|| config::state_dir().map(|dir| dir.join("key")))
+        .ok_or_else(|| "neither XDG_STATE_HOME nor HOME is set".to_owned())
+}
+
+/// A `mesh.call` answered: its number, the answer.
+type Answered = (u64, Result<Value, String>);
+
+/// The session's side: its calls served, the node's calls made.
+struct Extension {
+    session: Session,
+    /// The node, when the mesh is configured.
+    node: Option<mpsc::Sender<Ask>>,
+    /// Why it is off, when it is.
+    off: String,
+    id: String,
+    runtime: tokio::runtime::Runtime,
+    answers: (std_mpsc::Sender<Answered>, std_mpsc::Receiver<Answered>),
+}
+
+impl Extension {
+    fn call(&mut self, id: u64, method: &str, params: &Value, role: Role) -> Result<(), String> {
+        let answer = match method {
+            "mesh.peers" => match &self.node {
+                Some(node) => {
+                    let (reply, answer) = oneshot::channel();
+                    match node.try_send(Ask::Peers { reply }) {
+                        Ok(()) => self
+                            .runtime
+                            .block_on(answer)
+                            .map_err(|_| "the node stopped".to_owned()),
+                        Err(_) => Err("the node is busy or stopped".to_owned()),
+                    }
+                }
+                None => Ok(json!({"id": self.id, "off": self.off, "listening": [], "peers": []})),
+            },
+            "mesh.call" => return self.remote(id, params, role),
+            _ => Err(format!("{method}: not a mesh method")),
+        };
+        self.session.send(&ToKernel::Reply { id, result: answer })
+    }
+
+    /// `mesh.call`: answered when the other node answers.
+    fn remote(&mut self, id: u64, params: &Value, role: Role) -> Result<(), String> {
+        let Some(node) = &self.node else {
+            let off = Err(format!("the mesh is off: {}", self.off));
+            return self.session.send(&ToKernel::Reply { id, result: off });
+        };
+        let text = |key: &str| params.get(key).and_then(Value::as_str).map(str::to_owned);
+        let (Some(to), Some(method)) = (text("node"), text("method")) else {
+            let bad = Err("mesh.call takes {node, method, params?, role?}".to_owned());
+            return self.session.send(&ToKernel::Reply { id, result: bad });
+        };
+        let asked = match text("role").map(|role| role.parse::<Role>()) {
+            Some(Err(err)) => {
+                return self.session.send(&ToKernel::Reply {
+                    id,
+                    result: Err(err),
+                });
+            }
+            Some(Ok(asked)) => asked.min(role),
+            None => role,
+        };
+        let (reply, answer) = oneshot::channel();
+        let ask = Ask::Call {
+            node: to,
+            method,
+            params: params.get("params").cloned().unwrap_or_else(|| json!({})),
+            role: Some(asked),
+            reply,
+        };
+        let node = node.clone();
+        let answers = self.answers.0.clone();
+        self.runtime.spawn(async move {
+            let result = match node.send(ask).await {
+                Ok(()) => answer
+                    .await
+                    .unwrap_or_else(|_| Err("the node stopped".to_owned())),
+                Err(_) => Err("the node stopped".to_owned()),
+            };
+            let _ = answers.send((id, result));
+        });
+        Ok(())
+    }
+
+    fn serve(&mut self, mut local: mpsc::Receiver<Local>) -> Result<(), String> {
+        self.session.send(&ToKernel::Provide {
+            methods: vec!["mesh.peers".to_owned(), "mesh.call".to_owned()],
+        })?;
+        loop {
+            // Peers' calls, made of the session with their roles.
+            while let Ok(asked) = local.try_recv() {
+                match asked {
+                    Local::Call {
+                        method,
+                        params,
+                        role,
+                        reply,
+                    } => {
+                        let _ = reply.send(self.session.call_as(&method, params, Some(role)));
+                    }
+                    Local::Audited(entry) => self.session.publish("mesh.audit", entry)?,
+                }
+            }
+            while let Ok((id, result)) = self.answers.1.try_recv() {
+                self.session.send(&ToKernel::Reply { id, result })?;
+            }
+            match self.session.next(Duration::from_millis(20)) {
+                Some(FromKernel::Call {
+                    id,
+                    method,
+                    params,
+                    role,
+                }) => self.call(id, &method, &params, role)?,
+                None if self.session.gone() => return Err("the session ended".to_owned()),
+                _ => {}
+            }
+        }
+    }
+}
+
+fn run(cli: &Cli) -> Result<(), String> {
+    let key = config::key(&key_path(cli)?)?;
+    let id = key.public().to_peer_id().to_string();
+    if matches!(cli.command, Some(Command::Id)) {
+        println!("{id}");
+        return Ok(());
+    }
+    let path = cli
+        .config
+        .clone()
+        .or_else(config::default_path)
+        .ok_or_else(|| "neither XDG_CONFIG_HOME nor HOME is set".to_owned())?;
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()
+        .map_err(|err| err.to_string())?;
+    let (to_session, local) = mpsc::channel(256);
+    let (node, off) = match Config::load(&path)? {
+        Some(config) => {
+            let audit = Audit::open(imux_mesh::node::audit_path().as_deref())?;
+            let started = runtime.block_on(Node::start(config, key, to_session, audit))?;
+            for addr in &started.listening {
+                eprintln!("imux-mesh: {id} listening on {addr}");
+            }
+            (Some(started.asks), String::new())
+        }
+        None => (None, format!("no {}", path.display())),
+    };
+    let imux = imux_program(cli.imux.clone());
+    let target = cli
+        .session
+        .clone()
+        .or_else(|| std::env::var("IMUX_SESSION").ok());
+    let session = Session::join(&imux, target.as_deref(), "mesh", &[])?;
+    Extension {
+        session,
+        node,
+        off,
+        id,
+        runtime,
+        answers: std_mpsc::channel(),
+    }
+    .serve(local)
+}
+
+fn main() -> ExitCode {
+    let cli = Cli::parse();
+    match run(&cli) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(err) => {
+            eprintln!("imux-mesh: {err}");
+            ExitCode::FAILURE
+        }
+    }
+}

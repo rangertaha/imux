@@ -1,0 +1,441 @@
+//! A node: the swarm (QUIC, and TCP with Noise and Yamux), the allow
+//! list that closes a stranger's connection before it says anything,
+//! the guard each request passes, and the session's methods called for
+//! the peers it lets through.
+
+use std::collections::HashMap;
+use std::fs::File;
+use std::io::Write as _;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use futures::StreamExt as _;
+use futures::stream::FuturesUnordered;
+use imux_kernel::Role;
+use libp2p::identity::Keypair;
+use libp2p::request_response::{self, OutboundRequestId, ProtocolSupport, ResponseChannel};
+use libp2p::swarm::{NetworkBehaviour, SwarmEvent};
+use libp2p::{Multiaddr, PeerId, Swarm, allow_block_list, connection_limits, noise, tcp, yamux};
+use serde_json::{Value, json};
+use tokio::sync::{mpsc, oneshot};
+
+use crate::config::Config;
+use crate::guard::Guard;
+use crate::wire::{self, Codec, Request, Response};
+
+/// An answer: the method's, or why there is none.
+pub type Answer = Result<Value, String>;
+
+/// What the node is asked, from the session it runs in.
+#[derive(Debug)]
+pub enum Ask {
+    /// Call `method` on node `node` (a peer's name or ID).
+    Call {
+        /// The node.
+        node: String,
+        /// The method.
+        method: String,
+        /// Its parameters.
+        params: Value,
+        /// The role to call with there, at most this node's own there.
+        role: Option<Role>,
+        /// Where the answer goes.
+        reply: oneshot::Sender<Answer>,
+    },
+    /// Send a request as it is (tests: a hostile peer's).
+    #[doc(hidden)]
+    Raw {
+        /// The node.
+        node: String,
+        /// The request.
+        request: Request,
+        /// Where the answer goes.
+        reply: oneshot::Sender<Answer>,
+    },
+    /// The peers, and which are connected.
+    Peers {
+        /// Where the answer goes.
+        reply: oneshot::Sender<Value>,
+    },
+}
+
+/// What the node asks of the session it runs in.
+#[derive(Debug)]
+pub enum Local {
+    /// Call `method` with `role`, for a peer.
+    Call {
+        /// The method.
+        method: String,
+        /// Its parameters.
+        params: Value,
+        /// The peer's role.
+        role: Role,
+        /// Where the answer goes.
+        reply: oneshot::Sender<Answer>,
+    },
+    /// A request answered, for the audit trail (`mesh.audit`).
+    Audited(Value),
+}
+
+/// The audit log: a JSON line for each request answered (who, what
+/// method, what pane, how it went; never what was typed or read).
+#[derive(Debug)]
+pub struct Audit {
+    file: Option<File>,
+}
+
+impl Audit {
+    /// The log at `path`, appended to (made only its owner may read);
+    /// none, nothing is written.
+    pub fn open(path: Option<&Path>) -> Result<Self, String> {
+        let Some(path) = path else {
+            return Ok(Self { file: None });
+        };
+        if let Some(dir) = path.parent() {
+            std::fs::create_dir_all(dir).map_err(|err| format!("{}: {err}", dir.display()))?;
+        }
+        let mut options = std::fs::OpenOptions::new();
+        options.append(true).create(true);
+        #[cfg(unix)]
+        std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+        let file = options
+            .open(path)
+            .map_err(|err| format!("{}: {err}", path.display()))?;
+        Ok(Self { file: Some(file) })
+    }
+
+    fn write(&mut self, entry: &Value) {
+        if let Some(file) = &mut self.file {
+            // The log is not worth stopping for: a full disk shows here.
+            if let Err(err) = writeln!(file, "{entry}") {
+                eprintln!("imux-mesh: the audit log: {err}");
+            }
+        }
+    }
+}
+
+#[derive(NetworkBehaviour)]
+struct Behaviour {
+    /// Peers not on the allow list: their connections closed at once.
+    allowed: allow_block_list::Behaviour<allow_block_list::AllowedPeers>,
+    limits: connection_limits::Behaviour,
+    calls: request_response::Behaviour<Codec>,
+}
+
+/// Milliseconds since the Unix epoch.
+#[must_use]
+pub fn now_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |since| {
+            u64::try_from(since.as_millis()).unwrap_or(u64::MAX)
+        })
+}
+
+/// A request for `method`: a fresh ID, made now.
+#[must_use]
+pub fn request(method: &str, params: &Value, role: Option<Role>) -> Request {
+    Request {
+        id: rand::random::<[u8; 16]>().to_vec(),
+        at_ms: now_ms(),
+        method: method.to_owned(),
+        params: params.to_string(),
+        role: role.map(|role| role.name().to_owned()).unwrap_or_default(),
+    }
+}
+
+/// An answer being made by the session, for a peer.
+type Answering =
+    std::pin::Pin<Box<dyn Future<Output = (Answer, ResponseChannel<Response>, Value)> + Send>>;
+
+/// A node, running.
+pub struct Node {
+    swarm: Swarm<Behaviour>,
+    config: Config,
+    guard: Guard,
+    local: mpsc::Sender<Local>,
+    audit: Audit,
+    waiting: HashMap<OutboundRequestId, oneshot::Sender<Answer>>,
+    answering: FuturesUnordered<Answering>,
+}
+
+/// What [`Node::start`] gives: where to ask it, where it listens.
+#[derive(Debug)]
+pub struct Started {
+    /// Where to ask it.
+    pub asks: mpsc::Sender<Ask>,
+    /// Its peer ID.
+    pub id: PeerId,
+    /// Where it listens.
+    pub listening: Vec<Multiaddr>,
+}
+
+impl Node {
+    /// Starts a node of `config` with `key`, on the current Tokio
+    /// runtime: it runs until every [`Started::asks`] is dropped. The
+    /// session's methods are asked of `local`.
+    pub async fn start(
+        config: Config,
+        key: Keypair,
+        local: mpsc::Sender<Local>,
+        audit: Audit,
+    ) -> Result<Started, String> {
+        let mut swarm = libp2p::SwarmBuilder::with_existing_identity(key)
+            .with_tokio()
+            .with_tcp(
+                tcp::Config::default(),
+                noise::Config::new,
+                yamux::Config::default,
+            )
+            .map_err(|err| format!("tcp: {err}"))?
+            .with_quic()
+            .with_behaviour(|_| Behaviour {
+                allowed: allow_block_list::Behaviour::default(),
+                limits: connection_limits::Behaviour::new(
+                    connection_limits::ConnectionLimits::default()
+                        .with_max_pending_incoming(Some(32))
+                        .with_max_established(Some(512))
+                        .with_max_established_per_peer(Some(4)),
+                ),
+                calls: request_response::Behaviour::with_codec(
+                    Codec,
+                    [(wire::PROTOCOL, ProtocolSupport::Full)],
+                    request_response::Config::default()
+                        .with_request_timeout(Duration::from_secs(30))
+                        .with_max_concurrent_streams(64),
+                ),
+            })
+            .map_err(|err| format!("the swarm: {err}"))?
+            .with_swarm_config(|swarm| swarm.with_idle_connection_timeout(Duration::from_secs(60)))
+            .build();
+        for peer in config.peers.values() {
+            swarm.behaviour_mut().allowed.allow_peer(peer.id);
+            for addr in &peer.addrs {
+                swarm.add_peer_address(peer.id, addr.clone());
+            }
+        }
+        for addr in &config.listen {
+            swarm
+                .listen_on(addr.clone())
+                .map_err(|err| format!("listen {addr}: {err}"))?;
+        }
+        // Where it listens (a port of 0 is chosen now): known before
+        // anyone is told.
+        let mut listening = Vec::new();
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        while listening.len() < config.listen.len() {
+            match tokio::time::timeout_at(deadline, swarm.select_next_some()).await {
+                Ok(SwarmEvent::NewListenAddr { address, .. }) => listening.push(address),
+                Ok(SwarmEvent::ListenerError { error, .. }) => return Err(error.to_string()),
+                Ok(_) => {}
+                Err(_) => return Err("no address to listen on came up".to_owned()),
+            }
+        }
+        let id = *swarm.local_peer_id();
+        let (asks, asked) = mpsc::channel(256);
+        let node = Self {
+            swarm,
+            guard: Guard::new(&config),
+            config,
+            local,
+            audit,
+            waiting: HashMap::new(),
+            answering: FuturesUnordered::new(),
+        };
+        tokio::spawn(node.run(asked));
+        Ok(Started {
+            asks,
+            id,
+            listening,
+        })
+    }
+
+    async fn run(mut self, mut asked: mpsc::Receiver<Ask>) {
+        loop {
+            tokio::select! {
+                event = self.swarm.select_next_some() => self.event(event),
+                ask = asked.recv() => match ask {
+                    Some(ask) => self.ask(ask),
+                    None => return,
+                },
+                Some((answer, channel, mut entry)) = self.answering.next(),
+                    if !self.answering.is_empty() =>
+                {
+                    let response = match answer {
+                        Ok(value) => {
+                            entry["status"] = "ok".into();
+                            Response { ok: true, result: value.to_string() }
+                        }
+                        Err(why) => {
+                            entry["status"] = format!("failed: {why}").into();
+                            Response { ok: false, result: why }
+                        }
+                    };
+                    self.audited(entry);
+                    // The peer gone: its answer has nowhere to go.
+                    let _ = self.swarm.behaviour_mut().calls.send_response(channel, response);
+                }
+            }
+        }
+    }
+
+    fn audited(&mut self, entry: Value) {
+        self.audit.write(&entry);
+        let _ = self.local.try_send(Local::Audited(entry));
+    }
+
+    fn ask(&mut self, ask: Ask) {
+        match ask {
+            Ask::Call {
+                node,
+                method,
+                params,
+                role,
+                reply,
+            } => self.send(&node, request(&method, &params, role), reply),
+            Ask::Raw {
+                node,
+                request,
+                reply,
+            } => self.send(&node, request, reply),
+            Ask::Peers { reply } => {
+                let peers: Vec<Value> = self
+                    .config
+                    .peers
+                    .iter()
+                    .map(|(name, peer)| {
+                        json!({
+                            "peer": name,
+                            "id": peer.id.to_string(),
+                            "role": peer.role.name(),
+                            "addrs": peer.addrs.iter().map(ToString::to_string).collect::<Vec<_>>(),
+                            "connected": self.swarm.is_connected(&peer.id),
+                        })
+                    })
+                    .collect();
+                let _ = reply.send(json!({
+                    "id": self.swarm.local_peer_id().to_string(),
+                    "listening": self.swarm.listeners().map(ToString::to_string).collect::<Vec<_>>(),
+                    "peers": peers,
+                }));
+            }
+        }
+    }
+
+    /// Sends `request` to `node`, its answer to `reply`.
+    fn send(&mut self, node: &str, request: Request, reply: oneshot::Sender<Answer>) {
+        let Some((_, peer)) = self.config.peer(node) else {
+            let _ = reply.send(Err(format!("{node}: no such peer in mesh.toml")));
+            return;
+        };
+        let id = self
+            .swarm
+            .behaviour_mut()
+            .calls
+            .send_request(&peer.id, request);
+        self.waiting.insert(id, reply);
+    }
+
+    fn event(&mut self, event: SwarmEvent<BehaviourEvent>) {
+        let SwarmEvent::Behaviour(BehaviourEvent::Calls(event)) = event else {
+            return;
+        };
+        match event {
+            request_response::Event::Message {
+                peer,
+                message:
+                    request_response::Message::Request {
+                        request, channel, ..
+                    },
+                ..
+            } => self.request(peer, &request, channel),
+            request_response::Event::Message {
+                message:
+                    request_response::Message::Response {
+                        request_id,
+                        response,
+                    },
+                ..
+            } => {
+                if let Some(reply) = self.waiting.remove(&request_id) {
+                    let answer = if response.ok {
+                        serde_json::from_str(&response.result)
+                            .map_err(|err| format!("the answer: {err}"))
+                    } else {
+                        Err(response.result)
+                    };
+                    let _ = reply.send(answer);
+                }
+            }
+            request_response::Event::OutboundFailure {
+                peer,
+                request_id,
+                error,
+                ..
+            } => {
+                if let Some(reply) = self.waiting.remove(&request_id) {
+                    let name = self.config.name_of(&peer).unwrap_or("the peer");
+                    let _ = reply.send(Err(format!("{name}: {error}")));
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// A peer's request: checked, then made of the session.
+    fn request(&mut self, peer: PeerId, request: &Request, channel: ResponseChannel<Response>) {
+        let params: Value = serde_json::from_str(&request.params).unwrap_or(Value::Null);
+        let mut entry = json!({
+            "at_ms": now_ms(),
+            "peer": self.guard.name(&peer).unwrap_or("?"),
+            "id": peer.to_string(),
+            "method": request.method,
+            "pane": params.get("pane").cloned().unwrap_or(Value::Null),
+        });
+        let lets = self.guard.check(&peer, request, now_ms()).and_then(|lets| {
+            if request.params.is_empty() || params.is_object() {
+                Ok(lets)
+            } else {
+                Err("parameters are a JSON object".to_owned())
+            }
+        });
+        let lets = match lets {
+            Ok(lets) => lets,
+            Err(why) => {
+                entry["status"] = format!("refused: {why}").into();
+                self.audited(entry);
+                let _ = self.swarm.behaviour_mut().calls.send_response(
+                    channel,
+                    Response {
+                        ok: false,
+                        result: why,
+                    },
+                );
+                return;
+            }
+        };
+        entry["role"] = lets.role.name().into();
+        let (reply, answer) = oneshot::channel();
+        let asked = self.local.try_send(Local::Call {
+            method: request.method.clone(),
+            params: if params.is_null() { json!({}) } else { params },
+            role: lets.role,
+            reply,
+        });
+        self.answering.push(Box::pin(async move {
+            let answer = match asked {
+                Ok(()) => answer
+                    .await
+                    .unwrap_or_else(|_| Err("the session is gone".to_owned())),
+                Err(_) => Err("busy: too many requests waiting".to_owned()),
+            };
+            (answer, channel, entry)
+        }));
+    }
+}
+
+/// The audit log's usual place: `audit.log` in the mesh's state folder.
+#[must_use]
+pub fn audit_path() -> Option<PathBuf> {
+    crate::config::state_dir().map(|dir| dir.join("audit.log"))
+}

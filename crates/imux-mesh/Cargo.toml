@@ -1,0 +1,31 @@
+[package]
+name = "imux-mesh"
+description = "imux sessions on many machines, over libp2p: peers allowed by key, roles checked by the node that owns the panes, every request audited"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[[bin]]
+name = "imux-mesh"
+path = "src/main.rs"
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+clap.workspace = true
+toml.workspace = true
+imux-kernel.workspace = true
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time"] }
+# The mesh: QUIC, and TCP with Noise and Yamux where UDP is blocked;
+# requests and answers over request-response.
+libp2p = { version = "0.57.1", default-features = false, features = ["tokio", "quic", "tcp", "noise", "yamux", "request-response", "macros", "ed25519"] }
+futures = "0.3"
+# The wire: messages as Protobuf (docs/mesh.md), declared in Rust.
+prost = "0.14"
+rand = "0.9"
+
+[lints]
+workspace = true

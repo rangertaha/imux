@@ -373,6 +373,50 @@ local `ssh`, not the server: set what the server needs in its command.) The meth
 `fleet.attach`, `fleet.run`, `fleet.result`, `fleet.reload`; a finished
 run is published as `fleet.run.done`.
 
+## Mesh: imux-mesh
+
+Sessions on other machines, reached over libp2p instead of SSH: QUIC (or
+TCP with Noise and Yamux), encrypted and authenticated by each node's key.
+The design and threat model come first: [docs/mesh.md](docs/mesh.md).
+This is its first step: static peers, calls both ways.
+
+```sh
+imux-mesh id          # this machine's peer ID (its key made, mode 0600)
+```
+
+```toml
+# ~/.config/imux/mesh.toml: none, and the mesh is off
+listen = ["/ip4/0.0.0.0/udp/4001/quic-v1"]
+
+[peer.laptop]                       # may type here
+id = "12D3KooW…"
+role = "operator"
+addr = ["/ip4/10.0.0.2/udp/4001/quic-v1"]
+
+[peer.dash]                         # watches only (the default role)
+id = "12D3KooW…"
+rate = 5.0                          # requests a second (default 20)
+```
+
+```toml
+# ~/.config/imux/extensions/mesh.toml
+command = ["imux-mesh"]
+role = "admin"
+```
+
+Then `imux call mesh.call '{"node":"laptop","method":"pane.list"}'`
+calls a method of that node's session. What a peer may do is decided by
+the node that owns the panes: a connection from a peer not in its
+`mesh.toml` is closed before it says anything; each call is made with
+the peer's role (at most the caller's, too), so the session refuses a
+viewer's typing just as it refuses a viewer service's; stale (over 30 s)
+and replayed requests are refused, each peer held to its rate, and no
+node calls a third for a peer. Every request answered is written to
+`$XDG_STATE_HOME/imux/mesh/audit.log` and published as `mesh.audit`
+(which `imux-store` keeps): who, which method, which pane, how it went,
+never what was typed or read. `mesh.peers` lists this node's ID, where
+it listens and its peers.
+
 ## Agents: imux-agents
 
 `imux-agents` (`crates/imux-agents`) runs AI agent CLIs in panes, each in

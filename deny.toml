@@ -5,6 +5,9 @@ all-features = true
 
 [advisories]
 ignore = [
+  { id = "RUSTSEC-2023-0071", reason = "rsa, through SurrealDB's jsonwebtoken (imux-store): no fixed 0.9; the store signs no RSA tokens, it is embedded and never served" },
+  { id = "RUSTSEC-2026-0387", reason = "crypto-bigint 0.5, through SurrealDB's jsonwebtoken (p256, p384) in imux-store: no ECDSA tokens are made or checked there" },
+  { id = "RUSTSEC-2026-0620", reason = "curve25519-dalek 4.1's AVX-512 backend is used only by nightly builds; imux is built on stable (the mesh's keys, SurrealDB's jsonwebtoken)" },
   { id = "RUSTSEC-2026-0543", reason = "chrono is unmaintained, not vulnerable; ctm and imux only format local timestamps with it. Move to jiff when convenient" },
 ]
 
