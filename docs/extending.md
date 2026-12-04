@@ -182,6 +182,28 @@ A pipeline connects its readers before its producers start: open the
 panes with `gate` (and `split` for stdout and stderr apart), connect,
 wait until `pane.streams` shows the gates read, then write to each gate.
 
+## Publish and subscribe from a shell
+
+Any program, in a pane or outside, publishes and subscribes to topics
+of its own with two commands, without writing a service:
+
+```console
+$ imux sub chat.*                     # prints each message as it comes
+$ imux pub chat.room hello            # from any pane: its own session
+$ make 2>&1 | imux pub build.log      # each line of stdin, a message
+$ imux pub --json build.done '{"ok":true,"secs":42}'
+$ imux sub --json 'build.*'           # {"topic":"build.done","data":{...}}
+$ imux sub -n 1 build.done && notify-send built   # wait for one
+```
+
+`imux sub` prints each message's text (JSON compact when it is not
+text); `--topic` puts the topic and a space before it, `--json` prints
+`{"topic","data"}` lines; `-n N` stops after N. A topic is words with
+dots between them; a pattern ends in `*`. The session's own topics
+(`session.`, `client.`, `pane.`, `kernel.`) can be subscribed to, but
+not published. The messages are the kernel's events, so services and
+extensions see them too, and they reach them as they reach `imux sub`.
+
 ## Feed panes
 
 An extension draws a pane of its own with a **feed pane**:

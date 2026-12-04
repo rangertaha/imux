@@ -184,6 +184,120 @@ pub(crate) fn service(socket: &Path, name: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// Joins the kernel of the session at `socket` as a short-lived service
+/// named `name`: the connection, the kernel's welcome read.
+fn join(socket: &Path, name: &str) -> Result<crate::transport::Stream, String> {
+    let stream = connect(socket).map_err(|err| format!("no session answers: {err}"))?;
+    let mut stream = stream;
+    proto::send_request(
+        &mut stream,
+        &Request::Service {
+            name: name.to_owned(),
+            token: std::env::var("IMUX_EXTENSION_TOKEN").ok(),
+        },
+    )
+    .map_err(|err| err.to_string())?;
+    Ok(stream)
+}
+
+/// Publishes each of `messages` under `topic` to the session at
+/// `socket`, for whatever subscribes to it (`imux subscribe`, a
+/// service, an extension). Refused: why.
+pub(crate) fn publish(
+    socket: &Path,
+    topic: &str,
+    messages: impl Iterator<Item = serde_json::Value>,
+) -> Result<(), String> {
+    let stream = join(socket, "imux-publish")?;
+    let mut writer = io::BufWriter::new(stream.try_clone().map_err(|err| err.to_string())?);
+    for data in messages {
+        let message = imux_kernel::ToKernel::Publish {
+            topic: topic.to_owned(),
+            data,
+        };
+        imux_kernel::wire::write(&mut writer, &message).map_err(|err| err.to_string())?;
+    }
+    writer.flush().map_err(|err| err.to_string())?;
+    let _ = writer.get_ref().shutdown(std::net::Shutdown::Write);
+    // What the kernel said back, to its end: a refusal is an error.
+    let mut reader = io::BufReader::new(stream);
+    while let Ok(Some(said)) = imux_kernel::wire::read_from_kernel(&mut reader) {
+        if let imux_kernel::FromKernel::Refused { message } = said {
+            return Err(message);
+        }
+    }
+    Ok(())
+}
+
+/// How `imux subscribe` prints what it receives.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Printed {
+    /// Each message's data alone: text as it is, any other JSON compact.
+    Data,
+    /// The topic, a space, the data.
+    Topic,
+    /// `{"topic": …, "data": …}`, a line each.
+    Json,
+}
+
+/// One message received, as `printed` prints it.
+pub(crate) fn printed(printed: Printed, topic: &str, data: &serde_json::Value) -> String {
+    let data_text = || match data {
+        serde_json::Value::String(text) => text.clone(),
+        other => other.to_string(),
+    };
+    match printed {
+        Printed::Data => data_text(),
+        Printed::Topic => format!("{topic} {}", data_text()),
+        Printed::Json => serde_json::json!({ "topic": topic, "data": data }).to_string(),
+    }
+}
+
+/// Subscribes to `topics` (`chat`, `build.*`, `*`) in the session at
+/// `socket`, printing each message as it comes, until the session ends
+/// or `count` have come.
+pub(crate) fn subscribe(
+    socket: &Path,
+    topics: &[String],
+    how: Printed,
+    count: Option<usize>,
+) -> Result<(), String> {
+    let stream = join(socket, "imux-subscribe")?;
+    let mut writer = stream.try_clone().map_err(|err| err.to_string())?;
+    imux_kernel::wire::write(
+        &mut writer,
+        &imux_kernel::ToKernel::Subscribe {
+            topics: topics.to_vec(),
+        },
+    )
+    .map_err(|err| err.to_string())?;
+    if count == Some(0) {
+        return Ok(());
+    }
+    let mut reader = io::BufReader::new(stream);
+    let mut out = io::stdout().lock();
+    let mut seen = 0;
+    while let Ok(Some(said)) = imux_kernel::wire::read_from_kernel(&mut reader) {
+        match said {
+            imux_kernel::FromKernel::Event { topic, data } => {
+                if writeln!(out, "{}", printed(how, &topic, &data))
+                    .and_then(|()| out.flush())
+                    .is_err()
+                {
+                    break;
+                }
+                seen += 1;
+                if count.is_some_and(|count| seen >= count) {
+                    break;
+                }
+            }
+            imux_kernel::FromKernel::Refused { message } => return Err(message),
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
 /// Sends what stdin reads to `stream` as it arrives, until either ends.
 fn copy_in(stream: &mut impl Write) {
     let mut input = io::stdin().lock();

@@ -167,6 +167,48 @@ fn keys_and_text_reach_a_pane_and_its_screen_is_read() {
     });
 }
 
+#[test]
+fn messages_published_from_a_pane_reach_a_subscriber() {
+    let session = Session::start("pubsub");
+    let file = session.dir.join("chat");
+    let mut subscriber = session
+        .command(&["subscribe", "-t", "pubsub", "--topic", "-n", "2", "chat.*"])
+        .stdin(Stdio::null())
+        .stdout(std::fs::File::create(&file).unwrap())
+        .spawn()
+        .unwrap();
+    wait_for("the subscriber", || {
+        session.call("kernel.services", "{}")["services"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|service| service["topics"].to_string().contains("chat.*"))
+    });
+    // A program in a pane publishes: the pane's session is its own.
+    let imux = env!("CARGO_BIN_EXE_imux");
+    let out = session.imux(&[
+        "send-keys",
+        "-t",
+        "pubsub",
+        &format!("{imux} pub chat.room hello from a pane"),
+        "Enter",
+    ]);
+    assert!(out.status.success());
+    wait_for("the pane's message", || read(&file).contains("hello"));
+    let out = session.imux(&["pub", "-t", "pubsub", "--json", "chat.room", r#"{"n":7}"#]);
+    assert!(out.status.success(), "{out:?}");
+    assert!(subscriber.wait().unwrap().success(), "two came: it ends");
+    assert_eq!(
+        read(&file),
+        "chat.room hello from a pane\nchat.room {\"n\":7}\n"
+    );
+    let out = session.imux(&["pub", "-t", "pubsub", "pane.opened", "x"]);
+    assert!(
+        !out.status.success(),
+        "the session's own topics are its own"
+    );
+}
+
 /// A service through `imux service`: it says `lines`, then reads what the
 /// kernel says for a moment.
 fn service_says(session: &Session, lines: &[&str]) -> Vec<serde_json::Value> {
