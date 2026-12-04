@@ -1,0 +1,12 @@
+<!-- Diagrams: ```mermaid blocks drawn by Mermaid, in the page's colours. -->
+<script type="module">
+  import mermaid from "https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.esm.min.mjs";
+  for (const code of document.querySelectorAll("pre > code.language-mermaid")) {
+    const diagram = document.createElement("pre");
+    diagram.className = "mermaid";
+    diagram.textContent = code.textContent;
+    code.parentElement.replaceWith(diagram);
+  }
+  mermaid.initialize({ startOnLoad: false, theme: "neutral" });
+  await mermaid.run();
+</script>
