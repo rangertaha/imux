@@ -220,6 +220,8 @@ Every terminal pane has named streams that programs outside connect to:
 | `input`     | bytes for the program, as if typed (write)                 |
 | `events`    | JSON lines: `{"event":"title","title":…}`, `bell`, `exit` (read) |
 | any other   | a channel of the pane's own: each program connected to it reads what the others write |
+| `stdout`, `stderr` | a split pane's program's stdout and stderr apart (read) |
+| `gate`      | a gated pane waits until something is written to it    |
 
 ```console
 $ imux stream -t dev -p 2 output | tee build.log      # follow a pane's output
@@ -228,6 +230,14 @@ $ imux stream -t dev -p 2 events                       # its title, bell, exit
 $ imux stream -t dev -p 2 notes                        # a channel: talk to others on it
 $ imux streams -t dev -p 2                             # which streams are being read
 ```
+
+A channel's connection reads until the pane closes, after its own
+writing ends; `--send` only writes and ends with its input. A pane opened
+with `split` (`pane.open {"split": true}`) runs its program with stdout
+and stderr on pipes, both shown in the pane (stderr in red) and each its
+own stream; one opened with `gate` starts its program only once its
+`gate` stream is written to, so whatever reads its streams connects
+first. `hold` keeps a pane when its program ends, showing its exit code.
 
 Any language can connect: open the session's socket (`$IMUX`, or
 `$XDG_RUNTIME_DIR/imux/NAME.sock`), send one frame (a byte `1`, the
@@ -331,7 +341,11 @@ $ cargo build --workspace     # toolchain pinned in rust-toolchain.toml
 $ cargo test --workspace
 ```
 
-GPL-3.0-or-later.
+Licensed under either of [Apache License, Version 2.0](LICENSE-APACHE) or
+[MIT license](LICENSE-MIT) at your option. Unless you explicitly state
+otherwise, any contribution intentionally submitted for inclusion in imux,
+as defined in the Apache-2.0 license, shall be dual licensed as above,
+without any additional terms or conditions.
 
 ## AI agents (MCP)
 

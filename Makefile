@@ -11,6 +11,8 @@ SESSION ?= dev
 ARGS    ?=
 
 BIN     := target/release/imux
+# Every program imux ships: the core and its extensions.
+PROGRAMS := imux imux-dag
 
 .DEFAULT_GOAL := help
 .PHONY: help build release example examples-list run attach ls test test-imux clippy fmt fmt-check bench \
@@ -30,8 +32,8 @@ help: ## Show this help
 build: ## Build a debug binary
 	$(CARGO) build -p imux
 
-release: ## Build an optimized binary at target/release/imux
-	$(CARGO) build -p imux --release
+release: ## Build optimized binaries of every program in target/release
+	$(CARGO) build --release $(addprefix -p ,$(PROGRAMS))
 
 example: ## Run a ctm example (NAME=tutorial-1; see make examples-list)
 	$(CARGO) run -q --example $(or $(NAME),tutorial-1)
@@ -81,12 +83,13 @@ bench: release ## Throughput and load benchmarks (needs python3 and tmux)
 
 ##@ Install
 
-install: release ## Install imux to BINDIR (default ~/.local/bin)
-	install -Dm755 $(BIN) $(BINDIR)/imux
-	@echo "installed $(BINDIR)/imux"
+install: release ## Install every program to BINDIR (default ~/.local/bin)
+	@for program in $(PROGRAMS); do \
+		install -Dm755 target/release/$$program $(BINDIR)/$$program && echo "installed $(BINDIR)/$$program"; \
+	done
 
-uninstall: ## Remove imux from BINDIR
-	rm -f $(BINDIR)/imux
+uninstall: ## Remove every program from BINDIR
+	rm -f $(addprefix $(BINDIR)/,$(PROGRAMS))
 
 examples: ## Copy the example Rune scripts to ~/.config/imux (keeps existing files)
 	mkdir -p $(CONFIG)/plugins
