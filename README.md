@@ -815,7 +815,8 @@ out is the only one running.
 The site in `docs/` (GitHub Pages) compares imux with tmux, zellij and GNU
 screen side by side: [docs/comparison.md](docs/comparison.md). Extensions'
 contracts: [docs/extending.md](docs/extending.md). The libp2p mesh, its
-design and threat model before its code: [docs/mesh.md](docs/mesh.md).
+design and threat model before its code: [docs/mesh.md](docs/mesh.md). The fleet's PKI
+(certificates from a CA on a YubiKey) is designed in [docs/pki.md](docs/pki.md).
 
 ## Development
 
