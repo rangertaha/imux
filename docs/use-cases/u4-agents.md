@@ -36,5 +36,13 @@ time_budget = "30m"
 when = "kubectl apply"
 ```
 
+<div class="cast" data-src="../casts/agents.cast"></div>
+
+Two agents spawned and answered through the API an orchestrator uses
+(here typed; through MCP, the same calls). The agent CLI is a stand-in,
+a shell script that asks as agent CLIs ask, so the recording runs
+unattended: the edit's question is answered, the `git push` one is
+refused to anyone but a person, and the bar counts them.
+
 Read more: [README: Agents](https://github.com/rangertaha/imux#agents-imux-agents),
 [README: AI agents (MCP)](https://github.com/rangertaha/imux#ai-agents-mcp).

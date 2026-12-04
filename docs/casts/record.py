@@ -192,12 +192,55 @@ def fleet_setup(env, work):
     return cleanup
 
 
+STAND_IN = """#!/bin/sh
+# A stand-in agent CLI, so the recording runs unattended: it says what it
+# would do, asks as an agent CLI asks, and acts on the answer.
+echo "stand-in agent: $1"
+sleep 1; echo "reading src/parser.rs"; sleep 1
+case "$1" in
+  *ship*) question="Run git push origin main?" ;;
+  *) question="Apply the edit to src/parser.rs?" ;;
+esac
+printf '%s\\n> 1. Yes\\n  2. No\\n' "$question"
+read -r answer
+echo "answer $answer: done"
+sleep 2
+"""
+
+
+def agents():
+    def call(line, pause):
+        type_line(line, pause)
+        # A new agent's pane takes the focus: back to the shell, at the left.
+        keys("M-h", "M-h", pause=0.4)
+    call("imux call agent.spawn '{\"cli\":\"stand-in\",\"name\":\"refactor\",\"prompt\":\"rename the parser\"}'", 1.0)
+    call("imux call agent.spawn '{\"cli\":\"stand-in\",\"name\":\"release\",\"prompt\":\"ship it\"}'", 4.0)
+    call("imux call agent.answer '{\"agent\":\"refactor\",\"text\":\"1\"}'", 3.0)
+    call("imux call agent.answer '{\"agent\":\"release\",\"text\":\"1\"}'", 3.0)
+
+
+def agents_setup(env, work):
+    """imux-agents, with a stand-in agent CLI as its profile."""
+    cfg = f"{env['XDG_CONFIG_HOME']}/imux"
+    os.makedirs(f"{cfg}/extensions", exist_ok=True)
+    stand_in = os.path.join(work, "stand-in")
+    with open(stand_in, "w") as script:
+        script.write(STAND_IN)
+    os.chmod(stand_in, 0o755)
+    with open(f"{cfg}/extensions/agents.toml", "w") as manifest:
+        manifest.write(f'command = ["{BIN}/imux-agents"]\nrole = "operator"\n')
+    with open(f"{cfg}/agents.toml", "w") as settings:
+        settings.write(f'worktrees = false\n[profile.stand-in]\ncommand = ["{stand_in}", "{{prompt}}"]\n'
+                       'waiting = ["> 1. Yes"]\n')
+    return None
+
+
 # Scenarios that start at a shell, outside imux, to attach themselves.
 FROM_A_SHELL = {"sessions"}
 
 SCENARIOS = {"sessions": sessions, "tiling": tiling, "dag": dag, "streams": streams, "approve": approve, "mesh": mesh,
-             "pki": pki, "extending": extending, "fleet": fleet}
-SETUPS = {"mesh": mesh_setup, "fleet": fleet_setup}
+             "pki": pki, "extending": extending, "fleet": fleet, "agents": agents}
+SETUPS = {"mesh": mesh_setup, "fleet": fleet_setup, "agents": agents_setup}
 
 
 def record(name):

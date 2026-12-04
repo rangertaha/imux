@@ -17,7 +17,7 @@ voice and posts it, linking the repository.
 | 3 | A plan of tasks (U1) | `imux-dag examples/dag/demo.toml`: cards filling in | `dag` | 1:15 |
 | 4 | Streams (U2) | a pane's output filtered by another | `streams` | 1:00 |
 | 5 | Approval (U7) | a rollout stopping at "Deploy to production?" | `approve` | 0:45 |
-| 6 | Agents in panes (U4) | Claude spawning two agents; one waits for you | (to record by hand: needs an agent CLI) | 2:00 |
+| 6 | Agents in panes (U4) | Claude spawning two agents; one waits for you | `agents` (a stand-in CLI; by hand with a real one) | 2:00 |
 | 7 | A fleet (U3, U5, U8) | `:fleet run tag:web uptime` as cards | `fleet` (its nodes over the mesh) | 1:30 |
 | 8 | The mesh (U3, U6, U9) | `:mesh` tree, a remote pane streamed, `mesh.say` | `mesh` | 2:00 |
 | 9 | Trust (PKI) | `ca init`, `ca sign`, `login`, a revoked laptop dropped | `pki` | 1:15 |
@@ -59,8 +59,9 @@ voice and posts it, linking the repository.
 
 ## Making it
 
-- Every scene but one is a scenario of `record.py` (`make casts`): the
-  agents' (it needs an agent CLI) is recorded by hand.
+- Every scene is a scenario of `record.py` (`make casts`); the agents'
+  uses a stand-in CLI, and is best recorded again by hand with a real
+  one (Claude) for the video.
 - Captures: play each cast at 100×28 in a clean terminal (asciinema-player
   or `agg` to a GIF), or record the screen while `record.py` runs.
 - Text on screen, in the scene's corner: the use case's number and name,
