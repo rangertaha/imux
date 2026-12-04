@@ -209,13 +209,23 @@ pub(crate) fn session_menu() -> Vec<(String, Vec<ctm::MenuEntry>)> {
         key: String::new(),
         action: format!(":host {line}"),
     };
-    vec![(
-        "Session".to_owned(),
-        vec![
-            entry("Detach", "detach"),
-            entry("Kill session", "kill-session"),
-        ],
-    )]
+    vec![
+        (
+            "View".to_owned(),
+            vec![
+                // Out of this view: it runs on, findable (Alt+Shift+i).
+                entry("Hide from my view", "hide"),
+                entry("Panes and views", "panes"),
+            ],
+        ),
+        (
+            "Session".to_owned(),
+            vec![
+                entry("Detach", "detach"),
+                entry("Kill session", "kill-session"),
+            ],
+        ),
+    ]
 }
 
 /// `text` with its escape sequences and control characters taken out.

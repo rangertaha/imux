@@ -388,6 +388,36 @@ when = "kubectl apply"
 Token budgets are the agent CLI's own (`args = ["--max-turns", "20"]`);
 imux enforces time.
 
+## History: imux-store
+
+`imux-store` (`crates/imux-store`) keeps a session's history in an
+embedded SurrealDB (SurrealKV, at `$XDG_STATE_HOME/imux/db`): every event
+of plans, agents, the fleet, panes and clients (the history and audit
+log), each `imux-dag` run as a graph (its tasks, `needs` and `pipe`
+edges, each task's state and exit code), and an archive of what panes
+wrote, searchable: every plan task's and agent's pane, any pane asked for
+(`store.watch`), within a size cap (`--archive-mb 200`), the oldest
+dropped first.
+
+```toml
+# ~/.config/imux/extensions/store.toml
+command = ["imux-store"]
+role = "operator"
+```
+
+```console
+:history connection refused                 # where it was seen, on the command line
+$ imux call store.search '{"text":"FAIL"}'  # archived lines holding it
+$ imux call store.runs                      # the plans run, newest first
+$ imux call store.run '{"run":"release-1764…"}'   # a run's tasks, needs, pipes, states
+$ imux call store.events '{"topic":"agent."}'     # what agents did
+$ imux call store.query '{"query":"SELECT * FROM dag_task WHERE state = \"failed\""}'
+```
+
+`store.query` (SurrealQL) needs an admin. SurrealDB is licensed under the
+Business Source License 1.1: `imux-store` carries its terms; imux's core
+and other programs do not link it.
+
 ## Streams
 
 Every terminal pane has named streams that programs outside connect to:
