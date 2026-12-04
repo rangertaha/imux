@@ -45,6 +45,11 @@ $ imux-dag --dry-run plan.toml     # the levels: what can run together
 $ imux-dag -t work plan.toml       # run it in session work
 ```
 
+<div class="cast" data-src="../casts/dag.cast"></div>
+
+`examples/dag/demo.toml`, run in a session: each task a card, each
+starting as what it needs is done.
+
 From inside imux, with the extension on: `:dag plan.toml`, its outcome on
 the bar. Each task's state is an event (`dag.task`), so other extensions
 follow along; `imux-store` keeps every run as a graph (`store.runs`).

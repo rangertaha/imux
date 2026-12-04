@@ -15,7 +15,7 @@ BIN     := target/release/imux
 PROGRAMS := imux imux-dag imux-agents imux-fleet imux-store imux-search imux-mesh
 
 .DEFAULT_GOAL := help
-.PHONY: help build release systemd example examples-list run attach ls test test-imux clippy fmt fmt-check bench \
+.PHONY: help casts build release systemd example examples-list run attach ls test test-imux clippy fmt fmt-check bench \
         check doc deny install uninstall examples clean
 
 ##@ General
@@ -80,6 +80,10 @@ check: fmt-check clippy test ## Everything CI should run: fmt-check, clippy, tes
 bench: release ## Throughput and load benchmarks (needs python3 and tmux)
 	python3 bench/throughput.py $(abspath $(BIN))
 	python3 bench/load.py $(abspath $(BIN))
+
+casts: ## Record the docs' terminal recordings again (needs tmux)
+	$(CARGO) build -p imux -p imux-dag
+	python3 docs/casts/record.py target/debug
 
 perf-gate: ## Performance gates CI runs: idle CPU, a flood, draw and key-to-frame times, memory
 	$(CARGO) build --release -p imux

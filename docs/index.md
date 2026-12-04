@@ -23,6 +23,8 @@ Inside: `Alt+Return` opens a terminal, `Alt+h/j/k/l` moves the focus,
 `Alt+1…0` switches workspaces, `Alt+Shift+d` detaches, `Alt+?` shows
 help, and the ::: on every pane opens its menu.
 
+<div class="cast" data-src="casts/tiling.cast"></div>
+
 ## Pages
 
 * [Use cases: what imux is for, each with its diagram](use-cases/index.md)

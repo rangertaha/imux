@@ -10,3 +10,16 @@
   mermaid.initialize({ startOnLoad: false, theme: "neutral" });
   await mermaid.run();
 </script>
+<!-- Recordings: <div class="cast" data-src="casts/NAME.cast"></div>, played
+     by asciinema-player; made by docs/casts/record.py (make casts). -->
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/asciinema-player@3.10.0/dist/bundle/asciinema-player.css">
+<script src="https://cdn.jsdelivr.net/npm/asciinema-player@3.10.0/dist/bundle/asciinema-player.min.js"></script>
+<script>
+  document.addEventListener("DOMContentLoaded", () => {
+    for (const cast of document.querySelectorAll("div.cast")) {
+      AsciinemaPlayer.create(cast.dataset.src, cast, {
+        fit: "width", idleTimeLimit: 2, poster: "npt:0:3", loop: true,
+      });
+    }
+  });
+</script>
