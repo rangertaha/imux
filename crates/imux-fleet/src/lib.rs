@@ -142,6 +142,27 @@ pub struct DockerSource {
     pub tags: Vec<String>,
 }
 
+/// A program printing nodes, a JSON object a line: `{"node": "web1",
+/// "ssh": "10.0.0.5", "tags": ["aws"]}` (or `kube`, `docker` as in the
+/// inventory): a cloud's inventory, a script of your own.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CommandSource {
+    /// The program and its arguments.
+    pub command: Vec<String>,
+    /// Tags each node gets, with the source's name.
+    #[serde(default)]
+    pub tags: Vec<String>,
+}
+
+/// A line a command source printed.
+#[derive(Debug, Deserialize)]
+struct Printed {
+    node: String,
+    #[serde(flatten)]
+    rest: Node,
+}
+
 /// Where nodes are found.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -155,6 +176,9 @@ pub struct Sources {
     /// Running containers.
     #[serde(default)]
     pub docker: Option<DockerSource>,
+    /// Programs printing nodes, by the source's name.
+    #[serde(default)]
+    pub command: BTreeMap<String, CommandSource>,
 }
 
 /// The fleet.
@@ -269,6 +293,23 @@ impl Fleet {
                     }
                 }
                 Err(err) => said.push(format!("source docker: {err}")),
+            }
+        }
+        for (name, source) in &self.sources.command {
+            match run(&source.command) {
+                Ok(printed) => {
+                    for line in printed.lines().filter(|line| !line.trim().is_empty()) {
+                        match serde_json::from_str::<Printed>(line) {
+                            Ok(Printed { node: id, mut rest }) => {
+                                rest.tags.push(name.clone());
+                                rest.tags.extend(source.tags.iter().cloned());
+                                found.push((id, rest));
+                            }
+                            Err(err) => said.push(format!("source command.{name}: {err}: {line}")),
+                        }
+                    }
+                }
+                Err(err) => said.push(format!("source command.{name}: {err}")),
             }
         }
         for (name, node) in found {
@@ -430,7 +471,12 @@ pub fn ssh_hosts(config: &str) -> Vec<String> {
 /// said on stderr when they failed.
 pub fn run_program(words: &[String]) -> Result<String, String> {
     let (program, args) = words.split_first().ok_or("nothing to run")?;
-    let out = std::process::Command::new(program)
+    // `~/bin/inventory`: in the home folder.
+    let path = match (program.strip_prefix("~/"), std::env::var_os("HOME")) {
+        (Some(rest), Some(home)) => std::path::PathBuf::from(home).join(rest),
+        _ => std::path::PathBuf::from(program),
+    };
+    let out = std::process::Command::new(path)
         .args(args)
         .stdin(std::process::Stdio::null())
         .output()
@@ -612,6 +658,9 @@ mod tests {
             namespace = "web"
             selector = "app=api"
             [source.docker]
+            [source.command.aws]
+            command = ["inventory"]
+            tags = ["cloud"]
             "#,
         )
         .unwrap_or_default();
@@ -623,21 +672,34 @@ mod tests {
                     assert!(words.contains(&"app=api".to_owned()), "{words:?}");
                     Ok("api-0\napi-1\n".to_owned())
                 }
+                "inventory" => Ok(concat!(
+                    r#"{"node": "ec2-a", "ssh": "ec2-user@10.0.0.5", "tags": ["eu"]}"#,
+                    "\nnot json\n",
+                )
+                .to_owned()),
                 _ => Err("docker: not running".to_owned()),
             }
         };
         let said = fleet.find(Some(config), &run);
-        assert_eq!(said, ["source docker: docker: not running"]);
+        assert_eq!(said.len(), 2, "{said:?}");
+        assert_eq!(said[0], "source docker: docker: not running");
+        assert!(said[1].starts_with("source command.aws: "), "{said:?}");
         assert_eq!(
             fleet.nodes.keys().collect::<Vec<_>>(),
             [
                 "bastion",
                 "build1",
                 "build2",
+                "ec2-a",
                 "lower",
                 "prod/api-0",
                 "prod/api-1"
             ]
+        );
+        assert_eq!(fleet.nodes["ec2-a"].tags, ["eu", "aws", "cloud"]);
+        assert_eq!(
+            fleet.reach("ec2-a", Some("uptime"), false),
+            Ok(words(&["ssh", "ec2-user@10.0.0.5", "uptime"]))
         );
         assert_eq!(fleet.nodes["bastion"].tags, ["mine"], "written wins");
         assert_eq!(fleet.nodes["build1"].tags, ["ssh"]);

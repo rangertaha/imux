@@ -332,6 +332,8 @@ namespace = "web"
 selector = "app=api"
 [source.docker]             # running containers: docker/NAME, tagged docker
 filter = "label=env=dev"
+[source.command.aws]        # any program printing a node a line, as JSON:
+command = ["~/bin/ec2-nodes"]   # {"node": "web1", "ssh": "ec2-user@10.0.0.5", "tags": ["eu"]}
 
 # ~/.config/imux/extensions/fleet.toml
 command = ["imux-fleet"]
@@ -348,7 +350,18 @@ $ imux call fleet.result '{"run":"run1"}'
 
 Selectors: names (`web1,db1`), tags (`tag:web`, `tag:web+prod` for
 every tag), `all`: `:fleet run tag:kube+prod env | grep VERSION` asks
-every API pod at once. `fleet.reload` finds the pods and containers
+every API pod at once. A command source makes any inventory a fleet, a
+cloud's for one:
+
+```sh
+#!/bin/sh
+# ~/bin/ec2-nodes: running EC2 instances, by their Name tag.
+aws ec2 describe-instances --filters Name=instance-state-name,Values=running \
+  --query 'Reservations[].Instances[].[Tags[?Key==`Name`]|[0].Value,PrivateIpAddress]' \
+  --output text |
+  awk '{ printf "{\"node\":\"%s\",\"ssh\":\"ec2-user@%s\",\"tags\":[\"ec2\"]}\n", $1, $2 }'
+```
+ `fleet.reload` finds the pods and containers
 again, and says what a source could not reach.
 
 Plans and agents reach the fleet too (use case U9): an `imux-dag` task
