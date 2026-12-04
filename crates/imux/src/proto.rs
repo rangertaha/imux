@@ -94,6 +94,16 @@ pub(crate) enum Control {
         command: Vec<String>,
         /// Where it starts.
         cwd: Option<String>,
+        /// Added to its environment.
+        #[serde(default)]
+        env: Vec<(String, String)>,
+        /// The pane stays when the program ends, showing how.
+        #[serde(default)]
+        hold: bool,
+        /// The pane it opens beside, which takes the focus first; the
+        /// focused one when none.
+        #[serde(default)]
+        beside: Option<u32>,
     },
     /// Puts the focus on a pane, showing its workspace.
     Focus {

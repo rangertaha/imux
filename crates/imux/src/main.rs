@@ -166,6 +166,9 @@ enum Command {
         /// Where it starts
         #[arg(short = 'c', long)]
         cwd: Option<PathBuf>,
+        /// The pane stays when its program ends, showing how it ended
+        #[arg(long)]
+        hold: bool,
         /// The program it runs; the shell when none
         #[arg(trailing_var_arg = true, value_name = "COMMAND")]
         command: Vec<String>,
@@ -642,6 +645,32 @@ fn list_panes(dir: &Path, name: Option<String>, json: bool) -> Result<(), String
     Ok(())
 }
 
+/// Opens a terminal in a session; prints its number.
+fn open(
+    dir: &Path,
+    name: Option<String>,
+    cwd: Option<PathBuf>,
+    hold: bool,
+    command: Vec<String>,
+) -> Result<(), String> {
+    let socket = paths::socket(dir, &target(name)?);
+    let cwd = cwd
+        .or_else(|| std::env::current_dir().ok())
+        .map(|cwd| cwd.display().to_string());
+    let opened = client::control(
+        &socket,
+        proto::Control::Open {
+            command,
+            cwd,
+            env: Vec::new(),
+            hold,
+            beside: None,
+        },
+    )?;
+    println!("{}", opened["pane"]);
+    Ok(())
+}
+
 /// Prints the session kernel's services.
 fn list_services(dir: &Path, name: Option<String>) -> Result<(), String> {
     let socket = paths::socket(dir, &target(name)?);
@@ -721,15 +750,12 @@ fn remote(dir: &Path, command: Command) -> Result<(), String> {
             Ok(())
         }
         Command::Panes { name, json } => list_panes(dir, name, json),
-        Command::Open { name, cwd, command } => {
-            let socket = paths::socket(dir, &target(name)?);
-            let cwd = cwd
-                .or_else(|| std::env::current_dir().ok())
-                .map(|cwd| cwd.display().to_string());
-            let opened = client::control(&socket, proto::Control::Open { command, cwd })?;
-            println!("{}", opened["pane"]);
-            Ok(())
-        }
+        Command::Open {
+            name,
+            cwd,
+            hold,
+            command,
+        } => open(dir, name, cwd, hold, command),
         Command::Popup { name, cwd, command } => {
             let socket = paths::socket(dir, &target(name)?);
             let cwd = cwd
@@ -885,7 +911,10 @@ fn serve(
         server::Options {
             name,
             socket,
-            first: Spawn { command, cwd: None },
+            first: Spawn {
+                command,
+                ..Spawn::default()
+            },
             config: settings.config,
             scrollback: settings.scrollback,
             scripts: config_dir()

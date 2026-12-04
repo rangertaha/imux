@@ -693,6 +693,7 @@ impl Session {
         let spawn = Spawn {
             command,
             cwd: cwd.map(PathBuf::from),
+            ..Spawn::default()
         };
         let id = self
             .manager
@@ -857,11 +858,24 @@ impl Session {
                 self.command(&line)?;
                 Ok(json!({ "said": self.manager.message() }))
             }
-            Control::Open { command, cwd } => {
+            Control::Open {
+                command,
+                cwd,
+                env,
+                hold,
+                beside,
+            } => {
                 let spawn = Spawn {
                     command,
                     cwd: cwd.map(PathBuf::from),
+                    env,
+                    hold,
                 };
+                // Beside a pane named: it takes the focus first.
+                if let Some(beside) = beside {
+                    let id = self.pane(Some(beside))?;
+                    self.manager.focus_pane(id);
+                }
                 let id = self
                     .manager
                     .open_saved(term::NAME, &spawn.to_saved())
@@ -1105,7 +1119,12 @@ impl Session {
                     line,
                     ..
                 } => script::output(&pattern, &line, &program),
-                TermEvent::Exited { program, .. } => script::emit("pane-exit", &program),
+                TermEvent::Exited { id, program, code } => {
+                    script::emit("pane-exit", &program);
+                    if self.kernel.heard("pane.exited") {
+                        self.exited(id, &program, code);
+                    }
+                }
             }
         }
         let focused = self.manager.tree().focused();
@@ -1138,6 +1157,27 @@ impl Session {
         }
     }
 
+    /// Publishes that terminal `id`'s program `program` ended with exit
+    /// code `code`, naming its pane.
+    fn exited(&mut self, id: u64, program: &str, code: Option<u32>) {
+        let pane = self.manager.tree().panes().into_iter().find(|pane| {
+            self.manager
+                .pane_report(*pane)
+                .is_some_and(|report| report["terminal"].as_u64() == Some(id))
+        });
+        let title = pane.and_then(|pane| self.manager.pane_title(pane));
+        self.kernel.publish(
+            "pane.exited",
+            serde_json::json!({
+                "pane": pane.map(ctm::PaneId::get),
+                "terminal": id,
+                "program": program,
+                "code": code,
+                "title": title,
+            }),
+        );
+    }
+
     /// Does what a script asked.
     fn act(&mut self, action: Action) {
         match action {
@@ -1147,7 +1187,10 @@ impl Session {
                 }
             }
             Action::Open(command) => {
-                let spawn = Spawn { command, cwd: None };
+                let spawn = Spawn {
+                    command,
+                    ..Spawn::default()
+                };
                 if self
                     .manager
                     .open_saved(term::NAME, &spawn.to_saved())

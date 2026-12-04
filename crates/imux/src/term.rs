@@ -44,6 +44,11 @@ pub(crate) struct Spawn {
     pub(crate) command: Vec<String>,
     /// The directory it starts in; imux's own when none.
     pub(crate) cwd: Option<PathBuf>,
+    /// Added to its environment.
+    pub(crate) env: Vec<(String, String)>,
+    /// The pane stays when the program ends, showing how it ended,
+    /// until a key closes it (tmux's remain-on-exit).
+    pub(crate) hold: bool,
 }
 
 impl Spawn {
@@ -66,7 +71,27 @@ impl Spawn {
             .get("cwd")
             .and_then(serde_json::Value::as_str)
             .map(PathBuf::from);
-        Self { command, cwd }
+        let env = saved
+            .get("env")
+            .and_then(serde_json::Value::as_object)
+            .map(|env| {
+                env.iter()
+                    .filter_map(|(key, value)| {
+                        value.as_str().map(|value| (key.clone(), value.to_owned()))
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        let hold = saved
+            .get("hold")
+            .and_then(serde_json::Value::as_bool)
+            .unwrap_or(false);
+        Self {
+            command,
+            cwd,
+            env,
+            hold,
+        }
     }
 
     /// What a pane saves of it.
@@ -77,6 +102,17 @@ impl Spawn {
         }
         if let Some(cwd) = &self.cwd {
             saved.insert("cwd".to_owned(), cwd.display().to_string().into());
+        }
+        if !self.env.is_empty() {
+            let env: serde_json::Map<String, serde_json::Value> = self
+                .env
+                .iter()
+                .map(|(key, value)| (key.clone(), value.clone().into()))
+                .collect();
+            saved.insert("env".to_owned(), env.into());
+        }
+        if self.hold {
+            saved.insert("hold".to_owned(), true.into());
         }
         saved.into()
     }
@@ -151,6 +187,12 @@ struct Shared {
     exited: AtomicBool,
     /// When it last wrote, in milliseconds since the Unix epoch.
     wrote: std::sync::atomic::AtomicU64,
+    /// The program: waited for once its output ends.
+    child: Mutex<Box<dyn Child + Send + Sync>>,
+    /// How it ended: its exit code, once known.
+    code: Mutex<Option<u32>>,
+    /// A held pane was closed by a key after its program ended.
+    closed: AtomicBool,
 }
 
 impl Shared {
@@ -177,7 +219,8 @@ pub(crate) struct Terminal {
     shared: Arc<Shared>,
     writer: Writer,
     master: Box<dyn MasterPty + Send>,
-    child: Box<dyn Child + Send + Sync>,
+    /// The program's process number.
+    pid: Option<u32>,
     /// The screen's size, rows by columns, as last drawn.
     size: (u16, u16),
     /// Where the terminal's cursor is on the screen, as last drawn.
@@ -251,10 +294,14 @@ impl Terminal {
         if let Some(cwd) = &cwd {
             command.cwd(cwd);
         }
+        for (key, value) in &spawn.env {
+            command.env(key, value);
+        }
         let child = pair
             .slave
             .spawn_command(command)
             .map_err(|err| format!("{}: {err}", spawn.program()))?;
+        let pid = child.process_id();
         // The program holds the other end now: its output ends when it
         // (and whatever it started on the terminal) has gone.
         drop(pair.slave);
@@ -279,6 +326,9 @@ impl Terminal {
             dirty: AtomicBool::new(true),
             exited: AtomicBool::new(false),
             wrote: std::sync::atomic::AtomicU64::new(now_ms()),
+            child: Mutex::new(child),
+            code: Mutex::new(None),
+            closed: AtomicBool::new(false),
         });
         let id = shell.next_id();
         shell.streams.add_terminal(id, Arc::clone(&writer));
@@ -298,7 +348,7 @@ impl Terminal {
             shared,
             writer,
             master: pair.master,
-            child,
+            pid,
             size,
             cursor: None,
             scrolling: false,
@@ -658,7 +708,7 @@ impl Terminal {
 
     /// The directory the program is in now, as the system tells.
     fn cwd(&self) -> Option<PathBuf> {
-        let pid = self.child.process_id()?;
+        let pid = self.pid?;
         if cfg!(target_os = "linux") {
             return crate::shell::cwd_of(pid);
         }
@@ -719,10 +769,17 @@ impl Terminal {
 impl Drop for Terminal {
     fn drop(&mut self) {
         // A closed pane ends its program, as closing a terminal would.
-        if !self.shared.exited.load(Ordering::Relaxed) {
-            let _ = self.child.kill();
+        {
+            let mut child = self
+                .shared
+                .child
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            if !self.shared.exited.load(Ordering::Relaxed) {
+                let _ = child.kill();
+            }
+            let _ = child.try_wait();
         }
-        let _ = self.child.try_wait();
         self.shell.streams.remove_terminal(self.id);
     }
 }
@@ -785,15 +842,43 @@ fn read_output(reading: Reader, mut reader: Box<dyn Read + Send>) {
                 reading.shell.waker.wake();
             }
         }
-        reading.shared.exited.store(true, Ordering::Release);
-        reading
-            .shell
-            .streams
-            .event(reading.id, &serde_json::json!({ "event": "exit" }));
+        // How it ended: its output may end a moment before it does.
+        let mut code = None;
+        for _ in 0..500 {
+            let waited = reading
+                .shared
+                .child
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .try_wait();
+            match waited {
+                Ok(Some(status)) => {
+                    code = Some(status.exit_code());
+                    break;
+                }
+                Ok(None) => std::thread::sleep(std::time::Duration::from_millis(10)),
+                Err(_) => break,
+            }
+        }
+        *reading
+            .shared
+            .code
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = code;
+        reading.shell.streams.event(
+            reading.id,
+            &serde_json::json!({ "event": "exit", "code": code }),
+        );
+        // Told before it is seen to have ended: the session hears of it
+        // while the pane is still there.
         reading.shell.push(TermEvent::Exited {
             id: reading.id,
             program: reading.program,
+            code,
         });
+        reading.shared.dirty.store(true, Ordering::Release);
+        reading.shared.exited.store(true, Ordering::Release);
+        reading.shell.waker.wake();
     });
 }
 
@@ -931,6 +1016,25 @@ impl Component for Terminal {
             drop(parser);
             self.render_copy(area, buf);
             parser = self.shared.parser();
+        }
+        if self.spawn.hold && self.shared.exited.load(Ordering::Acquire) && area.height > 0 {
+            let code = *self
+                .shared
+                .code
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            let (said, colour) = match code {
+                Some(0) => ("done".to_owned(), Color::Green),
+                Some(code) => (format!("failed: exit {code}"), Color::Red),
+                None => ("ended".to_owned(), Color::Yellow),
+            };
+            let banner = format!(" {} {said} · q closes ", self.spawn.program());
+            let style = Style::default().fg(Color::Black).bg(colour);
+            let y = area.bottom() - 1;
+            for x in area.left()..area.right() {
+                buf[(x, y)].set_symbol(" ").set_style(style);
+            }
+            buf.set_stringn(area.x, y, banner, usize::from(area.width), style);
         }
         if self.scrolling || self.offset > 0 {
             let mark = format!("[{}/{kept}]", self.offset);
@@ -1082,6 +1186,17 @@ impl Component for Terminal {
     }
 
     fn key(&mut self, chord: Chord, pane: &mut PaneCtx<'_>) -> Outcome {
+        // A held pane whose program ended: a key closes it.
+        if self.shared.exited.load(Ordering::Acquire) {
+            if matches!(
+                chord.key,
+                ctm::Key::Char('q') | ctm::Key::Enter | ctm::Key::Esc
+            ) {
+                self.shared.closed.store(true, Ordering::Release);
+                self.shared.dirty.store(true, Ordering::Release);
+            }
+            return Outcome::Handled;
+        }
         if self.scrolling {
             self.sync();
             self.type_search(&chord, pane);
@@ -1303,7 +1418,7 @@ impl Component for Terminal {
     /// Its program, what runs in the foreground (a command the shell
     /// started: it is busy), when it last wrote, its bell, its directory.
     fn report(&self) -> Option<serde_json::Value> {
-        let pid = self.child.process_id();
+        let pid = self.pid;
         #[cfg(unix)]
         let foreground = self
             .master
@@ -1326,6 +1441,8 @@ impl Component for Terminal {
             "idle_ms": now_ms().saturating_sub(wrote),
             "bell": bell,
             "exited": self.shared.exited.load(Ordering::Relaxed),
+            "exit_code": *self.shared.code.lock().unwrap_or_else(PoisonError::into_inner),
+            "hold": self.spawn.hold,
             "copy_mode": self.scrolling,
             "cwd": self.cwd().map(|cwd| cwd.display().to_string()),
             "scrollback": lines,
@@ -1334,6 +1451,7 @@ impl Component for Terminal {
 
     fn ended(&self) -> bool {
         self.shared.exited.load(Ordering::Acquire)
+            && (!self.spawn.hold || self.shared.closed.load(Ordering::Acquire))
     }
 
     fn min_size(&self) -> (u16, u16) {

@@ -27,6 +27,8 @@ pub(crate) enum TermEvent {
         id: u64,
         /// What it ran.
         program: String,
+        /// Its exit code, when known.
+        code: Option<u32>,
     },
 }
 

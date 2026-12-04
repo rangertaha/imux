@@ -339,6 +339,9 @@ fn pane_call(dir: &Path, name: &str, args: &Value) -> Result<String, String> {
                 Control::Open {
                     command: words(args, "command"),
                     cwd: text("cwd").map(str::to_owned),
+                    env: Vec::new(),
+                    hold: false,
+                    beside: None,
                 },
             )?;
             Ok(format!("opened pane {}", answer["pane"]))

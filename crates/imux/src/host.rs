@@ -144,6 +144,20 @@ pub(crate) fn control_of(method: &str, params: &Value) -> Result<Control, String
         "pane.open" => Control::Open {
             command: words("command"),
             cwd: text("cwd"),
+            env: params["env"]
+                .as_object()
+                .map(|env| {
+                    env.iter()
+                        .filter_map(|(key, value)| {
+                            value.as_str().map(|value| (key.clone(), value.to_owned()))
+                        })
+                        .collect()
+                })
+                .unwrap_or_default(),
+            hold: params["hold"].as_bool().unwrap_or(false),
+            beside: params["beside"]
+                .as_u64()
+                .and_then(|n| u32::try_from(n).ok()),
         },
         "pane.popup" => Control::Popup {
             command: words("command"),
