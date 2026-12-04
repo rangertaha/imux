@@ -1646,7 +1646,7 @@ impl Session {
                     })
                     .collect()
             },
-            focused,
+            (&self.active, focused),
         );
         // An answer may bring another call: as deep as this, no deeper.
         for _ in 0..16 {
@@ -1655,6 +1655,13 @@ impl Session {
                 break;
             }
             for call in calls {
+                // A call may name the view it acts in.
+                if let Some(view) = call.params["view"].as_str()
+                    && (self.active == view || self.views.contains_key(view))
+                {
+                    let view = view.to_owned();
+                    self.enter(&view);
+                }
                 let answer = crate::api::allowed(&call.method, call.role).and_then(|()| match self
                     .extension_method(&call)
                 {
