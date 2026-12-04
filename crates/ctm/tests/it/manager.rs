@@ -648,8 +648,7 @@ fn the_command_line_completes_on_tab_recalls_on_up_and_cuts_a_word() {
     assert!(
         shown
             .lines()
-            .rev()
-            .nth(1)
+            .last()
             .is_some_and(|line| line.trim_end() == ":layout"),
         "{shown}"
     );

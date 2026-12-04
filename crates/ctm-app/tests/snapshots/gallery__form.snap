@@ -2,7 +2,7 @@
 source: crates/ctm-app/tests/gallery.rs
 expression: drawn(name)
 ---
- 1                                                                 MENU
+MENU  1   FORM
 MENU 1 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓
 Name*                                                                  ┃
 Age                                                                    ┃
@@ -15,6 +15,6 @@ Alerts   ‹ all ›                                                       ┃
                                                                        ┃
                                                                        ┃
                                                                        ┃
-      Tab next  Down next  Shift+Tab previous  Up previous  Left left  ╿
+                                                                       ┃
+                                                                       ┃
 New pane: form
- FORM  Tab next · Down next · Shift+Tab previous · Up previous · Left

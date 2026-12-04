@@ -2,7 +2,7 @@
 source: crates/ctm-app/tests/gallery.rs
 expression: drawn(name)
 ---
- 1                                                                 MENU
+MENU  1   NORMAL
 MENU 1 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓
           ▲                                                            ┃
 2026-12-01│ ┏━━━━━━━━━━━━━━━━━━━━━━━━┓                                 ┃
@@ -14,7 +14,7 @@ MENU 1 ━━━━━━━━━━━━━━━━━━━━━━━━�
 2026-12-04│                                                            ┃
 2026-12-05│                                                            ┃
 2026-12-06│                                                            ┃
+2026-12-07│                                                            ┃
+2026-12-08│                                                            ┃
           ▼                                                            ┃
-                                                                       ╿
 New pane: timeline
- NORMAL  Space keys · Space : command · ? help · Alt+o back

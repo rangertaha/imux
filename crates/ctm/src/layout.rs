@@ -24,44 +24,35 @@ pub(crate) struct Screen {
     pub(crate) bar: Rect,
     /// The tiling, with the floating layer over it.
     pub(crate) tiling: Rect,
-    /// The command line: the `:` input, the messages; at the foot, in a
-    /// box with the status line under it.
+    /// The command line: the `:` input, the messages; the tiling's last
+    /// row, drawn over it only while in use (typed in, a message, keys
+    /// pending).
     pub(crate) line: Rect,
-    /// The status line, the screen's last: the mode, where the focused
-    /// pane runs, its common keys, the host's status.
-    pub(crate) status: Rect,
 }
 
 impl Screen {
-    /// The whole screen: the bar, the tiling, the command line and the
-    /// status line.
+    /// The whole screen: the bar and the tiling (the command line over
+    /// its last row).
     pub(crate) fn whole(&self) -> Rect {
-        self.bar
-            .union(self.tiling)
-            .union(self.line)
-            .union(self.status)
+        self.bar.union(self.tiling).union(self.line)
     }
 
-    /// The parts of `area`, the bar where the config puts it; the command
-    /// line and the status line at the foot either way.
+    /// The parts of `area`: the bar at the top or the foot, as the config
+    /// puts it, the tiling in the rest, the command line over the tiling's
+    /// last row.
     pub(crate) fn of(area: Rect, bar: BarPosition) -> Self {
         let row = |y: u16, height: u16| Rect::new(area.x, y, area.width, height.min(area.height));
         let last = area.y + area.height.saturating_sub(1);
-        let line = last.saturating_sub(1).max(area.y);
-        let middle = area.height.saturating_sub(3);
-        match bar {
-            BarPosition::Top => Self {
-                bar: row(area.y, 1),
-                tiling: row(area.y + 1, middle),
-                line: row(line, 1),
-                status: row(last, 1),
-            },
-            BarPosition::Bottom => Self {
-                bar: row(line.saturating_sub(1).max(area.y), 1),
-                tiling: row(area.y, middle),
-                line: row(line, 1),
-                status: row(last, 1),
-            },
+        let middle = area.height.saturating_sub(1);
+        let (bar, tiling) = match bar {
+            BarPosition::Top => (row(area.y, 1), row(area.y + 1, middle)),
+            BarPosition::Bottom => (row(last, 1), row(area.y, middle)),
+        };
+        let line = (tiling.y + tiling.height).saturating_sub(1).max(area.y);
+        Self {
+            bar,
+            tiling,
+            line: row(line, 1),
         }
     }
 }
@@ -835,14 +826,8 @@ mod tests {
         let area = Rect::new(0, 0, 80, 24);
         let top = Screen::of(area, BarPosition::Top);
         assert_eq!(
-            (
-                top.bar.y,
-                top.tiling.y,
-                top.tiling.height,
-                top.line.y,
-                top.status.y
-            ),
-            (0, 1, 21, 22, 23)
+            (top.bar.y, top.tiling.y, top.tiling.height, top.line.y),
+            (0, 1, 23, 23)
         );
         let bottom = Screen::of(area, BarPosition::Bottom);
         assert_eq!(
@@ -850,10 +835,9 @@ mod tests {
                 bottom.tiling.y,
                 bottom.tiling.height,
                 bottom.bar.y,
-                bottom.line.y,
-                bottom.status.y
+                bottom.line.y
             ),
-            (0, 21, 21, 22, 23)
+            (0, 23, 23, 22)
         );
     }
 

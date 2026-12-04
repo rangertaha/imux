@@ -74,6 +74,10 @@ impl Components for Parts {
         Some("Raw".to_owned())
     }
 
+    fn menu_name(&self) -> String {
+        "IMUX".to_owned()
+    }
+
     fn menu(&self) -> Vec<(String, Vec<ctm::MenuEntry>)> {
         vec![(
             "Session".to_owned(),
@@ -132,14 +136,19 @@ fn an_ended_pane_is_reaped() {
 }
 
 #[test]
-fn the_hint_names_mod_keys_and_the_mouse_is_the_pane_s() {
+fn the_bar_says_term_the_idle_command_line_is_hidden_and_the_mouse_is_the_pane_s() {
     use ratatui::crossterm::event::{KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
     let (mut m, seen) = raw_manager();
-    // A key clears what opening said: the hint shows.
+    // A key clears what opening said: nothing on the command line.
     press(&mut m, "$mod+Return a");
     let drawn = screen(&mut m, 60, 12);
-    assert!(drawn.contains("Alt+: command"), "{drawn}");
-    assert!(!drawn.contains("Space keys"), "{drawn}");
+    let bar = drawn.lines().next().unwrap_or_default();
+    assert!(
+        bar.trim_end().ends_with(" TERM"),
+        "the mode on the bar: {drawn}"
+    );
+    let last = drawn.lines().last().unwrap_or_default();
+    assert!(!last.starts_with(':'), "no idle command line: {drawn}");
     let Some(inside) = m
         .shown(ratatui::layout::Rect::new(0, 0, 60, 12))
         .first()
@@ -165,6 +174,9 @@ fn the_hint_names_mod_keys_and_the_mouse_is_the_pane_s() {
 fn the_host_s_menu_is_in_the_workspace_menu_not_the_pane_s() {
     let (mut m, _) = raw_manager();
     press(&mut m, "$mod+Return");
+    let bar = screen(&mut m, 90, 20);
+    let first = bar.lines().next().unwrap_or_default();
+    assert!(first.starts_with("IMUX "), "the host's name first: {bar}");
     let _ = some(
         m.command("menu workspace").ok(),
         "menu workspace is a command",

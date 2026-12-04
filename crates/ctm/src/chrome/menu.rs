@@ -560,10 +560,12 @@ impl<A: App> Overlay<A> for Menu {
             .collect();
         let total: u16 = labels.iter().map(|label| cells(width(label))).sum();
         // The bar: rightward from the `MENU` it opened from, on the pane's
-        // top line; or ending at the main bar's right end, where its own
-        // `MENU` is.
+        // top line; or from the main bar's left end, where its own name is.
         let (y, right) = if self.corner {
-            (screen.bar.y, screen.bar.x + screen.bar.width + 1)
+            (
+                screen.bar.y,
+                (screen.bar.x + total + 1).min(screen.bar.x + screen.bar.width + 1),
+            )
         } else {
             (
                 inside.y.saturating_sub(1).max(tiling.y),
@@ -623,8 +625,8 @@ impl<A: App> Overlay<A> for Menu {
                         .iter()
                         .find(|(_, path)| path.as_slice() == [self.open[0]])
                         .map_or(start, |(area, _)| area.x);
-                    // Within the screen: the bar's menu, at its right end,
-                    // drops its list leftward as far as it needs.
+                    // Within the screen: a list near the bar's right end
+                    // goes leftward as far as it needs.
                     let limit = if self.corner {
                         screen.bar.x + screen.bar.width
                     } else {

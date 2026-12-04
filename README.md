@@ -129,7 +129,7 @@ A pane is titled by its number; a name follows it once it is given one
 goes to the focused terminal (TERM, the default mode) except `$mod`
 keys, which are i3's. `$mod` is Alt unless the config says otherwise
 (`set $mod Ctrl+a` makes it a prefix: `$mod+h` is then Ctrl+a, h); the
-bar, the status line and help show the key it is:
+bar and help show the key it is:
 
 | keys                   | does                                        |
 |------------------------|---------------------------------------------|
@@ -190,12 +190,12 @@ focus; a line of output floats its pane in the middle of the screen, in
 copy mode on that line, highlighted (Escape puts it back in the tiling); a
 command from the history is typed into the focused terminal.
 
-The screen's foot is a box of two lines: the command line, and under it
-the status line, which shows the mode the focused pane is in (`TERM`,
-`COMMAND › RESIZE`), where its terminal runs (`⌂ ~/src` here, `⇄ web1`
-while its program is `ssh web1` or `mosh web1`), the keys most used in
-that mode, and the clock. The bar at the top holds only the workspaces
-and `MENU`.
+The bar at the top holds `IMUX` (the workspace menu), the workspaces,
+the mode the focused pane is in (`TERM`, `COMMAND › RESIZE`), and at its
+right end the extensions' segments and the clock. The command line shows
+over the screen's last row only while it is in use: typing a command, a
+message, keys pending. There is no status line; an extension may draw
+one later.
 
 `:` (COMMAND mode) types a command on the command line, as Neovim's
 does: Tab and Shift+Tab step through the completions, Up and
@@ -210,11 +210,11 @@ the focused pane runs: on its host over `ssh -t` when it is on another,
 else in its directory, in a pane of its own. The leader's panel (Space, or `$mod+.` in a terminal)
 slides up from the foot, the same on every pane.
 
-The `MENU` at the bar's right end opens the workspace menu: the
+The `IMUX` at the bar's left end opens the workspace menu: the
 workspaces, and MODES: every mode with the key that enters it, the
 active pane's own (TERM, SCROLL), COMMAND (`$mod+:`), MOVE (`$mod+m`),
 RESIZE (`$mod+r`), TREE (`$mod+t`) and the config's own modes (the
-status line reads `COMMAND › RESIZE` in one); the one on is marked; and
+bar reads `COMMAND › RESIZE` in one); the one on is marked; and
 SESSION: Detach, and Kill session, which ends every program in it (as
 `imux kill -t NAME` does from outside). The pane's `MENU` menu
 (`$mod+Shift+m`, or a click on the active pane's `MENU`) has its keys,
@@ -399,7 +399,7 @@ task's state is published on the kernel as `dag.task` (`running`, `done`,
 `approve.toml`).
 
 As an extension, `imux-dag --serve` runs plans from imux's own command
-line: `:dag ~/plans/release.toml`, its outcome on the status line.
+line: `:dag ~/plans/release.toml`, its outcome on the bar.
 
 ```toml
 # ~/.config/imux/extensions/dag.toml
@@ -531,7 +531,7 @@ names where it is one (elsewhere it is a viewer); `open` names the
 programs it may open panes with (as written: `make`, not a path, no
 `env`), and then it may type only into the panes it opened and do
 nothing else an operator may. What a peer types is held to `typing`
-bytes a second (default 4096), and the session's status line shows who is
+bytes a second (default 4096), and the session's bar shows who is
 typing where (`⌨ ci → pane 4`). Every request answered is written to
 `$XDG_STATE_HOME/imux/mesh/audit.log` and published as `mesh.audit`
 (which `imux-store` keeps): who, which method, which pane, how it went,
@@ -600,7 +600,7 @@ publish = ["message", "revoke"]         # what it may publish here
 ```
 
 ```sh
-imux call mesh.say '{"text":"deploying at 5"}'     # every node's status line shows it
+imux call mesh.say '{"text":"deploying at 5"}'     # every node's bar shows it
 imux call mesh.publish '{"topic":"build.done","data":{"ok":true}}'
 imux call mesh.revoke '{"peer":"ci","why":"key leaked"}'   # here, and told
 imux call mesh.reload                               # mesh.toml read again

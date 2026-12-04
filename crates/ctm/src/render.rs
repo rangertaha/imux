@@ -145,7 +145,6 @@ impl<A: App> Manager<A> {
             self.hits.put(area, target);
         }
         self.draw_line(screen.line, &theme, buf);
-        crate::chrome::status::draw(self, screen.status, &theme, buf);
         // A which-key panel, the leader's or a pane's: timed from when it
         // first shows, so it rises from the command line.
         let pending = if self.overlay.is_none() {
@@ -673,111 +672,18 @@ impl<A: App> Manager<A> {
         if area.is_empty() {
             return;
         }
-        buf.set_style(area, theme.plain());
-        // A message, else the keys typed so far in the pane (`5d…`), else
-        // the input's `:`, waiting.
+        // A message, else the keys typed so far in the pane (`5d…`); else
+        // nothing: the tiling shows through.
         let pending = self.pending_keys();
         let (text, style) = match self.message() {
             Some(message) => (message.to_owned(), Style::default().fg(theme.text)),
             None if !pending.is_empty() => (format!("{pending}…"), theme.plain()),
-            None => (":".to_owned(), theme.dim()),
+            None => return,
         };
+        crate::text::clear(buf, area);
+        buf.set_style(area, theme.plain());
         let line = Line::from(Span::styled(fit(&text, usize::from(area.width)), style));
         crate::text::put_line(buf, area.x, area.y, &line, area.width);
-    }
-
-    /// The status line's keys: unless `:set hints off`, the keys most
-    /// used in what has the focus: an overlay its own, a binding mode
-    /// its own, a mode that takes text its own (`Enter write · Esc
-    /// cancel`), a terminal ctm's `$mod` keys, else the app's.
-    pub(crate) fn status_keys(&self) -> String {
-        if !self.shows.hints {
-            return String::new();
-        }
-        if let Some(overlay) = &self.overlay {
-            return overlay.line_keys().unwrap_or_default().to_owned();
-        }
-        // A binding mode (RESIZE, TREE): its first keys, and the way out.
-        if self.mode() != crate::config::DEFAULT_MODE {
-            let mut keys: Vec<String> = self
-                .config()
-                .modes
-                .get(self.mode())
-                .into_iter()
-                .flatten()
-                .filter(|(_, command)| !matches!(command, crate::command::Command::Mode(_)))
-                .take(6)
-                .map(|(chord, command)| format!("{} {command}", self.show_chord(*chord)))
-                .collect();
-            keys.push("Esc back".to_owned());
-            return keys.join(" · ");
-        }
-        // Worked out when the focused pane or its mode changes, not at
-        // every draw: a pane's keymaps are made whole to look.
-        let focused = self.tree().focused();
-        let mode = focused.and_then(|pane| self.panes.get(&pane).map(|found| found.mode.clone()));
-        let key = (focused, mode.unwrap_or_default());
-        if let Some(said) = self.line_said.get(&key) {
-            return said;
-        }
-        // A pane that takes every key: only `$mod`'s reach ctm.
-        if self.focused_takes_raw() {
-            let said = self.raw_hint();
-            self.line_said.keep(key, said.clone());
-            return said;
-        }
-        let typing = self.focused_keymaps().and_then(|(_, mode, keymaps)| {
-            let mode = keymaps.mode(&mode)?;
-            mode.text.then(|| {
-                mode.binds
-                    .iter()
-                    .take(5)
-                    .map(|bind| {
-                        format!(
-                            "{} {}",
-                            crate::chrome::frame::key_text(&bind.keys_text()),
-                            bind.title().to_lowercase()
-                        )
-                    })
-                    .collect::<Vec<_>>()
-                    .join(" · ")
-            })
-        });
-        let said = typing.unwrap_or_else(|| {
-            let back = self
-                .key_of(&crate::command::Command::Focus(
-                    crate::command::FocusArg::Back,
-                ))
-                .map(|key| format!(" · {key} back"))
-                .unwrap_or_default();
-            format!("Space keys · Space : command · ? help{back}")
-        });
-        self.line_said.keep(key, said.clone());
-        said
-    }
-
-    /// The hint while the focused pane takes every key: ctm's commands
-    /// on `$mod` keys, the only keys that reach it.
-    fn raw_hint(&self) -> String {
-        use crate::command::{Command, FocusArg};
-        let modded = |command: &Command| {
-            self.config()
-                .chords_of(command)
-                .into_iter()
-                .find(|chord| chord.modifier)
-                .map(|chord| self.show_chord(chord))
-        };
-        [
-            (Command::CommandLine(String::new()), "command"),
-            (Command::Open(None), "new"),
-            (Command::Help, "help"),
-            (Command::Picker(crate::command::PickerTab::Launch), "open"),
-            (Command::Focus(FocusArg::Back), "back"),
-        ]
-        .iter()
-        .filter_map(|(command, word)| modded(command).map(|key| format!("{key} {word}")))
-        .collect::<Vec<_>>()
-        .join(" · ")
     }
 
     /// The panes shown on a screen of `area`, each with where it is, the

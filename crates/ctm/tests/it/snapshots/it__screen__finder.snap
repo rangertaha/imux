@@ -2,7 +2,7 @@
 source: crates/ctm/tests/it/screen.rs
 expression: terminal.backend()
 ---
-" 1                                                                         MENU "
+"MENU  1   CHOOSE                                                                "
 "MENU 1 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓"
 "Table 1 ╭────────── Results ───────────╮ ╭────────── Preview ──────────╮       ┃"
 "        │                              │ │alpha                        │       ┃"
@@ -23,6 +23,6 @@ expression: terminal.backend()
 "        ╰──────────────────────────────╯ ╰─────────────────────────────╯       ┃"
 "                                                                               ┃"
 "          Rows | Other |                                                       ┃"
+"                                                                               ┃"
+"                                                                               ┃"
 "                                                                               ╿"
-":                                                                               "
-" CHOOSE                                                                         "

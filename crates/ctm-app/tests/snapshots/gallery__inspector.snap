@@ -2,7 +2,7 @@
 source: crates/ctm-app/tests/gallery.rs
 expression: drawn(name)
 ---
- 1                                                                 MENU
+MENU  1   NORMAL
 MENU 1 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓
 ▾                                                                      ┃
     title: "Minister backs port deal"                                  ┃
@@ -15,6 +15,6 @@ MENU 1 ━━━━━━━━━━━━━━━━━━━━━━━━�
                                                                        ┃
                                                                        ┃
                                                                        ┃
- (root)                                                                ╿
+                                                                       ┃
+                                                                       ┃
 New pane: inspector
- NORMAL  Space keys · Space : command · ? help · Alt+o back

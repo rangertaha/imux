@@ -1,6 +1,7 @@
 //! The command line, as nvim has it.
 //!
-//! Idle, the line above the status line shows messages (`render.rs`).
+//! Idle, it is hidden; a message shows over the tiling's last row
+//! (`render.rs`).
 //! `:` types a command there, with completions in a menu above it: the
 //! picker's entries by name. With nothing typed they are ordered by what usually
 //! follows the last command, the likeliest first, each with its
@@ -167,10 +168,6 @@ impl CmdLine {
 }
 
 impl<A: App> Overlay<A> for CmdLine {
-    fn line_keys(&self) -> Option<&'static str> {
-        Some("Tab complete · ↑↓ history · ^W word · Enter run · Esc cancel")
-    }
-
     fn key(&mut self, chord: Chord, manager: &mut Manager<A>) -> Flow {
         let matches = self.matches(manager);
         let cancel = chord.key == Key::Esc
@@ -273,9 +270,9 @@ impl<A: App> Overlay<A> for CmdLine {
                 }
             })
             .collect();
-        let height = cells(rows.len()).min(screen.tiling.height);
-        // Over the tiling's foot, above the input at the screen's foot.
-        let y = screen.tiling.y + screen.tiling.height - height;
+        let height = cells(rows.len()).min(screen.line.y.saturating_sub(screen.tiling.y));
+        // Over the tiling's foot, above the input on its last row.
+        let y = screen.line.y - height;
         let menu = Rect::new(screen.tiling.x, y, screen.tiling.width, height);
         crate::text::clear(buf, menu);
         buf.set_style(menu, theme.on_bar());

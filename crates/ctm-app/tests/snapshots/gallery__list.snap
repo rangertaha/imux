@@ -2,7 +2,7 @@
 source: crates/ctm-app/tests/gallery.rs
 expression: drawn(name)
 ---
- 1                                                                 MENU
+MENU  1   NORMAL
 MENU 1 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓
 NAME          NATIONALITY    BORN    TITLE                             ┃
 Ada Okafor    Nigeria        1952    Minister of Energy                ┃
@@ -15,6 +15,6 @@ Chen Wei      China          1975    Shipping analyst                  ┃
                                                                        ┃
                                                                        ┃
                                                                        ┃
- 3 rows                                                                ╿
+                                                                       ┃
+                                                                       ┃
 New pane: list
- NORMAL  Space keys · Space : command · ? help · Alt+o back

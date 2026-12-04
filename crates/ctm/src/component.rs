@@ -756,6 +756,12 @@ pub trait Components<A: App = NoApp> {
         Vec::new()
     }
 
+    /// The name the workspace menu goes by at the bar's right end, where
+    /// a click opens it: `MENU` by default (imux's: `IMUX`).
+    fn menu_name(&self) -> String {
+        "MENU".to_owned()
+    }
+
     /// What the host adds to the workspace menu, after WORKSPACES and
     /// MODES: groups, each a title and its items (`SESSION`: detach,
     /// end it). None by default.

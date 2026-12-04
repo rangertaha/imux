@@ -2,7 +2,7 @@
 source: crates/ctm-app/tests/gallery.rs
 expression: drawn(name)
 ---
- 1                                                                 MENU
+MENU  1   NORMAL
 MENU 1 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓
  name:        Ada Okafor       title:       Minister of                ┃
  nationality: Nigeria          born:        1952-03-01                 ┃
@@ -15,6 +15,6 @@ MENU 1 ━━━━━━━━━━━━━━━━━━━━━━━━�
                                                                        ┃
                                                                        ┃
                                                                        ┃
- 4 fields · grid                                                       ╿
+                                                                       ┃
+                                                                       ┃
 New pane: fields
- NORMAL  Space keys · Space : command · ? help · Alt+o back

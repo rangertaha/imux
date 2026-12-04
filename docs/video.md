@@ -44,7 +44,7 @@ voice and posts it, linking the repository.
    and the questions that matter, a push or an rm, wait for you."
 7. **The fleet.** "Machines come in the way you reach them already: SSH,
    kubectl, docker, or any inventory. One command across your web servers
-   is a deck of panes, their exit codes summed up on the status line."
+   is a deck of panes, their exit codes summed up on the bar."
 8. **The mesh.** "For fleets too big for SSH, or behind NAT, imux nodes
    talk over libp2p. A node lets in only the peers it names, checks every
    request against the peer's role, and audits it. Here, hundreds of

@@ -35,7 +35,7 @@ struct Cli {
     #[arg(required_unless_present = "serve")]
     plan: Option<PathBuf>,
     /// Serve the session as an extension: `:dag PLAN` runs a plan from its
-    /// command line, its progress on the status line
+    /// command line, its progress on the bar
     #[arg(long, conflicts_with = "plan")]
     serve: bool,
     /// The session [default: the one this runs in, else 0]
@@ -612,7 +612,7 @@ fn run_plan(plan: Plan, title: &str, imux: &Path, target: Option<&str>) -> Resul
 }
 
 /// Serves the session as an extension: `:dag PLAN` runs a plan, a run at
-/// a time on a thread of its own, its outcome on the status line.
+/// a time on a thread of its own, its outcome on the bar.
 fn serve(imux: &Path, target: Option<&str>) -> Result<(), String> {
     let mut session = Session::join(imux, target, "dag", &TOPICS)?;
     session.send(&ToKernel::Provide {

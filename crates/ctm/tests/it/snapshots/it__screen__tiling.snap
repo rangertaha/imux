@@ -2,9 +2,10 @@
 source: crates/ctm/tests/it/screen.rs
 expression: terminal.backend()
 ---
-" 1                                                                         MENU "
+"MENU  1   NORMAL                                                                "
 " 1 ────────────────────────────────────┐ 2 ────────────────────────────────────┐"
 "Table 1                                │Table 2                                │"
+"                                       │                                       │"
 "                                       │                                       │"
 "                                       │                                       │"
 "                                       │                                       │"
@@ -23,6 +24,5 @@ expression: terminal.backend()
 "                                       ┃                                       ┃"
 "                                       ┃                                       ┃"
 "                                       ┃                                       ┃"
+"                                       ┃                                       ┃"
 "                                       ╿                                       ╿"
-":                                                                               "
-" NORMAL  Space keys · Space : command · ? help · Alt+o back                     "

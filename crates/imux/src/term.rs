@@ -32,8 +32,8 @@ pub(crate) const SCROLLBACK: usize = 2000;
 
 /// How often a pane asks where its program is, where that runs `lsof`.
 const CWD_EVERY: std::time::Duration = std::time::Duration::from_secs(30);
-/// How often the host a terminal's foreground program is on is asked:
-/// the status line shows it at every draw.
+/// How often the host a terminal's foreground program is on is asked
+/// again: `:!` runs there, and the host asks for it often.
 const HOST_EVERY: std::time::Duration = std::time::Duration::from_secs(2);
 
 /// The pane's modes: the first takes every key, the second is copy mode.

@@ -26,7 +26,6 @@ pub(crate) mod menu;
 pub(crate) mod panebox;
 pub(crate) mod picker;
 pub(crate) mod settings;
-pub(crate) mod status;
 pub(crate) mod timer;
 pub(crate) mod whichkey;
 
@@ -82,12 +81,6 @@ pub(crate) trait Overlay<A: App> {
 
     /// Called when it goes, however it goes.
     fn closed(&mut self, _manager: &mut Manager<A>) {}
-
-    /// Its keys, for the idle command line while it is open (the command
-    /// line's own: Tab, Enter, Esc). None by default.
-    fn line_keys(&self) -> Option<&'static str> {
-        None
-    }
 
     /// Takes a left click at `at`, on the screen: by default a click
     /// anywhere closes it, as Esc would.

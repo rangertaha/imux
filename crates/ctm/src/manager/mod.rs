@@ -406,13 +406,13 @@ pub struct Manager<A: App = NoApp> {
     /// The keys likely next, as last worked out, and for what pane, mode
     /// and last key.
     hints: HashMap<PaneId, (HintsKey, Vec<(String, String)>)>,
-    /// The idle command line's keys, as last worked out, and for what
-    /// pane and mode.
-    pub(crate) line_said: crate::memo::Memo<(Option<PaneId>, String), String>,
     /// The debug metrics: recorded while the metrics pane is open.
     pub(crate) metrics: crate::metrics::Book,
-    /// The host's text at the right end of the bar: a clock, say.
+    /// The host's text at the bar's right end, before the clock: its
+    /// extensions' segments, say.
     status: String,
+    /// The time at the right end of the bar, as the host sets it.
+    clock: String,
     /// What the last draw put where.
     pub(crate) hits: Hits,
     /// Each pane's cells as it last drew them, and what they were drawn
@@ -503,9 +503,9 @@ impl<A: App> Manager<A> {
             shows: Shows::default(),
             statusbars: crate::chrome::frame::Bars::default(),
             hints: HashMap::new(),
-            line_said: crate::memo::Memo::new(),
             metrics: crate::metrics::Book::default(),
             status: String::new(),
+            clock: String::new(),
             hits: Hits::default(),
             kept: HashMap::new(),
             kept_draws: 0,
@@ -537,12 +537,24 @@ impl<A: App> Manager<A> {
         self.overlay = Some(Box::new(picker));
     }
 
-    /// Sets the host's text at the right end of the bar: a clock, say.
+    /// Sets the host's text at the bar's right end, before the clock.
     pub fn set_status(&mut self, status: impl Into<String>) {
         self.status = status.into();
     }
 
-    /// The host's text at the right end of the bar.
+    /// Sets the time at the right end of the bar (`14:05`); none when
+    /// empty.
+    pub fn set_clock(&mut self, clock: impl Into<String>) {
+        self.clock = clock.into();
+    }
+
+    /// The time at the right end of the bar.
+    #[must_use]
+    pub fn clock(&self) -> &str {
+        &self.clock
+    }
+
+    /// The host's text at the bar's right end.
     #[must_use]
     pub fn status(&self) -> &str {
         &self.status
@@ -1253,6 +1265,11 @@ impl<A: App> Manager<A> {
             jumps.panes.remove(0);
         }
         jumps.at = jumps.panes.len() - 1;
+    }
+
+    /// The workspace menu's name on the bar ([`Components::menu_name`]).
+    pub(crate) fn menu_name(&self) -> String {
+        self.components.menu_name()
     }
 
     /// What the host adds to the workspace menu.
@@ -2602,7 +2619,7 @@ impl<A: App> Manager<A> {
         self.panes.get(&id).and_then(|pane| pane.instance.host())
     }
 
-    /// Where the focused pane runs, for the status line: `⇄ web1` on
+    /// Where the focused pane runs, for a host to show: `⇄ web1` on
     /// another host, else `⌂` and its directory (home as `~`). None for a
     /// pane that runs nowhere.
     #[must_use]
