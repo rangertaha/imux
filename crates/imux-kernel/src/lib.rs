@@ -41,14 +41,71 @@ pub type ServiceId = u64;
 /// events and answers the methods no service provides.
 pub const HOST: ServiceId = 0;
 
+/// The version of the service protocol this kernel speaks: v0 until 1.0,
+/// when its messages may still change.
+pub const PROTOCOL: u32 = 0;
+
+/// What a service may do, each role all the one below may and more.
+#[derive(
+    Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize,
+)]
+#[serde(rename_all = "lowercase")]
+pub enum Role {
+    /// Watch: subscribe, read, call what only reads.
+    Viewer,
+    /// Act: also type, open and close panes, run commands, publish its own
+    /// events, provide methods of its own.
+    Operator,
+    /// Everything: also publish the host's events, provide (and so
+    /// replace) the host's methods, rename and reload the session.
+    #[default]
+    Admin,
+}
+
+impl Role {
+    /// Its name, as config and messages write it.
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Viewer => "viewer",
+            Self::Operator => "operator",
+            Self::Admin => "admin",
+        }
+    }
+}
+
+impl std::str::FromStr for Role {
+    type Err = String;
+
+    fn from_str(text: &str) -> Result<Self, Self::Err> {
+        match text {
+            "viewer" => Ok(Self::Viewer),
+            "operator" => Ok(Self::Operator),
+            "admin" => Ok(Self::Admin),
+            _ => Err(format!("{text:?} is no role: viewer, operator or admin")),
+        }
+    }
+}
+
+/// The topics only the host (or an admin) publishes: what the session
+/// says of itself.
+pub const HOST_TOPICS: [&str; 4] = ["session.", "client.", "pane.", "kernel."];
+
 /// What a service tells the kernel.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ToKernel {
-    /// A program's first message: its name.
+    /// A program's first message: its name, the protocol it speaks, and
+    /// what it can do.
     Hello {
         /// The service's name.
         name: String,
+        /// The protocol version it speaks ([`PROTOCOL`]).
+        #[serde(default)]
+        protocol: u32,
+        /// What it offers or needs, as words (`feed-panes`, `commands`).
+        #[serde(default)]
+        capabilities: Vec<String>,
     },
     /// Sends it the events of these topics (`pane.opened`, `pane.*`, `*`).
     Subscribe {
@@ -95,12 +152,24 @@ pub enum ToKernel {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum FromKernel {
-    /// It is known: its number, and the session's name.
+    /// It is known: its number, the session's name, the protocol the
+    /// kernel speaks, and the role it was given.
     Welcome {
         /// Its number.
         service: ServiceId,
         /// The session.
         session: String,
+        /// The kernel's protocol version ([`PROTOCOL`]).
+        #[serde(default)]
+        protocol: u32,
+        /// What it may do.
+        #[serde(default)]
+        role: Role,
+    },
+    /// What it asked was refused: why.
+    Refused {
+        /// Why, in words.
+        message: String,
     },
     /// An event of a topic it subscribes to.
     Event {
@@ -118,6 +187,9 @@ pub enum FromKernel {
         method: String,
         /// Its parameters.
         params: Value,
+        /// The caller's role: what the provider may let it do.
+        #[serde(default)]
+        role: Role,
     },
     /// The answer to a call it made.
     Reply {
@@ -159,6 +231,8 @@ pub struct HostCall {
     pub method: String,
     /// Its parameters.
     pub params: Value,
+    /// The caller's role: the host refuses what it may not do.
+    pub role: Role,
 }
 
 /// A service as [`Kernel::services`] tells of it.
@@ -174,6 +248,12 @@ pub struct About {
     pub topics: Vec<String>,
     /// The methods it provides.
     pub methods: Vec<String>,
+    /// What it may do.
+    pub role: Role,
+    /// The protocol version it said it speaks.
+    pub protocol: u32,
+    /// What it said it can do.
+    pub capabilities: Vec<String>,
 }
 
 /// Makes a service in this process: again after it fails.
@@ -189,6 +269,9 @@ enum End {
 struct Known {
     name: String,
     end: End,
+    role: Role,
+    protocol: u32,
+    capabilities: Vec<String>,
     /// What makes it again, for one in this process.
     make: Option<std::rc::Rc<Factory>>,
     /// How many times it failed in a row.
@@ -246,6 +329,8 @@ pub struct Kernel {
     host_replies: Vec<(u64, Result<Value, String>)>,
     /// Failed services waiting to be made again.
     restarts: Vec<Restart>,
+    /// The methods the host answers (replacing one takes an admin).
+    host_methods: std::collections::BTreeSet<String>,
     /// What went wrong, for the host to log.
     faults: Vec<String>,
 }
@@ -267,6 +352,7 @@ impl Kernel {
             host_replies: Vec::new(),
             restarts: Vec::new(),
             faults: Vec::new(),
+            host_methods: std::collections::BTreeSet::new(),
         }
     }
 
@@ -322,6 +408,9 @@ impl Kernel {
             Known {
                 name,
                 end: End::Local(service),
+                role: Role::Admin,
+                protocol: PROTOCOL,
+                capabilities: Vec::new(),
                 make: Some(make),
                 faults,
                 since: Instant::now(),
@@ -332,6 +421,8 @@ impl Kernel {
             FromKernel::Welcome {
                 service: id,
                 session: self.session.clone(),
+                protocol: PROTOCOL,
+                role: Role::Admin,
             },
         );
         self.queue
@@ -368,9 +459,9 @@ impl Kernel {
         });
     }
 
-    /// Adds a service in a process of its own, reached by `link`: its
-    /// number. It is welcomed.
-    pub fn add_remote(&mut self, name: &str, link: Box<dyn Link>) -> ServiceId {
+    /// Adds a service in a process of its own, reached by `link`, with
+    /// role `role`: its number. It is welcomed.
+    pub fn add_remote(&mut self, name: &str, link: Box<dyn Link>, role: Role) -> ServiceId {
         self.next += 1;
         let id = self.next;
         self.services.insert(
@@ -378,6 +469,9 @@ impl Kernel {
             Known {
                 name: name.to_owned(),
                 end: End::Remote(link),
+                role,
+                protocol: PROTOCOL,
+                capabilities: Vec::new(),
                 make: None,
                 faults: 0,
                 since: Instant::now(),
@@ -388,9 +482,38 @@ impl Kernel {
             FromKernel::Welcome {
                 service: id,
                 session: self.session.clone(),
+                protocol: PROTOCOL,
+                role,
             },
         );
         id
+    }
+
+    /// The methods the host answers: providing one of them (replacing
+    /// it) takes an admin.
+    pub fn set_host_methods(&mut self, methods: impl IntoIterator<Item = String>) {
+        self.host_methods = methods.into_iter().collect();
+    }
+
+    /// Service `id`'s role; the host's is admin.
+    #[must_use]
+    pub fn role_of(&self, id: ServiceId) -> Role {
+        self.services
+            .get(&id)
+            .map_or(Role::Admin, |known| known.role)
+    }
+
+    /// Whether `role` may do `what` (a message's kind): refused with why.
+    fn allowed(role: Role, needs: Role, what: &str) -> Result<(), String> {
+        if role >= needs {
+            Ok(())
+        } else {
+            Err(format!(
+                "{what} needs the {} role; this service is {}",
+                needs.name(),
+                role.name()
+            ))
+        }
     }
 
     /// Service `id` is gone: its subscriptions and methods go, and the
@@ -507,6 +630,9 @@ impl Kernel {
                     .filter(|(_, of)| *of == id)
                     .map(|(method, _)| method.clone())
                     .collect(),
+                role: known.role,
+                protocol: known.protocol,
+                capabilities: known.capabilities.clone(),
             })
             .collect()
     }
@@ -525,12 +651,53 @@ impl Kernel {
         }
     }
 
-    fn route(&mut self, from: ServiceId, message: ToKernel) {
+    /// Whether a service of role `role` may send `message`: refused with
+    /// why.
+    fn refusal(&self, role: Role, message: &ToKernel) -> Result<(), String> {
         match message {
-            // Its name, from a program: kept.
-            ToKernel::Hello { name } => {
+            ToKernel::Publish { topic, .. }
+                if HOST_TOPICS.iter().any(|prefix| topic.starts_with(prefix)) =>
+            {
+                Self::allowed(role, Role::Admin, &format!("publishing {topic}"))
+            }
+            ToKernel::Publish { topic, .. } => {
+                Self::allowed(role, Role::Operator, &format!("publishing {topic}"))
+            }
+            ToKernel::Provide { methods } => methods.iter().try_for_each(|method| {
+                let needs = if self.host_methods.contains(method) {
+                    Role::Admin
+                } else {
+                    Role::Operator
+                };
+                Self::allowed(role, needs, &format!("providing {method}"))
+            }),
+            _ => Ok(()),
+        }
+    }
+
+    fn route(&mut self, from: ServiceId, message: ToKernel) {
+        let role = self.role_of(from);
+        let refused = self.refusal(role, &message);
+        if let Err(message) = refused {
+            self.deliver(from, FromKernel::Refused { message });
+            return;
+        }
+        match message {
+            // Its name, protocol and capabilities, from a program: kept.
+            ToKernel::Hello {
+                name,
+                protocol,
+                capabilities,
+            } => {
                 if let Some(known) = self.services.get_mut(&from) {
                     known.name = name;
+                    known.protocol = protocol;
+                    known.capabilities = capabilities;
+                }
+                if protocol != PROTOCOL {
+                    self.faults.push(format!(
+                        "a service speaks protocol {protocol}, the kernel {PROTOCOL}"
+                    ));
                 }
             }
             ToKernel::Subscribe { topics } => {
@@ -579,6 +746,7 @@ impl Kernel {
                             id: call,
                             method,
                             params,
+                            role,
                         },
                     );
                 }
@@ -591,6 +759,7 @@ impl Kernel {
                     id,
                     method,
                     params,
+                    role,
                 }),
             },
             ToKernel::Reply { id, result } => {
@@ -729,13 +898,15 @@ mod tests {
             }))
             .unwrap_or_default();
         let wire = Arc::new(Mutex::new(Vec::new()));
-        let remote = kernel.add_remote("tool", Box::new(Wire(Arc::clone(&wire))));
+        let remote = kernel.add_remote("tool", Box::new(Wire(Arc::clone(&wire))), Role::Admin);
         sent(&seen);
         assert_eq!(
             sent(&wire),
             [FromKernel::Welcome {
                 service: remote,
-                session: "work".to_owned()
+                session: "work".to_owned(),
+                protocol: PROTOCOL,
+                role: Role::Admin,
             }]
         );
 
@@ -825,10 +996,109 @@ mod tests {
     }
 
     #[test]
+    fn roles_limit_what_a_service_may_do() {
+        let mut kernel = Kernel::new("s");
+        kernel.set_host_methods(["pane.type".to_owned()]);
+        let wire = Arc::new(Mutex::new(Vec::new()));
+        let viewer = kernel.add_remote("watch", Box::new(Wire(Arc::clone(&wire))), Role::Viewer);
+        sent(&wire);
+        let refused = |kernel: &mut Kernel, message: ToKernel| {
+            kernel.take(viewer, message);
+            matches!(sent(&wire).as_slice(), [FromKernel::Refused { .. }])
+        };
+        assert!(refused(
+            &mut kernel,
+            ToKernel::Provide {
+                methods: vec!["mine".to_owned()]
+            }
+        ));
+        assert!(refused(
+            &mut kernel,
+            ToKernel::Publish {
+                topic: "build.done".to_owned(),
+                data: Value::Null
+            }
+        ));
+        assert!(!refused(
+            &mut kernel,
+            ToKernel::Subscribe {
+                topics: vec!["*".to_owned()]
+            }
+        ));
+        // An operator provides its own methods, not the host's.
+        let op_wire = Arc::new(Mutex::new(Vec::new()));
+        let operator =
+            kernel.add_remote("op", Box::new(Wire(Arc::clone(&op_wire))), Role::Operator);
+        sent(&op_wire);
+        kernel.take(
+            operator,
+            ToKernel::Provide {
+                methods: vec!["mine".to_owned()],
+            },
+        );
+        assert!(sent(&op_wire).is_empty(), "its own method");
+        kernel.take(
+            operator,
+            ToKernel::Provide {
+                methods: vec!["pane.type".to_owned()],
+            },
+        );
+        assert!(matches!(
+            sent(&op_wire).as_slice(),
+            [FromKernel::Refused { .. }]
+        ));
+        kernel.take(
+            operator,
+            ToKernel::Publish {
+                topic: "pane.opened".to_owned(),
+                data: Value::Null,
+            },
+        );
+        assert!(
+            matches!(sent(&op_wire).as_slice(), [FromKernel::Refused { .. }]),
+            "the host's topic"
+        );
+        // A call carries its caller's role, to the host and to providers.
+        kernel.take(
+            viewer,
+            ToKernel::Call {
+                id: 1,
+                method: "pane.type".to_owned(),
+                params: Value::Null,
+            },
+        );
+        assert_eq!(kernel.take_host_calls()[0].role, Role::Viewer);
+        kernel.take(
+            viewer,
+            ToKernel::Call {
+                id: 2,
+                method: "mine".to_owned(),
+                params: Value::Null,
+            },
+        );
+        assert!(matches!(
+            sent(&op_wire).as_slice(),
+            [FromKernel::Call {
+                role: Role::Viewer,
+                ..
+            }]
+        ));
+        let about = kernel.services();
+        assert_eq!(
+            (about[0].role, about[1].role),
+            (Role::Viewer, Role::Operator)
+        );
+    }
+
+    #[test]
     fn a_provider_gone_fails_its_calls_and_frees_its_methods() {
         let mut kernel = Kernel::new("s");
         let provider_wire = Arc::new(Mutex::new(Vec::new()));
-        let provider = kernel.add_remote("p", Box::new(Wire(Arc::clone(&provider_wire))));
+        let provider = kernel.add_remote(
+            "p",
+            Box::new(Wire(Arc::clone(&provider_wire))),
+            Role::Operator,
+        );
         kernel.take(
             provider,
             ToKernel::Provide {
@@ -836,7 +1106,7 @@ mod tests {
             },
         );
         let caller_wire = Arc::new(Mutex::new(Vec::new()));
-        let caller = kernel.add_remote("c", Box::new(Wire(Arc::clone(&caller_wire))));
+        let caller = kernel.add_remote("c", Box::new(Wire(Arc::clone(&caller_wire))), Role::Viewer);
         sent(&caller_wire);
         kernel.take(
             caller,

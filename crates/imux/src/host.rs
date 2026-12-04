@@ -2,23 +2,9 @@
 //! methods it answers, and the way services in other processes reach it.
 //!
 //! Events are found by comparing the session with how it last was, once
-//! a loop turn, and made only when some service listens for their topic:
-//!
-//! | topic             | data                                   |
-//! |-------------------|----------------------------------------|
-//! | `session.started` | `{"session"}`                          |
-//! | `session.ending`  | `{"why"}`                              |
-//! | `client.attached` | `{"clients"}`: how many there are now  |
-//! | `client.detached` | `{"clients"}`                          |
-//! | `pane.opened`     | `{"pane", "title", "kind"}`            |
-//! | `pane.closed`     | `{"pane"}`                             |
-//! | `pane.focused`    | `{"pane", "title"}`                    |
-//! | `pane.title`      | `{"pane", "title"}`                    |
-//!
-//! The methods a service calls that no service provides are the host's
-//! ([`control_of`]): `pane.list`, `pane.read`, `pane.type`, `pane.keys`,
-//! `pane.open`, `pane.popup`, `pane.focus`, `pane.close`, `pane.run`,
-//! `command.run`, `session.rename`, `session.reload`, `kernel.services`.
+//! a loop turn, and made only when some service listens for their topic.
+//! The methods and events are listed, with the roles they need, in
+//! [`crate::api`].
 
 use std::collections::BTreeMap;
 use std::sync::mpsc;

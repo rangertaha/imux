@@ -166,3 +166,69 @@ fn keys_and_text_reach_a_pane_and_its_screen_is_read() {
         String::from_utf8_lossy(&shown.stdout).contains("imux-42")
     });
 }
+
+/// A service through `imux service`: it says `lines`, then reads what the
+/// kernel says for a moment.
+fn service_says(session: &Session, lines: &[&str]) -> Vec<serde_json::Value> {
+    use std::io::{BufRead as _, Write as _};
+    let mut child = session
+        .command(&["service", "-t", &session.name, "probe"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut input = child.stdin.take().unwrap();
+    for line in lines {
+        writeln!(input, "{line}").unwrap();
+    }
+    let output = child.stdout.take().unwrap();
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        for line in std::io::BufReader::new(output)
+            .lines()
+            .map_while(Result::ok)
+        {
+            if tx.send(line).is_err() {
+                break;
+            }
+        }
+    });
+    let mut said = Vec::new();
+    while let Ok(line) = rx.recv_timeout(Duration::from_millis(700)) {
+        said.push(serde_json::from_str(&line).unwrap());
+    }
+    drop(input);
+    let _ = child.kill();
+    said
+}
+
+#[test]
+fn contract_a_service_is_welcomed_and_calls_the_host() {
+    let session = Session::start("contract");
+    let said = service_says(
+        &session,
+        &[
+            r#"{"hello":{"name":"probe","protocol":0,"capabilities":["test"]}}"#,
+            r#"{"call":{"id":7,"method":"pane.list","params":{}}}"#,
+            r#"{"call":{"id":8,"method":"no.such.method","params":{}}}"#,
+        ],
+    );
+    let welcome = &said[0]["welcome"];
+    assert_eq!(welcome["session"], "contract");
+    assert_eq!(welcome["protocol"], 0);
+    assert_eq!(welcome["role"], "admin", "its owner's socket");
+    let reply = |id: u64| {
+        said.iter()
+            .find(|message| message["reply"]["id"] == id)
+            .unwrap()["reply"]["result"]
+            .clone()
+    };
+    assert!(
+        reply(7)["Ok"]
+            .as_array()
+            .is_some_and(|panes| !panes.is_empty())
+    );
+    assert!(reply(8)["Err"].as_str().unwrap().contains("no method"));
+    let api = session.imux(&["call", "--list"]);
+    assert!(String::from_utf8_lossy(&api.stdout).contains("pane.read"));
+}

@@ -1037,9 +1037,11 @@ impl Session {
             }
             Msg::Data => {}
             Msg::Join { name, link, id } => {
-                let joined = self
-                    .kernel
-                    .add_remote(&name, Box::new(crate::host::Remote(link)));
+                let joined = self.kernel.add_remote(
+                    &name,
+                    Box::new(crate::host::Remote(link)),
+                    imux_kernel::Role::Admin,
+                );
                 let _ = id.try_send(joined);
             }
             Msg::Says { id, message } => self.kernel.take(id, message),
@@ -1091,7 +1093,8 @@ impl Session {
                 break;
             }
             for call in calls {
-                let answer = crate::host::control_of(&call.method, &call.params)
+                let answer = crate::api::allowed(&call.method, call.role)
+                    .and_then(|()| crate::host::control_of(&call.method, &call.params))
                     .and_then(|control| self.control(control));
                 self.kernel.answer(&call, answer);
             }
@@ -1528,17 +1531,10 @@ pub(crate) fn bind(socket: &Path) -> io::Result<Listener> {
 
 /// Makes the session: its scripts run, ctm made over their config, and
 /// its first panes opened.
-fn start(options: Options, waker: Waker) -> io::Result<(Session, Arc<Shell>)> {
-    let shell = Arc::new(Shell::new(
-        waker,
-        vec![
-            ("IMUX".to_owned(), options.socket.display().to_string()),
-            ("IMUX_SESSION".to_owned(), options.name.clone()),
-        ],
-        options.scrollback,
-    ));
-    let named = !options.first.command.is_empty();
-    let restoring = match &options.saved {
+/// The layout a session starts from: the one saved under its name,
+/// unless it starts afresh or with a command of its own.
+fn restoring(options: &Options, named: bool) -> Option<ctm::State> {
+    match &options.saved {
         Some(path) if options.fresh => {
             let _ = std::fs::remove_file(path);
             None
@@ -1560,7 +1556,20 @@ fn start(options: Options, waker: Waker) -> io::Result<(Session, Arc<Shell>)> {
             }
         },
         _ => None,
-    };
+    }
+}
+
+fn start(options: Options, waker: Waker) -> io::Result<(Session, Arc<Shell>)> {
+    let shell = Arc::new(Shell::new(
+        waker,
+        vec![
+            ("IMUX".to_owned(), options.socket.display().to_string()),
+            ("IMUX_SESSION".to_owned(), options.name.clone()),
+        ],
+        options.scrollback,
+    ));
+    let named = !options.first.command.is_empty();
+    let restoring = restoring(&options, named);
     // The scripts run before ctm is made: their config lines are its.
     let mut config = options.config;
     let script_config = script::start(&options.name, &options.scripts, restoring.is_some());
@@ -1578,7 +1587,12 @@ fn start(options: Options, waker: Waker) -> io::Result<(Session, Arc<Shell>)> {
     let parts = Parts {
         shell: Arc::clone(&shell),
     };
-    let kernel = imux_kernel::Kernel::new(&options.name);
+    let mut kernel = imux_kernel::Kernel::new(&options.name);
+    kernel.set_host_methods(
+        crate::api::METHODS
+            .iter()
+            .map(|method| method.name.to_owned()),
+    );
     let mut session = Session {
         name: options.name,
         manager: Manager::new(config, Box::new(parts)),

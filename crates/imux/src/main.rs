@@ -5,6 +5,7 @@
 //! key goes to the focused terminal's program. A session is a server of
 //! its own that outlives the terminals attached to it.
 
+mod api;
 mod caps;
 mod client;
 mod copy;
@@ -222,11 +223,22 @@ enum Command {
         /// The session [default: this one, else 0]
         #[arg(short = 't', long = "target")]
         name: Option<String>,
+        /// List the session's methods and events instead (as `imux api`)
+        #[arg(long)]
+        list: bool,
         /// The method
-        method: String,
+        #[arg(required_unless_present = "list")]
+        method: Option<String>,
         /// Its parameters, as JSON
         #[arg(default_value = "{}")]
         params: String,
+    },
+    /// Prints the host API: every method a service may call, with the
+    /// role it needs, and every event
+    Api {
+        /// As Markdown tables (what docs/extending.md holds)
+        #[arg(long)]
+        markdown: bool,
     },
     /// Joins the session's kernel as a service: stdin and stdout carry
     /// its messages, a JSON object a line (`{"subscribe":{"topics":["pane.*"]}}`)
@@ -791,9 +803,14 @@ fn remote(dir: &Path, command: Command) -> Result<(), String> {
         Command::Services { name } => list_services(dir, name),
         Command::Call {
             name,
+            list,
             method,
             params,
         } => {
+            let Some(method) = method.filter(|_| !list) else {
+                print!("{}", api::text());
+                return Ok(());
+            };
             let socket = paths::socket(dir, &target(name)?);
             let params: serde_json::Value =
                 serde_json::from_str(&params).map_err(|err| format!("the parameters: {err}"))?;
@@ -887,6 +904,17 @@ fn run(cli: Cli) -> Result<(), String> {
             | Command::Reload { .. }),
         ) => remote(&dir, command),
         Some(Command::TaskWrap { .. }) => Ok(()),
+        Some(Command::Api { markdown }) => {
+            print!(
+                "{}",
+                if markdown {
+                    api::markdown()
+                } else {
+                    api::text()
+                }
+            );
+            Ok(())
+        }
         Some(Command::Mcp) => {
             let config = cli.config.clone();
             let starter = |name: &str, command: &[String], cwd: Option<&Path>| {
