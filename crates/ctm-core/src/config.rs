@@ -279,8 +279,9 @@ pub struct TimerConfig {
     pub unlock: Option<Chord>,
     /// Its digits' colour (`colour #e0a030`); none, the theme's.
     pub colour: Option<Rgb>,
-    /// The line under its digits (`label focus`); none, the line it runs.
-    pub label: Option<String>,
+    /// The text under its digits (`text "deep work"`); empty, the
+    /// default, none.
+    pub text: String,
 }
 
 impl Default for TimerConfig {
@@ -293,14 +294,14 @@ impl Default for TimerConfig {
             exec: None,
             unlock: "$mod+Ctrl+u".parse().ok(),
             colour: None,
-            label: None,
+            text: String::new(),
         }
     }
 }
 
 impl TimerConfig {
     /// Reads one of its lines, `duration -25m`, `exec LINE`, `unlock
-    /// KEY`, `colour #rrggbb`, `label TEXT`.
+    /// KEY`, `colour #rrggbb`, `text TEXT` (`text ""`: none).
     fn line(&mut self, words: &[&str]) -> Result<(), String> {
         match words {
             ["duration", span] => {
@@ -316,12 +317,12 @@ impl TimerConfig {
                 self.unlock = Some(chord.parse().map_err(|err| format!("{err}"))?);
             }
             ["colour" | "color", colour] => self.colour = Some(colour_of(colour)?),
-            ["label", text @ ..] if !text.is_empty() => {
-                self.label = Some(text.join(" ").trim_matches('"').to_owned());
+            ["text" | "label", text @ ..] => {
+                text.join(" ").trim_matches('"').clone_into(&mut self.text);
             }
             _ => {
                 return Err(
-                    "a timer line is duration -25m, exec LINE, unlock KEY, colour #rrggbb or label TEXT"
+                    "a timer line is duration -25m, exec LINE, unlock KEY, colour #rrggbb or text TEXT"
                         .to_owned(),
                 );
             }
@@ -756,7 +757,7 @@ mod tests {
     #[test]
     fn the_timer_block_sets_what_timer_alone_runs() {
         let config = Config::parse(
-            "timer {\n  duration +1h30m\n  exec \"./done.sh --loud\"\n  unlock Ctrl+Alt+u\n  colour #e0a030\n}\ntimer label focus\n",
+            "timer {\n  duration +1h30m\n  exec \"./done.sh --loud\"\n  unlock Ctrl+Alt+u\n  colour #e0a030\n}\ntimer text \"deep work\"\n",
         )
         .unwrap_or_else(|err| panic!("{err:?}"));
         assert_eq!(
@@ -769,7 +770,7 @@ mod tests {
         assert_eq!(config.timer.exec.as_deref(), Some("./done.sh --loud"));
         assert_eq!(config.timer.unlock, Some(chord("Ctrl+Alt+u")));
         assert_eq!(config.timer.colour, Some(Rgb(0xe0, 0xa0, 0x30)));
-        assert_eq!(config.timer.label.as_deref(), Some("focus"));
+        assert_eq!(config.timer.text, "deep work");
         assert_eq!(Config::default().timer, TimerConfig::default());
         assert!(
             Config::parse("timer {\n  duration 10m\n}\n").is_err(),

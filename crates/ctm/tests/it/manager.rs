@@ -695,8 +695,15 @@ fn a_timer_takes_the_whole_screen_and_every_key_then_runs_its_line() {
     assert!(m.overlay_open());
     assert_eq!(m.chip(), "TIMER");
     let shown = crate::support::screen(&mut m, 80, 24);
-    assert!(shown.contains("▼ -1s · then ./done.sh"), "{shown}");
-    assert!(shown.contains("input locked · "), "{shown}");
+    assert_eq!(
+        shown.lines().filter(|line| line.contains('█')).count(),
+        5,
+        "big digits: {shown}"
+    );
+    assert!(
+        !shown.contains("done.sh"),
+        "no text under it by default: {shown}"
+    );
     // Every key held, `$mod`'s and the way out too.
     press(&mut m, "$mod+Return x $mod+Shift+e Escape q");
     assert_eq!(m.tree().panes().len(), 1, "no pane opened");
@@ -716,8 +723,14 @@ fn a_timer_takes_the_whole_screen_and_every_key_then_runs_its_line() {
     press(&mut m, "Ctrl+Alt+u");
     assert!(!m.overlay_open());
     assert!(m.command("timer").is_ok());
-    let shown = crate::support::screen(&mut m, 80, 24);
-    assert!(shown.contains("▼ -25m"), "the config's default: {shown}");
+    assert_eq!(
+        crate::support::screen(&mut m, 80, 24)
+            .lines()
+            .filter(|line| line.contains('█'))
+            .count(),
+        5,
+        "the config's default, 25:00, in big digits"
+    );
     assert!(m.command("timer cancel").is_ok());
     assert!(!m.overlay_open());
     assert_eq!(
@@ -734,11 +747,11 @@ fn a_timer_takes_the_whole_screen_and_every_key_then_runs_its_line() {
     press(&mut m, "Ctrl+a Ctrl+u");
     assert!(!m.overlay_open(), "the prefix, then Ctrl+u");
     // `unlock none`: no key stops it.
-    let mut m = manager_with("timer {\n  unlock none\n}\n");
+    let mut m = manager_with("timer {\n  unlock none\n  text \"deep work\"\n}\n");
     press(&mut m, "$mod+Return");
     assert!(m.command("timer -5m").is_ok());
     press(&mut m, "Ctrl+Alt+u");
     assert!(m.overlay_open(), "held");
     let shown = crate::support::screen(&mut m, 80, 24);
-    assert!(shown.contains("input locked until it is done"), "{shown}");
+    assert!(shown.contains("deep work"), "the config's text: {shown}");
 }

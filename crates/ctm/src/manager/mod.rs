@@ -1542,16 +1542,8 @@ impl<A: App> Manager<A> {
             TimerArg::Start { span, exec } => {
                 let span = span.unwrap_or(defaults.span);
                 let exec = exec.clone().or(defaults.exec);
-                let label = defaults
-                    .label
-                    .clone()
-                    .or_else(|| exec.as_ref().map(|line| format!("then {line}")))
-                    .unwrap_or_default();
-                let foot = match defaults.unlock {
-                    Some(chord) => format!("input locked · {} stops it", self.show_chord(chord)),
-                    None => "input locked until it is done".to_owned(),
-                };
-                let mut timer = crate::widget::Timer::new(span, label).foot(foot);
+                // Under the digits, the config's text and nothing else.
+                let mut timer = crate::widget::Timer::new(span, defaults.text);
                 if let Some(crate::config::Rgb(r, g, b)) = defaults.colour {
                     timer = timer.colour(ratatui::style::Color::Rgb(r, g, b));
                 }

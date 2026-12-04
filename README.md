@@ -213,7 +213,8 @@ three seconds, its chip amber meanwhile.
 
 `:timer +10m ./script.sh` counts up to ten minutes, `:timer -10m
 ./script.sh` down from ten (`1h30m`, `90s`; a number alone is minutes).
-It takes the whole screen in big digits, with how far along it is, and
+It takes the whole screen in big digits, with how far along it is (and
+the config's `text` under them, none by default), and
 holds every key and click, `$mod`'s too, until it is done; then the line
 runs where the focused pane runs (`:!`'s way). `$mod+Ctrl+u` stops it
 early, its line not run (`unlock none` in the config takes that away);
@@ -225,7 +226,7 @@ timer {
     exec "notify-send 'time is up'"
     unlock $mod+Ctrl+u       # the one key that stops it early (the default); none: no key
     colour #e0a030          # its digits
-    label focus             # the line under them
+    text "deep work"        # under them; "" (the default) for none
 }
 ```
 

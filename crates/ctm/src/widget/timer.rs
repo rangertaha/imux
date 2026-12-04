@@ -51,7 +51,8 @@ pub struct Timer {
 }
 
 impl Timer {
-    /// A timer of `span`, started now, `label` under its digits.
+    /// A timer of `span`, started now, `label` under its digits (empty:
+    /// nothing).
     #[must_use]
     pub fn new(span: TimerSpan, label: impl Into<String>) -> Self {
         Self {
@@ -174,8 +175,10 @@ impl Timer {
         let big_wide = big.first().map_or(0, |row| cells(width(row)));
         let fits = big_wide + 2 <= area.width && area.height >= cells(ROWS) + 6;
         let digit_rows: u16 = if fits { cells(ROWS) } else { 1 };
-        // Digits, a gap, the label, a gap, the bar, a gap, the foot.
-        let height = digit_rows + 6;
+        // Digits, a gap, the label and a gap if any, the bar, a gap and
+        // the foot if any.
+        let text_rows = |text: &str| if text.is_empty() { 0 } else { 2 };
+        let height = digit_rows + 2 + text_rows(&self.label) + text_rows(&self.foot);
         let mut y = area.y + area.height.saturating_sub(height) / 2;
         let centre = |text_wide: u16| area.x + area.width.saturating_sub(text_wide) / 2;
         if fits {
@@ -203,22 +206,18 @@ impl Timer {
             y += 1;
         }
         y += 1;
-        let arrow = if self.span.up { "▲" } else { "▼" };
-        let label = if self.label.is_empty() {
-            format!("{arrow} {}", self.span)
-        } else {
-            format!("{arrow} {} · {}", self.span, self.label)
-        };
-        let label = crate::text::fit(&label, usize::from(area.width));
-        crate::text::put(
-            buf,
-            centre(cells(width(&label))),
-            y,
-            &label,
-            usize::from(area.width),
-            theme.plain(),
-        );
-        y += 2;
+        if !self.label.is_empty() {
+            let label = crate::text::fit(&self.label, usize::from(area.width));
+            crate::text::put(
+                buf,
+                centre(cells(width(&label))),
+                y,
+                &label,
+                usize::from(area.width),
+                theme.plain(),
+            );
+            y += 2;
+        }
         // How far along: filled, then the rest.
         let bar_wide = area.width.saturating_sub(4).min(big_wide.max(40));
         let progress = self.progress_at(now).clamp(0.0, 1.0);
@@ -326,7 +325,7 @@ mod tests {
             shown.contains("█   █  ██    █      █ █   █"),
             "01:30 big: {shown}"
         );
-        assert!(shown.contains("▼ -1m30s · ./done.sh"), "{shown}");
+        assert!(shown.contains("./done.sh"), "its label: {shown}");
         assert!(shown.contains("input locked"), "{shown}");
         let mut narrow = Buffer::empty(Rect::new(0, 0, 20, 8));
         timer.draw_at(start, narrow.area, &mut narrow, &theme);
