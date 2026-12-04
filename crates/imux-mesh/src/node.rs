@@ -1038,8 +1038,11 @@ impl Node {
         let kind = request.method.clone();
         let checked = match kind.as_str() {
             "output" | "events" => Ok("pane.read"),
-            "input" => Ok("pane.type"),
-            other => Err(format!("{other}: not a stream (output, events, input)")),
+            // Starting a gated pane's program is typing into it.
+            "input" | "gate" => Ok("pane.type"),
+            other => Err(format!(
+                "{other}: not a stream (output, events, input, gate)"
+            )),
         }
         .and_then(|method| {
             let checked = Request {
@@ -1049,8 +1052,8 @@ impl Node {
             self.guard.check(&peer, &checked, &params, now_ms())
         })
         .and_then(|lets| {
-            if kind == "input" && lets.role < Role::Operator {
-                Err("input needs the operator role".to_owned())
+            if matches!(kind.as_str(), "input" | "gate") && lets.role < Role::Operator {
+                Err(format!("{kind} needs the operator role"))
             } else {
                 Ok(lets)
             }
@@ -1179,7 +1182,7 @@ async fn pipe(
     if let Some(pane) = pane {
         command.args(["-p", &pane.to_string()]);
     }
-    let input = kind == "input";
+    let input = matches!(kind, "input" | "gate");
     if input {
         command.arg("--send");
     }

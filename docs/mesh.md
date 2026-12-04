@@ -232,7 +232,13 @@ them unchanged. The reserved `fleet.*` namespace stays the fleet's.
    across restarts, over whatever mesh.toml says) and gossips `revoke`,
    which every node that lets the revoker publish it applies too.
    `mesh.reload` takes mesh.toml again: peers gone are disconnected (T5).
-5. A tree view of hundreds of nodes; the fleet's `via = "mesh"`.
+5. A tree view of hundreds of nodes; the fleet's `via = "mesh"`. The
+   fleet's part is **built**: a node with `mesh = "PEER"` is reached by
+   `imux-mesh run PEER -- CMD`, which opens a gated, held pane there,
+   reads its `output` and `events`, opens its `gate` (a stream an
+   operator writes, as typing), prints the output, closes the pane at
+   its `exit` and exits with its code (`--tty`: stdin to `input`, the
+   terminal raw).
 
 Each step is reviewed against this document before it merges; a change
 to a default is a change to this document first.

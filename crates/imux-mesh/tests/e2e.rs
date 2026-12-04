@@ -262,6 +262,17 @@ fn two_sessions_call_each_other_within_their_roles() {
         },
     )
     .unwrap();
+
+    // A command run there as ssh runs one: its output here, its code.
+    let mut command = Command::new(env!("CARGO_BIN_EXE_imux-mesh"));
+    command.args(["run", "b", "--", "sh", "-c", "echo ran-on-b; exit 3"]);
+    a.env(&mut command);
+    let ran = command.output().unwrap();
+    assert!(
+        String::from_utf8_lossy(&ran.stdout).contains("ran-on-b"),
+        "{ran:?}"
+    );
+    assert_eq!(ran.status.code(), Some(3), "{ran:?}");
 }
 
 /// The first pane of `node`'s session.

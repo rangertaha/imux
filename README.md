@@ -323,6 +323,8 @@ options = ["-J", "bastion"]
 kube = { pod = "api-0", context = "prod", namespace = "web", container = "app" }
 [node.dev]
 docker = "dev-db"
+[node.laptop]
+mesh = "laptop"             # a peer in mesh.toml: imux-mesh run reaches it
 
 # Nodes found when the fleet loads (a node written above wins):
 [source.ssh]                # every Host in ~/.ssh/config, tagged ssh
@@ -441,6 +443,16 @@ imux-mesh stream laptop events            # its title, bell, exit as JSON
 
 `output` and `events` are a viewer's; `input` an operator's (a narrowed
 one's only into its own panes), held to its `typing` rate.
+
+A command runs on another node as ssh runs one: in a pane of its own
+there (you can watch it), its output here, its exit code this one's.
+A fleet node with `mesh = "PEER"` is reached this way, so `imux-dag`
+tasks and agents run on mesh nodes unchanged.
+
+```sh
+imux-mesh run laptop -- make test      # exit code: make's
+imux-mesh run --tty laptop -- htop     # stdin too, the terminal raw
+```
 
 Finding peers, beyond fixed addresses: all named by the owner, never
 found by strangers.

@@ -8,12 +8,14 @@
 //! node, with at most the caller's role). `imux-mesh id` prints this
 //! machine's peer ID, the key made when there is none.
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::mpsc as std_mpsc;
 use std::time::{Duration, Instant};
 
 use clap::{Parser, Subcommand};
+
+mod remote;
 use imux_kernel::client::{Session, imux_program};
 use imux_kernel::{FromKernel, Role, ToKernel};
 use imux_mesh::{Ask, Audit, Config, Here, Local, Node, config};
@@ -55,85 +57,27 @@ enum Command {
         /// The node: a peer's name in mesh.toml
         node: String,
         /// The stream
-        #[arg(default_value = "output", value_parser = ["output", "events", "input"])]
+        #[arg(default_value = "output", value_parser = ["output", "events", "input", "gate"])]
         kind: String,
         /// The pane, by number [default: the focused one]
         #[arg(short = 'p', long)]
         pane: Option<u64>,
     },
-}
-
-/// `imux-mesh stream`: a node of its own for the while, with this
-/// machine's key, listening on nothing.
-fn stream(
-    cli: &Cli,
-    path: &Path,
-    node: String,
-    kind: String,
-    pane: Option<u64>,
-) -> Result<(), String> {
-    use futures::{AsyncReadExt as _, AsyncWriteExt as _};
-    use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
-    let key = config::key(&key_path(cli)?)?;
-    let mut config =
-        Config::load(path)?.ok_or_else(|| format!("the mesh is off: no {}", path.display()))?;
-    config.listen.clear();
-    let runtime = tokio::runtime::Builder::new_multi_thread()
-        .worker_threads(2)
-        .enable_all()
-        .build()
-        .map_err(|err| err.to_string())?;
-    runtime.block_on(async {
-        let (local, _unused) = mpsc::channel(1);
-        let started = Node::start(config, key, Here::default(), local, Audit::open(None)?).await?;
-        let (reply, opened) = oneshot::channel();
-        let input = kind == "input";
-        started
-            .asks
-            .send(Ask::Open {
-                node,
-                kind,
-                pane,
-                reply,
-            })
-            .await
-            .map_err(|_| "the node stopped".to_owned())?;
-        let mut stream = opened.await.map_err(|_| "the node stopped".to_owned())??;
-        let mut buffer = vec![0; 16 * 1024];
-        if input {
-            let mut stdin = tokio::io::stdin();
-            loop {
-                let read = stdin
-                    .read(&mut buffer)
-                    .await
-                    .map_err(|err| err.to_string())?;
-                if read == 0 {
-                    break;
-                }
-                stream
-                    .write_all(&buffer[..read])
-                    .await
-                    .map_err(|err| err.to_string())?;
-            }
-            stream.close().await.map_err(|err| err.to_string())
-        } else {
-            let mut stdout = tokio::io::stdout();
-            loop {
-                let read = stream
-                    .read(&mut buffer)
-                    .await
-                    .map_err(|err| err.to_string())?;
-                if read == 0 {
-                    return Ok(());
-                }
-                stdout
-                    .write_all(&buffer[..read])
-                    .await
-                    .map_err(|err| err.to_string())?;
-                stdout.flush().await.map_err(|err| err.to_string())?;
-            }
-        }
-    })
+    /// Run a command on another node, as ssh runs one: in a pane of its
+    /// own there, its output here, its exit code this one's
+    Run {
+        /// The node: a peer's name in mesh.toml
+        node: String,
+        /// Stdin to it too, the terminal raw meanwhile
+        #[arg(short, long)]
+        tty: bool,
+        /// The folder to run it in, there
+        #[arg(long)]
+        cwd: Option<String>,
+        /// The command
+        #[arg(last = true, required = true)]
+        command: Vec<String>,
+    },
 }
 
 fn key_path(cli: &Cli) -> Result<PathBuf, String> {
@@ -430,7 +374,7 @@ fn run(cli: &Cli) -> Result<(), String> {
         .or_else(config::default_path)
         .ok_or_else(|| "neither XDG_CONFIG_HOME nor HOME is set".to_owned())?;
     if let Some(Command::Stream { node, kind, pane }) = &cli.command {
-        return stream(cli, &path, node.clone(), kind.clone(), *pane);
+        return remote::stream(key, &path, node, kind, *pane);
     }
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
@@ -484,8 +428,37 @@ fn run(cli: &Cli) -> Result<(), String> {
     .serve(local)
 }
 
+/// `imux-mesh run`: its command's exit code.
+fn run_there(cli: &Cli) -> Result<i32, String> {
+    let Some(Command::Run {
+        node,
+        tty,
+        cwd,
+        command,
+    }) = &cli.command
+    else {
+        return Ok(0);
+    };
+    let key = config::key(&key_path(cli)?)?;
+    let path = cli
+        .config
+        .clone()
+        .or_else(config::default_path)
+        .ok_or_else(|| "neither XDG_CONFIG_HOME nor HOME is set".to_owned())?;
+    remote::run(key, &path, node, cwd.as_deref(), *tty, command)
+}
+
 fn main() -> ExitCode {
     let cli = Cli::parse();
+    if matches!(cli.command, Some(Command::Run { .. })) {
+        return match run_there(&cli) {
+            Ok(code) => ExitCode::from(u8::try_from(code).unwrap_or(1)),
+            Err(err) => {
+                eprintln!("imux-mesh: {err}");
+                ExitCode::from(255)
+            }
+        };
+    }
     match run(&cli) {
         Ok(()) => ExitCode::SUCCESS,
         Err(err) => {

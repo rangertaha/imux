@@ -23,6 +23,8 @@ tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time"
 # requests and answers over request-response.
 libp2p = { version = "0.57.1", default-features = false, features = ["tokio", "quic", "tcp", "noise", "yamux", "request-response", "macros", "ed25519", "identify", "kad", "mdns", "relay", "dcutr", "pnet", "ping", "gossipsub"] }
 futures = "0.3"
+# The terminal made raw for imux-mesh run --tty.
+crossterm.workspace = true
 # Pane streams between nodes: bytes as they are, on streams of their own.
 libp2p-stream = "0.5.0-alpha"
 # The wire: messages as Protobuf (docs/mesh.md), declared in Rust.
