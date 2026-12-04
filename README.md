@@ -301,6 +301,41 @@ command = ["imux-dag", "--serve"]
 role = "operator"
 ```
 
+## Fleet: imux-fleet
+
+`imux-fleet` (`crates/imux-fleet`) brings servers into panes over SSH
+(your keys, your `~/.ssh/config`): a node's shell, a command across
+tagged nodes as a deck of held panes with their exit codes summed up, a
+node's own imux session attached (use cases U3, U5).
+
+```toml
+# ~/.config/imux/fleet.toml
+[node.web1]
+ssh = "deploy@web1.example.com"
+tags = ["web", "prod"]
+[node.db1]
+ssh = "db1"                 # a Host in ~/.ssh/config
+tags = ["db", "prod"]
+options = ["-J", "bastion"]
+
+# ~/.config/imux/extensions/fleet.toml
+command = ["imux-fleet"]
+role = "operator"
+```
+
+```console
+:fleet run tag:web uptime           # a pane a web node, as cards; bar: fleet run1: 3/3 ok
+:fleet run web1,db1 df -h
+:fleet open db1                     # a shell there
+:fleet attach web1 work             # web1's imux session work, in a pane
+$ imux call fleet.result '{"run":"run1"}'
+```
+
+Selectors: names (`web1,db1`), tags (`tag:web`, `tag:web+prod` for
+every tag), `all`. The methods are `fleet.nodes`, `fleet.open`,
+`fleet.attach`, `fleet.run`, `fleet.result`, `fleet.reload`; a finished
+run is published as `fleet.run.done`.
+
 ## Agents: imux-agents
 
 `imux-agents` (`crates/imux-agents`) runs AI agent CLIs in panes, each in

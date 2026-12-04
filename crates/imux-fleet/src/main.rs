@@ -1,0 +1,388 @@
+//! `imux-fleet`: a fleet of servers in imux panes, over SSH, as an
+//! extension of a session's kernel. It provides the `fleet.*` methods: a
+//! node's shell in a pane, a command across tagged nodes (a held pane a
+//! node, as cards, their exit codes summed up), and a node's own imux
+//! session attached in a pane.
+
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+use std::process::ExitCode;
+use std::time::{Duration, Instant};
+
+use clap::Parser;
+use imux_fleet::{Fleet, quote};
+use imux_kernel::client::{Session, imux_program};
+use imux_kernel::{FromKernel, ToKernel};
+use serde_json::{Value, json};
+
+/// A fleet of servers in imux panes, over SSH: an extension serving the
+/// fleet.* methods.
+#[derive(Debug, Parser)]
+#[command(version, about)]
+struct Cli {
+    /// The session [default: the one this runs in, else 0]
+    #[arg(short = 't', long = "target")]
+    session: Option<String>,
+    /// The inventory [default: `$XDG_CONFIG_HOME/imux/fleet.toml`]
+    #[arg(long)]
+    inventory: Option<PathBuf>,
+    /// The imux program [default: beside this one, else imux on PATH]
+    #[arg(long, env = "IMUX_BIN")]
+    imux: Option<PathBuf>,
+}
+
+/// How a node's part of a run is going.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Part {
+    /// Its command runs.
+    Running,
+    /// Its command ended: its exit code, when known.
+    Ended(Option<u32>),
+}
+
+/// A command run across nodes.
+struct Run {
+    command: String,
+    /// Each node's pane, and its exit code once it ended.
+    nodes: BTreeMap<String, (u32, Part)>,
+    started: Instant,
+    told: bool,
+}
+
+/// The extension.
+struct Extension {
+    session: Session,
+    fleet: Fleet,
+    inventory: Option<PathBuf>,
+    runs: BTreeMap<String, Run>,
+    next: u32,
+}
+
+/// The inventory's path: the one named, else the config folder's.
+fn inventory_path(named: Option<&PathBuf>) -> Option<PathBuf> {
+    named.cloned().or_else(|| {
+        let config = std::env::var_os("XDG_CONFIG_HOME")
+            .map(PathBuf::from)
+            .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".config")))?;
+        Some(config.join("imux/fleet.toml"))
+    })
+}
+
+/// The inventory at `path`: an empty fleet when there is none.
+fn load(path: Option<&PathBuf>) -> Result<Fleet, String> {
+    match path.filter(|path| path.is_file()) {
+        Some(path) => std::fs::read_to_string(path)
+            .map_err(|err| format!("{}: {err}", path.display()))
+            .and_then(|text| {
+                Fleet::read(&text).map_err(|err| format!("{}: {err}", path.display()))
+            }),
+        None => Ok(Fleet::default()),
+    }
+}
+
+impl Extension {
+    /// Opens a pane running `command`, named `name`, held when `hold`.
+    fn pane(&mut self, command: &[String], name: &str, hold: bool) -> Result<u32, String> {
+        let opened = self.session.call(
+            "pane.open",
+            json!({ "command": command, "name": name, "hold": hold }),
+        )?;
+        opened["pane"]
+            .as_u64()
+            .and_then(|pane| u32::try_from(pane).ok())
+            .ok_or_else(|| "pane.open gave no pane".to_owned())
+    }
+
+    /// `fleet.run`: `command` on every node `nodes` selects, a held pane
+    /// each, as cards.
+    fn run(&mut self, nodes: &str, command: &str) -> Result<Value, String> {
+        if command.trim().is_empty() {
+            return Err("fleet.run: what command?".to_owned());
+        }
+        let names = self.fleet.select(nodes)?;
+        self.next += 1;
+        let run = format!("run{}", self.next);
+        let mut panes = BTreeMap::new();
+        for (at, name) in names.iter().enumerate() {
+            let ssh = self.fleet.ssh(name, Some(command), true)?;
+            let pane = self.pane(&ssh, &format!("{name}: {command}"), true)?;
+            if at == 0 {
+                // The run's panes in a deck of their own.
+                let _ = self
+                    .session
+                    .call("command.run", json!({ "line": "split v" }));
+                let _ = self
+                    .session
+                    .call("command.run", json!({ "line": "layout cards" }));
+            }
+            panes.insert(name.clone(), (pane, Part::Running));
+        }
+        let shown: BTreeMap<&String, u32> = panes
+            .iter()
+            .map(|(name, (pane, _))| (name, *pane))
+            .collect();
+        let answer = json!({ "run": run, "panes": shown });
+        self.runs.insert(
+            run,
+            Run {
+                command: command.to_owned(),
+                nodes: panes,
+                started: Instant::now(),
+                told: false,
+            },
+        );
+        self.bar();
+        Ok(answer)
+    }
+
+    /// A run as `fleet.result` gives it.
+    fn result(name: &str, run: &Run) -> Value {
+        let nodes: BTreeMap<&String, Value> = run
+            .nodes
+            .iter()
+            .map(|(node, (pane, part))| {
+                let (state, code) = match part {
+                    Part::Running => ("running", None),
+                    Part::Ended(Some(0)) => ("ok", Some(0)),
+                    Part::Ended(code) => ("failed", *code),
+                };
+                (
+                    node,
+                    json!({ "pane": pane, "state": state, "exit_code": code }),
+                )
+            })
+            .collect();
+        json!({
+            "run": name,
+            "command": run.command,
+            "seconds": run.started.elapsed().as_secs(),
+            "nodes": nodes,
+        })
+    }
+
+    /// Answers call `method` with `params`.
+    fn call(&mut self, method: &str, params: &Value) -> Result<Value, String> {
+        let text = |key: &str| params[key].as_str().unwrap_or_default().to_owned();
+        match method {
+            "fleet.nodes" => Ok(Value::Array(
+                self.fleet
+                    .nodes
+                    .iter()
+                    .map(|(name, node)| json!({ "node": name, "ssh": node.ssh, "tags": node.tags }))
+                    .collect(),
+            )),
+            "fleet.open" => {
+                let node = text("node");
+                let command = params["command"].as_str();
+                let ssh = self.fleet.ssh(&node, command, true)?;
+                let pane = self.pane(&ssh, &node, false)?;
+                Ok(json!({ "node": node, "pane": pane }))
+            }
+            "fleet.attach" => {
+                let node = text("node");
+                let remote = match params["session"].as_str() {
+                    Some(session) => format!("imux attach -t {}", quote(session)),
+                    None => "imux".to_owned(),
+                };
+                let ssh = self.fleet.ssh(&node, Some(&remote), true)?;
+                let pane = self.pane(&ssh, &format!("{node} imux"), false)?;
+                Ok(json!({ "node": node, "pane": pane }))
+            }
+            "fleet.run" => {
+                let nodes = params["nodes"].as_str().unwrap_or("all").to_owned();
+                self.run(&nodes, &text("command"))
+            }
+            "fleet.result" => {
+                let name = text("run");
+                let run = self
+                    .runs
+                    .get(&name)
+                    .ok_or_else(|| format!("no run {name}"))?;
+                Ok(Self::result(&name, run))
+            }
+            "fleet.reload" => {
+                self.fleet = load(self.inventory.as_ref())?;
+                Ok(json!({ "nodes": self.fleet.nodes.len() }))
+            }
+            "command.fleet" => self.command(&text("args")),
+            _ => Err(format!("no method {method}")),
+        }
+    }
+
+    /// `:fleet run SELECTOR COMMAND…`, `:fleet open NODE`, `:fleet attach
+    /// NODE [SESSION]`, `:fleet nodes`.
+    fn command(&mut self, line: &str) -> Result<Value, String> {
+        let mut words = line.split_whitespace();
+        let verb = words.next().unwrap_or_default();
+        let first = words.next().unwrap_or_default().to_owned();
+        let rest: Vec<&str> = words.collect();
+        match verb {
+            "run" => {
+                let started = self.run(&first, &rest.join(" "))?;
+                Ok(Value::from(format!(
+                    "{}: {} on {} nodes",
+                    started["run"].as_str().unwrap_or_default(),
+                    rest.join(" "),
+                    started["panes"].as_object().map_or(0, serde_json::Map::len)
+                )))
+            }
+            "open" => self
+                .call("fleet.open", &json!({ "node": first }))
+                .map(|_| Value::Null),
+            "attach" => self
+                .call(
+                    "fleet.attach",
+                    &json!({ "node": first, "session": rest.first() }),
+                )
+                .map(|_| Value::Null),
+            "nodes" => Ok(Value::from(
+                self.fleet
+                    .nodes
+                    .iter()
+                    .map(|(name, node)| format!("{name} [{}]", node.tags.join(",")))
+                    .collect::<Vec<_>>()
+                    .join("  "),
+            )),
+            _ => Ok(Value::from(
+                "fleet run SELECTOR COMMAND | open NODE | attach NODE [SESSION] | nodes",
+            )),
+        }
+    }
+
+    /// A pane's program ended: its node's exit code kept; a run all of
+    /// whose nodes ended is told of.
+    fn exited(&mut self, pane: u32, code: Option<u32>) {
+        let mut finished = Vec::new();
+        for (name, run) in &mut self.runs {
+            for (node_pane, part) in run.nodes.values_mut() {
+                if *node_pane == pane && *part == Part::Running {
+                    *part = Part::Ended(code);
+                }
+            }
+            if !run.told && run.nodes.values().all(|(_, part)| *part != Part::Running) {
+                run.told = true;
+                finished.push(name.clone());
+            }
+        }
+        for name in finished {
+            if let Some(run) = self.runs.get(&name) {
+                let result = Self::result(&name, run);
+                let _ = self.session.publish("fleet.run.done", result);
+            }
+        }
+        self.bar();
+    }
+
+    /// The bar's segment: the last run, how its nodes did.
+    fn bar(&mut self) {
+        let Some((name, run)) = self.runs.iter().next_back() else {
+            return;
+        };
+        let ok = run
+            .nodes
+            .values()
+            .filter(|(_, part)| *part == Part::Ended(Some(0)))
+            .count();
+        let failed = run
+            .nodes
+            .values()
+            .filter(|(_, part)| matches!(part, Part::Ended(code) if *code != Some(0)))
+            .count();
+        let total = run.nodes.len();
+        let text = if ok + failed == total {
+            format!(
+                "fleet {name}: {ok}/{total} ok{}",
+                if failed > 0 {
+                    format!(", {failed} FAILED")
+                } else {
+                    String::new()
+                }
+            )
+        } else {
+            format!("fleet {name}: {}/{total} done", ok + failed)
+        };
+        let _ = self
+            .session
+            .call("bar.set", json!({ "segment": "fleet", "text": text }));
+    }
+
+    /// Serves calls and hears panes end until the session ends.
+    fn serve(&mut self) -> Result<(), String> {
+        let methods = [
+            "fleet.nodes",
+            "fleet.open",
+            "fleet.attach",
+            "fleet.run",
+            "fleet.result",
+            "fleet.reload",
+            "command.fleet",
+        ];
+        self.session.send(&ToKernel::Provide {
+            methods: methods.iter().map(|&method| method.to_owned()).collect(),
+        })?;
+        self.session.call(
+            "command.register",
+            json!({ "name": "fleet", "help": "the fleet: run SELECTOR COMMAND | open NODE | attach NODE | nodes" }),
+        )?;
+        loop {
+            match self.session.next(Duration::from_secs(1)) {
+                Some(FromKernel::Call {
+                    id, method, params, ..
+                }) => {
+                    let result = self.call(&method, &params);
+                    self.session.send(&ToKernel::Reply { id, result })?;
+                }
+                Some(FromKernel::Event { topic, data }) if topic == "pane.exited" => {
+                    if let Some(pane) = data["pane"]
+                        .as_u64()
+                        .and_then(|pane| u32::try_from(pane).ok())
+                    {
+                        let code = data["code"]
+                            .as_u64()
+                            .and_then(|code| u32::try_from(code).ok());
+                        self.exited(pane, code);
+                    }
+                }
+                Some(_) => {}
+                None => {
+                    if self.session.gone() {
+                        return Err("the session ended".to_owned());
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn main() -> ExitCode {
+    let cli = Cli::parse();
+    let run = || -> Result<(), String> {
+        let inventory = inventory_path(cli.inventory.as_ref());
+        let fleet = load(inventory.as_ref())?;
+        let target = cli
+            .session
+            .clone()
+            .or_else(|| std::env::var("IMUX_SESSION").ok());
+        let session = Session::join(
+            &imux_program(cli.imux.clone()),
+            target.as_deref(),
+            "fleet",
+            &["pane.exited"],
+        )?;
+        let mut extension = Extension {
+            session,
+            fleet,
+            inventory,
+            runs: BTreeMap::new(),
+            next: 0,
+        };
+        extension.serve()
+    };
+    match run() {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(err) => {
+            eprintln!("imux-fleet: {err}");
+            ExitCode::FAILURE
+        }
+    }
+}

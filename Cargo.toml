@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/ctm-core", "crates/ctm", "crates/ctm-data", "crates/ctm-widgets", "crates/ctm-app", "crates/imux-kernel", "crates/imux", "crates/imux-dag", "crates/imux-agents"]
+members = ["crates/ctm-core", "crates/ctm", "crates/ctm-data", "crates/ctm-widgets", "crates/ctm-app", "crates/imux-kernel", "crates/imux", "crates/imux-dag", "crates/imux-agents", "crates/imux-fleet"]
 # vt100, patched for a faster scroll (vendor/README.md): not a member.
 exclude = ["vendor"]
 
