@@ -42,6 +42,10 @@ const DETACH: &str = "detach";
 const KILL_SESSION: &str = "kill-session";
 const RELOAD: &str = "reload";
 const RENAME: &str = "rename-session";
+const SESSIONS: &str = "sessions";
+const SWITCH: &str = "switch";
+const NEW_SESSION: &str = "new-session";
+const POPUP: &str = "popup";
 
 /// What a session starts with.
 pub(crate) struct Options {
@@ -89,6 +93,10 @@ impl Components for Parts {
             KILL_SESSION.to_owned(),
             RELOAD.to_owned(),
             RENAME.to_owned(),
+            SESSIONS.to_owned(),
+            SWITCH.to_owned(),
+            NEW_SESSION.to_owned(),
+            POPUP.to_owned(),
             script::BIND.to_owned(),
         ];
         commands.extend(script::commands());
@@ -162,6 +170,63 @@ enum Msg {
     },
     /// A pane's program wrote.
     Data,
+}
+
+/// The running sessions, to choose one to switch to; typing a name no
+/// session has starts one.
+struct Sessions {
+    dir: PathBuf,
+    current: String,
+}
+
+impl ctm::ChooserSource for Sessions {
+    fn title(&self) -> String {
+        "Sessions".to_owned()
+    }
+
+    fn rows(&mut self, text: &str) -> Vec<ctm::Choice> {
+        crate::paths::sessions(&self.dir)
+            .into_iter()
+            .filter(|name| name.contains(text))
+            .filter_map(|name| {
+                // Not this session's own: its server is the one asking.
+                if name == self.current {
+                    return Some(ctm::Choice {
+                        id: name.clone(),
+                        label: name,
+                        note: "this one".to_owned(),
+                        ticked: false,
+                    });
+                }
+                let info = crate::client::info(&crate::paths::socket(&self.dir, &name)).ok()?;
+                let attached = if info.clients > 0 {
+                    format!(", {} attached", info.clients)
+                } else {
+                    String::new()
+                };
+                Some(ctm::Choice {
+                    id: name.clone(),
+                    label: name,
+                    note: format!("{} panes{attached}", info.panes),
+                    ticked: false,
+                })
+            })
+            .collect()
+    }
+
+    fn pick(&mut self, ids: Vec<String>) -> ctm::Outcome {
+        ids.first().map_or(ctm::Outcome::Handled, |name| {
+            ctm::Outcome::Host(format!("{SWITCH} {name}"))
+        })
+    }
+
+    fn can_create(&self) -> bool {
+        true
+    }
+
+    fn create(&mut self, text: &str) -> ctm::Outcome {
+        ctm::Outcome::Host(format!("{NEW_SESSION} {}", text.trim()))
+    }
 }
 
 /// Where a client's terminal writes: the bytes of a frame, taken after.
@@ -382,16 +447,114 @@ impl Session {
                 };
                 self.manager.say(said);
             }
+            SESSIONS => {
+                let dir = self.dir();
+                self.manager.choose(Box::new(Sessions {
+                    dir,
+                    current: self.name.clone(),
+                }));
+            }
             line => {
-                if let Some(to) = line.strip_prefix(RENAME) {
-                    let said = match self.rename(to.trim()) {
-                        Ok(()) => format!("the session is {} now", self.name),
-                        Err(why) => why,
-                    };
-                    self.manager.say(said);
+                let (word, rest) = line.split_once(' ').unwrap_or((line, ""));
+                let rest = rest.trim();
+                let said = match word {
+                    RENAME => self
+                        .rename(rest)
+                        .map(|()| format!("the session is {} now", self.name)),
+                    SWITCH => self.switch(by, rest),
+                    NEW_SESSION => self
+                        .new_session(rest)
+                        .and_then(|name| self.switch(by, &name)),
+                    POPUP => {
+                        let command = if rest.is_empty() {
+                            Vec::new()
+                        } else {
+                            vec!["sh".to_owned(), "-c".to_owned(), rest.to_owned()]
+                        };
+                        self.popup(command, None).map(|_| String::new())
+                    }
+                    _ => return,
+                };
+                match said {
+                    Ok(said) if said.is_empty() => {}
+                    Ok(said) | Err(said) => self.manager.say(said),
                 }
             }
         }
+    }
+
+    /// The folder the session's socket is in, with every other's.
+    fn dir(&self) -> PathBuf {
+        self.socket
+            .parent()
+            .map(Path::to_path_buf)
+            .unwrap_or_default()
+    }
+
+    /// Sends client `by` (every client, when none) to session `to`.
+    fn switch(&mut self, by: Option<u64>, to: &str) -> Result<String, String> {
+        if to == self.name {
+            return Ok(String::new());
+        }
+        if !crate::paths::valid_name(to) || !crate::paths::socket(&self.dir(), to).exists() {
+            return Err(format!("no session {to}"));
+        }
+        let ids: Vec<u64> = match by {
+            Some(id) => vec![id],
+            None => self.clients.keys().copied().collect(),
+        };
+        for id in ids {
+            if let Some(client) = self.clients.remove(&id) {
+                let _ = client.send(Reply::Switch(to.to_owned()));
+                script::emit("detach", &self.clients.len().to_string());
+            }
+        }
+        self.fit();
+        Ok(String::new())
+    }
+
+    /// Starts session `name` (the first free number when empty), detached:
+    /// its name.
+    fn new_session(&self, name: &str) -> Result<String, String> {
+        let exe = std::env::current_exe().map_err(|err| format!("imux's own path: {err}"))?;
+        let mut command = std::process::Command::new(exe);
+        command.args(["new", "-d"]);
+        if !name.is_empty() {
+            command.args(["-s", name]);
+        }
+        let before = crate::paths::sessions(&self.dir());
+        let done = command
+            .env("IMUX_DIR", self.dir())
+            .env_remove("IMUX")
+            .stdin(std::process::Stdio::null())
+            .output()
+            .map_err(|err| format!("new-session: {err}"))?;
+        if !done.status.success() {
+            return Err(String::from_utf8_lossy(&done.stderr).trim().to_owned());
+        }
+        if !name.is_empty() {
+            return Ok(name.to_owned());
+        }
+        crate::paths::sessions(&self.dir())
+            .into_iter()
+            .find(|name| !before.contains(name))
+            .ok_or_else(|| "the new session is not to be found".to_owned())
+    }
+
+    /// Opens a terminal running `command` floating over the tiling: its
+    /// pane.
+    fn popup(&mut self, command: Vec<String>, cwd: Option<String>) -> Result<ctm::PaneId, String> {
+        let spawn = Spawn {
+            command,
+            cwd: cwd.map(PathBuf::from),
+        };
+        let id = self
+            .manager
+            .open_saved(term::NAME, &spawn.to_saved())
+            .ok_or_else(|| "the terminal did not open".to_owned())?;
+        self.manager.focus_pane(id);
+        self.command("floating toggle")?;
+        Ok(id)
     }
 
     /// Reads the config again: keys, theme and workspace names change.
@@ -566,6 +729,16 @@ impl Session {
                 self.manager.focus_pane(id);
                 self.command("kill")?;
                 Ok(json!({ "pane": pane }))
+            }
+            Control::Pane { pane, line } => {
+                let id = self.pane(pane)?;
+                self.in_pane(id, &line)?;
+                let said = self.manager.message().map(str::to_owned);
+                Ok(json!({ "pane": id.get(), "said": said }))
+            }
+            Control::Popup { command, cwd } => {
+                let id = self.popup(command, cwd)?;
+                Ok(json!({ "pane": id.get() }))
             }
             Control::Reload => {
                 self.reload()?;
@@ -766,7 +939,10 @@ fn serve(id: u64, stream: UnixStream, msgs: &mpsc::Sender<Msg>) {
     let (replies, outbox) = mpsc::sync_channel::<Reply>(BACKLOG);
     std::thread::spawn(move || {
         for reply in outbox {
-            let last = matches!(reply, Reply::Exit(_) | Reply::Info(_) | Reply::Control(_));
+            let last = matches!(
+                reply,
+                Reply::Exit(_) | Reply::Info(_) | Reply::Control(_) | Reply::Switch(_)
+            );
             if proto::send_reply(&mut writer, &reply).is_err() || last {
                 break;
             }

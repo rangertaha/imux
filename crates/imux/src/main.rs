@@ -41,6 +41,8 @@ bindsym $mod+period leader
 # Detach: the session runs on; `imux attach` comes back to it.
 bindsym $mod+Shift+d host detach
 bindsym $mod+Shift+e host detach
+# The sessions: choose one to switch to, or name a new one.
+bindsym $mod+Shift+s host sessions
 ";
 
 /// An i3-style tiling terminal multiplexer.
@@ -154,6 +156,29 @@ enum Command {
         /// The program it runs; the shell when none
         #[arg(trailing_var_arg = true, value_name = "COMMAND")]
         command: Vec<String>,
+    },
+    /// Opens a terminal floating over a session's panes, gone when its
+    /// program ends, as tmux's display-popup
+    #[command(visible_alias = "display-popup")]
+    Popup {
+        /// The session [default: this one, else 0]
+        #[arg(short = 't', long = "target")]
+        name: Option<String>,
+        /// Where it starts
+        #[arg(short = 'c', long)]
+        cwd: Option<PathBuf>,
+        /// The program it runs; the shell when none
+        #[arg(trailing_var_arg = true, value_name = "COMMAND")]
+        command: Vec<String>,
+    },
+    /// Runs one of a terminal pane's commands in it: `pipe cat >> log`,
+    /// `monitor activity`, `clear`, `scroll`
+    Pane {
+        #[command(flatten)]
+        at: At,
+        /// The command
+        #[arg(required = true, trailing_var_arg = true, allow_hyphen_values = true)]
+        line: Vec<String>,
     },
     /// Renames a session
     #[command(visible_alias = "rename-session")]
@@ -410,12 +435,29 @@ fn start(
     Err(format!("the server did not answer; see {}", log.display()))
 }
 
-/// Attaches to the session at `socket`, saying why it let go after.
+/// Attaches to the session at `socket`, and to the next one it switches
+/// to, saying why the last let go after.
 fn attach(socket: &Path, name: &str, read_only: bool) -> Result<(), String> {
     not_nested()?;
-    let why = client::attach(socket, read_only).map_err(|err| format!("session {name}: {err}"))?;
-    println!("[{why} (session {name})]");
-    Ok(())
+    let mut socket = socket.to_path_buf();
+    let mut name = name.to_owned();
+    loop {
+        let left =
+            client::attach(&socket, read_only).map_err(|err| format!("session {name}: {err}"))?;
+        match left {
+            client::Left::Because(why) => {
+                println!("[{why} (session {name})]");
+                return Ok(());
+            }
+            client::Left::Switch(to) => {
+                let to = session_name(&to)?.to_owned();
+                if let Some(dir) = socket.parent() {
+                    socket = paths::socket(dir, &to);
+                }
+                name = to;
+            }
+        }
+    }
 }
 
 /// How long ago `started` (Unix seconds) was, in a few characters.
@@ -538,6 +580,29 @@ fn remote(dir: &Path, command: Command) -> Result<(), String> {
             println!("{}", opened["pane"]);
             Ok(())
         }
+        Command::Popup { name, cwd, command } => {
+            let socket = paths::socket(dir, &target(name)?);
+            let cwd = cwd
+                .or_else(|| std::env::current_dir().ok())
+                .map(|cwd| cwd.display().to_string());
+            let opened = client::control(&socket, proto::Control::Popup { command, cwd })?;
+            println!("{}", opened["pane"]);
+            Ok(())
+        }
+        Command::Pane { at, line } => {
+            let socket = paths::socket(dir, &target(at.name)?);
+            let done = client::control(
+                &socket,
+                proto::Control::Pane {
+                    pane: at.pane,
+                    line: line.join(" "),
+                },
+            )?;
+            if let Some(said) = done["said"].as_str() {
+                println!("{said}");
+            }
+            Ok(())
+        }
         Command::Rename { name, to } => {
             let socket = paths::socket(dir, &target(name)?);
             client::control(&socket, proto::Control::Rename(to)).map(drop)
@@ -596,6 +661,8 @@ fn run(cli: Cli) -> Result<(), String> {
             | Command::Panes { .. }
             | Command::Open { .. }
             | Command::Rename { .. }
+            | Command::Popup { .. }
+            | Command::Pane { .. }
             | Command::Reload { .. }),
         ) => remote(&dir, command),
         Some(Command::Mcp) => {

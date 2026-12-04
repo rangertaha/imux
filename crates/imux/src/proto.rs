@@ -88,6 +88,22 @@ pub(crate) enum Control {
     Reload,
     /// Renames the session.
     Rename(String),
+    /// Runs one of a terminal pane's commands in it (`pipe cat >> log`,
+    /// `monitor activity`, `clear`).
+    Pane {
+        /// The pane.
+        pane: Option<u32>,
+        /// The command.
+        line: String,
+    },
+    /// Opens a terminal floating over the tiling, running `command`: a
+    /// popup, gone when its program ends.
+    Popup {
+        /// The program and its arguments.
+        command: Vec<String>,
+        /// Where it starts.
+        cwd: Option<String>,
+    },
 }
 
 /// What a session tells of itself.
@@ -116,6 +132,8 @@ pub(crate) enum Reply {
     Info(Info),
     /// What a [`Request::Control`] came to: a value, or why not.
     Control(Result<serde_json::Value, String>),
+    /// The client is let go to attach to session `name` instead.
+    Switch(String),
 }
 
 const REQUEST: u8 = 1;
@@ -123,6 +141,7 @@ const OUTPUT: u8 = 2;
 const EXIT: u8 = 3;
 const INFO: u8 = 4;
 const CONTROL: u8 = 5;
+const SWITCH: u8 = 6;
 
 /// Writes one frame.
 fn write_frame(out: &mut impl Write, tag: u8, payload: &[u8]) -> io::Result<()> {
@@ -185,6 +204,7 @@ pub(crate) fn send_reply(out: &mut impl Write, reply: &Reply) -> io::Result<()> 
             let payload = serde_json::to_vec(answer).map_err(io::Error::other)?;
             write_frame(out, CONTROL, &payload)
         }
+        Reply::Switch(name) => write_frame(out, SWITCH, name.as_bytes()),
     }
 }
 
@@ -199,6 +219,9 @@ pub(crate) fn read_reply(input: &mut impl Read) -> io::Result<Option<Reply>> {
         )),
         Some((CONTROL, payload)) => Some(Reply::Control(
             serde_json::from_slice(&payload).map_err(io::Error::other)?,
+        )),
+        Some((SWITCH, payload)) => Some(Reply::Switch(
+            String::from_utf8_lossy(&payload).into_owned(),
         )),
         Some((tag, _)) => return Err(io::Error::other(format!("no reply is tagged {tag}"))),
     })

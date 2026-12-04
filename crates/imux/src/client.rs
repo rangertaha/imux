@@ -67,6 +67,8 @@ pub(crate) fn connect(socket: &Path) -> io::Result<UnixStream> {
 /// Asks the session at `socket` what it is.
 pub(crate) fn info(socket: &Path) -> io::Result<Info> {
     let mut stream = connect(socket)?;
+    // A session that hangs is not waited on for ever.
+    stream.set_read_timeout(Some(Duration::from_secs(2)))?;
     proto::send_request(&mut stream, &Request::Info)?;
     match proto::read_reply(&mut stream)? {
         Some(Reply::Info(info)) => Ok(info),
@@ -94,9 +96,17 @@ pub(crate) fn kill(socket: &Path) -> io::Result<()> {
     proto::send_request(&mut stream, &Request::Kill)
 }
 
+/// Why a client was let go.
+pub(crate) enum Left {
+    /// Detached, the session ended: what happened.
+    Because(String),
+    /// To attach to this session instead.
+    Switch(String),
+}
+
 /// Attaches this terminal to the session at `socket` until it lets the
 /// client go: why it did.
-pub(crate) fn attach(socket: &Path, read_only: bool) -> io::Result<String> {
+pub(crate) fn attach(socket: &Path, read_only: bool) -> io::Result<Left> {
     let mut stream = connect(socket)?;
     let (cols, rows) = terminal::size()?;
     let raw = Raw::on()?;
@@ -145,10 +155,11 @@ pub(crate) fn attach(socket: &Path, read_only: bool) -> io::Result<String> {
                 out.write_all(&bytes)?;
                 out.flush()?;
             }
-            Ok(Some(Reply::Exit(why))) => break why,
+            Ok(Some(Reply::Exit(why))) => break Left::Because(why),
+            Ok(Some(Reply::Switch(name))) => break Left::Switch(name),
             Ok(Some(Reply::Info(_) | Reply::Control(_))) => {}
-            Ok(None) => break "the server went".to_owned(),
-            Err(err) => break format!("lost the server: {err}"),
+            Ok(None) => break Left::Because("the server went".to_owned()),
+            Err(err) => break Left::Because(format!("lost the server: {err}")),
         }
     };
     drop(out);

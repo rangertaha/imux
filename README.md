@@ -48,7 +48,13 @@ $ imux open -t dev -c ~/src -- htop         # a terminal beside the focus: its n
 $ imux panes -t dev [--json]                # the panes
 $ imux cmd -t dev layout tabbed             # any line of the command line
 $ imux reload -t dev                        # read the config again
+$ imux popup -t dev -- lazygit              # a floating terminal, gone when it ends
+$ imux pane -t dev -p 2 clear               # one of a terminal's commands
 ```
+
+On the command line, `:host popup CMD` opens a popup, `:host sessions`
+the session chooser, `:host switch NAME` and `:host new-session NAME`
+move this client.
 
 A session is a server of its own (a socket in `$XDG_RUNTIME_DIR/imux/`,
 or `$IMUX_DIR`): its programs run on while no terminal is attached.
@@ -82,6 +88,7 @@ are i3's:
 | `Alt+:`                | ctm's command line                          |
 | `Alt+?`, `Alt+.`       | help, the leader's keys                     |
 | `Alt+Shift+d`, `Alt+Shift+e` | detach                                |
+| `Alt+Shift+s`          | the sessions: switch to one, or name a new one |
 
 SCROLL mode is copy mode, as vi's: `hjkl`, `w/b/e`, `0 ^ $`, `H/M/L`,
 `Ctrl+u/d/b/f`, `gg/G` move a cursor back through the scrollback; `/` and

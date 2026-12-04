@@ -43,14 +43,14 @@ Versions compared: **imux 0.1.0** (unreleased), **tmux 3.8** (2026-09-09)
 | **Socket** | `$XDG_RUNTIME_DIR/imux/NAME.sock` (or `$IMUX_DIR`), in a folder only its owner can open | `$TMUX_TMPDIR` or `/tmp`, `tmux-UID/default`; `-L`, `-S` [3] | `$XDG_RUNTIME_DIR/zellij/…`; `ZELLIJ_SOCKET_DIR` [13] | `$SCREENDIR` or a compile-time folder [22] |
 | **Detach and attach** | `Alt+Shift+d`, the ::: menu; `imux attach -t NAME` | Yes [3] | Yes; read-only `zellij watch` [11][19] | `-d`, `-r`, `-x`, `-RR` [22] |
 | **Several clients** | The session is as large as its smallest client; a larger one shows it top-left | `window-size`: latest, largest, smallest, manual [3][4] | Each client its own focus; a tab sized to the clients viewing it (0.45) [11][13] | `-x`; no automatic resize, `fit` by hand [22] |
-| **Naming, listing** | `new -s`, `ls` (running and saved), `rename`, `kill -t`; nesting refused | `new -s`, `ls`, `rename-session`, `choose-tree` [3] | `-s`, `zellij ls`, session manager with previews [12][13] | `-S`, `-ls` [22] |
+| **Naming, listing** | `new -s`, `ls` (running and saved), `rename`, `kill -t`; a chooser to switch sessions or start one (`Alt+Shift+s`); nesting refused | `new -s`, `ls`, `rename-session`, `choose-tree` [3] | `-s`, `zellij ls`, session manager with previews [12][13] | `-S`, `-ls` [22] |
 | **After a server stop or reboot** | Built in: the layout and each terminal's command and working directory are saved every 2 s while they change; `imux new -s NAME` restores them, `--fresh` forgets them. Programs start again; they are not resumed | Plugins: tmux-resurrect, tmux-continuum [9][10] | Built in: layout and commands every 60 s; restored commands wait for Enter [14] | No [22] |
 
 ## Layout, keys and configuration
 
 | | imux | tmux | zellij | GNU screen |
 |---|---|---|---|---|
-| **Layout** | i3's: ten workspaces; containers split horizontally or vertically, tabbed or stacked, nested freely; floating panes; fullscreen | Splits; presets (even-*, main-*, tiled); zoom; popups; floating and modal panes (3.7, 3.8) [2][3] | Tiled, floating (pinnable), stacked; swap layouts by pane count [11][13] | Regions split by hand [22] |
+| **Layout** | i3's: ten workspaces; containers split horizontally or vertically, tabbed or stacked, nested freely; floating panes and popups (`imux popup`); fullscreen | Splits; presets (even-*, main-*, tiled); zoom; popups; floating and modal panes (3.7, 3.8) [2][3] | Tiled, floating (pinnable), stacked; swap layouts by pane count [11][13] | Regions split by hand [22] |
 | **Saved layouts** | The session's own, as above | Layout strings (JSON subset in 3.8) [2] | KDL layout files [13] | `layout save`, for the session's life [22] |
 | **Keys** | `$mod` (Alt) and a key, as i3: `Alt+Return` a terminal, `Alt+hjkl` focus, `Alt+Shift+hjkl` move, `Alt+1…0` workspaces; every other key reaches the program. `set $mod Ctrl+a` for a prefix-like modifier | Prefix, key tables, repeatable keys [3][4] | Modal; `default` and `unlock-first` presets [13] | Prefix, `bindkey` [22] |
 | **Copy, scroll mode** | vi-style copy mode (`Alt+y`): a cursor, word motions, search (`/`, `?`, smart case), character and line selection; 50 paste buffers; the scrollback in `$EDITOR` | vi or emacs copy mode, regex search [2][4] | Scroll and search modes; edit scrollback in `$EDITOR` [13] | Copy mode with search [22] |
