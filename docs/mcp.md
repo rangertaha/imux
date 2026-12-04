@@ -71,3 +71,28 @@ lead: all passed
 Asked in Claude Code, with imux's MCP server added, the same goes as:
 "start a session crew, open a pane per crate running its tests, each
 publishing `crew.done` when it ends, and tell me which failed and why".
+
+### Across containers
+
+A worker or an agent can run in a container of its own image, while its
+pane, the board and the lead stay on the host: the pane runs
+`docker run` (or `docker compose exec`), and publishes how it went
+when the container is done. A task written `NAME@IMAGE=COMMAND` runs in a
+new container of that image with this folder at `/work`; with
+`--compose`, `NAME@SERVICE=COMMAND` runs in that service, kept running
+for the crew.
+[`examples/mcp/compose.yaml`](https://github.com/rangertaha/imux/blob/main/examples/mcp/compose.yaml)
+has four: `rust`, `python`, `node` and `alpine`.
+
+```console
+$ examples/mcp/crew.py 'py@python:3.13-slim=python -V' 'os@alpine:3=cat /etc/os-release'
+$ examples/mcp/crew.py --compose examples/mcp/compose.yaml \
+    'kernel@rust=cargo test -q --locked -p imux-kernel' \
+    'docs@alpine=ls docs/*.md | wc -l' \
+    --agent claude --agent-in node --prompt 'list the docs that need updating'
+```
+
+`--agent-in` runs the agent CLI inside the service
+(`docker compose exec -it node claude "…"`), so it sees only that
+container's files and tools; it needs to be installed there, and its key
+given to the service's environment.
