@@ -282,8 +282,10 @@ fn two_sessions_call_each_other_within_their_roles() {
         .unwrap()
         .iter()
         .find(|listed| listed["title"] == "mesh")
-        .map(|listed| listed["pane"].clone())
-        .unwrap_or_else(|| panic!("no tree in {tree}"));
+        .map_or_else(
+            || panic!("no tree in {tree}"),
+            |listed| listed["pane"].clone(),
+        );
     a.until("pane.read", &format!("{{\"pane\":{tree}}}"), |read| {
         read.as_ref().is_ok_and(|read| {
             let text = read["text"].as_str().unwrap();

@@ -126,7 +126,7 @@ a shell.
 | `pane.run` | operator | `{"pane"?, "line"}` | `{"pane", "said"}` | runs one of a terminal pane's commands (`clear`, `scroll`, `paste`) |
 | `command.run` | operator | `{"line"}` | `{"said"}` | runs a line of the command line (`split v`, `layout cards`, `workspace 2`) |
 | `command.register` | operator | `{"name", "help"?, "method"?}` | `{"command", "method"}` | adds a command to the command line; running it calls `method` (default `command.NAME`, which the extension provides) with `{"args"}`, its answer said |
-| `keys.bind` | operator | `{"keys", "command"}` | `{"keys", "command"}` | binds keys (`$mod+g`) to a line of the command line or a registered command |
+| `keys.bind` | operator | `{"keys", "command", "mode"?}` | `{"keys", "command"}` | binds keys (`$mod+g`) to a line of the command line (`a; b` chained) or a registered command, in `mode` (made when there is none) or the default one |
 | `bar.set` | operator | `{"segment", "text"}` | `{"segment"}` | shows `text` at the bar's right end, before the clock; empty text removes it |
 | `session.rename` | admin | `{"name"}` | `{"session"}` | renames the session |
 | `session.reload` | admin | `{}` | `{"said"}` | reads the config again |

@@ -173,6 +173,11 @@ impl<A: App> Manager<A> {
                 self.overlay = Some(Box::new(CmdLine::typed(typed)));
             }
             Command::Host(said) => self.effects.push(Effect::Host(said.clone())),
+            Command::Chain(commands) => {
+                for command in commands {
+                    self.run(command);
+                }
+            }
             Command::Pane(line) => {
                 if let Some(id) = self.tree.focused() {
                     self.run_in_pane(id, line);

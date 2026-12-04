@@ -157,11 +157,17 @@ Modes are i3's: `$mod+r` is RESIZE (`h/j/k/l` resize, Escape leaves),
 ```
 bindsym $mod+x mode "layout"
 mode "layout" {
-    bindsym c layout cards
-    bindsym t layout tabbed
+    bindsym c layout cards; mode "default"
+    bindsym t layout tabbed; mode "default"
+    bindsym b exec "make build; make test"; mode "default"
     bindsym Escape mode "default"
 }
 ```
+
+Commands chain with `;`, as in i3 (a `;` in double quotes is the
+command's own). `exec LINE` runs the line in a pane of its own, as i3's
+opens a window. An extension binds keys in a mode of its own with
+`keys.bind {keys, command, mode}`, the mode made when there is none.
 
 A config in i3's grammar is read from `$XDG_CONFIG_HOME/imux/config`
 (`set $mod Ctrl+a` for a tmux-style prefix; `set $scrollback 5000` for

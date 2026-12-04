@@ -142,9 +142,9 @@ pub(crate) const METHODS: &[Method] = &[
     method(
         "keys.bind",
         Operator,
+        r#"{"keys", "command", "mode"?}"#,
         r#"{"keys", "command"}"#,
-        r#"{"keys", "command"}"#,
-        "binds keys (`$mod+g`) to a line of the command line or a registered command",
+        "binds keys (`$mod+g`) to a line of the command line (`a; b` chained) or a registered command, in `mode` (made when there is none) or the default one",
     ),
     method(
         "bar.set",

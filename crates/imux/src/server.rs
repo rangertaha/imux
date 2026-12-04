@@ -52,6 +52,8 @@ const BRING: &str = "bring";
 const VIEW: &str = "view";
 const HIDE: &str = "hide";
 const REVEAL: &str = "reveal";
+/// i3's `exec` in a binding: the line run in a pane of its own.
+const EXEC: &str = "exec";
 
 /// What a session starts with.
 pub(crate) struct Options {
@@ -249,6 +251,7 @@ impl Parts {
             PANES,
             BRING,
             REVEAL,
+            EXEC,
             VIEW,
             HIDE,
         ]
@@ -905,6 +908,7 @@ impl Session {
                     NEW_SESSION => self
                         .new_session(rest)
                         .and_then(|name| self.switch(by, &name)),
+                    EXEC => self.exec(rest),
                     POPUP => {
                         let command = if rest.is_empty() {
                             Vec::new()
@@ -921,6 +925,26 @@ impl Session {
                 }
             }
         }
+    }
+
+    /// `exec LINE`: `LINE` (its quotes taken off) run by the shell in a
+    /// pane of its own, as i3's exec opens a window.
+    fn exec(&mut self, line: &str) -> Result<String, String> {
+        let line = line
+            .strip_prefix('"')
+            .and_then(|line| line.strip_suffix('"'))
+            .unwrap_or(line);
+        if line.trim().is_empty() {
+            return Err("exec: what to run".to_owned());
+        }
+        let spawn = Spawn {
+            command: crate::shell::script(line),
+            ..Spawn::default()
+        };
+        self.manager
+            .open_saved(term::NAME, &spawn.to_saved())
+            .map(|_| String::new())
+            .ok_or_else(|| "exec: the pane did not open".to_owned())
     }
 
     /// What the finder searches: the panes, each terminal's output, and
@@ -1757,7 +1781,12 @@ impl Session {
                 } else {
                     command
                 };
-                let line = format!("bindsym {keys} {command}");
+                // In a mode of its own (made when there is none), or the
+                // default one.
+                let line = match text("mode").filter(|mode| mode != "default") {
+                    Some(mode) => format!("mode \"{mode}\" {{\nbindsym {keys} {command}\n}}"),
+                    None => format!("bindsym {keys} {command}"),
+                };
                 let mut config = self.manager.config().clone();
                 config
                     .extend(&line)

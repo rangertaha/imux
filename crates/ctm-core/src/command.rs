@@ -174,6 +174,10 @@ pub enum Command {
     Exit,
     /// `nop`: nothing, to unbind a key.
     Nop,
+    /// `a; b`: commands run one after another, as i3 chains them
+    /// (`layout tabbed; mode "default"`). A `;` inside double quotes is
+    /// the command's own.
+    Chain(Vec<Command>),
 }
 
 /// Text that is no command.
@@ -214,9 +218,47 @@ impl FromStr for Command {
     type Err = CommandError;
 
     fn from_str(text: &str) -> Result<Self, Self::Err> {
-        let words: Vec<&str> = text.split_whitespace().collect();
-        parse(&words).ok_or_else(|| CommandError(text.trim().to_owned()))
+        let first = text.split_whitespace().next().unwrap_or_default();
+        // Text for a pane or a command line is its own, `;` and all.
+        let parts = if matches!(first, "pane" | "pane-cmdline" | "cmdline") {
+            vec![text.trim()]
+        } else {
+            chained(text)
+        };
+        if let [] | [_] = parts.as_slice() {
+            let words: Vec<&str> = parts
+                .first()
+                .map_or_else(Vec::new, |one| one.split_whitespace().collect());
+            return parse(&words).ok_or_else(|| CommandError(text.trim().to_owned()));
+        }
+        parts
+            .iter()
+            .map(|part| part.parse())
+            .collect::<Result<Vec<_>, _>>()
+            .map(Command::Chain)
     }
+}
+
+/// `text` cut at each `;` outside double quotes, each part trimmed, the
+/// empty ones left out.
+fn chained(text: &str) -> Vec<&str> {
+    let (mut parts, mut from, mut quoted) = (Vec::new(), 0, false);
+    for (at, c) in text.char_indices() {
+        match c {
+            '"' => quoted = !quoted,
+            ';' if !quoted => {
+                parts.push(&text[from..at]);
+                from = at + 1;
+            }
+            _ => {}
+        }
+    }
+    parts.push(&text[from..]);
+    parts
+        .into_iter()
+        .map(str::trim)
+        .filter(|part| !part.is_empty())
+        .collect()
 }
 
 fn parse(words: &[&str]) -> Option<Command> {
@@ -310,6 +352,10 @@ fn parse(words: &[&str]) -> Option<Command> {
         ["leader"] => Command::Leader,
         ["cmdline", typed @ ..] => Command::CommandLine(typed.join(" ")),
         ["host", said @ ..] if !said.is_empty() => Command::Host(said.join(" ")),
+        // i3's `exec`: the host runs it (imux, in a pane of its own).
+        ["exec", line @ ..] if !line.is_empty() => {
+            Command::Host(format!("exec {}", line.join(" ")))
+        }
         ["pane-cmdline", typed @ ..] => Command::PaneCommandLine(typed.join(" ")),
         ["pane", line @ ..] if !line.is_empty() => Command::Pane(line.join(" ")),
         ["exit" | "quit" | "q"] => Command::Exit,
@@ -407,6 +453,15 @@ impl fmt::Display for Command {
             Self::Pane(line) => write!(f, "pane {line}"),
             Self::Exit => f.write_str("exit"),
             Self::Nop => f.write_str("nop"),
+            Self::Chain(commands) => {
+                for (at, command) in commands.iter().enumerate() {
+                    if at > 0 {
+                        f.write_str("; ")?;
+                    }
+                    write!(f, "{command}")?;
+                }
+                Ok(())
+            }
         }
     }
 }
@@ -457,7 +512,8 @@ impl Command {
             | Self::PaneCommandLine(_)
             | Self::Pane(_)
             | Self::Exit
-            | Self::Nop => "command",
+            | Self::Nop
+            | Self::Chain(_) => "command",
         }
     }
 }
@@ -584,5 +640,43 @@ mod tests {
         ] {
             assert_eq!(text.parse::<Command>(), Err(CommandError(text.to_owned())));
         }
+    }
+
+    #[test]
+    fn commands_chain_as_i3_chains_them() {
+        let chained: Command = "layout tabbed; mode \"default\""
+            .parse()
+            .unwrap_or(Command::Nop);
+        assert_eq!(
+            chained,
+            Command::Chain(vec![
+                Command::Layout(LayoutArg::Set(Layout::TabbedH)),
+                Command::Mode("default".into()),
+            ])
+        );
+        assert_eq!(chained.to_string(), "layout tabbed; mode default");
+        assert_eq!(chained.to_string().parse::<Command>().ok(), Some(chained));
+        // One part alone is that command; empty parts are nothing.
+        assert_eq!("kill;".parse::<Command>().ok(), Some(Command::Kill));
+        // Every part must be a command.
+        assert!("kill; frobnicate".parse::<Command>().is_err());
+        // A `;` in quotes, or in a pane's line, is the command's own.
+        assert_eq!(
+            "exec \"make; make install\"; mode default"
+                .parse::<Command>()
+                .ok(),
+            Some(Command::Chain(vec![
+                Command::Host("exec \"make; make install\"".into()),
+                Command::Mode("default".into()),
+            ]))
+        );
+        assert_eq!(
+            "pane echo a; echo b".parse::<Command>().ok(),
+            Some(Command::Pane("echo a; echo b".into()))
+        );
+        assert_eq!(
+            "exec htop".parse::<Command>().ok(),
+            Some(Command::Host("exec htop".into()))
+        );
     }
 }
