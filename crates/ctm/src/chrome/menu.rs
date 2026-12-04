@@ -1,7 +1,7 @@
 //! The menu: a pane's keys and commands, to reach by the mouse or the
-//! keyboard. It opens from the `≡` on a pane's top-left corner (every
+//! keyboard. It opens from the `:::` on a pane's top-left corner (every
 //! pane has one; `$mod+Shift+m`, `menu`, the focused pane's): a one-line
-//! bar on the pane's top line, rightward from the `≡`, never wider than
+//! bar on the pane's top line, rightward from the `:::`, never wider than
 //! the pane; an item drops its submenu below it, and a deeper one
 //! cascades sideways (left where there is no room to the right).
 //!
@@ -494,14 +494,14 @@ impl<A: App> Overlay<A> for Menu {
             .map(|item| format!(" {} ", item.label))
             .collect();
         let total: u16 = labels.iter().map(|label| cells(width(label))).sum();
-        // The bar: rightward from the `≡` it opened from, on the pane's
+        // The bar: rightward from the `:::` it opened from, on the pane's
         // top line or at the main bar's left end.
         let (y, right) = if self.corner {
-            (screen.bar.y, screen.bar.x + total + 1)
+            (screen.bar.y, screen.bar.x + total + 3)
         } else {
             (
                 inside.y.saturating_sub(1).max(tiling.y),
-                (inside.x + total + 2).min(inside.x + inside.width),
+                (inside.x + total + 4).min(inside.x + inside.width),
             )
         };
         let up = self.corner && screen.bar.y > tiling.y;

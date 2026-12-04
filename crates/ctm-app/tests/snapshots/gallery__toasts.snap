@@ -2,8 +2,8 @@
 source: crates/ctm-app/tests/gallery.rs
 expression: drawn(name)
 ---
-≡  1  -- NORMAL -- ws 1 split h › toasts 1                      panes 1
-≡ toasts ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓
+:::  1  -- NORMAL -- ws 1 split h › toasts 1                    panes 1
+::: toasts ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓
                                      ╭────────────────────────────────╮┃
                                      │ ⚠ the server is slow to answer │┃
                                      ╰────────────────────────────────╯┃

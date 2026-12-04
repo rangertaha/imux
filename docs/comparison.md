@@ -41,7 +41,7 @@ Versions compared: **imux 0.1.0** (unreleased), **tmux 3.8** (2026-09-09)
 | **Platforms** | Linux (the saved working directory is read from `/proc`); other Unixes untested | OpenBSD, FreeBSD, NetBSD, Linux, macOS, Solaris; no native Windows [5][2] | Linux, macOS, native Windows since 0.44 [11][13] | Unix-like systems [25] |
 | **Processes** | One server per session; the client is a thin relay | One server holding many sessions [3] | One server per session; protobuf IPC that survives upgrades since 0.44 [11][13] | One process per session [26] |
 | **Socket** | `$XDG_RUNTIME_DIR/imux/NAME.sock` (or `$IMUX_DIR`), in a folder only its owner can open | `$TMUX_TMPDIR` or `/tmp`, `tmux-UID/default`; `-L`, `-S` [3] | `$XDG_RUNTIME_DIR/zellij/…`; `ZELLIJ_SOCKET_DIR` [13] | `$SCREENDIR` or a compile-time folder [22] |
-| **Detach and attach** | `Alt+Shift+d`, the ≡ menu; `imux attach -t NAME` | Yes [3] | Yes; read-only `zellij watch` [11][19] | `-d`, `-r`, `-x`, `-RR` [22] |
+| **Detach and attach** | `Alt+Shift+d`, the ::: menu; `imux attach -t NAME` | Yes [3] | Yes; read-only `zellij watch` [11][19] | `-d`, `-r`, `-x`, `-RR` [22] |
 | **Several clients** | The session is as large as its smallest client; a larger one shows it top-left | `window-size`: latest, largest, smallest, manual [3][4] | Each client its own focus; a tab sized to the clients viewing it (0.45) [11][13] | `-x`; no automatic resize, `fit` by hand [22] |
 | **Naming, listing** | `new -s`, `ls` (running and saved), `kill -t`; nesting refused | `new -s`, `ls`, `rename-session`, `choose-tree` [3] | `-s`, `zellij ls`, session manager with previews [12][13] | `-S`, `-ls` [22] |
 | **After a server stop or reboot** | Built in: the layout and each terminal's command and working directory are saved every 2 s while they change; `imux new -s NAME` restores them, `--fresh` forgets them. Programs start again; they are not resumed | Plugins: tmux-resurrect, tmux-continuum [9][10] | Built in: layout and commands every 60 s; restored commands wait for Enter [14] | No [22] |
@@ -86,7 +86,7 @@ Versions compared: **imux 0.1.0** (unreleased), **tmux 3.8** (2026-09-09)
 
 | | imux | tmux | zellij | GNU screen |
 |---|---|---|---|---|
-| **Bar, discoverability** | A bar of workspaces, mode and clock; a hint line of the keys that work now; a which-key panel (`Alt+.`); help (`Alt+?`); a ≡ menu on every pane for the mouse | A formattable status line, menus, `C-b ?` [2][3] | Tab and status bars with key hints, menus, settings screen [11][12] | `hardstatus`, `caption` [22] |
+| **Bar, discoverability** | A bar of workspaces, mode and clock; a hint line of the keys that work now; a which-key panel (`Alt+.`); help (`Alt+?`); a ::: menu on every pane for the mouse | A formattable status line, menus, `C-b ?` [2][3] | Tab and status bars with key hints, menus, settings screen [11][12] | `hardstatus`, `caption` [22] |
 | **Sharing** | One user (the socket folder is 0700); several of your own clients | `server-access` ACLs, read-only [2] | Several clients; web client with tokens, read-only sharing [11] | `multiuser`, per-window ACLs [22] |
 | **First release, community** | 2026; new | 2007 (1.0 in 2009); ~50.8k★ [1][2] | 2021; ~36.5k★ [11] | 1987; on Savannah [25] |
 

@@ -228,7 +228,7 @@ impl<A: App> Manager<A> {
                 continue;
             }
             // Its status bar, on its last line, when it shows: what it
-            // says, the keys likely next, its menu's `≡`.
+            // says, the keys likely next, its menu's `:::`.
             let shows = inner.height > 2
                 && self
                     .panes
@@ -367,7 +367,7 @@ impl<A: App> Manager<A> {
             };
             // The menu's mark before it all, at the corner.
             let title = if self.shows.menu {
-                format!(" {title}")
+                format!("   {title}")
             } else {
                 title
             };
@@ -386,13 +386,13 @@ impl<A: App> Manager<A> {
         inner
     }
 
-    /// Pane `placed`'s menu, a `≡` on its top-left corner (`:set menu
+    /// Pane `placed`'s menu, a `:::` on its top-left corner (`:set menu
     /// off` hides it): the focused one's in the accent, the others' muted.
     fn draw_menu_mark(&mut self, placed: &Placed, focused: bool, theme: &Theme, buf: &mut Buffer) {
-        if !self.shows.menu || placed.area.width <= 4 {
+        if !self.shows.menu || placed.area.width <= 6 {
             return;
         }
-        let at = Rect::new(placed.area.x, placed.area.y, 1, 1);
+        let at = Rect::new(placed.area.x, placed.area.y, MENU_WIDTH, 1);
         let style = if focused {
             Theme::chip(theme.focused)
         } else {
@@ -771,8 +771,9 @@ impl<A: App> Manager<A> {
     }
 }
 
-/// The mark of a pane's menu, at its top-left corner.
-const MENU_MARK: &str = "≡";
+/// The mark of a pane's menu, at its top-left corner, and its width.
+const MENU_MARK: &str = ":::";
+pub(crate) const MENU_WIDTH: u16 = 3;
 
 /// Whether `symbol` is a box-drawing line of any kind (double, rounded
 /// too).

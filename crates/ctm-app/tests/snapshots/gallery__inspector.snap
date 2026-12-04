@@ -2,8 +2,8 @@
 source: crates/ctm-app/tests/gallery.rs
 expression: drawn(name)
 ---
-≡  1  -- NORMAL -- ws 1 split h › inspector 1                   panes 1
-≡ inspector ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓
+:::  1  -- NORMAL -- ws 1 split h › inspector 1                 panes 1
+::: inspector ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓
 ▾                                                                      ┃
     title: "Minister backs port deal"                                  ┃
     sources: 6                                                         ┃

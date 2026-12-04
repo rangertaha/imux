@@ -2,8 +2,8 @@
 source: crates/ctm-app/tests/gallery.rs
 expression: drawn(name)
 ---
-≡  1  -- NORMAL -- ws 1 split h › textarea 1                    panes 1
-≡ textarea ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓
+:::  1  -- NORMAL -- ws 1 split h › textarea 1                  panes 1
+::: textarea ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓
 1 Port strike, Santos                                                  ┃
 2                                                                      ┃
 3 The union called it on November 20.                                  ┃

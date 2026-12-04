@@ -2,8 +2,8 @@
 source: crates/ctm-app/tests/gallery.rs
 expression: drawn(name)
 ---
-≡  1  -- NORMAL -- ws 1 split h › gauge 1                       panes 1
-≡ gauge ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓
+:::  1  -- NORMAL -- ws 1 split h › gauge 1                     panes 1
+::: gauge ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓
 disk █████████████████▎░░░░░░░░░░░░░░░░░░░░░░░ 42%                     ┃
                                                                        ┃
 memory █████████████████████████████████▌░░░░░ 86%                     ┃

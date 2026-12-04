@@ -1,6 +1,6 @@
 //! The menu's MODES: a pane's modes by name, the one it is in marked.
 //!
-//! `Alt+Shift+m` (or a click on the `≡` at the pane's top left) opens
+//! `Alt+Shift+m` (or a click on the `:::` at the pane's top left) opens
 //! the menu; MODES lists NORMAL, VISUAL, INSERT and REVIEW, each with
 //! the key entering it; REVIEW is dimmed (no key here enters it).
 //! Choosing one enters it. `:q` quits.

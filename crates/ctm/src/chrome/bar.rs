@@ -29,11 +29,11 @@ pub(crate) fn draw<A: App>(
     let mut spans: Vec<Span<'_>> = Vec::new();
     let mut chips = Vec::new();
     let mut x = area.x;
-    // The workspace menu's `≡`, before the workspaces.
-    let mark = Rect::new(x, area.y, 2, 1).intersection(area);
+    // The workspace menu's `:::`, before the workspaces.
+    let mark = Rect::new(x, area.y, 4, 1).intersection(area);
     chips.push((mark, Target::WorkspaceMenu));
     spans.push(Span::styled(
-        "≡ ",
+        "::: ",
         theme.on_bar().add_modifier(Modifier::BOLD),
     ));
     x = x.saturating_add(mark.width);

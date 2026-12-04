@@ -77,7 +77,7 @@ line, to every attached terminal's clipboard and a new paste buffer; `p`
 pastes the last; `E` opens the whole scrollback in `$EDITOR`; `q` or
 Escape goes back. A session keeps 50 paste buffers (`:pane buffers`).
 
-The `≡` menu (`Alt+Shift+m`, or a click on any pane's `≡`) has a
+The `:::` menu (`Alt+Shift+m`, or a click on any pane's `:::`) has a
 SESSION entry: Detach, and Kill session, which ends every program in it
 (as `imux kill -t NAME` does from outside).
 

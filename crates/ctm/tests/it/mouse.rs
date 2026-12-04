@@ -164,7 +164,7 @@ fn a_click_on_the_bar_s_right_end_is_on_no_workspace() {
         "$mod+Return $mod+2 $mod+Return $mod+3 $mod+Return $mod+1",
     );
     m.set_status("12:34");
-    // Three chips of 24 cells would run to column 72; the right end,
+    // Three chips of 24 cells would run to column 74; the right end,
     // `panes 3  12:34 `, is drawn over the last of them from column 65.
     click(&mut m, 68, 0);
     assert_eq!(
@@ -172,7 +172,7 @@ fn a_click_on_the_bar_s_right_end_is_on_no_workspace() {
         1,
         "the clock is nothing to click, though the third chip would reach it"
     );
-    click(&mut m, 50, 0);
+    click(&mut m, 52, 0);
     assert_eq!(m.tree().current(), 3, "the third chip, where it is drawn");
 }
 
@@ -202,8 +202,8 @@ fn a_command_the_wheel_asks_for_is_a_step_of_its_own() {
 fn a_click_on_the_bar_goes_to_that_workspace_and_a_click_off_an_overlay_closes_it() {
     let mut m = manager();
     press(&mut m, "$mod+Return $mod+2 $mod+Return $mod+1");
-    // After the workspace menu's `≡ `: the chips.
-    click(&mut m, 6, 0);
+    // After the workspace menu's `::: `: the chips.
+    click(&mut m, 8, 0);
     assert_eq!(m.tree().current(), 2, "the second chip on the bar");
     assert_eq!(m.model().commands.at.as_deref(), Some("workspace 2"));
     press(&mut m, "$mod+d");
