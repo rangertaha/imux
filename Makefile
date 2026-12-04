@@ -16,7 +16,7 @@ PROGRAMS := imux imux-dag imux-agents imux-fleet imux-store imux-search imux-mes
 
 .DEFAULT_GOAL := help
 .PHONY: help casts build release systemd example examples-list run attach ls test test-imux clippy fmt fmt-check bench \
-        check doc deny install uninstall examples clean
+        check doc deny install uninstall examples clean dist
 
 ##@ General
 
@@ -34,6 +34,9 @@ build: ## Build a debug binary
 
 release: ## Build optimized binaries of every program in target/release
 	$(CARGO) build --release $(addprefix -p ,$(PROGRAMS))
+
+dist: ## Pack every program for a release in dist/ (TARGET=host triple)
+	contrib/release/package.sh $(TARGET)
 
 example: ## Run a ctm example (NAME=tutorial-1; see make examples-list)
 	$(CARGO) run -q --example $(or $(NAME),tutorial-1)
