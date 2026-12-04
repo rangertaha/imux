@@ -70,7 +70,7 @@ To the kernel:
 | `{"unsubscribe":{"topics":[…]}}` | no longer |
 | `{"provide":{"methods":["build.status"]}}` | calls of these methods come to it |
 | `{"publish":{"topic","data"}}` | an event, for whoever subscribes |
-| `{"call":{"id","method","params"}}` | calls a method: a service's, else the session's |
+| `{"call":{"id","method","params","role"?}}` | calls a method: a service's, else the session's; with `role`, as that role when it is below the service's own (for someone it acts for: the mesh, for a peer) |
 | `{"reply":{"id","result":{"Ok":…}}}` | answers a call brought to it (`{"Err":"why"}` for a failure) |
 
 From the kernel:

@@ -115,12 +115,25 @@ impl Session {
 
     /// Calls `method` and waits for its answer (at most [`CALL`]).
     pub fn call(&mut self, method: &str, params: Value) -> Result<Value, String> {
+        self.call_as(method, params, None)
+    }
+
+    /// Calls `method` with at most role `role` (the kernel takes the
+    /// lower of it and this service's): for a service acting for someone
+    /// who may do less.
+    pub fn call_as(
+        &mut self,
+        method: &str,
+        params: Value,
+        role: Option<crate::Role>,
+    ) -> Result<Value, String> {
         self.next += 1;
         let id = self.next;
         self.send(&ToKernel::Call {
             id,
             method: method.to_owned(),
             params,
+            role,
         })?;
         let since = Instant::now();
         while let Some(left) = CALL.checked_sub(since.elapsed()) {
