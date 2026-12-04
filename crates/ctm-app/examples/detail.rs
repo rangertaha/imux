@@ -2,7 +2,7 @@
 //! steps through its layouts (flow, grid, list, compact).
 //!
 //! `h` `j` `k` `l` move the cursor field to field (up and down the line
-//! above or below); `Alt+hjkl` walks them as items; `zv` the next
+//! above or below); `$mod+hjkl` walks them as items; `zv` the next
 //! layout. `:q` quits.
 
 #[path = "support/mod.rs"]

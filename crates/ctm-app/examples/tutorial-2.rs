@@ -1,6 +1,6 @@
 //! Tutorial, step 2: three panes, tiled: a split, and the focus moved.
 //!
-//! `Alt+h` / `Alt+l` / `Alt+j` / `Alt+k` move the focus; `:q` quits.
+//! `$mod+h` / `$mod+l` / `$mod+j` / `$mod+k` move the focus; `:q` quits.
 //!
 //! `docs/ui-tutorial.rst` walks through it, a step a file.
 
@@ -54,7 +54,7 @@ const PARTS: [(&str, &str, &[&str]); 2] = [
     (
         "notes",
         "Notes",
-        &["A second component.", "Alt+hjkl moves the focus."],
+        &["A second component.", "$mod+hjkl moves the focus."],
     ),
 ];
 

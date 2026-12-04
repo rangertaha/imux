@@ -4,7 +4,7 @@
 //!
 //! `j` / `k` choose a feed or an article (the panes beside follow); in
 //! the article, `zv` its layout; in the timeline, `Tab` card to card,
-//! `+` / `-` zoom. `Alt+hjkl` between panes. `:q` quits.
+//! `+` / `-` zoom. `$mod+hjkl` between panes. `:q` quits.
 
 #[path = "../support/mod.rs"]
 mod support;

@@ -2,11 +2,11 @@
 //! and a table's columns, side by side, are items the scope's keys walk,
 //! move and lock.
 //!
-//! `Alt+j` / `Alt+k` go field to field (past the last, the pane that
-//! way); `Alt+Shift+j` / `k` move a field, a locked one jumped over;
-//! `Alt+Shift+x` locks one. In the table, `Alt+h` / `Alt+l` and
-//! `Alt+Shift+h` / `l`. `Alt+a` lifts the scope to the pane (the bar's
-//! path loses the item), `Alt+Shift+a` takes it back down. `:q` quits.
+//! `$mod+j` / `$mod+k` go field to field (past the last, the pane that
+//! way); `$mod+Shift+j` / `k` move a field, a locked one jumped over;
+//! `$mod+Shift+x` locks one. In the table, `$mod+h` / `$mod+l` and
+//! `$mod+Shift+h` / `l`. `$mod+a` lifts the scope to the pane (the bar's
+//! path loses the item), `$mod+Shift+a` takes it back down. `:q` quits.
 
 #[path = "support/mod.rs"]
 mod support;
