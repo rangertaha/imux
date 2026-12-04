@@ -43,7 +43,7 @@ Versions compared: **imux 0.1.0** (unreleased), **tmux 3.8** (2026-09-09)
 | **Socket** | `$XDG_RUNTIME_DIR/imux/NAME.sock` (or `$IMUX_DIR`), in a folder only its owner can open | `$TMUX_TMPDIR` or `/tmp`, `tmux-UID/default`; `-L`, `-S` [3] | `$XDG_RUNTIME_DIR/zellij/…`; `ZELLIJ_SOCKET_DIR` [13] | `$SCREENDIR` or a compile-time folder [22] |
 | **Detach and attach** | `Alt+Shift+d`, the ::: menu; `imux attach -t NAME` | Yes [3] | Yes; read-only `zellij watch` [11][19] | `-d`, `-r`, `-x`, `-RR` [22] |
 | **Several clients** | The session is as large as its smallest client; a larger one shows it top-left | `window-size`: latest, largest, smallest, manual [3][4] | Each client its own focus; a tab sized to the clients viewing it (0.45) [11][13] | `-x`; no automatic resize, `fit` by hand [22] |
-| **Naming, listing** | `new -s`, `ls` (running and saved), `kill -t`; nesting refused | `new -s`, `ls`, `rename-session`, `choose-tree` [3] | `-s`, `zellij ls`, session manager with previews [12][13] | `-S`, `-ls` [22] |
+| **Naming, listing** | `new -s`, `ls` (running and saved), `rename`, `kill -t`; nesting refused | `new -s`, `ls`, `rename-session`, `choose-tree` [3] | `-s`, `zellij ls`, session manager with previews [12][13] | `-S`, `-ls` [22] |
 | **After a server stop or reboot** | Built in: the layout and each terminal's command and working directory are saved every 2 s while they change; `imux new -s NAME` restores them, `--fresh` forgets them. Programs start again; they are not resumed | Plugins: tmux-resurrect, tmux-continuum [9][10] | Built in: layout and commands every 60 s; restored commands wait for Enter [14] | No [22] |
 
 ## Layout, keys and configuration
@@ -55,7 +55,7 @@ Versions compared: **imux 0.1.0** (unreleased), **tmux 3.8** (2026-09-09)
 | **Keys** | `$mod` (Alt) and a key, as i3: `Alt+Return` a terminal, `Alt+hjkl` focus, `Alt+Shift+hjkl` move, `Alt+1…0` workspaces; every other key reaches the program. `set $mod Ctrl+a` for a prefix-like modifier | Prefix, key tables, repeatable keys [3][4] | Modal; `default` and `unlock-first` presets [13] | Prefix, `bindkey` [22] |
 | **Copy, scroll mode** | vi-style copy mode (`Alt+y`): a cursor, word motions, search (`/`, `?`, smart case), character and line selection; 50 paste buffers; the scrollback in `$EDITOR` | vi or emacs copy mode, regex search [2][4] | Scroll and search modes; edit scrollback in `$EDITOR` [13] | Copy mode with search [22] |
 | **Config** | `~/.config/imux/config` in i3's grammar, read when a session starts; no file is written for you | `~/.tmux.conf` of tmux commands [3] | KDL `config.kdl` [15] | `.screenrc` [22] |
-| **Reload while running** | No: a new session reads it | `source-file` [3] | Automatic, file watched [15] | `source` (*unverified*) |
+| **Reload while running** | Automatic (the file is watched), or `imux reload`, `:reload` | `source-file` [3] | Automatic, file watched [15] | `source` (*unverified*) |
 
 ## Scripting, control and automation
 
@@ -65,7 +65,7 @@ Versions compared: **imux 0.1.0** (unreleased), **tmux 3.8** (2026-09-09)
 | **Commands, binds** | Scripts define commands for the command line and bind keys to Rune functions | `bind`, `command-prompt` [3] | Keybinding actions [13] | `bind` [22] |
 | **Hooks, events** | `attach`, `detach`, `focus`, `pane-open`, `pane-exit`, and output lines matching a pattern | `set-hook`; events with payloads, monitor hooks, OSC 133 (3.8) [2] | Plugin events; `zellij events` streams JSON [11][19] | None [22] |
 | **Plugins** | Rune panes: a script draws a pane and takes its keys | TPM (shell scripts) [8] | WASM, permission-gated; the UI itself is plugins [11][17] | None |
-| **External control** | The session socket's control requests, behind `imux mcp` | `send-keys`, `capture-pane`, `list-*`, `pipe-pane`, `wait-for`; control mode `-CC` [2][3][6] | `zellij action`, `dump-screen`, `list-panes --json`, `subscribe`, `pipe` [19] | `-X stuff`, `-X hardcopy`, `-Q` [22] |
+| **External control** | `imux send-keys`, `capture -S`, `open`, `panes --json`, `cmd`, `rename`, `reload`; the same requests behind `imux mcp` | `send-keys`, `capture-pane`, `list-*`, `pipe-pane`, `wait-for`; control mode `-CC` [2][3][6] | `zellij action`, `dump-screen`, `list-panes --json`, `subscribe`, `pipe` [19] | `-X stuff`, `-X hardcopy`, `-Q` [22] |
 | **MCP for AI agents** | Built in: `imux mcp`, 12 tools (sessions, panes, read with scrollback, type, keys by name, wait for text or quiet, command line). The agent's sessions are yours: `imux attach` watches it work | Third-party: nickgnd/tmux-mcp, bnomei/tmux-mcp, libtmux-mcp [28][29][30] | Third-party: zellij-mcp-server [31] (*unverified* maturity); an "attention inbox" for agents (0.46) [12] | Third-party: screen-manager [32] (*unverified* maturity) |
 
 ## Terminal emulation, copy and scrollback
@@ -87,7 +87,7 @@ Versions compared: **imux 0.1.0** (unreleased), **tmux 3.8** (2026-09-09)
 | | imux | tmux | zellij | GNU screen |
 |---|---|---|---|---|
 | **Bar, discoverability** | A bar of workspaces, mode and clock; a hint line of the keys that work now; a which-key panel (`Alt+.`); help (`Alt+?`); a ::: menu on every pane for the mouse | A formattable status line, menus, `C-b ?` [2][3] | Tab and status bars with key hints, menus, settings screen [11][12] | `hardstatus`, `caption` [22] |
-| **Sharing** | One user (the socket folder is 0700); several of your own clients | `server-access` ACLs, read-only [2] | Several clients; web client with tokens, read-only sharing [11] | `multiuser`, per-window ACLs [22] |
+| **Sharing** | One user (the socket folder is 0700); several of your own clients, read-only ones too (`attach -r`) | `server-access` ACLs, read-only [2] | Several clients; web client with tokens, read-only sharing [11] | `multiuser`, per-window ACLs [22] |
 | **First release, community** | 2026; new | 2007 (1.0 in 2009); ~50.8k★ [1][2] | 2021; ~36.5k★ [11] | 1987; on Savannah [25] |
 
 ## Performance

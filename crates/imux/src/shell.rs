@@ -36,7 +36,7 @@ pub(crate) struct Shell {
     /// Wakes the session's loop.
     pub(crate) waker: Waker,
     /// Added to each program's environment.
-    pub(crate) env: Vec<(String, String)>,
+    pub(crate) env: RwLock<Vec<(String, String)>>,
     /// The lines of scrollback each terminal keeps.
     pub(crate) scrollback: usize,
     /// Substrings a line of output is watched for.
@@ -58,7 +58,7 @@ impl Shell {
     pub(crate) fn new(waker: Waker, env: Vec<(String, String)>, scrollback: usize) -> Self {
         Self {
             waker,
-            env,
+            env: RwLock::new(env),
             scrollback,
             ..Self::default()
         }
@@ -143,7 +143,7 @@ impl Shell {
     }
 }
 
-/// The session's own items in every pane's `≡` menu: detach, and end
+/// The session's own items in every pane's `:::` menu: detach, and end
 /// the session; each shows the key bound to it.
 pub(crate) fn session_menu() -> Vec<(String, Vec<ctm::MenuEntry>)> {
     let entry = |label: &str, line: &str| ctm::MenuEntry {

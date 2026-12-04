@@ -82,6 +82,9 @@ enum Command {
         /// Its name
         #[arg(short = 't', long = "target", default_value = paths::DEFAULT_SESSION)]
         name: String,
+        /// Watch only: keys do nothing but `q` or Escape, which detach
+        #[arg(short, long)]
+        read_only: bool,
     },
     /// Lists the running sessions
     #[command(visible_alias = "ls")]
@@ -95,6 +98,79 @@ enum Command {
     /// Serves the Model Context Protocol on stdin and stdout, for an AI
     /// agent to drive sessions
     Mcp,
+    /// Types into a pane: each word a key by name (Enter, C-c, Ctrl+c, Up,
+    /// F5, M-x) or text, as tmux's send-keys
+    #[command(visible_alias = "send")]
+    SendKeys {
+        #[command(flatten)]
+        at: At,
+        /// Every word is text, none a key
+        #[arg(short, long)]
+        literal: bool,
+        /// The keys and text, in turn
+        #[arg(required = true, trailing_var_arg = true, allow_hyphen_values = true)]
+        keys: Vec<String>,
+    },
+    /// Prints what a pane shows, as tmux's capture-pane -p
+    #[command(visible_alias = "capture-pane")]
+    Capture {
+        #[command(flatten)]
+        at: At,
+        /// Lines of scrollback before the screen
+        #[arg(short = 'S', long, default_value_t = 0)]
+        scrollback: usize,
+    },
+    /// Runs a line of the command line in a session: `split v`,
+    /// `workspace 2`, `layout tabbed`, `kill`
+    #[command(visible_alias = "cmd")]
+    Run {
+        /// The session [default: this one, else 0]
+        #[arg(short = 't', long = "target")]
+        name: Option<String>,
+        /// The line
+        #[arg(required = true, trailing_var_arg = true, allow_hyphen_values = true)]
+        line: Vec<String>,
+    },
+    /// Lists a session's panes
+    #[command(visible_alias = "list-panes")]
+    Panes {
+        /// The session [default: this one, else 0]
+        #[arg(short = 't', long = "target")]
+        name: Option<String>,
+        /// As JSON
+        #[arg(long)]
+        json: bool,
+    },
+    /// Opens a terminal in a session, beside its focused pane; prints its
+    /// number
+    #[command(visible_alias = "split-window")]
+    Open {
+        /// The session [default: this one, else 0]
+        #[arg(short = 't', long = "target")]
+        name: Option<String>,
+        /// Where it starts
+        #[arg(short = 'c', long)]
+        cwd: Option<PathBuf>,
+        /// The program it runs; the shell when none
+        #[arg(trailing_var_arg = true, value_name = "COMMAND")]
+        command: Vec<String>,
+    },
+    /// Renames a session
+    #[command(visible_alias = "rename-session")]
+    Rename {
+        /// The session [default: this one, else 0]
+        #[arg(short = 't', long = "target")]
+        name: Option<String>,
+        /// Its new name
+        to: String,
+    },
+    /// Reads a session's config again
+    #[command(visible_alias = "source-file")]
+    Reload {
+        /// The session [default: this one, else 0]
+        #[arg(short = 't', long = "target")]
+        name: Option<String>,
+    },
     /// Runs a session's server (what `new` starts)
     #[command(hide = true)]
     Server {
@@ -105,6 +181,104 @@ enum Command {
         #[arg(trailing_var_arg = true)]
         command: Vec<String>,
     },
+}
+
+/// A session and one of its panes.
+#[derive(Debug, clap::Args)]
+struct At {
+    /// The session [default: this one, else 0]
+    #[arg(short = 't', long = "target")]
+    name: Option<String>,
+    /// The pane, by number [default: the focused one]
+    #[arg(short, long)]
+    pane: Option<u32>,
+}
+
+/// The session named, else the one this runs in, else 0.
+fn target(name: Option<String>) -> Result<String, String> {
+    let name = name
+        .or_else(|| std::env::var("IMUX_SESSION").ok())
+        .unwrap_or_else(|| paths::DEFAULT_SESSION.to_owned());
+    session_name(&name).map(str::to_owned)
+}
+
+/// A key as tmux names it (`C-c`, `M-x`, `Enter`, `BSpace`, `NPage`) or
+/// as imux does (`Ctrl+c`, `Return`): imux's name, if `word` is a key and
+/// not text. A single character is text.
+fn key_name(word: &str) -> Option<String> {
+    if word.chars().count() < 2 {
+        return None;
+    }
+    let mut name = String::new();
+    let mut rest = word;
+    loop {
+        if let Some(after) = rest.strip_prefix("C-") {
+            name.push_str("Ctrl+");
+            rest = after;
+        } else if let Some(after) = rest.strip_prefix("M-") {
+            name.push_str("Alt+");
+            rest = after;
+        } else if let Some(after) = rest.strip_prefix("S-") {
+            name.push_str("Shift+");
+            rest = after;
+        } else {
+            break;
+        }
+    }
+    let key = match rest {
+        "Enter" => "Return",
+        "BSpace" => "BackSpace",
+        "NPage" | "PgDn" => "PageDown",
+        "PPage" | "PgUp" => "PageUp",
+        "Escape" | "Esc" => "Escape",
+        "DC" => "Delete",
+        "BTab" => {
+            name.push_str("Shift+");
+            "Tab"
+        }
+        other => other,
+    };
+    name.push_str(key);
+    let chord: ctm::Chord = name.parse().ok()?;
+    // A named key, or a key with a modifier: `ls` or `a+b` is text.
+    (!matches!(chord.key, ctm::Key::Char(_)) || name.contains('+')).then_some(name)
+}
+
+/// Sends `words` to a pane: keys by name, the rest as text, in turn.
+fn send_keys(
+    socket: &Path,
+    pane: Option<u32>,
+    words: &[String],
+    literal: bool,
+) -> Result<(), String> {
+    let mut text = String::new();
+    let flush = |text: &mut String| -> Result<(), String> {
+        if text.is_empty() {
+            return Ok(());
+        }
+        let typed = std::mem::take(text);
+        client::control(socket, proto::Control::Type { pane, text: typed }).map(drop)
+    };
+    for (n, word) in words.iter().enumerate() {
+        if let Some(key) = key_name(word).filter(|_| !literal) {
+            flush(&mut text)?;
+            client::control(
+                socket,
+                proto::Control::Keys {
+                    pane,
+                    keys: vec![key],
+                },
+            )?;
+        } else {
+            // Words of text are typed as tmux types them: a space between
+            // them only with -l.
+            if n > 0 && literal {
+                text.push(' ');
+            }
+            text.push_str(word);
+        }
+    }
+    flush(&mut text)
 }
 
 /// imux's config folder: `$XDG_CONFIG_HOME/imux`, else `~/.config/imux`.
@@ -237,9 +411,9 @@ fn start(
 }
 
 /// Attaches to the session at `socket`, saying why it let go after.
-fn attach(socket: &Path, name: &str) -> Result<(), String> {
+fn attach(socket: &Path, name: &str, read_only: bool) -> Result<(), String> {
     not_nested()?;
-    let why = client::attach(socket).map_err(|err| format!("session {name}: {err}"))?;
+    let why = client::attach(socket, read_only).map_err(|err| format!("session {name}: {err}"))?;
     println!("[{why} (session {name})]");
     Ok(())
 }
@@ -305,6 +479,77 @@ fn session_name(name: &str) -> Result<&str, String> {
     }
 }
 
+/// Drives a running session from outside: the commands a script uses.
+fn remote(dir: &Path, command: Command) -> Result<(), String> {
+    match command {
+        Command::SendKeys { at, literal, keys } => {
+            let socket = paths::socket(dir, &target(at.name)?);
+            send_keys(&socket, at.pane, &keys, literal)
+        }
+        Command::Capture { at, scrollback } => {
+            let socket = paths::socket(dir, &target(at.name)?);
+            let read = client::control(
+                &socket,
+                proto::Control::Read {
+                    pane: at.pane,
+                    scrollback,
+                },
+            )?;
+            print!("{}", read["text"].as_str().unwrap_or_default());
+            Ok(())
+        }
+        Command::Run { name, line } => {
+            let socket = paths::socket(dir, &target(name)?);
+            let done = client::control(&socket, proto::Control::Command(line.join(" ")))?;
+            if let Some(said) = done["said"].as_str() {
+                println!("{said}");
+            }
+            Ok(())
+        }
+        Command::Panes { name, json } => {
+            let socket = paths::socket(dir, &target(name)?);
+            let panes = client::control(&socket, proto::Control::Panes)?;
+            if json {
+                println!("{panes}");
+                return Ok(());
+            }
+            for pane in panes.as_array().into_iter().flatten() {
+                println!(
+                    "{}: {} [{}] workspace {}{}",
+                    pane["pane"],
+                    pane["title"].as_str().unwrap_or_default(),
+                    pane["kind"].as_str().unwrap_or_default(),
+                    pane["workspace"],
+                    if pane["focused"] == true {
+                        " (focused)"
+                    } else {
+                        ""
+                    }
+                );
+            }
+            Ok(())
+        }
+        Command::Open { name, cwd, command } => {
+            let socket = paths::socket(dir, &target(name)?);
+            let cwd = cwd
+                .or_else(|| std::env::current_dir().ok())
+                .map(|cwd| cwd.display().to_string());
+            let opened = client::control(&socket, proto::Control::Open { command, cwd })?;
+            println!("{}", opened["pane"]);
+            Ok(())
+        }
+        Command::Rename { name, to } => {
+            let socket = paths::socket(dir, &target(name)?);
+            client::control(&socket, proto::Control::Rename(to)).map(drop)
+        }
+        Command::Reload { name } => {
+            let socket = paths::socket(dir, &target(name)?);
+            client::control(&socket, proto::Control::Reload).map(drop)
+        }
+        _ => Ok(()),
+    }
+}
+
 fn run(cli: Cli) -> Result<(), String> {
     let dir = paths::socket_dir().map_err(|err| format!("the sockets' folder: {err}"))?;
     match cli.command {
@@ -315,7 +560,7 @@ fn run(cli: Cli) -> Result<(), String> {
                 not_nested()?;
                 start(&dir, name, &[], cli.config.as_ref(), false, None)?;
             }
-            attach(&socket, name)
+            attach(&socket, name, false)
         }
         Some(Command::New {
             name,
@@ -334,16 +579,25 @@ fn run(cli: Cli) -> Result<(), String> {
             if detached {
                 return Ok(());
             }
-            attach(&paths::socket(&dir, &name), &name)
+            attach(&paths::socket(&dir, &name), &name, false)
         }
-        Some(Command::Attach { name }) => {
+        Some(Command::Attach { name, read_only }) => {
             let name = session_name(&name)?;
             let socket = paths::socket(&dir, name);
             if !running(&socket) {
                 return Err(format!("no session {name}: `imux ls` lists them"));
             }
-            attach(&socket, name)
+            attach(&socket, name, read_only)
         }
+        Some(
+            command @ (Command::SendKeys { .. }
+            | Command::Capture { .. }
+            | Command::Run { .. }
+            | Command::Panes { .. }
+            | Command::Open { .. }
+            | Command::Rename { .. }
+            | Command::Reload { .. }),
+        ) => remote(&dir, command),
         Some(Command::Mcp) => {
             let config = cli.config.clone();
             let starter = |name: &str, command: &[String], cwd: Option<&Path>| {
@@ -363,34 +617,49 @@ fn run(cli: Cli) -> Result<(), String> {
             name,
             fresh,
             command,
-        }) => {
-            let name = session_name(&name)?.to_owned();
-            let settings = config(cli.config.as_ref())?;
-            let socket = paths::socket(&dir, &name);
-            let saved = paths::state_dir()
-                .map_err(|err| eprintln!("imux: the saved layouts' folder: {err}"))
-                .ok()
-                .map(|state| paths::saved(&state, &name));
-            let listener =
-                server::bind(&socket).map_err(|err| format!("{}: {err}", socket.display()))?;
-            server::run(
-                server::Options {
-                    name,
-                    socket,
-                    first: Spawn { command, cwd: None },
-                    config: settings.config,
-                    scrollback: settings.scrollback,
-                    scripts: config_dir()
-                        .map(|dir| script::scripts(&dir))
-                        .unwrap_or_default(),
-                    saved,
-                    fresh,
-                },
-                listener,
-            )
-            .map_err(|err| err.to_string())
-        }
+        }) => serve(&dir, cli.config.as_ref(), &name, fresh, command),
     }
+}
+
+/// Runs session `name`'s server here, until the session ends.
+fn serve(
+    dir: &Path,
+    named: Option<&PathBuf>,
+    name: &str,
+    fresh: bool,
+    command: Vec<String>,
+) -> Result<(), String> {
+    let name = session_name(name)?.to_owned();
+    let settings = config(named)?;
+    let socket = paths::socket(dir, &name);
+    let saved = paths::state_dir()
+        .map_err(|err| eprintln!("imux: the saved layouts' folder: {err}"))
+        .ok()
+        .map(|state| paths::saved(&state, &name));
+    let listener = server::bind(&socket).map_err(|err| format!("{}: {err}", socket.display()))?;
+    server::run(
+        server::Options {
+            name,
+            socket,
+            first: Spawn { command, cwd: None },
+            config: settings.config,
+            scrollback: settings.scrollback,
+            scripts: config_dir()
+                .map(|dir| script::scripts(&dir))
+                .unwrap_or_default(),
+            saved,
+            fresh,
+            reload: {
+                let named = named.cloned();
+                Box::new(move || config(named.as_ref()).map(|settings| settings.config))
+            },
+            watch: named
+                .cloned()
+                .or_else(|| config_dir().map(|dir| dir.join("config"))),
+        },
+        listener,
+    )
+    .map_err(|err| err.to_string())
 }
 
 fn main() -> ExitCode {
@@ -413,6 +682,21 @@ mod tests {
             panic!("the defaults read");
         };
         assert_eq!(settings.scrollback, term::SCROLLBACK);
+    }
+
+    #[test]
+    fn send_keys_reads_tmux_and_imux_key_names() {
+        let key = |word: &str| key_name(word);
+        assert_eq!(key("Enter").as_deref(), Some("Return"));
+        assert_eq!(key("C-c").as_deref(), Some("Ctrl+c"));
+        assert_eq!(key("M-x").as_deref(), Some("Alt+x"));
+        assert_eq!(key("Ctrl+c").as_deref(), Some("Ctrl+c"));
+        assert_eq!(key("Up").as_deref(), Some("Up"));
+        assert_eq!(key("BSpace").as_deref(), Some("BackSpace"));
+        assert_eq!(key("F5").as_deref(), Some("F5"));
+        assert_eq!(key("ls"), None);
+        assert_eq!(key("a"), None);
+        assert_eq!(key("echo hi"), None);
     }
 
     #[test]

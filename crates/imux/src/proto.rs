@@ -22,6 +22,9 @@ pub(crate) enum Request {
         cols: u16,
         /// Rows.
         rows: u16,
+        /// Watch only: keys and the mouse do nothing but detach.
+        #[serde(default)]
+        read_only: bool,
     },
     /// A key, the mouse, a paste or a resize.
     Event(Event),
@@ -81,6 +84,10 @@ pub(crate) enum Control {
         /// The pane.
         pane: u32,
     },
+    /// Reads the config file again.
+    Reload,
+    /// Renames the session.
+    Rename(String),
 }
 
 /// What a session tells of itself.
@@ -205,7 +212,11 @@ mod tests {
     #[test]
     fn requests_and_replies_survive_the_wire() {
         let requests = [
-            Request::Attach { cols: 80, rows: 24 },
+            Request::Attach {
+                cols: 80,
+                rows: 24,
+                read_only: false,
+            },
             Request::Event(Event::Key(KeyEvent::new(
                 KeyCode::Char('c'),
                 KeyModifiers::CONTROL,

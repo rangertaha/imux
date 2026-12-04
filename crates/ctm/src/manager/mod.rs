@@ -116,9 +116,9 @@ pub(crate) enum Target {
     Tab(NodeId),
     /// A pane, tiled or floating.
     Pane(PaneId),
-    /// The `≡` on a pane's top-left corner: its menu.
+    /// The `:::` on a pane's top-left corner: its menu.
     Menu(PaneId),
-    /// The `≡` at the bar's left: the workspace menu.
+    /// The `:::` at the bar's left: the workspace menu.
     WorkspaceMenu,
     /// Something drawn that takes no click: the bar's right end.
     Nothing,
@@ -315,7 +315,7 @@ pub(crate) struct Jumps {
 /// What the chrome shows besides content (`:set menu`, `:set hints`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Shows {
-    /// The panes' menu marks, `≡`.
+    /// The panes' menu marks, `:::`.
     pub(crate) menu: bool,
     /// The idle command line's keys.
     pub(crate) hints: bool,
@@ -398,7 +398,7 @@ pub struct Manager<A: App = NoApp> {
     /// The panes focused, in turn: `focus back` and `focus forward` walk
     /// it.
     jumps: Jumps,
-    /// What the chrome shows besides content: the menus' `≡`, the
+    /// What the chrome shows besides content: the menus' `:::`, the
     /// command line's keys.
     pub(crate) shows: Shows,
     /// When panes show their status bars (`:set statusbars`).
@@ -978,6 +978,24 @@ impl<A: App> Manager<A> {
         &self.config
     }
 
+    /// Puts `config` in place of the config, as a session reads it again:
+    /// keys, theme and workspace names change; panes and layout stay.
+    pub fn set_config(&mut self, config: Config) {
+        self.theme = Theme::of(&config);
+        for (n, name) in &config.workspaces {
+            self.tree.name_workspace(*n, name);
+        }
+        for pane in self.panes.values_mut() {
+            pane.made = std::cell::OnceCell::new();
+        }
+        self.hints.clear();
+        self.kept.clear();
+        DEFAULT_MODE.clone_into(&mut self.mode);
+        self.prefix_pending = false;
+        self.reader.reset();
+        self.config = config;
+    }
+
     /// The binding mode keys are read in.
     #[must_use]
     pub fn mode(&self) -> &str {
@@ -1222,7 +1240,7 @@ impl<A: App> Manager<A> {
         self.follow(pane, outcome);
     }
 
-    /// Whether the panes show their menu's `≡`.
+    /// Whether the panes show their menu's `:::`.
     pub const fn set_menu_marks(&mut self, shown: bool) {
         self.shows.menu = shown;
     }

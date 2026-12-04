@@ -221,7 +221,12 @@ impl Terminal {
         };
         command.env("TERM", "xterm-256color");
         command.env("COLORTERM", "truecolor");
-        for (key, value) in &shell.env {
+        for (key, value) in shell
+            .env
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .iter()
+        {
             command.env(key, value);
         }
         let cwd = spawn.cwd.clone().or_else(|| std::env::current_dir().ok());

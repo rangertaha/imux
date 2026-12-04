@@ -96,11 +96,18 @@ pub(crate) fn kill(socket: &Path) -> io::Result<()> {
 
 /// Attaches this terminal to the session at `socket` until it lets the
 /// client go: why it did.
-pub(crate) fn attach(socket: &Path) -> io::Result<String> {
+pub(crate) fn attach(socket: &Path, read_only: bool) -> io::Result<String> {
     let mut stream = connect(socket)?;
     let (cols, rows) = terminal::size()?;
     let raw = Raw::on()?;
-    proto::send_request(&mut stream, &Request::Attach { cols, rows })?;
+    proto::send_request(
+        &mut stream,
+        &Request::Attach {
+            cols,
+            rows,
+            read_only,
+        },
+    )?;
 
     let done = Arc::new(AtomicBool::new(false));
     let input = {

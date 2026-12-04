@@ -33,7 +33,21 @@ $ imux new -s work              # a new session named work
 $ imux new -s logs -d -- htop   # started detached, running htop
 $ imux ls                       # the running sessions
 $ imux attach -t work           # back to one (alias: a)
+$ imux attach -r -t work        # watch it: q or Escape detaches
+$ imux rename -t work dev       # rename one
 $ imux kill -t work             # end one, every program in it
+```
+
+A shell script drives a session as tmux's commands do (`-t` names it:
+by default the one it runs in, else 0; `-p` a pane, else the focused):
+
+```console
+$ imux send-keys -t dev 'make test' Enter   # keys by name (C-c, Up, F5) or text
+$ imux capture -t dev -S 100                # what a pane shows, 100 lines back
+$ imux open -t dev -c ~/src -- htop         # a terminal beside the focus: its number
+$ imux panes -t dev [--json]                # the panes
+$ imux cmd -t dev layout tabbed             # any line of the command line
+$ imux reload -t dev                        # read the config again
 ```
 
 A session is a server of its own (a socket in `$XDG_RUNTIME_DIR/imux/`,
@@ -89,7 +103,8 @@ reaches every attached terminal's clipboard. A pane closes when its program exit
 A config in i3's grammar is read from `$XDG_CONFIG_HOME/imux/config`
 (`set $mod Ctrl+a` for a tmux-style prefix; `set $scrollback 5000` for
 more than the 2000 lines a terminal keeps by default). imux does not write
-one: without it, the defaults apply.
+one: without it, the defaults apply. A session reads it again when it
+changes, or on `:reload`.
 
 ## Performance
 

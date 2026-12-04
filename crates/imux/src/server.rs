@@ -40,6 +40,8 @@ const BACKLOG: usize = 512;
 /// The host commands imux answers: words the command line hands over.
 const DETACH: &str = "detach";
 const KILL_SESSION: &str = "kill-session";
+const RELOAD: &str = "reload";
+const RENAME: &str = "rename-session";
 
 /// What a session starts with.
 pub(crate) struct Options {
@@ -59,6 +61,10 @@ pub(crate) struct Options {
     pub(crate) saved: Option<PathBuf>,
     /// Start afresh: a saved layout is forgotten, not restored.
     pub(crate) fresh: bool,
+    /// Reads the config again (`reload`): the defaults and the file.
+    pub(crate) reload: Box<dyn Fn() -> Result<Config, String>>,
+    /// The config file, watched: it is read again when it changes.
+    pub(crate) watch: Option<PathBuf>,
 }
 
 /// The components a session opens: terminals, and the scripts' panes.
@@ -81,6 +87,8 @@ impl Components for Parts {
         let mut commands = vec![
             DETACH.to_owned(),
             KILL_SESSION.to_owned(),
+            RELOAD.to_owned(),
+            RENAME.to_owned(),
             script::BIND.to_owned(),
         ];
         commands.extend(script::commands());
@@ -136,6 +144,7 @@ enum Msg {
         id: u64,
         cols: u16,
         rows: u16,
+        read_only: bool,
         replies: mpsc::SyncSender<Reply>,
     },
     /// A client's terminal sent an event.
@@ -184,6 +193,8 @@ struct Client {
     sink: Sink,
     /// What draws for it, at the session's size.
     terminal: Terminal<CrosstermBackend<Sink>>,
+    /// It only watches: its keys do nothing but detach.
+    read_only: bool,
 }
 
 impl Client {
@@ -224,6 +235,16 @@ struct Session {
     /// Whether the saved layout outlives the session: it was stopped
     /// (a signal, the machine going down), not ended.
     keep: bool,
+    /// Its socket: renamed with the session.
+    socket: PathBuf,
+    /// What its terminals share: the environment they start with.
+    shell: Arc<Shell>,
+    /// Reads the config again.
+    reload: Box<dyn Fn() -> Result<Config, String>>,
+    /// The config lines the scripts added as the session started.
+    script_config: Vec<String>,
+    /// The config file watched, and when it last changed.
+    watch: Option<(PathBuf, Option<SystemTime>)>,
 }
 
 impl Session {
@@ -254,7 +275,13 @@ impl Session {
             });
     }
 
-    fn attach(&mut self, id: u64, cols: u16, rows: u16, replies: mpsc::SyncSender<Reply>) {
+    fn attach(
+        &mut self,
+        id: u64,
+        (cols, rows): (u16, u16),
+        read_only: bool,
+        replies: mpsc::SyncSender<Reply>,
+    ) {
         let sink = Sink::default();
         let area = Rect::new(0, 0, cols.max(1), rows.max(1));
         let Ok(terminal) = Client::terminal(&sink, area) else {
@@ -267,6 +294,7 @@ impl Session {
                 replies,
                 sink,
                 terminal,
+                read_only,
             },
         );
         // A newcomer gets its first frame whole even when the size stays.
@@ -295,6 +323,19 @@ impl Session {
                 return;
             }
             Event::Key(key) if key.kind == KeyEventKind::Release => return,
+            _ if self.clients.get(&id).is_some_and(|client| client.read_only) => {
+                // A watcher's `q`, Escape or `$mod+Shift+d` lets it go.
+                if let Event::Key(key) = event
+                    && (matches!(
+                        key.code,
+                        ratatui::crossterm::event::KeyCode::Char('q' | 'd' | 'D')
+                            | ratatui::crossterm::event::KeyCode::Esc
+                    ))
+                {
+                    self.detach(id, "detached");
+                }
+                return;
+            }
             Event::Key(key) => ctm::Event::Key(key),
             Event::Mouse(mouse) => ctm::Event::Mouse(mouse),
             Event::Paste(text) => ctm::Event::Paste(text),
@@ -334,8 +375,106 @@ impl Session {
                 }
             }
             KILL_SESSION => self.ending = Some("the session was killed".to_owned()),
-            _ => {}
+            RELOAD => {
+                let said = match self.reload() {
+                    Ok(()) => "the config was read again".to_owned(),
+                    Err(why) => why,
+                };
+                self.manager.say(said);
+            }
+            line => {
+                if let Some(to) = line.strip_prefix(RENAME) {
+                    let said = match self.rename(to.trim()) {
+                        Ok(()) => format!("the session is {} now", self.name),
+                        Err(why) => why,
+                    };
+                    self.manager.say(said);
+                }
+            }
         }
+    }
+
+    /// Reads the config again: keys, theme and workspace names change.
+    fn reload(&mut self) -> Result<(), String> {
+        let mut config = (self.reload)()?;
+        for line in &self.script_config {
+            let _ = config.extend(line);
+        }
+        self.manager.set_config(config);
+        Ok(())
+    }
+
+    /// Reads the config again if its file changed since it was last read.
+    fn watch(&mut self) {
+        let Some((path, seen)) = &mut self.watch else {
+            return;
+        };
+        let now = std::fs::metadata(&*path)
+            .and_then(|meta| meta.modified())
+            .ok();
+        if now == *seen {
+            return;
+        }
+        *seen = now;
+        let said = match self.reload() {
+            Ok(()) => "the config changed: read again".to_owned(),
+            Err(why) => why,
+        };
+        self.manager.say(said);
+    }
+
+    /// Renames the session to `to`: its socket, log and saved layout
+    /// move, and the programs it starts from now are told the new name.
+    fn rename(&mut self, to: &str) -> Result<(), String> {
+        if !crate::paths::valid_name(to) {
+            return Err(format!(
+                "{to:?} names no session: letters, digits, '-', '_' and '.'"
+            ));
+        }
+        if to == self.name {
+            return Ok(());
+        }
+        let dir = self
+            .socket
+            .parent()
+            .map(Path::to_path_buf)
+            .unwrap_or_default();
+        let socket = crate::paths::socket(&dir, to);
+        if socket.exists() {
+            return Err(format!("there is a session {to} already"));
+        }
+        std::fs::rename(&self.socket, &socket).map_err(|err| format!("rename: {err}"))?;
+        let _ = std::fs::rename(
+            crate::paths::log(&dir, &self.name),
+            crate::paths::log(&dir, to),
+        );
+        if let Some(saved) = &self.saved {
+            let moved = saved
+                .parent()
+                .map(|state| crate::paths::saved(state, to))
+                .unwrap_or_default();
+            let _ = std::fs::remove_file(saved);
+            self.saved = Some(moved);
+            self.last_saved.clear();
+        }
+        {
+            let mut env = self
+                .shell
+                .env
+                .write()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            for (key, value) in env.iter_mut() {
+                match key.as_str() {
+                    "IMUX" => *value = socket.display().to_string(),
+                    "IMUX_SESSION" => to.clone_into(value),
+                    _ => {}
+                }
+            }
+        }
+        self.socket = socket;
+        to.clone_into(&mut self.name);
+        script::emit("rename", to);
+        Ok(())
     }
 
     /// Runs `line` on ctm's command line for a script or a program.
@@ -428,6 +567,14 @@ impl Session {
                 self.command("kill")?;
                 Ok(json!({ "pane": pane }))
             }
+            Control::Reload => {
+                self.reload()?;
+                Ok(json!({ "said": "the config was read again" }))
+            }
+            Control::Rename(to) => {
+                self.rename(&to)?;
+                Ok(json!({ "session": self.name }))
+            }
         }
     }
 
@@ -487,8 +634,9 @@ impl Session {
                 id,
                 cols,
                 rows,
+                read_only,
                 replies,
-            } => self.attach(id, cols, rows, replies),
+            } => self.attach(id, (cols, rows), read_only, replies),
             Msg::Event { id, event } => self.event(id, event),
             Msg::Gone { id } => {
                 if self.clients.remove(&id).is_some() {
@@ -629,12 +777,17 @@ fn serve(id: u64, stream: UnixStream, msgs: &mpsc::Sender<Msg>) {
     let mut attached = false;
     loop {
         let msg = match proto::read_request(&mut reader) {
-            Ok(Some(Request::Attach { cols, rows })) if !attached => {
+            Ok(Some(Request::Attach {
+                cols,
+                rows,
+                read_only,
+            })) if !attached => {
                 attached = true;
                 Msg::Attach {
                     id,
                     cols,
                     rows,
+                    read_only,
                     replies: replies.clone(),
                 }
             }
@@ -741,11 +894,18 @@ fn start(options: Options, waker: Waker) -> io::Result<(Session, Arc<Shell>)> {
     };
     // The scripts run before ctm is made: their config lines are its.
     let mut config = options.config;
-    for line in script::start(&options.name, &options.scripts, restoring.is_some()) {
-        if let Err(err) = config.extend(&line) {
+    let script_config = script::start(&options.name, &options.scripts, restoring.is_some());
+    for line in &script_config {
+        if let Err(err) = config.extend(line) {
             eprintln!("imux: a script's config {line:?}: {err:?}");
         }
     }
+    let watch = options.watch.map(|path| {
+        let seen = std::fs::metadata(&path)
+            .and_then(|meta| meta.modified())
+            .ok();
+        (path, seen)
+    });
     let parts = Parts {
         shell: Arc::clone(&shell),
     };
@@ -762,6 +922,11 @@ fn start(options: Options, waker: Waker) -> io::Result<(Session, Arc<Shell>)> {
         saved: options.saved,
         last_saved: String::new(),
         keep: false,
+        socket: options.socket,
+        shell: Arc::clone(&shell),
+        reload: options.reload,
+        script_config,
+        watch,
     };
     if let Some(state) = restoring {
         let panes = state.panes.len();
@@ -801,7 +966,7 @@ fn open_first(session: &mut Session, first: &Spawn) -> io::Result<()> {
 /// Runs the session until it ends: its last pane closed, `exit`, `imux
 /// kill`, or a signal to end.
 pub(crate) fn run(options: Options, listener: UnixListener) -> io::Result<()> {
-    let _bound = Bound(options.socket.clone());
+    let mut bound = Bound(options.socket.clone());
     let stop = Arc::new(AtomicBool::new(false));
     for signal in [signal_hook::consts::SIGTERM, signal_hook::consts::SIGINT] {
         signal_hook::flag::register(signal, Arc::clone(&stop))?;
@@ -837,6 +1002,7 @@ pub(crate) fn run(options: Options, listener: UnixListener) -> io::Result<()> {
         if saved_at.elapsed() >= SAVE {
             saved_at = Instant::now();
             session.persist();
+            session.watch();
         }
         let clock = chrono::Local::now().format("%H:%M").to_string();
         if clock != minute {
@@ -888,6 +1054,8 @@ pub(crate) fn run(options: Options, listener: UnixListener) -> io::Result<()> {
         }
     }
     session.finish();
+    // Renamed, its socket moved: that is the one to take away.
+    bound.0.clone_from(&session.socket);
     let why = session
         .ending
         .take()
