@@ -38,7 +38,7 @@ own:
 
 | tool            | what it does                                                     |
 |-----------------|------------------------------------------------------------------|
-| `spawn_agent`   | an agent CLI on a task (`prompt`, `cli`: claude, codex, aider, gemini, or `command`; `cwd`, `worktree`, `node` for a fleet node) |
+| `spawn_agent`   | an agent CLI on a task (`prompt`, `cli`: claude, codex, aider, gemini, or `command` with the `waiting` text it shows when it asks; `cwd`, `worktree`, `node` for a fleet node) |
 | `list_agents`   | the agents and their state: working, waiting for an answer, done |
 | `read_agent`    | what an agent's pane shows                                       |
 | `answer_agent`  | answers what it asks (`text`, Return after)                      |
@@ -95,4 +95,23 @@ $ examples/mcp/crew.py --compose examples/mcp/compose.yaml \
 `--agent-in` runs the agent CLI inside the service
 (`docker compose exec -it node claude "…"`), so it sees only that
 container's files and tools; it needs to be installed there, and its key
-given to the service's environment.
+given to the service's environment. `--waiting TEXT` is what it shows
+when it asks something (`spawn_agent`'s `waiting`), for the lead to see
+it waiting and answer.
+
+A run across the four images, each worker in its own container and an
+agent in the alpine one:
+
+```console
+lead: kernel: pane 2: docker compose … exec -T rust sh -c 'cargo test -q --locked -p imux-kernel …'
+lead: shots: pane 3: docker compose … exec -T python sh -c 'python -m py_compile docs/shots/shoot.py …'
+lead: site: pane 4: docker compose … exec -T node sh -c 'node --version && …'
+lead: docs: pane 5: docker compose … exec -T alpine sh -c 'grep -L "^title:" docs/*.md …'
+lead: docs reported exit 0
+lead: site reported exit 0
+lead: shots reported exit 0
+lead: kernel reported exit 0
+lead: agent waiting on '> 1. Yes'
+lead: answered it: 1
+lead: all passed
+```

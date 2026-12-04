@@ -1,7 +1,8 @@
 # A crew's workshop: a service an image, each kept running so that
 # crew.py's workers and agents `docker compose exec` into it. This
-# repository is at /work in each; cargo builds outside it, so as not to
-# write root-owned files into target/.
+# repository is at /work in each; cargo builds outside it, and python
+# writes no bytecode, so as not to leave root-owned files in it. A task
+# that writes into /work writes as root.
 #
 #   examples/mcp/crew.py --compose examples/mcp/compose.yaml \
 #     'kernel@rust=cargo test -q --locked -p imux-kernel' \
@@ -26,6 +27,9 @@ services:
   python:
     <<: *workshop
     image: python:3.13-slim
+    environment:
+      # No __pycache__ left in the repository, owned by root.
+      PYTHONDONTWRITEBYTECODE: "1"
   node:
     <<: *workshop
     image: node:22-alpine

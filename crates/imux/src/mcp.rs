@@ -178,6 +178,7 @@ fn agent_tools(session: &Value) -> Vec<Value> {
                 "prompt": { "type": "string", "description": "What the agent is to do" },
                 "cli": { "type": "string", "description": "claude (default), codex, aider, gemini" },
                 "command": { "type": "array", "items": { "type": "string" }, "description": "Another agent program; {prompt} is replaced" },
+                "waiting": { "type": "array", "items": { "type": "string" }, "description": "With command: text on its last lines when it waits for an answer" },
                 "args": { "type": "array", "items": { "type": "string" }, "description": "More arguments for the CLI (a model, --max-turns)" },
                 "cwd": { "type": "string", "description": "The repository or folder it works in" },
                 "node": { "type": "string", "description": "A fleet node to run it on, over ssh (fleet.toml); here when left out" },

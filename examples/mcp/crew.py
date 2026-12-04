@@ -151,12 +151,12 @@ def run_crew(mcp, session, tasks, cwd, timeout):
     return failed
 
 
-def run_agent(mcp, session, cli, prompt, cwd, timeout, command=None):
+def run_agent(mcp, session, cli, prompt, cwd, timeout, command=None, waiting=()):
     if "spawn_agent" not in mcp.tools:
         say("no agent tools: this imux has no MCP agent tools")
         return
     try:
-        how = {"command": command} if command else {"cli": cli}
+        how = {"command": command, "waiting": waiting} if command else {"cli": cli}
         spawned = mcp.call("spawn_agent", session=session, prompt=prompt, cwd=cwd, name="helper",
                            worktree=not command, **how)
     except RuntimeError as err:
@@ -200,6 +200,8 @@ def main():
     parser.add_argument("--compose", help="a compose file: NAME@SERVICE runs in its service")
     parser.add_argument("--agent-in", metavar="SERVICE",
                         help="with --compose: run the --agent CLI in that service, as AGENT {prompt}")
+    parser.add_argument("--waiting", action="append", default=[],
+                        help="with --agent-in: text the agent shows when it waits for an answer")
     parser.add_argument("--docker", default="docker",
                         help="the docker program (default docker)")
     args = parser.parse_args()
@@ -223,7 +225,7 @@ def main():
                     sys.exit("--agent-in needs --compose")
                 command = shlex.split(args.docker) + ["compose", "-f", args.compose, "exec", "-it",
                                                       args.agent_in, args.agent, "{prompt}"]
-            run_agent(mcp, args.session, args.agent, args.prompt, args.cwd, 60, command)
+            run_agent(mcp, args.session, args.agent, args.prompt, args.cwd, 60, command, args.waiting)
         say("all passed" if not failed else f"failed: {', '.join(failed)}")
     finally:
         if not args.keep:

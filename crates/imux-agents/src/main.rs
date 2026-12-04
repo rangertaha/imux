@@ -108,6 +108,41 @@ fn settings(named: Option<&PathBuf>) -> Result<Settings, String> {
 }
 
 impl Agents {
+    /// What `spawn` runs, and its name: the command it was given (with
+    /// the text it shows when it waits for an answer, if given), else the
+    /// profile of the CLI named, claude by default.
+    fn profile_of(&self, params: &Value) -> Result<(String, Profile), String> {
+        // Named as asked; a command of its own, `command`; else claude.
+        let cli = params["cli"]
+            .as_str()
+            .unwrap_or(if params["command"].is_array() {
+                "command"
+            } else {
+                "claude"
+            })
+            .to_owned();
+        let profile = match params["command"].as_array() {
+            // A command of its own: run as given, `{prompt}` replaced, with
+            // the text it shows when it waits for an answer, if given.
+            Some(words) => Profile {
+                command: words
+                    .iter()
+                    .filter_map(|word| word.as_str().map(str::to_owned))
+                    .collect(),
+                waiting: params["waiting"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|text| text.as_str().map(str::to_owned))
+                    .collect(),
+            },
+            None => self.settings.profile(&cli).ok_or_else(|| {
+                format!("no agent CLI {cli}: claude, codex, aider, gemini, or a command")
+            })?,
+        };
+        Ok((cli, profile))
+    }
+
     /// `agent.spawn`: an agent in a pane (and a worktree) of its own.
     fn spawn(&mut self, params: &Value) -> Result<Value, String> {
         let running = self
@@ -122,20 +157,7 @@ impl Agents {
             ));
         }
         let prompt = params["prompt"].as_str().unwrap_or_default().to_owned();
-        let cli = params["cli"].as_str().unwrap_or("claude").to_owned();
-        let profile = match params["command"].as_array() {
-            // A command of its own: run as given, `{prompt}` replaced.
-            Some(words) => Profile {
-                command: words
-                    .iter()
-                    .filter_map(|word| word.as_str().map(str::to_owned))
-                    .collect(),
-                waiting: Vec::new(),
-            },
-            None => self.settings.profile(&cli).ok_or_else(|| {
-                format!("no agent CLI {cli}: claude, codex, aider, gemini, or a command")
-            })?,
-        };
+        let (cli, profile) = self.profile_of(params)?;
         let mut run = command(&profile, &prompt);
         run.extend(
             params["args"]
