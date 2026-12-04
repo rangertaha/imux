@@ -316,7 +316,8 @@ fn the_bar_s_menu_lists_the_binding_modes_and_enters_one() {
     let shown = crate::support::screen(&mut m, 80, 24);
     // Every mode in one list, each with the key that enters it.
     for (mode, key) in [
-        ("COMMAND", "Alt+:"),
+        // $mod+; here: the tests' config keeps $mod+space for its old use.
+        ("COMMAND", "Alt+;"),
         ("MOVE", "Alt+m"),
         ("RESIZE", "Alt+r"),
         ("TREE", "Alt+t"),

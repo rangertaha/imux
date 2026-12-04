@@ -1,6 +1,7 @@
 # Keys: conflicts and a pattern
 
-Status: proposal, not built. It audits imux's default keys against the
+Status: the keys are built as below (the owner chose every
+recommendation); the one menu is next. It audits imux's default keys against the
 tools that sit around and inside it (the desktop, the terminal emulator,
 shells, Neovim, tmux, i3 and the like) and proposes one pattern: familiar
 from those tools, modal and motion-driven like Neovim, and conflict-free
@@ -87,7 +88,7 @@ Four rules:
    key away, so nothing is lost.
 3. **Keys mean the same everywhere.** hjkl move the focus in TERM (with
    `$mod`), in COMMAND, TREE and the menu; with Shift they move the pane.
-   Digits are workspaces, or a count inside a mode (`3l`). Esc always goes
+   Digits are workspaces (TREE's, a child). Esc always goes
    back to TERM. Enter accepts and goes back.
 4. **Familiar first.** Layout keys are i3's, motions and modes Neovim's,
    sessions and copy mode tmux's, the leader and its panel LazyVim's. A
@@ -129,11 +130,11 @@ Moved to COMMAND only, for the conflicts above: `$mod+b`, `$mod+f`
 
 | keys | does | familiar from |
 |---|---|---|
-| `h j k l`, arrows | focus; a count goes further (`3l`) | Neovim |
+| `h j k l`, arrows | focus | Neovim |
 | `H J K L` | move the pane | i3 with Shift |
 | `1`…`0` | workspace | i3 |
 | `Tab`, `Shift+Tab` | focus predicted, workspace predicted (no desktop takes them here) | |
-| `Ctrl+o`, `Ctrl+i` | focus back, forward | Neovim's jump list |
+| `Ctrl+o` | focus back (forward is `$mod+i`: a terminal sends Ctrl+i as Tab) | Neovim's jump list |
 | `v`, `b` | split: below, right | i3 |
 | `\|`, `-` | split: right, below (as they look) | common tmux configs |
 | `w`, `s`, `e`, `W` | tabbed, stacked, toggle split, tabs left | i3 |

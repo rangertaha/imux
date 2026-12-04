@@ -13,6 +13,7 @@
 //! under `tests/`, and is listed here with why. There are none.
 
 mod chrome;
+mod command_mode;
 mod items;
 mod kept;
 mod layers;

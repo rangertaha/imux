@@ -159,10 +159,9 @@ impl Menu {
         list.push(run("Explorer", Command::Explore));
         list.push(run("Timer", Command::CommandLine("timer ".to_owned())));
         // Every mode, as the bar's chip names them, each with the key that
-        // enters it: the active pane's own (TERM, SCROLL), then COMMAND
-        // (the command line) and the session's binding modes (MOVE,
-        // RESIZE, TREE, the config's and extensions' own); the one on
-        // marked.
+        // enters it: the active pane's own (TERM, SCROLL), then the
+        // session's binding modes (COMMAND, MOVE, RESIZE, TREE, the
+        // config's and extensions' own); the one on marked.
         let on = manager.mode();
         let binding = on != crate::config::DEFAULT_MODE;
         let mut modes: Vec<Item> = Vec::new();
@@ -177,7 +176,6 @@ impl Menu {
                 modes.push(item);
             }
         }
-        modes.push(run("  COMMAND", Command::CommandLine(String::new())));
         for name in manager.config().modes.keys() {
             // A container's own keys (`layout:tabbed`) are no mode to enter.
             if name == crate::config::DEFAULT_MODE || name.contains(':') {

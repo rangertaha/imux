@@ -31,6 +31,11 @@ use crate::keys::{Chord, Key, ModKey};
 /// The mode keys are read in when no other was entered.
 pub const DEFAULT_MODE: &str = "default";
 
+/// COMMAND mode: `$mod` held down. Its own keys first (`Escape`, `i`,
+/// the keys taken off TERM for the shells' sake); any other key is the
+/// `$mod` binding of that key (`v` is `$mod+v`).
+pub const COMMAND_MODE: &str = "command";
+
 /// The config ctm starts with: every key of the default mode, the `move`
 /// and `resize` modes and the leader's keys. It opens no pane.
 pub const DEFAULT_CONFIG: &str = include_str!("default.config");
@@ -649,6 +654,18 @@ impl Config {
         find(chord).or_else(|| chord.shifted_digit().and_then(|digit| find(&digit)))
     }
 
+    /// What `chord` runs in binding mode `mode`: the mode's own binding;
+    /// in COMMAND mode else the `$mod` binding of the same key; in any
+    /// mode a `$mod` key's default binding.
+    #[must_use]
+    pub fn mode_binding(&self, mode: &str, chord: &Chord) -> Option<&Command> {
+        self.binding(mode, chord).or_else(|| {
+            (chord.modifier || mode == COMMAND_MODE)
+                .then(|| self.binding(DEFAULT_MODE, &chord.under_mod()))
+                .flatten()
+        })
+    }
+
     /// With `$mod` as Alt, a binding written with `Alt+` or `Mod1+` (as
     /// i3 configs write it) is a `$mod` binding: Alt is `$mod` there, and
     /// as written it would never fire.
@@ -661,6 +678,17 @@ impl Config {
                 if chord.alt {
                     chord.alt = false;
                     chord.modifier = true;
+                }
+            }
+            // A key now bound twice (`$mod+z` by default, `Mod1+z` read
+            // after it): the later line wins, as any binding read over
+            // another does.
+            let mut seen = Vec::new();
+            for at in (0..keys.len()).rev() {
+                if seen.contains(&keys[at].0) {
+                    keys.remove(at);
+                } else {
+                    seen.push(keys[at].0);
                 }
             }
         }
@@ -790,8 +818,9 @@ mod tests {
             ("$mod+Return", "open"),
             ("$mod+3", "workspace 3"),
             ("$mod+Shift+0", "move container to workspace 10"),
-            ("$mod+Tab", "focus predicted"),
-            ("$mod+Shift+Tab", "workspace predicted"),
+            ("$mod+space", "mode command"),
+            ("$mod+semicolon", "mode command"),
+            ("$mod+z", "fullscreen toggle"),
             ("$mod+Shift+space", "floating toggle"),
             ("$mod+g", "map"),
             ("colon", "pane-cmdline"),

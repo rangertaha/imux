@@ -1520,7 +1520,10 @@ impl<A: App> Manager<A> {
         }
         // A key of the mode's own (TREE's `l`) takes the mode along when
         // it moves the focus; a `$mod` key leaves it with its pane.
-        let own = self.mode != DEFAULT_MODE && self.config.binding(&self.mode, &chord).is_some();
+        let own = self.mode != DEFAULT_MODE
+            && (self.config.binding(&self.mode, &chord).is_some()
+                || (self.mode == crate::config::COMMAND_MODE
+                    && self.config.mode_binding(&self.mode, &chord).is_some()));
         let handled = if self.mode == DEFAULT_MODE {
             self.key_in_default(chord)
         } else {
@@ -1780,16 +1783,7 @@ impl<A: App> Manager<A> {
     }
 
     fn key_in_mode(&mut self, chord: Chord) -> bool {
-        let bound = self
-            .config
-            .binding(&self.mode, &chord)
-            .cloned()
-            .or_else(|| {
-                chord
-                    .modifier
-                    .then(|| self.config.binding(DEFAULT_MODE, &chord).cloned())
-                    .flatten()
-            });
+        let bound = self.config.mode_binding(&self.mode, &chord).cloned();
         if self.action.is_none() {
             self.action = Some("mode");
         }

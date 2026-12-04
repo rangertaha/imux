@@ -137,7 +137,10 @@ pub(crate) fn chip(
     if prefix_pending {
         return "PREFIX".to_owned();
     }
-    // A binding mode is under the command mode: `COMMAND › RESIZE`.
+    // COMMAND itself; a binding mode is under it: `COMMAND › RESIZE`.
+    if mode == crate::config::COMMAND_MODE {
+        return "COMMAND".to_owned();
+    }
     if mode != DEFAULT_MODE {
         return format!("COMMAND › {}", mode.to_uppercase());
     }

@@ -20,8 +20,8 @@ fn bound(config: &Config, keys: &str) -> Option<String> {
 // 1. `bindsym Mod1+x` with $mod = Mod1 can never fire.
 #[test]
 fn mod1_binding_fires_when_mod_is_mod1() {
-    let mut m = manager_with("set $mod Mod1\nbindsym Mod1+z mode \"move\"\n");
-    press(&mut m, "Alt+z");
+    let mut m = manager_with("set $mod Mod1\nbindsym Mod1+y mode \"move\"\n");
+    press(&mut m, "Alt+y");
     assert_eq!(m.mode(), "move");
 }
 
@@ -180,4 +180,13 @@ fn odd_input_never_panics() {
         let _ = text.parse::<Key>();
         let _ = text.parse::<ctm::ModKey>();
     }
+}
+
+// A key bound by default ($mod+z) and again as i3 writes it, `Mod1+z`:
+// the person's line wins.
+#[test]
+fn mod1_binding_replaces_the_default_mod_binding() {
+    let mut m = manager_with("set $mod Mod1\nbindsym Mod1+z mode \"move\"\n");
+    press(&mut m, "Alt+z");
+    assert_eq!(m.mode(), "move");
 }

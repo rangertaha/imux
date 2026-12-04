@@ -126,39 +126,64 @@ closed) forgets it.
 
 A pane is titled by its number; a name follows it once it is given one
 (the pane menu's Rename, or `label NAME`: `2 · build logs`). Every key
-goes to the focused terminal (TERM, the default mode) except `$mod`
-keys, which are i3's. `$mod` is Alt unless the config says otherwise
-(`set $mod Ctrl+a` makes it a prefix: `$mod+h` is then Ctrl+a, h); the
-bar and help show the key it is:
+goes to the focused terminal (TERM, the default mode) except a few
+`$mod` keys, which are i3's; none is a key a shell edits its line with
+(Alt+b, Alt+f, Alt+d, Alt+. stay the shell's) or one a desktop takes.
+`$mod+Space` (or `$mod+;`) enters **COMMAND mode**, which is `$mod` held
+down: every `$mod` key works there without `$mod` (`v` is `$mod+v`), and
+so do the keys TERM leaves to the shells. Escape or `i` goes back to
+TERM. `$mod` is Alt unless the config says otherwise (`set $mod Ctrl+a`
+makes it a prefix: `$mod+h` is then Ctrl+a, h); the bar and help show
+the key it is. Why each key is where it is, and what it would clash
+with elsewhere: [docs/keys.md](docs/keys.md).
 
-| keys                   | does                                        |
+| in TERM                | does                                        |
 |------------------------|---------------------------------------------|
+| `$mod+Space`, `$mod+;`  | COMMAND mode (below); Escape or `i` back    |
 | `$mod+Return`           | a new terminal beside the focused one       |
 | `$mod+h/j/k/l`          | focus left/down/up/right                    |
 | `$mod+Shift+h/j/k/l`    | move the pane; a floating one a step across the screen (or drag it by its top border) |
-| `$mod+b` / `$mod+v`      | next pane opens to the right / below        |
-| `$mod+w` / `$mod+s` / `$mod+e` | tabbed / stacked / split layout       |
-| `$mod+Shift+w`          | tabs at the left; `layout tabbed top\|left\|bottom\|right` (or the pane menu's Layout › Tabbed) puts them on any side |
-| `$mod+x`                | stacked cards: one open, the rest's titles above and below |
-| `$mod+z`                | a carousel: one open in the middle, the rest's titles at its sides; `$mod+h/l` turns it |
-| `$mod+\`, `:Ex`         | the explorer: the files under the pane's directory as a tree (as snacks.nvim's); `j`/`k`, `l` opens, `h` closes, `-` goes up, `/` filters; Enter on a file offers its name, its path (from here, from home), its URI, typed into the terminal |
-| ``$mod+` ``             | the cards: every pane, every workspace's, as a card in a carousel over the whole screen; `←`/`→` (`h`/`l`) turn it, Enter goes there |
+| `$mod+v`                | the next pane opens below                   |
+| `$mod+w`, `$mod+Shift+w` | tabbed; tabs at the left (`layout tabbed top\|left\|bottom\|right` puts them on any side) |
+| `$mod+z`                | zoom: fullscreen and back, as tmux's        |
 | `$mod+1 1 2`            | down the tree: workspace 1, its first child, that one's second (each digit within a second of the last) |
+| `$mod+1`…`$mod+0`        | workspace 1…10; with Shift, send the pane there |
 | `$mod+t`                | TREE mode: `h`/`l` up to the parent and down to a child, `j`/`k` the next and previous sibling, `g`/`G` the first and last, a digit the child of that number |
-| `$mod+f`                | fullscreen                                  |
-| `$mod+1`…`$mod+0`        | workspace 1…10                              |
-| `$mod+r`                | resize mode                                 |
+| `$mod+r`, `$mod+m`       | RESIZE, MOVE                                 |
+| `$mod+o`, `$mod+i`       | focus back, forward                          |
+| `$mod+\`, `:Ex`         | the explorer: the files under the pane's directory as a tree (as snacks.nvim's); `j`/`k`, `l` opens, `h` closes, `-` goes up, `/` filters; Enter on a file offers its name, its path (from here, from home), its URI, typed into the terminal |
 | `$mod+y`, `$mod+PageUp`  | SCROLL (copy) mode, below                   |
 | `$mod+/`                | copy mode, searching up                     |
-| `$mod+p`, `$mod+Shift+p` | paste the last copy; choose a paste buffer  |
-| `$mod+Shift+q`          | close the pane (`$mod+u` undoes)             |
-| `$mod+:`                | ctm's command line                          |
-| `$mod+?`, `$mod+.`       | help, the leader's keys                     |
+| `$mod+Shift+p`          | choose a paste buffer                       |
+| `$mod+Shift+q`          | close the pane                              |
+| `$mod+:`                | the command line                            |
+| `$mod+?`                | help                                        |
 | `$mod+Shift+d`, `$mod+Shift+e` | detach                                |
 | `$mod+Shift+s`          | the sessions: switch to one, or name a new one |
 | `$mod+Shift+f`          | find: panes, every pane's output, shell history |
 | `$mod+Shift+i`          | the panes and their status: go to one, or bring some here |
 | `$mod+Shift+b`          | bring panes here, as stacked cards          |
+| `$mod+-`                | hide the pane from this view                |
+
+| in COMMAND             | does                                        |
+|------------------------|---------------------------------------------|
+| any `$mod` key, bare   | the same: `h` focus, `H` move, `3` workspace, `Q` close, `r` RESIZE |
+| `b`, `\|` / `v`, `-`    | the next pane opens to the right / below    |
+| `s`, `e`, `c`           | stacked; toggle split; collapse              |
+| `x`, `Shift+z`          | stacked cards; a carousel (`h`/`l` turn it)  |
+| `` ` ``                 | the cards: every pane as a card over the whole screen |
+| `f`                     | fullscreen                                  |
+| `d`                     | the launcher                                |
+| `u`                     | undo the last close                         |
+| `n`, `,`                | rename the pane; its settings               |
+| `p`                     | paste the last copy                         |
+| `/`                     | find, as `$mod+Shift+f`                     |
+| `Tab`, `Shift+Tab`      | focus predicted; workspace predicted        |
+| `Ctrl+o`                | focus back                                  |
+| arrows, Shift+arrows    | focus; move                                 |
+| `Space`, `:`, `?`       | the leader; the command line; help          |
+| `Return`                | a new terminal, back to TERM                |
+| `Escape`, `i`           | back to TERM                                |
 
 SCROLL mode is copy mode, as vi's: `hjkl`, `w/b/e`, `0 ^ $`, `H/M/L`,
 `Ctrl+u/d/b/f`, `gg/G` move a cursor back through the scrollback; `/` and
@@ -207,7 +232,7 @@ go to the next and previous pane, `:tabnew`, `:tabn`, `:tabp`, `:tabc`
 make, cycle and close workspaces, `:term` opens a terminal, `:h` help,
 `:ls` the panes. `:!make test` (or `exec make test`) runs a line where
 the focused pane runs: on its host over `ssh -t` when it is on another,
-else in its directory, in a pane of its own. The leader's panel (Space, or `$mod+.` in a terminal)
+else in its directory, in a pane of its own. The leader's panel (Space, or `$mod+Space Space` in a terminal)
 slides up from the foot, the same on every pane.
 
 The `IMUX` at the bar's left end opens the workspace menu: the
