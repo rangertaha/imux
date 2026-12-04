@@ -288,7 +288,18 @@ The tasks' panes open beside each other as stacked cards named by their
 tasks; a task that fails skips what needs it, and the run exits 1. Each
 task's state is published on the kernel as `dag.task` (`running`, `done`,
 `failed`, `skipped`), and each task sees `IMUX_DAG_TASK`.
-`examples/dag/demo.toml` is a plan to try.
+`examples/dag/` has plans to try (`demo.toml`, `pipes.toml`,
+`approve.toml`).
+
+As an extension, `imux-dag --serve` runs plans from imux's own command
+line: `:dag ~/plans/release.toml`, its outcome on the bar.
+
+```toml
+# ~/.config/imux/extensions/dag.toml
+description = "Runs plans: :dag PLAN"
+command = ["imux-dag", "--serve"]
+role = "operator"
+```
 
 ## Streams
 

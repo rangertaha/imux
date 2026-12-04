@@ -33,7 +33,12 @@ const CALL: Duration = Duration::from_secs(15);
 #[command(version, about)]
 struct Cli {
     /// The plan: a TOML file of [task.NAME] tables
-    plan: PathBuf,
+    #[arg(required_unless_present = "serve")]
+    plan: Option<PathBuf>,
+    /// Serve the session as an extension: `:dag PLAN` runs a plan from its
+    /// command line, its progress on the bar
+    #[arg(long, conflicts_with = "plan")]
+    serve: bool,
     /// The session [default: the one this runs in, else 0]
     #[arg(short = 't', long = "target")]
     session: Option<String>,
@@ -57,9 +62,9 @@ struct Session {
 
 impl Session {
     /// Joins session `target` through `imux service`.
-    fn join(imux: &PathBuf, target: Option<&str>) -> Result<Self, String> {
+    fn join(imux: &PathBuf, target: Option<&str>, name: &str) -> Result<Self, String> {
         let mut command = Command::new(imux);
-        command.arg("service").arg("dag");
+        command.arg("service").arg(name);
         if let Some(target) = target {
             command.args(["-t", target]);
         }
@@ -642,19 +647,101 @@ impl Run {
     }
 }
 
+/// Runs `plan` in session `target`: whether every task succeeded.
+fn run_plan(plan: Plan, imux: &PathBuf, target: Option<&str>) -> Result<bool, String> {
+    let session = Session::join(imux, target, "dag")?;
+    let mut run = Run {
+        scheduler: Scheduler::new(plan),
+        session,
+        first: None,
+        clocks: HashMap::new(),
+        took: BTreeMap::new(),
+        imux: imux.clone(),
+        target: target.map(str::to_owned),
+        plumbing: Vec::new(),
+        approvals: HashMap::new(),
+    };
+    let result = run.run();
+    run.summary();
+    result
+}
+
+/// Serves the session as an extension: `:dag PLAN` runs a plan, a run at
+/// a time on a thread of its own, its outcome on the bar.
+fn serve(imux: &PathBuf, target: Option<&str>) -> Result<(), String> {
+    let mut session = Session::join(imux, target, "dag")?;
+    session.send(&ToKernel::Provide {
+        methods: vec!["command.dag".to_owned()],
+    })?;
+    session.call(
+        "command.register",
+        json!({ "name": "dag", "help": "runs a plan of tasks: dag PLAN.toml" }),
+    )?;
+    session.call("bar.set", json!({ "segment": "dag", "text": "dag: ready" }))?;
+    loop {
+        let message = session
+            .messages
+            .recv()
+            .map_err(|_| "the session ended".to_owned())?;
+        let FromKernel::Call { id, params, .. } = message else {
+            continue;
+        };
+        let path = params["args"]
+            .as_str()
+            .unwrap_or_default()
+            .trim()
+            .to_owned();
+        let answer = match std::fs::read_to_string(expand(&path))
+            .map_err(|err| format!("{path}: {err}"))
+            .and_then(|text| Plan::load(&text).map_err(|err| format!("{path}: {err}")))
+        {
+            Ok(plan) => {
+                let (imux, target) = (imux.clone(), target.map(str::to_owned));
+                let tasks = plan.tasks.len();
+                let said = format!("running {path}: {tasks} tasks");
+                std::thread::spawn(move || {
+                    let outcome = match run_plan(plan, &imux, target.as_deref()) {
+                        Ok(true) => format!("dag: {path} done"),
+                        Ok(false) => format!("dag: {path} FAILED"),
+                        Err(err) => format!("dag: {err}"),
+                    };
+                    if let Ok(mut session) = Session::join(&imux, target.as_deref(), "dag-bar") {
+                        let _ =
+                            session.call("bar.set", json!({ "segment": "dag", "text": outcome }));
+                    }
+                });
+                Ok(Value::from(said))
+            }
+            Err(err) => Err(err),
+        };
+        session.send(&ToKernel::Reply { id, result: answer })?;
+    }
+}
+
 fn main() -> ExitCode {
     let cli = Cli::parse();
-    let text = match std::fs::read_to_string(&cli.plan) {
-        Ok(text) => text,
-        Err(err) => {
-            eprintln!("imux-dag: {}: {err}", cli.plan.display());
-            return ExitCode::FAILURE;
-        }
+    let imux = imux_program(cli.imux.clone());
+    let target = cli.session.or_else(|| std::env::var("IMUX_SESSION").ok());
+    if cli.serve {
+        return match serve(&imux, target.as_deref()) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(err) => {
+                eprintln!("imux-dag: {err}");
+                ExitCode::FAILURE
+            }
+        };
+    }
+    let Some(path) = cli.plan else {
+        eprintln!("imux-dag: a plan, or --serve");
+        return ExitCode::FAILURE;
     };
-    let plan = match Plan::load(&text) {
+    let plan = match std::fs::read_to_string(&path)
+        .map_err(|err| err.to_string())
+        .and_then(|text| Plan::load(&text))
+    {
         Ok(plan) => plan,
         Err(err) => {
-            eprintln!("imux-dag: {}: {err}", cli.plan.display());
+            eprintln!("imux-dag: {}: {err}", path.display());
             return ExitCode::FAILURE;
         }
     };
@@ -664,28 +751,7 @@ fn main() -> ExitCode {
         }
         return ExitCode::SUCCESS;
     }
-    let target = cli.session.or_else(|| std::env::var("IMUX_SESSION").ok());
-    let session = match Session::join(&imux_program(cli.imux.clone()), target.as_deref()) {
-        Ok(session) => session,
-        Err(err) => {
-            eprintln!("imux-dag: {err}");
-            return ExitCode::FAILURE;
-        }
-    };
-    let mut run = Run {
-        scheduler: Scheduler::new(plan),
-        session,
-        first: None,
-        clocks: HashMap::new(),
-        took: BTreeMap::new(),
-        imux: imux_program(cli.imux.clone()),
-        target: target.clone(),
-        plumbing: Vec::new(),
-        approvals: HashMap::new(),
-    };
-    let result = run.run();
-    run.summary();
-    match result {
+    match run_plan(plan, &imux, target.as_deref()) {
         Ok(true) => ExitCode::SUCCESS,
         Ok(false) => ExitCode::FAILURE,
         Err(err) => {
