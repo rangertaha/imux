@@ -23,8 +23,19 @@ Inside: `Alt+Return` opens a terminal, `Alt+h/j/k/l` moves the focus,
 `Alt+1…0` switches workspaces, `Alt+Shift+d` detaches, `Alt+?` shows
 help, and the ::: on every pane opens its menu.
 
+<div class="cast" data-src="casts/tiling.cast"></div>
+
+A session lives on when you detach: vim, its text, all of it, there when
+you attach again.
+
+<div class="cast" data-src="casts/sessions.cast"></div>
+
 ## Pages
 
+* [Use cases: what imux is for, each with its diagram](use-cases/index.md)
+* [Architecture: the core, the kernel, the extensions](architecture.md)
+* [The video, storyboarded: a tour, scene by scene](video.md)
+* [A fleet in 3D: nodes, panes, streams and events, to turn and zoom](fleet-3d.html)
 * [imux, tmux, zellij and GNU screen compared](comparison.md)
 * [Extending imux: the service protocol, host API, streams](extending.md)
 * [The mesh: design and threat model](mesh.md)

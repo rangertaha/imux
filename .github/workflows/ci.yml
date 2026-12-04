@@ -84,6 +84,20 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - run: cargo test -p imux-mesh --test token -- --nocapture
 
+  casts:
+    name: The docs' recordings still record
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup show active-toolchain || rustup toolchain install
+      - run: sudo apt-get update && sudo apt-get install -y tmux
+      - uses: Swatinem/rust-cache@v2
+      - run: make casts
+      - uses: actions/upload-artifact@v4
+        with:
+          name: casts
+          path: docs/casts/*.cast
+
   perf:
     name: Performance gates
     runs-on: ubuntu-latest

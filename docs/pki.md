@@ -116,6 +116,8 @@ imux-mesh ca revoke SERIAL                # into the signed list, gossiped
 Without `--pkcs11`, keys are software keys in files (mode 0600), for
 development and CI.
 
+<div class="cast" data-src="casts/pki.cast"></div>
+
 ## Build order
 
 1. The certificate format, signing and checking with software keys;

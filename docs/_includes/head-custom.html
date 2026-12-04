@@ -1,0 +1,33 @@
+<!-- Diagrams: ```mermaid blocks drawn by Mermaid, in the page's colours. -->
+<script type="module">
+  await new Promise((ready) => document.readyState === "loading" ? document.addEventListener("DOMContentLoaded", ready) : ready());
+  import mermaid from "https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.esm.min.mjs";
+  // Jekyll (kramdown, Rouge) marks the block's outer div; plain kramdown,
+  // the code itself.
+  const blocks = [
+    ...document.querySelectorAll("div.language-mermaid"),
+    ...[...document.querySelectorAll("pre > code.language-mermaid")].map((code) => code.parentElement),
+  ];
+  for (const block of blocks) {
+    if (!block.isConnected) continue;
+    const diagram = document.createElement("pre");
+    diagram.className = "mermaid";
+    diagram.textContent = block.querySelector("code")?.textContent ?? block.textContent;
+    block.replaceWith(diagram);
+  }
+  mermaid.initialize({ startOnLoad: false, theme: "neutral" });
+  await mermaid.run();
+</script>
+<!-- Recordings: <div class="cast" data-src="casts/NAME.cast"></div>, played
+     by asciinema-player; made by docs/casts/record.py (make casts). -->
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/asciinema-player@3.10.0/dist/bundle/asciinema-player.css">
+<script src="https://cdn.jsdelivr.net/npm/asciinema-player@3.10.0/dist/bundle/asciinema-player.min.js"></script>
+<script>
+  document.addEventListener("DOMContentLoaded", () => {
+    for (const cast of document.querySelectorAll("div.cast")) {
+      AsciinemaPlayer.create(cast.dataset.src, cast, {
+        fit: "width", idleTimeLimit: 2, poster: "npt:0:3", loop: true,
+      });
+    }
+  });
+</script>
