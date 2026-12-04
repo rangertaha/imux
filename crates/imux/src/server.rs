@@ -114,6 +114,10 @@ impl Components for Parts {
         term::NAME.to_owned()
     }
 
+    fn menu(&self) -> Vec<(String, Vec<ctm::MenuEntry>)> {
+        crate::shell::session_menu()
+    }
+
     fn commands(&self) -> Vec<String> {
         let mut commands: Vec<String> = Self::host_commands()
             .iter()

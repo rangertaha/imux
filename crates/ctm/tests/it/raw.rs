@@ -74,6 +74,17 @@ impl Components for Parts {
         Some("Raw".to_owned())
     }
 
+    fn menu(&self) -> Vec<(String, Vec<ctm::MenuEntry>)> {
+        vec![(
+            "Session".to_owned(),
+            vec![ctm::MenuEntry {
+                label: "Detach".to_owned(),
+                key: String::new(),
+                action: ":host detach".to_owned(),
+            }],
+        )]
+    }
+
     fn create(&mut self, _: &str, _: Option<&serde_json::Value>) -> Option<Box<dyn Component>> {
         Some(Box::new(Raw(Rc::clone(&self.0))))
     }
@@ -148,4 +159,26 @@ fn the_hint_names_mod_keys_and_the_mouse_is_the_pane_s() {
     // Shift keeps the mouse ctm's.
     m.update(Event::Mouse(click(KeyModifiers::SHIFT)));
     assert_eq!(seen.borrow().mice.len(), 1);
+}
+
+#[test]
+fn the_host_s_menu_is_in_the_workspace_menu_not_the_pane_s() {
+    let (mut m, _) = raw_manager();
+    press(&mut m, "$mod+Return");
+    let _ = some(
+        m.command("menu workspace").ok(),
+        "menu workspace is a command",
+    );
+    let shown = screen(&mut m, 90, 20);
+    assert!(
+        shown.contains("WORKSPACES") && shown.contains("SESSION"),
+        "{shown}"
+    );
+    press(&mut m, "Escape");
+    let _ = some(m.command("menu").ok(), "menu is a command");
+    let shown = screen(&mut m, 90, 20);
+    assert!(
+        shown.contains("PANE") && !shown.contains("SESSION"),
+        "{shown}"
+    );
 }

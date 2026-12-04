@@ -19,6 +19,7 @@ use ratatui::style::{Modifier, Style};
 use super::{Flow, Overlay};
 use crate::app::App;
 use crate::command::Command;
+use crate::component::MenuEntry;
 use crate::keymap::Role;
 use crate::keys::{Chord, Key};
 use crate::layout::Screen;
@@ -197,12 +198,15 @@ impl Menu {
             String::new(),
             Does::Open(command),
         ));
+        let mut items = vec![
+            Item::new("WORKSPACES", String::new(), Does::Open(list)),
+            Item::new("MODES", String::new(), Does::Open(modes)),
+        ];
+        // The host's own (SESSION), after them.
+        items.extend(groups(manager, manager.host_menu()));
         Self {
             pane: None,
-            items: vec![
-                Item::new("WORKSPACES", String::new(), Does::Open(list)),
-                Item::new("MODES", String::new(), Does::Open(modes)),
-            ],
+            items,
             open: vec![0, 0],
             drawn: Vec::new(),
             corner: true,
@@ -245,34 +249,7 @@ impl Menu {
                 }
             }
         }
-        for (title, entries) in manager.pane_menu(pane) {
-            let inside: Vec<Item> = entries
-                .into_iter()
-                .map(|entry| {
-                    // `:line`: one of ctm's commands, its key the one bound.
-                    let command = entry
-                        .action
-                        .strip_prefix(':')
-                        .and_then(|line| line.parse::<Command>().ok());
-                    match command {
-                        Some(command) => {
-                            let key = if entry.key.is_empty() {
-                                manager.key_of(&command).unwrap_or_default()
-                            } else {
-                                entry.key
-                            };
-                            Item::new(&entry.label, key, Does::Run(command))
-                        }
-                        None => Item::new(&entry.label, entry.key, Does::Act(entry.action)),
-                    }
-                })
-                .collect();
-            if !inside.is_empty() {
-                // One word, in capitals, as the bar's others.
-                let word = title.split_whitespace().next().unwrap_or("").to_uppercase();
-                items.push(Item::new(&word, String::new(), Does::Open(inside)));
-            }
-        }
+        items.extend(groups(manager, manager.pane_menu(pane)));
         let run = |label: &str, text: &str| -> Option<Item> {
             let command: Command = text.parse().ok()?;
             let key = if command == Command::StatusBar {
@@ -457,6 +434,40 @@ impl Menu {
         }
         first
     }
+}
+
+/// Groups a component or the host adds to a menu, each a heading of one
+/// word in capitals (as the bar's others) over its items; an item whose
+/// action is `:line` runs one of ctm's commands, its key the one bound.
+fn groups<A: App>(manager: &Manager<A>, groups: Vec<(String, Vec<MenuEntry>)>) -> Vec<Item> {
+    groups
+        .into_iter()
+        .filter(|(_, entries)| !entries.is_empty())
+        .map(|(title, entries)| {
+            let inside = entries
+                .into_iter()
+                .map(|entry| {
+                    let command = entry
+                        .action
+                        .strip_prefix(':')
+                        .and_then(|line| line.parse::<Command>().ok());
+                    match command {
+                        Some(command) => {
+                            let key = if entry.key.is_empty() {
+                                manager.key_of(&command).unwrap_or_default()
+                            } else {
+                                entry.key
+                            };
+                            Item::new(&entry.label, key, Does::Run(command))
+                        }
+                        None => Item::new(&entry.label, entry.key, Does::Act(entry.action)),
+                    }
+                })
+                .collect();
+            let word = title.split_whitespace().next().unwrap_or("").to_uppercase();
+            Item::new(&word, String::new(), Does::Open(inside))
+        })
+        .collect()
 }
 
 /// The width a drop-down of `items` takes, within `most`: a label and

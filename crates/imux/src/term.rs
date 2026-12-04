@@ -1393,7 +1393,7 @@ impl Component for Terminal {
     }
 
     fn menu(&self) -> Vec<(String, Vec<ctm::MenuEntry>)> {
-        crate::shell::session_menu()
+        crate::shell::view_menu()
     }
 
     fn raw_keys(&self) -> bool {

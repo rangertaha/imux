@@ -763,6 +763,13 @@ pub trait Components<A: App = NoApp> {
         Vec::new()
     }
 
+    /// What the host adds to the workspace menu, after WORKSPACES and
+    /// MODES: groups, each a title and its items (`SESSION`: detach,
+    /// end it). None by default.
+    fn menu(&self) -> Vec<(String, Vec<MenuEntry>)> {
+        Vec::new()
+    }
+
     /// The title of component `name`, without making one.
     fn title(&self, name: &str) -> Option<String>;
 

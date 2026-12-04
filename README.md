@@ -213,9 +213,11 @@ slides up from the foot, the same on every pane.
 The `MENU` at the bar's right end opens the workspace menu: the
 workspaces, and MODES: TERM, SCROLL (the active pane's own) and
 COMMAND, with MOVE, RESIZE and the config's own modes under it (the
-status line reads `COMMAND › RESIZE` in one); the one on is marked. The `MENU` menu (`$mod+Shift+m`, or a click on the active pane's `MENU`) has a
-SESSION entry: Detach, and Kill session, which ends every program in it
-(as `imux kill -t NAME` does from outside).
+status line reads `COMMAND › RESIZE` in one); the one on is marked; and
+SESSION: Detach, and Kill session, which ends every program in it (as
+`imux kill -t NAME` does from outside). The pane's `MENU` menu
+(`$mod+Shift+m`, or a click on the active pane's `MENU`) has its keys,
+PANE, and VIEW: hide the pane from this view, the panes and views.
 
 The mouse goes to a program that asked for it (vim, htop, less with
 `--mouse`); hold Shift for imux's own (focus, tabs). Otherwise the wheel

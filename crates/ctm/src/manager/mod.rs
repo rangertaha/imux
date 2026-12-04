@@ -1261,6 +1261,11 @@ impl<A: App> Manager<A> {
         jumps.at = jumps.panes.len() - 1;
     }
 
+    /// What the host adds to the workspace menu.
+    pub(crate) fn host_menu(&self) -> Vec<(String, Vec<crate::MenuEntry>)> {
+        self.components.menu()
+    }
+
     /// What pane `pane`'s component adds to its menu.
     pub(crate) fn pane_menu(&self, pane: PaneId) -> Vec<(String, Vec<crate::MenuEntry>)> {
         self.panes
