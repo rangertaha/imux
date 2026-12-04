@@ -302,6 +302,10 @@ enum Command {
         /// Stop after this many messages
         #[arg(short = 'n', long)]
         count: Option<usize>,
+        /// Say `ready` on stderr once subscribed: what is published after
+        /// it is heard
+        #[arg(long)]
+        ready: bool,
         /// The topics
         #[arg(required = true)]
         topics: Vec<String>,
@@ -1061,6 +1065,7 @@ fn messages(dir: &Path, command: Command) -> Result<(), String> {
             json,
             topic,
             count,
+            ready,
             topics,
         } => {
             let socket = paths::socket(dir, &target(name)?);
@@ -1071,7 +1076,7 @@ fn messages(dir: &Path, command: Command) -> Result<(), String> {
             } else {
                 client::Printed::Data
             };
-            client::subscribe(&socket, &topics, how, count)
+            client::subscribe(&socket, &topics, how, count, ready)
         }
         _ => Ok(()),
     }

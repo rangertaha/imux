@@ -311,6 +311,27 @@ enum Msg {
     Left { id: imux_kernel::ServiceId },
 }
 
+impl Msg {
+    /// Whether handling it may change what clients see: a question that
+    /// only reads (the panes, a pane's text, the views, metrics) does
+    /// not, so a program polling the session does not redraw it.
+    const fn changes_the_screen(&self) -> bool {
+        !matches!(
+            self,
+            Self::Info { .. }
+                | Self::Control {
+                    control: Control::Panes
+                        | Control::Read { .. }
+                        | Control::Views
+                        | Control::Services
+                        | Control::Metrics
+                        | Control::Streams { .. },
+                    ..
+                }
+        )
+    }
+}
+
 /// The running sessions, to choose one to switch to; typing a name no
 /// session has starts one.
 struct Sessions {
@@ -2535,6 +2556,21 @@ fn open_first(session: &mut Session, first: &Spawn) -> io::Result<()> {
 
 /// Runs the session until it ends: its last pane closed, `exit`, `imux
 /// kill`, or a signal to end.
+/// What programs' output wakes the loop with, and whether a wake waits:
+/// one [`Msg::Data`] at most however often they write before the loop
+/// looks, not one a read. The loop clears the flag as it takes it.
+fn data_waker(msgs: mpsc::Sender<Msg>) -> (Waker, Arc<AtomicBool>) {
+    let waker = Waker::default();
+    let data_waiting = Arc::new(AtomicBool::new(false));
+    let waiting = Arc::clone(&data_waiting);
+    waker.set(move || {
+        if !waiting.swap(true, Ordering::AcqRel) {
+            let _ = msgs.send(Msg::Data);
+        }
+    });
+    (waker, data_waiting)
+}
+
 pub(crate) fn run(options: Options, listener: Listener) -> io::Result<()> {
     let mut bound = Bound(options.socket.clone());
     let stop = Arc::new(AtomicBool::new(false));
@@ -2549,13 +2585,7 @@ pub(crate) fn run(options: Options, listener: Listener) -> io::Result<()> {
     )?;
 
     let (msgs, inbox) = mpsc::channel();
-    let waker = Waker::default();
-    {
-        let msgs = msgs.clone();
-        waker.set(move || {
-            let _ = msgs.send(Msg::Data);
-        });
-    }
+    let (waker, data_waiting) = data_waker(msgs.clone());
     let shared: Shared = Arc::default();
     accept(listener, msgs, Arc::clone(&shared));
 
@@ -2617,8 +2647,12 @@ pub(crate) fn run(options: Options, listener: Listener) -> io::Result<()> {
                 .then(|| inbox.try_recv().ok())
                 .flatten()
         })) {
+            if matches!(msg, Msg::Data) {
+                // Output after this wakes the loop again.
+                data_waiting.store(false, Ordering::Release);
+            }
+            dirty |= msg.changes_the_screen();
             session.handle(msg);
-            dirty = true;
         }
         session.scripts(&shell);
         session.sample_due();
@@ -2647,4 +2681,38 @@ pub(crate) fn run(options: Options, listener: Listener) -> io::Result<()> {
     // The writers send the last word before the server goes.
     std::thread::sleep(Duration::from_millis(100));
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn output_wakes_the_loop_once_until_it_looks() {
+        let (msgs, inbox) = mpsc::channel();
+        let (waker, waiting) = data_waker(msgs);
+        for _ in 0..1000 {
+            waker.wake();
+        }
+        assert_eq!(inbox.try_iter().count(), 1, "one wake for many writes");
+        waiting.store(false, Ordering::Release);
+        waker.wake();
+        assert_eq!(inbox.try_iter().count(), 1, "and again once it looked");
+    }
+
+    #[test]
+    fn a_question_that_only_reads_does_not_redraw() {
+        let (replies, _answers) = mpsc::sync_channel(1);
+        let read = Msg::Control {
+            control: Control::Panes,
+            replies: replies.clone(),
+        };
+        assert!(!read.changes_the_screen());
+        let split = Msg::Control {
+            control: Control::Command("split v".to_owned()),
+            replies,
+        };
+        assert!(split.changes_the_screen());
+        assert!(Msg::Data.changes_the_screen());
+    }
 }

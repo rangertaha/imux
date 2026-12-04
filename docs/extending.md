@@ -198,7 +198,9 @@ $ imux sub -n 1 build.done && notify-send built   # wait for one
 
 `imux sub` prints each message's text (JSON compact when it is not
 text); `--topic` puts the topic and a space before it, `--json` prints
-`{"topic","data"}` lines; `-n N` stops after N. A topic is words with
+`{"topic","data"}` lines; `-n N` stops after N; `--ready` says
+`ready` on stderr once subscribed, for a script that publishes next
+and must not lose the first message. A topic is words with
 dots between them; a pattern is `*` (every topic) or a prefix and `.*` (`build.*`), quoted so the shell leaves it alone; any other `*` is refused. The session's own topics
 (`session.`, `client.`, `pane.`, `kernel.`) can be subscribed to, but
 not published. The messages are the kernel's events, so services and

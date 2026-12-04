@@ -267,30 +267,42 @@ pub(crate) fn printed(printed: Printed, topic: &str, data: &serde_json::Value) -
     }
 }
 
+/// The call `subscribe` makes after subscribing: its answer says the
+/// subscription is in place, as the kernel takes a service's messages in
+/// order.
+const SUBSCRIBED: u64 = 1;
+
 /// Subscribes to `topics` (`chat`, `build.*`, `*`) in the session at
 /// `socket`, printing each message as it comes, until the session ends
-/// or `count` have come.
+/// or `count` have come. With `ready`, says `ready` on stderr once the
+/// subscription is in place: what is published after that is heard.
 pub(crate) fn subscribe(
     socket: &Path,
     topics: &[String],
     how: Printed,
     count: Option<usize>,
+    ready: bool,
 ) -> Result<(), String> {
     let (mut writer, mut reader) = join(socket, "imux-subscribe")?;
-    imux_kernel::wire::write(
-        &mut writer,
-        &imux_kernel::ToKernel::Subscribe {
+    for message in [
+        imux_kernel::ToKernel::Subscribe {
             topics: topics.to_vec(),
         },
-    )
-    .map_err(|err| err.to_string())?;
-    if count == Some(0) {
-        return Ok(());
+        imux_kernel::ToKernel::Call {
+            id: SUBSCRIBED,
+            method: "kernel.services".to_owned(),
+            params: serde_json::json!({}),
+            role: None,
+        },
+    ] {
+        imux_kernel::wire::write(&mut writer, &message).map_err(|err| err.to_string())?;
     }
+    let mut ready = ready;
     let mut out = io::stdout().lock();
     let mut seen = 0;
     while let Ok(Some(said)) = imux_kernel::wire::read_from_kernel(&mut reader) {
         match said {
+            imux_kernel::FromKernel::Event { .. } if count == Some(0) => {}
             imux_kernel::FromKernel::Event { topic, data } => {
                 if writeln!(out, "{}", printed(how, &topic, &data))
                     .and_then(|()| out.flush())
@@ -301,6 +313,15 @@ pub(crate) fn subscribe(
                 seen += 1;
                 if count.is_some_and(|count| seen >= count) {
                     break;
+                }
+            }
+            imux_kernel::FromKernel::Reply { id: SUBSCRIBED, .. } => {
+                if ready {
+                    eprintln!("ready");
+                    ready = false;
+                }
+                if count == Some(0) {
+                    return Ok(());
                 }
             }
             imux_kernel::FromKernel::Refused { message } => return Err(message),

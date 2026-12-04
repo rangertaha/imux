@@ -434,15 +434,20 @@ impl Terminal {
             return;
         }
         self.size = (rows, cols);
+        // The screen first, and held while the program is told: what it
+        // draws for the new size is never read at the old one.
+        let mut parser = self.shared.parser();
+        parser.set_size(
+            std::num::NonZeroU16::MIN.saturating_add(rows - 1),
+            std::num::NonZeroU16::MIN.saturating_add(cols - 1),
+        );
         let _ = self.master.resize(PtySize {
             rows,
             cols,
             pixel_width: 0,
             pixel_height: 0,
         });
-        let rows = std::num::NonZeroU16::MIN.saturating_add(rows - 1);
-        let cols = std::num::NonZeroU16::MIN.saturating_add(cols - 1);
-        self.shared.parser().set_size(rows, cols);
+        drop(parser);
     }
 
     /// Writes `bytes` to the program, back at the live screen.

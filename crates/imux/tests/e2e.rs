@@ -172,18 +172,29 @@ fn messages_published_from_a_pane_reach_a_subscriber() {
     let session = Session::start("pubsub");
     let file = session.dir.join("chat");
     let mut subscriber = session
-        .command(&["subscribe", "-t", "pubsub", "--topic", "-n", "2", "chat.*"])
+        .command(&[
+            "subscribe",
+            "-t",
+            "pubsub",
+            "--topic",
+            "--ready",
+            "-n",
+            "2",
+            "chat.*",
+        ])
         .stdin(Stdio::null())
         .stdout(std::fs::File::create(&file).unwrap())
+        .stderr(Stdio::piped())
         .spawn()
         .unwrap();
-    wait_for("the subscriber", || {
-        session.call("kernel.services", "{}")["services"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|service| service["topics"].to_string().contains("chat.*"))
-    });
+    // --ready: once it says so, what is published is heard.
+    let mut said = String::new();
+    std::io::BufRead::read_line(
+        &mut std::io::BufReader::new(subscriber.stderr.take().unwrap()),
+        &mut said,
+    )
+    .unwrap();
+    assert_eq!(said, "ready\n");
     // A program in a pane publishes: the pane's session is its own.
     let imux = env!("CARGO_BIN_EXE_imux");
     let out = session.imux(&[
