@@ -33,8 +33,28 @@ $ imux new -s work              # a new session named work
 $ imux new -s logs -d -- htop   # started detached, running htop
 $ imux ls                       # the running sessions
 $ imux attach -t work           # back to one (alias: a)
+$ imux attach -r -t work        # watch it: q or Escape detaches
+$ imux rename -t work dev       # rename one
 $ imux kill -t work             # end one, every program in it
 ```
+
+A shell script drives a session as tmux's commands do (`-t` names it:
+by default the one it runs in, else 0; `-p` a pane, else the focused):
+
+```console
+$ imux send-keys -t dev 'make test' Enter   # keys by name (C-c, Up, F5) or text
+$ imux capture -t dev -S 100                # what a pane shows, 100 lines back
+$ imux open -t dev -c ~/src -- htop         # a terminal beside the focus: its number
+$ imux panes -t dev [--json]                # the panes
+$ imux cmd -t dev layout tabbed             # any line of the command line
+$ imux reload -t dev                        # read the config again
+$ imux popup -t dev -- lazygit              # a floating terminal, gone when it ends
+$ imux pane -t dev -p 2 clear               # one of a terminal's commands
+```
+
+On the command line, `:host popup CMD` opens a popup, `:host sessions`
+the session chooser, `:host switch NAME` and `:host new-session NAME`
+move this client.
 
 A session is a server of its own (a socket in `$XDG_RUNTIME_DIR/imux/`,
 or `$IMUX_DIR`): its programs run on while no terminal is attached.
@@ -58,16 +78,47 @@ are i3's:
 | `Alt+Shift+h/j/k/l`    | move the pane                               |
 | `Alt+b` / `Alt+v`      | next pane opens to the right / below        |
 | `Alt+w` / `Alt+s` / `Alt+e` | tabbed / stacked / split layout       |
+| `Alt+x`                | stacked cards: one open, the rest's titles above and below |
 | `Alt+f`                | fullscreen                                  |
 | `Alt+1`…`Alt+0`        | workspace 1…10                              |
 | `Alt+r`                | resize mode                                 |
-| `Alt+y`, `Alt+PageUp`  | SCROLL mode: `j/k`, `Ctrl+u/d`, `gg/G`, `q` |
+| `Alt+y`, `Alt+PageUp`  | SCROLL (copy) mode, below                   |
+| `Alt+/`                | copy mode, searching up                     |
+| `Alt+p`, `Alt+Shift+p` | paste the last copy; choose a paste buffer  |
 | `Alt+Shift+q`          | close the pane (`Alt+u` undoes)             |
 | `Alt+:`                | ctm's command line                          |
 | `Alt+?`, `Alt+.`       | help, the leader's keys                     |
 | `Alt+Shift+d`, `Alt+Shift+e` | detach                                |
+| `Alt+Shift+s`          | the sessions: switch to one, or name a new one |
+| `Alt+Shift+f`          | find: panes, every pane's output, shell history |
+| `Alt+Shift+i`          | the panes and their status: go to one, or bring some here |
+| `Alt+Shift+b`          | bring panes here, as stacked cards          |
 
-The `≡` menu (`Alt+Shift+m`, or a click on any pane's `≡`) has a
+SCROLL mode is copy mode, as vi's: `hjkl`, `w/b/e`, `0 ^ $`, `H/M/L`,
+`Ctrl+u/d/b/f`, `gg/G` move a cursor back through the scrollback; `/` and
+`?` search down and up (smart case), `n/N` go on; `v` (or Space) and `V`
+select, `o` swaps the ends; `y` (or Return) copies the selection, `Y` the
+line, to every attached terminal's clipboard and a new paste buffer; `p`
+pastes the last; `E` opens the whole scrollback in `$EDITOR`; `q` or
+Escape goes back. A session keeps 50 paste buffers (`:pane buffers`).
+
+`Alt+Shift+i` lists every pane with its status: active (focused, shown,
+or written to in the last 10 s) or inactive; running a command (the
+terminal's foreground program, when it is not the shell) or idle; its
+bell, copy mode, workspace, and how long since it wrote. Type to search
+it (`inactive`, `running make`, a title); Enter goes to a pane, Tab ticks
+several and Enter brings them to the focused pane as a deck of stacked
+cards (`Alt+Shift+b` brings even one). `imux panes` prints the same.
+
+`Alt+Shift+f` is a fuzzy finder over the session's panes, every line of
+every terminal's output (scrollback and screen: what its programs wrote
+to stdout and stderr alike, as a terminal gets both) and the shell's
+history (`$HISTFILE`, zsh's, bash's, fish's). A pane picked takes the
+focus; a line of output floats its pane in the middle of the screen, in
+copy mode on that line, highlighted (Escape puts it back in the tiling); a
+command from the history is typed into the focused terminal.
+
+The `:::` menu (`Alt+Shift+m`, or a click on any pane's `:::`) has a
 SESSION entry: Detach, and Kill session, which ends every program in it
 (as `imux kill -t NAME` does from outside).
 
@@ -79,7 +130,60 @@ reaches every attached terminal's clipboard. A pane closes when its program exit
 A config in i3's grammar is read from `$XDG_CONFIG_HOME/imux/config`
 (`set $mod Ctrl+a` for a tmux-style prefix; `set $scrollback 5000` for
 more than the 2000 lines a terminal keeps by default). imux does not write
-one: without it, the defaults apply.
+one: without it, the defaults apply. A session reads it again when it
+changes, or on `:reload`.
+
+## Streams
+
+Every terminal pane has named streams that programs outside connect to:
+
+| stream      | carries                                                    |
+|-------------|------------------------------------------------------------|
+| `output`    | what the pane's program writes, raw, as it writes it (read) |
+| `input`     | bytes for the program, as if typed (write)                 |
+| `events`    | JSON lines: `{"event":"title","title":…}`, `bell`, `exit` (read) |
+| any other   | a channel of the pane's own: each program connected to it reads what the others write |
+
+```console
+$ imux stream -t dev -p 2 output | tee build.log      # follow a pane's output
+$ echo 'make test' | imux stream -t dev -p 2 input     # type into it
+$ imux stream -t dev -p 2 events                       # its title, bell, exit
+$ imux stream -t dev -p 2 notes                        # a channel: talk to others on it
+$ imux streams -t dev -p 2                             # which streams are being read
+```
+
+Any language can connect: open the session's socket (`$IMUX`, or
+`$XDG_RUNTIME_DIR/imux/NAME.sock`), send one frame (a byte `1`, the
+payload's length as 4 bytes big-endian, then the JSON
+`{"Stream":{"pane":2,"name":"output"}}`; `pane` may be `null`, the focused
+pane), read the answer frame (a byte `5`, a length, then
+`{"Ok":{"pane":2,"terminal":1,"stream":"output"}}` or `{"Err":"why"}`); from
+then on the connection is the stream's raw bytes, each way, until either
+side closes it or the pane closes. A reader too far behind (4096 chunks)
+misses what it was too slow for, and nothing slows the pane.
+
+## Systems
+
+imux runs on Linux, macOS, the BSDs and Windows (10 and later, ConPTY):
+CI tests it on Linux, macOS and Windows and builds it for FreeBSD and
+NetBSD. A session's socket is a Unix socket; on Windows it is a port on
+the loopback, its number and a secret in the socket's file, which only
+its owner can read. A pane's working directory is saved from `/proc` on
+Linux, from `lsof` (every 30 s at most) on macOS and the BSDs; on Windows
+a pane comes back where it started. On Windows the shell is `%COMSPEC%`,
+`cmd /C` runs popups, the config is `%APPDATA%\imux\config` and the
+saved layouts are in `%LOCALAPPDATA%\imux`.
+
+## Terminals
+
+Each attached terminal gets frames it can show: colours are brought down
+to 256 or 16 where it lacks 24-bit colour, and lines drawn in ASCII on a
+console without box drawing (the Linux and BSD consoles, a VT100). The
+client tells from `COLORTERM`, `TERM` and `TERM_PROGRAM` (kitty, WezTerm,
+Alacritty, foot, Ghostty, iTerm2, Konsole and VS Code are 24-bit; Apple's
+Terminal 256); `IMUX_COLORS=truecolor|256|16|none` and `IMUX_ASCII=1`
+say it outright. Programs inside see `TERM=xterm-256color`, which every
+system's terminfo has.
 
 ## Performance
 

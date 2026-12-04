@@ -226,6 +226,67 @@ impl Tree {
         Some(Note::Wrapped(what, dir, dir.axis()))
     }
 
+    /// Gathers `panes` to the focused tiled pane as a deck of cards: its
+    /// container when that is a deck, else a new deck in its place, each
+    /// pane brought from wherever it is (a floating one tiled) to the
+    /// deck's end, the focus staying. Whether it was done: not with the
+    /// focus on a floating pane, nor with nothing to bring.
+    pub fn gather(&mut self, panes: &[crate::tree::PaneId]) -> bool {
+        let Some(focused) = self.focused() else {
+            return false;
+        };
+        let Some(leaf) = self.leaf(focused) else {
+            return false;
+        };
+        let Some((parent, index)) = self.place(leaf) else {
+            return false;
+        };
+        let bring: Vec<crate::tree::PaneId> = panes
+            .iter()
+            .copied()
+            .filter(|pane| *pane != focused)
+            .collect();
+        if bring.is_empty() {
+            return false;
+        }
+        let deck = if self
+            .container(parent)
+            .is_some_and(|con| con.layout == crate::tree::Layout::Cards)
+        {
+            parent
+        } else {
+            let weight = self.node(leaf).map_or(1.0, |node| node.weight);
+            let deck = self.new_container(crate::tree::Layout::Cards, None);
+            self.detach(leaf);
+            self.attach(parent, index, deck);
+            self.set_weight(deck, weight);
+            self.set_weight(leaf, 1.0);
+            self.attach(deck, 0, leaf);
+            deck
+        };
+        for pane in bring {
+            let node = if let Some(node) = self.leaf(pane) {
+                self.detach(node);
+                node
+            } else if let Some((n, _)) = self.float(pane) {
+                if let Some(ws) = self.ws_mut(n) {
+                    ws.floating.retain(|float| float.pane != pane);
+                    if ws.float_focus == Some(pane) {
+                        ws.float_focus = None;
+                    }
+                }
+                self.new_leaf(pane)
+            } else {
+                continue;
+            };
+            self.set_weight(node, 1.0);
+            self.attach(deck, usize::MAX, node);
+        }
+        self.tidy();
+        self.set_focus(focused);
+        true
+    }
+
     /// `move container to workspace N`: sends the focused node, a tiled
     /// pane or a container, to the end of workspace `n`'s root. Focus
     /// stays on this workspace.

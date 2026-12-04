@@ -2,8 +2,8 @@
 source: crates/ctm-app/tests/gallery.rs
 expression: drawn(name)
 ---
-≡  1  -- FORM -- ws 1 split h › form 1                          panes 1
-≡ form ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓
+:::  1  -- FORM -- ws 1 split h › form 1                        panes 1
+::: form ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓
 Name*                                                                  ┃
 Age                                                                    ┃
 Follow   ━●                                                            ┃

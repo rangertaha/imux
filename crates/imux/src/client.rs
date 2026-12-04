@@ -3,7 +3,6 @@
 //! is detached, the session ends, or the terminal goes.
 
 use std::io::{self, Write};
-use std::os::unix::net::UnixStream;
 use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -60,13 +59,15 @@ impl Drop for Raw {
 }
 
 /// Connects to the session at `socket`.
-pub(crate) fn connect(socket: &Path) -> io::Result<UnixStream> {
-    UnixStream::connect(socket)
+pub(crate) fn connect(socket: &Path) -> io::Result<crate::transport::Stream> {
+    crate::transport::connect(socket)
 }
 
 /// Asks the session at `socket` what it is.
 pub(crate) fn info(socket: &Path) -> io::Result<Info> {
     let mut stream = connect(socket)?;
+    // A session that hangs is not waited on for ever.
+    stream.set_read_timeout(Some(Duration::from_secs(2)))?;
     proto::send_request(&mut stream, &Request::Info)?;
     match proto::read_reply(&mut stream)? {
         Some(Reply::Info(info)) => Ok(info),
@@ -88,19 +89,81 @@ pub(crate) fn control(socket: &Path, control: Control) -> Result<serde_json::Val
     }
 }
 
+/// Connects this program's stdin and stdout to stream `name` of pane
+/// `pane` in the session at `socket`, until either side ends: what the
+/// stream sends is written out, what is read in is sent (not to the
+/// streams that are only read).
+pub(crate) fn stream(socket: &Path, pane: Option<u32>, name: &str) -> Result<(), String> {
+    let mut stream = connect(socket).map_err(|err| format!("no session answers: {err}"))?;
+    proto::send_request(
+        &mut stream,
+        &Request::Stream {
+            pane,
+            name: name.to_owned(),
+        },
+    )
+    .map_err(|err| err.to_string())?;
+    match proto::read_reply(&mut stream) {
+        Ok(Some(Reply::Control(Ok(_)))) => {}
+        Ok(Some(Reply::Control(Err(why)))) => return Err(why),
+        _ => return Err("the session gave no answer".to_owned()),
+    }
+    let read_only = matches!(name, crate::streams::OUTPUT | crate::streams::EVENTS);
+    if !read_only {
+        let mut sending = stream.try_clone().map_err(|err| err.to_string())?;
+        let input = name == crate::streams::INPUT;
+        std::thread::spawn(move || {
+            let _ = io::copy(&mut io::stdin().lock(), &mut sending);
+            // Input ended: so does a connection that only writes.
+            if input {
+                let _ = sending.shutdown(std::net::Shutdown::Both);
+            }
+        });
+    }
+    let mut out = io::stdout().lock();
+    let mut buf = vec![0; 16 * 1024];
+    loop {
+        match io::Read::read(&mut stream, &mut buf) {
+            Ok(0) | Err(_) => break,
+            Ok(n) => {
+                if out.write_all(&buf[..n]).and_then(|()| out.flush()).is_err() {
+                    break;
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Asks the session at `socket` to end.
 pub(crate) fn kill(socket: &Path) -> io::Result<()> {
     let mut stream = connect(socket)?;
     proto::send_request(&mut stream, &Request::Kill)
 }
 
+/// Why a client was let go.
+pub(crate) enum Left {
+    /// Detached, the session ended: what happened.
+    Because(String),
+    /// To attach to this session instead.
+    Switch(String),
+}
+
 /// Attaches this terminal to the session at `socket` until it lets the
 /// client go: why it did.
-pub(crate) fn attach(socket: &Path) -> io::Result<String> {
+pub(crate) fn attach(socket: &Path, read_only: bool) -> io::Result<Left> {
     let mut stream = connect(socket)?;
     let (cols, rows) = terminal::size()?;
     let raw = Raw::on()?;
-    proto::send_request(&mut stream, &Request::Attach { cols, rows })?;
+    proto::send_request(
+        &mut stream,
+        &Request::Attach {
+            cols,
+            rows,
+            read_only,
+            caps: crate::caps::Caps::detect(),
+        },
+    )?;
 
     let done = Arc::new(AtomicBool::new(false));
     let input = {
@@ -138,10 +201,11 @@ pub(crate) fn attach(socket: &Path) -> io::Result<String> {
                 out.write_all(&bytes)?;
                 out.flush()?;
             }
-            Ok(Some(Reply::Exit(why))) => break why,
+            Ok(Some(Reply::Exit(why))) => break Left::Because(why),
+            Ok(Some(Reply::Switch(name))) => break Left::Switch(name),
             Ok(Some(Reply::Info(_) | Reply::Control(_))) => {}
-            Ok(None) => break "the server went".to_owned(),
-            Err(err) => break format!("lost the server: {err}"),
+            Ok(None) => break Left::Because("the server went".to_owned()),
+            Err(err) => break Left::Because(format!("lost the server: {err}")),
         }
     };
     drop(out);

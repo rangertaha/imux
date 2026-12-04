@@ -2,8 +2,8 @@
 source: crates/ctm-app/tests/gallery.rs
 expression: drawn(name)
 ---
-≡  1  -- NORMAL -- ws 1 split h › date 1                        panes 1
-≡ date ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓
+:::  1  -- NORMAL -- ws 1 split h › date 1                      panes 1
+::: date ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓
    December 2026                                                       ┃
 Mo Tu We Th Fr Sa Su                                                   ┃
     1  2  3  4  5  6                                                   ┃

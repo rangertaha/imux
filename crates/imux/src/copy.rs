@@ -1,0 +1,396 @@
+//! Copy mode's reading of a screen: its lines by number, searches through
+//! them, word motions, and the text between two places.
+//!
+//! A line is numbered from the top of the live screen: 0 is its first
+//! row, -1 the last line that scrolled off, `-len` the oldest kept.
+
+use std::ops::RangeInclusive;
+
+/// A place in the screen and its scrollback: a line and a column.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) struct At {
+    /// The line: 0 the live screen's first row, below 0 the scrollback.
+    pub(crate) line: isize,
+    /// The column.
+    pub(crate) col: u16,
+}
+
+/// One line as copy mode reads it.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct Line {
+    /// Each column's text: a space where nothing is, empty where a wide
+    /// character on the left covers it.
+    pub(crate) cells: Vec<String>,
+    /// Whether the line runs on into the next (it wrapped, not ended).
+    pub(crate) wrapped: bool,
+}
+
+impl Line {
+    /// The line as text, with the byte each column starts at.
+    pub(crate) fn text(&self) -> (String, Vec<usize>) {
+        let mut text = String::new();
+        let mut starts = Vec::with_capacity(self.cells.len());
+        for cell in &self.cells {
+            starts.push(text.len());
+            text.push_str(cell);
+        }
+        (text, starts)
+    }
+
+    /// The column a byte of [`Line::text`] is in.
+    fn col_of(starts: &[usize], byte: usize) -> u16 {
+        let col = starts
+            .partition_point(|&start| start <= byte)
+            .saturating_sub(1);
+        u16::try_from(col).unwrap_or(u16::MAX)
+    }
+
+    /// The text of columns `cols`, its trailing blanks taken off.
+    pub(crate) fn slice(&self, cols: RangeInclusive<u16>) -> String {
+        let (start, end) = (usize::from(*cols.start()), usize::from(*cols.end()));
+        let text: String = self
+            .cells
+            .iter()
+            .skip(start)
+            .take((end + 1).saturating_sub(start))
+            .map(String::as_str)
+            .collect();
+        text.trim_end().to_owned()
+    }
+
+    /// The last column with something in it.
+    pub(crate) fn last_col(&self) -> u16 {
+        let last = self.cells.iter().rposition(|cell| !cell.trim().is_empty());
+        u16::try_from(last.unwrap_or(0)).unwrap_or(u16::MAX)
+    }
+
+    /// The first column with something in it.
+    pub(crate) fn first_col(&self) -> u16 {
+        let first = self.cells.iter().position(|cell| !cell.trim().is_empty());
+        u16::try_from(first.unwrap_or(0)).unwrap_or(u16::MAX)
+    }
+
+    /// What kind of character is at `col`: 0 a blank, 1 a word's, 2 any
+    /// other.
+    fn class(&self, col: u16) -> u8 {
+        let cell = self.cells.get(usize::from(col)).map_or(" ", String::as_str);
+        match cell.chars().next() {
+            None => 1,
+            Some(c) if c.is_whitespace() => 0,
+            Some(c) if c.is_alphanumeric() || c == '_' => 1,
+            Some(_) => 2,
+        }
+    }
+
+    /// Where every match of `query` starts in the line, and its width
+    /// in columns; `fold` matches it in any case.
+    pub(crate) fn matches(&self, query: &str, fold: bool) -> Vec<(u16, u16)> {
+        if query.is_empty() {
+            return Vec::new();
+        }
+        let (text, starts) = self.text();
+        let (text, query) = if fold {
+            let lower = text.to_lowercase();
+            // Folding can change a text's length (a few letters lower to
+            // more bytes): then match it as it is, not in the wrong place.
+            if lower.len() == text.len() {
+                (lower, query.to_lowercase())
+            } else {
+                (text, query.to_owned())
+            }
+        } else {
+            (text, query.to_owned())
+        };
+        text.match_indices(&query)
+            .map(|(byte, found)| {
+                let col = Self::col_of(&starts, byte);
+                let end = Self::col_of(&starts, byte + found.len().saturating_sub(1));
+                (col, end - col + 1)
+            })
+            .collect()
+    }
+}
+
+/// Reads the lines of `parser`'s screen and scrollback, leaving its view
+/// where it was.
+pub(crate) struct Lines<'a, C: vt100::Callbacks> {
+    parser: &'a mut vt100::Parser<C>,
+    offset: usize,
+}
+
+impl<'a, C: vt100::Callbacks> Lines<'a, C> {
+    pub(crate) fn new(parser: &'a mut vt100::Parser<C>) -> Self {
+        let offset = parser.screen().scrollback();
+        Self { parser, offset }
+    }
+
+    /// The screen's height.
+    pub(crate) fn rows(&self) -> isize {
+        isize::from(self.parser.screen().size().0.get().cast_signed())
+    }
+
+    /// The lines kept above the screen.
+    pub(crate) fn kept(&self) -> isize {
+        isize::try_from(self.parser.screen().scrollback_len()).unwrap_or(isize::MAX)
+    }
+
+    /// The first line there is.
+    pub(crate) fn first(&self) -> isize {
+        -self.kept()
+    }
+
+    /// The last line there is.
+    pub(crate) fn last(&self) -> isize {
+        self.rows() - 1
+    }
+
+    /// Line `line`, empty when there is none.
+    pub(crate) fn line(&mut self, line: isize) -> Line {
+        if line < self.first() || line > self.last() {
+            return Line::default();
+        }
+        // A view far enough back that the line shows, then its row.
+        let back = usize::try_from(-line).unwrap_or(0);
+        self.parser.screen_mut().set_scrollback(back);
+        let row = u16::try_from(line + isize::try_from(back).unwrap_or(0)).unwrap_or(0);
+        let screen = self.parser.screen();
+        let cols = screen.size().1.get();
+        let cells = (0..cols)
+            .map(|col| match screen.cell(row, col) {
+                Some(cell) if cell.is_wide_continuation() => String::new(),
+                Some(cell) if cell.has_contents() => cell.contents().to_owned(),
+                _ => " ".to_owned(),
+            })
+            .collect();
+        let wrapped = screen.row_wrapped(row);
+        Line { cells, wrapped }
+    }
+
+    /// The text from `from` to `to` (either order), both ends in; whole
+    /// lines when `lines`.
+    pub(crate) fn between(&mut self, from: At, to: At, lines: bool) -> String {
+        let (start, end) = if from <= to { (from, to) } else { (to, from) };
+        let mut text = String::new();
+        for n in start.line..=end.line {
+            let line = self.line(n);
+            let first = if lines || n != start.line {
+                0
+            } else {
+                start.col
+            };
+            let last = if lines || n != end.line {
+                u16::MAX
+            } else {
+                end.col
+            };
+            text.push_str(&line.slice(first..=last));
+            if n != end.line && (lines || !line.wrapped) {
+                text.push('\n');
+            }
+        }
+        if lines {
+            text.push('\n');
+        }
+        text
+    }
+
+    /// The next match of `query` after `from` (before it when
+    /// `backward`), wrapping round the ends; smart case: a query with a
+    /// capital matches only that case.
+    pub(crate) fn search(&mut self, query: &str, from: At, backward: bool) -> Option<At> {
+        let fold = !query.chars().any(char::is_uppercase);
+        let span = self.last() - self.first() + 1;
+        for step in 0..=span {
+            let n = if backward {
+                from.line - step
+            } else {
+                from.line + step
+            };
+            let n = (n - self.first()).rem_euclid(span) + self.first();
+            let found = self.line(n).matches(query, fold);
+            let col = if backward {
+                found
+                    .iter()
+                    .rev()
+                    .map(|&(col, _)| col)
+                    .find(|&col| step > 0 || col < from.col)
+            } else {
+                found
+                    .iter()
+                    .map(|&(col, _)| col)
+                    .find(|&col| step > 0 || col > from.col)
+            };
+            if let Some(col) = col {
+                return Some(At { line: n, col });
+            }
+            // Back where it began: the matches before `from` on its line.
+            if step == span {
+                break;
+            }
+        }
+        None
+    }
+
+    /// Where the next word starts after `at` (`end`: where the word at or
+    /// after it ends), or the previous one starts when `back`.
+    pub(crate) fn word(&mut self, at: At, back: bool, end: bool) -> At {
+        let mut line = self.line(at.line);
+        let mut here = at;
+        let width = |line: &Line| u16::try_from(line.cells.len()).unwrap_or(0);
+        // One column on, onto the next line at the end of this one.
+        let step = |here: &mut At, line: &mut Line, this: &mut Self| -> bool {
+            if back {
+                if here.col > 0 {
+                    here.col -= 1;
+                } else if here.line > this.first() {
+                    here.line -= 1;
+                    *line = this.line(here.line);
+                    here.col = width(line).saturating_sub(1);
+                } else {
+                    return false;
+                }
+            } else if here.col + 1 < width(line) {
+                here.col += 1;
+            } else if here.line < this.last() {
+                here.line += 1;
+                *line = this.line(here.line);
+                here.col = 0;
+            } else {
+                return false;
+            }
+            true
+        };
+        if back || end {
+            // Off the start (end) of this word, over blanks, then to the
+            // start (end) of the word reached.
+            if !step(&mut here, &mut line, self) {
+                return here;
+            }
+            while line.class(here.col) == 0 {
+                if !step(&mut here, &mut line, self) {
+                    return here;
+                }
+            }
+            let class = line.class(here.col);
+            loop {
+                let mut next = here;
+                let mut peek = line.clone();
+                if !step(&mut next, &mut peek, self)
+                    || next.line != here.line
+                    || peek.class(next.col) != class
+                {
+                    return here;
+                }
+                here = next;
+                line = peek;
+            }
+        }
+        // Forward: past this word, then past the blanks after it.
+        let class = line.class(here.col);
+        while class != 0 && line.class(here.col) == class {
+            let was = here.line;
+            if !step(&mut here, &mut line, self) {
+                return here;
+            }
+            if here.line != was {
+                break;
+            }
+        }
+        while line.class(here.col) == 0 {
+            if !step(&mut here, &mut line, self) {
+                return here;
+            }
+        }
+        here
+    }
+}
+
+impl<C: vt100::Callbacks> Drop for Lines<'_, C> {
+    fn drop(&mut self) {
+        self.parser.screen_mut().set_scrollback(self.offset);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn parser(rows: u16, cols: u16, text: &str) -> vt100::Parser {
+        let size = |n: u16| std::num::NonZeroU16::new(n).unwrap_or(std::num::NonZeroU16::MIN);
+        let mut parser = vt100::Parser::new(size(rows), size(cols), 100);
+        parser.process(text.as_bytes());
+        parser
+    }
+
+    #[test]
+    fn lines_are_numbered_from_the_screen_up_into_the_scrollback() {
+        let mut parser = parser(2, 10, "one\r\ntwo\r\nthree\r\nfour");
+        let mut lines = Lines::new(&mut parser);
+        assert_eq!((lines.first(), lines.last()), (-2, 1));
+        assert_eq!(lines.line(-2).slice(0..=9), "one");
+        assert_eq!(lines.line(1).slice(0..=9), "four");
+        assert_eq!(
+            lines.between(At { line: -1, col: 1 }, At { line: 0, col: 2 }, false),
+            "wo\nthr"
+        );
+        assert_eq!(
+            lines.between(At { line: 0, col: 3 }, At { line: -2, col: 0 }, true),
+            "one\ntwo\nthree\n"
+        );
+    }
+
+    #[test]
+    fn a_search_finds_the_next_match_and_wraps_round() {
+        let mut parser = parser(3, 20, "an apple\r\nno fruit\r\nApple pie");
+        let mut lines = Lines::new(&mut parser);
+        let from = At { line: 0, col: 0 };
+        assert_eq!(
+            lines.search("apple", from, false),
+            Some(At { line: 0, col: 3 })
+        );
+        let at = At { line: 0, col: 3 };
+        assert_eq!(
+            lines.search("apple", at, false),
+            Some(At { line: 2, col: 0 })
+        );
+        // Past the end it comes round to the top.
+        assert_eq!(
+            lines.search("apple", At { line: 2, col: 0 }, false),
+            Some(at)
+        );
+        assert_eq!(
+            lines.search("apple", at, true),
+            Some(At { line: 2, col: 0 })
+        );
+        // A capital matches only its case.
+        assert_eq!(
+            lines.search("Apple", from, false),
+            Some(At { line: 2, col: 0 })
+        );
+        assert_eq!(lines.search("pear", from, false), None);
+    }
+
+    #[test]
+    fn word_motions_go_by_words_and_punctuation() {
+        let mut parser = parser(2, 20, "foo.bar baz\r\nqux");
+        let mut lines = Lines::new(&mut parser);
+        let at = |col| At { line: 0, col };
+        assert_eq!(lines.word(at(0), false, false), at(3));
+        assert_eq!(lines.word(at(3), false, false), at(4));
+        assert_eq!(lines.word(at(4), false, false), at(8));
+        assert_eq!(lines.word(at(8), false, false), At { line: 1, col: 0 });
+        assert_eq!(lines.word(at(8), true, false), at(4));
+        assert_eq!(lines.word(at(0), false, true), at(2));
+        assert_eq!(lines.word(at(4), false, true), at(6));
+    }
+
+    #[test]
+    fn a_wrapped_line_copies_as_one() {
+        let mut parser = parser(3, 5, "abcdefgh\r\nij");
+        let mut lines = Lines::new(&mut parser);
+        assert_eq!(
+            lines.between(At { line: 0, col: 0 }, At { line: 2, col: 4 }, false),
+            "abcdefgh\nij"
+        );
+    }
+}

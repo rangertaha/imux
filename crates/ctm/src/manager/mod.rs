@@ -116,9 +116,9 @@ pub(crate) enum Target {
     Tab(NodeId),
     /// A pane, tiled or floating.
     Pane(PaneId),
-    /// The `≡` on a pane's top-left corner: its menu.
+    /// The `:::` on a pane's top-left corner: its menu.
     Menu(PaneId),
-    /// The `≡` at the bar's left: the workspace menu.
+    /// The `:::` at the bar's left: the workspace menu.
     WorkspaceMenu,
     /// Something drawn that takes no click: the bar's right end.
     Nothing,
@@ -315,7 +315,7 @@ pub(crate) struct Jumps {
 /// What the chrome shows besides content (`:set menu`, `:set hints`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Shows {
-    /// The panes' menu marks, `≡`.
+    /// The panes' menu marks, `:::`.
     pub(crate) menu: bool,
     /// The idle command line's keys.
     pub(crate) hints: bool,
@@ -398,7 +398,7 @@ pub struct Manager<A: App = NoApp> {
     /// The panes focused, in turn: `focus back` and `focus forward` walk
     /// it.
     jumps: Jumps,
-    /// What the chrome shows besides content: the menus' `≡`, the
+    /// What the chrome shows besides content: the menus' `:::`, the
     /// command line's keys.
     pub(crate) shows: Shows,
     /// When panes show their status bars (`:set statusbars`).
@@ -978,6 +978,24 @@ impl<A: App> Manager<A> {
         &self.config
     }
 
+    /// Puts `config` in place of the config, as a session reads it again:
+    /// keys, theme and workspace names change; panes and layout stay.
+    pub fn set_config(&mut self, config: Config) {
+        self.theme = Theme::of(&config);
+        for (n, name) in &config.workspaces {
+            self.tree.name_workspace(*n, name);
+        }
+        for pane in self.panes.values_mut() {
+            pane.made = std::cell::OnceCell::new();
+        }
+        self.hints.clear();
+        self.kept.clear();
+        DEFAULT_MODE.clone_into(&mut self.mode);
+        self.prefix_pending = false;
+        self.reader.reset();
+        self.config = config;
+    }
+
     /// The binding mode keys are read in.
     #[must_use]
     pub fn mode(&self) -> &str {
@@ -1222,7 +1240,7 @@ impl<A: App> Manager<A> {
         self.follow(pane, outcome);
     }
 
-    /// Whether the panes show their menu's `≡`.
+    /// Whether the panes show their menu's `:::`.
     pub const fn set_menu_marks(&mut self, shown: bool) {
         self.shows.menu = shown;
     }
@@ -1485,7 +1503,10 @@ impl<A: App> Manager<A> {
             // ctm's own plain keys (`:`, Space, `?`) give way while the
             // pane takes text or reads a sequence; `$mod` keys never do.
             Some(command)
-                if chord.modifier || (!self.focused_takes_text() && self.reader.is_idle()) =>
+                if chord.modifier
+                    || (!self.focused_takes_text()
+                        && self.reader.is_idle()
+                        && !self.focused_binds_first(chord)) =>
             {
                 self.reader.reset();
                 self.run(&command);
@@ -1660,6 +1681,24 @@ impl<A: App> Manager<A> {
     }
 
     /// Whether the focused pane is in a mode that takes text.
+    /// Whether the focused pane, in a mode not its first, binds a
+    /// sequence starting with `chord`: ctm's own plain keys (`?`, Space)
+    /// give way to it there (a copy mode's search, its selection).
+    fn focused_binds_first(&self, chord: Chord) -> bool {
+        let Some(pane) = self.tree.focused().and_then(|id| self.panes.get(&id)) else {
+            return false;
+        };
+        let keymaps = pane.keymaps(&self.config);
+        if keymaps.default_mode() == Some(pane.mode.as_str()) {
+            return false;
+        }
+        keymaps.mode(&pane.mode).is_some_and(|mode| {
+            mode.binds
+                .iter()
+                .any(|bind| bind.keys.first() == Some(&chord))
+        })
+    }
+
     fn focused_takes_text(&self) -> bool {
         self.tree
             .focused()
@@ -2281,6 +2320,47 @@ impl<A: App> Manager<A> {
             self.tree.goto_workspace(n);
         }
         true
+    }
+
+    /// What pane `id`'s component reports of itself
+    /// ([`crate::Component::report`]).
+    #[must_use]
+    pub fn pane_report(&self, id: PaneId) -> Option<serde_json::Value> {
+        self.panes.get(&id)?.instance.report()
+    }
+
+    /// Whether pane `id` shows now: on the workspace shown, floating or
+    /// the shown child of each tabbed, stacked or cards container above.
+    #[must_use]
+    pub fn pane_shown(&self, id: PaneId) -> bool {
+        let tree = &self.tree;
+        if tree.workspace_of(id) != Some(tree.current()) {
+            return false;
+        }
+        let Some(mut at) = tree.leaf(id) else {
+            return tree.float(id).is_some();
+        };
+        while let Some((parent, index)) = tree.place(at) {
+            if let Some(con) = tree.container(parent)
+                && !con.layout.is_split()
+                && con.focus.min(con.children.len().saturating_sub(1)) != index
+            {
+                return false;
+            }
+            at = parent;
+        }
+        true
+    }
+
+    /// Brings `panes` to the focused pane as a deck of cards
+    /// ([`ctm_core::tree::Tree::gather`]): whether it could.
+    pub fn bring(&mut self, panes: &[PaneId]) -> bool {
+        let panes: Vec<PaneId> = panes
+            .iter()
+            .copied()
+            .filter(|pane| self.panes.contains_key(pane))
+            .collect();
+        self.tree.gather(&panes)
     }
 
     /// Runs `line` in pane `id`'s component, kept in its kind's history;

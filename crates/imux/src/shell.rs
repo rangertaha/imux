@@ -36,7 +36,7 @@ pub(crate) struct Shell {
     /// Wakes the session's loop.
     pub(crate) waker: Waker,
     /// Added to each program's environment.
-    pub(crate) env: Vec<(String, String)>,
+    pub(crate) env: RwLock<Vec<(String, String)>>,
     /// The lines of scrollback each terminal keeps.
     pub(crate) scrollback: usize,
     /// Substrings a line of output is watched for.
@@ -45,7 +45,45 @@ pub(crate) struct Shell {
     events: Mutex<Vec<TermEvent>>,
     /// The last pane number given.
     next: AtomicU64,
+    /// What copy mode copied, the newest first: the paste buffers.
+    buffers: Mutex<Vec<String>>,
+    /// Each terminal's named streams, for programs outside.
+    pub(crate) streams: crate::streams::Hub,
 }
+
+/// `line` run by the system's shell: `sh -c` (`cmd /C` on Windows).
+pub(crate) fn script(line: &str) -> Vec<String> {
+    let (shell, flag) = if cfg!(windows) {
+        ("cmd", "/C")
+    } else {
+        ("sh", "-c")
+    };
+    vec![shell.to_owned(), flag.to_owned(), line.to_owned()]
+}
+
+/// The directory process `pid` is in now, where the system tells:
+/// `/proc` on Linux, `lsof` on macOS and the BSDs; none on Windows.
+pub(crate) fn cwd_of(pid: u32) -> Option<std::path::PathBuf> {
+    if let Ok(cwd) = std::fs::read_link(format!("/proc/{pid}/cwd")) {
+        return Some(cwd);
+    }
+    if cfg!(any(windows, target_os = "linux", target_os = "android")) {
+        return None;
+    }
+    let out = std::process::Command::new("lsof")
+        .args(["-a", "-d", "cwd", "-Fn", "-p", &pid.to_string()])
+        .stdin(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .output()
+        .ok()?;
+    String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .find_map(|line| line.strip_prefix('n'))
+        .map(std::path::PathBuf::from)
+}
+
+/// How many paste buffers a session keeps.
+const BUFFERS: usize = 50;
 
 impl Shell {
     /// A shell waking the loop with `waker`, giving programs `env`, its
@@ -53,7 +91,7 @@ impl Shell {
     pub(crate) fn new(waker: Waker, env: Vec<(String, String)>, scrollback: usize) -> Self {
         Self {
             waker,
-            env,
+            env: RwLock::new(env),
             scrollback,
             ..Self::default()
         }
@@ -62,6 +100,22 @@ impl Shell {
     /// A number for a new pane.
     pub(crate) fn next_id(&self) -> u64 {
         self.next.fetch_add(1, Ordering::Relaxed) + 1
+    }
+
+    /// Keeps `text` as the newest paste buffer.
+    pub(crate) fn keep(&self, text: String) {
+        let mut buffers = self.buffers.lock().unwrap_or_else(PoisonError::into_inner);
+        buffers.retain(|kept| *kept != text);
+        buffers.insert(0, text);
+        buffers.truncate(BUFFERS);
+    }
+
+    /// The paste buffers, the newest first.
+    pub(crate) fn buffers(&self) -> Vec<String> {
+        self.buffers
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
     }
 
     /// Takes the events waiting.
@@ -122,7 +176,7 @@ impl Shell {
     }
 }
 
-/// The session's own items in every pane's `≡` menu: detach, and end
+/// The session's own items in every pane's `:::` menu: detach, and end
 /// the session; each shows the key bound to it.
 pub(crate) fn session_menu() -> Vec<(String, Vec<ctm::MenuEntry>)> {
     let entry = |label: &str, line: &str| ctm::MenuEntry {

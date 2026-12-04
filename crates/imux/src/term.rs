@@ -4,7 +4,9 @@
 //! A thread reads the program's output into the screen and wakes the loop;
 //! the pane draws the screen, hands the program every key but `$mod`'s,
 //! and closes when the program has ended. Its SCROLL mode (`pane scroll`,
-//! or the wheel) reads back through what scrolled off the top.
+//! or the wheel) is copy mode: a cursor that reads back through what
+//! scrolled off the top, searches it, and copies a selection to the
+//! clipboard and the session's paste buffers.
 
 use std::borrow::Cow;
 use std::io::{Read, Write};
@@ -18,6 +20,7 @@ use ratatui::buffer::Buffer;
 use ratatui::layout::{Position, Rect};
 use ratatui::style::{Color, Modifier, Style};
 
+use crate::copy::{At, Lines};
 use crate::keys::{self, Modes};
 use crate::shell::{Shell, TermEvent, unescape};
 
@@ -27,7 +30,10 @@ pub(crate) const NAME: &str = "terminal";
 /// How many lines a pane keeps of what scrolled off its top.
 pub(crate) const SCROLLBACK: usize = 2000;
 
-/// The pane's modes: the first takes every key, the second scrolls.
+/// How often a pane asks where its program is, where that runs `lsof`.
+const CWD_EVERY: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// The pane's modes: the first takes every key, the second is copy mode.
 const TERMINAL: &str = "terminal";
 const SCROLL: &str = "scroll";
 
@@ -95,6 +101,8 @@ struct Events {
     title: Option<String>,
     /// The bell rang since the pane was last seen.
     bell: bool,
+    /// How many times it rang.
+    bells: u64,
     /// Bytes owed to the program: answers to its queries.
     replies: Vec<u8>,
 }
@@ -102,6 +110,7 @@ struct Events {
 impl vt100::Callbacks for Events {
     fn audible_bell(&mut self, _: &mut vt100::Screen) {
         self.bell = true;
+        self.bells += 1;
     }
 
     fn set_window_title(&mut self, _: &mut vt100::Screen, title: &[u8]) {
@@ -140,6 +149,8 @@ struct Shared {
     dirty: AtomicBool,
     /// The program's output ended: it has exited.
     exited: AtomicBool,
+    /// When it last wrote, in milliseconds since the Unix epoch.
+    wrote: std::sync::atomic::AtomicU64,
 }
 
 impl Shared {
@@ -148,9 +159,9 @@ impl Shared {
     }
 }
 
-/// Where the program reads its input: the pane's keys and the screen's
-/// answers both write here.
-type Writer = Arc<Mutex<Box<dyn Write + Send>>>;
+/// Where the program reads its input: the pane's keys, the screen's
+/// answers and its `input` stream all write here.
+type Writer = crate::streams::Writer;
 
 fn write_all(writer: &Writer, bytes: &[u8]) {
     let mut writer = writer.lock().unwrap_or_else(PoisonError::into_inner);
@@ -160,6 +171,8 @@ fn write_all(writer: &Writer, bytes: &[u8]) {
 
 /// A terminal pane.
 pub(crate) struct Terminal {
+    /// Its number among the session's terminals: its streams'.
+    id: u64,
     spawn: Spawn,
     shared: Arc<Shared>,
     writer: Writer,
@@ -173,6 +186,34 @@ pub(crate) struct Terminal {
     scrolling: bool,
     /// How many lines back SCROLL mode reads.
     offset: usize,
+    /// Copy mode's cursor, selection and search.
+    copy: Copy,
+    /// The program's directory as last asked, and when: asked at most
+    /// every [`CWD_EVERY`] where asking runs a program.
+    cwd: std::cell::RefCell<Option<(std::time::Instant, Option<PathBuf>)>>,
+    /// The session's side: its paste buffers.
+    shell: Arc<Shell>,
+}
+
+/// Copy mode's state.
+#[derive(Debug, Default)]
+struct Copy {
+    /// The cursor.
+    cursor: At,
+    /// Where the selection began, while there is one.
+    anchor: Option<At>,
+    /// The selection takes whole lines.
+    lines: bool,
+    /// The last search, and whether it went up.
+    query: String,
+    backward: bool,
+    /// A search being typed: its text, and whether it goes up.
+    typing: Option<(String, bool)>,
+    /// The finder floated the pane to show a line: leaving copy mode
+    /// puts it back in the tiling.
+    float_back: bool,
+    /// A line to go to, from the end up, at the next draw.
+    reveal: Option<String>,
 }
 
 impl Terminal {
@@ -198,7 +239,12 @@ impl Terminal {
         };
         command.env("TERM", "xterm-256color");
         command.env("COLORTERM", "truecolor");
-        for (key, value) in &shell.env {
+        for (key, value) in shell
+            .env
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .iter()
+        {
             command.env(key, value);
         }
         let cwd = spawn.cwd.clone().or_else(|| std::env::current_dir().ok());
@@ -232,8 +278,10 @@ impl Terminal {
             )),
             dirty: AtomicBool::new(true),
             exited: AtomicBool::new(false),
+            wrote: std::sync::atomic::AtomicU64::new(now_ms()),
         });
         let id = shell.next_id();
+        shell.streams.add_terminal(id, Arc::clone(&writer));
         read_output(
             Reader {
                 id,
@@ -245,6 +293,7 @@ impl Terminal {
             reader,
         );
         Ok(Self {
+            id,
             spawn: Spawn { cwd, ..spawn },
             shared,
             writer,
@@ -254,6 +303,9 @@ impl Terminal {
             cursor: None,
             scrolling: false,
             offset: 0,
+            copy: Copy::default(),
+            cwd: std::cell::RefCell::new(None),
+            shell: Arc::clone(shell),
         })
     }
 
@@ -283,12 +335,370 @@ impl Terminal {
         write_all(&self.writer, bytes);
     }
 
-    /// Into SCROLL mode, or out of it, back at the live screen.
+    /// Into SCROLL mode, the cursor where the terminal's is, or out of
+    /// it, back at the live screen.
     fn set_scrolling(&mut self, on: bool, pane: &mut PaneCtx<'_>) {
+        if on && !self.scrolling {
+            let (row, col) = self.shared.parser().screen().cursor_position();
+            self.copy = Copy {
+                cursor: At {
+                    line: isize::from(row.cast_signed()) - self.offset_signed(),
+                    col,
+                },
+                query: std::mem::take(&mut self.copy.query),
+                backward: self.copy.backward,
+                ..Copy::default()
+            };
+        }
         self.scrolling = on;
         pane.set_mode(if on { SCROLL } else { TERMINAL });
         if !on {
+            self.copy.anchor = None;
+            self.copy.typing = None;
             self.scroll_to(0);
+        }
+    }
+
+    /// The view's offset, as a line number's.
+    fn offset_signed(&self) -> isize {
+        isize::try_from(self.offset).unwrap_or(isize::MAX)
+    }
+
+    /// Catches up with output that arrived while reading back: the view
+    /// stayed on the same lines, which are numbered further back now.
+    fn sync(&mut self) {
+        let now = self.shared.parser().screen().scrollback();
+        if now > self.offset {
+            let moved = isize::try_from(now - self.offset).unwrap_or(0);
+            self.copy.cursor.line -= moved;
+            if let Some(anchor) = &mut self.copy.anchor {
+                anchor.line -= moved;
+            }
+        }
+        self.offset = now;
+    }
+
+    /// The lines the view shows: its first and last.
+    fn view(&self) -> (isize, isize) {
+        let top = -self.offset_signed();
+        (top, top + isize::from(self.size.0.cast_signed()) - 1)
+    }
+
+    /// Moves the cursor to `at`, kept to the lines there are, the view
+    /// following it.
+    fn move_to(&mut self, at: At) {
+        let (first, last) = {
+            let mut parser = self.shared.parser();
+            let lines = Lines::new(&mut parser);
+            (lines.first(), lines.last())
+        };
+        let line = at.line.clamp(first, last);
+        let col = at.col.min(self.size.1.saturating_sub(1));
+        self.copy.cursor = At { line, col };
+        let (top, bottom) = self.view();
+        if line < top {
+            self.scroll_to(usize::try_from(-line).unwrap_or(0));
+        } else if line > bottom {
+            let back = isize::from(self.size.0.cast_signed()) - 1 - line;
+            self.scroll_to(usize::try_from(back).unwrap_or(0));
+        }
+        self.shared.dirty.store(true, Ordering::Relaxed);
+    }
+
+    /// Scrolls the view to `offset`, the cursor kept on its row.
+    fn scroll_view(&mut self, offset: usize) {
+        let was = self.offset_signed();
+        self.scroll_to(offset);
+        self.copy.cursor.line -= self.offset_signed() - was;
+    }
+
+    /// Line `line`, read from the screen.
+    fn line(&self, line: isize) -> crate::copy::Line {
+        Lines::new(&mut self.shared.parser()).line(line)
+    }
+
+    /// Copies the selection (the cursor's line when there is none) and
+    /// leaves copy mode: to the clipboard and a new paste buffer.
+    fn copy(&mut self, whole_line: bool, pane: &mut PaneCtx<'_>) -> Outcome {
+        let cursor = self.copy.cursor;
+        let (anchor, lines) = match self.copy.anchor {
+            Some(anchor) if !whole_line => (anchor, self.copy.lines),
+            _ => (cursor, true),
+        };
+        let text = Lines::new(&mut self.shared.parser()).between(anchor, cursor, lines);
+        self.set_scrolling(false, pane);
+        if text.is_empty() {
+            return Outcome::Handled;
+        }
+        pane.say(format!("copied {} characters", text.chars().count()));
+        self.shell.keep(text.clone());
+        Outcome::Copy(text)
+    }
+
+    /// Goes to the next match of the last search (the other way when
+    /// `reverse`).
+    fn search_next(&mut self, reverse: bool, pane: &mut PaneCtx<'_>) {
+        if self.copy.query.is_empty() {
+            pane.say("no search yet: / or ?");
+            return;
+        }
+        let backward = self.copy.backward != reverse;
+        let found = Lines::new(&mut self.shared.parser()).search(
+            &self.copy.query,
+            self.copy.cursor,
+            backward,
+        );
+        match found {
+            Some(at) => self.move_to(at),
+            None => pane.say(format!("not found: {}", self.copy.query)),
+        }
+    }
+
+    /// Goes to the newest line holding `text`, as the search for it.
+    fn go_to_last(&mut self, text: &str) {
+        let last = Lines::new(&mut self.shared.parser()).last();
+        let from = At {
+            line: last,
+            col: u16::MAX,
+        };
+        text.clone_into(&mut self.copy.query);
+        self.copy.backward = true;
+        let found = Lines::new(&mut self.shared.parser()).search(text, from, true);
+        if let Some(at) = found {
+            self.move_to(at);
+            // The line in the middle of the view, where there is room.
+            let half = isize::from(self.size.0.cast_signed()) / 2;
+            self.scroll_to(usize::try_from(half - at.line).unwrap_or(0));
+        }
+    }
+
+    /// Takes a key typed into a search: Return searches, Escape gives up.
+    fn type_search(&mut self, chord: &Chord, pane: &mut PaneCtx<'_>) {
+        let Some((text, backward)) = &mut self.copy.typing else {
+            return;
+        };
+        self.shared.dirty.store(true, Ordering::Relaxed);
+        match chord.key {
+            ctm::Key::Enter => {
+                let (text, backward) = (std::mem::take(text), *backward);
+                self.copy.typing = None;
+                if !text.is_empty() {
+                    self.copy.query = text;
+                    self.copy.backward = backward;
+                }
+                self.search_next(false, pane);
+            }
+            ctm::Key::Esc => self.copy.typing = None,
+            ctm::Key::Backspace if text.pop().is_none() => self.copy.typing = None,
+            ctm::Key::Char('u') if chord.ctrl => text.clear(),
+            _ => {
+                if let Some(c) = chord.typed() {
+                    text.push(c);
+                }
+            }
+        }
+    }
+
+    /// Paste buffer `n` (0 the newest), typed into the program.
+    fn paste_buffer(&mut self, n: usize, pane: &mut PaneCtx<'_>) {
+        match self.shell.buffers().get(n) {
+            Some(text) => self.paste(&text.clone()),
+            None => pane.say(if n == 0 {
+                "no paste buffer: copy something in SCROLL mode (y)".to_owned()
+            } else {
+                format!("no paste buffer {n}")
+            }),
+        }
+    }
+
+    /// Draws copy mode over the screen: the search's matches, the
+    /// selection, the search being typed, and the cursor.
+    fn render_copy(&mut self, area: Rect, buf: &mut Buffer) {
+        if area.width == 0 || area.height == 0 {
+            return;
+        }
+        let (top, _) = self.view();
+        let query = self
+            .copy
+            .typing
+            .as_ref()
+            .map_or(self.copy.query.as_str(), |(text, _)| text.as_str())
+            .to_owned();
+        let fold = !query.chars().any(char::is_uppercase);
+        let cursor = self.copy.cursor;
+        let selection = self.copy.anchor.map(|anchor| {
+            if anchor <= cursor {
+                (anchor, cursor)
+            } else {
+                (cursor, anchor)
+            }
+        });
+        let found = Style::default().fg(Color::Black).bg(Color::Yellow);
+        let picked = Style::default().fg(Color::Black).bg(Color::LightBlue);
+        let last = area.width - 1;
+        {
+            let mut parser = self.shared.parser();
+            let mut lines = Lines::new(&mut parser);
+            for row in 0..area.height {
+                let n = top + isize::from(row.cast_signed());
+                if !query.is_empty() {
+                    for (col, width) in lines.line(n).matches(&query, fold) {
+                        for c in col..col.saturating_add(width).min(area.width) {
+                            buf[(area.x + c, area.y + row)].set_style(found);
+                        }
+                    }
+                }
+                if let Some((start, end)) = selection
+                    && (start.line..=end.line).contains(&n)
+                {
+                    let (first, to) = if self.copy.lines {
+                        (0, last)
+                    } else {
+                        (
+                            if n == start.line { start.col } else { 0 },
+                            if n == end.line { end.col } else { last },
+                        )
+                    };
+                    for c in first..=to.min(last) {
+                        buf[(area.x + c, area.y + row)].set_style(picked);
+                    }
+                }
+            }
+        }
+        if let Some((text, backward)) = &self.copy.typing {
+            let prompt = format!("{}{text}", if *backward { '?' } else { '/' });
+            let y = area.bottom() - 1;
+            let style = Style::default().add_modifier(Modifier::REVERSED);
+            for c in 0..area.width {
+                buf[(area.x + c, y)].set_symbol(" ").set_style(style);
+            }
+            buf.set_stringn(area.x, y, &prompt, usize::from(area.width), style);
+            let width = u16::try_from(ctm::text::width(&prompt)).unwrap_or(last);
+            self.cursor = Some(Position::new(area.x + width.min(last), y));
+        } else if let Ok(row) = u16::try_from(cursor.line - top)
+            && row < area.height
+        {
+            self.cursor = Some(Position::new(area.x + cursor.col.min(last), area.y + row));
+        }
+    }
+
+    /// Copy mode's motions: whether `act` is one.
+    fn motion(&mut self, act: &Act) -> bool {
+        let times = act.times();
+        let n = isize::try_from(times).unwrap_or(isize::MAX);
+        let screen = usize::from(self.size.0).max(1);
+        let at = self.copy.cursor;
+        let (top, bottom) = self.view();
+        let col = |col: u16| At { col, ..at };
+        match act.action.as_str() {
+            "up" => self.move_to(At {
+                line: at.line.saturating_sub(n),
+                ..at
+            }),
+            "down" => self.move_to(At {
+                line: at.line.saturating_add(n),
+                ..at
+            }),
+            "left" => self.move_to(col(at
+                .col
+                .saturating_sub(u16::try_from(times).unwrap_or(u16::MAX)))),
+            "right" => self.move_to(col(at
+                .col
+                .saturating_add(u16::try_from(times).unwrap_or(u16::MAX)))),
+            "word" | "word-back" | "word-end" => {
+                let mut here = at;
+                {
+                    let mut parser = self.shared.parser();
+                    let mut lines = Lines::new(&mut parser);
+                    for _ in 0..times.min(10_000) {
+                        here =
+                            lines.word(here, act.action == "word-back", act.action == "word-end");
+                    }
+                }
+                self.move_to(here);
+            }
+            "line-start" => self.move_to(col(0)),
+            "line-first" => self.move_to(col(self.line(at.line).first_col())),
+            "line-end" => self.move_to(col(self.line(at.line).last_col())),
+            "view-top" => self.move_to(At { line: top, col: 0 }),
+            "view-middle" => self.move_to(At {
+                line: isize::midpoint(top, bottom),
+                col: 0,
+            }),
+            "view-bottom" => self.move_to(At {
+                line: bottom,
+                col: 0,
+            }),
+            "scroll-up" => self.scroll_view(self.offset.saturating_add(times)),
+            "scroll-down" => self.scroll_view(self.offset.saturating_sub(times)),
+            "half-up" => self.scroll_view(self.offset.saturating_add(self.half() * times)),
+            "half-down" => self.scroll_view(self.offset.saturating_sub(self.half() * times)),
+            "page-up" => self.scroll_view(self.offset.saturating_add(screen * times)),
+            "page-down" => self.scroll_view(self.offset.saturating_sub(screen * times)),
+            "top" => self.move_to(At {
+                line: isize::MIN,
+                col: 0,
+            }),
+            "bottom" => {
+                // The last line with something on it.
+                let mut parser = self.shared.parser();
+                let mut lines = Lines::new(&mut parser);
+                let mut line = lines.last();
+                while line > 0 && lines.line(line).slice(0..=u16::MAX).is_empty() {
+                    line -= 1;
+                }
+                drop(lines);
+                drop(parser);
+                self.move_to(At { line, col: 0 });
+            }
+            _ => return false,
+        }
+        true
+    }
+
+    /// The directory the program is in now, as the system tells.
+    fn cwd(&self) -> Option<PathBuf> {
+        let pid = self.child.process_id()?;
+        if cfg!(target_os = "linux") {
+            return crate::shell::cwd_of(pid);
+        }
+        let mut kept = self.cwd.borrow_mut();
+        match &*kept {
+            Some((at, cwd)) if at.elapsed() < CWD_EVERY => cwd.clone(),
+            _ => {
+                let cwd = crate::shell::cwd_of(pid);
+                *kept = Some((std::time::Instant::now(), cwd.clone()));
+                cwd
+            }
+        }
+    }
+
+    /// The whole scrollback and screen, in `$EDITOR` in a pane of its own.
+    fn edit(&self) -> Outcome {
+        let text = text_of(&mut self.shared.parser(), usize::MAX, self.offset);
+        let path = std::env::temp_dir().join(format!(
+            "imux-{}-{}.txt",
+            std::process::id(),
+            self.shell.next_id()
+        ));
+        if std::fs::write(&path, text).is_err() {
+            return Outcome::Handled;
+        }
+        let editor = std::env::var("VISUAL")
+            .or_else(|_| std::env::var("EDITOR"))
+            .unwrap_or_else(|_| if cfg!(windows) { "notepad" } else { "vi" }.to_owned());
+        // The file goes when the editor ends.
+        let path = path.display().to_string();
+        let command = if cfg!(windows) {
+            crate::shell::script(&format!("{editor} \"{path}\" & del \"{path}\""))
+        } else {
+            let mut command = crate::shell::script(&format!("{editor} \"$1\"; rm -f \"$1\""));
+            command.extend(["sh".to_owned(), path]);
+            command
+        };
+        Outcome::Open {
+            component: NAME.to_owned(),
+            saved: serde_json::json!({ "command": command }),
         }
     }
 
@@ -313,6 +723,7 @@ impl Drop for Terminal {
             let _ = self.child.kill();
         }
         let _ = self.child.try_wait();
+        self.shell.streams.remove_terminal(self.id);
     }
 }
 
@@ -336,26 +747,81 @@ fn read_output(reading: Reader, mut reader: Box<dyn Read + Send>) {
                 Ok(0) | Err(_) => break,
                 Ok(n) => n,
             };
-            let replies = {
+            let (replies, title, rang) = {
                 let mut parser = reading.shared.parser();
+                let (title, bells) = {
+                    let events = parser.callbacks();
+                    (events.title.clone(), events.bells)
+                };
                 parser.process(&buf[..n]);
-                std::mem::take(&mut parser.callbacks_mut().replies)
+                let events = parser.callbacks_mut();
+                let changed = (events.title != title)
+                    .then(|| events.title.clone())
+                    .flatten();
+                (
+                    std::mem::take(&mut events.replies),
+                    changed,
+                    events.bells != bells,
+                )
             };
+            let streams = &reading.shell.streams;
+            streams.publish(reading.id, crate::streams::OUTPUT, &buf[..n], None);
+            if let Some(title) = title {
+                streams.event(
+                    reading.id,
+                    &serde_json::json!({ "event": "title", "title": title }),
+                );
+            }
+            if rang {
+                streams.event(reading.id, &serde_json::json!({ "event": "bell" }));
+            }
             if !replies.is_empty() {
                 write_all(&reading.writer, &replies);
             }
             reading.shell.scan(reading.id, &reading.program, &buf[..n]);
+            reading.shared.wrote.store(now_ms(), Ordering::Relaxed);
             // One wake a frame: a pane already due to draw needs no more.
             if !reading.shared.dirty.swap(true, Ordering::AcqRel) {
                 reading.shell.waker.wake();
             }
         }
         reading.shared.exited.store(true, Ordering::Release);
+        reading
+            .shell
+            .streams
+            .event(reading.id, &serde_json::json!({ "event": "exit" }));
         reading.shell.push(TermEvent::Exited {
             id: reading.id,
             program: reading.program,
         });
     });
+}
+
+/// Now, in milliseconds since the Unix epoch.
+fn now_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |since| {
+            u64::try_from(since.as_millis()).unwrap_or(u64::MAX)
+        })
+}
+
+/// The name of process `pid`'s program, where the system tells.
+fn program_of(pid: u32) -> Option<String> {
+    if let Ok(name) = std::fs::read_to_string(format!("/proc/{pid}/comm")) {
+        return Some(name.trim().to_owned());
+    }
+    if cfg!(any(windows, target_os = "linux")) {
+        return None;
+    }
+    let out = std::process::Command::new("ps")
+        .args(["-o", "comm=", "-p", &pid.to_string()])
+        .stdin(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .output()
+        .ok()?;
+    let name = String::from_utf8_lossy(&out.stdout).trim().to_owned();
+    (!name.is_empty()).then(|| name.rsplit('/').next().unwrap_or(&name).to_owned())
 }
 
 /// A vt100 colour as ratatui draws it.
@@ -433,6 +899,12 @@ impl Component for Terminal {
 
     fn render(&mut self, area: Rect, buf: &mut Buffer, pane: &PaneView<'_>) {
         self.resize(area.height, area.width);
+        if self.scrolling {
+            self.sync();
+            if let Some(text) = self.copy.reveal.take() {
+                self.go_to_last(&text);
+            }
+        }
         self.shared.dirty.store(false, Ordering::Release);
         let mut parser = self.shared.parser();
         if pane.focused {
@@ -454,8 +926,14 @@ impl Component for Terminal {
             }
         }
         self.cursor = None;
+        let kept = screen.scrollback_len();
+        if self.scrolling {
+            drop(parser);
+            self.render_copy(area, buf);
+            parser = self.shared.parser();
+        }
         if self.scrolling || self.offset > 0 {
-            let mark = format!("[{}/{}]", self.offset, screen.scrollback_len());
+            let mark = format!("[{}/{kept}]", self.offset);
             let width = u16::try_from(mark.len()).unwrap_or(area.width);
             if width < area.width {
                 buf.set_string(
@@ -465,8 +943,8 @@ impl Component for Terminal {
                     Style::default().add_modifier(Modifier::REVERSED),
                 );
             }
-        } else if !screen.hide_cursor() {
-            let (row, col) = screen.cursor_position();
+        } else if !parser.screen().hide_cursor() {
+            let (row, col) = parser.screen().cursor_position();
             if row < area.height && col < area.width {
                 self.cursor = Some(Position::new(area.x + col, area.y + row));
             }
@@ -482,10 +960,27 @@ impl Component for Terminal {
                     .border(Border::Thick)
                     .counts()
                     .binds([
-                        Bind::act("k", "up", "a line back"),
-                        Bind::act("Up", "up", "a line back"),
-                        Bind::act("j", "down", "a line on"),
-                        Bind::act("Down", "down", "a line on"),
+                        Bind::act("k", "up", "the line above"),
+                        Bind::act("Up", "up", "the line above"),
+                        Bind::act("j", "down", "the line below"),
+                        Bind::act("Down", "down", "the line below"),
+                        Bind::act("h", "left", "a column left"),
+                        Bind::act("Left", "left", "a column left"),
+                        Bind::act("l", "right", "a column right"),
+                        Bind::act("Right", "right", "a column right"),
+                        Bind::act("w", "word", "the next word"),
+                        Bind::act("b", "word-back", "the word before"),
+                        Bind::act("e", "word-end", "the word's end"),
+                        Bind::act("0", "line-start", "the line's start"),
+                        Bind::act("Home", "line-start", "the line's start"),
+                        Bind::act("^", "line-first", "the line's first character"),
+                        Bind::act("$", "line-end", "the line's end"),
+                        Bind::act("End", "line-end", "the line's end"),
+                        Bind::act("H", "view-top", "the view's top line"),
+                        Bind::act("M", "view-middle", "the view's middle line"),
+                        Bind::act("L", "view-bottom", "the view's bottom line"),
+                        Bind::act("Ctrl+y", "scroll-up", "the view a line back"),
+                        Bind::act("Ctrl+e", "scroll-down", "the view a line on"),
                         Bind::act("Ctrl+u", "half-up", "half a screen back"),
                         Bind::act("Ctrl+d", "half-down", "half a screen on"),
                         Bind::act("Ctrl+b", "page-up", "a screen back"),
@@ -493,28 +988,86 @@ impl Component for Terminal {
                         Bind::act("Ctrl+f", "page-down", "a screen on"),
                         Bind::act("PageDown", "page-down", "a screen on"),
                         Bind::act("gg", "top", "the oldest line"),
-                        Bind::act("G", "bottom", "the live screen"),
+                        Bind::act("G", "bottom", "the live screen's last line"),
+                        Bind::act("/", "search", "search down"),
+                        Bind::act("?", "search-back", "search up"),
+                        Bind::act("n", "next", "the next match"),
+                        Bind::act("N", "previous", "the match before"),
+                        Bind::act("v", "select", "select from here"),
+                        Bind::act("Space", "select", "select from here"),
+                        Bind::act("V", "select-lines", "select whole lines"),
+                        Bind::act("o", "swap", "to the selection's other end"),
+                        Bind::act("y", "copy", "copy the selection"),
+                        Bind::act("Return", "copy", "copy the selection"),
+                        Bind::act("Y", "copy-line", "copy the line"),
+                        Bind::act("p", "paste", "paste the last copy, and back"),
+                        Bind::act("E", "edit", "the scrollback in $EDITOR"),
                         Bind::act("q", "exit", "back to the terminal"),
                         Bind::act("i", "exit", "back to the terminal"),
-                        Bind::act("Escape", "exit", "back to the terminal"),
+                        Bind::act("Escape", "escape", "drop the selection, or back"),
                     ]),
             ],
         }
     }
 
     fn act(&mut self, act: &Act, pane: &mut PaneCtx<'_>) -> Outcome {
+        self.sync();
         let times = act.times();
-        let screen = usize::from(self.size.0).max(1);
+        let at = self.copy.cursor;
+        if self.motion(act) {
+            return Outcome::Handled;
+        }
         match act.action.as_str() {
-            "up" => self.scroll_to(self.offset.saturating_add(times)),
-            "down" => self.scroll_to(self.offset.saturating_sub(times)),
-            "half-up" => self.scroll_to(self.offset.saturating_add(self.half() * times)),
-            "half-down" => self.scroll_to(self.offset.saturating_sub(self.half() * times)),
-            "page-up" => self.scroll_to(self.offset.saturating_add(screen * times)),
-            "page-down" => self.scroll_to(self.offset.saturating_sub(screen * times)),
-            "top" => self.scroll_to(usize::MAX),
-            "bottom" => self.scroll_to(0),
-            "exit" => self.set_scrolling(false, pane),
+            "search" | "search-back" => {
+                self.copy.typing = Some((String::new(), act.action == "search-back"));
+                self.shared.dirty.store(true, Ordering::Relaxed);
+            }
+            "next" => {
+                for _ in 0..times.min(1000) {
+                    self.search_next(false, pane);
+                }
+            }
+            "previous" => {
+                for _ in 0..times.min(1000) {
+                    self.search_next(true, pane);
+                }
+            }
+            "select" | "select-lines" => {
+                let lines = act.action == "select-lines";
+                if self.copy.anchor.is_some() && self.copy.lines == lines {
+                    self.copy.anchor = None;
+                } else {
+                    self.copy.anchor.get_or_insert(at);
+                    self.copy.lines = lines;
+                }
+                self.shared.dirty.store(true, Ordering::Relaxed);
+            }
+            "swap" => {
+                if let Some(anchor) = self.copy.anchor.replace(at) {
+                    self.move_to(anchor);
+                }
+            }
+            "copy" => return self.copy(false, pane),
+            "copy-line" => return self.copy(true, pane),
+            "paste" => {
+                self.set_scrolling(false, pane);
+                self.paste_buffer(0, pane);
+            }
+            "edit" => {
+                self.set_scrolling(false, pane);
+                return self.edit();
+            }
+            "escape" if self.copy.anchor.is_some() => {
+                self.copy.anchor = None;
+                self.shared.dirty.store(true, Ordering::Relaxed);
+            }
+            "exit" | "escape" => {
+                let back = std::mem::take(&mut self.copy.float_back);
+                self.set_scrolling(false, pane);
+                if back {
+                    return Outcome::Run(ctm::Command::FloatingToggle);
+                }
+            }
             _ => return Outcome::Ignored,
         }
         Outcome::Handled
@@ -525,10 +1078,15 @@ impl Component for Terminal {
     }
 
     fn raw_keys(&self) -> bool {
-        !self.scrolling
+        !self.scrolling || self.copy.typing.is_some()
     }
 
-    fn key(&mut self, chord: Chord, _: &mut PaneCtx<'_>) -> Outcome {
+    fn key(&mut self, chord: Chord, pane: &mut PaneCtx<'_>) -> Outcome {
+        if self.scrolling {
+            self.sync();
+            self.type_search(&chord, pane);
+            return Outcome::Handled;
+        }
         let modes = Modes {
             application_cursor: self.shared.parser().screen().application_cursor(),
         };
@@ -591,16 +1149,25 @@ impl Component for Terminal {
             }
             return Outcome::Handled;
         }
-        if down {
-            self.scroll_to(self.offset.saturating_sub(lines));
-            if self.offset == 0 && self.scrolling {
-                self.set_scrolling(false, pane);
+        if !self.scrolling {
+            if down {
+                return Outcome::Handled;
             }
+            self.set_scrolling(true, pane);
+        }
+        self.sync();
+        let offset = if down {
+            self.offset.saturating_sub(lines)
         } else {
-            if !self.scrolling {
-                self.set_scrolling(true, pane);
-            }
-            self.scroll_to(self.offset.saturating_add(lines));
+            self.offset.saturating_add(lines)
+        };
+        self.scroll_to(offset);
+        // The cursor stays in the view.
+        let (top, bottom) = self.view();
+        let line = self.copy.cursor.line.clamp(top, bottom);
+        self.copy.cursor.line = line;
+        if down && self.offset == 0 && self.copy.anchor.is_none() {
+            self.set_scrolling(false, pane);
         }
         Outcome::Handled
     }
@@ -609,8 +1176,21 @@ impl Component for Terminal {
         vec![
             (
                 "scroll".to_owned(),
-                "read back through the scrollback".to_owned(),
+                "copy mode: read back, search, select and copy".to_owned(),
             ),
+            (
+                "search [text]".to_owned(),
+                "copy mode, searching up for text".to_owned(),
+            ),
+            (
+                "paste [n]".to_owned(),
+                "type paste buffer n (0, the newest, by default)".to_owned(),
+            ),
+            (
+                "buffers".to_owned(),
+                "choose a paste buffer to paste".to_owned(),
+            ),
+            ("edit".to_owned(), "the scrollback in $EDITOR".to_owned()),
             (
                 "send <text>".to_owned(),
                 "type text into the program (\\n is Return)".to_owned(),
@@ -627,6 +1207,43 @@ impl Component for Terminal {
         let (word, rest) = line.trim().split_once(' ').unwrap_or((line.trim(), ""));
         match word {
             "scroll" => self.set_scrolling(true, pane),
+            "search" => {
+                self.set_scrolling(true, pane);
+                if rest.is_empty() {
+                    self.copy.typing = Some((String::new(), true));
+                } else {
+                    rest.clone_into(&mut self.copy.query);
+                    self.copy.backward = true;
+                    self.search_next(false, pane);
+                }
+            }
+            "paste" => match rest.trim() {
+                "" => self.paste_buffer(0, pane),
+                n => match n.parse() {
+                    Ok(n) => self.paste_buffer(n, pane),
+                    Err(_) => pane.say(format!("paste: {n} is no buffer number")),
+                },
+            },
+            "buffers" => {
+                let buffers = self.shell.buffers();
+                if buffers.is_empty() {
+                    pane.say("no paste buffers: copy something in SCROLL mode (y)");
+                    return Outcome::Handled;
+                }
+                return Outcome::Choose(Box::new(Buffers { buffers }));
+            }
+            "edit" => return self.edit(),
+            "reveal" => {
+                let (float, text) = match rest.strip_prefix("-f ") {
+                    Some(text) => (true, text),
+                    None => (false, rest),
+                };
+                self.set_scrolling(true, pane);
+                self.copy.float_back = float;
+                // Searched once the pane is drawn at its new size.
+                self.copy.reveal = Some(text.trim().to_owned());
+                self.shared.dirty.store(true, Ordering::Relaxed);
+            }
             "send" => self.send(&unescape(rest)),
             "key" => {
                 let modes = Modes {
@@ -662,6 +1279,8 @@ impl Component for Terminal {
     fn focus_lost(&mut self) {
         // ctm has put the pane back in its first mode.
         self.scrolling = false;
+        self.copy.anchor = None;
+        self.copy.typing = None;
         self.scroll_to(0);
     }
 
@@ -681,6 +1300,38 @@ impl Component for Terminal {
         self.shared.dirty.load(Ordering::Acquire)
     }
 
+    /// Its program, what runs in the foreground (a command the shell
+    /// started: it is busy), when it last wrote, its bell, its directory.
+    fn report(&self) -> Option<serde_json::Value> {
+        let pid = self.child.process_id();
+        #[cfg(unix)]
+        let foreground = self
+            .master
+            .process_group_leader()
+            .and_then(|leader| u32::try_from(leader).ok())
+            .filter(|leader| Some(*leader) != pid)
+            .map(|leader| program_of(leader).unwrap_or_else(|| leader.to_string()));
+        #[cfg(not(unix))]
+        let foreground: Option<String> = None;
+        let wrote = self.shared.wrote.load(Ordering::Relaxed);
+        let (bell, lines) = {
+            let parser = self.shared.parser();
+            (parser.callbacks().bell, parser.screen().scrollback_len())
+        };
+        Some(serde_json::json!({
+            "terminal": self.id,
+            "program": self.spawn.program(),
+            "pid": pid,
+            "running": foreground,
+            "idle_ms": now_ms().saturating_sub(wrote),
+            "bell": bell,
+            "exited": self.shared.exited.load(Ordering::Relaxed),
+            "copy_mode": self.scrolling,
+            "cwd": self.cwd().map(|cwd| cwd.display().to_string()),
+            "scrollback": lines,
+        }))
+    }
+
     fn ended(&self) -> bool {
         self.shared.exited.load(Ordering::Acquire)
     }
@@ -693,14 +1344,45 @@ impl Component for Terminal {
     /// that changed directory comes back there).
     fn save(&self) -> serde_json::Value {
         let mut spawn = self.spawn.clone();
-        if let Some(cwd) = self
-            .child
-            .process_id()
-            .and_then(|pid| std::fs::read_link(format!("/proc/{pid}/cwd")).ok())
-        {
+        if let Some(cwd) = self.cwd() {
             spawn.cwd = Some(cwd);
         }
         spawn.to_saved()
+    }
+}
+
+/// The paste buffers, to choose one to paste.
+struct Buffers {
+    buffers: Vec<String>,
+}
+
+impl ctm::ChooserSource for Buffers {
+    fn title(&self) -> String {
+        "Paste buffers".to_owned()
+    }
+
+    fn rows(&mut self, text: &str) -> Vec<ctm::Choice> {
+        let text = text.to_lowercase();
+        self.buffers
+            .iter()
+            .enumerate()
+            .filter(|(_, buffer)| buffer.to_lowercase().contains(&text))
+            .map(|(n, buffer)| ctm::Choice {
+                id: n.to_string(),
+                label: buffer.split_whitespace().collect::<Vec<_>>().join(" "),
+                note: format!("{n}: {} chars", buffer.chars().count()),
+                ticked: false,
+            })
+            .collect()
+    }
+
+    fn pick(&mut self, ids: Vec<String>) -> Outcome {
+        let Some(n) = ids.first() else {
+            return Outcome::Handled;
+        };
+        format!("pane paste {n}")
+            .parse::<ctm::Command>()
+            .map_or(Outcome::Handled, Outcome::Run)
     }
 }
 

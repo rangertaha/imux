@@ -77,6 +77,8 @@ pub(crate) struct Tabs {
     /// Tabs in a column at the left (`tabbed v`): one row each, the
     /// column on the tab band's colour.
     pub(crate) column: bool,
+    /// Titles of a deck of cards: each drawn as a card's top edge.
+    pub(crate) cards: bool,
     /// Each child's panes, to name it by, and whether it is the one
     /// shown.
     pub(crate) children: Vec<(Vec<PaneId>, bool)>,
@@ -234,6 +236,13 @@ pub(crate) fn min_of(tree: &Tree, id: NodeId, mins: Mins<'_>) -> (u16, u16) {
                     widest,
                     tallest.saturating_add(u16::try_from(children.len()).unwrap_or(u16::MAX)),
                 ),
+                // The open card's own top line is its title.
+                Layout::Cards => (
+                    widest,
+                    tallest.saturating_add(
+                        u16::try_from(children.len().saturating_sub(1)).unwrap_or(u16::MAX),
+                    ),
+                ),
             }
         }
         None => (0, 0),
@@ -255,6 +264,9 @@ fn node_fits(tree: &Tree, id: NodeId, area: Rect, mins: Mins<'_>) -> bool {
     if !con.layout.is_split() {
         let rows = match con.layout {
             Layout::Stacking => u16::try_from(con.children.len()).unwrap_or(u16::MAX),
+            Layout::Cards => {
+                u16::try_from(con.children.len().saturating_sub(1)).unwrap_or(u16::MAX)
+            }
             Layout::TabbedV => 0,
             _ => 1,
         };
@@ -421,6 +433,7 @@ fn node(
             area: Rect::new(area.x, area.y, column, area.height),
             axis: Axis::Vertical,
             column: true,
+            cards: false,
             children,
             nodes: con.children.clone(),
             scoped,
@@ -429,6 +442,10 @@ fn node(
         if let Some(child) = con.children.get(active) {
             node(tree, *child, body, false, scoped, scope, mins, out);
         }
+        return;
+    }
+    if con.layout == Layout::Cards {
+        cards(tree, id, con, area, &children, scoped, scope, mins, out);
         return;
     }
     let rows = match con.layout {
@@ -441,6 +458,7 @@ fn node(
         area: Rect::new(area.x, area.y, area.width, rows),
         axis: con.layout.axis(),
         column: false,
+        cards: false,
         children,
         nodes: con.children.clone(),
         scoped,
@@ -448,6 +466,65 @@ fn node(
     let body = Rect::new(area.x, area.y + rows, area.width, area.height - rows);
     if let Some(child) = con.children.get(active) {
         node(tree, *child, body, false, scoped, scope, mins, out);
+    }
+}
+
+/// Lays out a deck of cards: the open child's (`active`) area between
+/// the titles of the children before it, above, and after it, below,
+/// each a line, in order. Where the titles leave the open card too
+/// little room, those farthest from it go first.
+#[expect(clippy::too_many_arguments, reason = "one recursive walk's state")]
+fn cards(
+    tree: &Tree,
+    id: NodeId,
+    con: &ctm_core::tree::Container,
+    area: Rect,
+    children: &[(Vec<PaneId>, bool)],
+    scoped: bool,
+    scope: Option<NodeId>,
+    mins: Mins<'_>,
+    out: &mut Placement,
+) {
+    let active = children.iter().position(|(_, shown)| *shown).unwrap_or(0);
+    let count = children.len();
+    // Room for the titles: what the open card leaves of its two lines.
+    let room = usize::from(area.height.saturating_sub(2));
+    let wanted_above = active;
+    let wanted_below = count.saturating_sub(active + 1);
+    // Each side keeps its nearest titles; neither is starved for the other.
+    let below_least = wanted_below.min(room / 2);
+    let above = wanted_above.min(room - below_least);
+    let below = wanted_below.min(room - above);
+    let above_rows = u16::try_from(above).unwrap_or(0);
+    let below_rows = u16::try_from(below).unwrap_or(0);
+    let deck = |range: std::ops::Range<usize>, y: u16, rows: u16| Tabs {
+        node: id,
+        area: Rect::new(area.x, y, area.width, rows),
+        axis: Axis::Vertical,
+        column: false,
+        cards: true,
+        children: children[range.clone()].to_vec(),
+        nodes: con.children[range].to_vec(),
+        scoped,
+    };
+    if above > 0 {
+        out.tabs
+            .push(deck(active - above..active, area.y, above_rows));
+    }
+    if below > 0 {
+        let y = area.y + area.height - below_rows;
+        out.tabs
+            .push(deck(active + 1..active + 1 + below, y, below_rows));
+    }
+    let body = Rect::new(
+        area.x,
+        area.y + above_rows,
+        area.width,
+        area.height - above_rows - below_rows,
+    );
+    if let Some(child) = con.children.get(active) {
+        // Titled: the open card's top line names it, as a card's would.
+        node(tree, *child, body, true, scoped, scope, mins, out);
     }
 }
 

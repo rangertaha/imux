@@ -22,6 +22,12 @@ pub(crate) enum Request {
         cols: u16,
         /// Rows.
         rows: u16,
+        /// Watch only: keys and the mouse do nothing but detach.
+        #[serde(default)]
+        read_only: bool,
+        /// What its terminal can show.
+        #[serde(default)]
+        caps: crate::caps::Caps,
     },
     /// A key, the mouse, a paste or a resize.
     Event(Event),
@@ -32,6 +38,17 @@ pub(crate) enum Request {
     /// Drive the session as a program would: answered with
     /// [`Reply::Control`], then closed.
     Control(Control),
+    /// Connect to a terminal's stream `name` (`output`, `input`,
+    /// `events`, or a channel of any other name): answered with
+    /// [`Reply::Control`] (`{"pane", "terminal", "stream"}`, or why
+    /// not), after which the connection carries the stream's raw bytes
+    /// each way until either side closes it.
+    Stream {
+        /// The pane; the focused one when none.
+        pane: Option<u32>,
+        /// The stream.
+        name: String,
+    },
 }
 
 /// What a program (a script outside, an agent) asks of a session. A pane
@@ -81,6 +98,32 @@ pub(crate) enum Control {
         /// The pane.
         pane: u32,
     },
+    /// Reads the config file again.
+    Reload,
+    /// A pane's terminal, by its number among the session's terminals,
+    /// and its streams with readers.
+    Streams {
+        /// The pane.
+        pane: Option<u32>,
+    },
+    /// Renames the session.
+    Rename(String),
+    /// Runs one of a terminal pane's commands in it (`pipe cat >> log`,
+    /// `monitor activity`, `clear`).
+    Pane {
+        /// The pane.
+        pane: Option<u32>,
+        /// The command.
+        line: String,
+    },
+    /// Opens a terminal floating over the tiling, running `command`: a
+    /// popup, gone when its program ends.
+    Popup {
+        /// The program and its arguments.
+        command: Vec<String>,
+        /// Where it starts.
+        cwd: Option<String>,
+    },
 }
 
 /// What a session tells of itself.
@@ -109,6 +152,8 @@ pub(crate) enum Reply {
     Info(Info),
     /// What a [`Request::Control`] came to: a value, or why not.
     Control(Result<serde_json::Value, String>),
+    /// The client is let go to attach to session `name` instead.
+    Switch(String),
 }
 
 const REQUEST: u8 = 1;
@@ -116,6 +161,7 @@ const OUTPUT: u8 = 2;
 const EXIT: u8 = 3;
 const INFO: u8 = 4;
 const CONTROL: u8 = 5;
+const SWITCH: u8 = 6;
 
 /// Writes one frame.
 fn write_frame(out: &mut impl Write, tag: u8, payload: &[u8]) -> io::Result<()> {
@@ -178,6 +224,7 @@ pub(crate) fn send_reply(out: &mut impl Write, reply: &Reply) -> io::Result<()> 
             let payload = serde_json::to_vec(answer).map_err(io::Error::other)?;
             write_frame(out, CONTROL, &payload)
         }
+        Reply::Switch(name) => write_frame(out, SWITCH, name.as_bytes()),
     }
 }
 
@@ -193,6 +240,9 @@ pub(crate) fn read_reply(input: &mut impl Read) -> io::Result<Option<Reply>> {
         Some((CONTROL, payload)) => Some(Reply::Control(
             serde_json::from_slice(&payload).map_err(io::Error::other)?,
         )),
+        Some((SWITCH, payload)) => Some(Reply::Switch(
+            String::from_utf8_lossy(&payload).into_owned(),
+        )),
         Some((tag, _)) => return Err(io::Error::other(format!("no reply is tagged {tag}"))),
     })
 }
@@ -205,7 +255,12 @@ mod tests {
     #[test]
     fn requests_and_replies_survive_the_wire() {
         let requests = [
-            Request::Attach { cols: 80, rows: 24 },
+            Request::Attach {
+                cols: 80,
+                rows: 24,
+                read_only: false,
+                caps: crate::caps::Caps::default(),
+            },
             Request::Event(Event::Key(KeyEvent::new(
                 KeyCode::Char('c'),
                 KeyModifiers::CONTROL,

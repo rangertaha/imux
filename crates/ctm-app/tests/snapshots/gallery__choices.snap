@@ -2,8 +2,8 @@
 source: crates/ctm-app/tests/gallery.rs
 expression: drawn(name)
 ---
-≡  1  -- NORMAL -- ws 1 split h › choices 1 › part 1            panes 1
-≡ choices ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓
+:::  1  -- NORMAL -- ws 1 split h › choices 1 › part 1          panes 1
+::: choices ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓
 [x] Reuters                                                            ┃
 [ ] AP                                                                 ┃
 [ ] Bloomberg                                                          ┃

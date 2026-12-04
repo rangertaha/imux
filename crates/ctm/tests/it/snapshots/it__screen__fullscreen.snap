@@ -1,10 +1,9 @@
 ---
 source: crates/ctm/tests/it/screen.rs
-assertion_line: 14
 expression: terminal.backend()
 ---
-"≡  1  -- NORMAL -- ws 1 split h › Table 2                               panes 2 "
-"≡ Table ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓"
+":::  1  -- NORMAL -- ws 1 split h › Table 2                             panes 2 "
+"::: Table ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓"
 "Table 2                                                                        ┃"
 "                                                                               ┃"
 "                                                                               ┃"

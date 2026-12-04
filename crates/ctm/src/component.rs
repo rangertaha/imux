@@ -202,6 +202,12 @@ pub trait ChooserSource<A: App = NoApp> {
     /// [`Outcome::Handled`] when nothing more.
     fn pick(&mut self, ids: Vec<String>) -> Outcome<A>;
 
+    /// Whether, where it picks several, Enter with none ticked picks the
+    /// row it is on (rather than none).
+    fn row_when_none_ticked(&self) -> bool {
+        false
+    }
+
     /// Ctrl+a: what adding `text` comes to (a new entity named by it):
     /// [`Outcome::Handled`] by default, nothing more.
     fn create(&mut self, text: &str) -> Outcome<A> {
@@ -339,6 +345,13 @@ pub trait Component<A: App = NoApp> {
     fn act(&mut self, act: &Act, pane: &mut PaneCtx<'_>) -> Outcome<A> {
         let _ = (act, pane);
         Outcome::Ignored
+    }
+
+    /// What it reports of itself to a host's list of panes (a terminal:
+    /// its program, whether it is busy, when it last wrote). None by
+    /// default.
+    fn report(&self) -> Option<serde_json::Value> {
+        None
     }
 
     /// What it says about itself (its rows, whether it is live, a

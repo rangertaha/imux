@@ -228,7 +228,7 @@ impl<A: App> Manager<A> {
                 continue;
             }
             // Its status bar, on its last line, when it shows: what it
-            // says, the keys likely next, its menu's `≡`.
+            // says, the keys likely next, its menu's `:::`.
             let shows = inner.height > 2
                 && self
                     .panes
@@ -367,7 +367,7 @@ impl<A: App> Manager<A> {
             };
             // The menu's mark before it all, at the corner.
             let title = if self.shows.menu {
-                format!(" {title}")
+                format!("   {title}")
             } else {
                 title
             };
@@ -386,13 +386,13 @@ impl<A: App> Manager<A> {
         inner
     }
 
-    /// Pane `placed`'s menu, a `≡` on its top-left corner (`:set menu
+    /// Pane `placed`'s menu, a `:::` on its top-left corner (`:set menu
     /// off` hides it): the focused one's in the accent, the others' muted.
     fn draw_menu_mark(&mut self, placed: &Placed, focused: bool, theme: &Theme, buf: &mut Buffer) {
-        if !self.shows.menu || placed.area.width <= 4 {
+        if !self.shows.menu || placed.area.width <= 6 {
             return;
         }
-        let at = Rect::new(placed.area.x, placed.area.y, 1, 1);
+        let at = Rect::new(placed.area.x, placed.area.y, MENU_WIDTH, 1);
         let style = if focused {
             Theme::chip(theme.focused)
         } else {
@@ -626,9 +626,13 @@ impl<A: App> Manager<A> {
                 (true, false, false) => Theme::chip(theme.muted),
                 (false, ..) => band,
             };
-            buf.set_style(area, style);
-            let label = fit(&label, usize::from(area.width));
-            crate::text::put(buf, area.x, area.y, label, usize::from(area.width), style);
+            if tabs.cards {
+                card_edge(buf, area, &label, has_focus, theme);
+            } else {
+                buf.set_style(area, style);
+                let label = fit(&label, usize::from(area.width));
+                crate::text::put(buf, area.x, area.y, label, usize::from(area.width), style);
+            }
         }
         // A column's rows below its tabs: the shown tab's, so the wheel
         // there steps the tabs and a click keeps the one shown.
@@ -771,8 +775,24 @@ impl<A: App> Manager<A> {
     }
 }
 
-/// The mark of a pane's menu, at its top-left corner.
-const MENU_MARK: &str = "≡";
+/// A card's top edge in `area`: its corners, its name `label`, its line;
+/// in the accent when it holds the focus.
+fn card_edge(buf: &mut Buffer, area: Rect, label: &str, focused: bool, theme: &Theme) {
+    let edge = if focused {
+        Theme::coloured(theme.focused)
+    } else {
+        theme.dim()
+    };
+    let inside = usize::from(area.width.saturating_sub(2));
+    let line = format!("┌{}┐", "─".repeat(inside));
+    crate::text::put(buf, area.x, area.y, &line, usize::from(area.width), edge);
+    let room = usize::from(area.width.saturating_sub(4));
+    crate::text::put(buf, area.x + 2, area.y, fit(label, room), room, edge);
+}
+
+/// The mark of a pane's menu, at its top-left corner, and its width.
+const MENU_MARK: &str = ":::";
+pub(crate) const MENU_WIDTH: u16 = 3;
 
 /// Whether `symbol` is a box-drawing line of any kind (double, rounded
 /// too).

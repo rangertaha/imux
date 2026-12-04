@@ -133,16 +133,20 @@ pub enum Layout {
     TabbedV,
     /// One child at a time, under a stack of titles.
     Stacking,
+    /// A deck of cards: one child open, the titles of those before it
+    /// stacked above it and of those after it below, in their order.
+    Cards,
 }
 
 impl Layout {
     /// Every layout, in the order the settings cycle through them.
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 6] = [
         Self::SplitH,
         Self::SplitV,
         Self::TabbedH,
         Self::TabbedV,
         Self::Stacking,
+        Self::Cards,
     ];
 
     /// The axis its children run along: tabs run left to right as a
@@ -151,7 +155,7 @@ impl Layout {
     pub const fn axis(self) -> Axis {
         match self {
             Self::SplitH | Self::TabbedH => Axis::Horizontal,
-            Self::SplitV | Self::TabbedV | Self::Stacking => Axis::Vertical,
+            Self::SplitV | Self::TabbedV | Self::Stacking | Self::Cards => Axis::Vertical,
         }
     }
 
@@ -179,6 +183,7 @@ impl Layout {
             Self::TabbedH => "tabbed",
             Self::TabbedV => "tabbed v",
             Self::Stacking => "stacking",
+            Self::Cards => "cards",
         }
     }
 
@@ -190,6 +195,7 @@ impl Layout {
             Self::TabbedH => Some("tabbed"),
             Self::TabbedV => Some("tabbed-v"),
             Self::Stacking => Some("stacking"),
+            Self::Cards => Some("cards"),
             Self::SplitH | Self::SplitV => None,
         }
     }
@@ -203,6 +209,7 @@ impl Layout {
             Self::TabbedH => "tabbed",
             Self::TabbedV => "tabbed vertical",
             Self::Stacking => "stacking",
+            Self::Cards => "stacked cards",
         }
     }
 }

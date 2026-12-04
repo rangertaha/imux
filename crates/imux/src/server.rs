@@ -9,7 +9,6 @@
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::io::{self, Write};
-use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -27,6 +26,7 @@ use crate::proto::{self, Control, Info, Reply, Request};
 use crate::script::{self, Action};
 use crate::shell::{self, Shell, TermEvent};
 use crate::term::{self, Spawn, Terminal as TermPane};
+use crate::transport::{Listener, Stream};
 
 /// The slowest the loop looks for work (the clock, a stale pane).
 const SLOW: Duration = Duration::from_millis(250);
@@ -40,6 +40,16 @@ const BACKLOG: usize = 512;
 /// The host commands imux answers: words the command line hands over.
 const DETACH: &str = "detach";
 const KILL_SESSION: &str = "kill-session";
+const RELOAD: &str = "reload";
+const RENAME: &str = "rename-session";
+const SESSIONS: &str = "sessions";
+const SWITCH: &str = "switch";
+const NEW_SESSION: &str = "new-session";
+const POPUP: &str = "popup";
+const FIND: &str = "find";
+const PANES: &str = "panes";
+const BRING: &str = "bring";
+const REVEAL: &str = "reveal";
 
 /// What a session starts with.
 pub(crate) struct Options {
@@ -59,6 +69,10 @@ pub(crate) struct Options {
     pub(crate) saved: Option<PathBuf>,
     /// Start afresh: a saved layout is forgotten, not restored.
     pub(crate) fresh: bool,
+    /// Reads the config again (`reload`): the defaults and the file.
+    pub(crate) reload: Box<dyn Fn() -> Result<Config, String>>,
+    /// The config file, watched: it is read again when it changes.
+    pub(crate) watch: Option<PathBuf>,
 }
 
 /// The components a session opens: terminals, and the scripts' panes.
@@ -81,6 +95,16 @@ impl Components for Parts {
         let mut commands = vec![
             DETACH.to_owned(),
             KILL_SESSION.to_owned(),
+            RELOAD.to_owned(),
+            RENAME.to_owned(),
+            SESSIONS.to_owned(),
+            SWITCH.to_owned(),
+            NEW_SESSION.to_owned(),
+            POPUP.to_owned(),
+            FIND.to_owned(),
+            PANES.to_owned(),
+            BRING.to_owned(),
+            REVEAL.to_owned(),
             script::BIND.to_owned(),
         ];
         commands.extend(script::commands());
@@ -136,6 +160,8 @@ enum Msg {
         id: u64,
         cols: u16,
         rows: u16,
+        read_only: bool,
+        caps: crate::caps::Caps,
         replies: mpsc::SyncSender<Reply>,
     },
     /// A client's terminal sent an event.
@@ -153,6 +179,63 @@ enum Msg {
     },
     /// A pane's program wrote.
     Data,
+}
+
+/// The running sessions, to choose one to switch to; typing a name no
+/// session has starts one.
+struct Sessions {
+    dir: PathBuf,
+    current: String,
+}
+
+impl ctm::ChooserSource for Sessions {
+    fn title(&self) -> String {
+        "Sessions".to_owned()
+    }
+
+    fn rows(&mut self, text: &str) -> Vec<ctm::Choice> {
+        crate::paths::sessions(&self.dir)
+            .into_iter()
+            .filter(|name| name.contains(text))
+            .filter_map(|name| {
+                // Not this session's own: its server is the one asking.
+                if name == self.current {
+                    return Some(ctm::Choice {
+                        id: name.clone(),
+                        label: name,
+                        note: "this one".to_owned(),
+                        ticked: false,
+                    });
+                }
+                let info = crate::client::info(&crate::paths::socket(&self.dir, &name)).ok()?;
+                let attached = if info.clients > 0 {
+                    format!(", {} attached", info.clients)
+                } else {
+                    String::new()
+                };
+                Some(ctm::Choice {
+                    id: name.clone(),
+                    label: name,
+                    note: format!("{} panes{attached}", info.panes),
+                    ticked: false,
+                })
+            })
+            .collect()
+    }
+
+    fn pick(&mut self, ids: Vec<String>) -> ctm::Outcome {
+        ids.first().map_or(ctm::Outcome::Handled, |name| {
+            ctm::Outcome::Host(format!("{SWITCH} {name}"))
+        })
+    }
+
+    fn can_create(&self) -> bool {
+        true
+    }
+
+    fn create(&mut self, text: &str) -> ctm::Outcome {
+        ctm::Outcome::Host(format!("{NEW_SESSION} {}", text.trim()))
+    }
 }
 
 /// Where a client's terminal writes: the bytes of a frame, taken after.
@@ -184,6 +267,10 @@ struct Client {
     sink: Sink,
     /// What draws for it, at the session's size.
     terminal: Terminal<CrosstermBackend<Sink>>,
+    /// It only watches: its keys do nothing but detach.
+    read_only: bool,
+    /// What its terminal can show: each frame is made to fit.
+    caps: crate::caps::Caps,
 }
 
 impl Client {
@@ -224,6 +311,16 @@ struct Session {
     /// Whether the saved layout outlives the session: it was stopped
     /// (a signal, the machine going down), not ended.
     keep: bool,
+    /// Its socket: renamed with the session.
+    socket: PathBuf,
+    /// What its terminals share: the environment they start with.
+    shell: Arc<Shell>,
+    /// Reads the config again.
+    reload: Box<dyn Fn() -> Result<Config, String>>,
+    /// The config lines the scripts added as the session started.
+    script_config: Vec<String>,
+    /// The config file watched, and when it last changed.
+    watch: Option<(PathBuf, Option<SystemTime>)>,
 }
 
 impl Session {
@@ -254,7 +351,14 @@ impl Session {
             });
     }
 
-    fn attach(&mut self, id: u64, cols: u16, rows: u16, replies: mpsc::SyncSender<Reply>) {
+    fn attach(
+        &mut self,
+        id: u64,
+        (cols, rows): (u16, u16),
+        read_only: bool,
+        caps: crate::caps::Caps,
+        replies: mpsc::SyncSender<Reply>,
+    ) {
         let sink = Sink::default();
         let area = Rect::new(0, 0, cols.max(1), rows.max(1));
         let Ok(terminal) = Client::terminal(&sink, area) else {
@@ -267,6 +371,8 @@ impl Session {
                 replies,
                 sink,
                 terminal,
+                read_only,
+                caps,
             },
         );
         // A newcomer gets its first frame whole even when the size stays.
@@ -295,6 +401,19 @@ impl Session {
                 return;
             }
             Event::Key(key) if key.kind == KeyEventKind::Release => return,
+            _ if self.clients.get(&id).is_some_and(|client| client.read_only) => {
+                // A watcher's `q`, Escape or `$mod+Shift+d` lets it go.
+                if let Event::Key(key) = event
+                    && (matches!(
+                        key.code,
+                        ratatui::crossterm::event::KeyCode::Char('q' | 'd' | 'D')
+                            | ratatui::crossterm::event::KeyCode::Esc
+                    ))
+                {
+                    self.detach(id, "detached");
+                }
+                return;
+            }
             Event::Key(key) => ctm::Event::Key(key),
             Event::Mouse(mouse) => ctm::Event::Mouse(mouse),
             Event::Paste(text) => ctm::Event::Paste(text),
@@ -334,8 +453,302 @@ impl Session {
                 }
             }
             KILL_SESSION => self.ending = Some("the session was killed".to_owned()),
-            _ => {}
+            RELOAD => {
+                let said = match self.reload() {
+                    Ok(()) => "the config was read again".to_owned(),
+                    Err(why) => why,
+                };
+                self.manager.say(said);
+            }
+            FIND => {
+                let finder = crate::find::Finder::new(self.findings());
+                self.manager.choose(Box::new(finder));
+            }
+            SESSIONS => {
+                let dir = self.dir();
+                self.manager.choose(Box::new(Sessions {
+                    dir,
+                    current: self.name.clone(),
+                }));
+            }
+            line => {
+                let (word, rest) = line.split_once(' ').unwrap_or((line, ""));
+                let rest = rest.trim();
+                let said = match word {
+                    RENAME => self
+                        .rename(rest)
+                        .map(|()| format!("the session is {} now", self.name)),
+                    SWITCH => self.switch(by, rest),
+                    REVEAL => self.reveal(rest).map(|()| String::new()),
+                    PANES => {
+                        let list = crate::status::Panes::new(self.rows(), rest == BRING);
+                        self.manager.choose(Box::new(list));
+                        Ok(String::new())
+                    }
+                    BRING => self.bring(rest),
+                    NEW_SESSION => self
+                        .new_session(rest)
+                        .and_then(|name| self.switch(by, &name)),
+                    POPUP => {
+                        let command = if rest.is_empty() {
+                            Vec::new()
+                        } else {
+                            crate::shell::script(rest)
+                        };
+                        self.popup(command, None).map(|_| String::new())
+                    }
+                    _ => return,
+                };
+                match said {
+                    Ok(said) if said.is_empty() => {}
+                    Ok(said) | Err(said) => self.manager.say(said),
+                }
+            }
         }
+    }
+
+    /// What the finder searches: the panes, each terminal's output, and
+    /// the shell's history.
+    fn findings(&self) -> Vec<crate::find::Entry> {
+        use crate::find::{Entry, Found};
+        let panes = self.manager.tree().panes();
+        let mut entries: Vec<Entry> = panes
+            .iter()
+            .map(|&id| {
+                let title = self.manager.pane_title(id).unwrap_or_default();
+                Entry {
+                    found: Found::Pane(id.get()),
+                    text: title,
+                    note: format!(
+                        "pane {} · workspace {}",
+                        id.get(),
+                        self.manager.tree().workspace_of(id).unwrap_or(0)
+                    ),
+                }
+            })
+            .collect();
+        for &id in &panes {
+            if let Some(text) = self.manager.pane_text(id, usize::MAX) {
+                let title = self.manager.pane_title(id).unwrap_or_default();
+                entries.extend(crate::find::output(id.get(), &title, &text));
+            }
+        }
+        entries.extend(crate::find::history());
+        entries
+    }
+
+    /// Shows pane `number` (`reveal 3`): focused, on its workspace; with
+    /// a line of its output after (`reveal 3 error: …`), floating in the
+    /// middle of the screen in copy mode on that line, until copy mode
+    /// is left.
+    fn reveal(&mut self, rest: &str) -> Result<(), String> {
+        let (number, line) = rest.split_once(' ').unwrap_or((rest, ""));
+        let number: u32 = number
+            .parse()
+            .map_err(|_| format!("reveal: {number} is no pane number"))?;
+        let id = self.pane(Some(number))?;
+        self.manager.focus_pane(id);
+        if line.is_empty() {
+            return Ok(());
+        }
+        let float = self.manager.tree().float(id).is_none();
+        if float {
+            self.command("floating toggle")?;
+        }
+        let flag = if float { "-f " } else { "" };
+        self.in_pane(id, &format!("reveal {flag}{line}")).map(drop)
+    }
+
+    /// Every pane as the list of panes shows it.
+    fn rows(&self) -> Vec<crate::status::Row> {
+        let tree = self.manager.tree();
+        let focused = tree.focused();
+        tree.panes()
+            .into_iter()
+            .map(|id| crate::status::Row {
+                pane: id.get(),
+                title: self.manager.pane_title(id).unwrap_or_default(),
+                workspace: tree.workspace_of(id).unwrap_or(0),
+                focused: Some(id) == focused,
+                shown: self.manager.pane_shown(id),
+                report: self.manager.pane_report(id),
+            })
+            .collect()
+    }
+
+    /// Brings panes (`bring 3 5`) to the focused one as a deck of cards.
+    fn bring(&mut self, numbers: &str) -> Result<String, String> {
+        let panes = numbers
+            .split_whitespace()
+            .map(|number| {
+                let n = number
+                    .parse()
+                    .map_err(|_| format!("bring: {number} is no pane number"))?;
+                self.pane(Some(n))
+            })
+            .collect::<Result<Vec<_>, String>>()?;
+        if self.manager.bring(&panes) {
+            Ok(String::new())
+        } else {
+            Err("bring: nothing to bring here (focus a tiled pane)".to_owned())
+        }
+    }
+
+    /// The folder the session's socket is in, with every other's.
+    fn dir(&self) -> PathBuf {
+        self.socket
+            .parent()
+            .map(Path::to_path_buf)
+            .unwrap_or_default()
+    }
+
+    /// Sends client `by` (every client, when none) to session `to`.
+    fn switch(&mut self, by: Option<u64>, to: &str) -> Result<String, String> {
+        if to == self.name {
+            return Ok(String::new());
+        }
+        if !crate::paths::valid_name(to) || !crate::paths::socket(&self.dir(), to).exists() {
+            return Err(format!("no session {to}"));
+        }
+        let ids: Vec<u64> = match by {
+            Some(id) => vec![id],
+            None => self.clients.keys().copied().collect(),
+        };
+        for id in ids {
+            if let Some(client) = self.clients.remove(&id) {
+                let _ = client.send(Reply::Switch(to.to_owned()));
+                script::emit("detach", &self.clients.len().to_string());
+            }
+        }
+        self.fit();
+        Ok(String::new())
+    }
+
+    /// Starts session `name` (the first free number when empty), detached:
+    /// its name.
+    fn new_session(&self, name: &str) -> Result<String, String> {
+        let exe = std::env::current_exe().map_err(|err| format!("imux's own path: {err}"))?;
+        let mut command = std::process::Command::new(exe);
+        command.args(["new", "-d"]);
+        if !name.is_empty() {
+            command.args(["-s", name]);
+        }
+        let before = crate::paths::sessions(&self.dir());
+        let done = command
+            .env("IMUX_DIR", self.dir())
+            .env_remove("IMUX")
+            .stdin(std::process::Stdio::null())
+            .output()
+            .map_err(|err| format!("new-session: {err}"))?;
+        if !done.status.success() {
+            return Err(String::from_utf8_lossy(&done.stderr).trim().to_owned());
+        }
+        if !name.is_empty() {
+            return Ok(name.to_owned());
+        }
+        crate::paths::sessions(&self.dir())
+            .into_iter()
+            .find(|name| !before.contains(name))
+            .ok_or_else(|| "the new session is not to be found".to_owned())
+    }
+
+    /// Opens a terminal running `command` floating over the tiling: its
+    /// pane.
+    fn popup(&mut self, command: Vec<String>, cwd: Option<String>) -> Result<ctm::PaneId, String> {
+        let spawn = Spawn {
+            command,
+            cwd: cwd.map(PathBuf::from),
+        };
+        let id = self
+            .manager
+            .open_saved(term::NAME, &spawn.to_saved())
+            .ok_or_else(|| "the terminal did not open".to_owned())?;
+        self.manager.focus_pane(id);
+        self.command("floating toggle")?;
+        Ok(id)
+    }
+
+    /// Reads the config again: keys, theme and workspace names change.
+    fn reload(&mut self) -> Result<(), String> {
+        let mut config = (self.reload)()?;
+        for line in &self.script_config {
+            let _ = config.extend(line);
+        }
+        self.manager.set_config(config);
+        Ok(())
+    }
+
+    /// Reads the config again if its file changed since it was last read.
+    fn watch(&mut self) {
+        let Some((path, seen)) = &mut self.watch else {
+            return;
+        };
+        let now = std::fs::metadata(&*path)
+            .and_then(|meta| meta.modified())
+            .ok();
+        if now == *seen {
+            return;
+        }
+        *seen = now;
+        let said = match self.reload() {
+            Ok(()) => "the config changed: read again".to_owned(),
+            Err(why) => why,
+        };
+        self.manager.say(said);
+    }
+
+    /// Renames the session to `to`: its socket, log and saved layout
+    /// move, and the programs it starts from now are told the new name.
+    fn rename(&mut self, to: &str) -> Result<(), String> {
+        if !crate::paths::valid_name(to) {
+            return Err(format!(
+                "{to:?} names no session: letters, digits, '-', '_' and '.'"
+            ));
+        }
+        if to == self.name {
+            return Ok(());
+        }
+        let dir = self
+            .socket
+            .parent()
+            .map(Path::to_path_buf)
+            .unwrap_or_default();
+        let socket = crate::paths::socket(&dir, to);
+        if socket.exists() {
+            return Err(format!("there is a session {to} already"));
+        }
+        std::fs::rename(&self.socket, &socket).map_err(|err| format!("rename: {err}"))?;
+        let _ = std::fs::rename(
+            crate::paths::log(&dir, &self.name),
+            crate::paths::log(&dir, to),
+        );
+        if let Some(saved) = &self.saved {
+            let moved = saved
+                .parent()
+                .map(|state| crate::paths::saved(state, to))
+                .unwrap_or_default();
+            let _ = std::fs::remove_file(saved);
+            self.saved = Some(moved);
+            self.last_saved.clear();
+        }
+        {
+            let mut env = self
+                .shell
+                .env
+                .write()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            for (key, value) in env.iter_mut() {
+                match key.as_str() {
+                    "IMUX" => *value = socket.display().to_string(),
+                    "IMUX_SESSION" => to.clone_into(value),
+                    _ => {}
+                }
+            }
+        }
+        self.socket = socket;
+        to.clone_into(&mut self.name);
+        script::emit("rename", to);
+        Ok(())
     }
 
     /// Runs `line` on ctm's command line for a script or a program.
@@ -381,6 +794,8 @@ impl Session {
                             "title": self.manager.pane_title(id),
                             "kind": self.manager.pane_component(id),
                             "focused": Some(id) == focused,
+                            "shown": self.manager.pane_shown(id),
+                            "status": self.manager.pane_report(id),
                         })
                     })
                     .collect();
@@ -427,6 +842,40 @@ impl Session {
                 self.manager.focus_pane(id);
                 self.command("kill")?;
                 Ok(json!({ "pane": pane }))
+            }
+            Control::Pane { pane, line } => {
+                let id = self.pane(pane)?;
+                self.in_pane(id, &line)?;
+                let said = self.manager.message().map(str::to_owned);
+                Ok(json!({ "pane": id.get(), "said": said }))
+            }
+            Control::Popup { command, cwd } => {
+                let id = self.popup(command, cwd)?;
+                Ok(json!({ "pane": id.get() }))
+            }
+            Control::Streams { pane } => {
+                let id = self.pane(pane)?;
+                let terminal = self
+                    .manager
+                    .pane_report(id)
+                    .and_then(|report| report["terminal"].as_u64())
+                    .ok_or_else(|| format!("pane {id} is not a terminal"))?;
+                let open: Vec<serde_json::Value> = self
+                    .shell
+                    .streams
+                    .names(terminal)
+                    .into_iter()
+                    .map(|(name, readers)| json!({ "stream": name, "readers": readers }))
+                    .collect();
+                Ok(json!({ "pane": id.get(), "terminal": terminal, "open": open }))
+            }
+            Control::Reload => {
+                self.reload()?;
+                Ok(json!({ "said": "the config was read again" }))
+            }
+            Control::Rename(to) => {
+                self.rename(&to)?;
+                Ok(json!({ "session": self.name }))
             }
         }
     }
@@ -487,8 +936,10 @@ impl Session {
                 id,
                 cols,
                 rows,
+                read_only,
+                caps,
                 replies,
-            } => self.attach(id, cols, rows, replies),
+            } => self.attach(id, (cols, rows), read_only, caps, replies),
             Msg::Event { id, event } => self.event(id, event),
             Msg::Gone { id } => {
                 if self.clients.remove(&id).is_some() {
@@ -594,7 +1045,12 @@ impl Session {
         let manager = &mut self.manager;
         let mut behind = Vec::new();
         for (id, client) in &mut self.clients {
-            if client.terminal.draw(|frame| manager.view(frame)).is_err() {
+            let caps = client.caps;
+            let drawn = client.terminal.draw(|frame| {
+                manager.view(frame);
+                caps.fit(frame.buffer_mut());
+            });
+            if drawn.is_err() {
                 behind.push(*id);
                 continue;
             }
@@ -611,30 +1067,54 @@ impl Session {
 
 /// Serves connection `stream` as client `id`: its replies written on a
 /// thread of their own, its requests read here and handed to the loop.
-fn serve(id: u64, stream: UnixStream, msgs: &mpsc::Sender<Msg>) {
-    let Ok(mut writer) = stream.try_clone() else {
+fn serve(id: u64, stream: Stream, msgs: &mpsc::Sender<Msg>, shell: &Shared) {
+    let mut reader = stream;
+    // A stream's connection is the stream's from its first request on.
+    let first = match proto::read_request(&mut reader) {
+        Ok(Some(Request::Stream { pane, name })) => {
+            connect_stream(reader, pane, &name, msgs, shell);
+            return;
+        }
+        Ok(Some(first)) => first,
+        Ok(None) | Err(_) => return,
+    };
+    let Ok(mut writer) = reader.try_clone() else {
         return;
     };
     let (replies, outbox) = mpsc::sync_channel::<Reply>(BACKLOG);
     std::thread::spawn(move || {
         for reply in outbox {
-            let last = matches!(reply, Reply::Exit(_) | Reply::Info(_) | Reply::Control(_));
+            let last = matches!(
+                reply,
+                Reply::Exit(_) | Reply::Info(_) | Reply::Control(_) | Reply::Switch(_)
+            );
             if proto::send_reply(&mut writer, &reply).is_err() || last {
                 break;
             }
         }
         let _ = writer.shutdown(std::net::Shutdown::Both);
     });
-    let mut reader = stream;
     let mut attached = false;
+    let mut first = Some(first);
     loop {
-        let msg = match proto::read_request(&mut reader) {
-            Ok(Some(Request::Attach { cols, rows })) if !attached => {
+        let request = match first.take() {
+            Some(first) => Ok(Some(first)),
+            None => proto::read_request(&mut reader),
+        };
+        let msg = match request {
+            Ok(Some(Request::Attach {
+                cols,
+                rows,
+                read_only,
+                caps,
+            })) if !attached => {
                 attached = true;
                 Msg::Attach {
                     id,
                     cols,
                     rows,
+                    read_only,
+                    caps,
                     replies: replies.clone(),
                 }
             }
@@ -659,18 +1139,120 @@ fn serve(id: u64, stream: UnixStream, msgs: &mpsc::Sender<Msg>) {
     }
 }
 
+/// The session's side of its terminals, once it is made: what a
+/// stream's connection reads and writes through.
+type Shared = Arc<std::sync::OnceLock<Arc<Shell>>>;
+
+/// Serves a connection to pane `pane`'s stream `name`: the terminal found
+/// by the loop, the answer sent, then bytes each way.
+fn connect_stream(
+    stream: Stream,
+    pane: Option<u32>,
+    name: &str,
+    msgs: &mpsc::Sender<Msg>,
+    shell: &Shared,
+) {
+    use std::io::Read as _;
+    let (replies, answer) = mpsc::sync_channel(1);
+    let asked = msgs.send(Msg::Control {
+        control: Control::Streams { pane },
+        replies,
+    });
+    let found = match (asked, answer.recv_timeout(Duration::from_secs(10))) {
+        (Ok(()), Ok(Reply::Control(found))) => found,
+        _ => Err("the session did not answer".to_owned()),
+    };
+    let found = found.and_then(|found| {
+        let terminal = found["terminal"]
+            .as_u64()
+            .ok_or_else(|| "no terminal".to_owned())?;
+        Ok((found["pane"].clone(), terminal))
+    });
+    let Ok(mut writer) = stream.try_clone() else {
+        return;
+    };
+    let (pane, terminal) = match (found, shell.get()) {
+        (Ok(found), Some(_)) => found,
+        (Err(why), _) => {
+            let _ = proto::send_reply(&mut writer, &Reply::Control(Err(why)));
+            return;
+        }
+        (_, None) => return,
+    };
+    let Some(shell) = shell.get().map(Arc::clone) else {
+        return;
+    };
+    let hello = serde_json::json!({ "pane": pane, "terminal": terminal, "stream": name });
+    if proto::send_reply(&mut writer, &Reply::Control(Ok(hello))).is_err() {
+        return;
+    }
+    let streams = &shell.streams;
+    // Every stream but `input` is read: its bytes sent as they come.
+    let reading = (name != crate::streams::INPUT).then(|| {
+        let (conn, chunks) = streams.subscribe(terminal, name);
+        let mut writer = writer;
+        std::thread::spawn(move || {
+            for chunk in chunks {
+                if writer
+                    .write_all(&chunk)
+                    .and_then(|()| writer.flush())
+                    .is_err()
+                {
+                    break;
+                }
+            }
+            let _ = writer.shutdown(std::net::Shutdown::Both);
+        });
+        conn
+    });
+    let mut reader = stream;
+    let mut buf = vec![0; 16 * 1024];
+    loop {
+        let n = match reader.read(&mut buf) {
+            Ok(0) | Err(_) => break,
+            Ok(n) => n,
+        };
+        match name {
+            crate::streams::INPUT => {
+                if !streams.input(terminal, &buf[..n]) {
+                    break;
+                }
+            }
+            // What the program writes, and what happens: not written to.
+            crate::streams::OUTPUT | crate::streams::EVENTS => {}
+            _ => streams.publish(terminal, name, &buf[..n], reading),
+        }
+        if !streams.has(terminal) {
+            break;
+        }
+    }
+    if let Some(conn) = reading {
+        streams.unsubscribe(terminal, name, conn);
+    }
+    let _ = reader.shutdown(std::net::Shutdown::Both);
+}
+
 /// Takes connections on `listener`, each served on a thread of its own.
-fn accept(listener: UnixListener, msgs: mpsc::Sender<Msg>) {
+fn accept(listener: Listener, msgs: mpsc::Sender<Msg>, shell: Shared) {
     std::thread::spawn(move || {
         let mut next = 0;
-        for stream in listener.incoming() {
-            let Ok(stream) = stream else {
-                continue;
+        loop {
+            let stream = match listener.accept() {
+                Ok(stream) => stream,
+                Err(err) => {
+                    // A connection that failed, or a wrong secret: the
+                    // next, after a breath should listening itself fail.
+                    if err.kind() != io::ErrorKind::Other {
+                        std::thread::sleep(Duration::from_millis(10));
+                    }
+                    continue;
+                }
             };
             next += 1;
             let id = next;
             let msgs = msgs.clone();
-            std::thread::spawn(move || serve(id, stream, &msgs));
+            let shell = Arc::clone(&shell);
+            std::thread::spawn(move || serve(id, stream, &msgs, &shell));
         }
     });
 }
@@ -691,17 +1273,8 @@ impl Drop for Bound {
 
 /// Binds `socket`: an old socket nobody answers on is taken over; one a
 /// live session answers on is an error.
-pub(crate) fn bind(socket: &Path) -> io::Result<UnixListener> {
-    if socket.exists() {
-        if UnixStream::connect(socket).is_ok() {
-            return Err(io::Error::new(
-                io::ErrorKind::AddrInUse,
-                "a session of that name is running",
-            ));
-        }
-        std::fs::remove_file(socket)?;
-    }
-    UnixListener::bind(socket)
+pub(crate) fn bind(socket: &Path) -> io::Result<Listener> {
+    crate::transport::bind(socket)
 }
 
 /// Makes the session: its scripts run, ctm made over their config, and
@@ -741,11 +1314,18 @@ fn start(options: Options, waker: Waker) -> io::Result<(Session, Arc<Shell>)> {
     };
     // The scripts run before ctm is made: their config lines are its.
     let mut config = options.config;
-    for line in script::start(&options.name, &options.scripts, restoring.is_some()) {
-        if let Err(err) = config.extend(&line) {
+    let script_config = script::start(&options.name, &options.scripts, restoring.is_some());
+    for line in &script_config {
+        if let Err(err) = config.extend(line) {
             eprintln!("imux: a script's config {line:?}: {err:?}");
         }
     }
+    let watch = options.watch.map(|path| {
+        let seen = std::fs::metadata(&path)
+            .and_then(|meta| meta.modified())
+            .ok();
+        (path, seen)
+    });
     let parts = Parts {
         shell: Arc::clone(&shell),
     };
@@ -762,6 +1342,11 @@ fn start(options: Options, waker: Waker) -> io::Result<(Session, Arc<Shell>)> {
         saved: options.saved,
         last_saved: String::new(),
         keep: false,
+        socket: options.socket,
+        shell: Arc::clone(&shell),
+        reload: options.reload,
+        script_config,
+        watch,
     };
     if let Some(state) = restoring {
         let panes = state.panes.len();
@@ -800,13 +1385,14 @@ fn open_first(session: &mut Session, first: &Spawn) -> io::Result<()> {
 
 /// Runs the session until it ends: its last pane closed, `exit`, `imux
 /// kill`, or a signal to end.
-pub(crate) fn run(options: Options, listener: UnixListener) -> io::Result<()> {
-    let _bound = Bound(options.socket.clone());
+pub(crate) fn run(options: Options, listener: Listener) -> io::Result<()> {
+    let mut bound = Bound(options.socket.clone());
     let stop = Arc::new(AtomicBool::new(false));
     for signal in [signal_hook::consts::SIGTERM, signal_hook::consts::SIGINT] {
         signal_hook::flag::register(signal, Arc::clone(&stop))?;
     }
     // A hang-up is not the session's: it outlives terminals.
+    #[cfg(unix)]
     signal_hook::flag::register(
         signal_hook::consts::SIGHUP,
         Arc::new(AtomicBool::new(false)),
@@ -820,9 +1406,11 @@ pub(crate) fn run(options: Options, listener: UnixListener) -> io::Result<()> {
             let _ = msgs.send(Msg::Data);
         });
     }
-    accept(listener, msgs);
+    let shared: Shared = Arc::default();
+    accept(listener, msgs, Arc::clone(&shared));
 
     let (mut session, shell) = start(options, waker)?;
+    let _ = shared.set(Arc::clone(&shell));
 
     let mut dirty = true;
     let mut drawn_at: Option<Instant> = None;
@@ -837,6 +1425,7 @@ pub(crate) fn run(options: Options, listener: UnixListener) -> io::Result<()> {
         if saved_at.elapsed() >= SAVE {
             saved_at = Instant::now();
             session.persist();
+            session.watch();
         }
         let clock = chrono::Local::now().format("%H:%M").to_string();
         if clock != minute {
@@ -888,6 +1477,8 @@ pub(crate) fn run(options: Options, listener: UnixListener) -> io::Result<()> {
         }
     }
     session.finish();
+    // Renamed, its socket moved: that is the one to take away.
+    bound.0.clone_from(&session.socket);
     let why = session
         .ending
         .take()

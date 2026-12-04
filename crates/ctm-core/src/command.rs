@@ -140,10 +140,10 @@ pub enum Command {
     /// `cmdline [text]`: starts typing a command on the global command
     /// line, `text` (and a space) typed already: `cmdline layout save`.
     CommandLine(String),
-    /// `menu`: opens the focused pane's menu (as a click on its `≡`).
+    /// `menu`: opens the focused pane's menu (as a click on its `:::`).
     Menu,
     /// `menu workspace`: opens the workspace menu (as a click on the bar's
-    /// `≡`).
+    /// `:::`).
     WorkspaceMenu,
     /// `close workspace`: closes every pane of the workspace showing.
     CloseWorkspace,
@@ -257,6 +257,7 @@ fn parse(words: &[&str]) -> Option<Command> {
         }
         ["layout", "tabbed", "v"] => Command::Layout(LayoutArg::Set(Layout::TabbedV)),
         ["layout", "stacking"] => Command::Layout(LayoutArg::Set(Layout::Stacking)),
+        ["layout", "cards"] => Command::Layout(LayoutArg::Set(Layout::Cards)),
         ["kill"] => Command::Kill,
         ["resize", "even"] => Command::ResizeEven,
         [
@@ -356,6 +357,7 @@ impl fmt::Display for Command {
                     Layout::TabbedH => "tabbed",
                     Layout::TabbedV => "tabbed v",
                     Layout::Stacking => "stacking",
+                    Layout::Cards => "cards",
                 };
                 write!(f, "layout {word}")
             }

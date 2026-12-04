@@ -1,9 +1,8 @@
 ---
 source: crates/ctm/tests/it/screen.rs
-assertion_line: 14
 expression: terminal.backend()
 ---
-"≡  1  -- COMMAND --                                                     panes 0 "
+":::  1  -- COMMAND --                                                   panes 0 "
 "                                                                                "
 "                                                                                "
 "  ┌ Picker ──────────────────────────────────────────────────────────────────┐  "

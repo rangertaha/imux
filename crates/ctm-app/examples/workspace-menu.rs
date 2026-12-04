@@ -1,4 +1,4 @@
-//! The workspace menu: the `≡` at the bar's left.
+//! The workspace menu: the `:::` at the bar's left.
 //!
 //! A click on it, or `Space W`, opens it: each workspace to go to, New,
 //! Rename, Close (on the command line, Enter to confirm), Save layout,
@@ -24,7 +24,7 @@ fn main() {
     let mut demo = Demo::new(
         registry,
         "",
-        "workspace menu: click ≡ (top left) or Space W · :q quits",
+        "workspace menu: click ::: (top left) or Space W · :q quits",
     );
     demo.command("open desk");
     demo.command("rename workspace to desk");
