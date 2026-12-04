@@ -1,0 +1,26 @@
+[package]
+name = "imux-agents"
+description = "AI agents in imux panes: spawned in worktrees, watched, answered, their results collected; for people and for other agents (MCP)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[[bin]]
+name = "imux-agents"
+path = "src/main.rs"
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+clap.workspace = true
+imux-kernel.workspace = true
+# The fleet inventory: tasks and agents on other servers.
+imux-fleet = { path = "../imux-fleet" }
+# The agents' settings.
+toml = "1"
+
+[lints]
+workspace = true

@@ -1,0 +1,716 @@
+//! A fleet: the machines imux reaches, named and tagged: servers over
+//! SSH, Kubernetes pods (`kubectl exec`), Docker containers (`docker
+//! exec`).
+//!
+//! The inventory (`~/.config/imux/fleet.toml`):
+//!
+//! ```toml
+//! [node.web1]
+//! ssh = "deploy@web1.example.com"   # what `ssh` takes: user@host, an alias
+//! tags = ["web", "prod"]
+//!
+//! [node.api]
+//! kube = { pod = "api-0", context = "prod", namespace = "web", container = "app" }
+//! tags = ["k8s"]
+//!
+//! [node.dev]
+//! docker = "dev-db"                 # a container's name
+//!
+//! # Nodes found, not written: each Host of ~/.ssh/config (no patterns);
+//! # the running pods a selector finds, as prod/POD; running containers,
+//! # as docker/NAME. A node written above wins over one found.
+//! [source.ssh]
+//! tags = ["ssh"]
+//! [source.kube.prod]
+//! context = "prod"
+//! namespace = "web"
+//! selector = "app=api"
+//! container = "app"
+//! [source.docker]
+//! filter = "label=env=dev"
+//! ```
+//!
+//! A selector names nodes: `web1`, `web1,db1`, `tag:web`, `tag:web+prod`
+//! (every tag), `all`.
+
+use std::collections::BTreeMap;
+
+use serde::Deserialize;
+
+/// A Kubernetes pod.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Kube {
+    /// The pod.
+    pub pod: String,
+    /// The kubeconfig context [default: the current one].
+    #[serde(default)]
+    pub context: Option<String>,
+    /// Its namespace [default: the context's].
+    #[serde(default)]
+    pub namespace: Option<String>,
+    /// The container [default: the pod's first].
+    #[serde(default)]
+    pub container: Option<String>,
+}
+
+/// A machine: one of `ssh`, `kube`, `docker` says how it is reached.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Node {
+    /// What `ssh` takes to reach it.
+    #[serde(default)]
+    pub ssh: Option<String>,
+    /// The pod it is.
+    #[serde(default)]
+    pub kube: Option<Kube>,
+    /// The container it is, by name.
+    #[serde(default)]
+    pub docker: Option<String>,
+    /// Its tags.
+    #[serde(default)]
+    pub tags: Vec<String>,
+    /// More options for the program reaching it (`-p 2222`, `-J
+    /// bastion` for ssh; `-u root` for docker).
+    #[serde(default)]
+    pub options: Vec<String>,
+}
+
+impl Node {
+    /// How it is reached: `ssh`, `kube` or `docker`, and where.
+    #[must_use]
+    pub fn via(&self) -> (&'static str, String) {
+        if let Some(kube) = &self.kube {
+            let mut at = kube.pod.clone();
+            if let Some(namespace) = &kube.namespace {
+                at = format!("{namespace}/{at}");
+            }
+            if let Some(context) = &kube.context {
+                at = format!("{context}:{at}");
+            }
+            ("kube", at)
+        } else if let Some(docker) = &self.docker {
+            ("docker", docker.clone())
+        } else {
+            ("ssh", self.ssh.clone().unwrap_or_default())
+        }
+    }
+}
+
+/// `~/.ssh/config`'s hosts as nodes.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SshSource {
+    /// The config read [default: `~/.ssh/config`].
+    #[serde(default)]
+    pub config: Option<String>,
+    /// Tags each node gets [default: `ssh`].
+    #[serde(default)]
+    pub tags: Option<Vec<String>>,
+}
+
+/// A namespace's running pods as nodes.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct KubeSource {
+    /// The kubeconfig context [default: the current one].
+    #[serde(default)]
+    pub context: Option<String>,
+    /// The namespace [default: the context's].
+    #[serde(default)]
+    pub namespace: Option<String>,
+    /// A label selector (`app=api`).
+    #[serde(default)]
+    pub selector: Option<String>,
+    /// The container each pod's node reaches [default: the pod's first].
+    #[serde(default)]
+    pub container: Option<String>,
+    /// Tags each pod gets, with `kube` and the source's name.
+    #[serde(default)]
+    pub tags: Vec<String>,
+}
+
+/// Running Docker containers as nodes.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DockerSource {
+    /// What `docker ps --filter` takes (`label=env=dev`).
+    #[serde(default)]
+    pub filter: Option<String>,
+    /// Tags each container gets, with `docker`.
+    #[serde(default)]
+    pub tags: Vec<String>,
+}
+
+/// A program printing nodes, a JSON object a line: `{"node": "web1",
+/// "ssh": "10.0.0.5", "tags": ["aws"]}` (or `kube`, `docker` as in the
+/// inventory): a cloud's inventory, a script of your own.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CommandSource {
+    /// The program and its arguments.
+    pub command: Vec<String>,
+    /// Tags each node gets, with the source's name.
+    #[serde(default)]
+    pub tags: Vec<String>,
+}
+
+/// A line a command source printed.
+#[derive(Debug, Deserialize)]
+struct Printed {
+    node: String,
+    #[serde(flatten)]
+    rest: Node,
+}
+
+/// Where nodes are found.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Sources {
+    /// `~/.ssh/config`'s hosts.
+    #[serde(default)]
+    pub ssh: Option<SshSource>,
+    /// Pods, by the source's name (its nodes' prefix).
+    #[serde(default)]
+    pub kube: BTreeMap<String, KubeSource>,
+    /// Running containers.
+    #[serde(default)]
+    pub docker: Option<DockerSource>,
+    /// Programs printing nodes, by the source's name.
+    #[serde(default)]
+    pub command: BTreeMap<String, CommandSource>,
+}
+
+/// The fleet.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Fleet {
+    /// The nodes, by name.
+    #[serde(default, rename = "node")]
+    pub nodes: BTreeMap<String, Node>,
+    /// Where more are found.
+    #[serde(default, rename = "source")]
+    pub sources: Sources,
+}
+
+/// Runs a program (its words) and gives what it printed.
+pub type Runner<'a> = &'a dyn Fn(&[String]) -> Result<String, String>;
+
+impl Fleet {
+    /// Reads an inventory written in TOML.
+    pub fn read(text: &str) -> Result<Self, String> {
+        let fleet: Self = toml::from_str(text).map_err(|err| err.to_string())?;
+        for (name, node) in &fleet.nodes {
+            let ways = [
+                node.ssh.as_ref().is_some_and(|ssh| !ssh.trim().is_empty()),
+                node.kube.is_some(),
+                node.docker.is_some(),
+            ];
+            match ways.iter().filter(|&&way| way).count() {
+                0 => return Err(format!("node {name}: no ssh, kube or docker")),
+                1 => {}
+                _ => return Err(format!("node {name}: one of ssh, kube, docker")),
+            }
+        }
+        Ok(fleet)
+    }
+
+    /// Adds the nodes the sources find: `ssh_config` is the SSH config's
+    /// text (when there is one), `run` runs `kubectl` and `docker`. A
+    /// node of the same name already there is kept. What a source could
+    /// not do is told, not failed on.
+    pub fn find(&mut self, ssh_config: Option<&str>, run: Runner<'_>) -> Vec<String> {
+        let mut found: Vec<(String, Node)> = Vec::new();
+        let mut said = Vec::new();
+        if let (Some(source), Some(config)) = (&self.sources.ssh, ssh_config) {
+            let tags = source
+                .tags
+                .clone()
+                .unwrap_or_else(|| vec!["ssh".to_owned()]);
+            for host in ssh_hosts(config) {
+                found.push((
+                    host.clone(),
+                    Node {
+                        ssh: Some(host),
+                        tags: tags.clone(),
+                        ..Node::default()
+                    },
+                ));
+            }
+        }
+        for (name, source) in &self.sources.kube {
+            let mut words = vec!["kubectl".to_owned()];
+            push_flag(&mut words, "--context", source.context.as_ref());
+            push_flag(&mut words, "-n", source.namespace.as_ref());
+            words.extend(["get".into(), "pods".into()]);
+            push_flag(&mut words, "-l", source.selector.as_ref());
+            words.extend([
+                "--field-selector=status.phase=Running".into(),
+                "-o".into(),
+                "jsonpath={range .items[*]}{.metadata.name}{\"\\n\"}{end}".into(),
+            ]);
+            match run(&words) {
+                Ok(pods) => {
+                    for pod in pods.lines().map(str::trim).filter(|pod| !pod.is_empty()) {
+                        let mut tags = vec!["kube".to_owned(), name.clone()];
+                        tags.extend(source.tags.iter().cloned());
+                        found.push((
+                            format!("{name}/{pod}"),
+                            Node {
+                                kube: Some(Kube {
+                                    pod: pod.to_owned(),
+                                    context: source.context.clone(),
+                                    namespace: source.namespace.clone(),
+                                    container: source.container.clone(),
+                                }),
+                                tags,
+                                ..Node::default()
+                            },
+                        ));
+                    }
+                }
+                Err(err) => said.push(format!("source kube.{name}: {err}")),
+            }
+        }
+        if let Some(source) = &self.sources.docker {
+            let mut words: Vec<String> = ["docker", "ps", "--format", "{{.Names}}"]
+                .map(str::to_owned)
+                .to_vec();
+            push_flag(&mut words, "--filter", source.filter.as_ref());
+            match run(&words) {
+                Ok(names) => {
+                    for container in names.lines().map(str::trim).filter(|n| !n.is_empty()) {
+                        let mut tags = vec!["docker".to_owned()];
+                        tags.extend(source.tags.iter().cloned());
+                        found.push((
+                            format!("docker/{container}"),
+                            Node {
+                                docker: Some(container.to_owned()),
+                                tags,
+                                ..Node::default()
+                            },
+                        ));
+                    }
+                }
+                Err(err) => said.push(format!("source docker: {err}")),
+            }
+        }
+        for (name, source) in &self.sources.command {
+            match run(&source.command) {
+                Ok(printed) => {
+                    for line in printed.lines().filter(|line| !line.trim().is_empty()) {
+                        match serde_json::from_str::<Printed>(line) {
+                            Ok(Printed { node: id, mut rest }) => {
+                                rest.tags.push(name.clone());
+                                rest.tags.extend(source.tags.iter().cloned());
+                                found.push((id, rest));
+                            }
+                            Err(err) => said.push(format!("source command.{name}: {err}: {line}")),
+                        }
+                    }
+                }
+                Err(err) => said.push(format!("source command.{name}: {err}")),
+            }
+        }
+        for (name, node) in found {
+            self.nodes.entry(name).or_insert(node);
+        }
+        said
+    }
+
+    /// The nodes `selector` names, in order: names (`a,b`), tags
+    /// (`tag:web`, `tag:web+prod` for every tag), or `all`.
+    pub fn select(&self, selector: &str) -> Result<Vec<String>, String> {
+        let selector = selector.trim();
+        if selector == "all" {
+            return Ok(self.nodes.keys().cloned().collect());
+        }
+        if let Some(tags) = selector.strip_prefix("tag:") {
+            let tags: Vec<&str> = tags.split('+').collect();
+            let found: Vec<String> = self
+                .nodes
+                .iter()
+                .filter(|(_, node)| {
+                    tags.iter()
+                        .all(|tag| node.tags.iter().any(|has| has == tag))
+                })
+                .map(|(name, _)| name.clone())
+                .collect();
+            if found.is_empty() {
+                return Err(format!("no node is tagged {}", tags.join(" and ")));
+            }
+            return Ok(found);
+        }
+        selector
+            .split(',')
+            .map(str::trim)
+            .filter(|name| !name.is_empty())
+            .map(|name| {
+                if self.nodes.contains_key(name) {
+                    Ok(name.to_owned())
+                } else {
+                    Err(format!("no node {name}"))
+                }
+            })
+            .collect()
+    }
+
+    /// The command reaching node `name`: with a terminal (`tty`) for a
+    /// shell or a program that draws, `command` (a shell line) run there;
+    /// a login shell when none.
+    pub fn reach(
+        &self,
+        name: &str,
+        command: Option<&str>,
+        tty: bool,
+    ) -> Result<Vec<String>, String> {
+        let node = self
+            .nodes
+            .get(name)
+            .ok_or_else(|| format!("no node {name}"))?;
+        // In a pod or a container: the line by its shell; a login shell
+        // (bash when there is one) when none.
+        let shell_line = || {
+            vec![
+                "sh".to_owned(),
+                "-c".to_owned(),
+                command.map_or_else(
+                    || "command -v bash >/dev/null && exec bash -l || exec sh -l".to_owned(),
+                    str::to_owned,
+                ),
+            ]
+        };
+        let interactive = if tty { "-it" } else { "-i" }.to_owned();
+        if let Some(kube) = &node.kube {
+            let mut words = vec!["kubectl".to_owned()];
+            push_flag(&mut words, "--context", kube.context.as_ref());
+            push_flag(&mut words, "-n", kube.namespace.as_ref());
+            words.extend(["exec".to_owned(), interactive, kube.pod.clone()]);
+            push_flag(&mut words, "-c", kube.container.as_ref());
+            words.extend(node.options.iter().cloned());
+            words.push("--".to_owned());
+            words.extend(shell_line());
+            return Ok(words);
+        }
+        if let Some(container) = &node.docker {
+            let mut words = vec!["docker".to_owned(), "exec".to_owned(), interactive];
+            words.extend(node.options.iter().cloned());
+            words.push(container.clone());
+            words.extend(shell_line());
+            return Ok(words);
+        }
+        let mut ssh = vec!["ssh".to_owned()];
+        if tty {
+            ssh.push("-t".to_owned());
+        }
+        ssh.extend(node.options.iter().cloned());
+        ssh.push(node.ssh.clone().unwrap_or_default());
+        if let Some(command) = command {
+            ssh.push(command.to_owned());
+        }
+        Ok(ssh)
+    }
+
+    /// `words` run on node `name` in folder `cwd` (when given), with a
+    /// terminal: the command a pane runs.
+    pub fn remote(
+        &self,
+        name: &str,
+        words: &[String],
+        cwd: Option<&str>,
+    ) -> Result<Vec<String>, String> {
+        let mut line = words
+            .iter()
+            .map(|word| quote(word))
+            .collect::<Vec<_>>()
+            .join(" ");
+        if let Some(cwd) = cwd {
+            line = format!("cd {} && {line}", quote(cwd));
+        }
+        self.reach(name, Some(&line), true)
+    }
+}
+
+fn push_flag(words: &mut Vec<String>, flag: &str, value: Option<&String>) {
+    if let Some(value) = value {
+        words.push(flag.to_owned());
+        words.push(value.clone());
+    }
+}
+
+/// The hosts an SSH config names: each `Host` alias that is not a
+/// pattern (`*`, `?`, `!`).
+#[must_use]
+pub fn ssh_hosts(config: &str) -> Vec<String> {
+    let mut hosts = Vec::new();
+    for line in config.lines() {
+        let line = line.trim();
+        let mut words = line.split_whitespace();
+        let Some(key) = words.next() else { continue };
+        let words: Vec<&str> = if let Some(rest) = key.strip_prefix("Host=") {
+            std::iter::once(rest).chain(words).collect()
+        } else if key.eq_ignore_ascii_case("host") {
+            words.collect()
+        } else {
+            continue;
+        };
+        for host in words {
+            let host = host.trim_matches('"');
+            if !host.is_empty()
+                && !host.contains(['*', '?', '!'])
+                && !hosts.iter().any(|known| known == host)
+            {
+                hosts.push(host.to_owned());
+            }
+        }
+    }
+    hosts
+}
+
+/// Runs `words` and gives what they printed: an error with what they
+/// said on stderr when they failed.
+pub fn run_program(words: &[String]) -> Result<String, String> {
+    let (program, args) = words.split_first().ok_or("nothing to run")?;
+    // `~/bin/inventory`: in the home folder.
+    let path = match (program.strip_prefix("~/"), std::env::var_os("HOME")) {
+        (Some(rest), Some(home)) => std::path::PathBuf::from(home).join(rest),
+        _ => std::path::PathBuf::from(program),
+    };
+    let out = std::process::Command::new(path)
+        .args(args)
+        .stdin(std::process::Stdio::null())
+        .output()
+        .map_err(|err| format!("{program}: {err}"))?;
+    if out.status.success() {
+        Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+    } else {
+        Err(format!(
+            "{program}: {}",
+            String::from_utf8_lossy(&out.stderr).trim()
+        ))
+    }
+}
+
+/// The SSH config's text, where the source says or `~/.ssh/config`.
+fn ssh_config(fleet: &Fleet) -> Option<String> {
+    let source = fleet.sources.ssh.as_ref()?;
+    let path = match &source.config {
+        Some(path) => match path.strip_prefix("~/") {
+            Some(rest) => std::path::PathBuf::from(std::env::var_os("HOME")?).join(rest),
+            None => std::path::PathBuf::from(path),
+        },
+        None => std::path::PathBuf::from(std::env::var_os("HOME")?).join(".ssh/config"),
+    };
+    std::fs::read_to_string(path).ok()
+}
+
+/// The inventory at `path`, its sources' nodes found, and what they could
+/// not do; an empty fleet when there is no inventory.
+pub fn load(path: Option<&std::path::Path>) -> Result<(Fleet, Vec<String>), String> {
+    let Some(path) = path.filter(|path| path.is_file()) else {
+        return Ok((Fleet::default(), Vec::new()));
+    };
+    let mut fleet = std::fs::read_to_string(path)
+        .map_err(|err| format!("{}: {err}", path.display()))
+        .and_then(|text| Fleet::read(&text).map_err(|err| format!("{}: {err}", path.display())))?;
+    let config = ssh_config(&fleet);
+    let said = fleet.find(config.as_deref(), &run_program);
+    Ok((fleet, said))
+}
+
+/// The inventory's usual place: `$XDG_CONFIG_HOME/imux/fleet.toml`.
+#[must_use]
+pub fn default_path() -> Option<std::path::PathBuf> {
+    std::env::var_os("XDG_CONFIG_HOME")
+        .map(std::path::PathBuf::from)
+        .or_else(|| {
+            std::env::var_os("HOME").map(|home| std::path::PathBuf::from(home).join(".config"))
+        })
+        .map(|config| config.join("imux/fleet.toml"))
+}
+
+/// The fleet's inventory at its usual place, its sources' nodes found: an
+/// empty fleet when there is none.
+pub fn load_default() -> Result<Fleet, String> {
+    load(default_path().as_deref()).map(|(fleet, _)| fleet)
+}
+
+/// Quotes `word` for a POSIX shell: as it is when it needs nothing.
+#[must_use]
+pub fn quote(word: &str) -> String {
+    if !word.is_empty()
+        && word
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || "-_./=:,@%+".contains(c))
+    {
+        return word.to_owned();
+    }
+    format!("'{}'", word.replace('\'', "'\\''"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const FLEET: &str = r#"
+        [node.web1]
+        ssh = "deploy@web1"
+        tags = ["web", "prod"]
+        [node.web2]
+        ssh = "web2"
+        tags = ["web", "staging"]
+        options = ["-p", "2222"]
+        [node.db1]
+        ssh = "db1"
+        tags = ["db", "prod"]
+        [node.api]
+        kube = { pod = "api-0", context = "prod", namespace = "web", container = "app" }
+        [node.dev]
+        docker = "dev-db"
+        options = ["-u", "postgres"]
+    "#;
+
+    fn fleet() -> Fleet {
+        Fleet::read(FLEET).unwrap_or_default()
+    }
+
+    fn words(text: &[&str]) -> Vec<String> {
+        text.iter().map(|&word| word.to_owned()).collect()
+    }
+
+    #[test]
+    fn selectors_name_nodes_by_name_tag_or_all() {
+        let fleet = fleet();
+        assert_eq!(
+            fleet.select("tag:web"),
+            Ok(vec!["web1".to_owned(), "web2".to_owned()])
+        );
+        assert_eq!(fleet.select("tag:web+prod"), Ok(vec!["web1".to_owned()]));
+        assert_eq!(
+            fleet.select("db1, web2"),
+            Ok(vec!["db1".to_owned(), "web2".to_owned()])
+        );
+        assert_eq!(fleet.select("all").map(|all| all.len()), Ok(5));
+        assert!(fleet.select("tag:nope").is_err());
+        assert!(fleet.select("web9").is_err());
+    }
+
+    #[test]
+    fn nodes_are_reached_over_ssh_kubectl_or_docker() {
+        let fleet = fleet();
+        assert_eq!(
+            fleet.reach("web2", Some("uptime"), false),
+            Ok(words(&["ssh", "-p", "2222", "web2", "uptime"]))
+        );
+        assert_eq!(
+            fleet.reach("web1", None, true),
+            Ok(words(&["ssh", "-t", "deploy@web1"]))
+        );
+        assert_eq!(
+            fleet.reach("api", Some("uptime"), true),
+            Ok(words(&[
+                "kubectl",
+                "--context",
+                "prod",
+                "-n",
+                "web",
+                "exec",
+                "-it",
+                "api-0",
+                "-c",
+                "app",
+                "--",
+                "sh",
+                "-c",
+                "uptime"
+            ]))
+        );
+        assert_eq!(
+            fleet.reach("dev", Some("psql"), false),
+            Ok(words(&[
+                "docker", "exec", "-i", "-u", "postgres", "dev-db", "sh", "-c", "psql"
+            ]))
+        );
+        assert_eq!(
+            fleet.nodes["api"].via(),
+            ("kube", "prod:web/api-0".to_owned())
+        );
+        assert!(Fleet::read("[node.x]\nssh = \"\"").is_err());
+        assert!(
+            Fleet::read("[node.x]\nssh = \"a\"\ndocker = \"b\"").is_err(),
+            "one way"
+        );
+        assert!(
+            Fleet::read("[node.x]\nhost = \"a\"").is_err(),
+            "unknown fields"
+        );
+    }
+
+    #[test]
+    fn sources_find_hosts_pods_and_containers() {
+        let mut fleet = Fleet::read(
+            r#"
+            [node.bastion]
+            ssh = "admin@bastion"
+            tags = ["mine"]
+            [source.ssh]
+            [source.kube.prod]
+            namespace = "web"
+            selector = "app=api"
+            [source.docker]
+            [source.command.aws]
+            command = ["inventory"]
+            tags = ["cloud"]
+            "#,
+        )
+        .unwrap_or_default();
+        let config =
+            "Host bastion\n  User x\nHost build1 build2\nHost *.internal\nHost !no\nhost lower\n";
+        let run = |words: &[String]| -> Result<String, String> {
+            match words[0].as_str() {
+                "kubectl" => {
+                    assert!(words.contains(&"app=api".to_owned()), "{words:?}");
+                    Ok("api-0\napi-1\n".to_owned())
+                }
+                "inventory" => Ok(concat!(
+                    r#"{"node": "ec2-a", "ssh": "ec2-user@10.0.0.5", "tags": ["eu"]}"#,
+                    "\nnot json\n",
+                )
+                .to_owned()),
+                _ => Err("docker: not running".to_owned()),
+            }
+        };
+        let said = fleet.find(Some(config), &run);
+        assert_eq!(said.len(), 2, "{said:?}");
+        assert_eq!(said[0], "source docker: docker: not running");
+        assert!(said[1].starts_with("source command.aws: "), "{said:?}");
+        assert_eq!(
+            fleet.nodes.keys().collect::<Vec<_>>(),
+            [
+                "bastion",
+                "build1",
+                "build2",
+                "ec2-a",
+                "lower",
+                "prod/api-0",
+                "prod/api-1"
+            ]
+        );
+        assert_eq!(fleet.nodes["ec2-a"].tags, ["eu", "aws", "cloud"]);
+        assert_eq!(
+            fleet.reach("ec2-a", Some("uptime"), false),
+            Ok(words(&["ssh", "ec2-user@10.0.0.5", "uptime"]))
+        );
+        assert_eq!(fleet.nodes["bastion"].tags, ["mine"], "written wins");
+        assert_eq!(fleet.nodes["build1"].tags, ["ssh"]);
+        assert_eq!(fleet.nodes["prod/api-1"].tags, ["kube", "prod"]);
+        assert_eq!(fleet.select("tag:kube").map(|nodes| nodes.len()), Ok(2));
+    }
+
+    #[test]
+    fn words_are_quoted_for_a_shell() {
+        assert_eq!(quote("work"), "work");
+        assert_eq!(quote("it's here"), "'it'\\''s here'");
+        assert_eq!(quote(""), "''");
+    }
+}

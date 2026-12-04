@@ -171,6 +171,7 @@ pub(crate) fn control_of(method: &str, params: &Value) -> Result<Control, String
         "session.rename" => Control::Rename(needs(text("name"), "name")?),
         "session.reload" => Control::Reload,
         "kernel.services" => Control::Services,
+        "session.metrics" => Control::Metrics,
         _ => {
             return Err(match crate::api::reserved(method) {
                 Some(what) => format!("{method}: no {what} extension is running"),

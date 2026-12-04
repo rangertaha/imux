@@ -301,6 +301,185 @@ command = ["imux-dag", "--serve"]
 role = "operator"
 ```
 
+## Fleet: imux-fleet
+
+`imux-fleet` (`crates/imux-fleet`) brings machines into panes: servers
+over SSH (your keys, your `~/.ssh/config`), Kubernetes pods through
+`kubectl exec`, Docker containers through `docker exec`. A node's shell,
+a command across tagged nodes as a deck of held panes with their exit
+codes summed up, a node's own imux session attached (use cases U3, U5,
+U8).
+
+```toml
+# ~/.config/imux/fleet.toml
+[node.web1]
+ssh = "deploy@web1.example.com"
+tags = ["web", "prod"]
+[node.db1]
+ssh = "db1"                 # a Host in ~/.ssh/config
+tags = ["db", "prod"]
+options = ["-J", "bastion"]
+[node.api]
+kube = { pod = "api-0", context = "prod", namespace = "web", container = "app" }
+[node.dev]
+docker = "dev-db"
+
+# Nodes found when the fleet loads (a node written above wins):
+[source.ssh]                # every Host in ~/.ssh/config, tagged ssh
+[source.kube.prod]          # running pods: prod/api-0, tagged kube, prod
+context = "prod"
+namespace = "web"
+selector = "app=api"
+[source.docker]             # running containers: docker/NAME, tagged docker
+filter = "label=env=dev"
+[source.command.aws]        # any program printing a node a line, as JSON:
+command = ["~/bin/ec2-nodes"]   # {"node": "web1", "ssh": "ec2-user@10.0.0.5", "tags": ["eu"]}
+
+# ~/.config/imux/extensions/fleet.toml
+command = ["imux-fleet"]
+role = "operator"
+```
+
+```console
+:fleet run tag:web uptime           # a pane a web node, as cards; bar: fleet run1: 3/3 ok
+:fleet run web1,db1 df -h
+:fleet open db1                     # a shell there
+:fleet attach web1 work             # web1's imux session work, in a pane
+$ imux call fleet.result '{"run":"run1"}'
+```
+
+Selectors: names (`web1,db1`), tags (`tag:web`, `tag:web+prod` for
+every tag), `all`: `:fleet run tag:kube+prod env | grep VERSION` asks
+every API pod at once. A command source makes any inventory a fleet, a
+cloud's for one:
+
+```sh
+#!/bin/sh
+# ~/bin/ec2-nodes: running EC2 instances, by their Name tag.
+aws ec2 describe-instances --filters Name=instance-state-name,Values=running \
+  --query 'Reservations[].Instances[].[Tags[?Key==`Name`]|[0].Value,PrivateIpAddress]' \
+  --output text |
+  awk '{ printf "{\"node\":\"%s\",\"ssh\":\"ec2-user@%s\",\"tags\":[\"ec2\"]}\n", $1, $2 }'
+```
+ `fleet.reload` finds the pods and containers
+again, and says what a source could not reach.
+
+Plans and agents reach the fleet too (use case U9): an `imux-dag` task
+with `node = "web1"` runs there (in its `cwd` there), and
+`agent.spawn` / `spawn_agent` with `"node": "web1"` starts the agent CLI
+on that server, so an orchestrating agent runs sub-agents across
+machines, every one in a pane you watch. (A task's `env` reaches the
+local `ssh`, not the server: set what the server needs in its command.) The methods are `fleet.nodes`, `fleet.open`,
+`fleet.attach`, `fleet.run`, `fleet.result`, `fleet.reload`; a finished
+run is published as `fleet.run.done`.
+
+## Agents: imux-agents
+
+`imux-agents` (`crates/imux-agents`) runs AI agent CLIs in panes, each in
+a git worktree of its own, for you to watch and for another agent to
+drive (use case U4). As an extension:
+
+```toml
+# ~/.config/imux/extensions/agents.toml
+command = ["imux-agents"]
+role = "operator"
+```
+
+It provides `agent.spawn`, `agent.list`, `agent.read`, `agent.answer`,
+`agent.stop`, `agent.result` and `agent.remove`, the MCP tools
+`spawn_agent`, `list_agents`, `read_agent`, `answer_agent`, `stop_agent`,
+`agent_result` and `remove_agent` (so Claude, through `imux mcp`, starts
+and runs its sub-agents in panes you watch), `:agent PROMPT` on the
+command line, a bar segment (`agents: 2 working, 1 NEED YOU`) and
+`agent.*` events. Each agent's screen says its state: working, waiting
+for an answer, waiting for a person (only you answer those: an
+orchestrator's answer is refused), done or failed. `agent.result` gives
+its output and its worktree's changes (status, stat, diff from where it
+began).
+
+```toml
+# ~/.config/imux/agents.toml (all optional)
+max_agents = 4          # at once
+time_budget = "30m"     # stopped past it
+worktrees = true        # $XDG_STATE_HOME/imux/worktrees/REPO/AGENT, branch imux/agent/AGENT
+
+[profile.claude]        # built in: claude, codex, aider, gemini
+command = ["claude", "{prompt}"]
+waiting = ["Do you want", "❯ 1."]
+
+[[auto]]                # answered without asking
+when = "Trust this folder"
+answer = "1"
+
+[[escalate]]            # for a person only (git push and rm -rf by default)
+when = "kubectl apply"
+```
+
+Token budgets are the agent CLI's own (`args = ["--max-turns", "20"]`);
+imux enforces time.
+
+## History: imux-store
+
+`imux-store` (`crates/imux-store`) keeps a session's history in an
+embedded SurrealDB (SurrealKV, at `$XDG_STATE_HOME/imux/db`): every event
+of plans, agents, the fleet, panes and clients (the history and audit
+log), each `imux-dag` run as a graph (its tasks, `needs` and `pipe`
+edges, each task's state and exit code), and an archive of what panes
+wrote, searchable: every plan task's and agent's pane, any pane asked for
+(`store.watch`), within a size cap (`--archive-mb 200`), the oldest
+dropped first; and the session's metrics samples, a week of them
+(`--metrics-days 7`).
+
+```toml
+# ~/.config/imux/extensions/store.toml
+command = ["imux-store"]
+role = "operator"
+```
+
+```console
+:history connection refused                 # where it was seen, on the command line
+$ imux call store.search '{"text":"FAIL"}'  # archived lines holding it
+$ imux call store.runs                      # the plans run, newest first
+$ imux call store.run '{"run":"release-1764…"}'   # a run's tasks, needs, pipes, states
+$ imux call store.events '{"topic":"agent."}'     # what agents did
+$ imux call store.metrics '{"since":"6h"}'       # the session's metrics over time
+$ imux call store.query '{"query":"SELECT * FROM dag_task WHERE state = \"failed\""}'
+```
+
+`store.query` (SurrealQL) needs an admin. SurrealDB is licensed under the
+Business Source License 1.1: `imux-store` carries its terms; imux's core
+and other programs do not link it.
+
+## Search by meaning: imux-search
+
+`imux-search` (`crates/imux-search`) finds what panes show by meaning,
+not only by their words: "the build failed with a type error" finds
+`error[E0308]: mismatched types`, "web server requests" finds an access
+log. It keeps vectors, never the text: each pane's screen and
+scrollback is cut into chunks where their content says (so a chunk stays
+the same as the scrollback moves), each kept in memory as its hash and
+embedding; a search reads the panes it found again and shows the lines
+as they are now. Output gone from a pane's scrollback, or a pane closed,
+is gone from the index. Only panes that wrote since are read again, every
+three seconds.
+
+Embeddings come from a small Model2Vec model run on the CPU
+(`minishlab/potion-base-8M` by default, fetched once into the Hugging
+Face cache; `--model DIR` for a local copy). `--model hash` needs no
+model: hashed words, lexical and offline. No output leaves the machine.
+
+```toml
+# ~/.config/imux/extensions/search.toml
+command = ["imux-search"]
+role = "operator"
+```
+
+```console
+:like the database is down                        # on the command line
+$ imux call search.semantic '{"text":"disk full","limit":5}'
+$ imux call search.status                         # model, panes, chunks
+```
+
 ## Streams
 
 Every terminal pane has named streams that programs outside connect to:
@@ -381,6 +560,27 @@ Idle, a session takes no CPU; 24 panes printing 100 lines a second each
 take 14% of a core, and the server answers a client in under 3 ms
 meanwhile. A pane's scrollback costs up to 32 bytes a cell (2000 lines of
 200 columns: 13 MB).
+
+### Metrics
+
+The server counts what it costs, always and cheaply: frames and the time
+each took to draw, how long input waits for the frame that shows it
+(p50, p95, max over the last 512), bytes read from programs and sent to
+clients, messages handled, its memory and CPU time, and each pane's
+bytes and parse time. `session.metrics` answers with them; every ten
+seconds they are published as `metrics.sample`, which `imux-store` keeps
+for a week.
+
+```console
+$ imux call session.metrics
+{"fps":31.2,"draw_us":{"count":512,"p50":180,"p95":610,"max":2400},
+ "input_to_frame_us":{"count":40,"p50":900,"p95":4100,"max":6200},
+ "bytes_in":5231200,"bytes_out":812000,"rss_kb":21400,"cpu_ms":1830,
+ "panes":[{"pane":1,"bytes_in":5230000,"parse_us":91000}, …], …}
+```
+
+The `metrics` command (debug builds) shows the finer debug book in a
+floating pane.
 
 ## Scripting (Rune)
 

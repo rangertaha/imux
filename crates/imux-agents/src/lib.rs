@@ -1,0 +1,371 @@
+//! AI agents in imux panes: what an agent is, how one is started, and
+//! what its screen says of it (working, waiting for an answer, waiting
+//! for a person, done).
+//!
+//! Settings (`~/.config/imux/agents.toml`, every field optional):
+//!
+//! ```toml
+//! max_agents = 4          # at once; a spawn past it is refused
+//! time_budget = "30m"     # an agent still running then is stopped
+//! worktrees = true        # each agent in a git worktree of its own
+//!
+//! [profile.claude]        # how to start a CLI and see it waiting
+//! command = ["claude", "{prompt}"]
+//! waiting = ["Do you want", "❯ 1."]
+//!
+//! [[auto]]                # answered without asking anyone
+//! when = "Do you want to make this edit"
+//! answer = "1"
+//!
+//! [[escalate]]            # never answered for a person: they decide
+//! when = "git push"
+//! ```
+
+use std::collections::BTreeMap;
+use std::time::Duration;
+
+use serde::Deserialize;
+
+/// How to start an agent CLI, and how its screen shows it waiting.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Profile {
+    /// The command, `{prompt}` replaced by the prompt.
+    pub command: Vec<String>,
+    /// Text on its screen's last lines when it waits for an answer.
+    #[serde(default)]
+    pub waiting: Vec<String>,
+}
+
+/// An answer given without asking anyone.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Auto {
+    /// Text on the screen's last lines.
+    pub when: String,
+    /// What is typed (Return after it).
+    pub answer: String,
+}
+
+/// What only a person may answer.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Escalate {
+    /// Text on the screen's last lines.
+    pub when: String,
+}
+
+/// The agents' settings.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Settings {
+    /// How many agents may run at once.
+    pub max_agents: usize,
+    /// How long an agent may run (`90s`, `30m`, `2h`); none, for ever.
+    pub time_budget: Option<String>,
+    /// Whether each agent works in a git worktree of its own.
+    pub worktrees: bool,
+    /// The CLIs, by name, over the built-in ones.
+    #[serde(rename = "profile")]
+    pub profiles: BTreeMap<String, Profile>,
+    /// Answers given without asking.
+    pub auto: Vec<Auto>,
+    /// What only a person answers.
+    pub escalate: Vec<Escalate>,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            max_agents: 4,
+            time_budget: None,
+            worktrees: true,
+            profiles: BTreeMap::new(),
+            auto: Vec::new(),
+            escalate: vec![
+                Escalate {
+                    when: "git push".to_owned(),
+                },
+                Escalate {
+                    when: "rm -rf".to_owned(),
+                },
+            ],
+        }
+    }
+}
+
+impl Settings {
+    /// Reads settings written in TOML.
+    pub fn read(text: &str) -> Result<Self, String> {
+        let settings: Self = toml::from_str(text).map_err(|err| err.to_string())?;
+        settings.budget()?;
+        Ok(settings)
+    }
+
+    /// The time budget, read.
+    pub fn budget(&self) -> Result<Option<Duration>, String> {
+        self.time_budget.as_deref().map(duration).transpose()
+    }
+
+    /// Profile `name`: the settings', else a built-in one.
+    #[must_use]
+    pub fn profile(&self, name: &str) -> Option<Profile> {
+        self.profiles.get(name).cloned().or_else(|| built_in(name))
+    }
+}
+
+/// The CLIs imux knows how to start and watch.
+#[must_use]
+pub fn built_in(name: &str) -> Option<Profile> {
+    let profile = |command: &[&str], waiting: &[&str]| Profile {
+        command: command.iter().map(|&word| word.to_owned()).collect(),
+        waiting: waiting.iter().map(|&word| word.to_owned()).collect(),
+    };
+    Some(match name {
+        "claude" => profile(
+            &["claude", "{prompt}"],
+            &[
+                "Do you want",
+                "❯ 1.",
+                "(y/n)",
+                "Esc to cancel",
+                "Press Enter",
+            ],
+        ),
+        "codex" => profile(&["codex", "{prompt}"], &["Allow", "(y/n)", "approve", "▌"]),
+        "aider" => profile(&["aider", "--message", "{prompt}"], &["(Y)es/(N)o", "> "]),
+        "gemini" => profile(&["gemini", "-i", "{prompt}"], &["Allow", "(y/n)", "Apply"]),
+        _ => return None,
+    })
+}
+
+/// `90s`, `30m`, `2h` or seconds, as a duration.
+pub fn duration(text: &str) -> Result<Duration, String> {
+    let text = text.trim();
+    let (number, unit) = text
+        .find(|c: char| !c.is_ascii_digit())
+        .map_or((text, "s"), |at| text.split_at(at));
+    let n: u64 = number
+        .parse()
+        .map_err(|_| format!("{text:?} is no duration (90s, 30m, 2h)"))?;
+    Ok(Duration::from_secs(match unit {
+        "s" => n,
+        "m" => n * 60,
+        "h" => n * 3600,
+        _ => return Err(format!("{text:?} is no duration (90s, 30m, 2h)")),
+    }))
+}
+
+/// The command starting `profile` with `prompt`.
+#[must_use]
+pub fn command(profile: &Profile, prompt: &str) -> Vec<String> {
+    profile
+        .command
+        .iter()
+        .map(|word| word.replace("{prompt}", prompt))
+        .filter(|word| !word.is_empty())
+        .collect()
+}
+
+/// Where an agent is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum State {
+    /// Writing, or thinking.
+    Working,
+    /// Waiting for an answer: the orchestrator may give one.
+    Waiting,
+    /// Waiting on something only a person may answer.
+    NeedsPerson,
+    /// Its program ended well.
+    Done,
+    /// Its program ended badly, or was stopped.
+    Failed,
+}
+
+impl State {
+    /// Its name, as messages say it.
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Working => "working",
+            Self::Waiting => "waiting",
+            Self::NeedsPerson => "needs-person",
+            Self::Done => "done",
+            Self::Failed => "failed",
+        }
+    }
+}
+
+/// How an agent's program ended: its exit code, when known.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Exit(pub Option<u32>);
+
+/// What a look at an agent's screen finds.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Look {
+    /// Its state.
+    pub state: State,
+    /// An answer to give it now, by the settings.
+    pub answer: Option<String>,
+    /// What on its screen decided it.
+    pub because: Option<String>,
+}
+
+/// How long an agent quiet with a waiting prompt on its screen must have
+/// been quiet before it is taken to be waiting.
+pub const QUIET: Duration = Duration::from_millis(1500);
+
+/// What `screen` (an agent's screen as text), quiet for `quiet`, its
+/// program's end `exit` (when it ended), says of it.
+#[must_use]
+pub fn look(
+    settings: &Settings,
+    profile: &Profile,
+    screen: &str,
+    quiet: Duration,
+    exit: Option<Exit>,
+) -> Look {
+    if let Some(Exit(code)) = exit {
+        let state = if code == Some(0) {
+            State::Done
+        } else {
+            State::Failed
+        };
+        return Look {
+            state,
+            answer: None,
+            because: None,
+        };
+    }
+    // The last lines say what it waits for.
+    let tail: Vec<&str> = screen
+        .lines()
+        .rev()
+        .filter(|line| !line.trim().is_empty())
+        .take(8)
+        .collect();
+    let shows = |text: &str| tail.iter().any(|line| line.contains(text));
+    let working = Look {
+        state: State::Working,
+        answer: None,
+        because: None,
+    };
+    if quiet < QUIET {
+        return working;
+    }
+    if let Some(escalate) = settings
+        .escalate
+        .iter()
+        .find(|escalate| shows(&escalate.when))
+    {
+        return Look {
+            state: State::NeedsPerson,
+            answer: None,
+            because: Some(escalate.when.clone()),
+        };
+    }
+    if let Some(auto) = settings.auto.iter().find(|auto| shows(&auto.when)) {
+        return Look {
+            state: State::Waiting,
+            answer: Some(auto.answer.clone()),
+            because: Some(auto.when.clone()),
+        };
+    }
+    if let Some(waiting) = profile.waiting.iter().find(|waiting| shows(waiting)) {
+        return Look {
+            state: State::Waiting,
+            answer: None,
+            because: Some(waiting.clone()),
+        };
+    }
+    // No profile word: a question or a prompt on the last line.
+    let last = tail.first().map_or("", |line| line.trim_end());
+    if last.ends_with('?') || last.ends_with("(y/n)") || last.ends_with("> ") || last.ends_with('>')
+    {
+        return Look {
+            state: State::Waiting,
+            answer: None,
+            because: Some(last.to_owned()),
+        };
+    }
+    working
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn claude() -> Profile {
+        built_in("claude").unwrap_or(Profile {
+            command: Vec::new(),
+            waiting: Vec::new(),
+        })
+    }
+
+    #[test]
+    fn settings_read_with_defaults_and_profiles() {
+        let settings = Settings::read(
+            "max_agents = 2\ntime_budget = \"30m\"\n[profile.mine]\ncommand = [\"my-agent\", \"--task\", \"{prompt}\"]\nwaiting = [\"ready>\"]\n[[auto]]\nwhen = \"Trust this folder\"\nanswer = \"1\"\n",
+        );
+        let Ok(settings) = settings else {
+            panic!("the settings read");
+        };
+        assert_eq!(settings.max_agents, 2);
+        assert_eq!(settings.budget(), Ok(Some(Duration::from_mins(30))));
+        assert!(settings.worktrees, "the default");
+        assert_eq!(settings.escalate.len(), 2, "git push and rm -rf by default");
+        let mine = settings.profile("mine").unwrap_or_else(claude);
+        assert_eq!(
+            command(&mine, "fix the bug"),
+            ["my-agent", "--task", "fix the bug"]
+        );
+        assert!(settings.profile("claude").is_some(), "built in");
+        assert!(settings.profile("nope").is_none());
+        assert!(Settings::read("time_budget = \"soon\"").is_err());
+        assert!(Settings::read("max = 2").is_err(), "unknown fields");
+    }
+
+    #[test]
+    fn a_screen_says_whether_an_agent_works_waits_or_needs_a_person() {
+        let settings = Settings {
+            auto: vec![Auto {
+                when: "Trust this folder".to_owned(),
+                answer: "1".to_owned(),
+            }],
+            ..Settings::default()
+        };
+        let quiet = Duration::from_secs(3);
+        let look = |screen: &str, quiet| look(&settings, &claude(), screen, quiet, None).state;
+        assert_eq!(look("Reading files…\nthinking", quiet), State::Working);
+        assert_eq!(
+            look(
+                "Edit main.rs\nDo you want to make this edit?\n❯ 1. Yes",
+                quiet
+            ),
+            State::Waiting
+        );
+        assert_eq!(
+            look("Do you want to make this edit?", Duration::from_millis(100)),
+            State::Working,
+            "not quiet long enough"
+        );
+        assert_eq!(
+            look("Run: git push origin main\nDo you want to proceed?", quiet),
+            State::NeedsPerson
+        );
+        let auto = super::look(
+            &settings,
+            &claude(),
+            "Trust this folder?\n❯ 1. Yes",
+            quiet,
+            None,
+        );
+        assert_eq!(auto.answer.as_deref(), Some("1"));
+        assert_eq!(look("Shall I go on?", quiet), State::Waiting, "a question");
+        let ended = |code| super::look(&settings, &claude(), "", quiet, Some(Exit(code))).state;
+        assert_eq!(
+            (ended(Some(0)), ended(Some(1)), ended(None)),
+            (State::Done, State::Failed, State::Failed)
+        );
+    }
+}

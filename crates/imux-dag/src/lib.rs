@@ -96,6 +96,9 @@ pub struct Task {
     /// approval gate); no, and it fails.
     #[serde(default)]
     pub approve: Option<String>,
+    /// A fleet node it runs on, over ssh (`fleet.toml`); here when none.
+    #[serde(default)]
+    pub node: Option<String>,
 }
 
 /// One end of a pipe: a task's stream, this program's stdout, or a file.

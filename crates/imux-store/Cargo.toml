@@ -1,0 +1,26 @@
+[package]
+name = "imux-store"
+description = "imux's history: runs, the output archive, metrics and the audit log, kept in an embedded SurrealDB"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[[bin]]
+name = "imux-store"
+path = "src/main.rs"
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+clap.workspace = true
+imux-kernel.workspace = true
+# The store: SurrealDB embedded, on SurrealKV (pure Rust). BSL-1.1: this
+# program carries its terms; imux's core does not link it.
+surrealdb = { version = "4", default-features = false, features = ["kv-surrealkv"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros"] }
+
+[lints]
+workspace = true

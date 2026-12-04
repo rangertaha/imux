@@ -12,7 +12,7 @@ ARGS    ?=
 
 BIN     := target/release/imux
 # Every program imux ships: the core and its extensions.
-PROGRAMS := imux imux-dag
+PROGRAMS := imux imux-dag imux-agents imux-fleet imux-store imux-search
 
 .DEFAULT_GOAL := help
 .PHONY: help build release systemd example examples-list run attach ls test test-imux clippy fmt fmt-check bench \
@@ -80,6 +80,10 @@ check: fmt-check clippy test ## Everything CI should run: fmt-check, clippy, tes
 bench: release ## Throughput and load benchmarks (needs python3 and tmux)
 	python3 bench/throughput.py $(abspath $(BIN))
 	python3 bench/load.py $(abspath $(BIN))
+
+perf-gate: ## Performance gates CI runs: idle CPU, a flood, draw and key-to-frame times, memory
+	$(CARGO) build --release -p imux
+	python3 bench/gate.py $(abspath $(BIN))
 
 ##@ Install
 

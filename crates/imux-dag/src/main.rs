@@ -56,8 +56,8 @@ use imux_kernel::client::Session;
 const TOPICS: [&str; 3] = ["pane.exited", "pane.closed", "pane.key"];
 
 /// Tells the session's other services of task `name`'s state.
-fn publish(session: &mut Session, name: &str, state: &str, extra: &Value) {
-    let mut data = json!({ "task": name, "state": state });
+fn publish(session: &mut Session, run: &str, name: &str, state: &str, extra: &Value) {
+    let mut data = json!({ "run": run, "task": name, "state": state });
     if let (Some(data), Some(extra)) = (data.as_object_mut(), extra.as_object()) {
         data.extend(extra.clone());
     }
@@ -92,6 +92,10 @@ fn say(line: &str) {
 
 /// The run: the scheduler, the session, the tasks' panes and clocks.
 struct Run {
+    /// The run's name, unique: when it began, and the plan's.
+    id: String,
+    /// The plan's name: its file's.
+    title: String,
     scheduler: Scheduler,
     session: Session,
     /// The first task's pane: the rest open beside it.
@@ -131,11 +135,20 @@ impl Run {
             .iter()
             .any(|pipe| pipe.to == format!("{name}.input"));
         let run = task.run.clone();
+        // On a fleet node: over ssh, in its folder there.
+        let command = match &task.node {
+            Some(node) => imux_fleet::load_default()?.remote(
+                node,
+                &["sh".to_owned(), "-c".to_owned(), run],
+                task.cwd.as_deref(),
+            )?,
+            None => shell(&run),
+        };
         let opened = self.session.call(
             "pane.open",
             json!({
-                "command": shell(&run),
-                "cwd": task.cwd.as_deref().map(expand),
+                "command": command,
+                "cwd": task.cwd.as_deref().filter(|_| task.node.is_none()).map(expand),
                 "env": env,
                 "hold": keep,
                 "beside": self.first,
@@ -174,6 +187,7 @@ impl Run {
         say(&format!("start {name} in pane {pane}{again}: {}", task.run));
         publish(
             &mut self.session,
+            &self.id,
             name,
             "running",
             &json!({ "pane": pane, "attempt": attempt }),
@@ -307,6 +321,7 @@ impl Run {
         say(&format!("ask   {name}: {question} (y/n in pane {pane})"));
         publish(
             &mut self.session,
+            &self.id,
             name,
             "approving",
             &json!({ "pane": pane }),
@@ -331,10 +346,10 @@ impl Run {
             self.scheduler.approved(&name);
         } else {
             say(&format!("FAIL  {name}: refused"));
-            publish(&mut self.session, &name, "refused", &json!({}));
+            publish(&mut self.session, &self.id, &name, "refused", &json!({}));
             for skip in self.scheduler.refused(&name) {
                 say(&format!("skip  {skip}: needs {name}"));
-                publish(&mut self.session, &skip, "skipped", &json!({}));
+                publish(&mut self.session, &self.id, &skip, "skipped", &json!({}));
             }
         }
     }
@@ -355,7 +370,13 @@ impl Run {
         match ended {
             Ended::Done => {
                 say(&format!("done  {name} in {:.1}s", took.as_secs_f32()));
-                publish(&mut self.session, &name, "done", &json!({ "pane": pane }));
+                publish(
+                    &mut self.session,
+                    &self.id,
+                    &name,
+                    "done",
+                    &json!({ "pane": pane }),
+                );
             }
             Ended::Retry(attempt) => {
                 say(&format!(
@@ -372,13 +393,14 @@ impl Run {
                 ));
                 publish(
                     &mut self.session,
+                    &self.id,
                     &name,
                     "failed",
                     &json!({ "pane": pane, "code": code }),
                 );
                 for skip in skipped {
                     say(&format!("skip  {skip}: needs {name}"));
-                    publish(&mut self.session, &skip, "skipped", &json!({}));
+                    publish(&mut self.session, &self.id, &skip, "skipped", &json!({}));
                 }
             }
         }
@@ -424,7 +446,28 @@ impl Run {
     }
 
     /// Runs the plan to its end: whether every task succeeded.
+    /// Tells of the run and its graph, for whoever keeps history
+    /// (imux-store): its tasks, what each needs, its pipes.
+    fn announce(&mut self) {
+        let plan = self.scheduler.plan();
+        let tasks: Vec<Value> = plan
+            .tasks
+            .iter()
+            .map(|(name, task)| json!({ "task": name, "run": task.run, "needs": task.needs, "node": task.node }))
+            .collect();
+        let pipes: Vec<Value> = plan
+            .pipes
+            .iter()
+            .map(|pipe| json!({ "from": pipe.from, "to": pipe.to }))
+            .collect();
+        let _ = self.session.publish(
+            "dag.run",
+            json!({ "run": self.id, "plan": self.title, "state": "running", "tasks": tasks, "pipes": pipes }),
+        );
+    }
+
     fn run(&mut self) -> Result<bool, String> {
+        self.announce();
         if let Some(n) = self.scheduler.plan().settings.workspace {
             self.session
                 .call("command.run", json!({ "line": format!("workspace {n}") }))?;
@@ -507,7 +550,16 @@ impl Run {
         for plumbing in &mut self.plumbing {
             plumbing.finish(GRACE);
         }
-        Ok(self.scheduler.succeeded())
+        let succeeded = self.scheduler.succeeded();
+        let _ = self.session.publish(
+            "dag.run",
+            json!({
+                "run": self.id,
+                "plan": self.title,
+                "state": if succeeded { "done" } else { "failed" },
+            }),
+        );
+        Ok(succeeded)
     }
 
     /// The run's end, a line a task.
@@ -536,9 +588,14 @@ impl Run {
 }
 
 /// Runs `plan` in session `target`: whether every task succeeded.
-fn run_plan(plan: Plan, imux: &Path, target: Option<&str>) -> Result<bool, String> {
+fn run_plan(plan: Plan, title: &str, imux: &Path, target: Option<&str>) -> Result<bool, String> {
     let session = Session::join(imux, target, "dag", &TOPICS)?;
+    let began = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |since| since.as_millis());
     let mut run = Run {
+        id: format!("{title}-{began}"),
+        title: title.to_owned(),
         scheduler: Scheduler::new(plan),
         session,
         first: None,
@@ -590,7 +647,11 @@ fn serve(imux: &Path, target: Option<&str>) -> Result<(), String> {
                 let tasks = plan.tasks.len();
                 let said = format!("running {path}: {tasks} tasks");
                 std::thread::spawn(move || {
-                    let outcome = match run_plan(plan, &imux, target.as_deref()) {
+                    let title = Path::new(&path).file_stem().map_or_else(
+                        || "plan".to_owned(),
+                        |stem| stem.to_string_lossy().into_owned(),
+                    );
+                    let outcome = match run_plan(plan, &title, &imux, target.as_deref()) {
                         Ok(true) => format!("dag: {path} done"),
                         Ok(false) => format!("dag: {path} FAILED"),
                         Err(err) => format!("dag: {err}"),
@@ -642,7 +703,11 @@ fn main() -> ExitCode {
         }
         return ExitCode::SUCCESS;
     }
-    match run_plan(plan, &imux, target.as_deref()) {
+    let title = path.file_stem().map_or_else(
+        || "plan".to_owned(),
+        |stem| stem.to_string_lossy().into_owned(),
+    );
+    match run_plan(plan, &title, &imux, target.as_deref()) {
         Ok(true) => ExitCode::SUCCESS,
         Ok(false) => ExitCode::FAILURE,
         Err(err) => {

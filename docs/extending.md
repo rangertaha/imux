@@ -130,6 +130,7 @@ a shell.
 | `bar.set` | operator | `{"segment", "text"}` | `{"segment"}` | shows `text` at the bar's right end, before the clock; empty text removes it |
 | `session.rename` | admin | `{"name"}` | `{"session"}` | renames the session |
 | `session.reload` | admin | `{}` | `{"said"}` | reads the config again |
+| `session.metrics` | viewer | `{}` | `{"uptime_s", "frames", "fps", "draw_us", "input_to_frame_us", "bytes_in", "bytes_out", "messages", "clients", "rss_kb", "cpu_ms", "panes": [{"pane", "bytes_in", "parse_us"}]}` | what the session costs: frames and their draw times, input-to-frame latency (p50, p95, max in µs), bytes, memory, CPU, each pane's counters |
 | `kernel.services` | viewer | `{}` | `{"services": [{"id", "name", "remote", "role", "topics", "methods"}], "programs"}` | the kernel's services and the programs kept running |
 
 | event | data | when |
@@ -142,6 +143,7 @@ a shell.
 | `pane.focused` | `{"pane", "title", "view"}` | the focus moved in a view |
 | `pane.title` | `{"pane", "title"}` | a pane's title changed |
 | `pane.key` | `{"pane", "key"}` | a key was pressed in a feed pane |
+| `metrics.sample` | `{"uptime_s", "frames", "fps", "draw_us", "input_to_frame_us", "bytes_in", "bytes_out", "rss_kb", "cpu_ms", "panes", ...}` | every ten seconds: what session.metrics answers |
 | `pane.exited` | `{"pane", "terminal", "program", "code", "title"}` | a terminal's program ended, with its exit code |
 <!-- api:end -->
 

@@ -51,7 +51,7 @@ jobs:
       - run: rustup show active-toolchain || rustup toolchain install
       - uses: Swatinem/rust-cache@v2
       - run: cargo test --workspace
-      - run: cargo build --release -p imux -p imux-dag
+      - run: cargo build --release -p imux -p imux-dag -p imux-agents -p imux-fleet -p imux-store -p imux-search
 
   bsd:
     name: Check (FreeBSD, NetBSD)
@@ -63,6 +63,16 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - run: cargo check -p imux --target x86_64-unknown-freebsd
       - run: cargo check -p imux --target x86_64-unknown-netbsd
+
+  perf:
+    name: Performance gates
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup show active-toolchain || rustup toolchain install
+      - run: sudo apt-get update && sudo apt-get install -y tmux
+      - uses: Swatinem/rust-cache@v2
+      - run: make perf-gate
 
   deny:
     name: Dependencies

@@ -1,0 +1,24 @@
+[package]
+name = "imux-search"
+description = "Search imux panes' output by meaning: vectors of what panes show, kept in memory, never the text"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[[bin]]
+name = "imux-search"
+path = "src/main.rs"
+
+[dependencies]
+serde_json.workspace = true
+clap.workspace = true
+imux-kernel.workspace = true
+# Static embeddings (Model2Vec, MIT): small, fast on a CPU, pure Rust
+# with fancy-regex; hf-hub fetches a model once, into its cache.
+model2vec-rs = { version = "0.5.1", default-features = false, features = ["fancy-regex", "hf-hub"] }
+
+[lints]
+workspace = true

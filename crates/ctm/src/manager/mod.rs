@@ -2340,6 +2340,15 @@ impl<A: App> Manager<A> {
         self.panes.get(&id)?.instance.report()
     }
 
+    /// What pane `id`'s component counts ([`Component::metrics`]).
+    #[must_use]
+    pub fn pane_metrics(&self, id: PaneId) -> Vec<(String, u64)> {
+        self.panes
+            .get(&id)
+            .map(|pane| pane.instance.metrics())
+            .unwrap_or_default()
+    }
+
     /// Whether pane `id` shows now: on the workspace shown, floating or
     /// the shown child of each tabbed, stacked or cards container above.
     #[must_use]
