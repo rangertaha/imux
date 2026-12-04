@@ -171,7 +171,7 @@ fn the_bar_says_term_the_idle_command_line_is_hidden_and_the_mouse_is_the_pane_s
 }
 
 #[test]
-fn the_host_s_menu_is_in_the_workspace_menu_not_the_pane_s() {
+fn the_host_s_menu_is_in_the_one_menu_beside_the_pane_s() {
     let (mut m, _) = raw_manager();
     press(&mut m, "$mod+Return");
     let bar = screen(&mut m, 90, 20);
@@ -190,7 +190,7 @@ fn the_host_s_menu_is_in_the_workspace_menu_not_the_pane_s() {
     let _ = some(m.command("menu").ok(), "menu is a command");
     let shown = screen(&mut m, 90, 20);
     assert!(
-        shown.contains("PANE") && !shown.contains("SESSION"),
+        shown.contains("PANE") && shown.contains("SESSION"),
         "{shown}"
     );
 }

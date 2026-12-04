@@ -3,7 +3,7 @@ source: crates/ctm/tests/it/screen.rs
 expression: terminal.backend()
 ---
 "MENU  1   NORMAL                                                                "
-"                MENU 4 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓                "
+"                 4 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓                "
 "           ╭ 3 ╂Table 4                                        ┃                "
 "      ╭ 2 ─│                                                   ┃                "
 "      │    │                                                   ┃                "

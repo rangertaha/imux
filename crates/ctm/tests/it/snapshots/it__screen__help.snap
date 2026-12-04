@@ -3,7 +3,7 @@ source: crates/ctm/tests/it/screen.rs
 expression: terminal.backend()
 ---
 "MENU  1   NORMAL                                                                "
-" 1 ────────────────────────────────────┲MENU 2 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓"
+" 1 ────────────────────────────────────┲ 2 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓"
 "Table 1 ┌ Help · default — [This pane] Tree Leader Commands All ───────┐       ┃"
 "        │find: type to find · Tab tabs · Enter · Esc                   │       ┃"
 "        │ x          ask for kill                       Table · NORMAL │       ┃"

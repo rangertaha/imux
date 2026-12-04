@@ -3,7 +3,7 @@ source: crates/ctm-app/tests/gallery.rs
 expression: drawn(name)
 ---
 MENU  1   NORMAL
-MENU 1 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓
+ 1 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓
 INFO  order placed                                                     ┃
 DEBUG cache hit                                                        ┃
 WARN  slow query: 2.4 s                                                ┃

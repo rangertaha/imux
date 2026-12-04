@@ -3,7 +3,7 @@ source: crates/ctm-app/tests/gallery.rs
 expression: drawn(name)
 ---
 MENU  1   FORM
-MENU 1 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓
+ 1 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓
 Name*                                                                  ┃
 Age                                                                    ┃
 Follow   ━●                                                            ┃

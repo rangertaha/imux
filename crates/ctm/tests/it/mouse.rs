@@ -239,9 +239,12 @@ fn a_click_on_a_vertical_tab_shows_it_and_the_wheel_steps_them() {
 fn the_bar_s_mark_opens_the_workspace_menu_and_it_goes_to_one() {
     let mut m = manager();
     press(&mut m, "$mod+Return $mod+2 $mod+Return");
-    // The bar's MENU, at its left end.
+    // The bar's MENU, at its left end; its WORKSPACES.
     click(&mut m, 1, 0);
-    assert!(m.overlay_open(), "the workspace menu");
+    assert!(m.overlay_open(), "the menu");
+    let shown = crate::support::screen(&mut m, 80, 24);
+    let (x, y) = find(&shown, "WORKSPACES");
+    click(&mut m, x + 1, y);
     let shown = crate::support::screen(&mut m, 80, 24);
     for item in ["● 2", "  1", "New", "Rename", "Close", "Save layout", "Map"] {
         assert!(shown.contains(item), "{item}: {shown}");
@@ -285,21 +288,18 @@ fn find(shown: &str, text: &str) -> (u16, u16) {
 fn a_pane_is_renamed_from_its_menu() {
     let mut m = manager();
     press(&mut m, "$mod+Return $mod+Return");
+    // The bar's menu, open on the active pane's PANE (the command line's
+    // row says what the item chosen does): Rename.
+    click(&mut m, 1, 0);
     let shown = crate::support::screen(&mut m, 80, 24);
-    // The active pane's MENU, then its PANE, then Rename.
-    let (x, y) = find(&shown, "MENU 2");
-    click(&mut m, x + 1, y);
-    let shown = crate::support::screen(&mut m, 80, 24);
-    let (x, y) = find(&shown, "PANE");
-    click(&mut m, x + 1, y);
-    let shown = crate::support::screen(&mut m, 80, 24);
+    assert!(shown.contains("items  →"), "{shown}");
     let (x, y) = find(&shown, "Rename");
     click(&mut m, x + 1, y);
     // The command line, `label` typed: a name, Enter.
     crate::support::type_in(&mut m, " build logs");
     press(&mut m, "Return");
     let shown = crate::support::screen(&mut m, 80, 24);
-    assert!(shown.contains("MENU 2 · build logs"), "its title: {shown}");
+    assert!(shown.contains("2 · build logs"), "its title: {shown}");
     assert!(!m.overlay_open(), "the command line closed");
 }
 
@@ -357,14 +357,14 @@ fn a_floating_pane_is_dragged_by_its_top_border_and_moved_by_keys() {
         .tree()
         .float_of(pane)
         .unwrap_or_else(|| panic!("it floats"));
-    // Its top border: the row its `MENU` is on, a little in from the left.
+    // Its top border: the row its title is on, a little in from the left.
     let shown = crate::support::screen(&mut m, 80, 24);
     let (row, column) = shown
         .lines()
         .enumerate()
         .skip(1)
         .find_map(|(row, line)| {
-            line.find(" MENU")
+            line.find("┌ 2 ")
                 .map(|at| (row, line[..at].chars().count() + 12))
         })
         .unwrap_or_else(|| panic!("a floating pane's top border: {shown}"));

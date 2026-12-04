@@ -219,9 +219,6 @@ impl<A: App> Manager<A> {
             let is_focused = focused == Some(placed.pane);
             let inner = self.draw_frame(placed, is_focused, theme, buf);
             self.hits.inside(placed.pane, inner);
-            if !inner.is_empty() {
-                self.draw_menu_mark(placed, is_focused, theme, buf);
-            }
             // A pane too small to have an inside is its border alone: a
             // component is never handed an empty area to write past.
             if inner.is_empty() {
@@ -366,13 +363,6 @@ impl<A: App> Manager<A> {
                 Some((badge, _)) => format!("{title}{badge} "),
                 None => title,
             };
-            // The menu's mark before it all, at the corner (the active
-            // pane's only).
-            let title = if self.shows.menu && focused {
-                format!("{}{title}", " ".repeat(usize::from(MENU_WIDTH)))
-            } else {
-                title
-            };
             let style = if focused {
                 Theme::coloured(colour).add_modifier(Modifier::BOLD)
             } else {
@@ -386,23 +376,6 @@ impl<A: App> Manager<A> {
             self.draw_indicator(placed, theme, buf);
         }
         inner
-    }
-
-    /// Pane `placed`'s menu, a `MENU` on its top-left corner (`:set menu
-    /// off` hides it): the focused pane's alone, in the accent.
-    fn draw_menu_mark(&mut self, placed: &Placed, focused: bool, theme: &Theme, buf: &mut Buffer) {
-        // On the active pane only: the others' corners stay quiet.
-        if !self.shows.menu || !focused || placed.area.width <= 6 {
-            return;
-        }
-        let at = Rect::new(placed.area.x, placed.area.y, MENU_WIDTH, 1);
-        let style = if focused {
-            Theme::chip(theme.focused)
-        } else {
-            theme.dim()
-        };
-        buf.set_string(at.x, at.y, MENU_MARK, style);
-        self.hits.put(at, crate::manager::Target::Menu(placed.pane));
     }
 
     /// Draws the tabs' lines, and keeps what a click hits, in the order
@@ -770,10 +743,6 @@ fn card_edge(buf: &mut Buffer, area: Rect, label: &str, focused: bool, theme: &T
     let room = usize::from(area.width.saturating_sub(4));
     crate::text::put(buf, area.x + 2, area.y, fit(label, room), room, edge);
 }
-
-/// The mark of a pane's menu, at its top-left corner, and its width.
-const MENU_MARK: &str = "MENU";
-pub(crate) const MENU_WIDTH: u16 = 4;
 
 /// Whether `symbol` is a box-drawing line of any kind (double, rounded
 /// too).

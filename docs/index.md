@@ -21,7 +21,8 @@ $ imux kill -t work             # end one
 
 Inside: `$mod+Return` opens a terminal, `$mod+h/j/k/l` moves the focus,
 `$mod+1…0` switches workspaces, `$mod+Shift+d` detaches, `$mod+?` shows
-help, and the MENU on the active pane opens its menu.
+help, and `IMUX` at the bar's left end (or a right-click on a pane)
+opens the menu.
 
 <div class="cast" data-src="casts/tiling.cast"></div>
 

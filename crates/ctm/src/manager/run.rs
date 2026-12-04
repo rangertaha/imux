@@ -82,9 +82,7 @@ impl<A: App> Manager<A> {
                 None
             }
             Command::Menu => {
-                if let Some(pane) = self.tree.focused() {
-                    self.overlay = Some(Box::new(crate::chrome::menu::Menu::of(self, pane)));
-                }
+                self.overlay = Some(Box::new(crate::chrome::menu::Menu::main(self)));
                 None
             }
             Command::Split(_) | Command::Layout(_) | Command::FloatingToggle
@@ -287,7 +285,7 @@ impl<A: App> Manager<A> {
     fn workspace_command(&mut self, command: &Command) {
         match command {
             Command::WorkspaceMenu => {
-                self.overlay = Some(Box::new(crate::chrome::menu::Menu::workspaces(self)));
+                self.overlay = Some(Box::new(crate::chrome::menu::Menu::main(self)));
             }
             _ => self.close_workspace(),
         }

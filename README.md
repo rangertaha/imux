@@ -235,15 +235,17 @@ the focused pane runs: on its host over `ssh -t` when it is on another,
 else in its directory, in a pane of its own. The leader's panel (Space, or `$mod+Space Space` in a terminal)
 slides up from the foot, the same on every pane.
 
-The `IMUX` at the bar's left end opens the workspace menu: the
-workspaces, and MODES: every mode with the key that enters it, the
-active pane's own (TERM, SCROLL), COMMAND (`$mod+:`), MOVE (`$mod+m`),
+The `IMUX` at the bar's left end opens the menu, the one there is
+(`$mod+Shift+m`, or a right-click on a pane, which focuses it first):
+PANE, the active pane's keys, modes and commands (split, float, send to
+a workspace, its VIEW); WORKSPACES; MODES: every mode with the key that enters it, the
+active pane's own (TERM, SCROLL), COMMAND (`$mod+Space`), MOVE (`$mod+m`),
 RESIZE (`$mod+r`), TREE (`$mod+t`) and the config's own modes (the
 bar reads `COMMAND › RESIZE` in one); the one on is marked; and
 SESSION: Detach, and Kill session, which ends every program in it (as
-`imux kill -t NAME` does from outside). The pane's `MENU` menu
-(`$mod+Shift+m`, or a click on the active pane's `MENU`) has its keys,
-PANE, and VIEW: hide the pane from this view, the panes and views.
+`imux kill -t NAME` does from outside); and HELP. The item chosen says
+on the bottom row what it runs (`:split v`) and its key, so the menu
+teaches both.
 
 The mouse goes to a program that asked for it (vim, htop, less with
 `--mouse`); hold Shift for imux's own (focus, tabs). Otherwise the wheel

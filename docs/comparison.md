@@ -90,7 +90,7 @@ Versions compared: **imux 0.0.1**, **tmux 3.8** (2026-09-09)
 
 | | imux | tmux | zellij | GNU screen |
 |---|---|---|---|---|
-| **Bar, discoverability** | A bar of the workspace menu, the workspaces, the mode, extensions' segments and the clock; a command line over the last row only while in use; COMMAND mode (`$mod+Space`: every `$mod` key bare, Escape back); a which-key panel (Space in it); help (`$mod+?`); a MENU on the active pane for the mouse | A formattable status line, menus, `C-b ?` [2][3] | Tab and status bars with key hints, menus, settings screen [11][12] | `hardstatus`, `caption` [22] |
+| **Bar, discoverability** | A bar of the workspace menu, the workspaces, the mode, extensions' segments and the clock; a command line over the last row only while in use; COMMAND mode (`$mod+Space`: every `$mod` key bare, Escape back); a which-key panel (Space in it); help (`$mod+?`); one menu (`IMUX` on the bar, a right-click on a pane) that shows each item's command and key | A formattable status line, menus, `C-b ?` [2][3] | Tab and status bars with key hints, menus, settings screen [11][12] | `hardstatus`, `caption` [22] |
 | **Sharing** | One user (the socket folder is 0700); several of your own clients, read-only ones too (`attach -r`) | `server-access` ACLs, read-only [2] | Several clients; web client with tokens, read-only sharing [11] | `multiuser`, per-window ACLs [22] |
 | **First release, community** | 2026; new | 2007 (1.0 in 2009); ~50.8k★ [1][2] | 2021; ~36.5k★ [11] | 1987; on Savannah [25] |
 

@@ -119,9 +119,7 @@ pub(crate) enum Target {
     Tab(NodeId),
     /// A pane, tiled or floating.
     Pane(PaneId),
-    /// The `MENU` on a pane's top-left corner: its menu.
-    Menu(PaneId),
-    /// The `MENU` at the bar's right end: the workspace menu.
+    /// The menu's name at the bar's left end: the menu.
     WorkspaceMenu,
 }
 
@@ -313,11 +311,9 @@ pub(crate) struct Jumps {
     pub(crate) jumping: bool,
 }
 
-/// What the chrome shows besides content (`:set menu`, `:set hints`).
+/// What the chrome shows besides content (`:set hints`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Shows {
-    /// The panes' menu marks, `MENU`.
-    pub(crate) menu: bool,
     /// The idle command line's keys.
     pub(crate) hints: bool,
     /// Which panes' lines show.
@@ -327,7 +323,6 @@ pub(crate) struct Shows {
 impl Default for Shows {
     fn default() -> Self {
         Self {
-            menu: true,
             hints: true,
             outline: crate::chrome::frame::Outline::default(),
         }
@@ -966,12 +961,26 @@ impl<A: App> Manager<A> {
         }
     }
 
-    /// The key that runs `command`: its first in the default mode, or
-    /// its place under the leader.
+    /// The key that runs `command`: its first in the default mode, its
+    /// key in COMMAND mode after the one entering it, or its place under
+    /// the leader.
     #[must_use]
     pub fn key_of(&self, command: &Command) -> Option<String> {
         if let Some(chord) = self.config.chords_of(command).first() {
             return Some(self.show_chord(*chord));
+        }
+        let command_mode = crate::config::COMMAND_MODE;
+        if let (Some(chord), Some(enter)) = (
+            self.config.chords_in(command_mode, command).first(),
+            self.config
+                .chords_of(&Command::Mode(command_mode.to_owned()))
+                .first(),
+        ) {
+            return Some(format!(
+                "{} {}",
+                self.show_chord(*enter),
+                self.show_chord(*chord)
+            ));
         }
         leader_path(&self.config.leader, command).map(|path| format!("Space {path}"))
     }
@@ -1138,6 +1147,16 @@ impl<A: App> Manager<A> {
         false
     }
 
+    /// A right-click on a pane its program does not take: the pane
+    /// focused, the menu open on its PANE items.
+    fn right_click(&mut self, at: Position) {
+        if let Some(Target::Pane(pane)) = self.hits.at(at) {
+            self.tree.set_focus(pane);
+            self.after();
+            self.overlay = Some(Box::new(crate::chrome::menu::Menu::main(self)));
+        }
+    }
+
     fn mouse(&mut self, mouse: MouseEvent) {
         let at = Position::new(mouse.column, mouse.row);
         // An overlay takes the click: a row of a list, or outside it.
@@ -1154,6 +1173,10 @@ impl<A: App> Manager<A> {
             return;
         }
         self.mouse_held = None;
+        if mouse.kind == MouseEventKind::Down(MouseButton::Right) {
+            self.right_click(at);
+            return;
+        }
         let down = match mouse.kind {
             MouseEventKind::Down(MouseButton::Left) => None,
             MouseEventKind::ScrollDown => Some(true),
@@ -1229,14 +1252,9 @@ impl<A: App> Manager<A> {
                 self.tree.set_focus(pane);
                 self.click_in(pane, at);
             }
-            Some(Target::Menu(pane)) => {
-                self.act("click");
-                self.tree.set_focus(pane);
-                self.overlay = Some(Box::new(crate::chrome::menu::Menu::of(self, pane)));
-            }
             Some(Target::WorkspaceMenu) => {
                 self.act("click");
-                self.overlay = Some(Box::new(crate::chrome::menu::Menu::workspaces(self)));
+                self.overlay = Some(Box::new(crate::chrome::menu::Menu::main(self)));
             }
             None => return,
         }
@@ -1307,11 +1325,6 @@ impl<A: App> Manager<A> {
             self.reader.reset();
         }
         self.follow(pane, outcome);
-    }
-
-    /// Whether the panes show their menu's `MENU`.
-    pub const fn set_menu_marks(&mut self, shown: bool) {
-        self.shows.menu = shown;
     }
 
     /// When panes show their status bars (`:set statusbars`).

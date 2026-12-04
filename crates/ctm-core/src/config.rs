@@ -698,8 +698,14 @@ impl Config {
     /// shows a command with its key.
     #[must_use]
     pub fn chords_of(&self, command: &Command) -> Vec<Chord> {
+        self.chords_in(DEFAULT_MODE, command)
+    }
+
+    /// The chords mode `mode` binds to `command`, in the order bound.
+    #[must_use]
+    pub fn chords_in(&self, mode: &str, command: &Command) -> Vec<Chord> {
         self.modes
-            .get(DEFAULT_MODE)
+            .get(mode)
             .map(|keys| {
                 keys.iter()
                     .filter(|(_, bound)| bound == command)

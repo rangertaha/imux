@@ -1,7 +1,10 @@
 # Keys: conflicts and a pattern
 
 Status: the keys are built as below (the owner chose every
-recommendation); the one menu is next. It audits imux's default keys against the
+recommendation). The one menu is built: `IMUX` on the bar, the active
+pane's items first, a right-click on a pane, and the command line's row
+saying what the item chosen runs and its key. Type-to-search, the
+cheat sheet, the tour and the start hint are still to come. It audits imux's default keys against the
 tools that sit around and inside it (the desktop, the terminal emulator,
 shells, Neovim, tmux, i3 and the like) and proposes one pattern: familiar
 from those tools, modal and motion-driven like Neovim, and conflict-free
@@ -193,10 +196,10 @@ the pattern above, this is an extension, not a key change.
 
 ## One menu, made to teach
 
-Each pane has its own `MENU` today, and the bar has a second for the
-workspaces. Proposal: **one menu**, `IMUX` on the bar, opened by a click,
+Each pane had its own `MENU`, and the bar a second for the
+workspaces. Built: **one menu**, `IMUX` on the bar, opened by a click,
 `$mod+Shift+m`, or `M` in COMMAND. It always applies to the active pane;
-a right-click on a pane focuses it and opens the same menu there. The
+a right-click on a pane focuses it and opens the same menu. The
 mark on each pane's title goes, which gives the title its room back.
 
 It is made to help someone who knows none of the keys:

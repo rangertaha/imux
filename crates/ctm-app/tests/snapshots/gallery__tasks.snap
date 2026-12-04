@@ -3,7 +3,7 @@ source: crates/ctm-app/tests/gallery.rs
 expression: drawn(name)
 ---
 MENU  1   NORMAL
-MENU 1 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓
+ 1 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓
 ⟳ Indexing stories ████████▊░░░░░░░░░░░░░░░░░░░░░░░░░░ 25% · 100 of 400┃
 ✗ Reading the feed: failed: the service went away                      ┃
                                                                        ┃
