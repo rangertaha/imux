@@ -1036,16 +1036,25 @@ fn messages(dir: &Path, command: Command) -> Result<(), String> {
                     Ok(serde_json::Value::String(text))
                 }
             };
-            let messages: Vec<serde_json::Value> = if message.is_empty() {
-                std::io::stdin()
-                    .lines()
-                    .map_while(Result::ok)
-                    .map(read)
-                    .collect::<Result<_, _>>()?
-            } else {
-                vec![read(message.join(" "))?]
-            };
-            client::publish(&socket, &topic, messages.into_iter())
+            if !message.is_empty() {
+                return client::publish(&socket, &topic, std::iter::once(read(message.join(" "))));
+            }
+            // Each line of stdin as it comes, bytes that are not UTF-8
+            // read as U+FFFD rather than ending it.
+            let mut input = std::io::BufReader::new(std::io::stdin().lock());
+            let lines = std::iter::from_fn(move || {
+                let mut line = Vec::new();
+                match std::io::BufRead::read_until(&mut input, b'\n', &mut line) {
+                    Ok(0) | Err(_) => None,
+                    Ok(_) => {
+                        while line.last().is_some_and(|b| *b == b'\n' || *b == b'\r') {
+                            line.pop();
+                        }
+                        Some(String::from_utf8_lossy(&line).into_owned())
+                    }
+                }
+            });
+            client::publish(&socket, &topic, lines.map(read))
         }
         Command::Subscribe {
             name,

@@ -185,10 +185,19 @@ pub(crate) fn service(socket: &Path, name: &str) -> Result<(), String> {
 }
 
 /// Joins the kernel of the session at `socket` as a short-lived service
-/// named `name`: the connection, the kernel's welcome read.
-fn join(socket: &Path, name: &str) -> Result<crate::transport::Stream, String> {
-    let stream = connect(socket).map_err(|err| format!("no session answers: {err}"))?;
-    let mut stream = stream;
+/// named `name`: the connection, once the kernel has welcomed it, and a
+/// reader of what it says.
+fn join(
+    socket: &Path,
+    name: &str,
+) -> Result<
+    (
+        crate::transport::Stream,
+        io::BufReader<crate::transport::Stream>,
+    ),
+    String,
+> {
+    let mut stream = connect(socket).map_err(|err| format!("no session answers: {err}"))?;
     proto::send_request(
         &mut stream,
         &Request::Service {
@@ -197,30 +206,35 @@ fn join(socket: &Path, name: &str) -> Result<crate::transport::Stream, String> {
         },
     )
     .map_err(|err| err.to_string())?;
-    Ok(stream)
+    let mut reader = io::BufReader::new(stream.try_clone().map_err(|err| err.to_string())?);
+    match imux_kernel::wire::read_from_kernel(&mut reader) {
+        Ok(Some(imux_kernel::FromKernel::Welcome { .. })) => Ok((stream, reader)),
+        Ok(Some(imux_kernel::FromKernel::Refused { message })) => Err(message),
+        _ => Err("the session's kernel did not take this program".to_owned()),
+    }
 }
 
 /// Publishes each of `messages` under `topic` to the session at
-/// `socket`, for whatever subscribes to it (`imux subscribe`, a
-/// service, an extension). Refused: why.
+/// `socket`, as each comes (a pipe's lines as they are written), for
+/// whatever subscribes to it (`imux subscribe`, a service, an
+/// extension). Refused, or a message that does not read: why.
 pub(crate) fn publish(
     socket: &Path,
     topic: &str,
-    messages: impl Iterator<Item = serde_json::Value>,
+    messages: impl Iterator<Item = Result<serde_json::Value, String>>,
 ) -> Result<(), String> {
-    let stream = join(socket, "imux-publish")?;
-    let mut writer = io::BufWriter::new(stream.try_clone().map_err(|err| err.to_string())?);
+    let (stream, mut reader) = join(socket, "imux-publish")?;
+    let mut writer = io::BufWriter::new(stream);
     for data in messages {
         let message = imux_kernel::ToKernel::Publish {
             topic: topic.to_owned(),
-            data,
+            data: data?,
         };
         imux_kernel::wire::write(&mut writer, &message).map_err(|err| err.to_string())?;
+        writer.flush().map_err(|err| err.to_string())?;
     }
-    writer.flush().map_err(|err| err.to_string())?;
     let _ = writer.get_ref().shutdown(std::net::Shutdown::Write);
     // What the kernel said back, to its end: a refusal is an error.
-    let mut reader = io::BufReader::new(stream);
     while let Ok(Some(said)) = imux_kernel::wire::read_from_kernel(&mut reader) {
         if let imux_kernel::FromKernel::Refused { message } = said {
             return Err(message);
@@ -262,8 +276,7 @@ pub(crate) fn subscribe(
     how: Printed,
     count: Option<usize>,
 ) -> Result<(), String> {
-    let stream = join(socket, "imux-subscribe")?;
-    let mut writer = stream.try_clone().map_err(|err| err.to_string())?;
+    let (mut writer, mut reader) = join(socket, "imux-subscribe")?;
     imux_kernel::wire::write(
         &mut writer,
         &imux_kernel::ToKernel::Subscribe {
@@ -274,7 +287,6 @@ pub(crate) fn subscribe(
     if count == Some(0) {
         return Ok(());
     }
-    let mut reader = io::BufReader::new(stream);
     let mut out = io::stdout().lock();
     let mut seen = 0;
     while let Ok(Some(said)) = imux_kernel::wire::read_from_kernel(&mut reader) {
@@ -295,7 +307,12 @@ pub(crate) fn subscribe(
             _ => {}
         }
     }
-    Ok(())
+    match count {
+        Some(count) if seen < count => Err(format!(
+            "the session stopped sending after {seen} of {count} messages"
+        )),
+        _ => Ok(()),
+    }
 }
 
 /// Sends what stdin reads to `stream` as it arrives, until either ends.

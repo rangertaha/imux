@@ -27,6 +27,63 @@ const BACKLOG: usize = 4096;
 /// Where a program's input goes.
 pub(crate) type Writer = Arc<Mutex<Box<dyn Write + Send>>>;
 
+/// The most input queued for a program that is not reading it.
+const QUEUED_MOST: usize = 4 * 1024 * 1024;
+
+/// A program's input, written by a thread of its own: a program that
+/// stops reading its terminal (a raw-mode TUI busy elsewhere) fills its
+/// queue, never the session's loop. Past [`QUEUED_MOST`] waiting, more
+/// is refused (`WouldBlock`), not waited for.
+pub(crate) struct Queued {
+    send: std::sync::mpsc::Sender<Vec<u8>>,
+    waiting: Arc<std::sync::atomic::AtomicUsize>,
+}
+
+impl Queued {
+    /// Input to `out`, through a thread named `name`.
+    pub(crate) fn new(mut out: Box<dyn Write + Send>, name: String) -> Self {
+        let (send, take) = std::sync::mpsc::channel::<Vec<u8>>();
+        let waiting = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let left = Arc::clone(&waiting);
+        let _ = std::thread::Builder::new().name(name).spawn(move || {
+            // Once a write fails the program is gone: the rest is dropped.
+            let mut gone = false;
+            for bytes in &take {
+                if !gone {
+                    gone = out.write_all(&bytes).and_then(|()| out.flush()).is_err();
+                }
+                left.fetch_sub(bytes.len(), std::sync::atomic::Ordering::Relaxed);
+            }
+        });
+        Self { send, waiting }
+    }
+}
+
+impl Write for Queued {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        let ordering = std::sync::atomic::Ordering::Relaxed;
+        if self.waiting.load(ordering) + bytes.len() > QUEUED_MOST {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::WouldBlock,
+                "the program is not reading its input",
+            ));
+        }
+        self.waiting.fetch_add(bytes.len(), ordering);
+        self.send.send(bytes.to_vec()).map_err(|_| {
+            self.waiting.fetch_sub(bytes.len(), ordering);
+            std::io::Error::new(
+                std::io::ErrorKind::BrokenPipe,
+                "the program's input is closed",
+            )
+        })?;
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
 /// One reader of a stream.
 struct Reader {
     /// Its connection.
@@ -177,6 +234,38 @@ impl Hub {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn input_to_a_program_not_reading_is_queued_then_refused_never_waited_for() {
+        /// A program that never reads: every write blocks.
+        struct Stuck(std::sync::mpsc::Receiver<()>);
+        impl Write for Stuck {
+            fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+                let _ = self.0.recv();
+                Ok(bytes.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        let (unstick, stuck) = std::sync::mpsc::channel();
+        let mut queued = Queued::new(Box::new(Stuck(stuck)), "test input".to_owned());
+        let since = std::time::Instant::now();
+        let chunk = vec![b'x'; 64 * 1024];
+        let mut taken = 0;
+        while queued.write_all(&chunk).is_ok() {
+            taken += chunk.len();
+        }
+        assert!(
+            since.elapsed() < std::time::Duration::from_secs(2),
+            "never blocked"
+        );
+        assert!(
+            taken >= QUEUED_MOST - chunk.len() && taken <= QUEUED_MOST,
+            "{taken}"
+        );
+        drop(unstick);
+    }
 
     #[test]
     fn a_channel_reaches_every_reader_but_the_writer() {

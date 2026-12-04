@@ -1208,16 +1208,18 @@ impl Session {
     }
 
     /// The name and role a program joining with `token` gets: its
-    /// extension's; any other program on the owner's socket is an admin.
+    /// extension's; a token no extension holds (stale, or made up) only
+    /// a viewer's; any other program on the owner's socket is an admin.
     fn joining(&self, name: String, token: Option<&str>) -> (String, imux_kernel::Role) {
-        token
-            .and_then(|token| {
-                self.extensions
-                    .iter()
-                    .find(|(_, kept)| kept == token)
-                    .map(|(manifest, _)| (manifest.name.clone(), manifest.role))
+        let Some(token) = token else {
+            return (name, imux_kernel::Role::Admin);
+        };
+        self.extensions
+            .iter()
+            .find(|(_, kept)| kept == token)
+            .map_or((name, imux_kernel::Role::Viewer), |(manifest, _)| {
+                (manifest.name.clone(), manifest.role)
             })
-            .unwrap_or((name, imux_kernel::Role::Admin))
     }
 
     /// Closes the panes no view has shown for `$unshown_ttl`, warning of

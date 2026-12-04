@@ -365,11 +365,12 @@ impl Terminal {
             .master
             .try_clone_reader()
             .map_err(|err| format!("the terminal's output: {err}"))?;
-        let writer: Writer = Arc::new(Mutex::new(
+        let writer: Writer = Arc::new(Mutex::new(Box::new(crate::streams::Queued::new(
             pair.master
                 .take_writer()
                 .map_err(|err| format!("the terminal's input: {err}"))?,
-        ));
+            format!("imux input {id}"),
+        ))));
         // Its streams exist before its program does: a program that
         // connects to them at once (a gated task) finds them.
         shell.streams.add_terminal(id, Arc::clone(&writer));

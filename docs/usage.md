@@ -31,7 +31,7 @@ $ imux cmd -t dev layout tabbed             # any line of the command line
 $ imux reload -t dev                        # read the config again
 $ imux popup -t dev -- lazygit              # a floating terminal, gone when it ends
 $ imux pane -t dev -p 2 clear               # one of a terminal's commands
-$ imux sub chat.*                           # messages under a topic, as they come
+$ imux sub 'chat.*'                         # messages under a topic, as they come
 $ imux pub chat.room hello                  # from any pane; stdin's lines without words
 ```
 

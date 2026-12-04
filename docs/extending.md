@@ -188,7 +188,7 @@ Any program, in a pane or outside, publishes and subscribes to topics
 of its own with two commands, without writing a service:
 
 ```console
-$ imux sub chat.*                     # prints each message as it comes
+$ imux sub 'chat.*'                   # prints each message as it comes
 $ imux pub chat.room hello            # from any pane: its own session
 $ make 2>&1 | imux pub build.log      # each line of stdin, a message
 $ imux pub --json build.done '{"ok":true,"secs":42}'
@@ -199,7 +199,7 @@ $ imux sub -n 1 build.done && notify-send built   # wait for one
 `imux sub` prints each message's text (JSON compact when it is not
 text); `--topic` puts the topic and a space before it, `--json` prints
 `{"topic","data"}` lines; `-n N` stops after N. A topic is words with
-dots between them; a pattern ends in `*`. The session's own topics
+dots between them; a pattern is `*` (every topic) or a prefix and `.*` (`build.*`), quoted so the shell leaves it alone; any other `*` is refused. The session's own topics
 (`session.`, `client.`, `pane.`, `kernel.`) can be subscribed to, but
 not published. The messages are the kernel's events, so services and
 extensions see them too, and they reach them as they reach `imux sub`.
@@ -266,8 +266,13 @@ autostart = true         # the default
 
 Each is started with `IMUX` (the session's socket), `IMUX_SESSION`,
 `IMUX_EXTENSION` (its name) and `IMUX_EXTENSION_TOKEN`; joining with the
-token (`imux service` sends it) gives it its manifest's role, while any
-other program on the owner's socket joins as an admin. Its stdout and
+token (`imux service` sends it) gives it its manifest's role; a token no
+extension holds (stale, or made up) gives only a viewer's; any other
+program on the owner's socket joins as an admin. Roles keep extensions
+to what their manifests say; they are guardrails, not a wall between
+programs of the same user, any of which can reach the socket. Only the
+provider a call went to can answer it, and a method one service
+provides is not taken over by another (an admin's excepted). Its stdout and
 stderr go to `NAME.EXTENSION.log` beside the session's socket. One that
 ends is started again after a wait that doubles each time (from half a
 second to a minute), counting afresh once it has run steadily.

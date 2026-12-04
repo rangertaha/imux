@@ -314,6 +314,14 @@ pub fn matches(pattern: &str, topic: &str) -> bool {
     })
 }
 
+/// Whether `pattern` is one [`matches`] reads: a topic with no `*`, `*`
+/// alone, or a prefix and `.*`.
+#[must_use]
+pub fn valid_pattern(pattern: &str) -> bool {
+    let rest = pattern.strip_suffix(".*").unwrap_or(pattern);
+    pattern == "*" || (!rest.is_empty() && !rest.contains('*'))
+}
+
 /// The kernel.
 pub struct Kernel {
     session: String,
@@ -325,7 +333,9 @@ pub struct Kernel {
     methods: BTreeMap<String, ServiceId>,
     /// Calls brought to a provider, by the number given them there: the
     /// caller and its own number.
-    waiting: HashMap<u64, (ServiceId, u64)>,
+    /// Calls routed to a provider, by the kernel's number for them: the
+    /// caller, the caller's number, and the provider that must answer.
+    waiting: HashMap<u64, (ServiceId, u64, ServiceId)>,
     next_call: u64,
     /// Messages to deliver, in order: from whom, what.
     queue: VecDeque<(ServiceId, ToKernel)>,
@@ -533,23 +543,22 @@ impl Kernel {
         let lost: Vec<u64> = self
             .waiting
             .iter()
-            .filter(|(_, (caller, _))| *caller == id)
+            .filter(|(_, (caller, _, _))| *caller == id)
             .map(|(call, _)| *call)
             .collect();
         for call in lost {
             self.waiting.remove(&call);
         }
         // Calls it was answering: their callers are told.
-        let unanswered: Vec<(u64, (ServiceId, u64))> = self
+        let unanswered: Vec<(u64, ServiceId, u64)> = self
             .waiting
             .iter()
-            .map(|(call, waiter)| (*call, *waiter))
+            .filter(|(_, (_, _, provider))| *provider == id)
+            .map(|(call, (caller, their, _))| (*call, *caller, *their))
             .collect();
-        for (call, (caller, their)) in unanswered {
-            if Self::provider_of_call(call) == id {
-                self.waiting.remove(&call);
-                self.reply_to(caller, their, Err(format!("service {} went", known.name)));
-            }
+        for (call, caller, their) in unanswered {
+            self.waiting.remove(&call);
+            self.reply_to(caller, their, Err(format!("service {} went", known.name)));
         }
         self.pump();
     }
@@ -644,12 +653,6 @@ impl Kernel {
             .collect()
     }
 
-    /// The service call `call` was brought to: a routed call's number
-    /// carries its provider in its top 16 bits.
-    const fn provider_of_call(call: u64) -> ServiceId {
-        call >> 48
-    }
-
     /// Delivers what waits, in order; what a local service answers joins
     /// the queue.
     fn pump(&mut self) {
@@ -670,6 +673,15 @@ impl Kernel {
             ToKernel::Publish { topic, .. } => {
                 Self::allowed(role, Role::Operator, &format!("publishing {topic}"))
             }
+            ToKernel::Subscribe { topics } => topics.iter().try_for_each(|topic| {
+                if valid_pattern(topic) {
+                    Ok(())
+                } else {
+                    Err(format!(
+                        "{topic:?} is no pattern: a topic, `*`, or a prefix and `.*` (`build.*`)"
+                    ))
+                }
+            }),
             ToKernel::Provide { methods } => methods.iter().try_for_each(|method| {
                 let needs = if self.host_methods.contains(method) {
                     Role::Admin
@@ -718,11 +730,7 @@ impl Kernel {
                 self.topics
                     .retain(|(of, topic)| *of != from || !topics.contains(topic));
             }
-            ToKernel::Provide { methods } => {
-                for method in methods {
-                    self.methods.insert(method, from);
-                }
-            }
+            ToKernel::Provide { methods } => self.provide(from, role, methods),
             ToKernel::Publish { topic, data } => {
                 let to: Vec<ServiceId> = self
                     .topics
@@ -747,41 +755,79 @@ impl Kernel {
                 method,
                 params,
                 role: asked,
-            } => {
-                let role = asked.map_or(role, |asked| asked.min(role));
-                match self.methods.get(&method) {
-                    Some(&provider) if provider != from => {
-                        self.next_call = (self.next_call + 1) & ((1 << 48) - 1);
-                        let call = (provider << 48) | self.next_call;
-                        self.waiting.insert(call, (from, id));
-                        self.deliver(
-                            provider,
-                            FromKernel::Call {
-                                id: call,
-                                method,
-                                params,
-                                role,
-                            },
-                        );
-                    }
-                    _ if from == HOST => {
-                        self.host_replies
-                            .push((id, Err(format!("no service provides {method}"))));
-                    }
-                    _ => self.host_calls.push(HostCall {
-                        from,
-                        id,
-                        method,
-                        params,
-                        role,
-                    }),
-                }
-            }
+            } => self.route_call(
+                from,
+                asked.map_or(role, |asked| asked.min(role)),
+                id,
+                method,
+                params,
+            ),
             ToKernel::Reply { id, result } => {
-                if let Some((caller, their)) = self.waiting.remove(&id) {
+                // Only the provider a call went to answers it.
+                if self
+                    .waiting
+                    .get(&id)
+                    .is_some_and(|(_, _, provider)| *provider == from)
+                    && let Some((caller, their, _)) = self.waiting.remove(&id)
+                {
                     self.reply_to(caller, their, result);
                 }
             }
+        }
+    }
+
+    /// Service `from` (of role `role`) provides `methods`: a method
+    /// another service provides stays its own, unless an admin takes it.
+    fn provide(&mut self, from: ServiceId, role: Role, methods: Vec<String>) {
+        // A method another service provides stays its own, unless
+        // an admin takes it over.
+        let taken: Vec<&String> = methods
+            .iter()
+            .filter(|method| {
+                self.methods
+                    .get(*method)
+                    .is_some_and(|of| *of != from && *of != HOST)
+            })
+            .collect();
+        if !taken.is_empty() && role < Role::Admin {
+            let names: Vec<&str> = taken.iter().map(|m| m.as_str()).collect();
+            let message = format!("{} provided by another service", names.join(", "));
+            self.deliver(from, FromKernel::Refused { message });
+            return;
+        }
+        for method in methods {
+            self.methods.insert(method, from);
+        }
+    }
+
+    /// Service `from` calls `method`: to its provider, or to the host.
+    fn route_call(&mut self, from: ServiceId, role: Role, id: u64, method: String, params: Value) {
+        match self.methods.get(&method) {
+            Some(&provider) if provider != from => {
+                self.next_call = self.next_call.wrapping_add(1);
+                let call = self.next_call;
+                self.waiting.insert(call, (from, id, provider));
+                self.deliver(
+                    provider,
+                    FromKernel::Call {
+                        id: call,
+                        method,
+                        params,
+                        role,
+                    },
+                );
+            }
+            _ if from == HOST => {
+                self.host_replies
+                    .push((id, Err(format!("no service provides {method}"))));
+            }
+            _ => self.host_calls.push(HostCall {
+                from,
+                id,
+                method,
+                params,
+                role,
+            }),
         }
     }
 
@@ -898,6 +944,8 @@ mod tests {
         assert!(!matches("pane.*", "panes"));
         assert!(!matches("pane.*", "pane"));
         assert!(matches("*", "anything"));
+        assert!(valid_pattern("build.*") && valid_pattern("*") && valid_pattern("chat"));
+        assert!(!valid_pattern("build*") && !valid_pattern("*.done") && !valid_pattern(".*"));
     }
 
     #[test]
@@ -1010,6 +1058,75 @@ mod tests {
         kernel.tick(Instant::now() + MOST_WAIT);
         assert_eq!(kernel.services()[0].name, "faulty", "made again");
         assert!(kernel.heard("boom"));
+    }
+
+    #[test]
+    fn only_the_provider_answers_a_call_and_keeps_its_methods() {
+        let mut kernel = Kernel::new("s");
+        let wire = |kernel: &mut Kernel, name: &str, role: Role| {
+            let wire = Arc::new(Mutex::new(Vec::new()));
+            let id = kernel.add_remote(name, Box::new(Wire(Arc::clone(&wire))), role);
+            sent(&wire);
+            (id, wire)
+        };
+        let (provider, provider_wire) = wire(&mut kernel, "provider", Role::Operator);
+        let (caller, caller_wire) = wire(&mut kernel, "caller", Role::Operator);
+        let (forger, forger_wire) = wire(&mut kernel, "forger", Role::Operator);
+        kernel.take(
+            provider,
+            ToKernel::Provide {
+                methods: vec!["sum".to_owned()],
+            },
+        );
+        // Another operator may not take the method over.
+        kernel.take(
+            forger,
+            ToKernel::Provide {
+                methods: vec!["sum".to_owned()],
+            },
+        );
+        assert!(matches!(
+            sent(&forger_wire).as_slice(),
+            [FromKernel::Refused { .. }]
+        ));
+        kernel.take(
+            caller,
+            ToKernel::Call {
+                id: 1,
+                method: "sum".to_owned(),
+                params: Value::Null,
+                role: None,
+            },
+        );
+        let Some(FromKernel::Call { id: routed, .. }) = sent(&provider_wire).pop() else {
+            panic!("the call reaches its provider");
+        };
+        // A reply from anyone else is not the answer.
+        kernel.take(
+            forger,
+            ToKernel::Reply {
+                id: routed,
+                result: Ok("forged".into()),
+            },
+        );
+        assert!(
+            sent(&caller_wire).is_empty(),
+            "the forged reply goes nowhere"
+        );
+        kernel.take(
+            provider,
+            ToKernel::Reply {
+                id: routed,
+                result: Ok(3.into()),
+            },
+        );
+        assert_eq!(
+            sent(&caller_wire),
+            [FromKernel::Reply {
+                id: 1,
+                result: Ok(3.into())
+            }]
+        );
     }
 
     #[test]
