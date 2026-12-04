@@ -303,10 +303,12 @@ role = "operator"
 
 ## Fleet: imux-fleet
 
-`imux-fleet` (`crates/imux-fleet`) brings servers into panes over SSH
-(your keys, your `~/.ssh/config`): a node's shell, a command across
-tagged nodes as a deck of held panes with their exit codes summed up, a
-node's own imux session attached (use cases U3, U5).
+`imux-fleet` (`crates/imux-fleet`) brings machines into panes: servers
+over SSH (your keys, your `~/.ssh/config`), Kubernetes pods through
+`kubectl exec`, Docker containers through `docker exec`. A node's shell,
+a command across tagged nodes as a deck of held panes with their exit
+codes summed up, a node's own imux session attached (use cases U3, U5,
+U8).
 
 ```toml
 # ~/.config/imux/fleet.toml
@@ -317,6 +319,19 @@ tags = ["web", "prod"]
 ssh = "db1"                 # a Host in ~/.ssh/config
 tags = ["db", "prod"]
 options = ["-J", "bastion"]
+[node.api]
+kube = { pod = "api-0", context = "prod", namespace = "web", container = "app" }
+[node.dev]
+docker = "dev-db"
+
+# Nodes found when the fleet loads (a node written above wins):
+[source.ssh]                # every Host in ~/.ssh/config, tagged ssh
+[source.kube.prod]          # running pods: prod/api-0, tagged kube, prod
+context = "prod"
+namespace = "web"
+selector = "app=api"
+[source.docker]             # running containers: docker/NAME, tagged docker
+filter = "label=env=dev"
 
 # ~/.config/imux/extensions/fleet.toml
 command = ["imux-fleet"]
@@ -332,7 +347,9 @@ $ imux call fleet.result '{"run":"run1"}'
 ```
 
 Selectors: names (`web1,db1`), tags (`tag:web`, `tag:web+prod` for
-every tag), `all`.
+every tag), `all`: `:fleet run tag:kube+prod env | grep VERSION` asks
+every API pod at once. `fleet.reload` finds the pods and containers
+again, and says what a source could not reach.
 
 Plans and agents reach the fleet too (use case U9): an `imux-dag` task
 with `node = "web1"` runs there (in its `cwd` there), and

@@ -11,6 +11,16 @@ use std::time::{Duration, Instant};
 
 use clap::Parser;
 use imux_fleet::{Fleet, quote};
+
+/// The inventory read, its sources' nodes found; what they could not do
+/// told on stderr.
+fn load(path: Option<&PathBuf>) -> Result<(Fleet, Vec<String>), String> {
+    let (fleet, said) = imux_fleet::load(path.map(PathBuf::as_path))?;
+    for line in &said {
+        eprintln!("imux-fleet: {line}");
+    }
+    Ok((fleet, said))
+}
 use imux_kernel::client::{Session, imux_program};
 use imux_kernel::{FromKernel, ToKernel};
 use serde_json::{Value, json};
@@ -58,28 +68,6 @@ struct Extension {
     next: u32,
 }
 
-/// The inventory's path: the one named, else the config folder's.
-fn inventory_path(named: Option<&PathBuf>) -> Option<PathBuf> {
-    named.cloned().or_else(|| {
-        let config = std::env::var_os("XDG_CONFIG_HOME")
-            .map(PathBuf::from)
-            .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".config")))?;
-        Some(config.join("imux/fleet.toml"))
-    })
-}
-
-/// The inventory at `path`: an empty fleet when there is none.
-fn load(path: Option<&PathBuf>) -> Result<Fleet, String> {
-    match path.filter(|path| path.is_file()) {
-        Some(path) => std::fs::read_to_string(path)
-            .map_err(|err| format!("{}: {err}", path.display()))
-            .and_then(|text| {
-                Fleet::read(&text).map_err(|err| format!("{}: {err}", path.display()))
-            }),
-        None => Ok(Fleet::default()),
-    }
-}
-
 impl Extension {
     /// Opens a pane running `command`, named `name`, held when `hold`.
     fn pane(&mut self, command: &[String], name: &str, hold: bool) -> Result<u32, String> {
@@ -104,7 +92,7 @@ impl Extension {
         let run = format!("run{}", self.next);
         let mut panes = BTreeMap::new();
         for (at, name) in names.iter().enumerate() {
-            let ssh = self.fleet.ssh(name, Some(command), true)?;
+            let ssh = self.fleet.reach(name, Some(command), true)?;
             let pane = self.pane(&ssh, &format!("{name}: {command}"), true)?;
             if at == 0 {
                 // The run's panes in a deck of their own.
@@ -168,13 +156,16 @@ impl Extension {
                 self.fleet
                     .nodes
                     .iter()
-                    .map(|(name, node)| json!({ "node": name, "ssh": node.ssh, "tags": node.tags }))
+                    .map(|(name, node)| {
+                        let (via, at) = node.via();
+                        json!({ "node": name, "via": via, "at": at, "tags": node.tags })
+                    })
                     .collect(),
             )),
             "fleet.open" => {
                 let node = text("node");
                 let command = params["command"].as_str();
-                let ssh = self.fleet.ssh(&node, command, true)?;
+                let ssh = self.fleet.reach(&node, command, true)?;
                 let pane = self.pane(&ssh, &node, false)?;
                 Ok(json!({ "node": node, "pane": pane }))
             }
@@ -184,7 +175,7 @@ impl Extension {
                     Some(session) => format!("imux attach -t {}", quote(session)),
                     None => "imux".to_owned(),
                 };
-                let ssh = self.fleet.ssh(&node, Some(&remote), true)?;
+                let ssh = self.fleet.reach(&node, Some(&remote), true)?;
                 let pane = self.pane(&ssh, &format!("{node} imux"), false)?;
                 Ok(json!({ "node": node, "pane": pane }))
             }
@@ -201,8 +192,9 @@ impl Extension {
                 Ok(Self::result(&name, run))
             }
             "fleet.reload" => {
-                self.fleet = load(self.inventory.as_ref())?;
-                Ok(json!({ "nodes": self.fleet.nodes.len() }))
+                let (fleet, said) = load(self.inventory.as_ref())?;
+                self.fleet = fleet;
+                Ok(json!({ "nodes": self.fleet.nodes.len(), "said": said }))
             }
             "command.fleet" => self.command(&text("args")),
             _ => Err(format!("no method {method}")),
@@ -357,8 +349,8 @@ impl Extension {
 fn main() -> ExitCode {
     let cli = Cli::parse();
     let run = || -> Result<(), String> {
-        let inventory = inventory_path(cli.inventory.as_ref());
-        let fleet = load(inventory.as_ref())?;
+        let inventory = cli.inventory.clone().or_else(imux_fleet::default_path);
+        let (fleet, _) = load(inventory.as_ref())?;
         let target = cli
             .session
             .clone()
