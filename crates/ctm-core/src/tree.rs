@@ -925,12 +925,17 @@ impl Tree {
     }
 
     /// Takes node `id` out of its container, leaving it in the arena with
-    /// no parent.
+    /// no parent. The container's focus stays on the child it was on; if
+    /// that was `id`, it goes to the one after (or the last).
     pub(crate) fn detach(&mut self, id: NodeId) {
         if let Some((parent, index)) = self.place(id)
             && let Some(con) = self.con_mut(parent)
         {
             con.children.remove(index);
+            if index < con.focus {
+                con.focus -= 1;
+            }
+            con.focus = con.focus.min(con.children.len().saturating_sub(1));
         }
         if let Some(node) = self.nodes.get_mut(id) {
             node.parent = None;
@@ -1256,5 +1261,30 @@ impl Tree {
             }
             node.parent.is_none() || !con.layout.is_split() || con.keep
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn removing_a_child_before_the_focus_keeps_the_focus_on_its_pane() {
+        let mut tree = Tree::new();
+        let panes: Vec<PaneId> = (0..4)
+            .map(|_| {
+                let pane = tree.new_pane();
+                tree.insert_pane(pane);
+                pane
+            })
+            .collect();
+        assert!(tree.set_focus(panes[2]));
+        let Some(first) = tree.leaf(panes[0]) else {
+            panic!("no leaf for {:?}", panes[0]);
+        };
+        tree.remove_node(first);
+        tree.forget_pane(panes[0]);
+        assert_eq!(tree.focused(), Some(panes[2]));
+        assert!(tree.check().is_ok(), "{:?}", tree.check());
     }
 }

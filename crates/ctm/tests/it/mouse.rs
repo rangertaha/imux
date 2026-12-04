@@ -409,3 +409,21 @@ fn a_floating_pane_is_dragged_by_its_top_border_and_moved_by_keys() {
         .unwrap_or_else(|| panic!("it floats"));
     assert_eq!((moved.x, moved.y), (dragged.x - 4, dragged.y - 4));
 }
+
+#[test]
+fn right_on_a_menu_item_moves_to_the_next_menu_and_never_runs_it() {
+    let mut m = manager();
+    press(&mut m, "$mod+Return");
+    let _ = crate::support::screen(&mut m, 80, 24);
+    click(&mut m, 1, 0);
+    let shown = crate::support::screen(&mut m, 80, 24);
+    let (x, y) = find(&shown, "WORKSPACES");
+    click(&mut m, x + 1, y);
+    // Down to New, then across: New is no submenu, so MODES drops down
+    // and no workspace is made.
+    press(&mut m, "j l");
+    assert!(m.overlay_open(), "the menu stays open");
+    assert_eq!(m.tree().current(), 1, "New did not run");
+    let shown = crate::support::screen(&mut m, 80, 24);
+    assert!(shown.contains("RESIZE"), "MODES dropped down: {shown}");
+}

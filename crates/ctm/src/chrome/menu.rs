@@ -285,7 +285,7 @@ impl Menu {
             .collect();
         layouts.insert(1, Item::new("Tabbed", String::new(), Does::Open(tabs)));
         pane_items.insert(3, Item::new("Layout", String::new(), Does::Open(layouts)));
-        let send: Vec<Item> = (1..=9)
+        let send: Vec<Item> = (1..=10)
             .filter_map(|n| {
                 run(
                     &format!("Workspace {n}"),
@@ -552,12 +552,28 @@ impl<A: App> Overlay<A> for Menu {
         let count = self.level(depth).len().max(1);
         let on = self.open[depth];
         let bar = depth == 0;
-        // Enter; on the bar down; in a drop-down across: open or run.
-        let opens = chord.key == Key::Enter
-            || (bar && matches!(chord.key, Key::Down | Key::Char('j')))
-            || (!bar && matches!(chord.key, Key::Right | Key::Char('l')));
-        if opens {
+        // Enter, or on the bar down: open or run.
+        if chord.key == Key::Enter || (bar && matches!(chord.key, Key::Down | Key::Char('j'))) {
             return self.choose(manager);
+        }
+        // In a drop-down across: a submenu opens; on anything else, the
+        // next menu of the bar drops down, as menu bars do. Never runs.
+        if !bar && matches!(chord.key, Key::Right | Key::Char('l')) {
+            let opens = self
+                .level(depth)
+                .get(on)
+                .is_some_and(|item| matches!(&item.does, Does::Open(inside) if !inside.is_empty()));
+            if opens {
+                return self.choose(manager);
+            }
+            let tops = self.level(0).len().max(1);
+            let next = (self.open[0] + 1) % tops;
+            let drops = self
+                .level(0)
+                .get(next)
+                .is_some_and(|item| matches!(&item.does, Does::Open(inside) if !inside.is_empty()));
+            self.open = if drops { vec![next, 0] } else { vec![next] };
+            return Flow::Stay;
         }
         match chord.key {
             Key::Esc => {

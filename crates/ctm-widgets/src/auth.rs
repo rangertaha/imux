@@ -106,8 +106,9 @@ pub enum Focus {
     Secret,
 }
 
-/// A login.
-#[derive(Debug, Clone)]
+/// A login. Its passphrase is never printed ([`Debug`] hides it) and
+/// is overwritten when cleared, deleted or dropped.
+#[derive(Clone)]
 pub struct Login {
     title: String,
     user: Vec<char>,
@@ -118,6 +119,34 @@ pub struct Login {
     until: Option<Instant>,
     message: Option<(bool, String)>,
     policy: Policy,
+}
+
+impl std::fmt::Debug for Login {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Login")
+            .field("title", &self.title)
+            .field("user", &self.user())
+            .field("secret", &format_args!("<{} hidden>", self.secret.len()))
+            .field("focus", &self.focus)
+            .field("failures", &self.failures)
+            .field("lockouts", &self.lockouts)
+            .field("until", &self.until)
+            .field("message", &self.message)
+            .field("policy", &self.policy)
+            .finish()
+    }
+}
+
+impl Drop for Login {
+    fn drop(&mut self) {
+        self.forget_secret();
+    }
+}
+
+/// Overwrites `bytes` with zeroes, kept from being optimised away.
+fn wipe(mut bytes: Vec<u8>) {
+    bytes.fill(0);
+    std::hint::black_box(&bytes);
 }
 
 impl Login {
@@ -147,7 +176,7 @@ impl Login {
 
     /// With `policy`'s tries and lockouts.
     #[must_use]
-    pub const fn with_policy(mut self, policy: Policy) -> Self {
+    pub fn with_policy(mut self, policy: Policy) -> Self {
         self.policy = policy;
         self
     }
@@ -228,6 +257,9 @@ impl Login {
                 self.user.pop();
             }
             Focus::Secret => {
+                if let Some(last) = self.secret.last_mut() {
+                    *last = '\0';
+                }
                 self.secret.pop();
             }
         }
@@ -244,6 +276,7 @@ impl Login {
     /// Clears the passphrase typed, its characters overwritten.
     fn forget_secret(&mut self) {
         self.secret.iter_mut().for_each(|c| *c = '\0');
+        std::hint::black_box(&self.secret);
         self.secret.clear();
     }
 
@@ -268,7 +301,7 @@ impl Login {
         }
         let secret: String = self.secret.iter().collect();
         let right = check(&user, &secret);
-        drop(secret);
+        wipe(secret.into_bytes());
         self.forget_secret();
         if right {
             self.failures = 0;
@@ -345,6 +378,9 @@ fn framed(
 
 /// `text` centred on row `y` of `inside`.
 fn centred(buf: &mut Buffer, inside: Rect, y: u16, text: &str, style: Style) {
+    if y >= inside.bottom() {
+        return;
+    }
     let width = u16::try_from(text.width())
         .unwrap_or(u16::MAX)
         .min(inside.width);
@@ -507,6 +543,9 @@ impl<'a> LoginView<'a> {
         let bar: String = (0..width)
             .map(|at| if at < filled { '━' } else { '─' })
             .collect();
+        if y >= inside.bottom() {
+            return;
+        }
         let bar_x = inside.x + (inside.width - width) / 2;
         buf.set_stringn(bar_x, y, &bar, usize::from(width), theme.dim());
         buf.set_stringn(
@@ -661,6 +700,9 @@ impl Widget for LogoutView<'_> {
         y += 2;
         if !logout.message.is_empty() {
             for line in &lines {
+                if y >= inside.bottom() {
+                    break;
+                }
                 buf.set_stringn(
                     inside.x + 1,
                     y,
@@ -672,7 +714,7 @@ impl Widget for LogoutView<'_> {
             }
             y += 1;
         }
-        if let Some(left) = logout.left(self.now) {
+        if let Some(left) = logout.left(self.now).filter(|_| y < inside.bottom()) {
             buf.set_stringn(
                 inside.x + 1,
                 y,
@@ -706,6 +748,8 @@ pub struct LoginWidget<A: ctm::App = ctm::NoApp> {
     theme: Theme,
     at: Option<Position>,
     granted: Option<String>,
+    /// The countdown last drawn, while locked out.
+    shown: Option<String>,
     actions: std::rc::Rc<ctm::actions::Actions<Self, A>>,
 }
 
@@ -720,6 +764,7 @@ impl<A: ctm::App> LoginWidget<A> {
             theme,
             at: None,
             granted: None,
+            shown: None,
             actions: std::rc::Rc::new(Self::actions()),
         }
     }
@@ -786,7 +831,9 @@ impl<A: ctm::App> LoginWidget<A> {
 
 impl<A: ctm::App> ctm::widget::Widget<A> for LoginWidget<A> {
     fn render(&mut self, area: Rect, buf: &mut Buffer, view: &ctm::PaneView<'_>) {
-        self.at = LoginView::new(&self.login, &self.theme, Instant::now())
+        let now = Instant::now();
+        self.shown = self.login.locked(now).map(countdown);
+        self.at = LoginView::new(&self.login, &self.theme, now)
             .focused(view.focused)
             .draw(area, buf);
     }
@@ -807,9 +854,9 @@ impl<A: ctm::App> ctm::widget::Widget<A> for LoginWidget<A> {
         self.at
     }
 
-    /// Locked out: its countdown moves.
-    fn animating(&self) -> bool {
-        self.login.locked(Instant::now()).is_some()
+    /// Locked out: once a second, as its countdown changes (or ends).
+    fn stale(&self) -> bool {
+        self.login.locked(Instant::now()).map(countdown) != self.shown
     }
 
     fn status(&self) -> Option<String> {
@@ -827,6 +874,8 @@ pub struct LogoutWidget<A: ctm::App = ctm::NoApp> {
     logout: Logout,
     theme: Theme,
     answer: Option<LogoutAnswer>,
+    /// The countdown last drawn.
+    shown: Option<String>,
     actions: std::rc::Rc<ctm::actions::Actions<Self, A>>,
 }
 
@@ -838,6 +887,7 @@ impl<A: ctm::App> LogoutWidget<A> {
             logout,
             theme,
             answer: None,
+            shown: None,
             actions: std::rc::Rc::new(Self::actions()),
         }
     }
@@ -889,6 +939,7 @@ impl<A: ctm::App> ctm::widget::Widget<A> for LogoutWidget<A> {
             self.logout.deadline = None;
             self.answer = Some(LogoutAnswer::LogOut);
         }
+        self.shown = self.logout.left(now).map(countdown);
         LogoutView::new(&self.logout, &self.theme, now).render(area, buf);
     }
 
@@ -901,9 +952,9 @@ impl<A: ctm::App> ctm::widget::Widget<A> for LogoutWidget<A> {
         actions.run(self, act, pane)
     }
 
-    /// Counting down: its time left moves.
-    fn animating(&self) -> bool {
-        self.logout.deadline.is_some()
+    /// Counting down: once a second, as its time left changes.
+    fn stale(&self) -> bool {
+        self.logout.left(Instant::now()).map(countdown) != self.shown
     }
 }
 
@@ -972,6 +1023,40 @@ mod tests {
 
     fn right(user: &str, secret: &str) -> bool {
         user == "ada" && secret == "pass"
+    }
+
+    #[test]
+    fn small_areas_draw_without_panicking() {
+        let theme = Theme::default();
+        let now = Instant::now();
+        let mut locked = Login::new("Login").with_user("ada");
+        for _ in 0..3 {
+            locked.type_str("nope");
+            let _ = locked.submit(now, right);
+        }
+        assert!(locked.locked(now).is_some());
+        let logout = Logout::new("ada")
+            .with_message("Unsaved work in two panes will be kept for you, and more words to wrap.")
+            .after(Duration::from_secs(30), now);
+        for width in [20, 24, 40] {
+            for height in 7..14 {
+                screen(width, height, |buf| {
+                    let area = buf.area;
+                    let _ = LoginView::new(&locked, &theme, now).draw(area, buf);
+                    LogoutView::new(&logout, &theme, now).render(area, buf);
+                });
+            }
+        }
+    }
+
+    #[test]
+    fn debug_hides_the_password() {
+        let mut login = Login::new("Login").with_user("ada");
+        login.type_str("hunter2");
+        let printed = format!("{login:?}");
+        assert!(!printed.contains("hunter2"), "{printed}");
+        assert!(!printed.contains("'h'"), "{printed}");
+        assert!(printed.contains("<7 hidden>"), "{printed}");
     }
 
     #[test]
