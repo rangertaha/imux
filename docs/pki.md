@@ -1,8 +1,8 @@
 # The fleet's PKI: design
 
-Status: steps 1 and 2 of the build order below are built
-(`imux-mesh ca`, `imux-mesh cert`, admission by `[ca]`), and people's
-session certificates are checked (step 3's half); the rest is design. Today each node lists the peers it allows
+Status: steps 1 to 3 of the build order below are built, with software
+keys; YubiKeys (step 4) and the CA's revocation list (step 5) are
+design. Today each node lists the peers it allows
 in `mesh.toml`, by peer ID ([the mesh](mesh.md)). That stays, for
 development and small fleets. For hundreds of nodes and many people it
 does not scale, and a node's key is a file that can be copied. The PKI
@@ -108,7 +108,8 @@ reach it should also use `pnet`.
 imux-mesh ca init --pkcs11 /usr/lib/libykcs11.so --slot 9c   # the CA's key, on the YubiKey
 imux-mesh ca sign node web1 --key 12D3KooW… --tags web --days 90 > web1.cert
 imux-mesh ca sign user alice --key p256:… --role operator --tags web
-imux-mesh login --pkcs11 … --slot 9a      # a session certificate, 8 h
+imux-mesh login --user-key alice.key --user-chain alice.chain   # 8 h
+                                          # (on a YubiKey: --pkcs11 … --slot 9a)
 imux-mesh cert show web1.cert
 imux-mesh ca revoke SERIAL                # into the signed list, gossiped
 ```
@@ -135,7 +136,12 @@ development and CI.
    - no chain, or a chain for another key;
    - an expired chain, or a revoked one;
    - a session certificate past its user's.
-3. People: user and session certificates, `login`.
+3. People: user and session certificates, `login`. **Built**:
+   `imux-mesh key new FILE` makes a person's key (P-256) and prints it
+   for `ca sign user`; `imux-mesh login --user-key … --user-chain …`
+   signs a session certificate for this machine's mesh key (8 hours by
+   default, the role asked for never more than the person's) and writes
+   the chain `[ca] chain` names; `mesh.reload` presents it afresh.
 4. YubiKeys over PKCS#11 (`cryptoki`): P-256 signing with touch. Tested
    in CI against SoftHSM (no YubiKey there), by hand against a YubiKey.
 5. The CA's signed revocation list, gossiped and kept; renewal.

@@ -75,3 +75,81 @@ fn a_ca_signs_a_node_whose_chain_checks_out() {
     assert!(!again.status.success());
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn a_person_logs_in_with_their_key_and_chain() {
+    let dir = std::env::temp_dir().join(format!("imux-mesh-login-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let path = |name: &str| dir.join(name).to_str().unwrap().to_owned();
+    let said = mesh(&["ca", "init", "--dir", &path("ca")], &dir);
+    let root = said
+        .lines()
+        .find_map(|line| line.strip_prefix("root = \""))
+        .and_then(|rest| rest.strip_suffix('"'))
+        .unwrap()
+        .to_owned();
+    let alice = mesh(&["key", "new", &path("alice.key")], &dir);
+    assert_eq!(mesh(&["key", "show", &path("alice.key")], &dir), alice);
+    let user = mesh(
+        &[
+            "ca",
+            "sign",
+            "--dir",
+            &path("ca"),
+            "user",
+            "alice",
+            "--key",
+            alice.trim(),
+            "--role",
+            "operator",
+        ],
+        &dir,
+    );
+    std::fs::write(dir.join("alice.chain"), &user).unwrap();
+    mesh(
+        &[
+            "login",
+            "--user-key",
+            &path("alice.key"),
+            "--user-chain",
+            &path("alice.chain"),
+            "--hours",
+            "2",
+            "--out",
+            &path("session.chain"),
+        ],
+        &dir,
+    );
+    let chain = imux_mesh::cert::chain_from_text(
+        &std::fs::read_to_string(dir.join("session.chain")).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(chain.len(), 3, "session, user, CA");
+    let peer: libp2p::PeerId = mesh(&["id"], &dir).trim().parse().unwrap();
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    let root = imux_mesh::cert::key_from_text(&root).unwrap();
+    let grant = imux_mesh::cert::check(&chain, &root, &peer, now, &|_, _| false).unwrap();
+    assert_eq!(
+        (grant.name.as_str(), grant.role),
+        ("alice", Some(imux_kernel::Role::Operator))
+    );
+    assert!(grant.until <= now + 2 * 3600 + 1);
+    // Someone else's key with alice's chain: refused.
+    mesh(&["key", "new", &path("mallory.key")], &dir);
+    let out = Command::new(env!("CARGO_BIN_EXE_imux-mesh"))
+        .args([
+            "login",
+            "--user-key",
+            &path("mallory.key"),
+            "--user-chain",
+            &path("alice.chain"),
+        ])
+        .env("XDG_STATE_HOME", &dir)
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    let _ = std::fs::remove_dir_all(&dir);
+}

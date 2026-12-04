@@ -1196,6 +1196,11 @@ impl Node {
             || self.config.mdns != config.mdns
             || self.config.relay != config.relay
             || self.config.pnet != config.pnet;
+        let chain_of = |config: &Config| config.ca.as_ref().map(|ca| ca.chain.clone());
+        if chain_of(&self.config) != chain_of(&config) {
+            // A new chain (a session renewed): presented afresh.
+            self.presented.clear();
+        }
         self.config = config;
         self.guard.reload(&self.config);
         json!({

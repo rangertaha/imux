@@ -519,6 +519,8 @@ imux-mesh ca init                                   # a root and a CA; prints [c
 imux-mesh ca sign node web1 --key 12D3KooW… --tags web > web1.chain
 imux-mesh ca sign user alice --key ecdsa:… --role operator --open make,cargo
 imux-mesh cert show web1.chain
+imux-mesh key new alice.key                         # a person's key; prints it
+imux-mesh login --user-key alice.key --user-chain alice.chain   # 8 hours here
 ```
 
 A revocation ends the peer's access at once (its connections closed)

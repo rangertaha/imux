@@ -57,6 +57,43 @@ pub(crate) enum Subject {
     User,
 }
 
+/// `imux-mesh key …`
+#[derive(Debug, Subcommand)]
+pub(crate) enum Keys {
+    /// Make a person's key (P-256, as a `YubiKey` holds them) in a file
+    /// of its own (mode 0600); print its public key, for `ca sign user`
+    New {
+        /// The file
+        file: PathBuf,
+    },
+    /// Print a key file's public key
+    Show {
+        /// The file
+        file: PathBuf,
+    },
+}
+
+/// `imux-mesh login`: a session certificate for this machine's key.
+#[derive(Debug, clap::Args)]
+pub(crate) struct Login {
+    /// The person's key (`imux-mesh key new`)
+    #[arg(long)]
+    pub(crate) user_key: PathBuf,
+    /// The person's chain (`imux-mesh ca sign user`)
+    #[arg(long)]
+    pub(crate) user_chain: PathBuf,
+    /// How long it lasts
+    #[arg(long, default_value_t = 8)]
+    pub(crate) hours: u64,
+    /// The role it asks for: never more than the person's
+    #[arg(long, default_value = "admin")]
+    pub(crate) role: String,
+    /// Where the chain goes [default: `session.chain` in the mesh's state
+    /// folder]: what `[ca] chain` names
+    #[arg(long)]
+    pub(crate) out: Option<PathBuf>,
+}
+
 /// `imux-mesh cert …`
 #[derive(Debug, Subcommand)]
 pub(crate) enum Certs {
@@ -137,6 +174,69 @@ pub(crate) fn ca(what: &Ca, dir: &Path) -> Result<String, String> {
             ))
         }
     }
+}
+
+/// `imux-mesh key …`
+pub(crate) fn keys(what: &Keys) -> Result<String, String> {
+    match what {
+        Keys::New { file } => {
+            if file.exists() {
+                return Err(format!("{}: there is a key there already", file.display()));
+            }
+            Ok(cert::key_to_text(
+                &config::key_of_kind(file, true)?.public(),
+            ))
+        }
+        Keys::Show { file } => {
+            if !file.exists() {
+                return Err(format!("{}: no key there", file.display()));
+            }
+            Ok(cert::key_to_text(&config::key(file)?.public()))
+        }
+    }
+}
+
+/// `imux-mesh login`: a session certificate for `node`'s key, signed by
+/// the person's, its chain written where `[ca] chain` reads it.
+pub(crate) fn login(how: &Login, node: &libp2p::identity::Keypair) -> Result<String, String> {
+    if how.role != "none" {
+        how.role.parse::<imux_kernel::Role>()?;
+    }
+    if !how.user_key.exists() {
+        return Err(format!("{}: no key there", how.user_key.display()));
+    }
+    let person = config::key(&how.user_key)?;
+    let text = std::fs::read_to_string(&how.user_chain)
+        .map_err(|err| format!("{}: {err}", how.user_chain.display()))?;
+    let chain = cert::chain_from_text(&text)?;
+    let user = chain.first().ok_or("an empty chain")?.body()?;
+    if user.kind != Kind::User as i32 || user.key != person.public().encode_protobuf() {
+        return Err("the chain is not this person's key's".to_owned());
+    }
+    let host = std::env::var("HOSTNAME").unwrap_or_else(|_| "here".to_owned());
+    let mut body = cert::body(
+        Kind::Session,
+        &format!("{}@{host}", user.name),
+        &node.public(),
+        &how.role,
+        now(),
+        0,
+    );
+    body.not_after = now() + how.hours * 3600;
+    let session = Cert::sign(&body, &person)?;
+    let out = how
+        .out
+        .clone()
+        .or_else(|| config::state_dir().map(|dir| dir.join("session.chain")))
+        .ok_or("neither XDG_STATE_HOME nor HOME is set")?;
+    let _ = std::fs::remove_file(&out);
+    write(&out, &format!("{}\n{}\n", session.to_text(), text.trim()))?;
+    Ok(format!(
+        "{} for {} hours: {} (`[ca] chain`; imux call mesh.reload)",
+        user.name,
+        how.hours,
+        out.display()
+    ))
 }
 
 /// `imux-mesh cert …`

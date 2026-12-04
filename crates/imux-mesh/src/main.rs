@@ -57,6 +57,14 @@ enum Command {
         #[arg(long, global = true)]
         dir: Option<PathBuf>,
     },
+    /// A person's keys: made, shown
+    Key {
+        #[command(subcommand)]
+        what: pki::Keys,
+    },
+    /// A session certificate for this machine's key, signed by a
+    /// person's: their rights here for some hours (docs/pki.md)
+    Login(pki::Login),
     /// Certificates: shown
     Cert {
         #[command(subcommand)]
@@ -539,6 +547,14 @@ fn run(cli: &Cli) -> Result<(), String> {
         }
         Some(Command::Cert { what }) => {
             println!("{}", pki::certs(what)?);
+            return Ok(());
+        }
+        Some(Command::Key { what }) => {
+            println!("{}", pki::keys(what)?);
+            return Ok(());
+        }
+        Some(Command::Login(how)) => {
+            println!("{}", pki::login(how, &config::key(&key_path(cli)?)?)?);
             return Ok(());
         }
         _ => {}
