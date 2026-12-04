@@ -158,9 +158,6 @@ impl<A: App> Manager<A> {
                 self.explore(root);
             }
             Command::Timer(arg) => self.timer(arg),
-            Command::Cards => {
-                self.overlay = Some(Box::new(crate::chrome::cards::Cards::open(self)));
-            }
             Command::Map => {
                 let map = Map::open(self);
                 self.overlay = Some(Box::new(map));

@@ -35,7 +35,7 @@ for word editing, and some editors and tools use it everywhere.
 |---|---|---|
 | `$mod+Tab`, `$mod+Shift+Tab` | focus / workspace predicted | the window switcher on GNOME, KDE, Windows and most desktops |
 | `$mod+Space` | focus mode_toggle | the window menu on GNOME and Windows |
-| ``$mod+` `` | the cards | GNOME: switch between one app's windows |
+| ``$mod+` `` | the cards (now COMMAND's `` ` ``, the carousel layout) | GNOME: switch between one app's windows |
 | `$mod+1`…`$mod+9` | workspaces | GNOME Terminal and Konsole: switch tabs |
 | `$mod+Return` | a new pane | WezTerm, Windows Terminal: fullscreen |
 | `$mod+arrows` | focus | Windows Terminal: focus among its own panes |
@@ -138,7 +138,7 @@ Moved to COMMAND only, for the conflicts above: `$mod+b`, `$mod+f`
 | `v`, `b` | split: below, right | i3 |
 | `\|`, `-` | split: right, below (as they look) | common tmux configs |
 | `w`, `s`, `e`, `W` | tabbed, stacked, toggle split, tabs left | i3 |
-| `x`, `Z` | cards, carousel | |
+| `x`, `Z` and `` ` `` | stacked cards; the carousel: the open pane live, its neighbours as cards behind it | |
 | `z`, `f` | zoom (fullscreen) | tmux `z`, i3 `f` |
 | `c`, `C` | collapse, expand | |
 | `a`, `A` | focus parent, child | i3 |

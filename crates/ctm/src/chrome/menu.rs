@@ -155,7 +155,6 @@ impl Menu {
             list.push(run("Load layout", load));
         }
         list.push(run("Map", Command::Map));
-        list.push(run("Cards", Command::Cards));
         list.push(run("Explorer", Command::Explore));
         list.push(run("Timer", Command::CommandLine("timer ".to_owned())));
         // Every mode, as the bar's chip names them, each with the key that

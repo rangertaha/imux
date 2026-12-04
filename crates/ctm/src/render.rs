@@ -414,6 +414,19 @@ impl<A: App> Manager<A> {
         theme: &Theme,
         buf: &mut Buffer,
     ) {
+        // A carousel's cards behind its open one, under everything: a
+        // click on what shows of one turns the carousel to it.
+        for behind in &placement.behind {
+            self.draw_behind(behind, theme, buf);
+            self.hits.put(behind.area, Target::Tab(behind.node));
+        }
+        // The open card over them, from a clear ground.
+        if !placement.behind.is_empty() {
+            for placed in placement.panes.iter().filter(|placed| !placed.floating) {
+                crate::text::clear(buf, placed.area);
+                buf.set_style(placed.area, theme.plain());
+            }
+        }
         for placed in placement.panes.iter().filter(|placed| !placed.floating) {
             self.hits.put(placed.area, Target::Pane(placed.pane));
         }
@@ -424,6 +437,49 @@ impl<A: App> Manager<A> {
         }
         for placed in placement.panes.iter().filter(|placed| placed.floating) {
             self.hits.put(placed.area, Target::Pane(placed.pane));
+        }
+    }
+
+    /// A carousel's card behind the open one: rounded, faint, its pane's
+    /// name on its top line and its last lines inside.
+    fn draw_behind(&self, behind: &crate::layout::Behind, theme: &Theme, buf: &mut Buffer) {
+        use ratatui::widgets::{Block, BorderType, Widget as _};
+        let area = behind.area;
+        if area.is_empty() {
+            return;
+        }
+        crate::text::clear(buf, area);
+        let border = Theme::coloured(theme.unfocused);
+        let title = behind
+            .pane
+            .map(|pane| format!(" {} ", self.pane_caption(pane)))
+            .unwrap_or_default();
+        let block = Block::bordered()
+            .border_type(BorderType::Rounded)
+            .border_style(border)
+            .title(Span::styled(title, border))
+            .style(theme.plain());
+        let inner = block.inner(area);
+        block.render(area, buf);
+        let Some(text) = behind.pane.and_then(|pane| self.pane_text(pane, 0)) else {
+            return;
+        };
+        let lines: Vec<&str> = text.lines().collect();
+        // The screen's last lines with something on them, as many as fit.
+        let used = lines
+            .iter()
+            .rposition(|line| !line.trim().is_empty())
+            .map_or(0, |last| last + 1);
+        let from = used.saturating_sub(usize::from(inner.height));
+        for (row, line) in lines[from..used].iter().enumerate() {
+            crate::text::put(
+                buf,
+                inner.x,
+                inner.y + cells(row),
+                line,
+                usize::from(inner.width),
+                theme.dim(),
+            );
         }
     }
 

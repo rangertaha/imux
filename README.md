@@ -170,8 +170,8 @@ with elsewhere: [docs/keys.md](docs/keys.md).
 | any `$mod` key, bare   | the same: `h` focus, `H` move, `3` workspace, `Q` close, `r` RESIZE |
 | `b`, `\|` / `v`, `-`    | the next pane opens to the right / below    |
 | `s`, `e`, `c`           | stacked; toggle split; collapse              |
-| `x`, `Shift+z`          | stacked cards; a carousel (`h`/`l` turn it)  |
-| `` ` ``                 | the cards: every pane as a card over the whole screen |
+| `x`                     | stacked cards: one open, the rest's titles above and below |
+| `Shift+z`, `` ` ``      | a carousel: one pane open and live in the middle, the two before and after it as cards behind it, smaller and fainter the farther; `$mod+h`/`$mod+l` (or a click on a card) turn it |
 | `f`                     | fullscreen                                  |
 | `d`                     | the launcher                                |
 | `u`                     | undo the last close                         |

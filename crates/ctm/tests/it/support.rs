@@ -402,7 +402,6 @@ bindsym $mod+d picker launch
 bindsym $mod+u undo
 bindsym $mod+n label
 bindsym $mod+comma settings
-bindsym $mod+grave cards
 bindsym $mod+Tab focus predicted
 bindsym $mod+Shift+Tab workspace predicted
 bindsym $mod+Left focus left
