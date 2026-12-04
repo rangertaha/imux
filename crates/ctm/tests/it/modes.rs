@@ -145,6 +145,16 @@ fn help_finds_across_its_tabs() {
 }
 
 #[test]
+fn help_finds_a_key_by_its_name_too() {
+    let mut m = manager();
+    press(&mut m, "$mod+Return ?");
+    crate::support::type_in(&mut m, "alt+return");
+    let found = screen(&mut m, 100, 40);
+    let above: String = found.lines().take(39).collect::<Vec<_>>().join("\n");
+    assert!(above.contains("Alt+Return"), "{found}");
+}
+
+#[test]
 fn a_resize_or_a_pane_past_the_minimum_is_refused() {
     let mut m = manager();
     press(&mut m, "$mod+Return $mod+Return");

@@ -220,9 +220,18 @@ impl Help {
         if !finding {
             return in_tab;
         }
-        super::fuzzy::filter(&self.query.text, in_tab, |row| row.does.as_str())
+        // What it does first, then its action and keys: `split`, `$mod+v`
+        // and `focus left` all find theirs.
+        let searched: Vec<(HelpRow, String)> = in_tab
             .into_iter()
-            .map(|(row, _)| row)
+            .map(|row| {
+                let text = format!("{} · {} · {}", row.does, row.action, row.keys);
+                (row, text)
+            })
+            .collect();
+        super::fuzzy::filter(&self.query.text, searched, |(_, text)| text.as_str())
+            .into_iter()
+            .map(|((row, _), _)| row)
             .collect()
     }
 

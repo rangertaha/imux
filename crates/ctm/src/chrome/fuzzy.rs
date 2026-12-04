@@ -89,21 +89,35 @@ pub(crate) fn fuzzy(query: &str, text: &str) -> Option<Match> {
         all.score += found.score;
         all.hits.extend(found.hits);
     }
+    // The whole text, or its start, as typed: above any match inside.
+    let typed = lower(query.trim());
+    if !typed.is_empty() {
+        if text == typed {
+            all.score += 200.0;
+        } else if text.starts_with(&typed) {
+            all.score += 75.0;
+        }
+    }
     Some(all)
 }
 
 /// The `items` that match `query` by the text `text` gives of each, the
-/// best first, equal ones in the order they came.
+/// best first, of equal ones the shorter, then in the order they came.
 pub(crate) fn filter<T>(query: &str, items: Vec<T>, text: impl Fn(&T) -> &str) -> Vec<(T, Match)> {
-    let mut found: Vec<(T, Match)> = items
+    let mut found: Vec<(T, Match, usize)> = items
         .into_iter()
         .filter_map(|item| {
-            let matched = fuzzy(query, text(&item))?;
-            Some((item, matched))
+            let shown = text(&item);
+            let matched = fuzzy(query, shown)?;
+            let length = shown.chars().count();
+            Some((item, matched, length))
         })
         .collect();
-    found.sort_by(|a, b| b.1.score.total_cmp(&a.1.score));
+    found.sort_by(|a, b| b.1.score.total_cmp(&a.1.score).then(a.2.cmp(&b.2)));
     found
+        .into_iter()
+        .map(|(item, matched, _)| (item, matched))
+        .collect()
 }
 
 #[cfg(test)]
@@ -112,6 +126,15 @@ mod tests {
 
     fn hits(query: &str, text: &str) -> Option<Vec<usize>> {
         fuzzy(query, text).map(|found| found.hits)
+    }
+
+    #[test]
+    fn the_whole_text_typed_comes_first_then_its_start_then_the_shorter() {
+        let found = filter("split", vec!["split vertical", "resplit", "split"], |t| t);
+        let order: Vec<&str> = found.into_iter().map(|(item, _)| item).collect();
+        assert_eq!(order, ["split", "split vertical", "resplit"]);
+        let found = filter("log", vec!["logs/old.log", "log.txt"], |t| t);
+        assert_eq!(found[0].0, "log.txt", "equal starts: the shorter");
     }
 
     #[test]
@@ -142,14 +165,15 @@ mod tests {
     }
 
     #[test]
-    fn the_best_match_comes_first_and_equal_ones_keep_their_order() {
+    fn the_best_match_comes_first_then_the_shorter_and_equal_ones_keep_their_order() {
         let found = filter(
             "ta",
             vec!["stacking", "Table 2", "tabbed", "data"],
             |item| item,
         );
         let order: Vec<&str> = found.iter().map(|(item, _)| *item).collect();
-        assert_eq!(order, ["Table 2", "tabbed", "stacking", "data"]);
+        // Both start with it: the shorter first.
+        assert_eq!(order, ["tabbed", "Table 2", "stacking", "data"]);
         let all = filter("", vec!["b", "a"], |item| item);
         assert_eq!(
             all.iter().map(|(item, _)| *item).collect::<Vec<_>>(),
