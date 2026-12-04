@@ -61,11 +61,21 @@ are i3's:
 | `Alt+f`                | fullscreen                                  |
 | `Alt+1`…`Alt+0`        | workspace 1…10                              |
 | `Alt+r`                | resize mode                                 |
-| `Alt+y`, `Alt+PageUp`  | SCROLL mode: `j/k`, `Ctrl+u/d`, `gg/G`, `q` |
+| `Alt+y`, `Alt+PageUp`  | SCROLL (copy) mode, below                   |
+| `Alt+/`                | copy mode, searching up                     |
+| `Alt+p`, `Alt+Shift+p` | paste the last copy; choose a paste buffer  |
 | `Alt+Shift+q`          | close the pane (`Alt+u` undoes)             |
 | `Alt+:`                | ctm's command line                          |
 | `Alt+?`, `Alt+.`       | help, the leader's keys                     |
 | `Alt+Shift+d`, `Alt+Shift+e` | detach                                |
+
+SCROLL mode is copy mode, as vi's: `hjkl`, `w/b/e`, `0 ^ $`, `H/M/L`,
+`Ctrl+u/d/b/f`, `gg/G` move a cursor back through the scrollback; `/` and
+`?` search down and up (smart case), `n/N` go on; `v` (or Space) and `V`
+select, `o` swaps the ends; `y` (or Return) copies the selection, `Y` the
+line, to every attached terminal's clipboard and a new paste buffer; `p`
+pastes the last; `E` opens the whole scrollback in `$EDITOR`; `q` or
+Escape goes back. A session keeps 50 paste buffers (`:pane buffers`).
 
 The `≡` menu (`Alt+Shift+m`, or a click on any pane's `≡`) has a
 SESSION entry: Detach, and Kill session, which ends every program in it

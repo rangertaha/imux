@@ -6,6 +6,7 @@
 //! its own that outlives the terminals attached to it.
 
 mod client;
+mod copy;
 mod keys;
 mod mcp;
 mod paths;
@@ -30,6 +31,10 @@ const DEFAULTS: &str = "\
 # Alt+[: a terminal sends it as ESC [, the start of every escape.)
 bindsym $mod+y pane scroll
 bindsym $mod+Prior pane scroll
+bindsym $mod+slash pane search
+# The last copy, typed into the focused terminal; or choose one.
+bindsym $mod+p pane paste
+bindsym $mod+Shift+p pane buffers
 # ctm's plain keys (`?` help, Space leader) are the terminal's: on $mod too.
 bindsym $mod+question help
 bindsym $mod+period leader

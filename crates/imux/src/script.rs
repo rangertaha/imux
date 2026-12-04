@@ -530,7 +530,9 @@ mod tests {
         let dir = tempdir();
         let file = dir.join("init.rn");
         assert!(std::fs::write(&file, text).is_ok());
-        start("test", &[file], false)
+        let said = start("test", &[file], false);
+        let _ = std::fs::remove_dir_all(dir);
+        said
     }
 
     /// A folder of its own for a test's files.
@@ -688,6 +690,7 @@ mod tests {
         start("fresh", std::slice::from_ref(&file), false);
         assert_eq!(take_actions(), [Action::Open(Vec::new())]);
         start("back", &[file], true);
+        let _ = std::fs::remove_dir_all(dir);
         assert_eq!(take_errors(), Vec::<String>::new());
         assert_eq!(take_actions(), Vec::new());
     }

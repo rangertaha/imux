@@ -45,7 +45,12 @@ pub(crate) struct Shell {
     events: Mutex<Vec<TermEvent>>,
     /// The last pane number given.
     next: AtomicU64,
+    /// What copy mode copied, the newest first: the paste buffers.
+    buffers: Mutex<Vec<String>>,
 }
+
+/// How many paste buffers a session keeps.
+const BUFFERS: usize = 50;
 
 impl Shell {
     /// A shell waking the loop with `waker`, giving programs `env`, its
@@ -62,6 +67,22 @@ impl Shell {
     /// A number for a new pane.
     pub(crate) fn next_id(&self) -> u64 {
         self.next.fetch_add(1, Ordering::Relaxed) + 1
+    }
+
+    /// Keeps `text` as the newest paste buffer.
+    pub(crate) fn keep(&self, text: String) {
+        let mut buffers = self.buffers.lock().unwrap_or_else(PoisonError::into_inner);
+        buffers.retain(|kept| *kept != text);
+        buffers.insert(0, text);
+        buffers.truncate(BUFFERS);
+    }
+
+    /// The paste buffers, the newest first.
+    pub(crate) fn buffers(&self) -> Vec<String> {
+        self.buffers
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
     }
 
     /// Takes the events waiting.

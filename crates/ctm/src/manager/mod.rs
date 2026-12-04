@@ -1485,7 +1485,10 @@ impl<A: App> Manager<A> {
             // ctm's own plain keys (`:`, Space, `?`) give way while the
             // pane takes text or reads a sequence; `$mod` keys never do.
             Some(command)
-                if chord.modifier || (!self.focused_takes_text() && self.reader.is_idle()) =>
+                if chord.modifier
+                    || (!self.focused_takes_text()
+                        && self.reader.is_idle()
+                        && !self.focused_binds_first(chord)) =>
             {
                 self.reader.reset();
                 self.run(&command);
@@ -1660,6 +1663,24 @@ impl<A: App> Manager<A> {
     }
 
     /// Whether the focused pane is in a mode that takes text.
+    /// Whether the focused pane, in a mode not its first, binds a
+    /// sequence starting with `chord`: ctm's own plain keys (`?`, Space)
+    /// give way to it there (a copy mode's search, its selection).
+    fn focused_binds_first(&self, chord: Chord) -> bool {
+        let Some(pane) = self.tree.focused().and_then(|id| self.panes.get(&id)) else {
+            return false;
+        };
+        let keymaps = pane.keymaps(&self.config);
+        if keymaps.default_mode() == Some(pane.mode.as_str()) {
+            return false;
+        }
+        keymaps.mode(&pane.mode).is_some_and(|mode| {
+            mode.binds
+                .iter()
+                .any(|bind| bind.keys.first() == Some(&chord))
+        })
+    }
+
     fn focused_takes_text(&self) -> bool {
         self.tree
             .focused()

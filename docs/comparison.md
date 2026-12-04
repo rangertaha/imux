@@ -53,7 +53,7 @@ Versions compared: **imux 0.1.0** (unreleased), **tmux 3.8** (2026-09-09)
 | **Layout** | i3's: ten workspaces; containers split horizontally or vertically, tabbed or stacked, nested freely; floating panes; fullscreen | Splits; presets (even-*, main-*, tiled); zoom; popups; floating and modal panes (3.7, 3.8) [2][3] | Tiled, floating (pinnable), stacked; swap layouts by pane count [11][13] | Regions split by hand [22] |
 | **Saved layouts** | The session's own, as above | Layout strings (JSON subset in 3.8) [2] | KDL layout files [13] | `layout save`, for the session's life [22] |
 | **Keys** | `$mod` (Alt) and a key, as i3: `Alt+Return` a terminal, `Alt+hjkl` focus, `Alt+Shift+hjkl` move, `Alt+1…0` workspaces; every other key reaches the program. `set $mod Ctrl+a` for a prefix-like modifier | Prefix, key tables, repeatable keys [3][4] | Modal; `default` and `unlock-first` presets [13] | Prefix, `bindkey` [22] |
-| **Copy, scroll mode** | SCROLL mode (`Alt+y`): `j/k`, `Ctrl+u/d`, `gg/G` | vi or emacs copy mode, regex search [2][4] | Scroll and search modes; edit scrollback in `$EDITOR` [13] | Copy mode with search [22] |
+| **Copy, scroll mode** | vi-style copy mode (`Alt+y`): a cursor, word motions, search (`/`, `?`, smart case), character and line selection; 50 paste buffers; the scrollback in `$EDITOR` | vi or emacs copy mode, regex search [2][4] | Scroll and search modes; edit scrollback in `$EDITOR` [13] | Copy mode with search [22] |
 | **Config** | `~/.config/imux/config` in i3's grammar, read when a session starts; no file is written for you | `~/.tmux.conf` of tmux commands [3] | KDL `config.kdl` [15] | `.screenrc` [22] |
 | **Reload while running** | No: a new session reads it | `source-file` [3] | Automatic, file watched [15] | `source` (*unverified*) |
 
@@ -80,7 +80,7 @@ Versions compared: **imux 0.1.0** (unreleased), **tmux 3.8** (2026-09-09)
 | **OSC 8 links, graphics** | No | OSC 8; sixel (build option) [2] | OSC 8; sixel and kitty graphics [11] | No [22] |
 | **Bracketed paste** | Yes, when the program asks | Yes [2] | *unverified* | Not documented [22] |
 | **Extended keys** | No: xterm's legacy encodings | `extended-keys` (modifyOtherKeys, CSI u) [2][3] | Kitty keyboard protocol [16] | No |
-| **Scrollback** | 2000 lines by default (`set $scrollback N`); no search yet | `history-limit` 2000 [4] | 10000 lines [16] | 100 lines [22] |
+| **Scrollback** | 2000 lines by default (`set $scrollback N`), searched in copy mode | `history-limit` 2000 [4] | 10000 lines [16] | 100 lines [22] |
 
 ## Interface, sharing and maturity
 
@@ -138,7 +138,7 @@ meanwhile. tmux's server was 8 to 11 MB in the same runs.
   prefix, workspaces and a tree of tabbed, stacked and floating containers,
   scripting in Rune, layouts that survive a reboot, and a built-in MCP
   server so an agent can work in a session you watch. It is new: Linux
-  only so far, no scrollback search, no OSC 8, no graphics, no extended
+  only so far, no OSC 8, no graphics, no extended
   keys, and no sharing between users.
 
 ## Sources
