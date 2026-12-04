@@ -61,6 +61,8 @@ bindsym $mod+Shift+b host panes bring
 bindsym $mod+minus host hide
 # A deck of cards: one pane open, the others' titles above and below.
 bindsym $mod+x layout cards
+# A carousel: one pane open in the middle, the others' titles at its sides.
+bindsym $mod+z layout carousel
 # Find in the panes, their output and the shell's history.
 bindsym $mod+Shift+f host find
 ";

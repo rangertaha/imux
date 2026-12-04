@@ -103,6 +103,7 @@ are i3's:
 | `Alt+b` / `Alt+v`      | next pane opens to the right / below        |
 | `Alt+w` / `Alt+s` / `Alt+e` | tabbed / stacked / split layout       |
 | `Alt+x`                | stacked cards: one open, the rest's titles above and below |
+| `Alt+z`                | a carousel: one open in the middle, the rest's titles at its sides; `Alt+h/l` turns it |
 | `Alt+f`                | fullscreen                                  |
 | `Alt+1`…`Alt+0`        | workspace 1…10                              |
 | `Alt+r`                | resize mode                                 |
@@ -238,7 +239,7 @@ imux, a service of its kernel. A plan is TOML:
 parallel = 4            # tasks at once
 on_failure = "stop"     # or "continue": what does not need a failed task runs
 keep = true             # a task's pane stays when it ends: done, or its exit code
-layout = "cards"        # the tasks' panes: cards, tabbed, stacking, splitv, splith
+layout = "cards"        # the tasks' panes: cards, carousel, tabbed, stacking, splitv, splith
 # workspace = 5         # open them there
 
 [task.fetch]

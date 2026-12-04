@@ -64,6 +64,7 @@ fn node(
                 Layout::TabbedV => 'T',
                 Layout::Stacking => 's',
                 Layout::Cards => 'c',
+                Layout::Carousel => 'r',
             });
             out.push('[');
             for (index, child) in con.children.iter().enumerate() {

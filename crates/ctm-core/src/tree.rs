@@ -136,17 +136,22 @@ pub enum Layout {
     /// A deck of cards: one child open, the titles of those before it
     /// stacked above it and of those after it below, in their order.
     Cards,
+    /// A carousel: one child open in the middle, the titles of those
+    /// before it in a column at its left and of those after it at its
+    /// right; moving the focus left or right turns it.
+    Carousel,
 }
 
 impl Layout {
     /// Every layout, in the order the settings cycle through them.
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 7] = [
         Self::SplitH,
         Self::SplitV,
         Self::TabbedH,
         Self::TabbedV,
         Self::Stacking,
         Self::Cards,
+        Self::Carousel,
     ];
 
     /// The axis its children run along: tabs run left to right as a
@@ -154,7 +159,7 @@ impl Layout {
     #[must_use]
     pub const fn axis(self) -> Axis {
         match self {
-            Self::SplitH | Self::TabbedH => Axis::Horizontal,
+            Self::SplitH | Self::TabbedH | Self::Carousel => Axis::Horizontal,
             Self::SplitV | Self::TabbedV | Self::Stacking | Self::Cards => Axis::Vertical,
         }
     }
@@ -184,6 +189,7 @@ impl Layout {
             Self::TabbedV => "tabbed v",
             Self::Stacking => "stacking",
             Self::Cards => "cards",
+            Self::Carousel => "carousel",
         }
     }
 
@@ -196,6 +202,7 @@ impl Layout {
             Self::TabbedV => Some("tabbed-v"),
             Self::Stacking => Some("stacking"),
             Self::Cards => Some("cards"),
+            Self::Carousel => Some("carousel"),
             Self::SplitH | Self::SplitV => None,
         }
     }
@@ -210,6 +217,7 @@ impl Layout {
             Self::TabbedV => "tabbed vertical",
             Self::Stacking => "stacking",
             Self::Cards => "stacked cards",
+            Self::Carousel => "carousel",
         }
     }
 }

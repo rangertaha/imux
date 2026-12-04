@@ -79,6 +79,9 @@ pub(crate) struct Tabs {
     pub(crate) column: bool,
     /// Titles of a deck of cards: each drawn as a card's top edge.
     pub(crate) cards: bool,
+    /// A carousel's side: its titles point the way it turns to them, `‹`
+    /// before each on the left, `›` after each on the right.
+    pub(crate) arrow: Option<char>,
     /// Each child's panes, to name it by, and whether it is the one
     /// shown.
     pub(crate) children: Vec<(Vec<PaneId>, bool)>,
@@ -236,6 +239,11 @@ pub(crate) fn min_of(tree: &Tree, id: NodeId, mins: Mins<'_>) -> (u16, u16) {
                     widest,
                     tallest.saturating_add(u16::try_from(children.len()).unwrap_or(u16::MAX)),
                 ),
+                // Its sides' columns, the open card between.
+                Layout::Carousel => (
+                    widest.saturating_add(2 * carousel_side(tree, con, mins)),
+                    tallest,
+                ),
                 // The open card's own top line is its title.
                 Layout::Cards => (
                     widest,
@@ -267,13 +275,13 @@ fn node_fits(tree: &Tree, id: NodeId, area: Rect, mins: Mins<'_>) -> bool {
             Layout::Cards => {
                 u16::try_from(con.children.len().saturating_sub(1)).unwrap_or(u16::MAX)
             }
-            Layout::TabbedV => 0,
+            Layout::TabbedV | Layout::Carousel => 0,
             _ => 1,
         };
-        let column = if con.layout == Layout::TabbedV {
-            tab_column(tree, con, mins)
-        } else {
-            0
+        let column = match con.layout {
+            Layout::TabbedV => tab_column(tree, con, mins),
+            Layout::Carousel => 2 * carousel_side(tree, con, mins),
+            _ => 0,
         };
         let body = Rect::new(
             area.x,
@@ -434,6 +442,7 @@ fn node(
             axis: Axis::Vertical,
             column: true,
             cards: false,
+            arrow: None,
             children,
             nodes: con.children.clone(),
             scoped,
@@ -448,6 +457,10 @@ fn node(
         cards(tree, id, con, area, &children, scoped, scope, mins, out);
         return;
     }
+    if con.layout == Layout::Carousel {
+        carousel(tree, id, con, area, &children, scoped, scope, mins, out);
+        return;
+    }
     let rows = match con.layout {
         Layout::Stacking => u16::try_from(con.children.len()).unwrap_or(u16::MAX),
         _ => 1,
@@ -459,6 +472,7 @@ fn node(
         axis: con.layout.axis(),
         column: false,
         cards: false,
+        arrow: None,
         children,
         nodes: con.children.clone(),
         scoped,
@@ -503,6 +517,7 @@ fn cards(
         axis: Axis::Vertical,
         column: false,
         cards: true,
+        arrow: None,
         children: children[range.clone()].to_vec(),
         nodes: con.children[range].to_vec(),
         scoped,
@@ -524,6 +539,82 @@ fn cards(
     );
     if let Some(child) = con.children.get(active) {
         // Titled: the open card's top line names it, as a card's would.
+        node(tree, *child, body, true, scoped, scope, mins, out);
+    }
+}
+
+/// The widest a carousel's side column gets.
+const CAROUSEL_SIDE_MAX: u16 = 20;
+
+/// The width of each of a carousel's side columns: room for its
+/// children's titles (and their marks), none when it has one child.
+fn carousel_side(tree: &Tree, con: &crate::tree::Container, mins: Mins<'_>) -> u16 {
+    if con.children.len() < 2 {
+        return 0;
+    }
+    tab_column(tree, con, mins)
+        .saturating_add(2)
+        .min(CAROUSEL_SIDE_MAX)
+}
+
+/// Lays out a carousel: the open child (`active`) in the middle, titled
+/// as a card is; the titles of the children before it in a column at its
+/// left, nearest last, and of those after it at its right, nearest
+/// first, so the neighbours are the titles next to it. A side with
+/// nothing on it takes no room; on a narrow screen the sides narrow, the
+/// open card keeping at least half.
+#[expect(clippy::too_many_arguments, reason = "one recursive walk's state")]
+fn carousel(
+    tree: &Tree,
+    id: NodeId,
+    con: &ctm_core::tree::Container,
+    area: Rect,
+    children: &[(Vec<PaneId>, bool)],
+    scoped: bool,
+    scope: Option<NodeId>,
+    mins: Mins<'_>,
+    out: &mut Placement,
+) {
+    let active = children.iter().position(|(_, shown)| *shown).unwrap_or(0);
+    let count = children.len();
+    let side = carousel_side(tree, con, mins).min(area.width / 4);
+    let left = if active > 0 { side } else { 0 };
+    let right = if active + 1 < count { side } else { 0 };
+    let column = |range: std::ops::Range<usize>, x: u16, width: u16, arrow: char| Tabs {
+        node: id,
+        area: Rect::new(x, area.y, width, area.height),
+        axis: Axis::Vertical,
+        column: true,
+        cards: false,
+        arrow: Some(arrow),
+        children: children[range.clone()].to_vec(),
+        nodes: con.children[range].to_vec(),
+        scoped,
+    };
+    if left > 0 {
+        // The nearest at the bottom, beside the open card's middle: as
+        // many as fit, the farthest dropped first.
+        let fits = usize::from(area.height).max(1);
+        let from = active.saturating_sub(fits);
+        out.tabs.push(column(from..active, area.x, left, '‹'));
+    }
+    if right > 0 {
+        let fits = usize::from(area.height).max(1);
+        let to = (active + 1 + fits).min(count);
+        out.tabs.push(column(
+            active + 1..to,
+            area.x + area.width - right,
+            right,
+            '›',
+        ));
+    }
+    let body = Rect::new(
+        area.x + left,
+        area.y,
+        area.width - left - right,
+        area.height,
+    );
+    if let Some(child) = con.children.get(active) {
         node(tree, *child, body, true, scoped, scope, mins, out);
     }
 }

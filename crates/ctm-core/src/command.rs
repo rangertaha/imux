@@ -300,6 +300,7 @@ fn parse(words: &[&str]) -> Option<Command> {
         ["layout", "tabbed", "v"] => Command::Layout(LayoutArg::Set(Layout::TabbedV)),
         ["layout", "stacking"] => Command::Layout(LayoutArg::Set(Layout::Stacking)),
         ["layout", "cards"] => Command::Layout(LayoutArg::Set(Layout::Cards)),
+        ["layout", "carousel"] => Command::Layout(LayoutArg::Set(Layout::Carousel)),
         ["kill"] => Command::Kill,
         ["resize", "even"] => Command::ResizeEven,
         [
@@ -404,6 +405,7 @@ impl fmt::Display for Command {
                     Layout::TabbedV => "tabbed v",
                     Layout::Stacking => "stacking",
                     Layout::Cards => "cards",
+                    Layout::Carousel => "carousel",
                 };
                 write!(f, "layout {word}")
             }
@@ -552,6 +554,7 @@ mod tests {
         "layout tabbed",
         "layout tabbed v",
         "layout stacking",
+        "layout carousel",
         "kill",
         "resize grow width",
         "resize shrink height",

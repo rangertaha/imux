@@ -53,6 +53,20 @@ fn tabs_take_a_line_and_a_stack_a_line_a_pane() {
 }
 
 #[test]
+fn a_carousel_shows_one_pane_between_its_neighbours_titles() {
+    let mut m = manager();
+    // Four panes, a carousel of them, the second open.
+    press(&mut m, "$mod+Return $mod+Return $mod+Return $mod+Return");
+    assert!(m.command("layout carousel").is_ok());
+    press(&mut m, "$mod+h $mod+h");
+    snapshot("carousel", &mut m);
+    // It turns: right twice, the fourth open; its left column holds the
+    // three before it, its right none.
+    press(&mut m, "$mod+l $mod+l");
+    snapshot("carousel_turned", &mut m);
+}
+
+#[test]
 fn a_fullscreen_pane_takes_the_whole_tiling() {
     let mut m = manager();
     press(&mut m, "$mod+Return $mod+Return $mod+f");

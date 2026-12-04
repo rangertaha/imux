@@ -6,7 +6,7 @@
 //! parallel = 4            # tasks running at once
 //! on_failure = "stop"     # or "continue": what does not depend on a failure runs
 //! keep = true             # a task's pane stays when it ends, saying how
-//! layout = "cards"        # the tasks' panes: cards, tabbed, stacking, splitv, splith
+//! layout = "cards"        # the tasks' panes: cards, carousel, tabbed, stacking, splitv, splith
 //!
 //! [task.fetch]
 //! run = "git pull"

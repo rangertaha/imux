@@ -1,0 +1,28 @@
+---
+source: crates/ctm/tests/it/screen.rs
+expression: terminal.backend()
+---
+"MENU  1  -- NORMAL -- ws 1 carousel › Table 2                           panes 4 "
+" ‹ Table MENU Table ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓ Table › "
+"         Table 2                                                      ┃ Table › "
+"                                                                      ┃         "
+"                                                                      ┃         "
+"                                                                      ┃         "
+"                                                                      ┃         "
+"                                                                      ┃         "
+"                                                                      ┃         "
+"                                                                      ┃         "
+"                                                                      ┃         "
+"                                                                      ┃         "
+"                                                                      ┃         "
+"                                                                      ┃         "
+"                                                                      ┃         "
+"                                                                      ┃         "
+"                                                                      ┃         "
+"                                                                      ┃         "
+"                                                                      ┃         "
+"                                                                      ┃         "
+"                                                                      ┃         "
+"                                                                      ┃         "
+"                                                                      ╿         "
+" Space keys · Space : command · ? help · Alt+o back                             "

@@ -21,6 +21,7 @@ fn container_kind(layout: Layout) -> &'static str {
         Layout::TabbedV => "vertical tabs",
         Layout::Stacking => "stacking container",
         Layout::Cards => "stack of cards",
+        Layout::Carousel => "carousel",
     }
 }
 
