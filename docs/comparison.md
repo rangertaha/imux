@@ -10,7 +10,7 @@ numbers in brackets are the [sources](#sources)). Anything that could not be
 confirmed is marked *unverified*. The imux column describes this
 repository's `main` branch.
 
-Versions compared: **imux 0.1.0** (unreleased), **tmux 3.8** (2026-09-09)
+Versions compared: **imux 0.0.1**, **tmux 3.8** (2026-09-09)
 [1], **zellij 0.46.1** (2026-11-24) [11] and **GNU screen 5.0.3**
 (2026-11-24) [21][24].
 
