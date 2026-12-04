@@ -1,0 +1,193 @@
+# The mesh: design and threat model
+
+Status: design, before code. The mesh (`imux-mesh`, use cases U3, U6,
+U9) connects imux sessions on many machines over libp2p, so a client on
+one machine can list, read, type into, open and close panes on hundreds
+of others, and an orchestrator (`imux-dag`, an agent) can run work across
+them. Today the fleet reaches machines over SSH (`imux-fleet`); the mesh
+is for what SSH does badly: hundreds of nodes at once, nodes behind NAT,
+events from every node to every other, no SSH daemon to keep open.
+
+A mesh node can type into every terminal on its machine: it is remote
+code execution by design. The threat model comes first, and every
+default is the safe one.
+
+## What it is
+
+- **A node** is `imux-mesh` running as an extension of one session on
+  one machine (`role = "admin"`: it calls every host method for its
+  peers). It has a libp2p identity: an Ed25519 key in
+  `$XDG_STATE_HOME/imux/mesh/key` (mode 0600), its peer ID derived from
+  it.
+- **Transports**: QUIC (UDP), and TCP with Noise and Yamux where UDP is
+  blocked. Both encrypt and authenticate the peer's key.
+- **Finding peers**: static addresses in the config first; then a
+  bootstrap list and Kademlia; mDNS on a LAN only when switched on; relay
+  and DCUtR (hole punching) for nodes behind NAT, through relays the
+  owner names.
+- **Messages**: requests (a peer calling one of the node's methods) and
+  their answers as libp2p request-response streams, Protobuf-encoded
+  (decided: protobuf on the mesh, JSON lines locally); events over
+  gossipsub topics; pane streams (`output`, `input`) as libp2p streams of
+  their own, carrying bytes as they are.
+- **Addressing**: `node/session/pane`, so the local contracts carry over
+  (the service protocol already leaves room for it).
+
+## Assets
+
+1. The terminals: what runs in them, and the right to type into them
+   (shells, often with credentials loaded: cloud tokens, kubeconfigs).
+2. What they show: output with secrets in it.
+3. The node keys: whoever holds one is that node.
+4. The mesh itself: its membership, its availability.
+5. The audit trail: who did what, where.
+
+## Adversaries
+
+| Who | Can | Wants |
+|---|---|---|
+| A stranger on the internet | reach a node's port, speak libp2p | to run commands; to map the fleet |
+| A network attacker (on path) | read, drop, replay, alter traffic | to read output, inject keystrokes |
+| A peer that is allowed, compromised | everything its role allows | to spread: from one node to all |
+| A viewer (a person allowed to watch) | read-only calls | to type, to escalate |
+| A stolen node key | be that node | its access, quietly |
+| A noisy or broken peer | flood requests and events | to take the mesh down |
+| A malicious relay or bootstrap node | see who talks to whom, drop traffic | to map, to partition |
+
+Out of scope: a root user on a node's own machine (it owns the
+terminals anyway); a compromised imux binary or build chain (covered
+by release signing, separately).
+
+## Threats and what answers each
+
+**T1. A stranger runs commands.** Answer: *deny by default*. A node
+accepts no peer that is not on its allow list (`[peer.NAME] id =
+"12D3Koo…"`), checked at connection after Noise or QUIC has proved the
+peer holds the key; everyone else's connection is closed before any
+request is read. The mesh is off unless configured, and listens on
+nothing until it is. An optional private-network key (libp2p `pnet`, a
+shared secret) keeps strangers from even finishing a handshake, for
+fleets that want it.
+
+**T2. Traffic read or altered on the way.** Answer: QUIC (TLS 1.3) and
+Noise XX encrypt and authenticate every connection, bound to the peer
+IDs; there is no plaintext mode. Replays within a connection are stopped
+by the transport; requests carry a fresh ID and a timestamp, and a node
+refuses one older than 30 s or seen before.
+
+**T3. An allowed peer goes bad and spreads.** Answer: least privilege
+per peer, and no transitive trust.
+- Each peer gets a role on each node: `viewer` (list, read, stream
+  output), `operator` (type, open, close, run), `admin` (reload, manage
+  peers). Default: `viewer`.
+- Operator rights can be narrowed: to sessions (`sessions = ["build"]`),
+  to commands a pane may be opened with (`open = ["kubectl", "make"]`),
+  never to "everything" by accident.
+- A node never acts for a third node: a request names its caller, and
+  the caller must be the peer on the connection. No forwarding, no
+  "on behalf of", so one compromised node gives only its own rights on
+  each node that allows it.
+- Per-peer rate limits on requests and on bytes typed.
+
+**T4. A viewer escalates.** Answer: the role is checked by the node that
+owns the panes, on every request, against the method's role in the host
+API table (the same check the kernel does locally today). Streams are
+opened read-only for viewers; an `input` stream needs an operator.
+
+**T5. A stolen node key.** Answer: keys can be revoked and rotated:
+removing a peer ID from allow lists ends its access at the next
+connection (and current connections are closed when the config
+reloads). A signed revocation can be gossiped (below), so a fleet hears
+of it at once. Later (backlog): keys held in a YubiKey, so a node's key
+cannot be copied off it; the same for people's keys (PKI).
+
+**T6. Flooding.** Answer: limits everywhere. Connection limits per peer
+and in total; request rate and size limits per peer; gossipsub peer
+scoring and message validation (a message from a peer not allowed, or not
+signed by its author, is dropped and scores against the peer that sent
+it); stream back-pressure (a slow reader slows the pane's stream, never
+the pane: today's behaviour, which drops a reader too far behind).
+
+**T7. Relays and bootstrap nodes map or partition the mesh.** Answer:
+relays and bootstrap nodes are named by the owner, never discovered;
+they carry encrypted traffic only. A node reachable directly does not
+use a relay. Kademlia records hold peer IDs and addresses only, never
+what a node runs.
+
+**T8. Events forged or misused.** Fleet-wide events (a user's message to
+every node, U6) are gossipsub messages signed by their author's key;
+each node checks the author is allowed to publish that topic before it
+reacts. A node reacts only to topics its config subscribes to, with
+handlers it configured (no event runs an arbitrary command by itself).
+
+**T9. Nobody can tell what happened.** Answer: every request a node
+answers is written to its audit log (who, what method, what pane, the
+answer's status; never the text typed or the output read), and the
+store keeps it when `imux-store` runs. Typing into a pane from the mesh
+shows in that pane's status (`typed by peer web1`), so a person watching
+sees it.
+
+**T10. Secrets in output travel.** Answer: this is the purpose (reading
+output remotely), so it is bounded: viewers see only what roles allow,
+streams are encrypted in transit, nothing is stored on the way (relays
+see ciphertext), and archive or search on a node stay that node's own.
+
+## Defaults
+
+| Setting | Default |
+|---|---|
+| Mesh | off; listens on nothing until configured |
+| Peers | none allowed; each named by its peer ID |
+| A peer's role | viewer |
+| mDNS | off |
+| Relays, bootstrap | none; named by the owner |
+| pnet key | off (on when set) |
+| Request age | 30 s at most |
+| Audit log | on |
+
+## Configuration (sketch)
+
+```toml
+# ~/.config/imux/mesh.toml
+listen = ["/ip4/0.0.0.0/udp/4001/quic-v1", "/ip4/0.0.0.0/tcp/4001"]
+bootstrap = ["/dns4/hub.example.com/udp/4001/quic-v1/p2p/12D3KooW…"]
+relays = ["/dns4/relay.example.com/tcp/4001/p2p/12D3KooW…"]
+mdns = false
+# pnet = "~/.config/imux/mesh/swarm.key"
+
+[peer.laptop]
+id = "12D3KooWLaptop…"
+role = "operator"
+
+[peer.ci]
+id = "12D3KooWCi…"
+role = "operator"
+sessions = ["build"]
+open = ["make", "cargo"]
+
+[peer.dash]
+id = "12D3KooWDash…"           # watches only
+```
+
+## What it adds to the contracts
+
+Nothing new in the core: `imux-mesh` is an extension. It provides
+`mesh.*` (`mesh.peers`, `mesh.nodes`, `mesh.call` with a `node`, and
+`mesh.stream`), and the fleet's selectors reach mesh nodes as they reach
+SSH ones (`node.via = "mesh"`), so `imux-dag` tasks and agents run on
+them unchanged. The reserved `fleet.*` namespace stays the fleet's.
+
+## Build order
+
+1. Identity, allow list, roles, audit log, and request-response over
+   QUIC between two static peers; `mesh.call` for read-only methods.
+   Tested with a hostile peer: not allowed, a viewer typing, replayed and
+   stale requests, a flood.
+2. Operator methods, narrowing (`sessions`, `open`), rate limits; pane
+   streams.
+3. Kademlia, bootstrap, relays and DCUtR; then mDNS; pnet.
+4. Gossipsub events and signed fleet-wide messages (U6), revocations.
+5. A tree view of hundreds of nodes; the fleet's `via = "mesh"`.
+
+Each step is reviewed against this document before it merges; a change
+to a default is a change to this document first.

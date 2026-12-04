@@ -26,6 +26,8 @@ help, and the ::: on every pane opens its menu.
 ## Pages
 
 * [imux, tmux, zellij and GNU screen compared](comparison.md)
+* [Extending imux: the service protocol, host API, streams](extending.md)
+* [The mesh: design and threat model](mesh.md)
 * [Building a UI on ctm, step by step](https://github.com/rangertaha/imux/blob/main/docs/ui-tutorial.rst):
   the component tile manager imux is built on
 * [README](https://github.com/rangertaha/imux#readme): keys, config,

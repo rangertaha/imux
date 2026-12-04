@@ -671,7 +671,9 @@ out is the only one running.
 ## Docs
 
 The site in `docs/` (GitHub Pages) compares imux with tmux, zellij and GNU
-screen side by side: [docs/comparison.md](docs/comparison.md).
+screen side by side: [docs/comparison.md](docs/comparison.md). Extensions'
+contracts: [docs/extending.md](docs/extending.md). The libp2p mesh, its
+design and threat model before its code: [docs/mesh.md](docs/mesh.md).
 
 ## Development
 
