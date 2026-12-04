@@ -49,6 +49,7 @@ const POPUP: &str = "popup";
 const FIND: &str = "find";
 const PANES: &str = "panes";
 const BRING: &str = "bring";
+const VIEW: &str = "view";
 const REVEAL: &str = "reveal";
 
 /// What a session starts with.
@@ -171,6 +172,55 @@ impl Components for Parts {
     }
 }
 
+/// A view a client follows.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Follow {
+    /// The view.
+    view: String,
+    /// Whether its keys go to that view (pair work), or only watch.
+    typing: bool,
+}
+
+/// A request to follow a view, shown to that view's people to answer.
+struct FollowAsk {
+    /// The client asking, its view's name, and whether it would type.
+    asker: u64,
+    from: String,
+    typing: bool,
+}
+
+impl ctm::ChooserSource for FollowAsk {
+    fn title(&self) -> String {
+        let how = if self.typing {
+            "and type into it"
+        } else {
+            "read-only"
+        };
+        format!("{} asks to follow your view ({how})", self.from)
+    }
+
+    fn rows(&mut self, _: &str) -> Vec<ctm::Choice> {
+        [("yes", "Let them follow"), ("no", "Refuse")]
+            .into_iter()
+            .map(|(id, label)| ctm::Choice {
+                id: id.to_owned(),
+                label: label.to_owned(),
+                note: String::new(),
+                ticked: false,
+            })
+            .collect()
+    }
+
+    fn pick(&mut self, ids: Vec<String>) -> ctm::Outcome {
+        let yes = ids.first().is_some_and(|id| id == "yes");
+        ctm::Outcome::Host(format!(
+            "{VIEW} answer {} {}",
+            self.asker,
+            if yes { "yes" } else { "no" }
+        ))
+    }
+}
+
 /// A call the host made through the kernel, waiting for its answer.
 enum Pending {
     /// A control request's: the answer goes back to it.
@@ -195,6 +245,7 @@ impl Parts {
             PANES,
             BRING,
             REVEAL,
+            VIEW,
         ]
     }
 }
@@ -328,12 +379,17 @@ struct Client {
     size: (u16, u16),
     replies: mpsc::SyncSender<Reply>,
     sink: Sink,
-    /// What draws for it, at the session's size.
+    /// What draws for it, at its view's size.
     terminal: Terminal<CrosstermBackend<Sink>>,
+    /// The size it draws at now.
+    area: Rect,
     /// It only watches: its keys do nothing but detach.
     read_only: bool,
     /// The view it arranges and sees the panes in.
     view: String,
+    /// Another view it follows: shown instead of its own, typed into
+    /// when `typing`.
+    following: Option<Follow>,
     /// What its terminal can show: each frame is made to fit.
     caps: crate::caps::Caps,
 }
@@ -351,6 +407,13 @@ impl Client {
                 viewport: Viewport::Fixed(area),
             },
         )
+    }
+
+    /// The view it shows: the one it follows, else its own.
+    fn shown(&self) -> &str {
+        self.following
+            .as_ref()
+            .map_or(self.view.as_str(), |follow| follow.view.as_str())
     }
 
     /// Sends `reply`: false when the client is gone or too far behind.
@@ -376,6 +439,9 @@ struct Session {
     /// The view each pane was last focused or typed in: the one its
     /// program's size follows.
     owners: HashMap<ctm::PaneId, String>,
+    /// Follow requests waiting for an answer: the client asking, and
+    /// whether it would type.
+    pending: HashMap<u64, bool>,
     started: u64,
     ending: Option<String>,
     /// Where its layout is saved, and what was written there last.
@@ -420,7 +486,7 @@ impl Session {
         let sizes = || {
             self.clients
                 .values()
-                .filter(|client| client.view == view)
+                .filter(|client| client.view == view && client.following.is_none())
                 .map(|client| client.size)
         };
         let cols = sizes().map(|size| size.0).min()?;
@@ -434,28 +500,36 @@ impl Session {
         let views: std::collections::BTreeSet<String> = self
             .clients
             .values()
+            .filter(|client| client.following.is_none())
             .map(|client| client.view.clone())
             .collect();
         self.areas.retain(|view, _| views.contains(view));
         for view in views {
-            let Some(area) = self.agreed(&view) else {
-                continue;
-            };
-            if self.areas.get(&view) == Some(&area) {
-                continue;
+            if let Some(area) = self.agreed(&view) {
+                self.areas.insert(view, area);
             }
-            self.areas.insert(view.clone(), area);
-            self.clients.retain(|_, client| {
-                client.view != view
-                    || match Client::terminal(&client.sink, area) {
-                        Ok(terminal) => {
-                            client.terminal = terminal;
-                            true
-                        }
-                        Err(_) => false,
-                    }
-            });
         }
+        // Each client draws at the size of the view it shows: a follower
+        // at its followed view's, else its own size.
+        let areas = self.areas.clone();
+        self.clients.retain(|_, client| {
+            let (cols, rows) = client.size;
+            let area = areas
+                .get(client.shown())
+                .copied()
+                .unwrap_or_else(|| Rect::new(0, 0, cols.max(1), rows.max(1)));
+            if area == client.area {
+                return true;
+            }
+            client.area = area;
+            match Client::terminal(&client.sink, area) {
+                Ok(terminal) => {
+                    client.terminal = terminal;
+                    true
+                }
+                Err(_) => false,
+            }
+        });
     }
 
     /// Puts view `name` in the manager (made, empty, if new), the one there
@@ -471,6 +545,111 @@ impl Session {
         self.manager.swap_view(&mut view);
         let left = std::mem::replace(&mut self.active, name.to_owned());
         self.views.insert(left, view);
+    }
+
+    /// `view follow NAME [type]`, `view copy NAME`, `view leave`, `view
+    /// answer CLIENT yes|no`: client `by` follows, copies or leaves another
+    /// view, or a followed view's person answers.
+    fn view_command(&mut self, by: Option<u64>, rest: &str) -> Result<String, String> {
+        let mut words = rest.split_whitespace();
+        let verb = words.next().unwrap_or_default();
+        let name = words.next().unwrap_or_default().to_owned();
+        let own = by
+            .and_then(|id| self.clients.get(&id))
+            .map(|client| client.view.clone());
+        let exists =
+            |session: &Self, name: &str| session.active == name || session.views.contains_key(name);
+        match verb {
+            "follow" | "copy" if name.is_empty() => Err(format!("view {verb} NAME: which view?")),
+            "follow" | "copy" if !exists(self, &name) => Err(format!("no view {name}")),
+            "follow" | "copy" if own.as_deref() == Some(name.as_str()) => {
+                Err("that is your own view".to_owned())
+            }
+            "follow" => {
+                let id = by.ok_or("view follow: from a client")?;
+                let typing = words.next() == Some("type");
+                let from = own.unwrap_or_default();
+                let asked = self.clients.values().any(|client| client.view == name);
+                if asked {
+                    // The followed view's people are asked first.
+                    self.pending.insert(id, typing);
+                    self.enter(&name);
+                    self.manager.choose(Box::new(FollowAsk {
+                        asker: id,
+                        from,
+                        typing,
+                    }));
+                    Ok(format!("asked {name} to let you follow"))
+                } else {
+                    self.follow(
+                        id,
+                        Follow {
+                            view: name.clone(),
+                            typing,
+                        },
+                    );
+                    Ok(format!("following {name}"))
+                }
+            }
+            "answer" => {
+                let asker: u64 = name.parse().map_err(|_| "view answer: which client?")?;
+                let yes = words.next() == Some("yes");
+                if yes {
+                    let followed = self.active.clone();
+                    self.follow(
+                        asker,
+                        Follow {
+                            view: followed,
+                            typing: self.pending_typing(asker),
+                        },
+                    );
+                    Ok("they follow your view".to_owned())
+                } else {
+                    self.pending.remove(&asker);
+                    Ok("refused".to_owned())
+                }
+            }
+            "copy" => {
+                let theirs = if self.active == name {
+                    self.manager.arrangement()
+                } else {
+                    self.views
+                        .get(&name)
+                        .map(ctm::View::arrangement)
+                        .unwrap_or_default()
+                };
+                if let Some(own) = own {
+                    self.enter(&own);
+                }
+                self.manager.take_arrangement(theirs);
+                Ok(format!("your view is arranged as {name}'s"))
+            }
+            "leave" => {
+                let id = by.ok_or("view leave: from a client")?;
+                if let Some(client) = self.clients.get_mut(&id) {
+                    client.following = None;
+                }
+                self.areas.clear();
+                self.fit();
+                Ok("back in your own view".to_owned())
+            }
+            _ => Err("view follow NAME [type] | copy NAME | leave".to_owned()),
+        }
+    }
+
+    /// Client `id` follows `follow`: drawn at that view's size.
+    fn follow(&mut self, id: u64, follow: Follow) {
+        self.pending.remove(&id);
+        if let Some(client) = self.clients.get_mut(&id) {
+            client.following = Some(follow);
+        }
+        self.areas.clear();
+        self.fit();
+    }
+
+    /// Whether the follow client `id` asked for would type.
+    fn pending_typing(&self, id: u64) -> bool {
+        self.pending.get(&id).copied().unwrap_or(false)
     }
 
     /// The panes the view in the manager sizes: those it shows that no
@@ -534,13 +713,14 @@ impl Session {
                 replies,
                 sink,
                 terminal,
+                // Unset: its first frame is drawn whole.
+                area: Rect::default(),
                 read_only,
                 view: view.clone(),
+                following: None,
                 caps,
             },
         );
-        // A newcomer gets its first frame whole even when the size stays.
-        self.areas.remove(&view);
         self.fit();
         script::emit("attach", &self.clients.len().to_string());
         if self.kernel.heard("client.attached") {
@@ -594,8 +774,31 @@ impl Session {
             Event::Paste(text) => ctm::Event::Paste(text),
             Event::FocusGained | Event::FocusLost => return,
         };
-        if let Some(view) = self.clients.get(&id).map(|client| client.view.clone()) {
-            self.enter(&view);
+        let Some(client) = self.clients.get(&id) else {
+            return;
+        };
+        match &client.following {
+            // Following to watch: Escape or `q` goes back to its own view.
+            Some(follow) if !follow.typing => {
+                if let ctm::Event::Key(key) = &handed
+                    && matches!(
+                        key.code,
+                        ratatui::crossterm::event::KeyCode::Esc
+                            | ratatui::crossterm::event::KeyCode::Char('q')
+                    )
+                {
+                    let _ = self.view_command(Some(id), "leave");
+                }
+                return;
+            }
+            Some(follow) => {
+                let view = follow.view.clone();
+                self.enter(&view);
+            }
+            None => {
+                let view = client.view.clone();
+                self.enter(&view);
+            }
         }
         let effects = self.manager.update(handed);
         // The pane worked in takes this view's size.
@@ -671,6 +874,7 @@ impl Session {
                         Ok(String::new())
                     }
                     BRING => self.bring(rest),
+                    VIEW => self.view_command(by, rest),
                     NEW_SESSION => self
                         .new_session(rest)
                         .and_then(|name| self.switch(by, &name)),
@@ -1636,7 +1840,7 @@ impl Session {
         let mut views: Vec<String> = self
             .clients
             .values()
-            .map(|client| client.view.clone())
+            .map(|client| client.shown().to_owned())
             .collect();
         views.sort();
         views.dedup();
@@ -1653,7 +1857,7 @@ impl Session {
             for (id, client) in self
                 .clients
                 .iter_mut()
-                .filter(|(_, client)| client.view == view)
+                .filter(|(_, client)| client.shown() == view)
             {
                 let caps = client.caps;
                 let drawn = client.terminal.draw(|frame| {
@@ -2030,6 +2234,7 @@ fn start(options: Options, waker: Waker) -> io::Result<(Session, Arc<Shell>)> {
         views: HashMap::new(),
         active: options.view.clone(),
         owners: HashMap::new(),
+        pending: HashMap::new(),
         started: SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map_or(0, |since| since.as_secs()),

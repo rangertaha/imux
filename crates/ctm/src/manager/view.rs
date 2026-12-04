@@ -176,6 +176,34 @@ impl<A: App> Manager<A> {
         self.sizing = panes;
     }
 
+    /// The manager's view's arrangement, copied: what another view takes
+    /// to arrange its panes the same way.
+    #[must_use]
+    pub fn arrangement(&self) -> Tree {
+        self.tree.clone()
+    }
+
+    /// Arranges this view as `tree` (another view's arrangement, copied):
+    /// panes closed since are left out, new panes numbered past all.
+    pub fn take_arrangement(&mut self, tree: Tree) {
+        let numbered = std::mem::replace(&mut self.tree, tree);
+        let gone: Vec<PaneId> = self
+            .tree
+            .panes()
+            .into_iter()
+            .filter(|pane| !self.panes.contains_key(pane))
+            .collect();
+        for pane in gone {
+            self.tree.forget_pane(pane);
+        }
+        self.tree.give_ids_past(&numbered);
+        if let Some(last) = self.panes.keys().next_back() {
+            self.tree.number_past(last.get());
+        }
+        self.kept.clear();
+        self.hits = Hits::default();
+    }
+
     /// Every pane open, whichever views show it: the pool.
     #[must_use]
     pub fn all_panes(&self) -> Vec<PaneId> {
