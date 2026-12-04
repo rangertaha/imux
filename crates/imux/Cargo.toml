@@ -12,6 +12,8 @@ keywords = ["terminal", "multiplexer", "tmux", "i3", "tui"]
 categories = ["command-line-utilities"]
 
 [dependencies]
+# Extension manifests.
+toml = "1"
 ctm.workspace = true
 imux-kernel.workspace = true
 ctm-data.workspace = true

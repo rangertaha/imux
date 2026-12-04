@@ -13,6 +13,10 @@ const STEADY: Duration = Duration::from_secs(30);
 struct Kept {
     name: String,
     command: Vec<String>,
+    /// Added to its environment.
+    env: Vec<(String, String)>,
+    /// Where its output goes: a file of its own, else nowhere.
+    log: Option<std::path::PathBuf>,
     child: Option<Child>,
     started: Instant,
     /// Ends in a row.
@@ -40,11 +44,21 @@ impl Supervisor {
     }
 
     /// Keeps program `command` running as service `name`, from the next
-    /// [`Supervisor::poll`].
-    pub fn add(&mut self, name: &str, command: Vec<String>) {
+    /// [`Supervisor::poll`]: with `env` added to its environment, its
+    /// output (stdout and stderr) appended to `log`.
+    pub fn add(
+        &mut self,
+        name: &str,
+        command: Vec<String>,
+        env: Vec<(String, String)>,
+        log: Option<std::path::PathBuf>,
+    ) {
+        self.remove(name);
         self.kept.push(Kept {
             name: name.to_owned(),
             command,
+            env,
+            log,
             child: None,
             started: Instant::now(),
             ends: 0,
@@ -56,6 +70,28 @@ impl Supervisor {
     #[must_use]
     pub fn names(&self) -> Vec<String> {
         self.kept.iter().map(|kept| kept.name.clone()).collect()
+    }
+
+    /// Whether program `name` is running now.
+    #[must_use]
+    pub fn running(&self, name: &str) -> bool {
+        self.kept
+            .iter()
+            .any(|kept| kept.name == name && kept.child.is_some())
+    }
+
+    /// Stops keeping program `name`, ending it.
+    pub fn remove(&mut self, name: &str) {
+        self.kept.retain_mut(|kept| {
+            if kept.name != name {
+                return true;
+            }
+            if let Some(child) = &mut kept.child {
+                let _ = child.kill();
+                let _ = child.wait();
+            }
+            false
+        });
     }
 
     /// Starts what is due and notes what ended: what happened, said.
@@ -84,11 +120,24 @@ impl Supervisor {
                 let Some((program, args)) = kept.command.split_first() else {
                     continue;
                 };
+                let (out, err) = match kept.log.as_ref().and_then(|log| {
+                    let file = std::fs::OpenOptions::new()
+                        .create(true)
+                        .append(true)
+                        .open(log)
+                        .ok()?;
+                    Some((Stdio::from(file.try_clone().ok()?), Stdio::from(file)))
+                }) {
+                    Some(files) => files,
+                    None => (Stdio::null(), Stdio::null()),
+                };
                 let started = Command::new(program)
                     .args(args)
                     .envs(self.env.iter().map(|(key, value)| (key, value)))
+                    .envs(kept.env.iter().map(|(key, value)| (key, value)))
                     .stdin(Stdio::null())
-                    .stdout(Stdio::null())
+                    .stdout(out)
+                    .stderr(err)
                     .spawn();
                 match started {
                     Ok(child) => {
@@ -125,7 +174,7 @@ mod tests {
     #[test]
     fn a_program_that_ends_is_started_again_later() {
         let mut supervisor = Supervisor::new(Vec::new());
-        supervisor.add("quick", vec!["true".to_owned()]);
+        supervisor.add("quick", vec!["true".to_owned()], Vec::new(), None);
         let now = Instant::now();
         assert!(supervisor.poll(now).is_empty(), "started");
         std::thread::sleep(Duration::from_millis(100));

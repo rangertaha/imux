@@ -19,6 +19,7 @@ contract an extension is written to: **v0** (it may change until imux
 * [Streams](#streams)
 * [Feed panes](#feed-panes)
 * [Commands, keys and the bar](#commands-keys-and-the-bar)
+* [Extensions: manifests and lifecycle](#extensions-manifests-and-lifecycle)
 
 ## Joining a session
 
@@ -215,4 +216,37 @@ error said as one. imux's own commands cannot be taken. A key bound to a
 line of the command line runs it as a key in the config would. A bar
 segment shows at the bar's right end, before the clock, until it is set
 to empty text. What an extension registered and set goes when it does.
+
+## Extensions: manifests and lifecycle
+
+A session starts and keeps running the extensions in
+`~/.config/imux/extensions/`, one manifest each, named after it:
+
+```toml
+# ~/.config/imux/extensions/builds.toml
+description = "Shows the last build on the bar"
+command = ["builds-extension", "--interval", "30"]   # or one string
+role = "operator"        # viewer, operator (the default), admin
+autostart = true         # the default
+```
+
+Each is started with `IMUX` (the session's socket), `IMUX_SESSION`,
+`IMUX_EXTENSION` (its name) and `IMUX_EXTENSION_TOKEN`; joining with the
+token (`imux service` sends it) gives it its manifest's role, while any
+other program on the owner's socket joins as an admin. Its stdout and
+stderr go to `NAME.EXTENSION.log` beside the session's socket. One that
+ends is started again after a wait that doubles each time (from half a
+second to a minute), counting afresh once it has run steadily.
+
+```console
+$ imux ext list                 # manifests, roles, which run
+$ imux ext disable builds       # autostart = false, stopped now
+$ imux ext enable builds        # started again
+$ imux ext logs builds          # what it said
+```
+
+A config line `exec-service NAME CMD…` is the one-line form (an admin,
+always started). Built-in features can be switched off so an extension
+takes their place: `service finder off`, `service panes off`, `service
+sessions off`; `imux services` and `kernel.services` list them, on or off.
 

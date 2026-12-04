@@ -170,6 +170,7 @@ pub(crate) fn service(socket: &Path, name: &str) -> Result<(), String> {
         &mut stream,
         &Request::Service {
             name: name.to_owned(),
+            token: std::env::var("IMUX_EXTENSION_TOKEN").ok(),
         },
     )
     .map_err(|err| err.to_string())?;

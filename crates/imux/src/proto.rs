@@ -44,6 +44,10 @@ pub(crate) enum Request {
     Service {
         /// The service's name.
         name: String,
+        /// An extension's token (`IMUX_EXTENSION_TOKEN`): it joins with
+        /// its manifest's role.
+        #[serde(default)]
+        token: Option<String>,
     },
     /// Connect to a terminal's stream `name` (`output`, `input`,
     /// `events`, or a channel of any other name): answered with

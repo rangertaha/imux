@@ -330,3 +330,64 @@ fn contract_an_extension_registers_a_command_its_runs_call() {
         .unwrap();
     assert_eq!(call["call"]["params"]["args"], "world");
 }
+
+#[test]
+fn contract_an_extension_runs_from_its_manifest_with_its_role() {
+    let session_name = "ext";
+    let dir = std::env::temp_dir().join(format!("imux-e2e-{}-{session_name}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let extensions = dir.join("config/imux/extensions");
+    std::fs::create_dir_all(&extensions).unwrap();
+    let out = dir.join("probe.out");
+    let script = format!(
+        "{{ printf '%s\\n' '{{\"publish\":{{\"topic\":\"probe.said\",\"data\":1}}}}'; sleep 2; }} | '{}' service probe > '{}'",
+        env!("CARGO_BIN_EXE_imux"),
+        out.display()
+    );
+    std::fs::write(
+        extensions.join("probe.toml"),
+        format!(
+            "description = \"a probe\"\nrole = \"viewer\"\ncommand = [\"sh\", \"-c\", {}]\n",
+            serde_json::Value::from(script)
+        ),
+    )
+    .unwrap();
+    // The session reads the manifest as it starts.
+    let session = {
+        let session = Session {
+            name: session_name.to_owned(),
+            dir,
+        };
+        let started = session.imux(&["new", "-s", session_name, "-d"]);
+        assert!(started.status.success(), "{started:?}");
+        session
+    };
+    wait_for("the probe's welcome and refusal", || {
+        read(&out).lines().count() >= 2
+    });
+    let said: Vec<serde_json::Value> = read(&out)
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    assert_eq!(said[0]["welcome"]["role"], "viewer", "its manifest's role");
+    assert!(
+        said[1]["refused"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("operator")
+    );
+    let listed = session.imux(&["ext", "list", "-t", session_name]);
+    let listed = String::from_utf8_lossy(&listed.stdout);
+    assert!(
+        listed.contains("probe: a probe [viewer, autostart]"),
+        "{listed}"
+    );
+    let disabled = session.imux(&["ext", "disable", "-t", session_name, "probe"]);
+    assert!(disabled.status.success(), "{disabled:?}");
+    let services = session.call("kernel.services", "{}");
+    assert_eq!(
+        services["extensions"],
+        serde_json::json!([]),
+        "stopped on disable"
+    );
+}

@@ -70,11 +70,23 @@ pub(crate) struct Options {
     /// Start afresh: a saved layout is forgotten, not restored.
     pub(crate) fresh: bool,
     /// Reads the config again (`reload`): the defaults and the file.
-    pub(crate) reload: Box<dyn Fn() -> Result<Config, String>>,
+    pub(crate) reload: Box<dyn Fn() -> Result<Reloaded, String>>,
     /// The config file, watched: it is read again when it changes.
     pub(crate) watch: Option<PathBuf>,
-    /// The services' programs to keep running (`exec-service NAME CMD`).
-    pub(crate) services: Vec<(String, Vec<String>)>,
+    /// The extensions to start and keep running.
+    pub(crate) extensions: Vec<crate::ext::Manifest>,
+    /// The built-ins switched off (`service finder off`).
+    pub(crate) off: Vec<String>,
+}
+
+/// What reading the config again gives.
+pub(crate) struct Reloaded {
+    /// ctm's config.
+    pub(crate) config: Config,
+    /// The extensions.
+    pub(crate) extensions: Vec<crate::ext::Manifest>,
+    /// The built-ins switched off.
+    pub(crate) off: Vec<String>,
 }
 
 /// The components a session opens: terminals, and the scripts' panes.
@@ -215,6 +227,8 @@ enum Msg {
     /// its number comes back on `id`.
     Join {
         name: String,
+        /// An extension's token: its manifest's role.
+        token: Option<String>,
         link: mpsc::SyncSender<imux_kernel::FromKernel>,
         id: mpsc::SyncSender<imux_kernel::ServiceId>,
     },
@@ -362,7 +376,12 @@ struct Session {
     /// What its terminals share: the environment they start with.
     shell: Arc<Shell>,
     /// Reads the config again.
-    reload: Box<dyn Fn() -> Result<Config, String>>,
+    reload: Box<dyn Fn() -> Result<Reloaded, String>>,
+    /// The extensions as last read, each started with a token: the role
+    /// a program joining with it gets.
+    extensions: Vec<(crate::ext::Manifest, String)>,
+    /// The built-ins switched off.
+    off: Vec<String>,
     /// The config lines the scripts added as the session started.
     script_config: Vec<String>,
     /// The config file watched, and when it last changed.
@@ -529,6 +548,8 @@ impl Session {
                 };
                 self.manager.say(said);
             }
+            FIND if self.switched_off("finder") => {}
+            SESSIONS if self.switched_off("sessions") => {}
             FIND => {
                 let finder = crate::find::Finder::new(self.findings());
                 self.manager.choose(Box::new(finder));
@@ -549,6 +570,7 @@ impl Session {
                         .map(|()| format!("the session is {} now", self.name)),
                     SWITCH => self.switch(by, rest),
                     REVEAL => self.reveal(rest).map(|()| String::new()),
+                    PANES if self.switched_off("panes") => Ok(String::new()),
                     PANES => {
                         let list = crate::status::Panes::new(self.rows(), rest == BRING);
                         self.manager.choose(Box::new(list));
@@ -740,12 +762,75 @@ impl Session {
 
     /// Reads the config again: keys, theme and workspace names change.
     fn reload(&mut self) -> Result<(), String> {
-        let mut config = (self.reload)()?;
+        let reloaded = (self.reload)()?;
+        let mut config = reloaded.config;
         for line in &self.script_config {
             let _ = config.extend(line);
         }
         self.manager.set_config(config);
+        self.off = reloaded.off;
+        self.extensions(reloaded.extensions);
         Ok(())
+    }
+
+    /// Keeps `extensions` running, as their manifests say: started (or
+    /// started again, changed) with tokens, the ones gone or switched off
+    /// stopped.
+    fn extensions(&mut self, extensions: Vec<crate::ext::Manifest>) {
+        let wanted: Vec<crate::ext::Manifest> = extensions
+            .into_iter()
+            .filter(|manifest| manifest.autostart)
+            .collect();
+        let kept = std::mem::take(&mut self.extensions);
+        for (manifest, token) in kept {
+            if wanted.contains(&manifest) {
+                self.extensions.push((manifest, token));
+            } else {
+                self.supervisor.remove(&manifest.name);
+            }
+        }
+        for manifest in wanted {
+            if self.extensions.iter().any(|(kept, _)| *kept == manifest) {
+                continue;
+            }
+            let token = crate::ext::token(&manifest.name);
+            let log = self
+                .dir()
+                .join(format!("{}.{}.log", self.name, manifest.name));
+            self.supervisor.add(
+                &manifest.name,
+                manifest.command.clone(),
+                vec![
+                    ("IMUX_EXTENSION".to_owned(), manifest.name.clone()),
+                    ("IMUX_EXTENSION_TOKEN".to_owned(), token.clone()),
+                ],
+                Some(log),
+            );
+            self.extensions.push((manifest, token));
+        }
+    }
+
+    /// The name and role a program joining with `token` gets: its
+    /// extension's; any other program on the owner's socket is an admin.
+    fn joining(&self, name: String, token: Option<&str>) -> (String, imux_kernel::Role) {
+        token
+            .and_then(|token| {
+                self.extensions
+                    .iter()
+                    .find(|(_, kept)| kept == token)
+                    .map(|(manifest, _)| (manifest.name.clone(), manifest.role))
+            })
+            .unwrap_or((name, imux_kernel::Role::Admin))
+    }
+
+    /// Whether built-in `name` is switched off: said if so.
+    fn switched_off(&mut self, name: &str) -> bool {
+        let off = self.off.iter().any(|off| off == name);
+        if off {
+            self.manager
+                .say(format!("the {name} is switched off (service {name} off)"));
+        }
+        off
     }
 
     /// Reads the config again if its file changed since it was last read.
@@ -980,6 +1065,16 @@ impl Session {
             Control::Services => Ok(json!({
                 "services": self.kernel.services(),
                 "programs": self.supervisor.names(),
+                "extensions": self.extensions.iter().map(|(manifest, _)| json!({
+                    "name": manifest.name,
+                    "role": manifest.role,
+                    "running": self.supervisor.running(&manifest.name),
+                    "log": self.dir().join(format!("{}.{}.log", self.name, manifest.name)),
+                })).collect::<Vec<_>>(),
+                "built_ins": crate::ext::BUILT_INS.iter().map(|name| json!({
+                    "name": name,
+                    "on": !self.off.iter().any(|off| off == name),
+                })).collect::<Vec<_>>(),
             })),
             // Answered in `handle`, where a service's answer can wait.
             Control::Call { method, .. } => Err(format!("{method}: no answer here")),
@@ -1079,12 +1174,16 @@ impl Session {
                 let _ = replies.try_send(Reply::Control(self.control(control)));
             }
             Msg::Data => {}
-            Msg::Join { name, link, id } => {
-                let joined = self.kernel.add_remote(
-                    &name,
-                    Box::new(crate::host::Remote(link)),
-                    imux_kernel::Role::Admin,
-                );
+            Msg::Join {
+                name,
+                token,
+                link,
+                id,
+            } => {
+                let (name, role) = self.joining(name, token.as_deref());
+                let joined =
+                    self.kernel
+                        .add_remote(&name, Box::new(crate::host::Remote(link)), role);
                 let _ = id.try_send(joined);
             }
             Msg::Says { id, message } => self.kernel.take(id, message),
@@ -1461,8 +1560,8 @@ fn serve(id: u64, stream: Stream, msgs: &mpsc::Sender<Msg>, shell: &Shared) {
             connect_stream(reader, (pane, terminal, send), &name, msgs, shell);
             return;
         }
-        Ok(Some(Request::Service { name })) => {
-            connect_service(reader, name, msgs);
+        Ok(Some(Request::Service { name, token })) => {
+            connect_service(reader, name, token, msgs);
             return;
         }
         Ok(Some(first)) => first,
@@ -1641,7 +1740,7 @@ fn connect_stream(
 
 /// Serves a service in another process: it joins the kernel, then its
 /// messages are a JSON object a line each way until either side ends.
-fn connect_service(stream: Stream, name: String, msgs: &mpsc::Sender<Msg>) {
+fn connect_service(stream: Stream, name: String, token: Option<String>, msgs: &mpsc::Sender<Msg>) {
     let Ok(writer) = stream.try_clone() else {
         return;
     };
@@ -1650,6 +1749,7 @@ fn connect_service(stream: Stream, name: String, msgs: &mpsc::Sender<Msg>) {
     if msgs
         .send(Msg::Join {
             name,
+            token,
             link,
             id: ids,
         })
@@ -1806,6 +1906,8 @@ fn start(options: Options, waker: Waker) -> io::Result<(Session, Arc<Shell>)> {
         reload: options.reload,
         script_config,
         watch,
+        extensions: Vec::new(),
+        off: options.off,
         kernel,
         seen: crate::host::Seen::default(),
         calls: std::collections::HashMap::new(),
@@ -1816,9 +1918,7 @@ fn start(options: Options, waker: Waker) -> io::Result<(Session, Arc<Shell>)> {
             shell.env.read().map(|env| env.clone()).unwrap_or_default(),
         ),
     };
-    for (name, command) in options.services {
-        session.supervisor.add(&name, command);
-    }
+    session.extensions(options.extensions);
     if let Some(state) = restoring {
         let panes = state.panes.len();
         match session.manager.restore(state) {
