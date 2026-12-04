@@ -2,7 +2,7 @@
 //!
 //! In the counter, `:` opens its command box: `set 5`, `reset`. `Space :`
 //! opens the global command line: ctm's commands (`q`, `split v`, `open
-//! people`) and the application's `greet NAME`. `Alt+hjkl` moves the
+//! people`) and the application's `greet NAME`. `$mod+hjkl` moves the
 //! focus; `Space :` then `q` quits.
 //!
 //! `docs/ui-tutorial.rst` walks through it, a step a file.
@@ -235,7 +235,7 @@ const PARTS: [(&str, &str, &[&str]); 2] = [
     (
         "notes",
         "Notes",
-        &["A second component.", "Alt+hjkl moves the focus."],
+        &["A second component.", "$mod+hjkl moves the focus."],
     ),
 ];
 

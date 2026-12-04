@@ -201,7 +201,7 @@ impl Shell {
     }
 }
 
-/// The session's own items in every pane's `:::` menu: detach, and end
+/// The session's own items in every pane's `MENU` menu: detach, and end
 /// the session; each shows the key bound to it.
 pub(crate) fn session_menu() -> Vec<(String, Vec<ctm::MenuEntry>)> {
     let entry = |label: &str, line: &str| ctm::MenuEntry {
@@ -213,7 +213,7 @@ pub(crate) fn session_menu() -> Vec<(String, Vec<ctm::MenuEntry>)> {
         (
             "View".to_owned(),
             vec![
-                // Out of this view: it runs on, findable (Alt+Shift+i).
+                // Out of this view: it runs on, findable ($mod+Shift+i).
                 entry("Hide from my view", "hide"),
                 entry("Panes and views", "panes"),
             ],

@@ -145,6 +145,7 @@ impl<A: App> Manager<A> {
             self.hits.put(area, target);
         }
         self.draw_line(screen.line, &theme, buf);
+        crate::chrome::status::draw(self, screen.status, &theme, buf);
         // A which-key panel, the leader's or a pane's: timed from when it
         // first shows, so it rises from the command line.
         let pending = if self.overlay.is_none() {
@@ -228,7 +229,7 @@ impl<A: App> Manager<A> {
                 continue;
             }
             // Its status bar, on its last line, when it shows: what it
-            // says, the keys likely next, its menu's `:::`.
+            // says, the keys likely next, its menu's `MENU`.
             let shows = inner.height > 2
                 && self
                     .panes
@@ -304,7 +305,9 @@ impl<A: App> Manager<A> {
         if placed.floating {
             crate::text::clear(buf, placed.area);
         }
-        let colour = match (placed.scoped, focused) {
+        // A floating pane stands out over the tiling: in the accent, focused
+        // or not.
+        let colour = match (placed.scoped, focused || placed.floating) {
             (true, _) => theme.scope,
             (false, true) => theme.focused,
             (false, false) => theme.unfocused,
@@ -326,8 +329,14 @@ impl<A: App> Manager<A> {
         };
         // A top line (the title's) and a right line alone: the data runs
         // to the pane's left edge, and the next pane's top line closes it.
+        // A floating pane has no neighbour to close it: all four sides.
+        let sides = if placed.floating {
+            Borders::ALL
+        } else {
+            Borders::TOP | Borders::RIGHT
+        };
         let mut block = Block::new()
-            .borders(Borders::TOP | Borders::RIGHT)
+            .borders(sides)
             .border_type(line)
             .border_style(if faint {
                 Theme::coloured(theme.unfocused).add_modifier(Modifier::DIM)
@@ -339,24 +348,13 @@ impl<A: App> Manager<A> {
             let word = mode
                 .filter(|(_, _, default)| !default)
                 .map(|(word, ..)| word);
-            let named = self
-                .panes
-                .get(&placed.pane)
-                .is_none_or(|pane| pane.instance.named());
-            let title = match self.pane_label(placed.pane) {
-                Some(label) if named => format!(
-                    " {label} · {}{} ",
-                    self.pane_title(placed.pane).unwrap_or_default(),
-                    word.map(|word| format!(" · {word}")).unwrap_or_default()
-                ),
-                None if named => format!(
-                    " {}{} ",
-                    self.pane_caption(placed.pane),
-                    word.map(|word| format!(" · {word}")).unwrap_or_default()
-                ),
-                // Unnamed: its mode alone, when not the default.
-                _ => word.map(|word| format!(" {word} ")).unwrap_or_default(),
-            };
+            // Its number and the name it was given; its mode when not the
+            // default.
+            let title = format!(
+                " {}{} ",
+                self.pane_caption(placed.pane),
+                word.map(|word| format!(" · {word}")).unwrap_or_default()
+            );
             // A locked group's mark, on its first pane; a locked pane's.
             let title =
                 if self.tree().heads_a_lock(placed.pane) || self.tree().pane_locked(placed.pane) {
@@ -369,9 +367,10 @@ impl<A: App> Manager<A> {
                 Some((badge, _)) => format!("{title}{badge} "),
                 None => title,
             };
-            // The menu's mark before it all, at the corner.
-            let title = if self.shows.menu {
-                format!("   {title}")
+            // The menu's mark before it all, at the corner (the active
+            // pane's only).
+            let title = if self.shows.menu && focused {
+                format!("{}{title}", " ".repeat(usize::from(MENU_WIDTH)))
             } else {
                 title
             };
@@ -390,10 +389,11 @@ impl<A: App> Manager<A> {
         inner
     }
 
-    /// Pane `placed`'s menu, a `:::` on its top-left corner (`:set menu
-    /// off` hides it): the focused one's in the accent, the others' muted.
+    /// Pane `placed`'s menu, a `MENU` on its top-left corner (`:set menu
+    /// off` hides it): the focused pane's alone, in the accent.
     fn draw_menu_mark(&mut self, placed: &Placed, focused: bool, theme: &Theme, buf: &mut Buffer) {
-        if !self.shows.menu || placed.area.width <= 6 {
+        // On the active pane only: the others' corners stay quiet.
+        if !self.shows.menu || !focused || placed.area.width <= 6 {
             return;
         }
         let at = Rect::new(placed.area.x, placed.area.y, MENU_WIDTH, 1);
@@ -602,6 +602,12 @@ impl<A: App> Manager<A> {
             } else {
                 format!(" {name} ")
             };
+            // A carousel's side: the way it turns to this one.
+            let label = match tabs.arrow {
+                Some('‹') => format!(" ‹{label}"),
+                Some(arrow) => format!("{label}{arrow} "),
+                None => label,
+            };
             let area = match tabs.axis {
                 Axis::Horizontal => {
                     if x >= end {
@@ -667,35 +673,44 @@ impl<A: App> Manager<A> {
         if area.is_empty() {
             return;
         }
-        buf.set_style(area, theme.on_bar());
+        buf.set_style(area, theme.plain());
+        // A message, else the keys typed so far in the pane (`5d…`), else
+        // the input's `:`, waiting.
+        let pending = self.pending_keys();
         let (text, style) = match self.message() {
-            Some(message) => (
-                message.to_owned(),
-                Style::default().fg(theme.text).bg(theme.bar),
-            ),
-            None => (self.hint(), theme.on_bar()),
+            Some(message) => (message.to_owned(), Style::default().fg(theme.text)),
+            None if !pending.is_empty() => (format!("{pending}…"), theme.plain()),
+            None => (":".to_owned(), theme.dim()),
         };
-        let line = Line::from(Span::styled(
-            format!(" {}", fit(&text, usize::from(area.width).saturating_sub(1))),
-            style,
-        ));
+        let line = Line::from(Span::styled(fit(&text, usize::from(area.width)), style));
         crate::text::put_line(buf, area.x, area.y, &line, area.width);
     }
 
-    /// The idle command line: the keys typed so far in the pane (`5d…`),
-    /// else, unless `:set hints off`, the keys of what has the focus: a
-    /// mode that takes text its own (`Enter write · Esc cancel`), the
-    /// command line its own, else the app's.
-    fn hint(&self) -> String {
-        let pending = self.pending_keys();
-        if !pending.is_empty() {
-            return format!("{pending}…");
-        }
+    /// The status line's keys: unless `:set hints off`, the keys most
+    /// used in what has the focus: an overlay its own, a binding mode
+    /// its own, a mode that takes text its own (`Enter write · Esc
+    /// cancel`), a terminal ctm's `$mod` keys, else the app's.
+    pub(crate) fn status_keys(&self) -> String {
         if !self.shows.hints {
             return String::new();
         }
         if let Some(overlay) = &self.overlay {
             return overlay.line_keys().unwrap_or_default().to_owned();
+        }
+        // A binding mode (RESIZE, TREE): its first keys, and the way out.
+        if self.mode() != crate::config::DEFAULT_MODE {
+            let mut keys: Vec<String> = self
+                .config()
+                .modes
+                .get(self.mode())
+                .into_iter()
+                .flatten()
+                .filter(|(_, command)| !matches!(command, crate::command::Command::Mode(_)))
+                .take(6)
+                .map(|(chord, command)| format!("{} {command}", self.show_chord(*chord)))
+                .collect();
+            keys.push("Esc back".to_owned());
+            return keys.join(" · ");
         }
         // Worked out when the focused pane or its mode changes, not at
         // every draw: a pane's keymaps are made whole to look.
@@ -795,8 +810,8 @@ fn card_edge(buf: &mut Buffer, area: Rect, label: &str, focused: bool, theme: &T
 }
 
 /// The mark of a pane's menu, at its top-left corner, and its width.
-const MENU_MARK: &str = ":::";
-pub(crate) const MENU_WIDTH: u16 = 3;
+const MENU_MARK: &str = "MENU";
+pub(crate) const MENU_WIDTH: u16 = 4;
 
 /// Whether `symbol` is a box-drawing line of any kind (double, rounded
 /// too).

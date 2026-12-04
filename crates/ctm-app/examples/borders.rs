@@ -1,7 +1,7 @@
 //! Borders: only what the focus is on is outlined, heavy in the accent;
 //! every other line faint, the titles kept.
 //!
-//! `Alt+hjkl` moves the focus and the outline with it; `Alt+a` selects
+//! `$mod+hjkl` moves the focus and the outline with it; `$mod+a` selects
 //! the container (its outline goes round all its panes). `:borders all`
 //! brings back every pane's lines, `:borders focus` the outline. `:q`
 //! quits.

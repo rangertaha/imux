@@ -20,30 +20,47 @@ use crate::tree::{Axis, Float, Kind, Layout, NodeId, PaneId, Tree};
 /// The parts of the screen.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Screen {
-    /// The bar: workspaces, the mode, the scope line.
+    /// The bar: the workspaces and the menu.
     pub(crate) bar: Rect,
     /// The tiling, with the floating layer over it.
     pub(crate) tiling: Rect,
-    /// The command line.
+    /// The command line: the `:` input, the messages; at the foot, in a
+    /// box with the status line under it.
     pub(crate) line: Rect,
+    /// The status line, the screen's last: the mode, where the focused
+    /// pane runs, its common keys, the host's status.
+    pub(crate) status: Rect,
 }
 
 impl Screen {
-    /// The parts of `area`, the bar where the config puts it.
+    /// The whole screen: the bar, the tiling, the command line and the
+    /// status line.
+    pub(crate) fn whole(&self) -> Rect {
+        self.bar
+            .union(self.tiling)
+            .union(self.line)
+            .union(self.status)
+    }
+
+    /// The parts of `area`, the bar where the config puts it; the command
+    /// line and the status line at the foot either way.
     pub(crate) fn of(area: Rect, bar: BarPosition) -> Self {
         let row = |y: u16, height: u16| Rect::new(area.x, y, area.width, height.min(area.height));
-        let bottom = area.y + area.height.saturating_sub(1);
-        let middle = area.height.saturating_sub(2);
+        let last = area.y + area.height.saturating_sub(1);
+        let line = last.saturating_sub(1).max(area.y);
+        let middle = area.height.saturating_sub(3);
         match bar {
             BarPosition::Top => Self {
                 bar: row(area.y, 1),
                 tiling: row(area.y + 1, middle),
-                line: row(bottom, 1),
+                line: row(line, 1),
+                status: row(last, 1),
             },
             BarPosition::Bottom => Self {
-                bar: row(bottom.saturating_sub(1).max(area.y), 1),
+                bar: row(line.saturating_sub(1).max(area.y), 1),
                 tiling: row(area.y, middle),
-                line: row(bottom, 1),
+                line: row(line, 1),
+                status: row(last, 1),
             },
         }
     }
@@ -79,6 +96,9 @@ pub(crate) struct Tabs {
     pub(crate) column: bool,
     /// Titles of a deck of cards: each drawn as a card's top edge.
     pub(crate) cards: bool,
+    /// A carousel's side: its titles point the way it turns to them, `‹`
+    /// before each on the left, `›` after each on the right.
+    pub(crate) arrow: Option<char>,
     /// Each child's panes, to name it by, and whether it is the one
     /// shown.
     pub(crate) children: Vec<(Vec<PaneId>, bool)>,
@@ -230,11 +250,18 @@ pub(crate) fn min_of(tree: &Tree, id: NodeId, mins: Mins<'_>) -> (u16, u16) {
             match con.layout {
                 Layout::SplitH => (sum(|(w, _)| *w), tallest),
                 Layout::SplitV => (widest, sum(|(_, h)| *h)),
-                Layout::TabbedH => (widest, tallest.saturating_add(1)),
-                Layout::TabbedV => (widest.saturating_add(tab_column(tree, con, mins)), tallest),
+                Layout::TabbedH | Layout::TabbedB => (widest, tallest.saturating_add(1)),
+                Layout::TabbedV | Layout::TabbedR => {
+                    (widest.saturating_add(tab_column(tree, con, mins)), tallest)
+                }
                 Layout::Stacking => (
                     widest,
                     tallest.saturating_add(u16::try_from(children.len()).unwrap_or(u16::MAX)),
+                ),
+                // Its sides' columns, the open card between.
+                Layout::Carousel => (
+                    widest.saturating_add(2 * carousel_side(tree, con, mins)),
+                    tallest,
                 ),
                 // The open card's own top line is its title.
                 Layout::Cards => (
@@ -267,13 +294,13 @@ fn node_fits(tree: &Tree, id: NodeId, area: Rect, mins: Mins<'_>) -> bool {
             Layout::Cards => {
                 u16::try_from(con.children.len().saturating_sub(1)).unwrap_or(u16::MAX)
             }
-            Layout::TabbedV => 0,
+            Layout::TabbedV | Layout::TabbedR | Layout::Carousel => 0,
             _ => 1,
         };
-        let column = if con.layout == Layout::TabbedV {
-            tab_column(tree, con, mins)
-        } else {
-            0
+        let column = match con.layout {
+            Layout::TabbedV | Layout::TabbedR => tab_column(tree, con, mins),
+            Layout::Carousel => 2 * carousel_side(tree, con, mins),
+            _ => 0,
         };
         let body = Rect::new(
             area.x,
@@ -425,27 +452,18 @@ fn node(
         .enumerate()
         .map(|(index, child)| (tree.panes_under(*child), index == active))
         .collect();
-    // Tabs in a column: the column at the left, the shown child beside.
-    if con.layout == Layout::TabbedV {
-        let column = tab_column(tree, con, mins).min(area.width / 2);
-        out.tabs.push(Tabs {
-            node: id,
-            area: Rect::new(area.x, area.y, column, area.height),
-            axis: Axis::Vertical,
-            column: true,
-            cards: false,
-            children,
-            nodes: con.children.clone(),
-            scoped,
-        });
-        let body = Rect::new(area.x + column, area.y, area.width - column, area.height);
-        if let Some(child) = con.children.get(active) {
-            node(tree, *child, body, false, scoped, scope, mins, out);
-        }
+    // Tabs in a column: the column at the left (or right), the shown
+    // child beside.
+    if matches!(con.layout, Layout::TabbedV | Layout::TabbedR) {
+        tabs_beside(tree, id, con, area, children, scoped, scope, mins, out);
         return;
     }
     if con.layout == Layout::Cards {
         cards(tree, id, con, area, &children, scoped, scope, mins, out);
+        return;
+    }
+    if con.layout == Layout::Carousel {
+        carousel(tree, id, con, area, &children, scoped, scope, mins, out);
         return;
     }
     let rows = match con.layout {
@@ -453,17 +471,66 @@ fn node(
         _ => 1,
     }
     .min(area.height.saturating_sub(1));
+    // Tabs at the bottom: their line under the shown child.
+    let bottom = con.layout == Layout::TabbedB;
+    let tabs_y = if bottom {
+        area.y + area.height - rows
+    } else {
+        area.y
+    };
     out.tabs.push(Tabs {
         node: id,
-        area: Rect::new(area.x, area.y, area.width, rows),
+        area: Rect::new(area.x, tabs_y, area.width, rows),
         axis: con.layout.axis(),
         column: false,
         cards: false,
+        arrow: None,
         children,
         nodes: con.children.clone(),
         scoped,
     });
-    let body = Rect::new(area.x, area.y + rows, area.width, area.height - rows);
+    let body_y = if bottom { area.y } else { area.y + rows };
+    let body = Rect::new(area.x, body_y, area.width, area.height - rows);
+    if let Some(child) = con.children.get(active) {
+        node(tree, *child, body, false, scoped, scope, mins, out);
+    }
+}
+
+/// Lays out tabs in a column, at the left (`tabbed left`) or the right
+/// (`tabbed right`), the shown child (`active`) beside it.
+#[expect(clippy::too_many_arguments, reason = "one recursive walk's state")]
+fn tabs_beside(
+    tree: &Tree,
+    id: NodeId,
+    con: &ctm_core::tree::Container,
+    area: Rect,
+    children: Vec<(Vec<PaneId>, bool)>,
+    scoped: bool,
+    scope: Option<NodeId>,
+    mins: Mins<'_>,
+    out: &mut Placement,
+) {
+    let active = children.iter().position(|(_, shown)| *shown).unwrap_or(0);
+    let column = tab_column(tree, con, mins).min(area.width / 2);
+    let right = con.layout == Layout::TabbedR;
+    let column_x = if right {
+        area.x + area.width - column
+    } else {
+        area.x
+    };
+    out.tabs.push(Tabs {
+        node: id,
+        area: Rect::new(column_x, area.y, column, area.height),
+        axis: Axis::Vertical,
+        column: true,
+        cards: false,
+        arrow: None,
+        children,
+        nodes: con.children.clone(),
+        scoped,
+    });
+    let body_x = if right { area.x } else { area.x + column };
+    let body = Rect::new(body_x, area.y, area.width - column, area.height);
     if let Some(child) = con.children.get(active) {
         node(tree, *child, body, false, scoped, scope, mins, out);
     }
@@ -503,6 +570,7 @@ fn cards(
         axis: Axis::Vertical,
         column: false,
         cards: true,
+        arrow: None,
         children: children[range.clone()].to_vec(),
         nodes: con.children[range].to_vec(),
         scoped,
@@ -524,6 +592,82 @@ fn cards(
     );
     if let Some(child) = con.children.get(active) {
         // Titled: the open card's top line names it, as a card's would.
+        node(tree, *child, body, true, scoped, scope, mins, out);
+    }
+}
+
+/// The widest a carousel's side column gets.
+const CAROUSEL_SIDE_MAX: u16 = 20;
+
+/// The width of each of a carousel's side columns: room for its
+/// children's titles (and their marks), none when it has one child.
+fn carousel_side(tree: &Tree, con: &crate::tree::Container, mins: Mins<'_>) -> u16 {
+    if con.children.len() < 2 {
+        return 0;
+    }
+    tab_column(tree, con, mins)
+        .saturating_add(2)
+        .min(CAROUSEL_SIDE_MAX)
+}
+
+/// Lays out a carousel: the open child (`active`) in the middle, titled
+/// as a card is; the titles of the children before it in a column at its
+/// left, nearest last, and of those after it at its right, nearest
+/// first, so the neighbours are the titles next to it. A side with
+/// nothing on it takes no room; on a narrow screen the sides narrow, the
+/// open card keeping at least half.
+#[expect(clippy::too_many_arguments, reason = "one recursive walk's state")]
+fn carousel(
+    tree: &Tree,
+    id: NodeId,
+    con: &ctm_core::tree::Container,
+    area: Rect,
+    children: &[(Vec<PaneId>, bool)],
+    scoped: bool,
+    scope: Option<NodeId>,
+    mins: Mins<'_>,
+    out: &mut Placement,
+) {
+    let active = children.iter().position(|(_, shown)| *shown).unwrap_or(0);
+    let count = children.len();
+    let side = carousel_side(tree, con, mins).min(area.width / 4);
+    let left = if active > 0 { side } else { 0 };
+    let right = if active + 1 < count { side } else { 0 };
+    let column = |range: std::ops::Range<usize>, x: u16, width: u16, arrow: char| Tabs {
+        node: id,
+        area: Rect::new(x, area.y, width, area.height),
+        axis: Axis::Vertical,
+        column: true,
+        cards: false,
+        arrow: Some(arrow),
+        children: children[range.clone()].to_vec(),
+        nodes: con.children[range].to_vec(),
+        scoped,
+    };
+    if left > 0 {
+        // The nearest at the bottom, beside the open card's middle: as
+        // many as fit, the farthest dropped first.
+        let fits = usize::from(area.height).max(1);
+        let from = active.saturating_sub(fits);
+        out.tabs.push(column(from..active, area.x, left, '‹'));
+    }
+    if right > 0 {
+        let fits = usize::from(area.height).max(1);
+        let to = (active + 1 + fits).min(count);
+        out.tabs.push(column(
+            active + 1..to,
+            area.x + area.width - right,
+            right,
+            '›',
+        ));
+    }
+    let body = Rect::new(
+        area.x + left,
+        area.y,
+        area.width - left - right,
+        area.height,
+    );
+    if let Some(child) = con.children.get(active) {
         node(tree, *child, body, true, scoped, scope, mins, out);
     }
 }
@@ -605,6 +749,24 @@ fn cells_of(share: f32) -> u16 {
 /// The box in the middle of `area` with a tenth of the height clear
 /// above and below it and a quarter of the width at either side: where
 /// help and settings go. At least one cell.
+/// A floating pane's place in `area` (the whole screen): four fifths of
+/// it, centred, at most 120 columns wide and never less than what fits.
+pub(crate) fn floating(area: Rect) -> Rect {
+    let width = (area.width * 4 / 5)
+        .max(area.width.min(60))
+        .min(120)
+        .min(area.width);
+    let height = (area.height * 4 / 5)
+        .max(area.height.min(12))
+        .min(area.height);
+    Rect::new(
+        area.x + (area.width - width) / 2,
+        area.y + (area.height - height) / 2,
+        width,
+        height,
+    )
+}
+
 pub(crate) fn centred(area: Rect) -> Rect {
     let margin_x = area.width / 4;
     let margin_y = area.height / 10;
@@ -673,8 +835,14 @@ mod tests {
         let area = Rect::new(0, 0, 80, 24);
         let top = Screen::of(area, BarPosition::Top);
         assert_eq!(
-            (top.bar.y, top.tiling.y, top.tiling.height, top.line.y),
-            (0, 1, 22, 23)
+            (
+                top.bar.y,
+                top.tiling.y,
+                top.tiling.height,
+                top.line.y,
+                top.status.y
+            ),
+            (0, 1, 21, 22, 23)
         );
         let bottom = Screen::of(area, BarPosition::Bottom);
         assert_eq!(
@@ -682,9 +850,10 @@ mod tests {
                 bottom.tiling.y,
                 bottom.tiling.height,
                 bottom.bar.y,
-                bottom.line.y
+                bottom.line.y,
+                bottom.status.y
             ),
-            (0, 22, 22, 23)
+            (0, 21, 21, 22, 23)
         );
     }
 

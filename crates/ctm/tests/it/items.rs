@@ -38,22 +38,16 @@ fn focus_goes_item_to_item_then_on_to_the_next_pane() {
     // Past the first item, on to the pane to the left (it has none).
     press(&mut m, "$mod+h $mod+h");
     assert_eq!(m.scoped_item(), None);
-    assert!(
-        screen(&mut m, 100, 10)
-            .lines()
-            .next()
-            .unwrap_or_default()
-            .contains("Table")
-    );
     // Back in from the left: the first item from that side.
     press(&mut m, "$mod+l");
     assert_eq!(m.scoped_item().as_deref(), Some("a"));
+    // The bar names no layout path.
     assert!(
-        screen(&mut m, 100, 10)
+        !screen(&mut m, 100, 10)
             .lines()
             .next()
             .unwrap_or_default()
-            .contains("› a")
+            .contains('›')
     );
 }
 
@@ -90,15 +84,6 @@ fn focus_parent_lifts_the_scope_to_the_pane_and_child_takes_it_back() {
     // The pane moves now, not the item.
     press(&mut m, "$mod+Shift+h");
     assert_eq!(list_line(&mut m), "list:[a] b  c");
-    let first_line = screen(&mut m, 100, 10);
-    assert!(
-        first_line
-            .lines()
-            .next()
-            .unwrap_or_default()
-            .contains("List"),
-        "{first_line}"
-    );
     press(&mut m, "$mod+Shift+a");
     assert!(m.on_items());
     // Another pane: the scope on its items again.
@@ -293,14 +278,13 @@ fn vertical_tabs_are_a_column_at_the_left_j_and_k_along_it() {
     press(&mut m, "$mod+Return $mod+Return $mod+Return $mod+Shift+w");
     assert_eq!(now(m.tree()), "T[1 2 3*]");
     let shown = screen(&mut m, 60, 8);
-    // The column: a name a row, down the left; the shown pane beside it.
-    // Tabs carry the caption, no number, as the tab row does.
+    // The column: a pane a row, by its number, down the left; the shown
+    // pane beside it.
     let rows: Vec<&str> = shown.lines().skip(1).take(4).collect();
-    assert!(
-        rows[..3].iter().all(|row| row.starts_with(" Table ")),
-        "{shown}"
-    );
-    assert!(!rows[3].starts_with(" Table "), "three tabs: {shown}");
+    for (row, number) in rows[..3].iter().zip(["1", "2", "3"]) {
+        assert!(row.starts_with(&format!(" {number} ")), "{shown}");
+    }
+    assert!(!rows[3].starts_with(" 4 "), "three tabs: {shown}");
     // The shown pane, the third, beside the column.
     assert!(rows[1].contains(" Table 3"), "{shown}");
     // j and k go tab to tab; h and l leave for what is beside.
@@ -312,12 +296,12 @@ fn vertical_tabs_are_a_column_at_the_left_j_and_k_along_it() {
     // Moved along the column: its place among the tabs.
     press(&mut m, "$mod+Shift+k");
     assert_eq!(now(m.tree()), "T[2* 1 3]");
-    // The bar names the layout.
+    // The bar names no layout.
     assert!(
         screen(&mut m, 100, 8)
             .lines()
             .next()
-            .is_some_and(|bar| bar.contains("tabbed v"))
+            .is_some_and(|bar| !bar.contains("tabbed v"))
     );
 }
 

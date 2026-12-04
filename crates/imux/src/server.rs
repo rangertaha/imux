@@ -871,7 +871,11 @@ impl Session {
                     self.manager.say(if elsewhere {
                         format!("pane {id} hidden here; other views show it")
                     } else {
-                        format!("pane {id} hidden: it runs on, findable (Alt+Shift+i)")
+                        let key = "$mod+Shift+i"
+                            .parse()
+                            .map(|chord| self.manager.show_chord(chord))
+                            .unwrap_or_default();
+                        format!("pane {id} hidden: it runs on, findable ({key})")
                     });
                 }
             }
@@ -927,6 +931,18 @@ impl Session {
         }
     }
 
+    /// As time passes: a mode with a timeout ends, an overlay with
+    /// something to do by now does it (a timer done runs its line).
+    /// Whether anything changed.
+    fn tick(&mut self) -> bool {
+        let expired = self.manager.expire_mode();
+        let (ticked, effects) = self.manager.tick();
+        if !effects.is_empty() {
+            self.effects(None, effects);
+        }
+        expired || ticked
+    }
+
     /// `exec LINE`: `LINE` (its quotes taken off) run by the shell in a
     /// pane of its own, as i3's exec opens a window.
     fn exec(&mut self, line: &str) -> Result<String, String> {
@@ -937,9 +953,20 @@ impl Session {
         if line.trim().is_empty() {
             return Err("exec: what to run".to_owned());
         }
-        let spawn = Spawn {
-            command: crate::shell::script(line),
-            ..Spawn::default()
+        // Where the focused pane runs: on its host over ssh, else in its
+        // directory.
+        let focused = self.manager.tree().focused();
+        let host = focused.and_then(|id| self.manager.pane_host(id));
+        let spawn = match host {
+            Some(host) => Spawn {
+                command: vec!["ssh".to_owned(), "-t".to_owned(), host, line.to_owned()],
+                ..Spawn::default()
+            },
+            None => Spawn {
+                command: crate::shell::script(line),
+                cwd: focused.and_then(|id| self.manager.pane_cwd(id)),
+                ..Spawn::default()
+            },
         };
         self.manager
             .open_saved(term::NAME, &spawn.to_saved())
@@ -1385,6 +1412,7 @@ impl Session {
                 split,
                 gate,
                 no_echo,
+                size,
                 kind,
             } => {
                 let spawn = Spawn {
@@ -1396,6 +1424,7 @@ impl Session {
                     split,
                     gate,
                     no_echo,
+                    size,
                 };
                 // Beside a pane named: it takes the focus first.
                 // A pane named that has gone: beside the focused one.
@@ -1851,7 +1880,8 @@ impl Session {
         }
     }
 
-    /// The bar's right end: the extensions' segments, then the clock.
+    /// The status line's right end: the extensions' segments, then the
+    /// clock.
     fn show_status(&mut self) {
         let mut status: Vec<&str> = self
             .segments
@@ -2466,6 +2496,8 @@ fn start(options: Options, waker: Waker) -> io::Result<(Session, Arc<Shell>)> {
             shell.env.read().map(|env| env.clone()).unwrap_or_default(),
         ),
     };
+    // Panels rise from the command line in steps (the which-key help).
+    session.manager.set_smooth(true);
     session.extensions(options.extensions);
     if let Some(state) = restoring {
         restore(&mut session, state);
@@ -2585,7 +2617,7 @@ pub(crate) fn run(options: Options, listener: Listener) -> io::Result<()> {
         // A program's end is told before its pane is seen to end: what
         // came since is heard now, while its pane is still there.
         session.scripts(&shell);
-        dirty |= session.manager.expire_mode();
+        dirty |= session.tick();
         if session.manager.reap() {
             dirty = true;
             if session.manager.all_panes().is_empty() {

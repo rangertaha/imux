@@ -25,6 +25,9 @@
 
 use std::borrow::Cow;
 
+mod timer;
+pub use timer::Timer;
+
 use ratatui::buffer::Buffer;
 use ratatui::layout::{Position, Rect};
 use ratatui::style::Modifier;

@@ -202,7 +202,7 @@ them unchanged. The reserved `fleet.*` namespace stays the fleet's.
    programs named (argv[0] as written, no `env`, terminals only), type
    into, close and focus only the panes it opened (forgotten when they
    close), and call anything else as a viewer. Typing has a rate of its
-   own (`typing`, bytes a second), and the bar shows who types where
+   own (`typing`, bytes a second), and the status line shows who types where
    (T9). Streams (`imux-mesh stream NODE [-p PANE] output|events|input`)
    travel on `/imux/mesh/stream/0`: a header (a request, checked by the
    guard as reading the pane, or as typing into it for `input`), then

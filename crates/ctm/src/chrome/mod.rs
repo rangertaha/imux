@@ -12,9 +12,11 @@
 
 pub(crate) mod away;
 pub(crate) mod bar;
+pub(crate) mod cards;
 pub(crate) mod chooser;
 pub(crate) mod cmdline;
 pub(crate) mod colours;
+pub(crate) mod explorer;
 pub(crate) mod frame;
 pub(crate) mod fuzzy;
 pub(crate) mod help;
@@ -24,7 +26,9 @@ pub(crate) mod menu;
 pub(crate) mod panebox;
 pub(crate) mod picker;
 pub(crate) mod settings;
+pub(crate) mod status;
 pub(crate) mod timemode;
+pub(crate) mod timer;
 pub(crate) mod whichkey;
 
 use ratatui::buffer::Buffer;
@@ -48,6 +52,10 @@ pub(crate) enum Flow {
     Run(Command),
     /// It closes, and the pane gets the focus.
     Focus(PaneId),
+    /// It closes, the pane gets the focus, and the text is pasted into it
+    /// as a terminal's paste is (the explorer's path, typed for the
+    /// shell).
+    Paste(PaneId, String),
     /// It closes, and the key goes on as if it had not been open: a card
     /// nothing needs.
     Pass,
@@ -98,6 +106,19 @@ pub(crate) trait Overlay<A: App> {
     /// Whether it is a which-key panel, which rises from the command line.
     fn rises(&self) -> bool {
         false
+    }
+
+    /// Whether it holds every key, `$mod`'s way out included (the
+    /// timer).
+    fn locks(&self) -> bool {
+        false
+    }
+
+    /// Called as time passes with no key: what to do now, if anything (a
+    /// timer done).
+    fn tick(&mut self, manager: &mut Manager<A>) -> Option<Flow> {
+        let _ = manager;
+        None
     }
 
     /// The pane it is drawn in, for a pane's command box: that pane's

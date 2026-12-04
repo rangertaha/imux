@@ -2,8 +2,8 @@
 //! second list of places.
 //!
 //! `j` / `k` rows, `g` / `G` the first and the last, `h` / `l` columns,
-//! `s` sorts by the cursor's column (up, down, off); `Alt+h` / `Alt+l`
-//! walk the columns as items and `Alt+Shift+h` / `l` move one. `:q`
+//! `s` sorts by the cursor's column (up, down, off); `$mod+h` / `$mod+l`
+//! walk the columns as items and `$mod+Shift+h` / `l` move one. `:q`
 //! quits.
 
 #[path = "support/mod.rs"]

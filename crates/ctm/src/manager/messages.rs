@@ -18,9 +18,12 @@ fn container_kind(layout: Layout) -> &'static str {
         Layout::SplitH => "horizontal split",
         Layout::SplitV => "vertical split",
         Layout::TabbedH => "tabbed container",
-        Layout::TabbedV => "vertical tabs",
+        Layout::TabbedV => "tabs at the left",
+        Layout::TabbedB => "tabs at the bottom",
+        Layout::TabbedR => "tabs at the right",
         Layout::Stacking => "stacking container",
         Layout::Cards => "stack of cards",
+        Layout::Carousel => "carousel",
     }
 }
 

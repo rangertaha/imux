@@ -117,6 +117,12 @@ fn a_binding_mode_reads_its_own_keys_and_the_mod_keys() {
     );
     press(&mut m, "$mod+l");
     assert_eq!(now(m.tree()), "h[1 3 2*]", "$mod keys work in a mode");
+    // Each pane its own mode: the pane come to is in its own, the one
+    // left keeps MOVE for when the focus is back.
+    assert_eq!(m.mode(), "default");
+    press(&mut m, "$mod+h");
+    assert_eq!(m.mode(), "move");
+    press(&mut m, "$mod+l $mod+m");
     press(&mut m, "2");
     assert_eq!(
         (now(m.tree()), shape(m.tree(), 2)),
@@ -254,7 +260,7 @@ fn a_label_names_the_focused_pane_or_container() {
 fn exit_asks_the_host_to_end() {
     let mut m = manager();
     assert!(press(&mut m, "$mod+Shift+e").contains(&Effect::Exit));
-    assert_eq!(m.command("quit"), Ok(vec![Effect::Exit, Effect::Save]));
+    assert_eq!(m.command("qa"), Ok(vec![Effect::Exit, Effect::Save]));
     assert!(m.command("frobnicate").is_err());
 }
 
@@ -592,4 +598,160 @@ fn focus_back_and_forward_walk_the_panes_focused_as_vim_s_jump_list() {
     press(&mut m, "$mod+i");
     assert_eq!(m.message(), Some("no later pane"));
     let _ = third;
+}
+
+#[test]
+fn neovim_s_commands_run_as_their_like_here() {
+    let mut m = manager();
+    press(&mut m, "$mod+Return");
+    // :vs, :sp: a pane beside, a pane below.
+    assert!(m.command("vs").is_ok());
+    assert!(m.command("sp").is_ok());
+    assert_eq!(m.tree().panes().len(), 3);
+    // :bp, :bn: the pane before, after.
+    let on = focused(&m);
+    assert!(m.command("bp").is_ok());
+    assert_ne!(focused(&m), on);
+    assert!(m.command("bn").is_ok());
+    assert_eq!(focused(&m), on);
+    // :tabnew, :tabp, :tabn: workspaces, a pane in the new one.
+    assert!(m.command("tabnew").is_ok());
+    assert_eq!(m.tree().current(), 2);
+    assert_eq!(m.tree().panes().len(), 4);
+    assert!(m.command("tabp").is_ok());
+    assert_eq!(m.tree().current(), 1);
+    assert!(m.command("tabn").is_ok());
+    assert_eq!(m.tree().current(), 2);
+    assert!(m.command("tabn").is_ok());
+    assert_eq!(m.tree().current(), 1, "after the last, the first");
+    // :q closes the pane, as vim closes a window.
+    assert!(m.command("q").is_ok());
+    assert_eq!(m.tree().panes().len(), 3);
+    assert_eq!(m.command("qa"), Ok(vec![Effect::Exit, Effect::Save]));
+}
+
+#[test]
+fn the_command_line_completes_on_tab_recalls_on_up_and_cuts_a_word() {
+    let mut m = manager();
+    press(&mut m, "$mod+Return colon");
+    crate::support::type_in(&mut m, "layout tabb");
+    // Tab: the first completion in the line; Enter runs it.
+    press(&mut m, "Tab Return");
+    assert_eq!(crate::shape::now(m.tree()), "t[1*]");
+    // Up: the line run last, again.
+    press(&mut m, "colon Up");
+    let shown = crate::support::screen(&mut m, 80, 24);
+    assert!(shown.contains(":layout tabbed"), "{shown}");
+    // Ctrl+w: its last word gone.
+    press(&mut m, "Ctrl+w");
+    let shown = crate::support::screen(&mut m, 80, 24);
+    assert!(
+        shown
+            .lines()
+            .rev()
+            .nth(1)
+            .is_some_and(|line| line.trim_end() == ":layout"),
+        "{shown}"
+    );
+    press(&mut m, "Ctrl+c");
+    assert!(!m.overlay_open());
+}
+
+#[test]
+fn mod_digits_walk_down_the_tree_and_tree_mode_moves_as_vim() {
+    let mut m = manager();
+    // 1 beside a column of 2 over 3.
+    press(&mut m, "$mod+Return $mod+Return $mod+v $mod+Return");
+    assert_eq!(crate::shape::now(m.tree()), "h[1 v[2 3*]]");
+    press(&mut m, "$mod+h");
+    assert_eq!(crate::shape::now(m.tree()), "h[1* v[2 3]]");
+    // $mod+1 2 2: workspace 1, its second child (the column), that one's
+    // second: pane 3.
+    press(&mut m, "$mod+1 $mod+2 $mod+2");
+    assert_eq!(crate::shape::now(m.tree()), "h[1 v[2 3*]]");
+    // A pause, and $mod+2 is workspace 2 again.
+    std::thread::sleep(std::time::Duration::from_millis(1100));
+    press(&mut m, "$mod+2");
+    assert_eq!(m.tree().current(), 2);
+    press(&mut m, "$mod+1");
+    // TREE: h up to the column, k to its sibling (pane 1), g, digits.
+    press(&mut m, "$mod+t");
+    assert_eq!(m.mode(), "tree");
+    press(&mut m, "h");
+    assert_eq!(crate::shape::now(m.tree()), "h[1 ^v[2 3*]]");
+    press(&mut m, "k");
+    assert_eq!(crate::shape::now(m.tree()), "h[1* v[2 3]]");
+    press(&mut m, "2 1");
+    assert_eq!(crate::shape::now(m.tree()), "h[1 v[2* 3]]");
+    press(&mut m, "Escape");
+    assert_eq!(m.mode(), "default");
+}
+
+#[test]
+fn a_timer_takes_the_whole_screen_and_every_key_then_runs_its_line() {
+    let mut m = manager();
+    press(&mut m, "$mod+Return");
+    assert!(m.command("timer -1s ./done.sh").is_ok());
+    assert!(m.overlay_open());
+    assert_eq!(m.chip(), "TIMER");
+    let shown = crate::support::screen(&mut m, 80, 24);
+    assert_eq!(
+        shown.lines().filter(|line| line.contains('█')).count(),
+        5,
+        "big digits: {shown}"
+    );
+    assert!(
+        !shown.contains("done.sh"),
+        "no text under it by default: {shown}"
+    );
+    // Every key held, `$mod`'s and the way out too.
+    press(&mut m, "$mod+Return x $mod+Shift+e Escape q");
+    assert_eq!(m.tree().panes().len(), 1, "no pane opened");
+    assert!(m.overlay_open());
+    // Not done yet: nothing to run.
+    assert_eq!(m.tick(), (false, Vec::new()));
+    std::thread::sleep(std::time::Duration::from_millis(1100));
+    let (ticked, effects) = m.tick();
+    assert!(ticked);
+    assert!(
+        effects.contains(&Effect::Host("exec ./done.sh".into())),
+        "{effects:?}"
+    );
+    assert!(!m.overlay_open(), "done: the screen back");
+    // The unlock key stops one early; so does `timer cancel`.
+    assert!(m.command("timer +10m").is_ok());
+    press(&mut m, "Ctrl+Alt+u");
+    assert!(!m.overlay_open());
+    assert!(m.command("timer").is_ok());
+    assert_eq!(
+        crate::support::screen(&mut m, 80, 24)
+            .lines()
+            .filter(|line| line.contains('█'))
+            .count(),
+        5,
+        "the config's default, 25:00, in big digits"
+    );
+    assert!(m.command("timer cancel").is_ok());
+    assert!(!m.overlay_open());
+    assert_eq!(
+        m.tick(),
+        (false, Vec::new()),
+        "a timer stopped runs nothing"
+    );
+    // With a prefix for `$mod`, the prefix then Ctrl+u.
+    let mut m = manager_with("set $mod Ctrl+a\n");
+    press(&mut m, "Ctrl+a Return");
+    assert!(m.command("timer -5m").is_ok());
+    press(&mut m, "Ctrl+u");
+    assert!(m.overlay_open(), "Ctrl+u alone holds");
+    press(&mut m, "Ctrl+a Ctrl+u");
+    assert!(!m.overlay_open(), "the prefix, then Ctrl+u");
+    // `unlock none`: no key stops it.
+    let mut m = manager_with("timer {\n  unlock none\n  text \"deep work\"\n}\n");
+    press(&mut m, "$mod+Return");
+    assert!(m.command("timer -5m").is_ok());
+    press(&mut m, "Ctrl+Alt+u");
+    assert!(m.overlay_open(), "held");
+    let shown = crate::support::screen(&mut m, 80, 24);
+    assert!(shown.contains("deep work"), "the config's text: {shown}");
 }

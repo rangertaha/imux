@@ -36,9 +36,14 @@ pub(crate) struct Entry {
     pub(crate) note: String,
 }
 
+/// Lines a preview shows each side of the one found.
+const PREVIEW: usize = 10;
+
 /// The finder over `entries`, gathered as it opened.
 pub(crate) struct Finder {
     entries: Vec<Entry>,
+    /// The tab searched: all, panes, output, history.
+    tab: usize,
     /// The last search and what it found, by index: asked again at each
     /// draw, answered from here.
     last: Option<(String, Vec<usize>)>,
@@ -48,8 +53,20 @@ impl Finder {
     pub(crate) fn new(entries: Vec<Entry>) -> Self {
         Self {
             entries,
+            tab: 0,
             last: None,
         }
+    }
+
+    /// The finder's tabs, as search.nvim has them.
+    const TABS: [&str; 4] = ["All", "Panes", "Output", "History"];
+
+    /// Whether entry `n` is in the tab searched.
+    fn in_tab(&self, n: usize) -> bool {
+        matches!(
+            (self.tab, &self.entries[n].found),
+            (0, _) | (1, Found::Pane(_)) | (2, Found::Output(_)) | (3, Found::History)
+        )
     }
 
     /// The indexes of the entries matching `text`, best first.
@@ -57,7 +74,9 @@ impl Finder {
         let query: Vec<char> = text.chars().filter(|c| !c.is_whitespace()).collect();
         if query.is_empty() {
             // Nothing typed: the panes, then the newest of the rest.
-            let mut all: Vec<usize> = (0..self.entries.len()).collect();
+            let mut all: Vec<usize> = (0..self.entries.len())
+                .filter(|&n| self.in_tab(n))
+                .collect();
             all.sort_by_key(|&n| !matches!(self.entries[n].found, Found::Pane(_)));
             all.truncate(SHOWN);
             return all;
@@ -66,6 +85,7 @@ impl Finder {
             .entries
             .iter()
             .enumerate()
+            .filter(|(n, _)| self.in_tab(*n))
             .filter_map(|(n, entry)| score(&query, &entry.text).map(|score| (score, n)))
             .collect();
         // Best first; of equals, panes then the newest line.
@@ -148,6 +168,64 @@ impl ChooserSource for Finder {
                     note: entry.note.clone(),
                     ticked: false,
                 }
+            })
+            .collect()
+    }
+
+    fn tabs(&self) -> Vec<String> {
+        Self::TABS.iter().map(|tab| (*tab).to_owned()).collect()
+    }
+
+    fn set_tab(&mut self, tab: usize) {
+        self.tab = tab.min(Self::TABS.len() - 1);
+        self.last = None;
+    }
+
+    fn total(&mut self) -> Option<usize> {
+        Some((0..self.entries.len()).filter(|&n| self.in_tab(n)).count())
+    }
+
+    fn preview_title(&self) -> String {
+        match self.tab {
+            0 => "Preview".to_owned(),
+            tab => format!("{} Preview", Self::TABS[tab]),
+        }
+    }
+
+    /// The entry in its place: a line of output among the lines around it,
+    /// a pane by its last lines, a command among those run around it.
+    fn preview(&mut self, id: &str) -> Vec<String> {
+        let Some(n) = id.parse::<usize>().ok().filter(|n| *n < self.entries.len()) else {
+            return Vec::new();
+        };
+        let same = |entry: &Entry| match (&entry.found, &self.entries[n].found) {
+            (Found::Output(a), Found::Output(b) | Found::Pane(b)) => a == b,
+            (Found::History, Found::History) => true,
+            _ => false,
+        };
+        if let Found::Pane(pane) = self.entries[n].found {
+            let mut last: Vec<String> = self
+                .entries
+                .iter()
+                .filter(|entry| matches!(entry.found, Found::Output(p) if p == pane))
+                .map(|entry| format!("  {}", entry.text))
+                .collect();
+            let from = last.len().saturating_sub(PREVIEW * 2);
+            last.drain(..from);
+            last.insert(0, format!("▶ pane {pane}: {}", self.entries[n].text));
+            return last;
+        }
+        // The neighbours of the same kind, in the order they were found.
+        let around: Vec<usize> = (0..self.entries.len())
+            .filter(|&m| same(&self.entries[m]))
+            .collect();
+        let at = around.iter().position(|&m| m == n).unwrap_or(0);
+        let from = at.saturating_sub(PREVIEW);
+        around[from..(at + PREVIEW + 1).min(around.len())]
+            .iter()
+            .map(|&m| {
+                let mark = if m == n { "▶ " } else { "  " };
+                format!("{mark}{}", self.entries[m].text)
             })
             .collect()
     }
@@ -336,5 +414,58 @@ mod tests {
         assert_eq!(command_of("  when: 1700000000"), None);
         assert_eq!(command_of("make test"), Some("make test"));
         assert_eq!(command_of("#1700000000"), None);
+    }
+
+    #[test]
+    fn a_preview_shows_a_line_among_its_neighbours_and_a_pane_by_its_last_lines() {
+        let entry = |found: Found, text: &str| Entry {
+            found,
+            text: text.to_owned(),
+            note: String::new(),
+        };
+        let mut entries = vec![entry(Found::Pane(2), "build")];
+        for n in 0..30 {
+            entries.push(entry(Found::Output(2), &format!("line {n}")));
+        }
+        entries.push(entry(Found::Output(3), "elsewhere"));
+        let mut finder = Finder::new(entries);
+        // Line 15 (entry 16): marked, ten either side, nothing of pane 3.
+        let shown = finder.preview("16");
+        assert_eq!(shown.len(), 21, "{shown:?}");
+        assert_eq!(shown[10], "▶ line 15");
+        assert!(shown.iter().all(|line| !line.contains("elsewhere")));
+        // The pane: named first, then its last lines.
+        let shown = finder.preview("0");
+        assert_eq!(shown[0], "▶ pane 2: build");
+        assert_eq!(shown.last().map(String::as_str), Some("  line 29"));
+        assert_eq!(finder.preview("99"), Vec::<String>::new());
+    }
+
+    #[test]
+    fn tabs_search_panes_output_or_history_alone() {
+        let entry = |found: Found, text: &str| Entry {
+            found,
+            text: text.to_owned(),
+            note: String::new(),
+        };
+        let mut finder = Finder::new(vec![
+            entry(Found::Pane(1), "build"),
+            entry(Found::Output(1), "build failed"),
+            entry(Found::History, "make build"),
+        ]);
+        assert_eq!(finder.rows("build").len(), 3, "All");
+        assert_eq!(finder.total(), Some(3));
+        finder.set_tab(2);
+        let rows = finder.rows("build");
+        assert_eq!(
+            rows.iter()
+                .map(|row| row.label.as_str())
+                .collect::<Vec<_>>(),
+            ["build failed"]
+        );
+        assert_eq!(finder.total(), Some(1));
+        assert_eq!(finder.preview_title(), "Output Preview");
+        finder.set_tab(3);
+        assert_eq!(finder.rows("")[0].label, "make build");
     }
 }

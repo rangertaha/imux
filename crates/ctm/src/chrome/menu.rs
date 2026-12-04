@@ -1,7 +1,7 @@
 //! The menu: a pane's keys and commands, to reach by the mouse or the
-//! keyboard. It opens from the `:::` on a pane's top-left corner (every
-//! pane has one; `$mod+Shift+m`, `menu`, the focused pane's): a one-line
-//! bar on the pane's top line, rightward from the `:::`, never wider than
+//! keyboard. It opens from the `MENU` on the active pane's top-left
+//! corner (`$mod+Shift+m`, `menu`): a one-line
+//! bar on the pane's top line, rightward from the `MENU`, never wider than
 //! the pane; an item drops its submenu below it, and a deeper one
 //! cascades sideways (left where there is no room to the right).
 //!
@@ -63,7 +63,9 @@ impl Item {
 
 /// ctm's commands for a pane, in its Pane menu: what it says, the
 /// command.
-const PANE: [(&str, &str); 7] = [
+const PANE: [(&str, &str); 8] = [
+    // Its name, typed on the command line (`label NAME`).
+    ("Rename", "cmdline label"),
     ("Split right", "split h"),
     ("Split down", "split v"),
     ("Lock", "lock"),
@@ -76,10 +78,18 @@ const PANE: [(&str, &str); 7] = [
 /// The layouts its Pane menu's Layout offers.
 const LAYOUTS: [(&str, &str); 5] = [
     ("Turn split", "layout toggle split"),
-    ("Tabbed", "layout tabbed"),
-    ("Tabs at the left", "layout tabbed v"),
     ("Stacked", "layout stacking"),
+    ("Cards", "layout cards"),
+    ("Carousel", "layout carousel"),
     ("Default", "layout default"),
+];
+
+/// Where the tabs go, in its Layout menu's Tabbed.
+const TABS: [(&str, &str); 4] = [
+    ("Top (Default)", "layout tabbed"),
+    ("Left", "layout tabbed left"),
+    ("Bottom", "layout tabbed bottom"),
+    ("Right", "layout tabbed right"),
 ];
 
 /// The menu, open on a pane.
@@ -91,7 +101,7 @@ pub(crate) struct Menu {
     open: Vec<usize>,
     /// Where each item was drawn, by its path: what a click chooses.
     drawn: Vec<(Rect, Vec<usize>)>,
-    /// The workspace menu: laid out from the main bar's left end, its
+    /// The workspace menu: laid out to the main bar's right end, its
     /// drop-down below it (above, the bar at the foot).
     corner: bool,
 }
@@ -144,9 +154,55 @@ impl Menu {
             list.push(run("Load layout", load));
         }
         list.push(run("Map", Command::Map));
+        list.push(run("Cards", Command::Cards));
+        list.push(run("Explorer", Command::Explore));
+        list.push(run("Timer", Command::CommandLine("timer ".to_owned())));
+        // Every mode, as the bar's chip names them: the active pane's own
+        // (TERM, SCROLL), then COMMAND, and under it the session's binding
+        // modes (MOVE, RESIZE, the config's and extensions' own); the one
+        // on marked.
+        let on = manager.mode();
+        let binding = on != crate::config::DEFAULT_MODE;
+        let mut modes: Vec<Item> = Vec::new();
+        if let Some((_, pane_mode, keymaps)) = manager.focused_keymaps()
+            && let Some(binds) = keymaps.mode(&pane_mode).map(|mode| mode.binds.clone())
+        {
+            for mut item in self::modes(&keymaps, &pane_mode, &binds) {
+                if item.label.contains("TIMELINE") {
+                    continue;
+                }
+                // In a binding mode, that is the one on, not the pane's.
+                if binding && let Some(word) = item.label.strip_prefix("● ") {
+                    item.label = format!("  {word}");
+                }
+                modes.push(item);
+            }
+        }
+        let mut command = vec![run("Command line", Command::CommandLine(String::new()))];
+        for name in manager.config().modes.keys() {
+            // A container's own keys (`layout:tabbed`) are no mode to enter.
+            if name == crate::config::DEFAULT_MODE || name.contains(':') {
+                continue;
+            }
+            let word = name.to_uppercase();
+            command.push(if name == on {
+                Item::new(&format!("● {word}"), String::new(), Does::Here)
+            } else {
+                run(&format!("  {word}"), Command::Mode(name.clone()))
+            });
+        }
+        let mark = if binding { "●" } else { " " };
+        modes.push(Item::new(
+            &format!("{mark} COMMAND"),
+            String::new(),
+            Does::Open(command),
+        ));
         Self {
             pane: None,
-            items: vec![Item::new("WORKSPACES", String::new(), Does::Open(list))],
+            items: vec![
+                Item::new("WORKSPACES", String::new(), Does::Open(list)),
+                Item::new("MODES", String::new(), Does::Open(modes)),
+            ],
             open: vec![0, 0],
             drawn: Vec::new(),
             corner: true,
@@ -231,11 +287,16 @@ impl Menu {
             .filter_map(|(label, text)| run(label, text))
             .collect();
         // A level further: its layout, and the workspace to send it to.
-        let layouts: Vec<Item> = LAYOUTS
+        let mut layouts: Vec<Item> = LAYOUTS
             .iter()
             .filter_map(|(label, text)| run(label, text))
             .collect();
-        pane_items.insert(2, Item::new("Layout", String::new(), Does::Open(layouts)));
+        let tabs: Vec<Item> = TABS
+            .iter()
+            .filter_map(|(label, text)| run(label, text))
+            .collect();
+        layouts.insert(1, Item::new("Tabbed", String::new(), Does::Open(tabs)));
+        pane_items.insert(3, Item::new("Layout", String::new(), Does::Open(layouts)));
         let send: Vec<Item> = (1..=9)
             .filter_map(|n| {
                 run(
@@ -244,7 +305,7 @@ impl Menu {
                 )
             })
             .collect();
-        pane_items.insert(3, Item::new("Send to", String::new(), Does::Open(send)));
+        pane_items.insert(4, Item::new("Send to", String::new(), Does::Open(send)));
         items.push(Item::new("PANE", String::new(), Does::Open(pane_items)));
         Self {
             pane: Some(pane),
@@ -287,7 +348,8 @@ impl Menu {
             Does::Open(_) | Does::Here | Does::Dimmed => Flow::Stay,
             Does::Run(command) => Flow::Run(command),
             Does::Act(action) => {
-                if let Some(pane) = self.pane {
+                // The bar's menu has no pane: the focused one's.
+                if let Some(pane) = self.pane.or_else(|| manager.tree().focused()) {
                     manager.act_on_pane(pane, &action);
                 }
                 Flow::Close
@@ -494,10 +556,11 @@ impl<A: App> Overlay<A> for Menu {
             .map(|item| format!(" {} ", item.label))
             .collect();
         let total: u16 = labels.iter().map(|label| cells(width(label))).sum();
-        // The bar: rightward from the `:::` it opened from, on the pane's
-        // top line or at the main bar's left end.
+        // The bar: rightward from the `MENU` it opened from, on the pane's
+        // top line; or ending at the main bar's right end, where its own
+        // `MENU` is.
         let (y, right) = if self.corner {
-            (screen.bar.y, screen.bar.x + total + 3)
+            (screen.bar.y, screen.bar.x + screen.bar.width + 1)
         } else {
             (
                 inside.y.saturating_sub(1).max(tiling.y),
@@ -557,7 +620,14 @@ impl<A: App> Overlay<A> for Menu {
                         .iter()
                         .find(|(_, path)| path.as_slice() == [self.open[0]])
                         .map_or(start, |(area, _)| area.x);
-                    let x = under.min((right + 1).saturating_sub(wide)).max(inside.x);
+                    // Within the screen: the bar's menu, at its right end,
+                    // drops its list leftward as far as it needs.
+                    let limit = if self.corner {
+                        screen.bar.x + screen.bar.width
+                    } else {
+                        right + 1
+                    };
+                    let x = under.min(limit.saturating_sub(wide)).max(inside.x);
                     let top = if up { y.saturating_sub(high) } else { y + 1 };
                     Rect::new(x, top, wide, high)
                 }
@@ -605,8 +675,12 @@ fn modes(
                 .filter(|other| other.word == mode.word)
                 .count()
                 > 1;
+            // The default mode says so: a terminal's TERM, where every key
+            // typed goes to its program.
             let word = if shared && mode.name != default {
                 format!("{} ({})", mode.word, mode.name)
+            } else if mode.name == default {
+                format!("{} (Default)", mode.word)
             } else {
                 mode.word.clone()
             };

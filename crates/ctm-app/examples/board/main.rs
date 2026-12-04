@@ -1,9 +1,9 @@
 //! A task board, a small app on ctm-app: three columns of cards, To do,
 //! Doing, Done, a pane each. Its session is kept.
 //!
-//! A column's cards are items: `Alt+j` / `Alt+k` card to card (past the
-//! last, the next pane), `Alt+Shift+j` / `k` move one (a locked card
-//! keeps its place, others jump it), `Alt+Shift+x` locks one; `>` / `<`
+//! A column's cards are items: `$mod+j` / `$mod+k` card to card (past the
+//! last, the next pane), `$mod+Shift+j` / `k` move one (a locked card
+//! keeps its place, others jump it), `$mod+Shift+x` locks one; `>` / `<`
 //! send the card to the next / previous column; `a` adds one. `:q`
 //! quits.
 

@@ -148,6 +148,19 @@ impl<A: App> Manager<A> {
     fn open_chrome(&mut self, command: &Command) {
         match command {
             Command::Picker(tab) => self.overlay = Some(Box::new(Picker::new(self, tab))),
+            Command::Explore => {
+                let root = self
+                    .tree
+                    .focused()
+                    .and_then(|id| self.pane_cwd(id))
+                    .or_else(|| std::env::current_dir().ok())
+                    .unwrap_or_default();
+                self.explore(root);
+            }
+            Command::Timer(arg) => self.timer(arg),
+            Command::Cards => {
+                self.overlay = Some(Box::new(crate::chrome::cards::Cards::open(self)));
+            }
             Command::Map => {
                 let map = Map::open(self);
                 self.overlay = Some(Box::new(map));
@@ -388,6 +401,8 @@ impl<A: App> Manager<A> {
                 note
             }
             FocusArg::ModeToggle => self.tree.focus_mode_toggle(),
+            FocusArg::ChildAt(n) => self.tree.focus_child_numbered(n),
+            FocusArg::Sibling(which) => self.tree.focus_sibling(which),
             FocusArg::Next => self.tree.focus_cycle(true),
             FocusArg::Prev => self.tree.focus_cycle(false),
             FocusArg::Predicted => {
@@ -493,6 +508,29 @@ impl<A: App> Manager<A> {
             WorkspaceArg::Number(n) => self.tree.goto_workspace(n),
             WorkspaceArg::BackAndForth => self.tree.goto_workspace(self.tree.current()),
             WorkspaceArg::Predicted => self.workspace_predicted(),
+            WorkspaceArg::Next | WorkspaceArg::Prev => {
+                let numbers: Vec<u16> = self.tree.workspaces().map(|(n, _)| n).collect();
+                let at = numbers.iter().position(|n| *n == self.tree.current());
+                let to = match (arg, at) {
+                    (_, None) => numbers.first(),
+                    (WorkspaceArg::Next, Some(at)) => numbers.get((at + 1) % numbers.len()),
+                    (_, Some(at)) => numbers.get((at + numbers.len() - 1) % numbers.len()),
+                };
+                if let Some(&n) = to {
+                    self.tree.goto_workspace(n);
+                }
+            }
+            WorkspaceArg::New => {
+                let numbers: Vec<u16> = self.tree.workspaces().map(|(n, _)| n).collect();
+                let free = (1..=crate::tree::Tree::WORKSPACES).find(|n| !numbers.contains(n));
+                match free {
+                    Some(n) => {
+                        self.tree.goto_workspace(n);
+                        self.open(None);
+                    }
+                    None => self.message = Some("Every workspace is in use".to_owned()),
+                }
+            }
         }
         None
     }

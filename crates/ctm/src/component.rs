@@ -228,6 +228,36 @@ pub trait ChooserSource<A: App = NoApp> {
         None
     }
 
+    /// What the row `id` holds, at more length: lines a preview shows
+    /// beside the list (as Telescope's). None by default. A line
+    /// beginning `▶ ` is the row's own, highlighted.
+    fn preview(&mut self, id: &str) -> Vec<String> {
+        let _ = id;
+        Vec::new()
+    }
+
+    /// The preview's title.
+    fn preview_title(&self) -> String {
+        "Preview".to_owned()
+    }
+
+    /// Its tabs (search.nvim's: `Files | Grep | Commits`), each a search
+    /// of its own, Tab and Shift+Tab going between them: none by default.
+    fn tabs(&self) -> Vec<String> {
+        Vec::new()
+    }
+
+    /// Tab `tab` (of [`Self::tabs`]) is the one searched now.
+    fn set_tab(&mut self, tab: usize) {
+        let _ = tab;
+    }
+
+    /// How many rows there are to find, for `found / of`: none, the
+    /// count found alone.
+    fn total(&mut self) -> Option<usize> {
+        None
+    }
+
     /// Whether it can add one named by what is typed: the dropdown's last
     /// row offers it (`+ add …`), as Ctrl+a does.
     fn can_create(&self) -> bool {
@@ -619,6 +649,19 @@ pub trait Component<A: App = NoApp> {
     /// keys. Ignored by default.
     fn paste(&mut self, text: &str) {
         let _ = text;
+    }
+
+    /// The directory it works in (a terminal's program's): where the
+    /// explorer opens. None by default.
+    fn cwd(&self) -> Option<std::path::PathBuf> {
+        None
+    }
+
+    /// The host its program is on when that is not this one (a terminal
+    /// whose foreground program is `ssh web1`: `web1`): where the
+    /// commands run from its pane go. None, here, by default.
+    fn host(&self) -> Option<String> {
+        None
     }
 
     /// Takes `mouse` inside its focused pane, its column and row from the

@@ -53,6 +53,28 @@ fn tabs_take_a_line_and_a_stack_a_line_a_pane() {
 }
 
 #[test]
+fn a_carousel_shows_one_pane_between_its_neighbours_titles() {
+    let mut m = manager();
+    // Four panes, a carousel of them, the second open.
+    press(&mut m, "$mod+Return $mod+Return $mod+Return $mod+Return");
+    assert!(m.command("layout carousel").is_ok());
+    press(&mut m, "$mod+h $mod+h");
+    snapshot("carousel", &mut m);
+    // It turns: right twice, the fourth open; its left column holds the
+    // three before it, its right none.
+    press(&mut m, "$mod+l $mod+l");
+    snapshot("carousel_turned", &mut m);
+}
+
+#[test]
+fn a_timer_counts_over_the_whole_screen() {
+    let mut m = manager();
+    press(&mut m, "$mod+Return");
+    assert!(m.command("timer -10m ./script.sh").is_ok());
+    snapshot("timer", &mut m);
+}
+
+#[test]
 fn a_fullscreen_pane_takes_the_whole_tiling() {
     let mut m = manager();
     press(&mut m, "$mod+Return $mod+Return $mod+f");
@@ -82,7 +104,7 @@ fn the_map_lists_every_workspace_over_the_tiling() {
 }
 
 #[test]
-fn the_command_line_shows_completions_above_it() {
+fn the_command_line_takes_the_bar_s_place_with_completions_below() {
     let mut m = manager();
     press(&mut m, "$mod+Return colon");
     type_in(&mut m, "lay");
@@ -150,9 +172,9 @@ fn colours_tell_the_focused_pane_and_the_edge_the_next_pane_opens_at() {
         Some(theme.indicator),
         "its right edge: a horizontal split"
     );
-    assert!(!underlined_at(&mut m, 60, 22), "not its bottom");
+    assert!(!underlined_at(&mut m, 60, 21), "not its bottom");
     press(&mut m, "$mod+v");
-    assert!(underlined_at(&mut m, 60, 22), "after split v, its last row");
+    assert!(underlined_at(&mut m, 60, 21), "after split v, its last row");
     assert_eq!(colour_at(&mut m, 79, 10), Some(theme.focused));
 }
 
@@ -241,4 +263,140 @@ fn a_mode_s_own_line_stays_in_the_outline() {
     // The probe's INPUT draws double lines: recoloured, not made heavy.
     press(&mut m, "$mod+Return i");
     assert_eq!(symbol_at(&mut m, 40, 1), "═", "{}", screen(&mut m, 80, 24));
+}
+
+#[test]
+fn tabs_go_at_the_top_left_bottom_or_right() {
+    for (side, name) in [
+        ("bottom", "tabs_at_the_bottom"),
+        ("right", "tabs_at_the_right"),
+    ] {
+        let mut m = manager();
+        press(&mut m, "$mod+Return $mod+Return $mod+Return");
+        assert!(m.command(&format!("layout tabbed {side}")).is_ok());
+        snapshot(name, &mut m);
+    }
+    // top and left: the tabbed and tabbed v there were.
+    let mut m = manager();
+    press(&mut m, "$mod+Return $mod+Return");
+    assert!(m.command("layout tabbed top").is_ok());
+    assert_eq!(crate::shape::now(m.tree()), "t[1 2*]");
+    assert!(m.command("layout tabbed left").is_ok());
+    assert_eq!(crate::shape::now(m.tree()), "T[1 2*]");
+}
+
+/// Three rows, each with lines to preview.
+struct Previewed;
+
+impl ctm::ChooserSource for Previewed {
+    fn title(&self) -> String {
+        "Find".to_owned()
+    }
+
+    fn rows(&mut self, text: &str) -> Vec<ctm::Choice> {
+        ["alpha", "beta", "gamma"]
+            .iter()
+            .filter(|name| name.contains(text.trim()))
+            .map(|name| ctm::Choice {
+                id: (*name).to_owned(),
+                label: (*name).to_owned(),
+                note: "a row".to_owned(),
+                ticked: false,
+            })
+            .collect()
+    }
+
+    fn preview(&mut self, id: &str) -> Vec<String> {
+        vec![format!("▶ {id}"), "  and what is around it".to_owned()]
+    }
+
+    fn tabs(&self) -> Vec<String> {
+        vec!["Rows".to_owned(), "Other".to_owned()]
+    }
+
+    fn total(&mut self) -> Option<usize> {
+        Some(3)
+    }
+
+    fn pick(&mut self, _: Vec<String>) -> ctm::Outcome {
+        ctm::Outcome::Handled
+    }
+}
+
+#[test]
+fn a_finder_floats_in_the_middle_its_prompt_below_its_preview_beside() {
+    let mut m = manager();
+    press(&mut m, "$mod+Return");
+    m.choose(Box::new(Previewed));
+    type_in(&mut m, "a");
+    snapshot("finder", &mut m);
+}
+
+#[test]
+fn the_cards_show_every_pane_in_a_carousel_turned_by_h_and_l() {
+    let mut m = manager();
+    press(&mut m, "$mod+Return $mod+Return $mod+Return $mod+Return");
+    let first = m.tree().focused();
+    press(&mut m, "$mod+grave");
+    assert!(m.overlay_open());
+    snapshot("cards", &mut m);
+    // l turns it to the next, h back; Enter goes there.
+    press(&mut m, "l l h Return");
+    assert!(!m.overlay_open());
+    assert_ne!(m.tree().focused(), first);
+}
+
+#[test]
+fn the_explorer_shows_a_tree_and_offers_a_files_path_to_insert() {
+    let root = std::env::temp_dir().join(format!("ctm-explorer-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(root.join("src/core")).unwrap_or_else(|err| panic!("{err}"));
+    for file in [
+        "README.md",
+        "src/main.rs",
+        "src/core/util.rs",
+        "my notes.txt",
+    ] {
+        std::fs::write(root.join(file), "").unwrap_or_else(|err| panic!("{err}"));
+    }
+    let mut m = manager();
+    press(&mut m, "$mod+Return");
+    m.explore(root.clone());
+    let shown = screen(&mut m, 100, 30);
+    // Folders first, then files, a guide before each.
+    let src = shown.find("├─▸ src").unwrap_or_else(|| panic!("{shown}"));
+    let readme = shown.find("README.md").unwrap_or_else(|| panic!("{shown}"));
+    assert!(src < readme, "{shown}");
+    // Down to src, open it: its folder and file under it.
+    press(&mut m, "j l");
+    let shown = screen(&mut m, 100, 30);
+    assert!(
+        shown.contains("▾ src") && shown.contains("main.rs") && shown.contains("▸ core"),
+        "{shown}"
+    );
+    // A filter: util, found under src/core.
+    press(&mut m, "slash");
+    type_in(&mut m, "util");
+    press(&mut m, "Return");
+    let shown = screen(&mut m, 100, 30);
+    assert!(shown.contains("src/core/util.rs"), "{shown}");
+    // Enter on it: what to insert, each form of its path.
+    press(&mut m, "Return");
+    let shown = screen(&mut m, 100, 30);
+    assert!(shown.contains("Insert into the terminal"), "{shown}");
+    assert!(
+        shown.contains("1. BASENAME: util") && shown.contains("3. FILENAME: util.rs"),
+        "{shown}"
+    );
+    assert!(
+        shown.contains(&format!(
+            "4. PATH: {}",
+            root.join("src/core/util.rs").display()
+        )),
+        "{shown}"
+    );
+    // 3: the filename typed into the pane, the explorer gone.
+    press(&mut m, "3");
+    assert!(!m.overlay_open());
+    let _ = std::fs::remove_dir_all(&root);
 }

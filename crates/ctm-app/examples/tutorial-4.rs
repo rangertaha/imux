@@ -1,7 +1,7 @@
 //! Tutorial, step 4: a ready-made widget in a pane: ctm-widgets' list.
 //!
 //! In the list, `j` / `k` move along the rows, `h` / `l` the columns, `s`
-//! sorts by the column; the counter keeps `k` / `j` / `r`. `Alt+hjkl`
+//! sorts by the column; the counter keeps `k` / `j` / `r`. `$mod+hjkl`
 //! moves the focus; `:q` quits.
 //!
 //! `docs/ui-tutorial.rst` walks through it, a step a file.
@@ -134,7 +134,7 @@ const PARTS: [(&str, &str, &[&str]); 2] = [
     (
         "notes",
         "Notes",
-        &["A second component.", "Alt+hjkl moves the focus."],
+        &["A second component.", "$mod+hjkl moves the focus."],
     ),
 ];
 

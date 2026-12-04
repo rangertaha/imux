@@ -63,8 +63,8 @@ them in a **view** of its own: its own workspaces, layouts, focus and
 floating panes. A view has a name (`imux attach -t work --view alice`;
 by default the session's first, its starter's), comes back as it was
 when reattached, and is saved with the session. A new view starts with a
-shell; the other views' panes are a search away (`Alt+Shift+i`,
-`Alt+Shift+f`), and bringing one in leaves it in the others too.
+shell; the other views' panes are a search away (`$mod+Shift+i`,
+`$mod+Shift+f`), and bringing one in leaves it in the others too.
 
 | on the command line | does |
 |---|---|
@@ -72,7 +72,7 @@ shell; the other views' panes are a search away (`Alt+Shift+i`,
 | `:view follow NAME type` | mirror it and type into it: pair work |
 | `:view copy NAME` | arrange your own view as theirs |
 | `:view leave` | back to your own view |
-| `:hide` (`Alt+-`) | take the pane out of your view: it runs on, findable |
+| `:hide` (`$mod+-`) | take the pane out of your view: it runs on, findable |
 
 A pane shown in several views is sized by the view it was last focused
 or typed in; the others draw it cropped or padded. A pane no view shows
@@ -92,31 +92,41 @@ it, and `imux new -s NAME` brings its panes back (`--fresh` forgets it).
 A session that *ended* (`imux kill`, `:kill-session`, its last pane
 closed) forgets it.
 
-Every key goes to the focused terminal except `$mod` (Alt) keys, which
-are i3's:
+A pane is titled by its number; a name follows it once it is given one
+(the pane menu's Rename, or `label NAME`: `2 · build logs`). Every key
+goes to the focused terminal (TERM, the default mode) except `$mod`
+keys, which are i3's. `$mod` is Alt unless the config says otherwise
+(`set $mod Ctrl+a` makes it a prefix: `$mod+h` is then Ctrl+a, h); the
+bar, the status line and help show the key it is:
 
 | keys                   | does                                        |
 |------------------------|---------------------------------------------|
-| `Alt+Return`           | a new terminal beside the focused one       |
-| `Alt+h/j/k/l`          | focus left/down/up/right                    |
-| `Alt+Shift+h/j/k/l`    | move the pane                               |
-| `Alt+b` / `Alt+v`      | next pane opens to the right / below        |
-| `Alt+w` / `Alt+s` / `Alt+e` | tabbed / stacked / split layout       |
-| `Alt+x`                | stacked cards: one open, the rest's titles above and below |
-| `Alt+f`                | fullscreen                                  |
-| `Alt+1`…`Alt+0`        | workspace 1…10                              |
-| `Alt+r`                | resize mode                                 |
-| `Alt+y`, `Alt+PageUp`  | SCROLL (copy) mode, below                   |
-| `Alt+/`                | copy mode, searching up                     |
-| `Alt+p`, `Alt+Shift+p` | paste the last copy; choose a paste buffer  |
-| `Alt+Shift+q`          | close the pane (`Alt+u` undoes)             |
-| `Alt+:`                | ctm's command line                          |
-| `Alt+?`, `Alt+.`       | help, the leader's keys                     |
-| `Alt+Shift+d`, `Alt+Shift+e` | detach                                |
-| `Alt+Shift+s`          | the sessions: switch to one, or name a new one |
-| `Alt+Shift+f`          | find: panes, every pane's output, shell history |
-| `Alt+Shift+i`          | the panes and their status: go to one, or bring some here |
-| `Alt+Shift+b`          | bring panes here, as stacked cards          |
+| `$mod+Return`           | a new terminal beside the focused one       |
+| `$mod+h/j/k/l`          | focus left/down/up/right                    |
+| `$mod+Shift+h/j/k/l`    | move the pane; a floating one a step across the screen (or drag it by its top border) |
+| `$mod+b` / `$mod+v`      | next pane opens to the right / below        |
+| `$mod+w` / `$mod+s` / `$mod+e` | tabbed / stacked / split layout       |
+| `$mod+Shift+w`          | tabs at the left; `layout tabbed top\|left\|bottom\|right` (or the pane menu's Layout › Tabbed) puts them on any side |
+| `$mod+x`                | stacked cards: one open, the rest's titles above and below |
+| `$mod+z`                | a carousel: one open in the middle, the rest's titles at its sides; `$mod+h/l` turns it |
+| `$mod+\`, `:Ex`         | the explorer: the files under the pane's directory as a tree (as snacks.nvim's); `j`/`k`, `l` opens, `h` closes, `-` goes up, `/` filters; Enter on a file offers its name, its path (from here, from home), its URI, typed into the terminal |
+| ``$mod+` ``             | the cards: every pane, every workspace's, as a card in a carousel over the whole screen; `←`/`→` (`h`/`l`) turn it, Enter goes there |
+| `$mod+1 1 2`            | down the tree: workspace 1, its first child, that one's second (each digit within a second of the last) |
+| `$mod+t`                | TREE mode: `h`/`l` up to the parent and down to a child, `j`/`k` the next and previous sibling, `g`/`G` the first and last, a digit the child of that number |
+| `$mod+f`                | fullscreen                                  |
+| `$mod+1`…`$mod+0`        | workspace 1…10                              |
+| `$mod+r`                | resize mode                                 |
+| `$mod+y`, `$mod+PageUp`  | SCROLL (copy) mode, below                   |
+| `$mod+/`                | copy mode, searching up                     |
+| `$mod+p`, `$mod+Shift+p` | paste the last copy; choose a paste buffer  |
+| `$mod+Shift+q`          | close the pane (`$mod+u` undoes)             |
+| `$mod+:`                | ctm's command line                          |
+| `$mod+?`, `$mod+.`       | help, the leader's keys                     |
+| `$mod+Shift+d`, `$mod+Shift+e` | detach                                |
+| `$mod+Shift+s`          | the sessions: switch to one, or name a new one |
+| `$mod+Shift+f`          | find: panes, every pane's output, shell history |
+| `$mod+Shift+i`          | the panes and their status: go to one, or bring some here |
+| `$mod+Shift+b`          | bring panes here, as stacked cards          |
 
 SCROLL mode is copy mode, as vi's: `hjkl`, `w/b/e`, `0 ^ $`, `H/M/L`,
 `Ctrl+u/d/b/f`, `gg/G` move a cursor back through the scrollback; `/` and
@@ -126,23 +136,52 @@ line, to every attached terminal's clipboard and a new paste buffer; `p`
 pastes the last; `E` opens the whole scrollback in `$EDITOR`; `q` or
 Escape goes back. A session keeps 50 paste buffers (`:pane buffers`).
 
-`Alt+Shift+i` lists every pane with its status: active (focused, shown,
+`$mod+Shift+i` lists every pane with its status: active (focused, shown,
 or written to in the last 10 s) or inactive; running a command (the
 terminal's foreground program, when it is not the shell) or idle; its
 bell, copy mode, workspace, and how long since it wrote. Type to search
 it (`inactive`, `running make`, a title); Enter goes to a pane, Tab ticks
 several and Enter brings them to the focused pane as a deck of stacked
-cards (`Alt+Shift+b` brings even one). `imux panes` prints the same.
+cards (`$mod+Shift+b` brings even one). `imux panes` prints the same.
 
-`Alt+Shift+f` is a fuzzy finder over the session's panes, every line of
+`$mod+Shift+f` is a fuzzy finder over the session's panes, every line of
 every terminal's output (scrollback and screen: what its programs wrote
 to stdout and stderr alike, as a terminal gets both) and the shell's
-history (`$HISTFILE`, zsh's, bash's, fish's). A pane picked takes the
+history (`$HISTFILE`, zsh's, bash's, fish's), floating in the middle of
+the screen as search.nvim does: the results above (the best at the
+bottom, by the prompt, matched letters coloured), the prompt below them
+with how many were found of how many, tabs below that (All, Panes,
+Output, History: Tab and Shift+Tab), and beside them a preview of the
+row (a line highlighted among the lines around it, a pane by its last
+lines). Help (`$mod+?`) floats in the middle too. A pane picked takes the
 focus; a line of output floats its pane in the middle of the screen, in
 copy mode on that line, highlighted (Escape puts it back in the tiling); a
 command from the history is typed into the focused terminal.
 
-The `:::` menu (`Alt+Shift+m`, or a click on any pane's `:::`) has a
+The screen's foot is a box of two lines: the command line, and under it
+the status line, which shows the mode the focused pane is in (`TERM`,
+`COMMAND › RESIZE`), where its terminal runs (`⌂ ~/src` here, `⇄ web1`
+while its program is `ssh web1` or `mosh web1`), the keys most used in
+that mode, and the clock. The bar at the top holds only the workspaces
+and `MENU`.
+
+`:` (COMMAND mode) types a command on the command line, as Neovim's
+does: Tab and Shift+Tab step through the completions, Up and
+Down recall the commands run before (those beginning with what is typed),
+`Ctrl+w` cuts a word, `Ctrl+u` the line, `Ctrl+c` or Esc cancels. Neovim's
+names work: `:q` closes the pane (the session ends with the last), `:qa`
+ends it all, `:sp` and `:vs` open a pane below and beside, `:bn` and `:bp`
+go to the next and previous pane, `:tabnew`, `:tabn`, `:tabp`, `:tabc`
+make, cycle and close workspaces, `:term` opens a terminal, `:h` help,
+`:ls` the panes. `:!make test` (or `exec make test`) runs a line where
+the focused pane runs: on its host over `ssh -t` when it is on another,
+else in its directory, in a pane of its own. The leader's panel (Space, or `$mod+.` in a terminal)
+slides up from the foot, the same on every pane.
+
+The `MENU` at the bar's right end opens the workspace menu: the
+workspaces, and MODES: TERM, SCROLL (the active pane's own) and
+COMMAND, with MOVE, RESIZE and the config's own modes under it (the
+status line reads `COMMAND › RESIZE` in one); the one on is marked. The `MENU` menu (`$mod+Shift+m`, or a click on the active pane's `MENU`) has a
 SESSION entry: Detach, and Kill session, which ends every program in it
 (as `imux kill -t NAME` does from outside).
 
@@ -151,8 +190,12 @@ The mouse goes to a program that asked for it (vim, htop, less with
 scrolls back, or sends arrows to a full-screen program. A copy (OSC 52)
 reaches every attached terminal's clipboard. A pane closes when its program exits; the session ends with the last.
 
-Modes are i3's: `$mod+r` is RESIZE (`h/j/k/l` resize, Escape leaves),
-`$mod+m` MOVE, and a config defines its own:
+A terminal pane is in TERM, the default mode (every key typed goes to
+its program), or SCROLL (copy mode); the command modes are i3's, under COMMAND: `$mod+r` is RESIZE (`h/j/k/l` resize, Escape leaves),
+`$mod+m` MOVE, and a config defines its own. Each pane has its own mode:
+leave a pane in RESIZE for another and that one is in its own mode, the
+first back in RESIZE when the focus returns. A mode's own keys that move
+the focus (TREE's `h`/`l`) take the mode along.
 
 ```
 bindsym $mod+x mode "layout"
@@ -167,6 +210,25 @@ mode "layout" {
 A mode can end by itself and colour the bar: `mode "launch" --timeout
 3s --colour #e0a030 {` leaves for the default mode when no key comes for
 three seconds, its chip amber meanwhile.
+
+`:timer +10m ./script.sh` counts up to ten minutes, `:timer -10m
+./script.sh` down from ten (`1h30m`, `90s`; a number alone is minutes).
+It takes the whole screen in big digits, with how far along it is (and
+the config's `text` under them, none by default), and
+holds every key and click, `$mod`'s too, until it is done; then the line
+runs where the focused pane runs (`:!`'s way). `$mod+Ctrl+u` stops it
+early, its line not run (`unlock none` in the config takes that away);
+so does `imux cmd timer cancel` from outside. Its defaults are the config's:
+
+```
+timer {
+    duration -25m           # what :timer alone runs
+    exec "notify-send 'time is up'"
+    unlock $mod+Ctrl+u       # the one key that stops it early (the default); none: no key
+    colour #e0a030          # its digits
+    text "deep work"        # under them; "" (the default) for none
+}
+```
 
 Commands chain with `;`, as in i3 (a `;` in double quotes is the
 command's own). `exec LINE` runs the line in a pane of its own, as i3's
@@ -238,7 +300,7 @@ imux, a service of its kernel. A plan is TOML:
 parallel = 4            # tasks at once
 on_failure = "stop"     # or "continue": what does not need a failed task runs
 keep = true             # a task's pane stays when it ends: done, or its exit code
-layout = "cards"        # the tasks' panes: cards, tabbed, stacking, splitv, splith
+layout = "cards"        # the tasks' panes: cards, carousel, tabbed, stacking, splitv, splith
 # workspace = 5         # open them there
 
 [task.fetch]
@@ -302,7 +364,7 @@ task's state is published on the kernel as `dag.task` (`running`, `done`,
 `approve.toml`).
 
 As an extension, `imux-dag --serve` runs plans from imux's own command
-line: `:dag ~/plans/release.toml`, its outcome on the bar.
+line: `:dag ~/plans/release.toml`, its outcome on the status line.
 
 ```toml
 # ~/.config/imux/extensions/dag.toml
@@ -434,7 +496,7 @@ names where it is one (elsewhere it is a viewer); `open` names the
 programs it may open panes with (as written: `make`, not a path, no
 `env`), and then it may type only into the panes it opened and do
 nothing else an operator may. What a peer types is held to `typing`
-bytes a second (default 4096), and the session's bar shows who is
+bytes a second (default 4096), and the session's status line shows who is
 typing where (`⌨ ci → pane 4`). Every request answered is written to
 `$XDG_STATE_HOME/imux/mesh/audit.log` and published as `mesh.audit`
 (which `imux-store` keeps): who, which method, which pane, how it went,
@@ -503,7 +565,7 @@ publish = ["message", "revoke"]         # what it may publish here
 ```
 
 ```sh
-imux call mesh.say '{"text":"deploying at 5"}'     # every node's bar shows it
+imux call mesh.say '{"text":"deploying at 5"}'     # every node's status line shows it
 imux call mesh.publish '{"topic":"build.done","data":{"ok":true}}'
 imux call mesh.revoke '{"peer":"ci","why":"key leaked"}'   # here, and told
 imux call mesh.reload                               # mesh.toml read again

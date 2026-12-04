@@ -36,6 +36,24 @@ pub enum FocusArg {
     Back,
     /// The pane focused after, on the jump list (vim's `Ctrl-i`).
     Forward,
+    /// The focused container's child of this number (from 1), or the
+    /// focused pane's container's: `focus child 2`.
+    ChildAt(u16),
+    /// The focused node's sibling: `focus sibling next`.
+    Sibling(Sibling),
+}
+
+/// Which sibling `focus sibling` goes to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Sibling {
+    /// The one after (after the last, the first).
+    Next,
+    /// The one before (before the first, the last).
+    Prev,
+    /// The first.
+    First,
+    /// The last.
+    Last,
 }
 
 /// What `workspace` is asked for.
@@ -47,6 +65,12 @@ pub enum WorkspaceArg {
     BackAndForth,
     /// The one the model finds most likely to follow.
     Predicted,
+    /// The next there is, after the last the first (`:tabnext`).
+    Next,
+    /// The one before, before the first the last (`:tabprevious`).
+    Prev,
+    /// The first number free, a pane opened there (`:tabnew`).
+    New,
 }
 
 /// A tab of the picker.
@@ -79,6 +103,94 @@ impl PickerTab {
     }
 }
 
+/// How long a timer runs, and which way it counts: `+10m` up from
+/// nothing, `-10m` down to nothing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct TimerSpan {
+    /// Counting up (`+`), or down (`-`).
+    pub up: bool,
+    /// Its length, in seconds.
+    pub secs: u64,
+}
+
+impl TimerSpan {
+    /// `+10m`, `-1h30m`, `-90s`: a sign and a time in hours, minutes and
+    /// seconds (`1h30m`); a number alone is minutes. None for anything
+    /// else, or no time at all.
+    #[must_use]
+    pub fn parse(text: &str) -> Option<Self> {
+        let (up, rest) = match text.as_bytes().first()? {
+            b'+' => (true, &text[1..]),
+            b'-' => (false, &text[1..]),
+            _ => return None,
+        };
+        let secs = span_secs(rest)?;
+        (secs > 0).then_some(Self { up, secs })
+    }
+}
+
+impl fmt::Display for TimerSpan {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let sign = if self.up { '+' } else { '-' };
+        let (h, m, s) = (self.secs / 3600, self.secs / 60 % 60, self.secs % 60);
+        write!(f, "{sign}")?;
+        if h > 0 {
+            write!(f, "{h}h")?;
+        }
+        if m > 0 {
+            write!(f, "{m}m")?;
+        }
+        if s > 0 || self.secs == 0 {
+            write!(f, "{s}s")?;
+        }
+        Ok(())
+    }
+}
+
+/// `1h30m`, `90s`, `10m`, `10` (minutes): seconds.
+fn span_secs(text: &str) -> Option<u64> {
+    if text.is_empty() {
+        return None;
+    }
+    if text.bytes().all(|b| b.is_ascii_digit()) {
+        return text.parse::<u64>().ok()?.checked_mul(60);
+    }
+    let mut secs: u64 = 0;
+    let mut number = String::new();
+    for c in text.chars() {
+        if c.is_ascii_digit() {
+            number.push(c);
+            continue;
+        }
+        let unit = match c {
+            'h' => 3600,
+            'm' => 60,
+            's' => 1,
+            _ => return None,
+        };
+        let n: u64 = std::mem::take(&mut number).parse().ok()?;
+        secs = secs.checked_add(n.checked_mul(unit)?)?;
+    }
+    number.is_empty().then_some(secs)
+}
+
+/// `timer …`.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum TimerArg {
+    /// `timer [+|-TIME] [LINE]`: a timer over the whole screen, taking
+    /// every key until it is done, then `LINE` run where the focused pane
+    /// runs; what is left out, the config's.
+    Start {
+        /// Its length and way; none, the config's.
+        span: Option<TimerSpan>,
+        /// The line run when it is done; none, the config's.
+        exec: Option<String>,
+    },
+    /// `timer cancel`: the timer stopped, its line not run (from outside:
+    /// `imux cmd timer cancel`).
+    Cancel,
+}
+
 /// A command.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum Command {
@@ -86,6 +198,8 @@ pub enum Command {
     Focus(FocusArg),
     /// `move left|right|up|down`: moves the focused node.
     Move(Direction),
+    /// `timer …`.
+    Timer(TimerArg),
     /// `move container to workspace N`: sends the focused node there.
     MoveToWorkspace(u16),
     /// `workspace …`.
@@ -140,10 +254,10 @@ pub enum Command {
     /// `cmdline [text]`: starts typing a command on the global command
     /// line, `text` (and a space) typed already: `cmdline layout save`.
     CommandLine(String),
-    /// `menu`: opens the focused pane's menu (as a click on its `:::`).
+    /// `menu`: opens the focused pane's menu (as a click on its `MENU`).
     Menu,
     /// `menu workspace`: opens the workspace menu (as a click on the bar's
-    /// `:::`).
+    /// `MENU`).
     WorkspaceMenu,
     /// `close workspace`: closes every pane of the workspace showing.
     CloseWorkspace,
@@ -174,6 +288,12 @@ pub enum Command {
     Exit,
     /// `nop`: nothing, to unbind a key.
     Nop,
+    /// `cards`: every pane as a card in a carousel over the screen, to
+    /// turn with ← → (h l) and go to with Enter.
+    Cards,
+    /// `explore`: the files under the focused pane's directory, as a tree,
+    /// a path picked typed into the pane (`:Ex`, as Neovim's).
+    Explore,
     /// `a; b`: commands run one after another, as i3 chains them
     /// (`layout tabbed; mode "default"`). A `;` inside double quotes is
     /// the command's own.
@@ -261,7 +381,53 @@ fn chained(text: &str) -> Vec<&str> {
         .collect()
 }
 
+/// Neovim's names for what imux does, as its command line takes them:
+/// `:q` closes a pane as vim closes a window, `:vs` opens one beside,
+/// `:tabnew` a workspace (vim's tabs).
+fn vim(words: &[&str]) -> Option<Command> {
+    Some(match words {
+        // `:!make test`: run where the focused pane runs, in a pane.
+        [first, rest @ ..] if first.starts_with('!') => {
+            let line = std::iter::once(&first[1..])
+                .chain(rest.iter().copied())
+                .filter(|word| !word.is_empty())
+                .collect::<Vec<_>>()
+                .join(" ");
+            if line.is_empty() {
+                return None;
+            }
+            Command::Host(format!("exec {line}"))
+        }
+        ["q" | "quit" | "clo" | "close"] => Command::Kill,
+        ["qa" | "qall" | "quitall" | "qa!" | "qall!"] => Command::Exit,
+        ["sp" | "split" | "new"] => {
+            Command::Chain(vec![Command::Split(Layout::SplitV), Command::Open(None)])
+        }
+        ["vs" | "vsplit" | "vne" | "vnew"] => {
+            Command::Chain(vec![Command::Split(Layout::SplitH), Command::Open(None)])
+        }
+        ["bn" | "bnext"] => Command::Focus(FocusArg::Next),
+        ["bp" | "bprev" | "bprevious" | "bN" | "bNext"] => Command::Focus(FocusArg::Prev),
+        ["workspace", "next"] | ["tabn" | "tabnext"] => Command::Workspace(WorkspaceArg::Next),
+        ["workspace", "prev"] | ["tabp" | "tabprevious" | "tabN" | "tabNext"] => {
+            Command::Workspace(WorkspaceArg::Prev)
+        }
+        ["workspace", "new"] | ["tabnew" | "tabe" | "tabedit"] => {
+            Command::Workspace(WorkspaceArg::New)
+        }
+        ["tabc" | "tabclose"] => Command::CloseWorkspace,
+        ["term" | "terminal" | "ter"] => Command::Open(None),
+        ["h" | "help"] => Command::Help,
+        ["ls" | "buffers" | "files"] => Command::Host("panes".to_owned()),
+        _ => return None,
+    })
+}
+
+#[expect(clippy::too_many_lines, reason = "the grammar: an arm a command")]
 fn parse(words: &[&str]) -> Option<Command> {
+    if let Some(command) = vim(words) {
+        return Some(command);
+    }
     let rest = |from: usize| {
         words
             .get(from..)
@@ -269,6 +435,16 @@ fn parse(words: &[&str]) -> Option<Command> {
             .filter(|s| !s.is_empty())
     };
     Some(match words {
+        ["focus", "child", n] => {
+            Command::Focus(FocusArg::ChildAt(n.parse().ok().filter(|n: &u16| *n > 0)?))
+        }
+        ["focus", "sibling", which] => Command::Focus(FocusArg::Sibling(match *which {
+            "next" => Sibling::Next,
+            "prev" => Sibling::Prev,
+            "first" => Sibling::First,
+            "last" => Sibling::Last,
+            _ => return None,
+        })),
         ["focus", arg] => Command::Focus(match *arg {
             "parent" => FocusArg::Parent,
             "child" => FocusArg::Child,
@@ -294,12 +470,15 @@ fn parse(words: &[&str]) -> Option<Command> {
         ["layout", "toggle", "split"] => Command::Layout(LayoutArg::ToggleSplit),
         ["layout", "splith"] => Command::Layout(LayoutArg::Set(Layout::SplitH)),
         ["layout", "splitv"] => Command::Layout(LayoutArg::Set(Layout::SplitV)),
-        ["layout", "tabbed"] | ["layout", "tabbed", "h"] => {
+        ["layout", "tabbed"] | ["layout", "tabbed", "h" | "top"] => {
             Command::Layout(LayoutArg::Set(Layout::TabbedH))
         }
-        ["layout", "tabbed", "v"] => Command::Layout(LayoutArg::Set(Layout::TabbedV)),
+        ["layout", "tabbed", "v" | "left"] => Command::Layout(LayoutArg::Set(Layout::TabbedV)),
+        ["layout", "tabbed", "bottom"] => Command::Layout(LayoutArg::Set(Layout::TabbedB)),
+        ["layout", "tabbed", "right"] => Command::Layout(LayoutArg::Set(Layout::TabbedR)),
         ["layout", "stacking"] => Command::Layout(LayoutArg::Set(Layout::Stacking)),
         ["layout", "cards"] => Command::Layout(LayoutArg::Set(Layout::Cards)),
+        ["layout", "carousel"] => Command::Layout(LayoutArg::Set(Layout::Carousel)),
         ["kill"] => Command::Kill,
         ["resize", "even"] => Command::ResizeEven,
         [
@@ -337,8 +516,9 @@ fn parse(words: &[&str]) -> Option<Command> {
             word => PickerTab::Group(word.to_owned()),
         }),
         ["map"] => Command::Map,
+        ["cards"] => Command::Cards,
+        ["explore" | "Explore" | "Ex" | "Explorer" | "Lexplore" | "Lex"] => Command::Explore,
         ["settings"] => Command::Settings,
-        ["help"] => Command::Help,
         ["stats"] => Command::Stats,
         ["metrics"] => Command::Metrics,
         ["lock"] => Command::Lock,
@@ -353,25 +533,54 @@ fn parse(words: &[&str]) -> Option<Command> {
         ["cmdline", typed @ ..] => Command::CommandLine(typed.join(" ")),
         ["host", said @ ..] if !said.is_empty() => Command::Host(said.join(" ")),
         // i3's `exec`: the host runs it (imux, in a pane of its own).
+        ["timer", "cancel" | "stop"] => Command::Timer(TimerArg::Cancel),
+        ["timer", rest @ ..] => {
+            let (span, line) = match rest.first() {
+                Some(first) if first.starts_with(['+', '-']) => {
+                    (Some(TimerSpan::parse(first)?), &rest[1..])
+                }
+                _ => (None, rest),
+            };
+            let line = line.join(" ");
+            let line = line.trim_matches('"').trim();
+            Command::Timer(TimerArg::Start {
+                span,
+                exec: (!line.is_empty()).then(|| line.to_owned()),
+            })
+        }
         ["exec", line @ ..] if !line.is_empty() => {
             Command::Host(format!("exec {}", line.join(" ")))
         }
         ["pane-cmdline", typed @ ..] => Command::PaneCommandLine(typed.join(" ")),
         ["pane", line @ ..] if !line.is_empty() => Command::Pane(line.join(" ")),
-        ["exit" | "quit" | "q"] => Command::Exit,
+        ["exit"] => Command::Exit,
         ["nop"] => Command::Nop,
         _ => return None,
     })
 }
 
 impl fmt::Display for Command {
+    #[expect(clippy::too_many_lines, reason = "an arm a command")]
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::Focus(FocusArg::ChildAt(n)) => write!(f, "focus child {n}"),
+            Self::Focus(FocusArg::Sibling(which)) => write!(
+                f,
+                "focus sibling {}",
+                match which {
+                    Sibling::Next => "next",
+                    Sibling::Prev => "prev",
+                    Sibling::First => "first",
+                    Sibling::Last => "last",
+                }
+            ),
             Self::Focus(arg) => {
                 let word = match arg {
                     FocusArg::Direction(dir) => dir.word(),
                     FocusArg::Parent => "parent",
-                    FocusArg::Child => "child",
+                    // ChildAt and Sibling are written above, with their
+                    // arguments.
+                    FocusArg::Child | FocusArg::ChildAt(_) | FocusArg::Sibling(_) => "child",
                     FocusArg::ModeToggle => "mode_toggle",
                     FocusArg::Next => "next",
                     FocusArg::Prev => "prev",
@@ -386,6 +595,9 @@ impl fmt::Display for Command {
             Self::Workspace(WorkspaceArg::Number(n)) => write!(f, "workspace {n}"),
             Self::Workspace(WorkspaceArg::BackAndForth) => f.write_str("workspace back_and_forth"),
             Self::Workspace(WorkspaceArg::Predicted) => f.write_str("workspace predicted"),
+            Self::Workspace(WorkspaceArg::Next) => f.write_str("workspace next"),
+            Self::Workspace(WorkspaceArg::Prev) => f.write_str("workspace prev"),
+            Self::Workspace(WorkspaceArg::New) => f.write_str("workspace new"),
             Self::RenameWorkspace(name) => write!(f, "rename workspace to {name}"),
             Self::Split(layout) => {
                 write!(
@@ -402,8 +614,11 @@ impl fmt::Display for Command {
                     Layout::SplitV => "splitv",
                     Layout::TabbedH => "tabbed",
                     Layout::TabbedV => "tabbed v",
+                    Layout::TabbedB => "tabbed bottom",
+                    Layout::TabbedR => "tabbed right",
                     Layout::Stacking => "stacking",
                     Layout::Cards => "cards",
+                    Layout::Carousel => "carousel",
                 };
                 write!(f, "layout {word}")
             }
@@ -432,6 +647,8 @@ impl fmt::Display for Command {
             Self::Label(Some(text)) => write!(f, "label {text}"),
             Self::Picker(tab) => write!(f, "picker {}", tab.word()),
             Self::Map => f.write_str("map"),
+            Self::Cards => f.write_str("cards"),
+            Self::Explore => f.write_str("explore"),
             Self::Settings => f.write_str("settings"),
             Self::Help => f.write_str("help"),
             Self::Stats => f.write_str("stats"),
@@ -448,6 +665,17 @@ impl fmt::Display for Command {
             Self::CommandLine(typed) if typed.is_empty() => f.write_str("cmdline"),
             Self::CommandLine(typed) => write!(f, "cmdline {typed}"),
             Self::Host(said) => write!(f, "host {said}"),
+            Self::Timer(TimerArg::Cancel) => f.write_str("timer cancel"),
+            Self::Timer(TimerArg::Start { span, exec }) => {
+                f.write_str("timer")?;
+                if let Some(span) = span {
+                    write!(f, " {span}")?;
+                }
+                if let Some(exec) = exec {
+                    write!(f, " {exec}")?;
+                }
+                Ok(())
+            }
             Self::PaneCommandLine(typed) if typed.is_empty() => f.write_str("pane-cmdline"),
             Self::PaneCommandLine(typed) => write!(f, "pane-cmdline {typed}"),
             Self::Pane(line) => write!(f, "pane {line}"),
@@ -478,6 +706,7 @@ impl Command {
             Self::Focus(FocusArg::Predicted) => crate::model::PREDICT,
             Self::Focus(_) => "focus",
             Self::Move(_) => "move",
+            Self::Timer(_) => "timer",
             Self::MoveToWorkspace(_) => "send",
             Self::Workspace(WorkspaceArg::Predicted) => crate::model::PREDICT_WORKSPACE,
             Self::Workspace(_) | Self::RenameWorkspace(_) => "workspace",
@@ -513,6 +742,8 @@ impl Command {
             | Self::Pane(_)
             | Self::Exit
             | Self::Nop
+            | Self::Cards
+            | Self::Explore
             | Self::Chain(_) => "command",
         }
     }
@@ -522,8 +753,57 @@ impl Command {
 mod tests {
     use super::*;
 
+    #[test]
+    fn a_timer_counts_up_or_down_and_runs_a_line() {
+        let timer = |text: &str| text.parse::<Command>().ok();
+        let start = |up, secs, exec: Option<&str>| {
+            Some(Command::Timer(TimerArg::Start {
+                span: Some(TimerSpan { up, secs }),
+                exec: exec.map(str::to_owned),
+            }))
+        };
+        assert_eq!(
+            timer("timer +10m ./script.sh"),
+            start(true, 600, Some("./script.sh"))
+        );
+        assert_eq!(timer("timer -1h30m"), start(false, 5400, None));
+        assert_eq!(
+            timer("timer -90s make test"),
+            start(false, 90, Some("make test"))
+        );
+        assert_eq!(timer("timer -5"), start(false, 300, None), "minutes alone");
+        assert_eq!(
+            timer("timer"),
+            Some(Command::Timer(TimerArg::Start {
+                span: None,
+                exec: None
+            }))
+        );
+        assert_eq!(
+            timer("timer cancel"),
+            Some(Command::Timer(TimerArg::Cancel))
+        );
+        assert_eq!(timer("timer +10x"), None);
+        assert_eq!(timer("timer -0m"), None);
+        assert_eq!(
+            Command::Timer(TimerArg::Start {
+                span: Some(TimerSpan {
+                    up: false,
+                    secs: 5430
+                }),
+                exec: Some("./a.sh".into())
+            })
+            .to_string(),
+            "timer -1h30m30s ./a.sh"
+        );
+    }
+
     /// One of every command, by its canonical text.
     const CANONICAL: &[&str] = &[
+        "timer",
+        "timer cancel",
+        "timer -10m",
+        "timer +1h5s ./script.sh",
         "focus left",
         "focus right",
         "focus up",
@@ -551,7 +831,10 @@ mod tests {
         "layout splitv",
         "layout tabbed",
         "layout tabbed v",
+        "layout tabbed bottom",
+        "layout tabbed right",
         "layout stacking",
+        "layout carousel",
         "kill",
         "resize grow width",
         "resize shrink height",
@@ -573,6 +856,8 @@ mod tests {
         "picker launch",
         "picker commands",
         "map",
+        "cards",
+        "explore",
         "settings",
         "help",
         "stats",
@@ -617,7 +902,14 @@ mod tests {
             ("mode \"resize\"", "mode resize"),
             ("  focus   left ", "focus left"),
             ("picker", "picker launch"),
-            ("quit", "exit"),
+            ("quit", "kill"),
+            ("qa", "exit"),
+            ("vs", "split h; open"),
+            ("sp", "split v; open"),
+            ("bn", "focus next"),
+            ("tabn", "workspace next"),
+            ("tabnew", "workspace new"),
+            ("h", "help"),
         ] {
             let command: Result<Command, _> = text.parse();
             assert_eq!(
@@ -677,6 +969,10 @@ mod tests {
         assert_eq!(
             "exec htop".parse::<Command>().ok(),
             Some(Command::Host("exec htop".into()))
+        );
+        assert_eq!(
+            "!make test".parse::<Command>().ok(),
+            Some(Command::Host("exec make test".into()))
         );
     }
 }

@@ -114,6 +114,47 @@ impl Tree {
         }
     }
 
+    /// `focus child N`: the child numbered `n` (from 1) of the focused
+    /// container, or of the focused pane's container, focused as a unit.
+    pub fn focus_child_numbered(&mut self, n: u16) -> Option<Note> {
+        let node = self.scoped_container().or_else(|| {
+            self.focused()
+                .and_then(|pane| self.leaf(pane))
+                .and_then(|leaf| self.parent(leaf))
+        })?;
+        self.focus_child_of(node, n)
+    }
+
+    /// Child `n` (from 1) of container `node`, focused as a unit: false
+    /// when it has no such child.
+    pub fn focus_child_of(&mut self, node: NodeId, n: u16) -> Option<Note> {
+        let child = *self
+            .container(node)?
+            .children
+            .get(usize::from(n.checked_sub(1)?))?;
+        self.focus_node(child);
+        None
+    }
+
+    /// `focus sibling …`: the focused node's sibling that way, focused as
+    /// a unit.
+    pub fn focus_sibling(&mut self, which: crate::command::Sibling) -> Option<Note> {
+        use crate::command::Sibling;
+        let node = self.scope_node()?;
+        let parent = self.parent(node)?;
+        let children = self.container(parent)?.children.clone();
+        let at = children.iter().position(|child| *child == node)?;
+        let len = children.len();
+        let to = match which {
+            Sibling::Next => (at + 1) % len,
+            Sibling::Prev => (at + len - 1) % len,
+            Sibling::First => 0,
+            Sibling::Last => len - 1,
+        };
+        self.focus_node(children[to]);
+        None
+    }
+
     /// Focuses node `id` as a unit, showing its workspace: a pane gets
     /// the focus; a container becomes the focused node, with the pane
     /// last focused inside it; an empty root only shows its workspace.

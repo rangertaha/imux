@@ -186,7 +186,7 @@ Step 2: panes tiled
 
 .. image:: img/tutorial-2.svg
    :alt: Step 2: workspace 1 holds split h of Hello and split v of Notes
-         and Hello; open notes puts a pane beside the focus; Alt+h moves
+         and Hello; open notes puts a pane beside the focus; $mod+h moves
          the focus.
 
 Panes are laid out as a **tree**: a split holds its panes side by side
@@ -239,7 +239,7 @@ shows any text, made from a table of parts:
        (
            "notes",
            "Notes",
-           &["A second component.", "Alt+hjkl moves the focus."],
+           &["A second component.", "$mod+hjkl moves the focus."],
        ),
    ];
 
@@ -291,7 +291,7 @@ pane opens beside the focused one; after ``split v``, under it.
        }
    }
 
-``Alt+h`` / ``Alt+j`` / ``Alt+k`` / ``Alt+l`` move the focus; ctm keeps
+``$mod+h`` / ``$mod+j`` / ``$mod+k`` / ``$mod+l`` move the focus; ctm keeps
 those keys, and the bar says where the focus is
 (``ws 1 split h › split v › Hello 3``). The focused pane's border is
 heavy, and ``pane.focused`` tells the component.
@@ -583,7 +583,7 @@ Step 7: workspaces, tabs, and the session
          count, to a file; as it starts, State::from_json and
          Manager::restore make the counter again by Parts::create.
 
-A second **workspace** (``Alt+2``, back with ``Alt+1``) holds two
+A second **workspace** (``$mod+2``, back with ``$mod+1``) holds two
 panes as **tabs** (``layout tabbed``). ctm keeps the layout; a
 component keeps its own state with ``save``:
 

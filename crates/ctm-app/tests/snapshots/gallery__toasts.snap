@@ -2,8 +2,8 @@
 source: crates/ctm-app/tests/gallery.rs
 expression: drawn(name)
 ---
-:::  1  -- NORMAL -- ws 1 split h › toasts 1                    panes 1
-::: toasts ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓
+ 1                                                                 MENU
+MENU 1 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓
                                      ╭────────────────────────────────╮┃
                                      │ ⚠ the server is slow to answer │┃
                                      ╰────────────────────────────────╯┃
@@ -15,6 +15,6 @@ expression: drawn(name)
                                                                        ┃
                                                                        ┃
                                                                        ┃
-                                                                       ┃
                                                                        ╿
- New pane: toasts
+New pane: toasts
+ NORMAL  Space keys · Space : command · ? help · Alt+o back

@@ -39,7 +39,8 @@ use crate::term::Spawn;
 /// The keys imux adds to ctm's defaults; a config file is read over them.
 const DEFAULTS: &str = "\
 # SCROLL mode in the focused terminal: back through its scrollback. (Not
-# Alt+[: a terminal sends it as ESC [, the start of every escape.)
+# $mod+[: with $mod as Alt a terminal sends it as ESC [, the start of
+# every escape.)
 bindsym $mod+y pane scroll
 bindsym $mod+Prior pane scroll
 bindsym $mod+slash pane search
@@ -57,10 +58,12 @@ bindsym $mod+Shift+s host sessions
 # The panes and how each is: Enter goes to one; Tab ticks, Enter brings.
 bindsym $mod+Shift+i host panes
 bindsym $mod+Shift+b host panes bring
-# Out of this view only: the pane runs on, findable (Alt+Shift+i).
+# Out of this view only: the pane runs on, findable ($mod+Shift+i).
 bindsym $mod+minus host hide
 # A deck of cards: one pane open, the others' titles above and below.
 bindsym $mod+x layout cards
+# A carousel: one pane open in the middle, the others' titles at its sides.
+bindsym $mod+z layout carousel
 # Find in the panes, their output and the shell's history.
 bindsym $mod+Shift+f host find
 ";
@@ -812,6 +815,7 @@ fn open(
             split: false,
             gate: false,
             no_echo: false,
+            size: None,
             kind: None,
         },
     )?;

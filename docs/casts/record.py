@@ -141,13 +141,13 @@ def mesh_setup(env, work):
                             f'role = "{role}"\naddr = ["{addr(peer_port)}"]\ntags = ["lab"]\n')
     subprocess.run([f"{BIN}/imux", "new", "-s", "b", "-d", "--", "sh", "-c",
                     "i=0; while true; do i=$((i+1)); echo \"b counts $i\"; sleep 1; done"],
-                   env=b_env, check=True, cwd=ROOT)
+                   env=b_env, check=True, cwd=f"{work}/imux")
     return lambda: subprocess.run([f"{BIN}/imux", "kill", "-t", "b"], env=b_env, capture_output=True)
 
 
 def sessions():
     type_line("imux attach -t demo", 1.5)
-    type_line("vim -u NONE notes.txt", 1.0)
+    type_line("vim -u NONE -n ~/notes.txt", 1.0)   # no swap file
     keys("i", pause=0.3)
     for char in "work in progress, kept by the session":
         subprocess.run([*TMUX, "send-keys", "-t", "cast", "-l", char], check=True)
@@ -254,6 +254,10 @@ def record(name):
                XDG_CONFIG_HOME=f"{work}/cfg", PATH=f"{BIN}:{os.environ['PATH']}",
                PS1="$ ", HOME=work, TERM="xterm-256color",
                SHELL=shell, USER="demo", LOGNAME="demo")
+    # The sessions start in a copy of the examples under the throwaway
+    # home: the status line shows `~/imux`, never the real checkout's path.
+    project = os.path.join(work, "imux")
+    shutil.copytree(os.path.join(ROOT, "examples"), os.path.join(project, "examples"))
     for var in ("IMUX", "IMUX_SESSION"):
         env.pop(var, None)
     subprocess.run([*TMUX, "kill-server"], stderr=subprocess.DEVNULL)
@@ -261,7 +265,7 @@ def record(name):
     try:
         if name in SETUPS:
             cleanup = SETUPS[name](env, work)
-        subprocess.run([f"{BIN}/imux", "new", "-s", "demo", "-d"], env=env, check=True, cwd=ROOT)
+        subprocess.run([f"{BIN}/imux", "new", "-s", "demo", "-d"], env=env, check=True, cwd=project)
         subprocess.run([*TMUX, "new-session", "-d", "-s", "cast", "-x", str(COLS), "-y", str(ROWS),
                         shell if name in FROM_A_SHELL else f"{BIN}/imux attach -t demo"],
                        env=dict(env, SHELL="/bin/sh"), check=True, cwd=env["HOME"])

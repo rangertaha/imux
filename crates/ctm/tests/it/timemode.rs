@@ -28,12 +28,12 @@ fn t_sets_a_range_its_keys_move_it_and_esc_keeps_it() {
         shown.contains("TIMELINE") && shown.contains("by the hour"),
         "{shown}"
     );
-    // Esc: out, the range on the bar.
+    // Esc: out, the range on the status line.
     press(&mut m, "Escape");
     assert_eq!(m.chip(), "NORMAL");
     let bar = screen(&mut m, 100, 12);
     assert!(
-        bar.lines().next().is_some_and(|line| line.contains('⏱')),
+        bar.lines().last().is_some_and(|line| line.contains('⏱')),
         "{bar}"
     );
     // Kept in the session; x clears it.

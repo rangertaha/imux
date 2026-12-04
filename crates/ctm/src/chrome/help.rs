@@ -293,7 +293,8 @@ impl<A: App> Overlay<A> for Help {
             .map(|row| Row::new(format!("{:<10} {}", row.keys, row.does), row.place))
             .collect();
         self.on = self.on.min(rows.len().saturating_sub(1));
-        let area = layout::centred(screen.tiling);
+        // A floating pane in the middle of the screen.
+        let area = layout::floating(screen.whole());
         let tabs: Vec<String> = self
             .present(manager)
             .into_iter()

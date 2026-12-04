@@ -150,6 +150,7 @@ pub(crate) fn control_of(method: &str, params: &Value) -> Result<Control, String
             split: params["split"].as_bool().unwrap_or(false),
             gate: params["gate"].as_bool().unwrap_or(false),
             no_echo: params["no_echo"].as_bool().unwrap_or(false),
+            size: crate::term::size_of(params.get("size")),
             kind: text("kind"),
         },
         "pane.popup" => Control::Popup {

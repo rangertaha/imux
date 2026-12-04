@@ -2,7 +2,7 @@
 source: crates/ctm/tests/it/screen.rs
 expression: terminal.backend()
 ---
-"::: Table ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓"
+"MENU 1 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓"
 "Table 1                                                                        ┃"
 "                                                                               ┃"
 "                                                                               ┃"
@@ -22,7 +22,7 @@ expression: terminal.backend()
 "                                                                               ┃"
 "                                                                               ┃"
 "                                                                               ┃"
-"                                                                               ┃"
 "                                                                               ╿"
-":::  1  -- RESIZE -- ws 1 split h › Table 1                             panes 1 "
-" Space keys · Space : command · ? help · Alt+o back                             "
+" 1                                                                         MENU "
+":                                                                               "
+" COMMAND › RESIZE  h resize shrink width · l resize grow width · j resize grow  "

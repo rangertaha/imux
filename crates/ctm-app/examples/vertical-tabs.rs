@@ -1,7 +1,7 @@
 //! Vertical tabs: a container's tabs in a column at its left.
 //!
-//! `Alt+j` / `Alt+k` go tab to tab, `Alt+a` then `Alt+Shift+j` / `k`
-//! moves the tab, `Alt+w` puts the tabs in a row on top and `Alt+Shift+w`
+//! `$mod+j` / `$mod+k` go tab to tab, `$mod+a` then `$mod+Shift+j` / `k`
+//! moves the tab, `$mod+w` puts the tabs in a row on top and `$mod+Shift+w`
 //! back in the column; a click on a tab shows it. `:q` quits.
 
 #[path = "support/mod.rs"]

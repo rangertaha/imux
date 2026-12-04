@@ -1,7 +1,7 @@
 //! Tutorial, step 7: workspaces, tabs, and a session kept between runs.
 //!
-//! Workspace 1 holds the panes so far; workspace 2 (`Alt+2`, back with
-//! `Alt+1`) two panes as tabs. Quit (`Space :` then `q`) and run it again:
+//! Workspace 1 holds the panes so far; workspace 2 (`$mod+2`, back with
+//! `$mod+1`) two panes as tabs. Quit (`Space :` then `q`) and run it again:
 //! the layout and the counter's count come back. `ctm-tutorial.json` in
 //! the system's temporary folder holds them; remove it to start afresh.
 //!
@@ -242,7 +242,7 @@ const PARTS: [(&str, &str, &[&str]); 2] = [
     (
         "notes",
         "Notes",
-        &["A second component.", "Alt+hjkl moves the focus."],
+        &["A second component.", "$mod+hjkl moves the focus."],
     ),
 ];
 

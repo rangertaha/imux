@@ -2,9 +2,8 @@
 source: crates/ctm-app/tests/gallery.rs
 expression: drawn(name)
 ---
-:::  1  -- NORMAL -- ws 1 split h › clock 1                     panes 1
-::: clock ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓
-                                                                       ┃
+ 1                                                                 MENU
+MENU 1 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓
  ▄▀▀▀▀▀▀▀▀▄ ▄▀▀▀▀▀▀▀▀▄   ▄▀▀▀▀▀▀▀▀▄          ▄    ▀▀▀▀▀▀▀▀▄ ▄▀▀▀▀▀▀▀▀▄ ┃
  █        █ █        █   █        █          █            █ █        █ ┃
  █        █ █        █   █        █          █            █ █        █ ┃
@@ -17,4 +16,5 @@ expression: drawn(name)
   ▀▀▀▀▀▀▀▀   ▀▀▀▀▀▀▀▀     ▀▀▀▀▀▀▀▀                ▀▀▀▀▀▀▀▀   ▀▀▀▀▀▀▀▀  ┃
                                                                        ┃
  paused                                                                ╿
- New pane: clock
+New pane: clock
+ NORMAL  Space keys · Space : command · ? help · Alt+o back

@@ -32,10 +32,25 @@ pub(crate) const SCROLLBACK: usize = 2000;
 
 /// How often a pane asks where its program is, where that runs `lsof`.
 const CWD_EVERY: std::time::Duration = std::time::Duration::from_secs(30);
+/// How often the host a terminal's foreground program is on is asked:
+/// the status line shows it at every draw.
+const HOST_EVERY: std::time::Duration = std::time::Duration::from_secs(2);
 
 /// The pane's modes: the first takes every key, the second is copy mode.
 const TERMINAL: &str = "terminal";
 const SCROLL: &str = "scroll";
+
+/// A size as `[rows, columns]`, each 1 to 1000.
+pub(crate) fn size_of(value: Option<&serde_json::Value>) -> Option<(u16, u16)> {
+    let pair = value?.as_array()?;
+    let part = |at: usize| {
+        pair.get(at)?
+            .as_u64()
+            .and_then(|n| u16::try_from(n).ok())
+            .filter(|n| (1..=1000).contains(n))
+    };
+    Some((part(0)?, part(1)?))
+}
 
 /// What a terminal pane runs, and where: kept with the layout.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -64,6 +79,9 @@ pub(crate) struct Spawn {
     /// Its terminal does not echo what is written to it: input fed by a
     /// program, not typed by a person.
     pub(crate) no_echo: bool,
+    /// Its terminal's size until it is first drawn (rows, columns): what
+    /// it keeps in a session no client shows (a remote one's `run --tty`).
+    pub(crate) size: Option<(u16, u16)>,
 }
 
 impl Spawn {
@@ -120,6 +138,7 @@ impl Spawn {
             split: flag("split"),
             gate: flag("gate"),
             no_echo: flag("no_echo"),
+            size: size_of(saved.get("size")),
         }
     }
 
@@ -154,6 +173,9 @@ impl Spawn {
         }
         if self.no_echo {
             saved.insert("no_echo".to_owned(), true.into());
+        }
+        if let Some((rows, cols)) = self.size {
+            saved.insert("size".to_owned(), serde_json::json!([rows, cols]));
         }
         saved.into()
     }
@@ -279,6 +301,8 @@ pub(crate) struct Terminal {
     /// The program's directory as last asked, and when: asked at most
     /// every [`CWD_EVERY`] where asking runs a program.
     cwd: std::cell::RefCell<Option<(std::time::Instant, Option<PathBuf>)>>,
+    /// The host its foreground program is on, as last asked, and when.
+    host: std::cell::RefCell<Option<(std::time::Instant, Option<String>)>>,
     /// The session's side: its paste buffers.
     shell: Arc<Shell>,
 }
@@ -308,7 +332,7 @@ impl Terminal {
     /// Starts `spawn` in a new pseudo-terminal, `shell`'s environment
     /// added; its output wakes `shell`'s loop as it arrives.
     pub(crate) fn spawn(spawn: Spawn, shell: &Arc<Shell>) -> Result<Self, String> {
-        let size = (24, 80);
+        let size = spawn.size.unwrap_or((24, 80));
         let pair = native_pty_system()
             .openpty(PtySize {
                 rows: size.0,
@@ -398,6 +422,7 @@ impl Terminal {
             offset: 0,
             copy: Copy::default(),
             cwd: std::cell::RefCell::new(None),
+            host: std::cell::RefCell::new(None),
             shell: Arc::clone(shell),
         })
     }
@@ -750,7 +775,23 @@ impl Terminal {
     }
 
     /// The directory the program is in now, as the system tells.
-    fn cwd(&self) -> Option<PathBuf> {
+    /// The host the foreground program is a shell on (`ssh web1`,
+    /// `mosh web1`), when it is one.
+    fn foreground_host(&self) -> Option<String> {
+        #[cfg(unix)]
+        {
+            let leader = self
+                .master
+                .process_group_leader()
+                .and_then(|leader| u32::try_from(leader).ok())
+                .filter(|leader| Some(*leader) != self.pid)?;
+            remote_host(&args_of(leader)?)
+        }
+        #[cfg(not(unix))]
+        None
+    }
+
+    fn program_cwd(&self) -> Option<PathBuf> {
         let pid = self.pid?;
         if cfg!(target_os = "linux") {
             return crate::shell::cwd_of(pid);
@@ -983,6 +1024,69 @@ fn now_ms() -> u64 {
         .map_or(0, |since| {
             u64::try_from(since.as_millis()).unwrap_or(u64::MAX)
         })
+}
+
+/// Process `pid`'s command line, where the system tells.
+#[cfg(unix)]
+fn args_of(pid: u32) -> Option<Vec<String>> {
+    if let Ok(line) = std::fs::read(format!("/proc/{pid}/cmdline")) {
+        return Some(
+            line.split(|byte| *byte == 0)
+                .filter(|arg| !arg.is_empty())
+                .map(|arg| String::from_utf8_lossy(arg).into_owned())
+                .collect(),
+        );
+    }
+    if cfg!(target_os = "linux") {
+        return None;
+    }
+    let out = std::process::Command::new("ps")
+        .args(["-o", "args=", "-p", &pid.to_string()])
+        .stdin(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .output()
+        .ok()?;
+    let line = String::from_utf8_lossy(&out.stdout);
+    let args: Vec<String> = line.split_whitespace().map(str::to_owned).collect();
+    (!args.is_empty()).then_some(args)
+}
+
+#[cfg_attr(not(unix), expect(dead_code, reason = "asked only on unix"))]
+/// The host a remote shell's command line `args` goes to (`ssh -p 22
+/// me@web1 uptime`: `web1`); none for any other program.
+fn remote_host(args: &[String]) -> Option<String> {
+    let program = args.first()?;
+    let program = program.rsplit('/').next().unwrap_or(program);
+    // ssh's options that take a value, as `-p 22`; mosh's are long.
+    let valued = match program {
+        "ssh" | "autossh" => "BbcDEeFIiJLlmOoPpQRSWw",
+        "mosh" | "et" => "",
+        _ => return None,
+    };
+    let mut rest = args[1..].iter();
+    while let Some(arg) = rest.next() {
+        if arg == "--" {
+            return rest.next().map(|dest| host_of(dest));
+        }
+        if let Some(flags) = arg.strip_prefix('-') {
+            // `-p 22` takes the next; `-p22` and `--ssh=…` hold theirs.
+            if flags.len() == 1 && valued.contains(flags) {
+                rest.next();
+            }
+            continue;
+        }
+        return Some(host_of(arg));
+    }
+    None
+}
+
+/// `me@web1`, `ssh://me@web1:22`: `web1`.
+#[cfg_attr(not(unix), expect(dead_code, reason = "asked only on unix"))]
+fn host_of(dest: &str) -> String {
+    let dest = dest.strip_prefix("ssh://").unwrap_or(dest);
+    let dest = dest.rsplit('@').next().unwrap_or(dest);
+    let dest = dest.split(':').next().unwrap_or(dest);
+    dest.to_owned()
 }
 
 /// The name of process `pid`'s program, where the system tells.
@@ -1325,6 +1429,22 @@ impl Component for Terminal {
         }
     }
 
+    fn cwd(&self) -> Option<PathBuf> {
+        self.program_cwd()
+    }
+
+    fn host(&self) -> Option<String> {
+        let mut kept = self.host.borrow_mut();
+        if let Some((at, host)) = &*kept
+            && at.elapsed() < HOST_EVERY
+        {
+            return host.clone();
+        }
+        let host = self.foreground_host();
+        *kept = Some((std::time::Instant::now(), host.clone()));
+        host
+    }
+
     fn paste(&mut self, text: &str) {
         let bracketed = self.shared.parser().screen().bracketed_paste();
         let mut bytes = Vec::with_capacity(text.len() + 12);
@@ -1568,7 +1688,7 @@ impl Component for Terminal {
             "exit_code": *self.shared.code.lock().unwrap_or_else(PoisonError::into_inner),
             "hold": self.spawn.hold,
             "copy_mode": self.scrolling,
-            "cwd": self.cwd().map(|cwd| cwd.display().to_string()),
+            "cwd": self.program_cwd().map(|cwd| cwd.display().to_string()),
             "scrollback": lines,
         }))
     }
@@ -1588,7 +1708,7 @@ impl Component for Terminal {
         let mut spawn = self.spawn.clone();
         // A pane brought back from a saved layout starts at once.
         spawn.gate = false;
-        if let Some(cwd) = self.cwd() {
+        if let Some(cwd) = self.program_cwd() {
             spawn.cwd = Some(cwd);
         }
         spawn.to_saved()
@@ -1633,6 +1753,24 @@ impl ctm::ChooserSource for Buffers {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_remote_shells_host_is_read_from_its_command_line() {
+        let host =
+            |line: &str| remote_host(&line.split(' ').map(str::to_owned).collect::<Vec<_>>());
+        assert_eq!(host("ssh web1"), Some("web1".to_owned()));
+        assert_eq!(
+            host("/usr/bin/ssh -p 2222 -A me@web1 uptime"),
+            Some("web1".to_owned())
+        );
+        assert_eq!(
+            host("ssh -oBatchMode=yes ssh://me@db:22"),
+            Some("db".to_owned())
+        );
+        assert_eq!(host("mosh --ssh=ssh edge"), Some("edge".to_owned()));
+        assert_eq!(host("ssh -v"), None);
+        assert_eq!(host("vim notes"), None);
+    }
 
     fn parser(rows: u16, cols: u16, scrollback: usize) -> vt100::Parser {
         let size = |n: u16| std::num::NonZeroU16::new(n).unwrap_or(std::num::NonZeroU16::MIN);

@@ -2,8 +2,8 @@
 source: crates/ctm/tests/it/screen.rs
 expression: terminal.backend()
 ---
-":::  1  -- NORMAL -- ws 1 split h › Table 2                             panes 2 "
-"::: Table ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓"
+" 1                                                                         MENU "
+"MENU 2 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓"
 "Table 2                                                                        ┃"
 "                                                                               ┃"
 "                                                                               ┃"
@@ -23,6 +23,6 @@ expression: terminal.backend()
 "                                                                               ┃"
 "                                                                               ┃"
 "                                                                               ┃"
-"                                                                               ┃"
 "                                                                               ╿"
-" Space keys · Space : command · ? help · Alt+o back                             "
+":                                                                               "
+" NORMAL  Space keys · Space : command · ? help · Alt+o back                     "

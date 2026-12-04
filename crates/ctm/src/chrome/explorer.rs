@@ -1,0 +1,578 @@
+//! The explorer: the files under a directory as a tree, as snacks.nvim's
+//! (a floating box, the filter on its first line, guides and line
+//! numbers relative to the row on). A file picked opens a list of what
+//! to insert (its name, its path from here, from home, as a URI...), and
+//! that is typed into the pane it was opened from.
+//!
+//! Keys: j / k (↓ / ↑) move, l / Enter open a folder (or a file's list),
+//! h closes one or goes to its folder, - goes up a directory, g / G the
+//! first and last, / filters (typing, Enter or Esc back to the list),
+//! Esc or q leaves.
+
+use std::collections::HashSet;
+use std::path::{Path, PathBuf};
+
+use ratatui::buffer::Buffer;
+use ratatui::layout::{Alignment, Position, Rect};
+use ratatui::style::Modifier;
+use ratatui::text::Span;
+use ratatui::widgets::{Block, BorderType, Widget as _};
+
+use super::{Flow, Input, Overlay, fuzzy};
+use crate::app::App;
+use crate::keys::{Chord, Key};
+use crate::layout::{self, Screen};
+use crate::manager::Manager;
+use crate::text::cells;
+use crate::theme::Theme;
+use crate::tree::PaneId;
+
+/// The most entries a folder shows, and a filter searches.
+const MOST: usize = 5000;
+/// How deep a filter searches.
+const DEEP: usize = 8;
+/// Folders a filter does not go into.
+const SKIPPED: [&str; 3] = [".git", "node_modules", "target"];
+
+/// A row of the tree.
+#[derive(Debug, Clone)]
+struct Node {
+    path: PathBuf,
+    dir: bool,
+    depth: usize,
+    /// Whether it is its folder's last: `└─` rather than `├─`.
+    last: bool,
+    /// For each folder above it, whether that one was its folder's last:
+    /// a blank rather than `│`.
+    above: Vec<bool>,
+    /// In a filter, the letters matched (of its path from the root).
+    hits: Vec<usize>,
+}
+
+/// What can be inserted of a file.
+const FORMS: [&str; 7] = [
+    "BASENAME",
+    "EXTENSION",
+    "FILENAME",
+    "PATH",
+    "PATH (CWD)",
+    "PATH (HOME)",
+    "URI",
+];
+
+/// The explorer.
+pub(crate) struct Explorer {
+    root: PathBuf,
+    /// The pane's directory: what `PATH (CWD)` is from.
+    cwd: PathBuf,
+    /// The pane a path goes into.
+    target: Option<PaneId>,
+    open: HashSet<PathBuf>,
+    query: Input,
+    /// Typing the filter, rather than moving in the list.
+    filtering: bool,
+    on: usize,
+    rows: Vec<Node>,
+    /// The file whose list of forms is open, and the form on.
+    choosing: Option<(PathBuf, usize)>,
+    /// How many a filter searched: what it found is of these.
+    searched: usize,
+}
+
+impl Explorer {
+    /// The explorer at `root`, for pane `target` working in `cwd`.
+    pub(crate) fn new(root: PathBuf, cwd: PathBuf, target: Option<PaneId>) -> Self {
+        let mut explorer = Self {
+            open: HashSet::from([root.clone()]),
+            root,
+            cwd,
+            target,
+            query: Input::default(),
+            filtering: false,
+            on: 0,
+            rows: Vec::new(),
+            choosing: None,
+            searched: 0,
+        };
+        explorer.refresh();
+        explorer
+    }
+
+    /// The folder's entries, folders first, each by name.
+    fn entries(dir: &Path) -> Vec<(PathBuf, bool)> {
+        let Ok(read) = std::fs::read_dir(dir) else {
+            return Vec::new();
+        };
+        let mut entries: Vec<(PathBuf, bool)> = read
+            .filter_map(Result::ok)
+            .take(MOST)
+            .map(|entry| {
+                let dir = entry.file_type().is_ok_and(|kind| kind.is_dir());
+                (entry.path(), dir)
+            })
+            .collect();
+        entries.sort_by(|a, b| {
+            b.1.cmp(&a.1).then_with(|| {
+                let name = |path: &Path| {
+                    path.file_name()
+                        .map(|name| name.to_string_lossy().to_lowercase())
+                };
+                name(&a.0).cmp(&name(&b.0))
+            })
+        });
+        entries
+    }
+
+    /// The rows again: the tree as it is open, or what the filter finds.
+    fn refresh(&mut self) {
+        let query = self.query.text.trim().to_owned();
+        self.searched = 0;
+        self.rows = if query.is_empty() {
+            let mut rows = vec![Node {
+                path: self.root.clone(),
+                dir: true,
+                depth: 0,
+                last: true,
+                above: Vec::new(),
+                hits: Vec::new(),
+            }];
+            self.walk(&self.root.clone(), 1, &[], &mut rows);
+            rows
+        } else {
+            self.found(&query)
+        };
+        self.on = self.on.min(self.rows.len().saturating_sub(1));
+    }
+
+    fn walk(&self, dir: &Path, depth: usize, above: &[bool], rows: &mut Vec<Node>) {
+        let entries = Self::entries(dir);
+        let count = entries.len();
+        for (at, (path, is_dir)) in entries.into_iter().enumerate() {
+            let last = at + 1 == count;
+            let open = is_dir && self.open.contains(&path);
+            rows.push(Node {
+                path: path.clone(),
+                dir: is_dir,
+                depth,
+                last,
+                above: above.to_vec(),
+                hits: Vec::new(),
+            });
+            if open {
+                let mut deeper = above.to_vec();
+                deeper.push(last);
+                self.walk(&path, depth + 1, &deeper, rows);
+            }
+        }
+    }
+
+    /// The files and folders under the root whose path from it matches
+    /// `query`, the best first.
+    fn found(&mut self, query: &str) -> Vec<Node> {
+        let mut all = Vec::new();
+        let mut stack = vec![(self.root.clone(), 0)];
+        while let Some((dir, depth)) = stack.pop() {
+            for (path, is_dir) in Self::entries(&dir) {
+                if all.len() >= MOST {
+                    break;
+                }
+                let skipped = path
+                    .file_name()
+                    .is_some_and(|name| SKIPPED.contains(&name.to_string_lossy().as_ref()));
+                if is_dir && depth < DEEP && !skipped {
+                    stack.push((path.clone(), depth + 1));
+                }
+                all.push((path, is_dir));
+            }
+        }
+        self.searched = all.len();
+        let relative: Vec<(String, PathBuf, bool)> = all
+            .into_iter()
+            .map(|(path, dir)| (self.relative(&path), path, dir))
+            .collect();
+        fuzzy::filter(query, relative, |(text, _, _)| text)
+            .into_iter()
+            .map(|((_, path, dir), found)| Node {
+                path,
+                dir,
+                depth: 0,
+                last: false,
+                above: Vec::new(),
+                hits: found.hits,
+            })
+            .collect()
+    }
+
+    /// `path` from the root.
+    fn relative(&self, path: &Path) -> String {
+        path.strip_prefix(&self.root).map_or_else(
+            |_| path.display().to_string(),
+            |rel| rel.display().to_string(),
+        )
+    }
+
+    /// Form `form` (of [`FORMS`]) of `path`, as typed for a shell.
+    fn form(&self, path: &Path, form: usize) -> String {
+        let home = std::env::var_os("HOME").map(PathBuf::from);
+        let text = match form {
+            0 => path
+                .file_stem()
+                .map(|stem| stem.to_string_lossy().into_owned()),
+            1 => path
+                .extension()
+                .map(|ext| ext.to_string_lossy().into_owned()),
+            2 => path
+                .file_name()
+                .map(|name| name.to_string_lossy().into_owned()),
+            4 => path
+                .strip_prefix(&self.cwd)
+                .ok()
+                .map(|rel| rel.display().to_string()),
+            5 => home
+                .as_ref()
+                .and_then(|home| path.strip_prefix(home).ok())
+                .map(|rel| format!("~/{}", rel.display())),
+            6 => Some(format!("file://{}", path.display())),
+            _ => None,
+        }
+        .unwrap_or_else(|| path.display().to_string());
+        quoted(&text, form == 5)
+    }
+
+    /// The row on, for a key that acts on it.
+    fn row(&self) -> Option<Node> {
+        self.rows.get(self.on).cloned()
+    }
+
+    /// The forms' list's keys.
+    fn choose_key(&mut self, chord: Chord) -> Flow {
+        let Some((path, on)) = self.choosing.clone() else {
+            return Flow::Stay;
+        };
+        let pick = |at: usize| match self.target {
+            Some(pane) => Flow::Paste(pane, self.form(&path, at)),
+            None => Flow::Close,
+        };
+        match chord.key {
+            Key::Esc | Key::Char('q' | 'h') | Key::Left => self.choosing = None,
+            Key::Char('j') | Key::Down => {
+                self.choosing = Some((path, (on + 1).min(FORMS.len() - 1)));
+            }
+            Key::Char('k') | Key::Up => self.choosing = Some((path, on.saturating_sub(1))),
+            Key::Char(c @ '1'..='7') => return pick(usize::from(c as u8 - b'1')),
+            Key::Enter | Key::Char('l') => return pick(on),
+            _ => {}
+        }
+        Flow::Stay
+    }
+
+    /// Draws `node`, row `index`, at row `y` of `list`: its number from
+    /// the row on, its guides, its mark and its name.
+    fn draw_row(
+        &self,
+        node: &Node,
+        index: usize,
+        y: u16,
+        list: Rect,
+        theme: &Theme,
+        buf: &mut Buffer,
+    ) {
+        let on = index == self.on;
+        let base = if on {
+            theme.plain().bg(theme.tabs)
+        } else {
+            theme.plain()
+        };
+        buf.set_style(Rect::new(list.x, y, list.width, 1), base);
+        // The line's number, from the row on (vim's relativenumber).
+        let number = format!("{:>3} ", index.abs_diff(self.on));
+        let number_style = if on {
+            base.add_modifier(Modifier::BOLD)
+        } else {
+            theme.dim()
+        };
+        crate::text::put(buf, list.x, y, &number, 4, number_style);
+        let mut guides = String::new();
+        if self.query.text.trim().is_empty() && node.depth > 0 {
+            for was_last in &node.above {
+                guides.push_str(if *was_last { "  " } else { "│ " });
+            }
+            guides.push_str(if node.last { "└─" } else { "├─" });
+        }
+        let name = if self.query.text.trim().is_empty() {
+            if node.depth == 0 {
+                // The folder's own name, as snacks shows it.
+                node.path.file_name().map_or_else(
+                    || node.path.display().to_string(),
+                    |name| name.to_string_lossy().into_owned(),
+                )
+            } else {
+                node.path
+                    .file_name()
+                    .map_or_else(String::new, |name| name.to_string_lossy().into_owned())
+            }
+        } else {
+            self.relative(&node.path)
+        };
+        let mark = match (node.dir, self.open.contains(&node.path)) {
+            (true, true) => "▾ ",
+            (true, false) => "▸ ",
+            (false, _) => "  ",
+        };
+        let x = list.x + 4;
+        let room = list.width.saturating_sub(4);
+        crate::text::put(buf, x, y, &guides, usize::from(room), theme.dim());
+        let x = x + cells(crate::text::width(&guides));
+        let name_style = if node.dir {
+            base.fg(theme.focused).add_modifier(Modifier::BOLD)
+        } else {
+            base
+        };
+        crate::text::put(buf, x, y, mark, 2, name_style);
+        let spans: Vec<Span<'_>> = name
+            .chars()
+            .enumerate()
+            .map(|(at, c)| {
+                let style = if node.hits.contains(&at) {
+                    name_style.fg(theme.indicator)
+                } else {
+                    name_style
+                };
+                Span::styled(c.to_string(), style)
+            })
+            .collect();
+        crate::text::put_line(
+            buf,
+            x + 2,
+            y,
+            &ratatui::text::Line::from(spans),
+            room.saturating_sub(cells(crate::text::width(&guides)) + 2),
+        );
+    }
+
+    /// Draws the forms' list over the explorer, in `area`.
+    fn draw_choosing(&self, area: Rect, theme: &Theme, buf: &mut Buffer) {
+        let Some((path, on)) = &self.choosing else {
+            return;
+        };
+        let width = area.width.saturating_sub(8).min(100);
+        let height = cells(FORMS.len()) + 2;
+        let at = Rect::new(
+            area.x + (area.width - width) / 2,
+            area.y + area.height.saturating_sub(height) / 2,
+            width,
+            height.min(area.height),
+        );
+        let inner = framed("Insert into the terminal", at, theme, buf);
+        for (row, name) in FORMS.iter().enumerate() {
+            let y = inner.y + cells(row);
+            if y >= inner.y + inner.height {
+                break;
+            }
+            let line = format!(" {}. {name}: {}", row + 1, self.form(path, row));
+            let style = if row == *on {
+                Theme::chip(theme.focused)
+            } else {
+                theme.plain()
+            };
+            buf.set_style(Rect::new(inner.x, y, inner.width, 1), style);
+            crate::text::put(buf, inner.x, y, &line, usize::from(inner.width), style);
+        }
+    }
+}
+
+/// `text` as a shell takes it: in single quotes when it has anything a
+/// shell reads (a `~/` kept outside them when `home`).
+fn quoted(text: &str, home: bool) -> String {
+    let plain = |c: char| c.is_alphanumeric() || "/._-+:@%,=~".contains(c);
+    if text.chars().all(plain) {
+        return text.to_owned();
+    }
+    let (lead, rest) = if home && text.starts_with("~/") {
+        ("~/", &text[2..])
+    } else {
+        ("", text)
+    };
+    format!("{lead}'{}'", rest.replace('\'', r"'\''"))
+}
+
+/// Clears `area` and draws a box with rounded corners there, `title`
+/// centred on its top line; gives the inside.
+fn framed(title: &str, area: Rect, theme: &Theme, buf: &mut Buffer) -> Rect {
+    crate::text::clear(buf, area);
+    let block = Block::bordered()
+        .border_type(BorderType::Rounded)
+        .border_style(Theme::coloured(theme.focused))
+        .title(Span::styled(
+            format!(" {title} "),
+            Theme::coloured(theme.focused).add_modifier(Modifier::BOLD),
+        ))
+        .title_alignment(Alignment::Center)
+        .style(theme.plain());
+    let inner = block.inner(area);
+    block.render(area, buf);
+    inner
+}
+
+impl<A: App> Overlay<A> for Explorer {
+    fn key(&mut self, chord: Chord, _: &mut Manager<A>) -> Flow {
+        if self.choosing.is_some() {
+            return self.choose_key(chord);
+        }
+        if self.filtering {
+            match chord.key {
+                Key::Enter | Key::Esc => self.filtering = false,
+                Key::Down => self.on = (self.on + 1).min(self.rows.len().saturating_sub(1)),
+                Key::Up => self.on = self.on.saturating_sub(1),
+                _ => {
+                    if self.query.key(chord) {
+                        self.on = 0;
+                        self.refresh();
+                    }
+                }
+            }
+            return Flow::Stay;
+        }
+        let last = self.rows.len().saturating_sub(1);
+        match (chord.key, chord.ctrl) {
+            (Key::Esc | Key::Char('q'), _) => {
+                if self.query.text.is_empty() {
+                    return Flow::Close;
+                }
+                // A filter first: Esc goes back to the tree.
+                self.query = Input::default();
+                self.refresh();
+            }
+            (Key::Char('j') | Key::Down, false) => self.on = (self.on + 1).min(last),
+            (Key::Char('k') | Key::Up, false) => self.on = self.on.saturating_sub(1),
+            (Key::Char('d'), true) => self.on = (self.on + 10).min(last),
+            (Key::Char('u'), true) => self.on = self.on.saturating_sub(10),
+            (Key::Char('g') | Key::Home, false) => self.on = 0,
+            (Key::Char('G') | Key::End, false) => self.on = last,
+            (Key::Char('/'), false) => self.filtering = true,
+            (Key::Char('-') | Key::Backspace, false) => {
+                if let Some(up) = self.root.parent().map(Path::to_path_buf) {
+                    self.open.insert(up.clone());
+                    self.root = up;
+                    self.on = 0;
+                    self.refresh();
+                }
+            }
+            (Key::Char('l') | Key::Right | Key::Enter, false) => {
+                if let Some(row) = self.row() {
+                    if row.dir && row.path != self.root {
+                        if !self.open.remove(&row.path) {
+                            self.open.insert(row.path.clone());
+                        }
+                        self.refresh();
+                    } else if !row.dir {
+                        self.choosing = Some((row.path, 3));
+                    }
+                }
+            }
+            (Key::Char('h') | Key::Left, false) => {
+                if let Some(row) = self.row() {
+                    if row.dir && self.open.contains(&row.path) && row.path != self.root {
+                        self.open.remove(&row.path);
+                        self.refresh();
+                    } else if let Some(parent) = row.path.parent() {
+                        // To its folder's row.
+                        if let Some(at) = self.rows.iter().position(|node| node.path == parent) {
+                            self.on = at;
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+        Flow::Stay
+    }
+
+    fn draw(
+        &mut self,
+        _: &Manager<A>,
+        screen: &Screen,
+        theme: &Theme,
+        buf: &mut Buffer,
+    ) -> Option<Position> {
+        let area = layout::floating(screen.whole());
+        let inner = framed("Explorer", area, theme, buf);
+        if inner.height < 3 {
+            return None;
+        }
+        // The filter, how many are shown of how many, and a line under them.
+        let of = if self.searched == 0 {
+            self.rows.len()
+        } else {
+            self.searched
+        };
+        let count = format!("{}/{of}", self.rows.len());
+        let prompt = format!("> {}", self.query.text);
+        crate::text::put(
+            buf,
+            inner.x,
+            inner.y,
+            &prompt,
+            usize::from(inner.width),
+            theme.plain(),
+        );
+        let count_x = inner.x
+            + inner
+                .width
+                .saturating_sub(cells(crate::text::width(&count)));
+        crate::text::put(
+            buf,
+            count_x,
+            inner.y,
+            &count,
+            usize::from(inner.width),
+            theme.dim(),
+        );
+        let rule = "─".repeat(usize::from(inner.width));
+        crate::text::put(
+            buf,
+            inner.x,
+            inner.y + 1,
+            &rule,
+            usize::from(inner.width),
+            Theme::coloured(theme.focused),
+        );
+        let list = Rect::new(inner.x, inner.y + 2, inner.width, inner.height - 2);
+        let height = usize::from(list.height).max(1);
+        let top = (self.on + 1).saturating_sub(height);
+        for (line, (index, node)) in self
+            .rows
+            .iter()
+            .enumerate()
+            .skip(top)
+            .take(height)
+            .enumerate()
+        {
+            self.draw_row(node, index, list.y + cells(line), list, theme, buf);
+        }
+        self.draw_choosing(area, theme, buf);
+        if self.filtering {
+            let at =
+                inner.x + cells(crate::text::width(&prompt)).min(inner.width.saturating_sub(1));
+            return Some(Position::new(at, inner.y));
+        }
+        None
+    }
+
+    fn chip(&self) -> &'static str {
+        "EXPLORE"
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_path_is_quoted_only_when_a_shell_would_read_it() {
+        assert_eq!(quoted("src/main.rs", false), "src/main.rs");
+        assert_eq!(quoted("my notes.txt", false), "'my notes.txt'");
+        assert_eq!(quoted("it's", false), r"'it'\''s'");
+        assert_eq!(quoted("~/my dir/a", true), "~/'my dir/a'");
+    }
+}
