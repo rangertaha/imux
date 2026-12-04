@@ -40,6 +40,7 @@ you attach again.
 * [Extending imux: the service protocol, host API, streams](extending.md)
 * [The mesh: design and threat model](mesh.md)
 * [The fleet's PKI: certificates, YubiKeys](pki.md)
+* [Keys: conflicts and a pattern (proposal)](keys.md)
 * [Building a UI on ctm, step by step](https://github.com/rangertaha/imux/blob/main/docs/ui-tutorial.rst):
   the component tile manager imux is built on
 * [README](https://github.com/rangertaha/imux#readme): keys, config,
