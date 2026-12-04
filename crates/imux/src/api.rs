@@ -225,6 +225,22 @@ pub(crate) const EVENTS: &[Event] = &[
     },
 ];
 
+/// The method namespaces kept for extensions to come, and what each is
+/// for: a call into one with no extension providing it says so.
+pub(crate) const RESERVED: &[(&str, &str)] = &[
+    ("store.", "store"),
+    ("fleet.", "fleet"),
+    ("agent.", "agents"),
+];
+
+/// What extension a reserved method `name` waits for, if it is one.
+pub(crate) fn reserved(name: &str) -> Option<&'static str> {
+    RESERVED
+        .iter()
+        .find(|(prefix, _)| name.starts_with(prefix))
+        .map(|(_, what)| *what)
+}
+
 /// Method `name`, if the host has it.
 pub(crate) fn find(name: &str) -> Option<&'static Method> {
     METHODS.iter().find(|method| method.name == name)

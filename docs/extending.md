@@ -20,6 +20,8 @@ contract an extension is written to: **v0** (it may change until imux
 * [Feed panes](#feed-panes)
 * [Commands, keys and the bar](#commands-keys-and-the-bar)
 * [Extensions: manifests and lifecycle](#extensions-manifests-and-lifecycle)
+* [Reserved interfaces](#reserved-interfaces)
+* [Writing one in Python](#writing-one-in-python)
 
 ## Joining a session
 
@@ -249,4 +251,41 @@ A config line `exec-service NAME CMD…` is the one-line form (an admin,
 always started). Built-in features can be switched off so an extension
 takes their place: `service finder off`, `service panes off`, `service
 sessions off`; `imux services` and `kernel.services` list them, on or off.
+
+## Reserved interfaces
+
+Three method namespaces are kept for extensions to come, so they slot in
+without changes to imux: whoever provides them is the session's store,
+fleet or agents (providing them needs an `operator`). Calling one while
+none is running answers `METHOD: no store extension is running`.
+
+| namespace | for | e.g. |
+|---|---|---|
+| `store.*` | history: past runs, an archive of panes' output, inventory, audit | `store.put`, `store.query`, `store.archive` |
+| `fleet.*` | other machines: nodes, their sessions and panes | `fleet.nodes`, `fleet.run`, `fleet.attach` |
+| `agent.*` | AI agents in panes: spawn, watch, answer, collect | `agent.spawn`, `agent.list`, `agent.result` |
+
+## Writing one in Python
+
+`examples/extensions/imux.py` is a single-file helper (no dependencies)
+for writing extensions in Python; copy it beside yours:
+
+```python
+from imux import Kernel
+
+kernel = Kernel("greeter", capabilities=["commands"])
+
+@kernel.method("command.greet")
+def greet(params, role):
+    return "hello " + params["args"]
+
+kernel.call("command.register", name="greet", help="says hello")
+kernel.call("bar.set", segment="greeter", text="greeter: ready")
+kernel.on("pane.opened", lambda data: print("opened", data["pane"]))
+kernel.run()                      # serve events and calls until the session ends
+```
+
+`Kernel.stream(pane, name, send=False)` opens a stream (a socket-like
+object of raw bytes), `Kernel.feed_pane(name)` opens a feed pane and
+returns its pane number and a stream to draw into.
 
