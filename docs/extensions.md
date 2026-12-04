@@ -415,13 +415,18 @@ role = "operator"
 
 ```console
 :history connection refused                 # where it was seen, on the command line
-$ imux call store.search '{"text":"FAIL"}'  # archived lines holding it
+$ imux call store.search '{"text":"FAIL parser"}'  # chunks with every word, newest first
 $ imux call store.runs                      # the plans run, newest first
 $ imux call store.run '{"run":"release-1764…"}'   # a run's tasks, needs, pipes, states
 $ imux call store.events '{"topic":"agent."}'     # what agents did
 $ imux call store.metrics '{"since":"6h"}'       # the session's metrics over time
 $ imux call store.query '{"query":"SELECT * FROM dag_task WHERE state = \"failed\""}'
 ```
+
+A search finds the chunks holding every word of it, in any order, and
+shows the lines with the most of them. Output is archived a line at a
+time: a chunk ends at a line's end, and an escape sequence or a
+character cut between two reads is put back together.
 
 `store.query` (SurrealQL) needs an admin. SurrealDB is licensed under the
 Business Source License 1.1: `imux-store` carries its terms; imux's core
@@ -432,11 +437,15 @@ and other programs do not link it.
 `imux-search` (`crates/imux-search`) finds what panes show by meaning,
 not only by their words: "the build failed with a type error" finds
 `error[E0308]: mismatched types`, "web server requests" finds an access
-log. It keeps vectors, never the text: each pane's screen and
-scrollback is cut into chunks where their content says (so a chunk stays
-the same as the scrollback moves), each kept in memory as its hash and
-embedding; a search reads the panes it found again and shows the lines
-as they are now. Output gone from a pane's scrollback, or a pane closed,
+log. It keeps vectors and hashed words, never the text: each pane's
+screen and scrollback is cut into chunks where their content says (so a
+chunk stays the same as the scrollback moves), each kept in memory as
+its hash, its embedding and its words hashed. A search ranks the chunks
+twice, by meaning and by the words (BM25), and fuses the two by
+reciprocal rank: the very words come up even where the model ranks them
+low, and a chunk with none of them must be near in meaning to be found
+at all. Each hit says its `score`, whether it holds the `words`, and how
+`near` it is, with its lines as the pane shows them now. Output gone from a pane's scrollback, or a pane closed,
 is gone from the index. Only panes that wrote since are read again, every
 three seconds.
 

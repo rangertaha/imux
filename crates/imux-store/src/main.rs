@@ -79,6 +79,43 @@ fn default_db() -> PathBuf {
 }
 
 /// `text` without its terminal escapes, its carriage returns and bells.
+/// `text` with an escape sequence it ends inside of cut off: what is
+/// whole now, and the start of the sequence, to go before what comes
+/// next (a read may end in the middle of one).
+fn split_unfinished(text: &str) -> (&str, &str) {
+    let Some(at) = text.rfind('\x1b') else {
+        return (text, "");
+    };
+    let after = &text[at + 1..];
+    let finished = match after.chars().next() {
+        None => false,
+        Some('[') => after[1..].chars().any(|c| ('@'..='~').contains(&c)),
+        Some(']') => after.contains('\x07') || after.contains("\x1b\\"),
+        Some(_) => true,
+    };
+    // Past a screenful, it was never going to finish: let it go.
+    if finished || after.len() > 4096 {
+        (text, "")
+    } else {
+        text.split_at(at)
+    }
+}
+
+/// The longest whole UTF-8 of `bytes`, taken out of it; a character cut
+/// at its end stays, for the next read to finish.
+fn take_utf8(bytes: &mut Vec<u8>) -> String {
+    // Cut in a character at its end: up to it. Whole, or not UTF-8 at
+    // all (not just cut): as it is, lossily.
+    let whole = match std::str::from_utf8(bytes) {
+        Err(err) if err.error_len().is_none() => err.valid_up_to(),
+        _ => bytes.len(),
+    };
+    let rest = bytes.split_off(whole);
+    let text = String::from_utf8_lossy(bytes).into_owned();
+    *bytes = rest;
+    text
+}
+
 fn plain(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut chars = text.chars().peekable();
@@ -111,11 +148,69 @@ fn plain(text: &str) -> String {
     out
 }
 
+/// The SurrealQL that finds the newest chunks holding each of `words`,
+/// and its parameters: each word bound, never written into the query.
+fn search_query(words: &[&str], limit: u64) -> (String, Value) {
+    let mut bound = serde_json::Map::new();
+    let wheres: Vec<String> = words
+        .iter()
+        .enumerate()
+        .map(|(n, word)| {
+            bound.insert(format!("w{n}"), Value::from(*word));
+            format!("string::contains(string::lowercase(text), $w{n})")
+        })
+        .collect();
+    bound.insert("limit".to_owned(), Value::from(limit));
+    (
+        format!(
+            "SELECT pane, title, at, text FROM archive WHERE {} ORDER BY at DESC LIMIT $limit",
+            wheres.join(" AND ")
+        ),
+        Value::Object(bound),
+    )
+}
+
+/// The lines of `chunk` to show for a search: those with the whole text
+/// first, then those with the most of its words, in the chunk's order
+/// among equals; at most eight.
+fn matching_lines<'a>(chunk: &'a str, text: &str, words: &[&str]) -> Vec<&'a str> {
+    let mut scored: Vec<(usize, usize, &str)> = chunk
+        .lines()
+        .enumerate()
+        .filter_map(|(at, line)| {
+            let lower = line.to_lowercase();
+            let held = words.iter().filter(|word| lower.contains(*word)).count();
+            let score = held + if lower.contains(text) { words.len() } else { 0 };
+            (held > 0).then_some((score, at, line))
+        })
+        .collect();
+    scored.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
+    scored.truncate(8);
+    scored.sort_by_key(|(_, at, _)| *at);
+    scored.into_iter().map(|(_, _, line)| line).collect()
+}
+
 /// A pane being archived: its text so far, waiting to be written.
 struct Watched {
     title: String,
     pending: String,
+    /// An escape sequence the last read ended inside of.
+    unfinished: String,
     since: Instant,
+}
+
+/// How much of `pending` to write now: up to its last line's end, so a
+/// line is never cut between two chunks; all of it when `all`, or when
+/// it has grown past four chunks with no line ending.
+fn to_write(pending: &str, all: bool) -> usize {
+    if all {
+        return pending.len();
+    }
+    match pending.rfind('\n') {
+        Some(at) => at + 1,
+        None if pending.len() >= 4 * CHUNK => pending.len(),
+        None => 0,
+    }
 }
 
 /// The extension.
@@ -131,6 +226,9 @@ struct Store {
     target: Option<String>,
     /// The archive's cap, in chunks.
     cap: usize,
+    /// The chunks archived, counted once and then kept: no count of the
+    /// table at each write.
+    archived: Option<usize>,
     /// How long metrics samples are kept, as SurrealQL takes it (`7d`).
     metrics_kept: String,
 }
@@ -315,12 +413,14 @@ impl Store {
                 }
             }
             let mut buf = vec![0; 16 * 1024];
+            let mut carried = Vec::new();
             while let Ok(n) = out.read(&mut buf) {
-                if n == 0
-                    || feed
-                        .send((pane, String::from_utf8_lossy(&buf[..n]).into_owned()))
-                        .is_err()
-                {
+                if n == 0 {
+                    break;
+                }
+                carried.extend_from_slice(&buf[..n]);
+                let text = take_utf8(&mut carried);
+                if !text.is_empty() && feed.send((pane, text)).is_err() {
                     break;
                 }
             }
@@ -331,6 +431,7 @@ impl Store {
             Watched {
                 title: title.to_owned(),
                 pending: String::new(),
+                unfinished: String::new(),
                 since: Instant::now(),
             },
         );
@@ -341,7 +442,10 @@ impl Store {
     fn archive(&mut self, all: bool) {
         while let Ok((pane, text)) = self.text.try_recv() {
             if let Some(watched) = self.watched.get_mut(&pane) {
-                watched.pending.push_str(&plain(&text));
+                let joined = std::mem::take(&mut watched.unfinished) + &text;
+                let (whole, unfinished) = split_unfinished(&joined);
+                watched.pending.push_str(&plain(whole));
+                unfinished.clone_into(&mut watched.unfinished);
             }
         }
         let due: Vec<(u32, String, String)> = self
@@ -351,29 +455,49 @@ impl Store {
                 !watched.pending.is_empty()
                     && (all || watched.pending.len() >= CHUNK || watched.since.elapsed() >= FLUSH)
             })
-            .map(|(pane, watched)| {
+            .filter_map(|(pane, watched)| {
+                let upto = to_write(&watched.pending, all);
+                if upto == 0 {
+                    return None;
+                }
                 watched.since = Instant::now();
-                (
-                    *pane,
-                    watched.title.clone(),
-                    std::mem::take(&mut watched.pending),
-                )
+                let rest = watched.pending.split_off(upto);
+                let text = std::mem::replace(&mut watched.pending, rest);
+                Some((*pane, watched.title.clone(), text))
             })
             .collect();
         if due.is_empty() {
             return;
         }
+        let mut archived = match self.archived {
+            Some(archived) => archived,
+            None => self
+                .query("RETURN count(SELECT id FROM archive)", Value::Null)
+                .ok()
+                .and_then(|results| results.into_iter().next())
+                .and_then(|count| count.as_u64())
+                .and_then(|count| usize::try_from(count).ok())
+                .unwrap_or(0),
+        };
         for (pane, title, text) in due {
-            let _ = self.query(
-                "CREATE archive CONTENT { pane: $pane, title: $title, text: $text, at: time::now() }",
-                json!({ "pane": pane, "title": title, "text": text }),
-            );
+            if self
+                .query(
+                    "CREATE archive CONTENT { pane: $pane, title: $title, text: $text, at: time::now() }",
+                    json!({ "pane": pane, "title": title, "text": text }),
+                )
+                .is_ok()
+            {
+                archived += 1;
+            }
         }
-        let _ = self.query(
-            "LET $count = count(SELECT id FROM archive);
-             IF $count > $cap { DELETE (SELECT id, at FROM archive ORDER BY at ASC LIMIT $count - $cap) };",
-            json!({ "cap": self.cap }),
-        );
+        if archived > self.cap {
+            let _ = self.query(
+                "DELETE (SELECT id, at FROM archive ORDER BY at ASC LIMIT $over)",
+                json!({ "over": archived - self.cap }),
+            );
+            archived = self.cap;
+        }
+        self.archived = Some(archived);
     }
 
     /// Answers call `method` from a caller of `role`.
@@ -384,25 +508,19 @@ impl Store {
             "store.search" => {
                 self.archive(true);
                 let text = params["text"].as_str().unwrap_or_default().to_lowercase();
-                if text.is_empty() {
+                let words: Vec<&str> = text.split_whitespace().collect();
+                if words.is_empty() {
                     return Err("store.search: what text?".to_owned());
                 }
-                let found = first(self.query(
-                    "SELECT pane, title, at, text FROM archive WHERE string::contains(string::lowercase(text), $text) ORDER BY at DESC LIMIT $limit",
-                    json!({ "text": text, "limit": limit }),
-                )?);
-                // Each chunk cut to its lines that hold the text.
+                // Every word, anywhere in a chunk, in any order.
+                let (query, bound) = search_query(&words, limit);
+                let found = first(self.query(&query, bound)?);
                 let hits: Vec<Value> = found
                     .as_array()
                     .into_iter()
                     .flatten()
                     .map(|chunk| {
-                        let lines: Vec<&str> = chunk["text"]
-                            .as_str()
-                            .unwrap_or_default()
-                            .lines()
-                            .filter(|line| line.to_lowercase().contains(&text))
-                            .collect();
+                        let lines = matching_lines(chunk["text"].as_str().unwrap_or_default(), &text, &words);
                         json!({ "pane": chunk["pane"], "title": chunk["title"], "at": chunk["at"], "lines": lines })
                     })
                     .collect();
@@ -552,6 +670,7 @@ fn main() -> ExitCode {
             imux,
             target,
             cap: cli.archive_mb * 1024 * 1024 / CHUNK,
+            archived: None,
             metrics_kept: format!("{}d", cli.metrics_days),
         };
         store.define()?;
@@ -575,5 +694,51 @@ mod tests {
         assert_eq!(plain("\x1b[1;31mFAIL\x1b[0m test\r\n"), "FAIL test\n");
         assert_eq!(plain("\x1b]0;title\x07after"), "after");
         assert_eq!(plain("\x1b]8;;https://x\x1b\\link"), "link");
+    }
+
+    #[test]
+    fn an_escape_cut_between_reads_is_finished_by_the_next() {
+        let (whole, rest) = split_unfinished("ok \x1b[1;3");
+        assert_eq!((whole, rest), ("ok ", "\x1b[1;3"));
+        let joined = rest.to_owned() + "1mFAIL\x1b[0m";
+        let (whole, rest) = split_unfinished(&joined);
+        assert_eq!((plain(whole).as_str(), rest), ("FAIL", ""));
+        assert_eq!(split_unfinished("title \x1b]0;x"), ("title ", "\x1b]0;x"));
+        assert_eq!(split_unfinished("done\x1b[0m"), ("done\x1b[0m", ""));
+    }
+
+    #[test]
+    fn a_character_cut_between_reads_is_finished_by_the_next() {
+        let bytes = "née".as_bytes();
+        let mut carried = bytes[..2].to_vec();
+        assert_eq!(take_utf8(&mut carried), "n");
+        carried.extend_from_slice(&bytes[2..]);
+        assert_eq!(take_utf8(&mut carried), "ée");
+        assert_eq!(carried, Vec::<u8>::new());
+    }
+
+    #[test]
+    fn a_line_is_never_cut_between_chunks() {
+        assert_eq!(to_write("one\ntwo\nthr", false), "one\ntwo\n".len());
+        assert_eq!(to_write("no end yet", false), 0);
+        assert_eq!(to_write("no end yet", true), "no end yet".len());
+        let long = "x".repeat(4 * CHUNK);
+        assert_eq!(to_write(&long, false), long.len());
+    }
+
+    #[test]
+    fn a_search_finds_every_word_in_any_order_each_bound() {
+        let (query, bound) = search_query(&["cargo", "error"], 5);
+        assert!(
+            query.contains("$w0) AND string::contains(string::lowercase(text), $w1)"),
+            "{query}"
+        );
+        assert_eq!(bound["w1"], "error");
+        assert_eq!(bound["limit"], 5);
+        let chunk = "compiling\nerror: cargo failed\nwarning: unused\ncargo build\nerror[E0308]";
+        assert_eq!(
+            matching_lines(chunk, "cargo error", &["cargo", "error"]),
+            ["error: cargo failed", "cargo build", "error[E0308]"]
+        );
     }
 }

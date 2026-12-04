@@ -115,6 +115,23 @@ fn events_and_output_are_kept_and_found() {
     }
     let none = session.call("store.search", r#"{"text":"never-printed"}"#);
     assert_eq!(none, Ok(serde_json::json!([])));
+    // Every word, in any order.
+    let hits = session
+        .call("store.search", r#"{"text":"watch AFTER"}"#)
+        .unwrap();
+    assert!(hits.to_string().contains("after-the-watch"), "{hits}");
+    let none = session
+        .call("store.search", r#"{"text":"watch never"}"#)
+        .unwrap();
+    assert_eq!(none, serde_json::json!([]));
+    // How the store counts its archive, once.
+    let count = session
+        .call(
+            "store.query",
+            r#"{"query":"RETURN count(SELECT id FROM archive)"}"#,
+        )
+        .unwrap();
+    assert!(count[0].as_u64().is_some_and(|n| n >= 1), "{count}");
 
     // The session's metrics, sampled every ten seconds, are kept.
     let samples = session.until("store.metrics", r#"{"since":"1h"}"#, |samples| {
