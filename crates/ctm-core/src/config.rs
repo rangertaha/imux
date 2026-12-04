@@ -273,9 +273,9 @@ pub struct TimerConfig {
     pub span: crate::command::TimerSpan,
     /// The line run when it is done (`exec ./done.sh`); none, nothing.
     pub exec: Option<String>,
-    /// The one key that stops it early (`unlock Ctrl+Alt+u`); none
-    /// (`unlock none`, the default), no key does: only `imux cmd timer
-    /// cancel` from outside.
+    /// The one key that stops it early (`Ctrl+Alt+u` by default); none
+    /// (`unlock none`), no key does: only `imux cmd timer cancel` from
+    /// outside.
     pub unlock: Option<Chord>,
     /// Its digits' colour (`colour #e0a030`); none, the theme's.
     pub colour: Option<Rgb>,
@@ -291,7 +291,7 @@ impl Default for TimerConfig {
                 secs: 25 * 60,
             },
             exec: None,
-            unlock: None,
+            unlock: "Ctrl+Alt+u".parse().ok(),
             colour: None,
             label: None,
         }

@@ -213,14 +213,15 @@ three seconds, its chip amber meanwhile.
 ./script.sh` down from ten (`1h30m`, `90s`; a number alone is minutes).
 It takes the whole screen in big digits, with how far along it is, and
 holds every key and click, `$mod`'s too, until it is done; then the line
-runs where the focused pane runs (`:!`'s way). `imux cmd timer cancel`
-stops it from outside, its line not run. Its defaults are the config's:
+runs where the focused pane runs (`:!`'s way). `Ctrl+Alt+u` stops it
+early, its line not run (`unlock none` in the config takes that away);
+so does `imux cmd timer cancel` from outside. Its defaults are the config's:
 
 ```
 timer {
     duration -25m           # what :timer alone runs
     exec "notify-send 'time is up'"
-    unlock Ctrl+Alt+u       # the one key that stops it early; none by default
+    unlock Ctrl+Alt+u       # the one key that stops it early (the default); none: no key
     colour #e0a030          # its digits
     label focus             # the line under them
 }

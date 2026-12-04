@@ -689,7 +689,7 @@ fn mod_digits_walk_down_the_tree_and_tree_mode_moves_as_vim() {
 
 #[test]
 fn a_timer_takes_the_whole_screen_and_every_key_then_runs_its_line() {
-    let mut m = manager_with("timer {\n  unlock Ctrl+Alt+u\n}\n");
+    let mut m = manager();
     press(&mut m, "$mod+Return");
     assert!(m.command("timer -1s ./done.sh").is_ok());
     assert!(m.overlay_open());
@@ -725,4 +725,12 @@ fn a_timer_takes_the_whole_screen_and_every_key_then_runs_its_line() {
         (false, Vec::new()),
         "a timer stopped runs nothing"
     );
+    // `unlock none`: no key stops it.
+    let mut m = manager_with("timer {\n  unlock none\n}\n");
+    press(&mut m, "$mod+Return");
+    assert!(m.command("timer -5m").is_ok());
+    press(&mut m, "Ctrl+Alt+u");
+    assert!(m.overlay_open(), "held");
+    let shown = crate::support::screen(&mut m, 80, 24);
+    assert!(shown.contains("input locked until it is done"), "{shown}");
 }
