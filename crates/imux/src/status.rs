@@ -118,13 +118,13 @@ impl ChooserSource for Panes {
     }
 
     fn rows(&mut self, text: &str) -> Vec<Choice> {
-        let query: Vec<char> = text.chars().filter(|c| !c.is_whitespace()).collect();
+        let query: Vec<char> = text.chars().collect();
         let mut found: Vec<(i64, usize)> = self
             .rows
             .iter()
             .enumerate()
             .filter_map(|(n, row)| {
-                if query.is_empty() {
+                if text.trim().is_empty() {
                     return Some((0, n));
                 }
                 let text = format!("{} {} {} {}", row.pane, row.title, row.status(), row.note());

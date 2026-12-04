@@ -71,8 +71,8 @@ impl Finder {
 
     /// The indexes of the entries matching `text`, best first.
     fn search(&self, text: &str) -> Vec<usize> {
-        let query: Vec<char> = text.chars().filter(|c| !c.is_whitespace()).collect();
-        if query.is_empty() {
+        let query: Vec<char> = text.chars().collect();
+        if text.trim().is_empty() {
             // Nothing typed: the panes, then the newest of the rest.
             let mut all: Vec<usize> = (0..self.entries.len())
                 .filter(|&n| self.in_tab(n))
@@ -99,49 +99,121 @@ impl Finder {
     }
 }
 
-/// How well `query` matches `text` as a fuzzy search does: its characters
-/// in order, each anywhere after the last (smart case: any capital in the
-/// query matches case). More for runs, for word starts, for an early
-/// start, less for gaps; none when it does not match.
+/// How well `query` matches `text` as a fuzzy search does: each word
+/// of it (split at spaces, in any order) its characters in order, each
+/// anywhere after the last (smart case: any capital in the query matches
+/// case). Each word is placed where it scores best, not where its letters
+/// first appear: more for runs, for word starts, for an early start,
+/// less for gaps; none when a word does not match.
 pub(crate) fn score(query: &[char], text: &str) -> Option<i64> {
     let fold = !query.iter().any(|c| c.is_uppercase());
-    let same = |a: char, b: char| {
-        if fold {
-            a.to_lowercase().eq(b.to_lowercase())
-        } else {
-            a == b
-        }
+    let chars: Vec<char> = if fold {
+        text.chars().flat_map(char::to_lowercase).collect()
+    } else {
+        text.chars().collect()
     };
-    let mut score = 0i64;
+    let query: String = if fold {
+        query.iter().flat_map(|c| c.to_lowercase()).collect()
+    } else {
+        query.iter().collect()
+    };
+    let mut total = 0i64;
+    let mut earliest = usize::MAX;
+    let mut words = 0;
+    for word in query.split_whitespace() {
+        let word: Vec<char> = word.chars().collect();
+        let (score, first) = best_alignment(&word, &chars)?;
+        total += score;
+        earliest = earliest.min(first);
+        words += 1;
+    }
+    (words > 0).then(|| {
+        total
+            - i64::try_from(earliest.min(30)).unwrap_or(30)
+            - i64::try_from(chars.len() / 40).unwrap_or(0)
+    })
+}
+
+/// A matched character's worth, and what a run or a word start adds.
+const HIT: i64 = 10;
+const RUN: i64 = 15;
+const WORD_START: i64 = 8;
+/// A gap's cost, at most.
+const GAP_MOST: i64 = 20;
+
+/// The best placement of `word`'s characters, in order, in `text`: its
+/// score and where it starts; none when they are not all there. Dynamic
+/// programming over (query character, text position), after a quick
+/// check that they are there at all.
+fn best_alignment(word: &[char], text: &[char]) -> Option<(i64, usize)> {
     let mut at = 0;
-    let mut last: Option<usize> = None;
-    let mut before = ' ';
-    let mut first = None;
-    for (n, c) in text.chars().enumerate() {
-        if at == query.len() {
-            break;
-        }
-        if same(c, query[at]) {
-            score += 10;
-            if last.is_some_and(|last| last + 1 == n) {
-                score += 15;
-            } else if let Some(last) = last {
-                score -= i64::try_from((n - last).min(20)).unwrap_or(20);
-            }
-            if !before.is_alphanumeric() {
-                score += 8;
-            }
-            first.get_or_insert(n);
-            last = Some(n);
+    for c in text {
+        if at < word.len() && *c == word[at] {
             at += 1;
         }
-        before = c;
     }
-    (at == query.len()).then(|| {
-        score
-            - i64::try_from(first.unwrap_or(0).min(30)).unwrap_or(30)
-            - i64::try_from(text.chars().count() / 40).unwrap_or(0)
-    })
+    if at < word.len() {
+        return None;
+    }
+    let start = |n: usize| n == 0 || !text[n - 1].is_alphanumeric();
+    let none = i64::MIN / 4;
+    // best[j]: the best score with the current query character at j, and
+    // where that placement began.
+    let mut best: Vec<(i64, usize)> = text
+        .iter()
+        .enumerate()
+        .map(|(j, c)| {
+            if *c == word[0] {
+                (HIT + if start(j) { WORD_START } else { 0 }, j)
+            } else {
+                (none, j)
+            }
+        })
+        .collect();
+    for q in &word[1..] {
+        let mut next = vec![(none, 0); text.len()];
+        // The best placement at least GAP_MOST before j: its gap costs
+        // GAP_MOST whatever its length.
+        let mut far: (i64, usize) = (none, 0);
+        for j in 1..text.len() {
+            if let Some(k) = j.checked_sub(usize::try_from(GAP_MOST).unwrap_or(20))
+                && best[k].0 > far.0
+            {
+                far = best[k];
+            }
+            if text[j] != *q {
+                continue;
+            }
+            let mut here = (none, 0);
+            if far.0 > none {
+                here = (far.0 + HIT - GAP_MOST, far.1);
+            }
+            // The nearer ones: a run just before, a gap costing its length.
+            let window = usize::try_from(GAP_MOST).unwrap_or(20).min(j);
+            for (back, &(prev, began)) in best[j - window..j].iter().rev().enumerate() {
+                if prev <= none {
+                    continue;
+                }
+                let gap = back + 1;
+                let worth = if gap == 1 {
+                    prev + HIT + RUN
+                } else {
+                    prev + HIT - i64::try_from(gap).unwrap_or(GAP_MOST)
+                };
+                if worth > here.0 {
+                    here = (worth, began);
+                }
+            }
+            if here.0 > none && start(j) {
+                here.0 += WORD_START;
+            }
+            next[j] = here;
+        }
+        best = next;
+    }
+    best.into_iter()
+        .filter(|(score, _)| *score > none)
+        .max_by(|a, b| a.0.cmp(&b.0).then(b.1.cmp(&a.1)))
 }
 
 impl ChooserSource for Finder {
@@ -364,6 +436,23 @@ mod tests {
         assert!(score(&chars("ogc"), "git checkout main").is_none());
         assert!(score(&chars("GIT"), "git status").is_none(), "smart case");
         assert!(score(&chars("git"), "GIT status").is_some());
+    }
+
+    #[test]
+    fn the_best_placement_wins_not_the_first_letters_found() {
+        let word = score(&chars("test"), "the latest test passed");
+        let scattered = score(&chars("test"), "the east side tower");
+        assert!(word > scattered, "{word:?} {scattered:?}");
+    }
+
+    #[test]
+    fn each_word_of_the_query_matches_in_any_order() {
+        assert!(score(&chars("push git"), "git push origin").is_some());
+        assert!(score(&chars("push git"), "git pull origin").is_none());
+        assert!(
+            score(&chars("  "), "anything").is_none(),
+            "no words: no match"
+        );
     }
 
     #[test]
