@@ -22,6 +22,7 @@
 //! [`Supervisor`] starts services' programs and starts them again when
 //! they end, waiting longer each time.
 
+pub mod client;
 pub mod supervisor;
 pub mod wire;
 

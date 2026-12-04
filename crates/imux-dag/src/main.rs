@@ -7,10 +7,9 @@
 //! `dag.task` for other services to follow.
 
 use std::collections::{BTreeMap, HashMap};
-use std::io::{BufReader, Write};
-use std::path::PathBuf;
-use std::process::{Child, ChildStdin, Command, ExitCode, Stdio};
-use std::sync::mpsc;
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::process::{Command, ExitCode, Stdio};
 use std::time::{Duration, Instant};
 
 mod plumbing;
@@ -51,140 +50,21 @@ struct Cli {
 }
 
 /// The session, as a service of its kernel.
-struct Session {
-    child: Child,
-    input: ChildStdin,
-    messages: mpsc::Receiver<FromKernel>,
-    next: u64,
-    /// Events heard while waiting for a reply.
-    events: Vec<(String, Value)>,
+use imux_kernel::client::Session;
+
+/// The topics a run hears.
+const TOPICS: [&str; 3] = ["pane.exited", "pane.closed", "pane.key"];
+
+/// Tells the session's other services of task `name`'s state.
+fn publish(session: &mut Session, name: &str, state: &str, extra: &Value) {
+    let mut data = json!({ "task": name, "state": state });
+    if let (Some(data), Some(extra)) = (data.as_object_mut(), extra.as_object()) {
+        data.extend(extra.clone());
+    }
+    let _ = session.publish("dag.task", data);
 }
 
-impl Session {
-    /// Joins session `target` through `imux service`.
-    fn join(imux: &PathBuf, target: Option<&str>, name: &str) -> Result<Self, String> {
-        let mut command = Command::new(imux);
-        command.arg("service").arg(name);
-        if let Some(target) = target {
-            command.args(["-t", target]);
-        }
-        let mut child = command
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .spawn()
-            .map_err(|err| format!("{}: {err}", imux.display()))?;
-        let input = child.stdin.take().ok_or("no way to the session")?;
-        let output = child.stdout.take().ok_or("no way from the session")?;
-        let (tx, messages) = mpsc::channel();
-        std::thread::spawn(move || {
-            let mut reader = BufReader::new(output);
-            while let Ok(Some(message)) = imux_kernel::wire::read_from_kernel(&mut reader) {
-                if tx.send(message).is_err() {
-                    break;
-                }
-            }
-        });
-        let mut session = Self {
-            child,
-            input,
-            messages,
-            next: 0,
-            events: Vec::new(),
-        };
-        match session.messages.recv_timeout(CALL) {
-            Ok(FromKernel::Welcome { .. }) => {}
-            Ok(other) => return Err(format!("the session said {other:?} first")),
-            Err(_) => {
-                return Err("the session did not answer: is it running? (imux ls)".to_owned());
-            }
-        }
-        session.send(&ToKernel::Subscribe {
-            topics: vec![
-                "pane.exited".to_owned(),
-                "pane.closed".to_owned(),
-                "pane.key".to_owned(),
-            ],
-        })?;
-        Ok(session)
-    }
-
-    fn send(&mut self, message: &ToKernel) -> Result<(), String> {
-        imux_kernel::wire::write(&mut self.input, message)
-            .map_err(|err| format!("the session: {err}"))
-    }
-
-    /// Calls `method` and waits for its answer.
-    fn call(&mut self, method: &str, params: Value) -> Result<Value, String> {
-        self.next += 1;
-        let id = self.next;
-        self.send(&ToKernel::Call {
-            id,
-            method: method.to_owned(),
-            params,
-        })?;
-        let since = Instant::now();
-        while since.elapsed() < CALL {
-            match self.messages.recv_timeout(CALL) {
-                Ok(FromKernel::Reply {
-                    id: answered,
-                    result,
-                }) if answered == id => {
-                    return result.map_err(|err| format!("{method}: {err}"));
-                }
-                Ok(FromKernel::Event { topic, data }) => self.events.push((topic, data)),
-                Ok(_) => {}
-                Err(_) => break,
-            }
-        }
-        Err(format!("{method}: the session did not answer"))
-    }
-
-    /// The next event, waiting at most `wait`.
-    fn event(&mut self, wait: Duration) -> Option<(String, Value)> {
-        if !self.events.is_empty() {
-            return Some(self.events.remove(0));
-        }
-        let since = Instant::now();
-        while let Some(left) = wait.checked_sub(since.elapsed()) {
-            match self.messages.recv_timeout(left) {
-                Ok(FromKernel::Event { topic, data }) => return Some((topic, data)),
-                Ok(_) => {}
-                Err(_) => return None,
-            }
-        }
-        None
-    }
-
-    /// Tells the session's other services of task `name`'s state.
-    fn publish(&mut self, name: &str, state: &str, extra: &Value) {
-        let mut data = json!({ "task": name, "state": state });
-        if let (Some(data), Some(extra)) = (data.as_object_mut(), extra.as_object()) {
-            data.extend(extra.clone());
-        }
-        let _ = self.send(&ToKernel::Publish {
-            topic: "dag.task".to_owned(),
-            data,
-        });
-    }
-}
-
-impl Drop for Session {
-    fn drop(&mut self) {
-        let _ = self.child.kill();
-        let _ = self.child.wait();
-    }
-}
-
-/// The imux program: the one named, else beside this one, else on PATH.
-fn imux_program(named: Option<PathBuf>) -> PathBuf {
-    named
-        .or_else(|| {
-            let here = std::env::current_exe().ok()?;
-            let beside = here.with_file_name(format!("imux{}", std::env::consts::EXE_SUFFIX));
-            beside.is_file().then_some(beside)
-        })
-        .unwrap_or_else(|| PathBuf::from("imux"))
-}
+use imux_kernel::client::imux_program;
 
 /// A directory as the plan writes it, `~` its owner's home.
 fn expand(path: &str) -> String {
@@ -292,7 +172,8 @@ impl Run {
             String::new()
         };
         say(&format!("start {name} in pane {pane}{again}: {}", task.run));
-        self.session.publish(
+        publish(
+            &mut self.session,
             name,
             "running",
             &json!({ "pane": pane, "attempt": attempt }),
@@ -424,8 +305,12 @@ impl Run {
         self.scheduler.approving(name);
         self.approvals.insert(pane, name.to_owned());
         say(&format!("ask   {name}: {question} (y/n in pane {pane})"));
-        self.session
-            .publish(name, "approving", &json!({ "pane": pane }));
+        publish(
+            &mut self.session,
+            name,
+            "approving",
+            &json!({ "pane": pane }),
+        );
         Ok(())
     }
 
@@ -446,10 +331,10 @@ impl Run {
             self.scheduler.approved(&name);
         } else {
             say(&format!("FAIL  {name}: refused"));
-            self.session.publish(&name, "refused", &json!({}));
+            publish(&mut self.session, &name, "refused", &json!({}));
             for skip in self.scheduler.refused(&name) {
                 say(&format!("skip  {skip}: needs {name}"));
-                self.session.publish(&skip, "skipped", &json!({}));
+                publish(&mut self.session, &skip, "skipped", &json!({}));
             }
         }
     }
@@ -470,8 +355,7 @@ impl Run {
         match ended {
             Ended::Done => {
                 say(&format!("done  {name} in {:.1}s", took.as_secs_f32()));
-                self.session
-                    .publish(&name, "done", &json!({ "pane": pane }));
+                publish(&mut self.session, &name, "done", &json!({ "pane": pane }));
             }
             Ended::Retry(attempt) => {
                 say(&format!(
@@ -486,11 +370,15 @@ impl Run {
                     "FAIL  {name}: exit {}{timed_out}",
                     code.map_or_else(|| "?".to_owned(), |code| code.to_string())
                 ));
-                self.session
-                    .publish(&name, "failed", &json!({ "pane": pane, "code": code }));
+                publish(
+                    &mut self.session,
+                    &name,
+                    "failed",
+                    &json!({ "pane": pane, "code": code }),
+                );
                 for skip in skipped {
                     say(&format!("skip  {skip}: needs {name}"));
-                    self.session.publish(&skip, "skipped", &json!({}));
+                    publish(&mut self.session, &skip, "skipped", &json!({}));
                 }
             }
         }
@@ -608,7 +496,7 @@ impl Run {
                 }
                 Some(_) => {}
                 None => {
-                    if self.session.child.try_wait().ok().flatten().is_some() {
+                    if self.session.gone() {
                         return Err("the session went".to_owned());
                     }
                 }
@@ -648,15 +536,15 @@ impl Run {
 }
 
 /// Runs `plan` in session `target`: whether every task succeeded.
-fn run_plan(plan: Plan, imux: &PathBuf, target: Option<&str>) -> Result<bool, String> {
-    let session = Session::join(imux, target, "dag")?;
+fn run_plan(plan: Plan, imux: &Path, target: Option<&str>) -> Result<bool, String> {
+    let session = Session::join(imux, target, "dag", &TOPICS)?;
     let mut run = Run {
         scheduler: Scheduler::new(plan),
         session,
         first: None,
         clocks: HashMap::new(),
         took: BTreeMap::new(),
-        imux: imux.clone(),
+        imux: imux.to_path_buf(),
         target: target.map(str::to_owned),
         plumbing: Vec::new(),
         approvals: HashMap::new(),
@@ -668,8 +556,8 @@ fn run_plan(plan: Plan, imux: &PathBuf, target: Option<&str>) -> Result<bool, St
 
 /// Serves the session as an extension: `:dag PLAN` runs a plan, a run at
 /// a time on a thread of its own, its outcome on the bar.
-fn serve(imux: &PathBuf, target: Option<&str>) -> Result<(), String> {
-    let mut session = Session::join(imux, target, "dag")?;
+fn serve(imux: &Path, target: Option<&str>) -> Result<(), String> {
+    let mut session = Session::join(imux, target, "dag", &TOPICS)?;
     session.send(&ToKernel::Provide {
         methods: vec!["command.dag".to_owned()],
     })?;
@@ -679,10 +567,12 @@ fn serve(imux: &PathBuf, target: Option<&str>) -> Result<(), String> {
     )?;
     session.call("bar.set", json!({ "segment": "dag", "text": "dag: ready" }))?;
     loop {
-        let message = session
-            .messages
-            .recv()
-            .map_err(|_| "the session ended".to_owned())?;
+        let Some(message) = session.next(Duration::from_secs(1)) else {
+            if session.gone() {
+                return Err("the session ended".to_owned());
+            }
+            continue;
+        };
         let FromKernel::Call { id, params, .. } = message else {
             continue;
         };
@@ -696,7 +586,7 @@ fn serve(imux: &PathBuf, target: Option<&str>) -> Result<(), String> {
             .and_then(|text| Plan::load(&text).map_err(|err| format!("{path}: {err}")))
         {
             Ok(plan) => {
-                let (imux, target) = (imux.clone(), target.map(str::to_owned));
+                let (imux, target) = (imux.to_path_buf(), target.map(str::to_owned));
                 let tasks = plan.tasks.len();
                 let said = format!("running {path}: {tasks} tasks");
                 std::thread::spawn(move || {
@@ -705,7 +595,8 @@ fn serve(imux: &PathBuf, target: Option<&str>) -> Result<(), String> {
                         Ok(false) => format!("dag: {path} FAILED"),
                         Err(err) => format!("dag: {err}"),
                     };
-                    if let Ok(mut session) = Session::join(&imux, target.as_deref(), "dag-bar") {
+                    if let Ok(mut session) = Session::join(&imux, target.as_deref(), "dag-bar", &[])
+                    {
                         let _ =
                             session.call("bar.set", json!({ "segment": "dag", "text": outcome }));
                     }
