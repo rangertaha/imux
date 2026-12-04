@@ -1,0 +1,20 @@
+---
+source: crates/ctm-app/tests/gallery.rs
+expression: drawn(name)
+---
+MENU  1   LOGOUT
+ 1 ────────────────────────────────────────────────────────────────────┐
+                                                                       │
+             ╭ Log out ─────────────────────────────────╮              │
+             │                                          │              │
+             │ Log out ada?                             │              │
+             │                                          │              │
+             │ Your panes keep running; log in again to │              │
+             │ see them.                                │              │
+             │                                          │              │
+             │ Logging out in 1:00                      │              │
+             │                                          │              │
+             │                    [ Log out ] [ Stay ]  │              │
+             ╰──────────────────────────────────────────╯              │
+                                                                       │
+New pane: logout

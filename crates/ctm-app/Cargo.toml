@@ -34,7 +34,7 @@ open.workspace = true
 serde_json.workspace = true
 # The examples show ctm-widgets' widgets as panes, highlighted text and
 # images among them.
-ctm-widgets = { workspace = true, features = ["highlight", "images"] }
+ctm-widgets = { workspace = true, features = ["highlight", "images", "passphrase"] }
 # The gallery's parts, snapshot-tested.
 insta.workspace = true
 

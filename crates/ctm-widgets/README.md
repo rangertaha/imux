@@ -17,10 +17,14 @@ it; most are also ctm `Widget`s, pane parts with their keys.
   highlighted by its language, images inline.
 - **Feedback:** toasts, dialogs, a gauge, a spinner, progress bars, a
   task panel, a countdown timer in seven-segment digits.
+- **Access:** a login (a name, a passphrase typed hidden), a lockout
+  after wrong tries that counts down and doubles each time, a logout
+  confirm with a countdown.
 
 Features: `markdown` (on by default) reads Markdown; `highlight` colours
 code with syntect; `images` draws images with ratatui-image, the
-protocol read from the environment (never asked of the terminal).
+protocol read from the environment (never asked of the terminal);
+`passphrase` keeps the login's passphrases as Argon2 hashes.
 
 Each module's documentation (`cargo doc -p ctm-widgets`) says what it
 draws and its keys.

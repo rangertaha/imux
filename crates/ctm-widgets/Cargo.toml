@@ -30,6 +30,9 @@ image = { version = "0.25.10", default-features = false, features = ["png", "jpe
 # Text highlighted by its language (the `highlight` feature): pure Rust
 # regexes, the bundled syntaxes and themes.
 syntect = { version = "5.3.0", default-features = false, features = ["parsing", "default-syntaxes", "default-themes", "regex-fancy", "dump-load"], optional = true }
+# Passphrases kept as Argon2 hashes (the `passphrase` feature).
+argon2 = { version = "0.5.3", default-features = false, features = ["alloc", "password-hash"], optional = true }
+password-hash = { version = "0.5.0", default-features = false, features = ["getrandom"], optional = true }
 
 [features]
 default = ["markdown"]
@@ -39,6 +42,8 @@ markdown = ["dep:pulldown-cmark"]
 highlight = ["dep:syntect"]
 # Previews draw images.
 images = ["dep:ratatui-image", "dep:image"]
+# The login screens' passphrases, kept hashed.
+passphrase = ["dep:argon2", "dep:password-hash"]
 
 [dev-dependencies]
 # Files made for the previews' tests.
