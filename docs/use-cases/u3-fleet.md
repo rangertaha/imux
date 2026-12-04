@@ -38,6 +38,11 @@ mesh = "laptop"         # a peer in mesh.toml
 :mesh                           # the mesh as a tree: hundreds of nodes
 ```
 
+<div class="cast" data-src="../casts/mesh.cast"></div>
+
+Two sessions on one machine as two mesh nodes: `:mesh` shows node b,
+connected; opened, it lists its panes; a pane opened streams here.
+
 Who may do what on whose machine is the mesh's: allow lists or
 certificates, roles checked by the node that owns the panes, every
 request audited.

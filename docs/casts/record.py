@@ -103,7 +103,50 @@ def approve():
     keys("y", pause=4.0)       # in the pane that asks
 
 
-SCENARIOS = {"tiling": tiling, "dag": dag, "streams": streams, "approve": approve}
+def mesh():
+    type_line("imux run mesh", 2.0)      # :mesh, the tree
+    keys("j", pause=0.8)                 # down to node b
+    keys("Enter", pause=2.0)             # open it: its panes, asked of it
+    keys("j", pause=0.8)                 # its counting pane
+    keys("Enter", pause=5.0)             # watched here, in a pane of its own
+
+
+def free_port():
+    import socket
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as udp:
+        udp.bind(("127.0.0.1", 0))
+        return udp.getsockname()[1]
+
+
+def mesh_setup(env, work):
+    """A second node, b, in a session of its own (no client); a mesh.toml
+    each, b allowing this one (a) as an operator."""
+    b_env = dict(env, IMUX_DIR=f"{work}/b/run", XDG_STATE_HOME=f"{work}/b/state",
+                 XDG_CONFIG_HOME=f"{work}/b/cfg")
+    ident = lambda e: subprocess.run([f"{BIN}/imux-mesh", "id"], env=e, capture_output=True,
+                                     text=True, check=True).stdout.strip()
+    a_id, b_id = ident(env), ident(b_env)
+    a_port, b_port = free_port(), free_port()
+    addr = lambda port: f"/ip4/127.0.0.1/udp/{port}/quic-v1"
+    for e, port, peer, peer_id, peer_port, role in (
+        (env, a_port, "b", b_id, b_port, "viewer"),
+        (b_env, b_port, "a", a_id, a_port, "operator"),
+    ):
+        cfg = f"{e['XDG_CONFIG_HOME']}/imux"
+        os.makedirs(f"{cfg}/extensions", exist_ok=True)
+        with open(f"{cfg}/extensions/mesh.toml", "w") as manifest:
+            manifest.write(f'command = ["{BIN}/imux-mesh"]\nrole = "admin"\n')
+        with open(f"{cfg}/mesh.toml", "w") as mesh_toml:
+            mesh_toml.write(f'listen = ["{addr(port)}"]\n[peer.{peer}]\nid = "{peer_id}"\n'
+                            f'role = "{role}"\naddr = ["{addr(peer_port)}"]\ntags = ["lab"]\n')
+    subprocess.run([f"{BIN}/imux", "new", "-s", "b", "-d", "--", "sh", "-c",
+                    "i=0; while true; do i=$((i+1)); echo \"b counts $i\"; sleep 1; done"],
+                   env=b_env, check=True, cwd=ROOT)
+    return lambda: subprocess.run([f"{BIN}/imux", "kill", "-t", "b"], env=b_env, capture_output=True)
+
+
+SCENARIOS = {"tiling": tiling, "dag": dag, "streams": streams, "approve": approve, "mesh": mesh}
+SETUPS = {"mesh": mesh_setup}
 
 
 def record(name):
@@ -120,7 +163,10 @@ def record(name):
     for var in ("IMUX", "IMUX_SESSION"):
         env.pop(var, None)
     subprocess.run([*TMUX, "kill-server"], stderr=subprocess.DEVNULL)
+    cleanup = None
     try:
+        if name in SETUPS:
+            cleanup = SETUPS[name](env, work)
         subprocess.run([f"{BIN}/imux", "new", "-s", "demo", "-d"], env=env, check=True, cwd=ROOT)
         subprocess.run([*TMUX, "new-session", "-d", "-s", "cast", "-x", str(COLS), "-y", str(ROWS),
                         f"{BIN}/imux attach -t demo"], env=dict(env, SHELL="/bin/sh"), check=True)
@@ -131,6 +177,8 @@ def record(name):
         SCENARIOS[name]()
         recorder.save()
     finally:
+        if cleanup:
+            cleanup()
         subprocess.run([f"{BIN}/imux", "kill", "-t", "demo"], env=env, capture_output=True)
         subprocess.run([*TMUX, "kill-server"], stderr=subprocess.DEVNULL)
         shutil.rmtree(work, ignore_errors=True)

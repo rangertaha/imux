@@ -19,7 +19,7 @@ voice and posts it, linking the repository.
 | 5 | Approval (U7) | a rollout stopping at "Deploy to production?" | `approve` | 0:45 |
 | 6 | Agents in panes (U4) | Claude spawning two agents; one waits for you | (to record by hand: needs an agent CLI) | 2:00 |
 | 7 | A fleet (U3, U5, U8) | `:fleet run tag:web uptime` as cards | (to record: needs hosts) | 1:30 |
-| 8 | The mesh (U3, U6, U9) | `:mesh` tree, a remote pane streamed, `mesh.say` | (to record: two sessions, as the e2e test) | 2:00 |
+| 8 | The mesh (U3, U6, U9) | `:mesh` tree, a remote pane streamed, `mesh.say` | `mesh` | 2:00 |
 | 9 | Trust (PKI) | `ca init`, `ca sign`, `login`, a revoked laptop dropped | (to record: commands only) | 1:15 |
 | 10 | Extending it | `docs/extending.md`, a Python extension drawing a feed pane | (to record: `examples/extensions/board.py`) | 0:45 |
 
@@ -60,8 +60,7 @@ voice and posts it, linking the repository.
 ## Making it
 
 - The recordings marked "to record" become scenarios in `record.py` as
-  they can run unattended (`sessions`, `mesh` with two local sessions,
-  `pki`); agents and real hosts are recorded by hand.
+  they can run unattended (`sessions`, `pki`); agents and real hosts are recorded by hand.
 - Captures: play each cast at 100×28 in a clean terminal (asciinema-player
   or `agg` to a GIF), or record the screen while `record.py` runs.
 - Text on screen, in the scene's corner: the use case's number and name,
