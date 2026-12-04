@@ -47,6 +47,12 @@ pub enum WorkspaceArg {
     BackAndForth,
     /// The one the model finds most likely to follow.
     Predicted,
+    /// The next there is, after the last the first (`:tabnext`).
+    Next,
+    /// The one before, before the first the last (`:tabprevious`).
+    Prev,
+    /// The first number free, a pane opened there (`:tabnew`).
+    New,
 }
 
 /// A tab of the picker.
@@ -261,7 +267,41 @@ fn chained(text: &str) -> Vec<&str> {
         .collect()
 }
 
+/// Neovim's names for what imux does, as its command line takes them:
+/// `:q` closes a pane as vim closes a window, `:vs` opens one beside,
+/// `:tabnew` a workspace (vim's tabs).
+fn vim(words: &[&str]) -> Option<Command> {
+    Some(match words {
+        ["q" | "quit" | "clo" | "close"] => Command::Kill,
+        ["qa" | "qall" | "quitall" | "qa!" | "qall!"] => Command::Exit,
+        ["sp" | "split" | "new"] => {
+            Command::Chain(vec![Command::Split(Layout::SplitV), Command::Open(None)])
+        }
+        ["vs" | "vsplit" | "vne" | "vnew"] => {
+            Command::Chain(vec![Command::Split(Layout::SplitH), Command::Open(None)])
+        }
+        ["bn" | "bnext"] => Command::Focus(FocusArg::Next),
+        ["bp" | "bprev" | "bprevious" | "bN" | "bNext"] => Command::Focus(FocusArg::Prev),
+        ["workspace", "next"] | ["tabn" | "tabnext"] => Command::Workspace(WorkspaceArg::Next),
+        ["workspace", "prev"] | ["tabp" | "tabprevious" | "tabN" | "tabNext"] => {
+            Command::Workspace(WorkspaceArg::Prev)
+        }
+        ["workspace", "new"] | ["tabnew" | "tabe" | "tabedit"] => {
+            Command::Workspace(WorkspaceArg::New)
+        }
+        ["tabc" | "tabclose"] => Command::CloseWorkspace,
+        ["term" | "terminal" | "ter"] => Command::Open(None),
+        ["h" | "help"] => Command::Help,
+        ["ls" | "buffers" | "files"] => Command::Host("panes".to_owned()),
+        _ => return None,
+    })
+}
+
+#[expect(clippy::too_many_lines, reason = "the grammar: an arm a command")]
 fn parse(words: &[&str]) -> Option<Command> {
+    if let Some(command) = vim(words) {
+        return Some(command);
+    }
     let rest = |from: usize| {
         words
             .get(from..)
@@ -341,7 +381,6 @@ fn parse(words: &[&str]) -> Option<Command> {
         }),
         ["map"] => Command::Map,
         ["settings"] => Command::Settings,
-        ["help"] => Command::Help,
         ["stats"] => Command::Stats,
         ["metrics"] => Command::Metrics,
         ["lock"] => Command::Lock,
@@ -361,13 +400,14 @@ fn parse(words: &[&str]) -> Option<Command> {
         }
         ["pane-cmdline", typed @ ..] => Command::PaneCommandLine(typed.join(" ")),
         ["pane", line @ ..] if !line.is_empty() => Command::Pane(line.join(" ")),
-        ["exit" | "quit" | "q"] => Command::Exit,
+        ["exit"] => Command::Exit,
         ["nop"] => Command::Nop,
         _ => return None,
     })
 }
 
 impl fmt::Display for Command {
+    #[expect(clippy::too_many_lines, reason = "an arm a command")]
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Focus(arg) => {
@@ -389,6 +429,9 @@ impl fmt::Display for Command {
             Self::Workspace(WorkspaceArg::Number(n)) => write!(f, "workspace {n}"),
             Self::Workspace(WorkspaceArg::BackAndForth) => f.write_str("workspace back_and_forth"),
             Self::Workspace(WorkspaceArg::Predicted) => f.write_str("workspace predicted"),
+            Self::Workspace(WorkspaceArg::Next) => f.write_str("workspace next"),
+            Self::Workspace(WorkspaceArg::Prev) => f.write_str("workspace prev"),
+            Self::Workspace(WorkspaceArg::New) => f.write_str("workspace new"),
             Self::RenameWorkspace(name) => write!(f, "rename workspace to {name}"),
             Self::Split(layout) => {
                 write!(
@@ -626,7 +669,14 @@ mod tests {
             ("mode \"resize\"", "mode resize"),
             ("  focus   left ", "focus left"),
             ("picker", "picker launch"),
-            ("quit", "exit"),
+            ("quit", "kill"),
+            ("qa", "exit"),
+            ("vs", "split h; open"),
+            ("sp", "split v; open"),
+            ("bn", "focus next"),
+            ("tabn", "workspace next"),
+            ("tabnew", "workspace new"),
+            ("h", "help"),
         ] {
             let command: Result<Command, _> = text.parse();
             assert_eq!(

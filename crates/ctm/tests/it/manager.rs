@@ -254,7 +254,7 @@ fn a_label_names_the_focused_pane_or_container() {
 fn exit_asks_the_host_to_end() {
     let mut m = manager();
     assert!(press(&mut m, "$mod+Shift+e").contains(&Effect::Exit));
-    assert_eq!(m.command("quit"), Ok(vec![Effect::Exit, Effect::Save]));
+    assert_eq!(m.command("qa"), Ok(vec![Effect::Exit, Effect::Save]));
     assert!(m.command("frobnicate").is_err());
 }
 
@@ -592,4 +592,60 @@ fn focus_back_and_forward_walk_the_panes_focused_as_vim_s_jump_list() {
     press(&mut m, "$mod+i");
     assert_eq!(m.message(), Some("no later pane"));
     let _ = third;
+}
+
+#[test]
+fn neovim_s_commands_run_as_their_like_here() {
+    let mut m = manager();
+    press(&mut m, "$mod+Return");
+    // :vs, :sp: a pane beside, a pane below.
+    assert!(m.command("vs").is_ok());
+    assert!(m.command("sp").is_ok());
+    assert_eq!(m.tree().panes().len(), 3);
+    // :bp, :bn: the pane before, after.
+    let on = focused(&m);
+    assert!(m.command("bp").is_ok());
+    assert_ne!(focused(&m), on);
+    assert!(m.command("bn").is_ok());
+    assert_eq!(focused(&m), on);
+    // :tabnew, :tabp, :tabn: workspaces, a pane in the new one.
+    assert!(m.command("tabnew").is_ok());
+    assert_eq!(m.tree().current(), 2);
+    assert_eq!(m.tree().panes().len(), 4);
+    assert!(m.command("tabp").is_ok());
+    assert_eq!(m.tree().current(), 1);
+    assert!(m.command("tabn").is_ok());
+    assert_eq!(m.tree().current(), 2);
+    assert!(m.command("tabn").is_ok());
+    assert_eq!(m.tree().current(), 1, "after the last, the first");
+    // :q closes the pane, as vim closes a window.
+    assert!(m.command("q").is_ok());
+    assert_eq!(m.tree().panes().len(), 3);
+    assert_eq!(m.command("qa"), Ok(vec![Effect::Exit, Effect::Save]));
+}
+
+#[test]
+fn the_command_line_completes_on_tab_recalls_on_up_and_cuts_a_word() {
+    let mut m = manager();
+    press(&mut m, "$mod+Return colon");
+    crate::support::type_in(&mut m, "layout tabb");
+    // Tab: the first completion in the line; Enter runs it.
+    press(&mut m, "Tab Return");
+    assert_eq!(crate::shape::now(m.tree()), "t[1*]");
+    // Up: the line run last, again.
+    press(&mut m, "colon Up");
+    let shown = crate::support::screen(&mut m, 80, 24);
+    assert!(shown.contains(":layout tabbed"), "{shown}");
+    // Ctrl+w: its last word gone.
+    press(&mut m, "Ctrl+w");
+    let shown = crate::support::screen(&mut m, 80, 24);
+    assert!(
+        shown
+            .lines()
+            .next()
+            .is_some_and(|bar| bar.trim_end() == ":layout"),
+        "{shown}"
+    );
+    press(&mut m, "Ctrl+c");
+    assert!(!m.overlay_open());
 }

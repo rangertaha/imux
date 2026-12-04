@@ -144,6 +144,17 @@ focus; a line of output floats its pane in the middle of the screen, in
 copy mode on that line, highlighted (Escape puts it back in the tiling); a
 command from the history is typed into the focused terminal.
 
+`:` (COMMAND mode) types a command in place of the bar, as Neovim's
+command line does: Tab and Shift+Tab step through the completions, Up and
+Down recall the commands run before (those beginning with what is typed),
+`Ctrl+w` cuts a word, `Ctrl+u` the line, `Ctrl+c` or Esc cancels. Neovim's
+names work: `:q` closes the pane (the session ends with the last), `:qa`
+ends it all, `:sp` and `:vs` open a pane below and beside, `:bn` and `:bp`
+go to the next and previous pane, `:tabnew`, `:tabn`, `:tabp`, `:tabc`
+make, cycle and close workspaces, `:term` opens a terminal, `:h` help,
+`:ls` the panes. The leader's panel (Space, or `Alt+.` in a terminal)
+slides up from the foot.
+
 The `MENU` at the bar's right end opens the workspace menu: the
 workspaces, and MODES: TERM, SCROLL (the active pane's own) and
 COMMAND, with MOVE, RESIZE and the config's own modes under it (the bar

@@ -96,7 +96,7 @@ fn the_map_lists_every_workspace_over_the_tiling() {
 }
 
 #[test]
-fn the_command_line_shows_completions_above_it() {
+fn the_command_line_takes_the_bar_s_place_with_completions_below() {
     let mut m = manager();
     press(&mut m, "$mod+Return colon");
     type_in(&mut m, "lay");

@@ -771,7 +771,7 @@ impl<A: App> Manager<A> {
     }
 
     /// How long a which-key panel takes to rise.
-    pub(crate) const PANEL_RISE: std::time::Duration = std::time::Duration::from_millis(120);
+    pub(crate) const PANEL_RISE: std::time::Duration = std::time::Duration::from_millis(200);
 
     /// How far the which-key panel has risen, from 0 to 1: 1 once risen,
     /// at once without `smooth`, and when none shows.
@@ -2413,12 +2413,37 @@ impl<A: App> Manager<A> {
         self.tree.gather(&panes)
     }
 
+    /// The command line's history, the oldest first.
+    pub(crate) fn command_history(&self) -> &[String] {
+        self.histories.get(":").map_or(&[], Vec::as_slice)
+    }
+
+    /// `line`, run from the command line: last in its history.
+    pub(crate) fn remember_command(&mut self, line: &str) {
+        let line = line.trim();
+        if line.is_empty() {
+            return;
+        }
+        let past = self.histories.entry(":".to_owned()).or_default();
+        past.retain(|old| old != line);
+        past.push(line.to_owned());
+        if past.len() > Self::HISTORY {
+            past.remove(0);
+        }
+    }
+
     /// Runs `line` in pane `id`'s component, kept in its kind's history;
     /// a line it does not know is said.
     pub(crate) fn run_in_pane(&mut self, id: PaneId, line: &str) {
-        // `:q` leaves from any pane's box, as vim's does.
-        if matches!(line.trim(), "q" | "quit") {
-            self.run(&Command::Exit);
+        // `:q` closes the pane from any pane's box, as vim's closes its
+        // window; `:qa` ends it all.
+        if matches!(line.trim(), "q" | "quit" | "qa" | "qall") {
+            let command = if line.trim().starts_with("qa") {
+                Command::Exit
+            } else {
+                Command::Kill
+            };
+            self.run(&command);
             return;
         }
         let kind = self.pane_kind(id);

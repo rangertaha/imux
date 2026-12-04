@@ -493,6 +493,29 @@ impl<A: App> Manager<A> {
             WorkspaceArg::Number(n) => self.tree.goto_workspace(n),
             WorkspaceArg::BackAndForth => self.tree.goto_workspace(self.tree.current()),
             WorkspaceArg::Predicted => self.workspace_predicted(),
+            WorkspaceArg::Next | WorkspaceArg::Prev => {
+                let numbers: Vec<u16> = self.tree.workspaces().map(|(n, _)| n).collect();
+                let at = numbers.iter().position(|n| *n == self.tree.current());
+                let to = match (arg, at) {
+                    (_, None) => numbers.first(),
+                    (WorkspaceArg::Next, Some(at)) => numbers.get((at + 1) % numbers.len()),
+                    (_, Some(at)) => numbers.get((at + numbers.len() - 1) % numbers.len()),
+                };
+                if let Some(&n) = to {
+                    self.tree.goto_workspace(n);
+                }
+            }
+            WorkspaceArg::New => {
+                let numbers: Vec<u16> = self.tree.workspaces().map(|(n, _)| n).collect();
+                let free = (1..=crate::tree::Tree::WORKSPACES).find(|n| !numbers.contains(n));
+                match free {
+                    Some(n) => {
+                        self.tree.goto_workspace(n);
+                        self.open(None);
+                    }
+                    None => self.message = Some("Every workspace is in use".to_owned()),
+                }
+            }
         }
         None
     }

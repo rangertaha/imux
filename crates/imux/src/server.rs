@@ -2468,6 +2468,8 @@ fn start(options: Options, waker: Waker) -> io::Result<(Session, Arc<Shell>)> {
             shell.env.read().map(|env| env.clone()).unwrap_or_default(),
         ),
     };
+    // Panels rise from the command line in steps (the which-key help).
+    session.manager.set_smooth(true);
     session.extensions(options.extensions);
     if let Some(state) = restoring {
         restore(&mut session, state);
