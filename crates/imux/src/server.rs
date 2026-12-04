@@ -871,7 +871,11 @@ impl Session {
                     self.manager.say(if elsewhere {
                         format!("pane {id} hidden here; other views show it")
                     } else {
-                        format!("pane {id} hidden: it runs on, findable (Alt+Shift+i)")
+                        let key = "$mod+Shift+i"
+                            .parse()
+                            .map(|chord| self.manager.show_chord(chord))
+                            .unwrap_or_default();
+                        format!("pane {id} hidden: it runs on, findable ({key})")
                     });
                 }
             }

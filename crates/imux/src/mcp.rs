@@ -312,7 +312,7 @@ fn pane_tools(session: &Value, pane: &Value, command: &Value) -> Vec<Value> {
         ),
         tool(
             "run_command",
-            "Runs a line of imux's command line, as Alt+: does: split h, split v, layout tabbed, workspace 2, move left, fullscreen toggle, kill",
+            "Runs a line of imux's command line, as $mod+: does: split h, split v, layout tabbed, workspace 2, move left, fullscreen toggle, kill",
             &json!({
                 "session": session,
                 "command": { "type": "string" },

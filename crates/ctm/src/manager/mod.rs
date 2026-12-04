@@ -1451,7 +1451,16 @@ impl<A: App> Manager<A> {
             let unlock = self.config.timer.unlock;
             let resolved = match self.config.modkey {
                 ModKey::Alt if raw.alt => Some(Chord { alt: false, ..raw }.under_mod()),
-                _ => None,
+                ModKey::Prefix(_) if self.prefix_pending => {
+                    self.prefix_pending = false;
+                    Some(raw.under_mod())
+                }
+                // The prefix arms the next key, the unlock's.
+                ModKey::Prefix(prefix) if raw == prefix => {
+                    self.prefix_pending = true;
+                    return;
+                }
+                ModKey::Alt | ModKey::Prefix(_) => None,
             };
             if unlock.is_some() && (unlock == Some(raw) || unlock == resolved) {
                 if let Some(mut overlay) = self.overlay.take() {

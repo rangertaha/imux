@@ -19,8 +19,8 @@ $ imux attach -t work           # back to one
 $ imux kill -t work             # end one
 ```
 
-Inside: `Alt+Return` opens a terminal, `Alt+h/j/k/l` moves the focus,
-`Alt+1…0` switches workspaces, `Alt+Shift+d` detaches, `Alt+?` shows
+Inside: `$mod+Return` opens a terminal, `$mod+h/j/k/l` moves the focus,
+`$mod+1…0` switches workspaces, `$mod+Shift+d` detaches, `$mod+?` shows
 help, and the MENU on the active pane opens its menu.
 
 <div class="cast" data-src="casts/tiling.cast"></div>

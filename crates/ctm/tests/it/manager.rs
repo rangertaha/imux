@@ -725,6 +725,14 @@ fn a_timer_takes_the_whole_screen_and_every_key_then_runs_its_line() {
         (false, Vec::new()),
         "a timer stopped runs nothing"
     );
+    // With a prefix for `$mod`, the prefix then Ctrl+u.
+    let mut m = manager_with("set $mod Ctrl+a\n");
+    press(&mut m, "Ctrl+a Return");
+    assert!(m.command("timer -5m").is_ok());
+    press(&mut m, "Ctrl+u");
+    assert!(m.overlay_open(), "Ctrl+u alone holds");
+    press(&mut m, "Ctrl+a Ctrl+u");
+    assert!(!m.overlay_open(), "the prefix, then Ctrl+u");
     // `unlock none`: no key stops it.
     let mut m = manager_with("timer {\n  unlock none\n}\n");
     press(&mut m, "$mod+Return");
