@@ -157,6 +157,7 @@ enum Msg {
         cols: u16,
         rows: u16,
         read_only: bool,
+        caps: crate::caps::Caps,
         replies: mpsc::SyncSender<Reply>,
     },
     /// A client's terminal sent an event.
@@ -264,6 +265,8 @@ struct Client {
     terminal: Terminal<CrosstermBackend<Sink>>,
     /// It only watches: its keys do nothing but detach.
     read_only: bool,
+    /// What its terminal can show: each frame is made to fit.
+    caps: crate::caps::Caps,
 }
 
 impl Client {
@@ -349,6 +352,7 @@ impl Session {
         id: u64,
         (cols, rows): (u16, u16),
         read_only: bool,
+        caps: crate::caps::Caps,
         replies: mpsc::SyncSender<Reply>,
     ) {
         let sink = Sink::default();
@@ -364,6 +368,7 @@ impl Session {
                 sink,
                 terminal,
                 read_only,
+                caps,
             },
         );
         // A newcomer gets its first frame whole even when the size stays.
@@ -869,8 +874,9 @@ impl Session {
                 cols,
                 rows,
                 read_only,
+                caps,
                 replies,
-            } => self.attach(id, (cols, rows), read_only, replies),
+            } => self.attach(id, (cols, rows), read_only, caps, replies),
             Msg::Event { id, event } => self.event(id, event),
             Msg::Gone { id } => {
                 if self.clients.remove(&id).is_some() {
@@ -976,7 +982,12 @@ impl Session {
         let manager = &mut self.manager;
         let mut behind = Vec::new();
         for (id, client) in &mut self.clients {
-            if client.terminal.draw(|frame| manager.view(frame)).is_err() {
+            let caps = client.caps;
+            let drawn = client.terminal.draw(|frame| {
+                manager.view(frame);
+                caps.fit(frame.buffer_mut());
+            });
+            if drawn.is_err() {
                 behind.push(*id);
                 continue;
             }
@@ -1018,6 +1029,7 @@ fn serve(id: u64, stream: UnixStream, msgs: &mpsc::Sender<Msg>) {
                 cols,
                 rows,
                 read_only,
+                caps,
             })) if !attached => {
                 attached = true;
                 Msg::Attach {
@@ -1025,6 +1037,7 @@ fn serve(id: u64, stream: UnixStream, msgs: &mpsc::Sender<Msg>) {
                     cols,
                     rows,
                     read_only,
+                    caps,
                     replies: replies.clone(),
                 }
             }

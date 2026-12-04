@@ -25,6 +25,9 @@ pub(crate) enum Request {
         /// Watch only: keys and the mouse do nothing but detach.
         #[serde(default)]
         read_only: bool,
+        /// What its terminal can show.
+        #[serde(default)]
+        caps: crate::caps::Caps,
     },
     /// A key, the mouse, a paste or a resize.
     Event(Event),
@@ -239,6 +242,7 @@ mod tests {
                 cols: 80,
                 rows: 24,
                 read_only: false,
+                caps: crate::caps::Caps::default(),
             },
             Request::Event(Event::Key(KeyEvent::new(
                 KeyCode::Char('c'),

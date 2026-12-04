@@ -75,7 +75,7 @@ Versions compared: **imux 0.1.0** (unreleased), **tmux 3.8** (2026-09-09)
 |---|---|---|---|---|
 | **Emulator** | The [vt100](https://crates.io/crates/vt100) crate, patched (`vendor/`) | Its own | Its own | Its own |
 | **TERM** | `xterm-256color`, `COLORTERM=truecolor` | `tmux-256color` or `screen` family [2][3] | Inherited (*unverified*) | `screen.$TERM` family [22] |
-| **True colour** | Yes | Yes [2][3] | Yes [13] | Off by default (5.0) [22][23] |
+| **True colour** | Yes; brought down to 256 or 16 colours, and lines to ASCII, for each client whose terminal lacks them | Yes [2][3] | Yes [13] | Off by default (5.0) [22][23] |
 | **Mouse** | Programs that ask get it (X10, UTF-8, SGR); Shift keeps it for imux; the wheel scrolls back | On by default (3.8) [2] | On by default [16] | Mode 1000 only [22] |
 | **OSC 52 clipboard** | A copy reaches every attached client | `set-clipboard` [2][4] | Copy on by default [11][16] | Not documented [22] |
 | **OSC 8 links, graphics** | No | OSC 8; sixel (build option) [2] | OSC 8; sixel and kitty graphics [11] | No [22] |

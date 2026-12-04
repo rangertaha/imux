@@ -116,6 +116,7 @@ pub(crate) fn attach(socket: &Path, read_only: bool) -> io::Result<Left> {
             cols,
             rows,
             read_only,
+            caps: crate::caps::Caps::detect(),
         },
     )?;
 

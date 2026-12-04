@@ -122,6 +122,17 @@ more than the 2000 lines a terminal keeps by default). imux does not write
 one: without it, the defaults apply. A session reads it again when it
 changes, or on `:reload`.
 
+## Terminals
+
+Each attached terminal gets frames it can show: colours are brought down
+to 256 or 16 where it lacks 24-bit colour, and lines drawn in ASCII on a
+console without box drawing (the Linux and BSD consoles, a VT100). The
+client tells from `COLORTERM`, `TERM` and `TERM_PROGRAM` (kitty, WezTerm,
+Alacritty, foot, Ghostty, iTerm2, Konsole and VS Code are 24-bit; Apple's
+Terminal 256); `IMUX_COLORS=truecolor|256|16|none` and `IMUX_ASCII=1`
+say it outright. Programs inside see `TERM=xterm-256color`, which every
+system's terminfo has.
+
 ## Performance
 
 `vendor/vt100` patches the terminal emulator so a scrolled line reuses

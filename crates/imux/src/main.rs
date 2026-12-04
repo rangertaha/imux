@@ -5,6 +5,7 @@
 //! key goes to the focused terminal's program. A session is a server of
 //! its own that outlives the terminals attached to it.
 
+mod caps;
 mod client;
 mod copy;
 mod find;
