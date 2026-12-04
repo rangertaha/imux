@@ -176,7 +176,7 @@ impl ChooserSource for Finder {
 
 /// The shell history files there are: `$HISTFILE`, zsh's, bash's, fish's.
 fn history_files() -> Vec<PathBuf> {
-    let home = std::env::var_os("HOME").map(PathBuf::from);
+    let home = crate::paths::home();
     let mut files: Vec<PathBuf> = std::env::var_os("HISTFILE")
         .map(PathBuf::from)
         .into_iter()
@@ -190,6 +190,13 @@ fn history_files() -> Vec<PathBuf> {
         ] {
             files.push(home.join(name));
         }
+    }
+    // PowerShell's, on Windows.
+    if let Some(appdata) = std::env::var_os("APPDATA") {
+        files.push(
+            PathBuf::from(appdata)
+                .join("Microsoft/Windows/PowerShell/PSReadLine/ConsoleHost_history.txt"),
+        );
     }
     let mut seen = Vec::new();
     files.retain(|file| {

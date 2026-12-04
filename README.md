@@ -122,6 +122,18 @@ more than the 2000 lines a terminal keeps by default). imux does not write
 one: without it, the defaults apply. A session reads it again when it
 changes, or on `:reload`.
 
+## Systems
+
+imux runs on Linux, macOS, the BSDs and Windows (10 and later, ConPTY):
+CI tests it on Linux, macOS and Windows and builds it for FreeBSD and
+NetBSD. A session's socket is a Unix socket; on Windows it is a port on
+the loopback, its number and a secret in the socket's file, which only
+its owner can read. A pane's working directory is saved from `/proc` on
+Linux, from `lsof` (every 30 s at most) on macOS and the BSDs; on Windows
+a pane comes back where it started. On Windows the shell is `%COMSPEC%`,
+`cmd /C` runs popups, the config is `%APPDATA%\imux\config` and the
+saved layouts are in `%LOCALAPPDATA%\imux`.
+
 ## Terminals
 
 Each attached terminal gets frames it can show: colours are brought down

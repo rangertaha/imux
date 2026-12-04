@@ -35,16 +35,34 @@ jobs:
       - run: rustup show active-toolchain || rustup toolchain install
       - uses: Swatinem/rust-cache@v2
       - run: make clippy
+      - run: rustup target add x86_64-pc-windows-gnu x86_64-apple-darwin
+      - run: cargo clippy -p imux --all-targets --target x86_64-pc-windows-gnu -- -D warnings
+      - run: cargo clippy -p imux --all-targets --target x86_64-apple-darwin -- -D warnings
 
   test:
-    name: Test
-    runs-on: ubuntu-latest
+    name: Test (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
       - run: rustup show active-toolchain || rustup toolchain install
       - uses: Swatinem/rust-cache@v2
-      - run: make test
-      - run: make release
+      - run: cargo test --workspace
+      - run: cargo build --release -p imux
+
+  bsd:
+    name: Check (FreeBSD, NetBSD)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup show active-toolchain || rustup toolchain install
+      - run: rustup target add x86_64-unknown-freebsd x86_64-unknown-netbsd
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo check -p imux --target x86_64-unknown-freebsd
+      - run: cargo check -p imux --target x86_64-unknown-netbsd
 
   deny:
     name: Dependencies

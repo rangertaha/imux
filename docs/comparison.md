@@ -38,7 +38,7 @@ Versions compared: **imux 0.1.0** (unreleased), **tmux 3.8** (2026-09-09)
 | | imux | tmux | zellij | GNU screen |
 |---|---|---|---|---|
 | **Language, license** | Rust, GPL-3.0-or-later | C, ISC [1] | Rust, MIT [11] | C, GPL-3.0-or-later [25] |
-| **Platforms** | Linux (the saved working directory is read from `/proc`); other Unixes untested | OpenBSD, FreeBSD, NetBSD, Linux, macOS, Solaris; no native Windows [5][2] | Linux, macOS, native Windows since 0.44 [11][13] | Unix-like systems [25] |
+| **Platforms** | Linux, macOS, the BSDs, Windows 10+ (ConPTY; a loopback port with a secret for the socket); CI tests Linux, macOS and Windows | OpenBSD, FreeBSD, NetBSD, Linux, macOS, Solaris; no native Windows [5][2] | Linux, macOS, native Windows since 0.44 [11][13] | Unix-like systems [25] |
 | **Processes** | One server per session; the client is a thin relay | One server holding many sessions [3] | One server per session; protobuf IPC that survives upgrades since 0.44 [11][13] | One process per session [26] |
 | **Socket** | `$XDG_RUNTIME_DIR/imux/NAME.sock` (or `$IMUX_DIR`), in a folder only its owner can open | `$TMUX_TMPDIR` or `/tmp`, `tmux-UID/default`; `-L`, `-S` [3] | `$XDG_RUNTIME_DIR/zellij/…`; `ZELLIJ_SOCKET_DIR` [13] | `$SCREENDIR` or a compile-time folder [22] |
 | **Detach and attach** | `Alt+Shift+d`, the ::: menu; `imux attach -t NAME` | Yes [3] | Yes; read-only `zellij watch` [11][19] | `-d`, `-r`, `-x`, `-RR` [22] |
@@ -138,8 +138,7 @@ meanwhile. tmux's server was 8 to 11 MB in the same runs.
 * **imux** is for people who already think in i3: one modifier and no
   prefix, workspaces and a tree of tabbed, stacked and floating containers,
   scripting in Rune, layouts that survive a reboot, and a built-in MCP
-  server so an agent can work in a session you watch. It is new: Linux
-  only so far, no OSC 8, no graphics, no extended
+  server so an agent can work in a session you watch. It is new: no OSC 8, no graphics, no extended
   keys, and no sharing between users.
 
 ## Sources

@@ -9,7 +9,6 @@
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::io::{self, Write};
-use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -27,6 +26,7 @@ use crate::proto::{self, Control, Info, Reply, Request};
 use crate::script::{self, Action};
 use crate::shell::{self, Shell, TermEvent};
 use crate::term::{self, Spawn, Terminal as TermPane};
+use crate::transport::{Listener, Stream};
 
 /// The slowest the loop looks for work (the clock, a stale pane).
 const SLOW: Duration = Duration::from_millis(250);
@@ -483,7 +483,7 @@ impl Session {
                         let command = if rest.is_empty() {
                             Vec::new()
                         } else {
-                            vec!["sh".to_owned(), "-c".to_owned(), rest.to_owned()]
+                            crate::shell::script(rest)
                         };
                         self.popup(command, None).map(|_| String::new())
                     }
@@ -1004,7 +1004,7 @@ impl Session {
 
 /// Serves connection `stream` as client `id`: its replies written on a
 /// thread of their own, its requests read here and handed to the loop.
-fn serve(id: u64, stream: UnixStream, msgs: &mpsc::Sender<Msg>) {
+fn serve(id: u64, stream: Stream, msgs: &mpsc::Sender<Msg>) {
     let Ok(mut writer) = stream.try_clone() else {
         return;
     };
@@ -1063,12 +1063,20 @@ fn serve(id: u64, stream: UnixStream, msgs: &mpsc::Sender<Msg>) {
 }
 
 /// Takes connections on `listener`, each served on a thread of its own.
-fn accept(listener: UnixListener, msgs: mpsc::Sender<Msg>) {
+fn accept(listener: Listener, msgs: mpsc::Sender<Msg>) {
     std::thread::spawn(move || {
         let mut next = 0;
-        for stream in listener.incoming() {
-            let Ok(stream) = stream else {
-                continue;
+        loop {
+            let stream = match listener.accept() {
+                Ok(stream) => stream,
+                Err(err) => {
+                    // A connection that failed, or a wrong secret: the
+                    // next, after a breath should listening itself fail.
+                    if err.kind() != io::ErrorKind::Other {
+                        std::thread::sleep(Duration::from_millis(10));
+                    }
+                    continue;
+                }
             };
             next += 1;
             let id = next;
@@ -1094,17 +1102,8 @@ impl Drop for Bound {
 
 /// Binds `socket`: an old socket nobody answers on is taken over; one a
 /// live session answers on is an error.
-pub(crate) fn bind(socket: &Path) -> io::Result<UnixListener> {
-    if socket.exists() {
-        if UnixStream::connect(socket).is_ok() {
-            return Err(io::Error::new(
-                io::ErrorKind::AddrInUse,
-                "a session of that name is running",
-            ));
-        }
-        std::fs::remove_file(socket)?;
-    }
-    UnixListener::bind(socket)
+pub(crate) fn bind(socket: &Path) -> io::Result<Listener> {
+    crate::transport::bind(socket)
 }
 
 /// Makes the session: its scripts run, ctm made over their config, and
@@ -1215,13 +1214,14 @@ fn open_first(session: &mut Session, first: &Spawn) -> io::Result<()> {
 
 /// Runs the session until it ends: its last pane closed, `exit`, `imux
 /// kill`, or a signal to end.
-pub(crate) fn run(options: Options, listener: UnixListener) -> io::Result<()> {
+pub(crate) fn run(options: Options, listener: Listener) -> io::Result<()> {
     let mut bound = Bound(options.socket.clone());
     let stop = Arc::new(AtomicBool::new(false));
     for signal in [signal_hook::consts::SIGTERM, signal_hook::consts::SIGINT] {
         signal_hook::flag::register(signal, Arc::clone(&stop))?;
     }
     // A hang-up is not the session's: it outlives terminals.
+    #[cfg(unix)]
     signal_hook::flag::register(
         signal_hook::consts::SIGHUP,
         Arc::new(AtomicBool::new(false)),

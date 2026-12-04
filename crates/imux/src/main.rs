@@ -17,6 +17,7 @@ mod script;
 mod server;
 mod shell;
 mod term;
+mod transport;
 
 use std::path::{Path, PathBuf};
 use std::process::{ExitCode, Stdio};
@@ -314,7 +315,12 @@ fn send_keys(
 fn config_dir() -> Option<PathBuf> {
     let base = std::env::var_os("XDG_CONFIG_HOME")
         .map(PathBuf::from)
-        .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".config")))?;
+        .or_else(|| {
+            std::env::var_os("APPDATA")
+                .map(PathBuf::from)
+                .filter(|_| cfg!(windows))
+        })
+        .or_else(|| paths::home().map(|home| home.join(".config")))?;
     Some(base.join("imux"))
 }
 
@@ -418,7 +424,11 @@ fn start(
         server.current_dir(cwd);
     }
     // A process group of its own: the terminal's signals are not its.
+    #[cfg(unix)]
     std::os::unix::process::CommandExt::process_group(&mut server, 0);
+    // No console of its own, and not in the terminal's group (Ctrl+C).
+    #[cfg(windows)]
+    std::os::windows::process::CommandExt::creation_flags(&mut server, 0x0800_0000 | 0x0000_0200);
     let mut child = server
         .stdin(Stdio::null())
         .stdout(Stdio::null())

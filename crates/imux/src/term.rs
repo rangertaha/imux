@@ -30,6 +30,9 @@ pub(crate) const NAME: &str = "terminal";
 /// How many lines a pane keeps of what scrolled off its top.
 pub(crate) const SCROLLBACK: usize = 2000;
 
+/// How often a pane asks where its program is, where that runs `lsof`.
+const CWD_EVERY: std::time::Duration = std::time::Duration::from_secs(30);
+
 /// The pane's modes: the first takes every key, the second is copy mode.
 const TERMINAL: &str = "terminal";
 const SCROLL: &str = "scroll";
@@ -178,6 +181,9 @@ pub(crate) struct Terminal {
     offset: usize,
     /// Copy mode's cursor, selection and search.
     copy: Copy,
+    /// The program's directory as last asked, and when: asked at most
+    /// every [`CWD_EVERY`] where asking runs a program.
+    cwd: std::cell::RefCell<Option<(std::time::Instant, Option<PathBuf>)>>,
     /// The session's side: its paste buffers.
     shell: Arc<Shell>,
 }
@@ -288,6 +294,7 @@ impl Terminal {
             scrolling: false,
             offset: 0,
             copy: Copy::default(),
+            cwd: std::cell::RefCell::new(None),
             shell: Arc::clone(shell),
         })
     }
@@ -639,6 +646,23 @@ impl Terminal {
         true
     }
 
+    /// The directory the program is in now, as the system tells.
+    fn cwd(&self) -> Option<PathBuf> {
+        let pid = self.child.process_id()?;
+        if cfg!(target_os = "linux") {
+            return crate::shell::cwd_of(pid);
+        }
+        let mut kept = self.cwd.borrow_mut();
+        match &*kept {
+            Some((at, cwd)) if at.elapsed() < CWD_EVERY => cwd.clone(),
+            _ => {
+                let cwd = crate::shell::cwd_of(pid);
+                *kept = Some((std::time::Instant::now(), cwd.clone()));
+                cwd
+            }
+        }
+    }
+
     /// The whole scrollback and screen, in `$EDITOR` in a pane of its own.
     fn edit(&self) -> Outcome {
         let text = text_of(&mut self.shared.parser(), usize::MAX, self.offset);
@@ -652,14 +676,19 @@ impl Terminal {
         }
         let editor = std::env::var("VISUAL")
             .or_else(|_| std::env::var("EDITOR"))
-            .unwrap_or_else(|_| "vi".to_owned());
+            .unwrap_or_else(|_| if cfg!(windows) { "notepad" } else { "vi" }.to_owned());
         // The file goes when the editor ends.
-        let script = format!("{editor} \"$1\"; rm -f \"$1\"");
+        let path = path.display().to_string();
+        let command = if cfg!(windows) {
+            crate::shell::script(&format!("{editor} \"{path}\" & del \"{path}\""))
+        } else {
+            let mut command = crate::shell::script(&format!("{editor} \"$1\"; rm -f \"$1\""));
+            command.extend(["sh".to_owned(), path]);
+            command
+        };
         Outcome::Open {
             component: NAME.to_owned(),
-            saved: serde_json::json!({
-                "command": ["sh", "-c", script, "sh", path.display().to_string()],
-            }),
+            saved: serde_json::json!({ "command": command }),
         }
     }
 
@@ -1217,11 +1246,7 @@ impl Component for Terminal {
     /// that changed directory comes back there).
     fn save(&self) -> serde_json::Value {
         let mut spawn = self.spawn.clone();
-        if let Some(cwd) = self
-            .child
-            .process_id()
-            .and_then(|pid| std::fs::read_link(format!("/proc/{pid}/cwd")).ok())
-        {
+        if let Some(cwd) = self.cwd() {
             spawn.cwd = Some(cwd);
         }
         spawn.to_saved()

@@ -3,7 +3,6 @@
 //! is detached, the session ends, or the terminal goes.
 
 use std::io::{self, Write};
-use std::os::unix::net::UnixStream;
 use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -60,8 +59,8 @@ impl Drop for Raw {
 }
 
 /// Connects to the session at `socket`.
-pub(crate) fn connect(socket: &Path) -> io::Result<UnixStream> {
-    UnixStream::connect(socket)
+pub(crate) fn connect(socket: &Path) -> io::Result<crate::transport::Stream> {
+    crate::transport::connect(socket)
 }
 
 /// Asks the session at `socket` what it is.

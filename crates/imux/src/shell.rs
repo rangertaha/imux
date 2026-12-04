@@ -49,6 +49,37 @@ pub(crate) struct Shell {
     buffers: Mutex<Vec<String>>,
 }
 
+/// `line` run by the system's shell: `sh -c` (`cmd /C` on Windows).
+pub(crate) fn script(line: &str) -> Vec<String> {
+    let (shell, flag) = if cfg!(windows) {
+        ("cmd", "/C")
+    } else {
+        ("sh", "-c")
+    };
+    vec![shell.to_owned(), flag.to_owned(), line.to_owned()]
+}
+
+/// The directory process `pid` is in now, where the system tells:
+/// `/proc` on Linux, `lsof` on macOS and the BSDs; none on Windows.
+pub(crate) fn cwd_of(pid: u32) -> Option<std::path::PathBuf> {
+    if let Ok(cwd) = std::fs::read_link(format!("/proc/{pid}/cwd")) {
+        return Some(cwd);
+    }
+    if cfg!(any(windows, target_os = "linux", target_os = "android")) {
+        return None;
+    }
+    let out = std::process::Command::new("lsof")
+        .args(["-a", "-d", "cwd", "-Fn", "-p", &pid.to_string()])
+        .stdin(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .output()
+        .ok()?;
+    String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .find_map(|line| line.strip_prefix('n'))
+        .map(std::path::PathBuf::from)
+}
+
 /// How many paste buffers a session keeps.
 const BUFFERS: usize = 50;
 
