@@ -70,7 +70,7 @@ impl Cards {
         } else {
             Theme::coloured(theme.unfocused)
         };
-        let title = format!(" {} ", manager.pane_name(pane));
+        let title = format!(" {} ", manager.pane_caption(pane));
         let block = Block::bordered()
             .border_type(if front {
                 BorderType::Thick

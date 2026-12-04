@@ -3,9 +3,9 @@ source: crates/ctm/tests/it/screen.rs
 expression: terminal.backend()
 ---
 " 1  -- NORMAL -- ws 1 carousel › Table 4                           panes 4 MENU "
-" ‹ Table MENU Table ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓"
-" ‹ Table Table 4                                                               ┃"
-" ‹ Table                                                                       ┃"
+" ‹ 1  MENU 4 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓"
+" ‹ 2  Table 4                                                                  ┃"
+" ‹ 3                                                                           ┃"
 "                                                                               ┃"
 "                                                                               ┃"
 "                                                                               ┃"

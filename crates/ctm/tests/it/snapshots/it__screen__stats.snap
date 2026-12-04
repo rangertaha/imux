@@ -3,8 +3,8 @@ source: crates/ctm/tests/it/screen.rs
 expression: terminal.backend()
 ---
 " 1  -- NORMAL -- Stats 3 (floating)                                panes 3 MENU "
-" Table ────────────────────────────────┐ Table ────────────────────────────────┐"
-"Table 1 12                          MENU  Stats ────────────────────────────┐  │"
+" 1 ────────────────────────────────────┐ 2 ────────────────────────────────────┐"
+"Table 1 12                          MENU  3 ────────────────────────────────┐  │"
 "                                    │NODES                                  │  │"
 "                                    │  8 steps · 3 states · 50% right of 6  │  │"
 "                                    │  next from Table 1  Table 1 50% · Tab…│  │"

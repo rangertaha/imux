@@ -3,7 +3,7 @@ source: crates/ctm/tests/it/screen.rs
 expression: terminal.backend()
 ---
 " 1  -- COMMAND -- ws 1 split h › Table 2                           panes 2 MENU "
-" Table ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┯MENU Table ━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓"
+" 1 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┯MENU 2 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓"
 "Table 1                                │Table 2                                ┃"
 "                    ┌ Settings · [Node]  Colours · containe┐                   ┃"
 "                    │ layout            split horizontal … │                   ┃"

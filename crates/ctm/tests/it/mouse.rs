@@ -96,7 +96,8 @@ fn a_click_on_a_tab_shows_it_and_on_a_floating_pane_takes_the_one_on_top() {
     let mut m = manager();
     press(&mut m, "$mod+Return $mod+Return $mod+Return $mod+w $mod+h");
     assert_eq!(now(m.tree()), "t[1 2* 3]");
-    click(&mut m, 20, 1);
+    // ` 1  2  3 `: the third tab from column 6.
+    click(&mut m, 7, 1);
     assert_eq!(
         now(m.tree()),
         "t[1 2 3*]",
@@ -290,7 +291,7 @@ fn a_pane_is_renamed_from_its_menu() {
     press(&mut m, "$mod+Return $mod+Return");
     let shown = crate::support::screen(&mut m, 80, 24);
     // The active pane's MENU, then its PANE, then Rename.
-    let (x, y) = find(&shown, "MENU Table");
+    let (x, y) = find(&shown, "MENU 2");
     click(&mut m, x + 1, y);
     let shown = crate::support::screen(&mut m, 80, 24);
     let (x, y) = find(&shown, "PANE");
@@ -302,10 +303,7 @@ fn a_pane_is_renamed_from_its_menu() {
     crate::support::type_in(&mut m, " build logs");
     press(&mut m, "Return");
     let shown = crate::support::screen(&mut m, 80, 24);
-    assert!(
-        shown.contains("MENU build logs · Table"),
-        "its title: {shown}"
-    );
+    assert!(shown.contains("MENU 2 · build logs"), "its title: {shown}");
     assert!(!m.overlay_open(), "the command line closed");
 }
 

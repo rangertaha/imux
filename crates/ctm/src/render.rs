@@ -347,24 +347,13 @@ impl<A: App> Manager<A> {
             let word = mode
                 .filter(|(_, _, default)| !default)
                 .map(|(word, ..)| word);
-            let named = self
-                .panes
-                .get(&placed.pane)
-                .is_none_or(|pane| pane.instance.named());
-            let title = match self.pane_label(placed.pane) {
-                Some(label) if named => format!(
-                    " {label} · {}{} ",
-                    self.pane_title(placed.pane).unwrap_or_default(),
-                    word.map(|word| format!(" · {word}")).unwrap_or_default()
-                ),
-                None if named => format!(
-                    " {}{} ",
-                    self.pane_caption(placed.pane),
-                    word.map(|word| format!(" · {word}")).unwrap_or_default()
-                ),
-                // Unnamed: its mode alone, when not the default.
-                _ => word.map(|word| format!(" {word} ")).unwrap_or_default(),
-            };
+            // Its number and the name it was given; its mode when not the
+            // default.
+            let title = format!(
+                " {}{} ",
+                self.pane_caption(placed.pane),
+                word.map(|word| format!(" · {word}")).unwrap_or_default()
+            );
             // A locked group's mark, on its first pane; a locked pane's.
             let title =
                 if self.tree().heads_a_lock(placed.pane) || self.tree().pane_locked(placed.pane) {

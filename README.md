@@ -92,8 +92,10 @@ it, and `imux new -s NAME` brings its panes back (`--fresh` forgets it).
 A session that *ended* (`imux kill`, `:kill-session`, its last pane
 closed) forgets it.
 
-Every key goes to the focused terminal except `$mod` (Alt) keys, which
-are i3's:
+A pane is titled by its number; a name follows it once it is given one
+(the pane menu's Rename, or `label NAME`: `2 · build logs`). Every key
+goes to the focused terminal (TERM, the default mode) except `$mod`
+(Alt) keys, which are i3's:
 
 | keys                   | does                                        |
 |------------------------|---------------------------------------------|

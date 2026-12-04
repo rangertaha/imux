@@ -1062,18 +1062,14 @@ impl<A: App> Manager<A> {
         }
     }
 
-    /// What pane `id` is captioned on the screen, its frame and its tab:
-    /// its label, or its component's title; no number. The number tells
-    /// panes of one title apart where panes are listed, the bar, the
-    /// picker and the map, not on the screen.
+    /// What a pane is called on the screen (its title, its tab, its card):
+    /// its number, and the name it was given when it was given one
+    /// (`2 · build logs`). The program's own title is not shown.
     #[must_use]
     pub fn pane_caption(&self, id: PaneId) -> String {
-        match self.panes.get(&id) {
-            Some(Pane {
-                label: Some(label), ..
-            }) => label.clone(),
-            Some(pane) => pane.instance.title().into_owned(),
-            None => format!("pane {id}"),
+        match self.panes.get(&id).and_then(|pane| pane.label.as_ref()) {
+            Some(label) => format!("{} · {label}", id.get()),
+            None => id.get().to_string(),
         }
     }
 

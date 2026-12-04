@@ -24,7 +24,10 @@ fn a_mode_shows_in_the_border_s_line_its_title_and_the_bar() {
     press(&mut m, "i");
     let input = screen(&mut m, 60, 12);
     assert!(input.contains('╗'), "INPUT is a double line: {input}");
-    assert!(input.contains("Table · INPUT"), "{input}");
+    assert!(
+        input.contains("1 · INPUT"),
+        "its number, and its mode: {input}"
+    );
     assert_eq!(m.chip(), "INPUT");
     press(&mut m, "Escape");
     assert_eq!(m.chip(), "NORMAL");
