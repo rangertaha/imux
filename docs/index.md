@@ -29,6 +29,7 @@ help, and the ::: on every pane opens its menu.
 
 * [Use cases: what imux is for, each with its diagram](use-cases/index.md)
 * [Architecture: the core, the kernel, the extensions](architecture.md)
+* [The video, storyboarded: a tour, scene by scene](video.md)
 * [imux, tmux, zellij and GNU screen compared](comparison.md)
 * [Extending imux: the service protocol, host API, streams](extending.md)
 * [The mesh: design and threat model](mesh.md)
