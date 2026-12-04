@@ -1,7 +1,7 @@
 # The fleet's PKI: design
 
-Status: steps 1, 2, 3 and 5 of the build order below are built, with
-software keys; YubiKeys (step 4) are design. Today each node lists the peers it allows
+Status: built, steps 1 to 5 of the build order below; keys on a
+YubiKey are tested against SoftHSM (in CI), not yet a YubiKey. Today each node lists the peers it allows
 in `mesh.toml`, by peer ID ([the mesh](mesh.md)). That stays, for
 development and small fleets. For hundreds of nodes and many people it
 does not scale, and a node's key is a file that can be copied. The PKI
@@ -104,7 +104,7 @@ reach it should also use `pnet`.
 ## Commands
 
 ```sh
-imux-mesh ca init --pkcs11 /usr/lib/libykcs11.so --slot 9c   # the CA's key, on the YubiKey
+IMUX_PKCS11_PIN=… imux-mesh ca init --pkcs11 /usr/lib/libykcs11.so --slot 9c   # the CA's key, on the YubiKey
 imux-mesh ca sign node web1 --key 12D3KooW… --tags web --days 90 > web1.cert
 imux-mesh ca sign user alice --key p256:… --role operator --tags web
 imux-mesh login --user-key alice.key --user-chain alice.chain   # 8 h
@@ -143,6 +143,14 @@ development and CI.
    the chain `[ca] chain` names; `mesh.reload` presents it afresh.
 4. YubiKeys over PKCS#11 (`cryptoki`): P-256 signing with touch. Tested
    in CI against SoftHSM (no YubiKey there), by hand against a YubiKey.
+   **Built**: `--pkcs11 MODULE --slot SLOT` (the PIN in
+   `IMUX_PKCS11_PIN`) on `ca init` (`--root-slot` for the root too),
+   `ca sign`, `ca revoke`, `key show` and `login`: the token signs
+   (ECDSA over SHA-256, its `r‖s` made DER, as libp2p checks), the key
+   never leaves it. A slot is a PIV slot as `libykcs11` numbers them
+   (`9a` 1, `9c` 2, `9d` 3, `9e` 4) or `id:HEX` for any token. CI makes a
+   SoftHSM token and signs a CA's certificates and revocation list on
+   it; with a YubiKey, the module is `libykcs11.so`.
 5. The CA's signed revocation list, gossiped and kept; renewal.
    **Built** (renewal is signing again): `imux-mesh ca revoke SERIAL|ID…`
    signs the CA's list again; `mesh.revocations {text}` gives it to a

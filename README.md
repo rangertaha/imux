@@ -525,6 +525,10 @@ imux-mesh ca revoke 983d61a5f1d6223b93eaee7a862f258d   # by serial, or peer ID
 imux call mesh.revocations "$(jq -Rs '{text: .}' ~/.local/state/imux/mesh/ca/revocations)"
 ```
 
+Keys can live on a YubiKey instead of in files: `--pkcs11
+/usr/lib/libykcs11.so --slot 9c` (the PIN in `IMUX_PKCS11_PIN`) on `ca`,
+`key show` and `login`, and the token signs.
+
 The CA's revocation list reaches every node by gossip, taken from anyone
 since the CA's signature is what counts; a person revoked takes their
 sessions with them.

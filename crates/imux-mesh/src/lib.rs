@@ -10,6 +10,7 @@ pub mod cert;
 pub mod config;
 pub mod guard;
 pub mod node;
+pub mod token;
 pub mod wire;
 
 pub use config::{Config, Peer};

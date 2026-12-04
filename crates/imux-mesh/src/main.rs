@@ -56,15 +56,24 @@ enum Command {
         /// The CA's folder [default: `$XDG_STATE_HOME/imux/mesh/ca`]
         #[arg(long, global = true)]
         dir: Option<PathBuf>,
+        #[command(flatten)]
+        token: pki::TokenArgs,
     },
     /// A person's keys: made, shown
     Key {
         #[command(subcommand)]
         what: pki::Keys,
+        #[command(flatten)]
+        token: pki::TokenArgs,
     },
     /// A session certificate for this machine's key, signed by a
     /// person's: their rights here for some hours (docs/pki.md)
-    Login(pki::Login),
+    Login {
+        #[command(flatten)]
+        how: pki::LoginHow,
+        #[command(flatten)]
+        token: pki::TokenArgs,
+    },
     /// Certificates: shown
     Cert {
         #[command(subcommand)]
@@ -548,20 +557,23 @@ fn run(cli: &Cli) -> Result<(), String> {
             print!("{}", config::new_pnet_key());
             return Ok(());
         }
-        Some(Command::Ca { what, dir }) => {
-            println!("{}", pki::ca(what, &pki::ca_dir(dir.as_deref())?)?);
+        Some(Command::Ca { what, dir, token }) => {
+            println!("{}", pki::ca(what, &pki::ca_dir(dir.as_deref())?, token)?);
             return Ok(());
         }
         Some(Command::Cert { what }) => {
             println!("{}", pki::certs(what)?);
             return Ok(());
         }
-        Some(Command::Key { what }) => {
-            println!("{}", pki::keys(what)?);
+        Some(Command::Key { what, token }) => {
+            println!("{}", pki::keys(what, token)?);
             return Ok(());
         }
-        Some(Command::Login(how)) => {
-            println!("{}", pki::login(how, &config::key(&key_path(cli)?)?)?);
+        Some(Command::Login { how, token }) => {
+            println!(
+                "{}",
+                pki::login(how, token, &config::key(&key_path(cli)?)?)?
+            );
             return Ok(());
         }
         _ => {}

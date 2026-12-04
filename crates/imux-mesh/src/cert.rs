@@ -46,6 +46,24 @@ impl Kind {
     }
 }
 
+/// What signs certificates: a key in a file, or one on a token.
+pub trait Signer {
+    /// Its public key.
+    fn public(&self) -> PublicKey;
+    /// `message` signed.
+    fn sign(&self, message: &[u8]) -> Result<Vec<u8>, String>;
+}
+
+impl Signer for Keypair {
+    fn public(&self) -> PublicKey {
+        Keypair::public(self)
+    }
+
+    fn sign(&self, message: &[u8]) -> Result<Vec<u8>, String> {
+        Keypair::sign(self, message).map_err(|err| err.to_string())
+    }
+}
+
 /// What a certificate says.
 #[derive(Clone, PartialEq, prost::Message)]
 pub struct Body {
@@ -100,11 +118,11 @@ pub struct Cert {
 
 impl Cert {
     /// `body` signed with `issuer`.
-    pub fn sign(body: &Body, issuer: &Keypair) -> Result<Self, String> {
+    pub fn sign(body: &Body, issuer: &dyn Signer) -> Result<Self, String> {
         let mut body = body.clone();
         body.issuer = issuer.public().to_peer_id().to_bytes();
         let body = body.encode_to_vec();
-        let signature = issuer.sign(&body).map_err(|err| err.to_string())?;
+        let signature = issuer.sign(&body)?;
         Ok(Self { body, signature })
     }
 
@@ -315,11 +333,11 @@ impl Revocations {
 /// the signed list, then the CA's certificate.
 pub fn sign_revocations(
     list: &RevocationList,
-    ca: &Keypair,
+    ca: &dyn Signer,
     ca_cert: &Cert,
 ) -> Result<String, String> {
     let body = list.encode_to_vec();
-    let signature = ca.sign(&body).map_err(|err| err.to_string())?;
+    let signature = ca.sign(&body)?;
     Ok(format!(
         "{}\n{}\n",
         Cert { body, signature }.to_text(),

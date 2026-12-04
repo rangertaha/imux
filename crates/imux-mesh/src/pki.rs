@@ -5,7 +5,7 @@
 use std::path::{Path, PathBuf};
 
 use clap::{Subcommand, ValueEnum};
-use imux_mesh::cert::{self, Cert, Kind};
+use imux_mesh::cert::{self, Cert, Kind, Signer};
 use imux_mesh::config;
 use serde_json::{Value, json};
 
@@ -14,7 +14,12 @@ use serde_json::{Value, json};
 pub(crate) enum Ca {
     /// Make a root and a fleet CA (software keys, in the CA's folder);
     /// print the root's key, for `[ca] root` in every node's mesh.toml
-    Init,
+    Init {
+        /// With --pkcs11: the root's slot on the token too (else the root
+        /// is a software key in the CA's folder, to keep offline)
+        #[arg(long)]
+        root_slot: Option<String>,
+    },
     /// Sign a certificate for a node or a person; print its chain (it,
     /// then the CA's), to give them
     Sign {
@@ -74,19 +79,56 @@ pub(crate) enum Keys {
         /// The file
         file: PathBuf,
     },
-    /// Print a key file's public key
+    /// Print a key's public key: a file's, or (--pkcs11) a token's
     Show {
         /// The file
-        file: PathBuf,
+        file: Option<PathBuf>,
     },
+}
+
+/// A key on a token, instead of in a file.
+#[derive(Debug, Clone, clap::Args)]
+pub(crate) struct TokenArgs {
+    /// A PKCS#11 module: the key is on a token (a `YubiKey`:
+    /// `libykcs11.so`), its PIN in `IMUX_PKCS11_PIN`
+    #[arg(long, global = true)]
+    pub(crate) pkcs11: Option<PathBuf>,
+    /// The key's PIV slot (9a, 9c, 9d, 9e) or `id:HEX`
+    #[arg(long, global = true, default_value = "9c")]
+    pub(crate) slot: String,
+}
+
+/// The key that signs: on the token `token` names (in `slot`, else its
+/// own), or in `file`.
+pub(crate) fn signer(
+    token: &TokenArgs,
+    slot: Option<&str>,
+    file: &Path,
+) -> Result<Box<dyn Signer>, String> {
+    if let Some(module) = &token.pkcs11 {
+        let pin = std::env::var("IMUX_PKCS11_PIN")
+            .map_err(|_| "the token's PIN: set IMUX_PKCS11_PIN".to_owned())?;
+        return Ok(Box::new(imux_mesh::token::Token::open(
+            module,
+            slot.unwrap_or(&token.slot),
+            &pin,
+        )?));
+    }
+    if !file.exists() {
+        return Err(format!(
+            "{}: no key there (on a token? --pkcs11 MODULE --slot SLOT)",
+            file.display()
+        ));
+    }
+    Ok(Box::new(config::key(file)?))
 }
 
 /// `imux-mesh login`: a session certificate for this machine's key.
 #[derive(Debug, clap::Args)]
-pub(crate) struct Login {
-    /// The person's key (`imux-mesh key new`)
-    #[arg(long)]
-    pub(crate) user_key: PathBuf,
+pub(crate) struct LoginHow {
+    /// The person's key (`imux-mesh key new`), unless on a token
+    #[arg(long, required_unless_present = "pkcs11")]
+    pub(crate) user_key: Option<PathBuf>,
     /// The person's chain (`imux-mesh ca sign user`)
     #[arg(long)]
     pub(crate) user_chain: PathBuf,
@@ -127,21 +169,35 @@ pub(crate) fn ca_dir(dir: Option<&Path>) -> Result<PathBuf, String> {
 }
 
 /// `imux-mesh ca …`
-pub(crate) fn ca(what: &Ca, dir: &Path) -> Result<String, String> {
+pub(crate) fn ca(what: &Ca, dir: &Path, token: &TokenArgs) -> Result<String, String> {
     match what {
-        Ca::Init => {
+        Ca::Init { root_slot } => {
             if dir.join("ca.cert").exists() {
                 return Err(format!("{}: a CA is there already", dir.display()));
             }
-            // P-256, as a YubiKey holds them.
-            let root = config::key_of_kind(&dir.join("root.key"), true)?;
-            let ca = config::key_of_kind(&dir.join("ca.key"), true)?;
+            // P-256, as a YubiKey holds them: on the token, or in files.
+            let make = |file: &str| -> Result<Box<dyn Signer>, String> {
+                Ok(Box::new(config::key_of_kind(&dir.join(file), true)?))
+            };
+            let ca = match token.pkcs11 {
+                Some(_) => signer(token, None, &dir.join("ca.key"))?,
+                None => make("ca.key")?,
+            };
+            let root = match (&token.pkcs11, root_slot) {
+                (Some(_), Some(slot)) => signer(token, Some(slot), &dir.join("root.key"))?,
+                _ => make("root.key")?,
+            };
             let body = cert::body(Kind::Ca, "fleet", &ca.public(), "admin", now(), 5 * 365);
-            let ca_cert = Cert::sign(&body, &root)?;
+            let ca_cert = Cert::sign(&body, root.as_ref())?;
+            std::fs::create_dir_all(dir).map_err(|err| format!("{}: {err}", dir.display()))?;
             write(&dir.join("ca.cert"), &(ca_cert.to_text() + "\n"))?;
             Ok(format!(
-                "# In every node's mesh.toml; keep {} offline.\n[ca]\nroot = \"{}\"\n",
-                dir.join("root.key").display(),
+                "# In every node's mesh.toml; keep the root ({}) offline.\n[ca]\nroot = \"{}\"\n",
+                if root_slot.is_some() && token.pkcs11.is_some() {
+                    "on the token".to_owned()
+                } else {
+                    dir.join("root.key").display().to_string()
+                },
                 cert::key_to_text(&root.public())
             ))
         }
@@ -159,7 +215,7 @@ pub(crate) fn ca(what: &Ca, dir: &Path) -> Result<String, String> {
             if role != "none" {
                 role.parse::<imux_kernel::Role>()?;
             }
-            let ca = config::key(&dir.join("ca.key"))?;
+            let ca = signer(token, None, &dir.join("ca.key"))?;
             let ca_cert = std::fs::read_to_string(dir.join("ca.cert")).map_err(|err| {
                 format!(
                     "{}: {err} (imux-mesh ca init)",
@@ -177,11 +233,11 @@ pub(crate) fn ca(what: &Ca, dir: &Path) -> Result<String, String> {
             body.publish.clone_from(publish);
             Ok(format!(
                 "{}\n{}",
-                Cert::sign(&body, &ca)?.to_text(),
+                Cert::sign(&body, ca.as_ref())?.to_text(),
                 ca_cert.trim()
             ))
         }
-        Ca::Revoke { items } => revoke(dir, items),
+        Ca::Revoke { items } => revoke(dir, items, token),
     }
 }
 
@@ -197,8 +253,8 @@ fn serial_of(hex: &str) -> Option<Vec<u8>> {
 
 /// `imux-mesh ca revoke`: `items` added to the CA's list, the list signed
 /// again.
-fn revoke(dir: &Path, items: &[String]) -> Result<String, String> {
-    let ca = config::key(&dir.join("ca.key"))?;
+fn revoke(dir: &Path, items: &[String], token: &TokenArgs) -> Result<String, String> {
+    let ca = signer(token, None, &dir.join("ca.key"))?;
     let ca_cert = std::fs::read_to_string(dir.join("ca.cert")).map_err(|err| {
         format!(
             "{}: {err} (imux-mesh ca init)",
@@ -231,7 +287,7 @@ fn revoke(dir: &Path, items: &[String]) -> Result<String, String> {
             (None, Err(_)) => {}
         }
     }
-    let text = cert::sign_revocations(&list, &ca, &ca_cert)?;
+    let text = cert::sign_revocations(&list, ca.as_ref(), &ca_cert)?;
     std::fs::write(&listed, revoked.join("\n") + "\n")
         .map_err(|err| format!("{}: {err}", listed.display()))?;
     let out = dir.join("revocations");
@@ -245,7 +301,7 @@ fn revoke(dir: &Path, items: &[String]) -> Result<String, String> {
 }
 
 /// `imux-mesh key …`
-pub(crate) fn keys(what: &Keys) -> Result<String, String> {
+pub(crate) fn keys(what: &Keys, token: &TokenArgs) -> Result<String, String> {
     match what {
         Keys::New { file } => {
             if file.exists() {
@@ -256,24 +312,23 @@ pub(crate) fn keys(what: &Keys) -> Result<String, String> {
             ))
         }
         Keys::Show { file } => {
-            if !file.exists() {
-                return Err(format!("{}: no key there", file.display()));
-            }
-            Ok(cert::key_to_text(&config::key(file)?.public()))
+            let file = file.clone().unwrap_or_default();
+            Ok(cert::key_to_text(&signer(token, None, &file)?.public()))
         }
     }
 }
 
 /// `imux-mesh login`: a session certificate for `node`'s key, signed by
 /// the person's, its chain written where `[ca] chain` reads it.
-pub(crate) fn login(how: &Login, node: &libp2p::identity::Keypair) -> Result<String, String> {
+pub(crate) fn login(
+    how: &LoginHow,
+    token: &TokenArgs,
+    node: &libp2p::identity::Keypair,
+) -> Result<String, String> {
     if how.role != "none" {
         how.role.parse::<imux_kernel::Role>()?;
     }
-    if !how.user_key.exists() {
-        return Err(format!("{}: no key there", how.user_key.display()));
-    }
-    let person = config::key(&how.user_key)?;
+    let person = signer(token, None, &how.user_key.clone().unwrap_or_default())?;
     let text = std::fs::read_to_string(&how.user_chain)
         .map_err(|err| format!("{}: {err}", how.user_chain.display()))?;
     let chain = cert::chain_from_text(&text)?;
@@ -291,7 +346,7 @@ pub(crate) fn login(how: &Login, node: &libp2p::identity::Keypair) -> Result<Str
         0,
     );
     body.not_after = now() + how.hours * 3600;
-    let session = Cert::sign(&body, &person)?;
+    let session = Cert::sign(&body, person.as_ref())?;
     let out = how
         .out
         .clone()
