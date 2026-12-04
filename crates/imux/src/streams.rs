@@ -66,6 +66,14 @@ impl Hub {
         self.any.store(!readers.is_empty(), Ordering::Relaxed);
     }
 
+    /// Ends terminal `term`'s stream `name` for its readers: their
+    /// connections close, as at the end of a file.
+    pub(crate) fn close(&self, term: u64, name: &str) {
+        let mut readers = self.readers.lock().unwrap_or_else(PoisonError::into_inner);
+        readers.remove(&(term, name.to_owned()));
+        self.any.store(!readers.is_empty(), Ordering::Relaxed);
+    }
+
     /// Whether terminal `term` is here.
     pub(crate) fn has(&self, term: u64) -> bool {
         self.inputs

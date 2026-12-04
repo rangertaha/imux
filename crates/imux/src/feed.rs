@@ -141,6 +141,46 @@ impl Component for Feed {
         Outcome::Handled
     }
 
+    fn commands(&self) -> Vec<(String, String)> {
+        vec![
+            (
+                "key <keys>".to_owned(),
+                "press keys in the pane, as if typed (its extension hears them)".to_owned(),
+            ),
+            (
+                "send <text>".to_owned(),
+                "type text in the pane, a key a character".to_owned(),
+            ),
+        ]
+    }
+
+    fn run(&mut self, line: &str, pane: &mut PaneCtx<'_>) -> Outcome {
+        // Text typed, a key a character (`\n` Return).
+        if let Some(text) = line.trim_start().strip_prefix("send ") {
+            for c in String::from_utf8_lossy(&crate::shell::unescape(text)).chars() {
+                let key = match c {
+                    '\r' | '\n' => ctm::Key::Enter,
+                    ' ' => ctm::Key::Space,
+                    c => ctm::Key::Char(c),
+                };
+                self.key(Chord::plain(key), pane);
+            }
+            return Outcome::Handled;
+        }
+        let Some(keys) = line.trim().strip_prefix("key ") else {
+            return Outcome::Ignored;
+        };
+        for key in keys.split_whitespace() {
+            match key.parse::<Chord>() {
+                Ok(chord) => {
+                    self.key(chord, pane);
+                }
+                Err(_) => pane.say(format!("no key {key}")),
+            }
+        }
+        Outcome::Handled
+    }
+
     fn mouse(&mut self, mouse: ratatui::crossterm::event::MouseEvent) -> bool {
         use ratatui::crossterm::event::MouseEventKind;
         let kind = match mouse.kind {

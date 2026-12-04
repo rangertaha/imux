@@ -1357,6 +1357,7 @@ impl Session {
                 name,
                 split,
                 gate,
+                no_echo,
                 kind,
             } => {
                 let spawn = Spawn {
@@ -1367,6 +1368,7 @@ impl Session {
                     name,
                     split,
                     gate,
+                    no_echo,
                 };
                 // Beside a pane named: it takes the focus first.
                 // A pane named that has gone: beside the focused one.
@@ -2184,6 +2186,11 @@ fn connect_stream(
     }
     if let Some(conn) = reading {
         streams.unsubscribe(terminal, name, conn);
+    }
+    // A split pane's stdout or stderr ends when its writer (the wrapper)
+    // does: after the last of it, as this thread published it.
+    if send && matches!(name, "stdout" | "stderr") {
+        streams.close(terminal, name);
     }
     let _ = reader.shutdown(std::net::Shutdown::Both);
 }

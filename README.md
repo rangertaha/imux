@@ -256,6 +256,34 @@ start build in pane 3: cargo build
 …
 ```
 
+Tasks can stream into each other (use case U2), and wait for a person
+(U7):
+
+```toml
+[task.produce]
+run = "make test 2>&1"
+[task.filter]
+run = "grep -i fail"
+[task.deploy]
+run = "./deploy.sh"
+needs = ["filter"]
+approve = "Deploy to production?"   # y or n in a pane that asks
+
+[[pipe]]
+from = "produce.stdout"     # TASK.output | stdout | stderr | events | CHANNEL
+to = "filter.input"         # TASK.input | TASK.CHANNEL | "-" (printed) | "file:PATH"
+eof = true                  # the filter's input ends when produce's output does
+[[pipe]]
+from = "filter.output"
+to = "-"
+match = "FAIL"              # only lines holding this
+```
+
+Tasks joined by pipes start together: each opens at a gate, the pipes
+connect, and the gates open once every reader listens, so nothing is
+lost. A task piped from `stdout` or `stderr` has them apart (stderr shown
+in red in its pane); a task fed by a pipe does not echo its input.
+
 The tasks' panes open beside each other as stacked cards named by their
 tasks; a task that fails skips what needs it, and the run exits 1. Each
 task's state is published on the kernel as `dag.task` (`running`, `done`,

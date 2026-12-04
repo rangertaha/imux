@@ -13,6 +13,8 @@ use std::process::{Child, ChildStdin, Command, ExitCode, Stdio};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
+mod plumbing;
+
 use clap::Parser;
 use imux_dag::{Ended, Plan, Scheduler, State};
 use imux_kernel::{FromKernel, ToKernel};
@@ -92,7 +94,11 @@ impl Session {
             }
         }
         session.send(&ToKernel::Subscribe {
-            topics: vec!["pane.exited".to_owned(), "pane.closed".to_owned()],
+            topics: vec![
+                "pane.exited".to_owned(),
+                "pane.closed".to_owned(),
+                "pane.key".to_owned(),
+            ],
         })?;
         Ok(session)
     }
@@ -209,11 +215,21 @@ struct Run {
     clocks: HashMap<String, (Instant, Option<Instant>)>,
     /// How long each finished task took.
     took: BTreeMap<String, Duration>,
+    /// The imux program, and the session named: what the pipes' streams
+    /// are opened with.
+    imux: PathBuf,
+    target: Option<String>,
+    /// The groups' pipes, connected.
+    plumbing: Vec<plumbing::Plumbing>,
+    /// The panes asking a person to approve a task, and the task.
+    approvals: HashMap<u32, String>,
 }
 
 impl Run {
-    /// Opens task `name`'s pane and starts it.
-    fn start(&mut self, name: &str) -> Result<(), String> {
+    /// Opens task `name`'s pane and starts it (at a gate, when `gated`):
+    /// its pane.
+    fn start(&mut self, name: &str, gated: bool) -> Result<u32, String> {
+        let split = self.scheduler.plan().splits(name);
         let task = self.scheduler.plan().tasks[name].clone();
         let keep = self.scheduler.plan().settings.keep;
         let mut env: serde_json::Map<String, Value> = task
@@ -222,15 +238,26 @@ impl Run {
             .map(|(key, value)| (key.clone(), Value::from(value.clone())))
             .collect();
         env.insert("IMUX_DAG_TASK".to_owned(), name.into());
+        // A task fed by a pipe reads it without echoing it back.
+        let fed = self
+            .scheduler
+            .plan()
+            .pipes
+            .iter()
+            .any(|pipe| pipe.to == format!("{name}.input"));
+        let run = task.run.clone();
         let opened = self.session.call(
             "pane.open",
             json!({
-                "command": shell(&task.run),
+                "command": shell(&run),
                 "cwd": task.cwd.as_deref().map(expand),
                 "env": env,
                 "hold": keep,
                 "beside": self.first,
                 "name": name,
+                "split": split,
+                "gate": gated,
+                "no_echo": fed,
             }),
         )?;
         let pane = opened["pane"]
@@ -265,7 +292,161 @@ impl Run {
             "running",
             &json!({ "pane": pane, "attempt": attempt }),
         );
+        Ok(pane)
+    }
+
+    /// Starts `group` (tasks joined by pipes) together: each opened at a
+    /// gate, the pipes connected, then every gate opened once its readers
+    /// listen, so no output is lost.
+    fn start_group(&mut self, group: &[String]) -> Result<(), String> {
+        let mut panes = HashMap::new();
+        for name in group {
+            panes.insert(name.clone(), self.start(name, true)?);
+        }
+        let pipes: Vec<imux_dag::Pipe> = self
+            .scheduler
+            .plan()
+            .pipes
+            .iter()
+            .filter(|pipe| {
+                let task_of = |end: &str| end.split_once('.').map(|(task, _)| task.to_owned());
+                [task_of(&pipe.from), task_of(&pipe.to)]
+                    .iter()
+                    .flatten()
+                    .any(|task| group.contains(task))
+            })
+            .cloned()
+            .collect();
+        let mut plumbing = plumbing::Plumbing::default();
+        plumbing.connect(&self.imux, self.target.as_deref(), &pipes, &panes)?;
+        self.plumbing.push(plumbing);
+        // Every gate waited at, every source read, before any opens.
+        let mut sources: HashMap<u32, Vec<String>> = HashMap::new();
+        for pipe in &pipes {
+            if let Some((task, stream)) = pipe.from.split_once('.')
+                && let Some(&pane) = panes.get(task)
+            {
+                sources.entry(pane).or_default().push(stream.to_owned());
+            }
+        }
+        let since = Instant::now();
+        for &pane in panes.values() {
+            let mut wanted = sources.get(&pane).cloned().unwrap_or_default();
+            wanted.push("gate".to_owned());
+            loop {
+                let open = self.session.call("pane.streams", json!({ "pane": pane }))?;
+                let reading: Vec<&str> = open["open"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|stream| stream["stream"].as_str())
+                    .collect();
+                if wanted
+                    .iter()
+                    .all(|stream| reading.contains(&stream.as_str()))
+                {
+                    break;
+                }
+                if since.elapsed() > CALL {
+                    return Err(format!("pane {pane}'s streams were not connected in time"));
+                }
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        }
+        for &pane in panes.values() {
+            let mut gate = Command::new(&self.imux);
+            gate.arg("stream").arg("--send");
+            if let Some(target) = &self.target {
+                gate.args(["-t", target]);
+            }
+            let mut gate = gate
+                .args(["-p", &pane.to_string(), "gate"])
+                .stdin(Stdio::piped())
+                .stdout(Stdio::null())
+                .spawn()
+                .map_err(|err| format!("{}: {err}", self.imux.display()))?;
+            if let Some(mut stdin) = gate.stdin.take() {
+                let _ = stdin.write_all(b"go\n");
+            }
+            let _ = gate.wait();
+        }
         Ok(())
+    }
+
+    /// Whether task `name` has pipes into or out of it.
+    fn piped(&self, name: &str) -> bool {
+        let prefix = format!("{name}.");
+        self.scheduler
+            .plan()
+            .pipes
+            .iter()
+            .any(|pipe| pipe.from.starts_with(&prefix) || pipe.to.starts_with(&prefix))
+    }
+
+    /// Asks a person whether task `name` may start, in a pane of its own.
+    fn ask(&mut self, name: &str) -> Result<(), String> {
+        let question = self.scheduler.plan().tasks[name]
+            .approve
+            .clone()
+            .unwrap_or_default();
+        let opened = self.session.call(
+            "pane.open",
+            json!({ "kind": "feed", "name": format!("approve {name}"), "beside": self.first }),
+        )?;
+        let pane = opened["pane"]
+            .as_u64()
+            .and_then(|pane| u32::try_from(pane).ok())
+            .ok_or("pane.open gave no pane")?;
+        let mut feed = Command::new(&self.imux);
+        feed.arg("stream").arg("--send");
+        if let Some(target) = &self.target {
+            feed.args(["-t", target]);
+        }
+        let mut feed = feed
+            .args(["-p", &pane.to_string(), "feed"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .spawn()
+            .map_err(|err| format!("{}: {err}", self.imux.display()))?;
+        if let Some(mut stdin) = feed.stdin.take() {
+            let text = format!(
+                "\x1b[1mApprove task {name}?\x1b[0m\r\n\r\n  {question}\r\n\r\n  \x1b[7m y \x1b[0m yes, start it   \x1b[7m n \x1b[0m no, fail it\r\n"
+            );
+            let _ = stdin.write_all(text.as_bytes());
+        }
+        let _ = feed.wait();
+        let _ = self.session.call("pane.focus", json!({ "pane": pane }));
+        self.scheduler.approving(name);
+        self.approvals.insert(pane, name.to_owned());
+        say(&format!("ask   {name}: {question} (y/n in pane {pane})"));
+        self.session
+            .publish(name, "approving", &json!({ "pane": pane }));
+        Ok(())
+    }
+
+    /// A key in pane `pane`: an approval's answer, if it asks one.
+    fn answer(&mut self, pane: u32, key: &str) {
+        let Some(name) = self.approvals.get(&pane).cloned() else {
+            return;
+        };
+        let yes = match key {
+            "y" | "Y" => true,
+            "n" | "N" => false,
+            _ => return,
+        };
+        self.approvals.remove(&pane);
+        let _ = self.session.call("pane.close", json!({ "pane": pane }));
+        if yes {
+            say(&format!("ok    {name}: approved"));
+            self.scheduler.approved(&name);
+        } else {
+            say(&format!("FAIL  {name}: refused"));
+            self.session.publish(&name, "refused", &json!({}));
+            for skip in self.scheduler.refused(&name) {
+                say(&format!("skip  {skip}: needs {name}"));
+                self.session.publish(&skip, "skipped", &json!({}));
+            }
+        }
     }
 
     /// Task in pane `pane` ended with `code`.
@@ -293,7 +474,7 @@ impl Run {
                     code.map_or_else(|| "?".to_owned(), |code| code.to_string())
                 ));
                 let _ = self.session.call("pane.close", json!({ "pane": pane }));
-                self.start(&name)?;
+                self.start(&name, false)?;
             }
             Ended::Failed(skipped) => {
                 say(&format!(
@@ -356,8 +537,34 @@ impl Run {
                 .call("command.run", json!({ "line": format!("workspace {n}") }))?;
         }
         loop {
-            for name in self.scheduler.ready() {
-                self.start(&name)?;
+            let ready = self.scheduler.ready();
+            let mut handled: Vec<String> = Vec::new();
+            for name in &ready {
+                if handled.contains(name) {
+                    continue;
+                }
+                let group: Vec<String> = self
+                    .scheduler
+                    .plan()
+                    .group(name)
+                    .into_iter()
+                    .filter(|member| ready.contains(member))
+                    .collect();
+                handled.extend(group.iter().cloned());
+                let asking: Vec<String> = group
+                    .iter()
+                    .filter(|member| self.scheduler.needs_approval(member))
+                    .cloned()
+                    .collect();
+                if !asking.is_empty() {
+                    for member in asking {
+                        self.ask(&member)?;
+                    }
+                } else if group.len() == 1 && !self.piped(name) {
+                    self.start(name, false)?;
+                } else {
+                    self.start_group(&group)?;
+                }
             }
             if self.scheduler.over() {
                 break;
@@ -384,6 +591,16 @@ impl Run {
                         self.ended(pane, None)?;
                     }
                 }
+                Some((topic, data)) if topic == "pane.key" => {
+                    if let (Some(pane), Some(key)) = (
+                        data["pane"]
+                            .as_u64()
+                            .and_then(|pane| u32::try_from(pane).ok()),
+                        data["key"].as_str(),
+                    ) {
+                        self.answer(pane, key);
+                    }
+                }
                 Some(_) => {}
                 None => {
                     if self.session.child.try_wait().ok().flatten().is_some() {
@@ -392,6 +609,10 @@ impl Run {
                 }
             }
             self.clocks();
+        }
+        // What the pipes carry arrives before the run is over.
+        for plumbing in &mut self.plumbing {
+            plumbing.finish(GRACE);
         }
         Ok(self.scheduler.succeeded())
     }
@@ -413,6 +634,7 @@ impl Run {
                 ),
                 State::Skipped => "skipped".to_owned(),
                 State::Waiting => "never started".to_owned(),
+                State::Approving => "never approved".to_owned(),
                 State::Running { .. } => "still running".to_owned(),
             };
             say(&format!("{name:<20} {state}{took}"));
@@ -443,7 +665,7 @@ fn main() -> ExitCode {
         return ExitCode::SUCCESS;
     }
     let target = cli.session.or_else(|| std::env::var("IMUX_SESSION").ok());
-    let session = match Session::join(&imux_program(cli.imux), target.as_deref()) {
+    let session = match Session::join(&imux_program(cli.imux.clone()), target.as_deref()) {
         Ok(session) => session,
         Err(err) => {
             eprintln!("imux-dag: {err}");
@@ -456,6 +678,10 @@ fn main() -> ExitCode {
         first: None,
         clocks: HashMap::new(),
         took: BTreeMap::new(),
+        imux: imux_program(cli.imux.clone()),
+        target: target.clone(),
+        plumbing: Vec::new(),
+        approvals: HashMap::new(),
     };
     let result = run.run();
     run.summary();

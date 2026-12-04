@@ -131,3 +131,96 @@ fn failures_retry_skip_and_time_out() {
     assert!(said.contains("time  slow"), "{said}");
     assert!(said.contains("done  other"), "{said}");
 }
+
+#[test]
+fn a_pipeline_streams_stdout_through_a_filter_and_stderr_apart() {
+    let session = Session::start("dag-pipes");
+    let warnings = session.dir.join("warnings.log");
+    let out = session.plan(&format!(
+        r#"
+        [task.produce]
+        run = "for i in $(seq 1 30); do echo line-$i; done; echo careful >&2"
+        [task.filter]
+        run = "grep 7"
+        [[pipe]]
+        from = "produce.stdout"
+        to = "filter.input"
+        eof = true
+        [[pipe]]
+        from = "filter.output"
+        to = "-"
+        match = "line-"
+        [[pipe]]
+        from = "produce.stderr"
+        to = "file:{}"
+        "#,
+        warnings.display()
+    ));
+    let said = String::from_utf8_lossy(&out.stdout);
+    assert!(out.status.success(), "{said}");
+    let piped: Vec<&str> = said
+        .lines()
+        .filter(|line| line.starts_with("line-"))
+        .collect();
+    assert_eq!(piped, ["line-7", "line-17", "line-27"], "{said}");
+    assert_eq!(
+        std::fs::read_to_string(&warnings).unwrap_or_default(),
+        "careful\n"
+    );
+}
+
+#[test]
+fn an_approval_gate_waits_for_a_person() {
+    let session = Session::start("dag-approve");
+    let file = session.dir.join("plan.toml");
+    std::fs::write(
+        &file,
+        "[settings]\nkeep = false\n[task.deploy]\nrun = \"true\"\napprove = \"Deploy?\"\n[task.after]\nrun = \"true\"\nneeds = [\"deploy\"]\n",
+    )
+    .unwrap();
+    let dag = PathBuf::from(env!("CARGO_BIN_EXE_imux-dag"));
+    let child = Command::new(&dag)
+        .args(["-t", &session.name, file.to_str().unwrap()])
+        .env("IMUX_DIR", session.dir.join("run"))
+        .env("XDG_STATE_HOME", session.dir.join("state"))
+        .env("XDG_CONFIG_HOME", session.dir.join("config"))
+        .env("IMUX_BIN", imux_bin())
+        .env_remove("IMUX")
+        .env_remove("IMUX_SESSION")
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    // The question is put in a pane of its own; a person answers yes.
+    let mut asked = None;
+    for _ in 0..100 {
+        let listed = session.run(&imux_bin(), &["panes", "-t", &session.name, "--json"]);
+        let panes: serde_json::Value = serde_json::from_slice(&listed.stdout).unwrap_or_default();
+        asked = panes.as_array().and_then(|panes| {
+            panes
+                .iter()
+                .find(|pane| {
+                    pane["title"]
+                        .as_str()
+                        .is_some_and(|title| title.starts_with("approve"))
+                })
+                .and_then(|pane| pane["pane"].as_u64())
+        });
+        if asked.is_some() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    let pane = asked.unwrap().to_string();
+    let typed = session.run(
+        &imux_bin(),
+        &["send-keys", "-t", &session.name, "-p", &pane, "y"],
+    );
+    assert!(typed.status.success(), "{typed:?}");
+    let out = child.wait_with_output().unwrap();
+    let said = String::from_utf8_lossy(&out.stdout);
+    assert!(out.status.success(), "{said}");
+    assert!(
+        said.contains("ok    deploy: approved") && said.contains("done  after"),
+        "{said}"
+    );
+}

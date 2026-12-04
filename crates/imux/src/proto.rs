@@ -129,6 +129,9 @@ pub(crate) enum Control {
         /// It starts once its `gate` stream is written to.
         #[serde(default)]
         gate: bool,
+        /// Its terminal does not echo its input (fed by a program).
+        #[serde(default)]
+        no_echo: bool,
         /// What kind of pane: `terminal` (the default) or `feed`, drawn
         /// by whoever writes to its `feed` stream.
         #[serde(default)]

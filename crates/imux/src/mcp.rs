@@ -345,6 +345,7 @@ fn pane_call(dir: &Path, name: &str, args: &Value) -> Result<String, String> {
                     name: None,
                     split: false,
                     gate: false,
+                    no_echo: false,
                     kind: None,
                 },
             )?;

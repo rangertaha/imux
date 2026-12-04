@@ -1,0 +1,26 @@
+# imux-dag examples/dag/pipes.toml: a stream pipeline (use case U2).
+# produce writes numbers to stdout and a warning to stderr; filter keeps
+# the lines holding 7; its output is printed, the warnings go to a file.
+
+[settings]
+keep = true
+
+[task.produce]
+run = "for i in $(seq 1 30); do echo line-$i; done; echo 'careful' >&2"
+
+[task.filter]
+run = "grep 7"
+
+[[pipe]]
+from = "produce.stdout"
+to = "filter.input"
+eof = true
+
+[[pipe]]
+from = "filter.output"
+to = "-"
+match = "line-"
+
+[[pipe]]
+from = "produce.stderr"
+to = "file:/tmp/imux-dag-warnings.log"

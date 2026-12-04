@@ -300,6 +300,8 @@ enum Command {
         split: bool,
         #[arg(long)]
         gate: bool,
+        #[arg(long)]
+        no_echo: bool,
         #[arg(trailing_var_arg = true, required = true)]
         command: Vec<String>,
     },
@@ -808,6 +810,7 @@ fn open(
             name: None,
             split: false,
             gate: false,
+            no_echo: false,
             kind: None,
         },
     )?;
@@ -1220,10 +1223,11 @@ fn main() -> ExitCode {
     if let Some(Command::TaskWrap {
         split,
         gate,
+        no_echo,
         command,
     }) = &cli.command
     {
-        return wrap::run(*split, *gate, command);
+        return wrap::run(*split, *gate, *no_echo, command);
     }
     match run(cli) {
         Ok(()) => ExitCode::SUCCESS,

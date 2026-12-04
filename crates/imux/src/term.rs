@@ -39,6 +39,10 @@ const SCROLL: &str = "scroll";
 
 /// What a terminal pane runs, and where: kept with the layout.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "independent switches a pane opens with, as pane.open takes them"
+)]
 pub(crate) struct Spawn {
     /// The program and its arguments; the person's shell when empty.
     pub(crate) command: Vec<String>,
@@ -57,6 +61,9 @@ pub(crate) struct Spawn {
     /// It waits to start until something is written to its `gate`
     /// stream: what reads its streams connects first.
     pub(crate) gate: bool,
+    /// Its terminal does not echo what is written to it: input fed by a
+    /// program, not typed by a person.
+    pub(crate) no_echo: bool,
 }
 
 impl Spawn {
@@ -112,6 +119,7 @@ impl Spawn {
             name,
             split: flag("split"),
             gate: flag("gate"),
+            no_echo: flag("no_echo"),
         }
     }
 
@@ -143,6 +151,9 @@ impl Spawn {
         }
         if self.gate {
             saved.insert("gate".to_owned(), true.into());
+        }
+        if self.no_echo {
+            saved.insert("no_echo".to_owned(), true.into());
         }
         saved.into()
     }
@@ -895,6 +906,12 @@ fn read_output(reading: Reader, mut reader: Box<dyn Read + Send>) {
             reading.id,
             &serde_json::json!({ "event": "exit", "code": code }),
         );
+        // What it wrote ends with it, though a held pane stays (its
+        // stdout and stderr, when apart, end as their writer does).
+        reading
+            .shell
+            .streams
+            .close(reading.id, crate::streams::OUTPUT);
         // Told before it is seen to have ended: the session hears of it
         // while the pane is still there.
         reading.shell.push(TermEvent::Exited {
@@ -912,7 +929,10 @@ fn read_output(reading: Reader, mut reader: Box<dyn Read + Send>) {
 /// imux's own wrapper around them when the pane splits its streams or
 /// waits at a gate.
 fn command_for(spawn: &Spawn) -> Result<CommandBuilder, String> {
-    let command = match (spawn.split || spawn.gate, spawn.command.split_first()) {
+    let command = match (
+        spawn.split || spawn.gate || spawn.no_echo,
+        spawn.command.split_first(),
+    ) {
         // Through imux's own wrapper: it splits the streams, waits
         // at the gate, then runs the program.
         (true, _) => {
@@ -924,6 +944,9 @@ fn command_for(spawn: &Spawn) -> Result<CommandBuilder, String> {
             }
             if spawn.gate {
                 command.arg("--gate");
+            }
+            if spawn.no_echo {
+                command.arg("--no-echo");
             }
             command.arg("--");
             if spawn.command.is_empty() {
