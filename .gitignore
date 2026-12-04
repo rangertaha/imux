@@ -12,3 +12,7 @@ PLAN.md
 *.plan.md
 __pycache__/
 *.pyc
+
+# Editors' swap files.
+*.swp
+*.swo

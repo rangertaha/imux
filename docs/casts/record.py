@@ -147,7 +147,7 @@ def mesh_setup(env, work):
 
 def sessions():
     type_line("imux attach -t demo", 1.5)
-    type_line("vim -u NONE notes.txt", 1.0)
+    type_line("vim -u NONE -n ~/notes.txt", 1.0)   # no swap file
     keys("i", pause=0.3)
     for char in "work in progress, kept by the session":
         subprocess.run([*TMUX, "send-keys", "-t", "cast", "-l", char], check=True)
