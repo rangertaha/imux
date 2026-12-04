@@ -154,26 +154,39 @@ impl Menu {
             list.push(run("Load layout", load));
         }
         list.push(run("Map", Command::Map));
-        // The session's binding modes (MOVE, RESIZE, the config's own and
-        // extensions'): each to enter, the one on marked.
+        // Every mode, as the bar's chip names them: the active pane's own
+        // (TERM, SCROLL), COMMAND, then the session's binding modes (MOVE,
+        // RESIZE, the config's and extensions' own); the one on marked.
         let on = manager.mode();
-        let modes: Vec<Item> = manager
-            .config()
-            .modes
-            .keys()
-            .map(|name| {
-                let word = if name == crate::config::DEFAULT_MODE {
-                    "NORMAL".to_owned()
-                } else {
-                    name.to_uppercase()
-                };
-                if name == on {
-                    Item::new(&format!("● {word}"), String::new(), Does::Here)
-                } else {
-                    run(&format!("  {word}"), Command::Mode(name.clone()))
+        let binding = on != crate::config::DEFAULT_MODE;
+        let mut modes: Vec<Item> = Vec::new();
+        if let Some((_, pane_mode, keymaps)) = manager.focused_keymaps()
+            && let Some(binds) = keymaps.mode(&pane_mode).map(|mode| mode.binds.clone())
+        {
+            for mut item in self::modes(&keymaps, &pane_mode, &binds) {
+                if item.label.contains("TIMELINE") {
+                    continue;
                 }
-            })
-            .collect();
+                // In a binding mode, that is the one on, not the pane's.
+                if binding && let Some(word) = item.label.strip_prefix("● ") {
+                    item.label = format!("  {word}");
+                }
+                modes.push(item);
+            }
+        }
+        modes.push(run("  COMMAND", Command::CommandLine(String::new())));
+        for name in manager.config().modes.keys() {
+            // A container's own keys (`layout:tabbed`) are no mode to enter.
+            if name == crate::config::DEFAULT_MODE || name.contains(':') {
+                continue;
+            }
+            let word = name.to_uppercase();
+            modes.push(if name == on {
+                Item::new(&format!("● {word}"), String::new(), Does::Here)
+            } else {
+                run(&format!("  {word}"), Command::Mode(name.clone()))
+            });
+        }
         Self {
             pane: None,
             items: vec![
@@ -325,7 +338,8 @@ impl Menu {
             Does::Open(_) | Does::Here | Does::Dimmed => Flow::Stay,
             Does::Run(command) => Flow::Run(command),
             Does::Act(action) => {
-                if let Some(pane) = self.pane {
+                // The bar's menu has no pane: the focused one's.
+                if let Some(pane) = self.pane.or_else(|| manager.tree().focused()) {
                     manager.act_on_pane(pane, &action);
                 }
                 Flow::Close

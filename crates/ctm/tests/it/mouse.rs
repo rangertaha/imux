@@ -320,9 +320,16 @@ fn the_bar_s_menu_lists_the_binding_modes_and_enters_one() {
     let (x, y) = find(&shown, "MODES");
     click(&mut m, x + 1, y);
     let shown = crate::support::screen(&mut m, 80, 24);
-    for mode in ["● NORMAL", "MOVE", "RESIZE"] {
+    for mode in ["COMMAND", "MOVE", "RESIZE"] {
         assert!(shown.contains(mode), "{mode}: {shown}");
     }
+    // The pane's own modes (a table's: NORMAL, INPUT), never a
+    // container's key block or the timeline.
+    assert!(shown.contains("● NORMAL"), "{shown}");
+    assert!(
+        !shown.contains("LAYOUT:") && !shown.contains("TIMELINE"),
+        "{shown}"
+    );
     let (x, y) = find(&shown, "RESIZE");
     click(&mut m, x + 1, y);
     assert_eq!(m.mode(), "resize");
