@@ -55,6 +55,14 @@ pub(crate) enum Request {
         pane: Option<u32>,
         /// The stream.
         name: String,
+        /// The terminal, by its number among the session's terminals
+        /// (`IMUX_TERMINAL`), in place of the pane.
+        #[serde(default)]
+        terminal: Option<u64>,
+        /// Only to write: nothing is read from the stream, and the
+        /// connection ends when its writing does.
+        #[serde(default)]
+        send: bool,
     },
 }
 
@@ -107,6 +115,12 @@ pub(crate) enum Control {
         /// The pane's name, its title.
         #[serde(default)]
         name: Option<String>,
+        /// Its stdout and stderr streams apart.
+        #[serde(default)]
+        split: bool,
+        /// It starts once its `gate` stream is written to.
+        #[serde(default)]
+        gate: bool,
     },
     /// Puts the focus on a pane, showing its workspace.
     Focus {

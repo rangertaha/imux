@@ -93,13 +93,20 @@ pub(crate) fn control(socket: &Path, control: Control) -> Result<serde_json::Val
 /// `pane` in the session at `socket`, until either side ends: what the
 /// stream sends is written out, what is read in is sent (not to the
 /// streams that are only read).
-pub(crate) fn stream(socket: &Path, pane: Option<u32>, name: &str) -> Result<(), String> {
+pub(crate) fn stream(
+    socket: &Path,
+    pane: Option<u32>,
+    name: &str,
+    send: bool,
+) -> Result<(), String> {
     let mut stream = connect(socket).map_err(|err| format!("no session answers: {err}"))?;
     proto::send_request(
         &mut stream,
         &Request::Stream {
             pane,
             name: name.to_owned(),
+            terminal: None,
+            send,
         },
     )
     .map_err(|err| err.to_string())?;
@@ -108,20 +115,50 @@ pub(crate) fn stream(socket: &Path, pane: Option<u32>, name: &str) -> Result<(),
         Ok(Some(Reply::Control(Err(why)))) => return Err(why),
         _ => return Err("the session gave no answer".to_owned()),
     }
-    let read_only = matches!(name, crate::streams::OUTPUT | crate::streams::EVENTS);
+    // Written only by the pane: nothing of this program's is sent.
+    let read_only = matches!(name, "output" | "events" | "stdout" | "stderr");
+    if send || name == crate::streams::INPUT {
+        copy_in(&mut stream);
+        let _ = stream.shutdown(std::net::Shutdown::Both);
+        return Ok(());
+    }
     if !read_only {
         let mut sending = stream.try_clone().map_err(|err| err.to_string())?;
-        let input = name == crate::streams::INPUT;
         std::thread::spawn(move || {
             copy_in(&mut sending);
-            // Input ended: so does a connection that only writes.
-            if input {
-                let _ = sending.shutdown(std::net::Shutdown::Both);
-            }
+            // Its writing ends; what it reads goes on.
+            let _ = sending.shutdown(std::net::Shutdown::Write);
         });
     }
     pass_through(&mut stream);
     Ok(())
+}
+
+/// Connects to stream `name` of terminal `terminal` (its number among
+/// the session's terminals) in the session at `socket`: the connection,
+/// past the session's answer.
+pub(crate) fn terminal_stream(
+    socket: &Path,
+    terminal: u64,
+    name: &str,
+    send: bool,
+) -> Result<crate::transport::Stream, String> {
+    let mut stream = connect(socket).map_err(|err| format!("no session answers: {err}"))?;
+    proto::send_request(
+        &mut stream,
+        &Request::Stream {
+            pane: None,
+            name: name.to_owned(),
+            terminal: Some(terminal),
+            send,
+        },
+    )
+    .map_err(|err| err.to_string())?;
+    match proto::read_reply(&mut stream) {
+        Ok(Some(Reply::Control(Ok(_)))) => Ok(stream),
+        Ok(Some(Reply::Control(Err(why)))) => Err(why),
+        _ => Err("the session gave no answer".to_owned()),
+    }
 }
 
 /// Joins the kernel of the session at `socket` as service `name`, this

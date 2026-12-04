@@ -343,6 +343,8 @@ fn pane_call(dir: &Path, name: &str, args: &Value) -> Result<String, String> {
                     hold: false,
                     beside: None,
                     name: None,
+                    split: false,
+                    gate: false,
                 },
             )?;
             Ok(format!("opened pane {}", answer["pane"]))

@@ -21,6 +21,7 @@ mod status;
 mod streams;
 mod term;
 mod transport;
+mod wrap;
 
 use std::path::{Path, PathBuf};
 use std::process::{ExitCode, Stdio};
@@ -203,6 +204,9 @@ enum Command {
     Stream {
         #[command(flatten)]
         at: At,
+        /// Only write stdin to it, ending with stdin
+        #[arg(short, long)]
+        send: bool,
         /// The stream
         stream: String,
     },
@@ -253,6 +257,17 @@ enum Command {
         /// The session [default: this one, else 0]
         #[arg(short = 't', long = "target")]
         name: Option<String>,
+    },
+    /// Runs a program for a pane: at a gate, its streams apart (what a
+    /// pane opened with split or gate runs)
+    #[command(hide = true)]
+    TaskWrap {
+        #[arg(long)]
+        split: bool,
+        #[arg(long)]
+        gate: bool,
+        #[arg(trailing_var_arg = true, required = true)]
+        command: Vec<String>,
     },
     /// Runs a session's server (what `new` starts)
     #[command(hide = true)]
@@ -666,6 +681,8 @@ fn open(
             hold,
             beside: None,
             name: None,
+            split: false,
+            gate: false,
         },
     )?;
     println!("{}", opened["pane"]);
@@ -766,9 +783,9 @@ fn remote(dir: &Path, command: Command) -> Result<(), String> {
             println!("{}", opened["pane"]);
             Ok(())
         }
-        Command::Stream { at, stream } => {
+        Command::Stream { at, send, stream } => {
             let socket = paths::socket(dir, &target(at.name)?);
-            client::stream(&socket, at.pane, &stream)
+            client::stream(&socket, at.pane, &stream, send)
         }
         Command::Streams { at } => list_streams(dir, at),
         Command::Services { name } => list_services(dir, name),
@@ -869,6 +886,7 @@ fn run(cli: Cli) -> Result<(), String> {
             | Command::Pane { .. }
             | Command::Reload { .. }),
         ) => remote(&dir, command),
+        Some(Command::TaskWrap { .. }) => Ok(()),
         Some(Command::Mcp) => {
             let config = cli.config.clone();
             let starter = |name: &str, command: &[String], cwd: Option<&Path>| {
@@ -938,7 +956,16 @@ fn serve(
 }
 
 fn main() -> ExitCode {
-    match run(Cli::parse()) {
+    let cli = Cli::parse();
+    if let Some(Command::TaskWrap {
+        split,
+        gate,
+        command,
+    }) = &cli.command
+    {
+        return wrap::run(*split, *gate, command);
+    }
+    match run(cli) {
         Ok(()) => ExitCode::SUCCESS,
         Err(why) => {
             eprintln!("imux: {why}");

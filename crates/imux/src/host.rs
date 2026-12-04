@@ -159,6 +159,8 @@ pub(crate) fn control_of(method: &str, params: &Value) -> Result<Control, String
                 .as_u64()
                 .and_then(|n| u32::try_from(n).ok()),
             name: text("name"),
+            split: params["split"].as_bool().unwrap_or(false),
+            gate: params["gate"].as_bool().unwrap_or(false),
         },
         "pane.popup" => Control::Popup {
             command: words("command"),

@@ -865,6 +865,8 @@ impl Session {
                 hold,
                 beside,
                 name,
+                split,
+                gate,
             } => {
                 let spawn = Spawn {
                     command,
@@ -872,10 +874,12 @@ impl Session {
                     env,
                     hold,
                     name,
+                    split,
+                    gate,
                 };
                 // Beside a pane named: it takes the focus first.
-                if let Some(beside) = beside {
-                    let id = self.pane(Some(beside))?;
+                // A pane named that has gone: beside the focused one.
+                if let Some(id) = beside.and_then(|beside| self.pane(Some(beside)).ok()) {
                     self.manager.focus_pane(id);
                 }
                 let id = self
@@ -1251,8 +1255,13 @@ fn serve(id: u64, stream: Stream, msgs: &mpsc::Sender<Msg>, shell: &Shared) {
     let mut reader = stream;
     // A stream's connection is the stream's from its first request on.
     let first = match proto::read_request(&mut reader) {
-        Ok(Some(Request::Stream { pane, name })) => {
-            connect_stream(reader, pane, &name, msgs, shell);
+        Ok(Some(Request::Stream {
+            pane,
+            name,
+            terminal,
+            send,
+        })) => {
+            connect_stream(reader, (pane, terminal, send), &name, msgs, shell);
             return;
         }
         Ok(Some(Request::Service { name })) => {
@@ -1331,20 +1340,29 @@ type Shared = Arc<std::sync::OnceLock<Arc<Shell>>>;
 /// by the loop, the answer sent, then bytes each way.
 fn connect_stream(
     stream: Stream,
-    pane: Option<u32>,
+    (pane, terminal, send): (Option<u32>, Option<u64>, bool),
     name: &str,
     msgs: &mpsc::Sender<Msg>,
     shell: &Shared,
 ) {
     use std::io::Read as _;
-    let (replies, answer) = mpsc::sync_channel(1);
-    let asked = msgs.send(Msg::Control {
-        control: Control::Streams { pane },
-        replies,
-    });
-    let found = match (asked, answer.recv_timeout(Duration::from_secs(10))) {
-        (Ok(()), Ok(Reply::Control(found))) => found,
-        _ => Err("the session did not answer".to_owned()),
+    let found = if let Some(terminal) = terminal {
+        // Named by its terminal: no pane to look up.
+        if shell.get().is_some_and(|shell| shell.streams.has(terminal)) {
+            Ok(serde_json::json!({ "pane": null, "terminal": terminal }))
+        } else {
+            Err(format!("no terminal {terminal}"))
+        }
+    } else {
+        let (replies, answer) = mpsc::sync_channel(1);
+        let asked = msgs.send(Msg::Control {
+            control: Control::Streams { pane },
+            replies,
+        });
+        match (asked, answer.recv_timeout(Duration::from_secs(10))) {
+            (Ok(()), Ok(Reply::Control(found))) => found,
+            _ => Err("the session did not answer".to_owned()),
+        }
     };
     let found = found.and_then(|found| {
         let terminal = found["terminal"]
@@ -1372,10 +1390,11 @@ fn connect_stream(
     }
     let streams = &shell.streams;
     // Every stream but `input` is read: its bytes sent as they come.
-    let reading = (name != crate::streams::INPUT).then(|| {
+    let mut sender = None;
+    let reading = (name != crate::streams::INPUT && !send).then(|| {
         let (conn, chunks) = streams.subscribe(terminal, name);
         let mut writer = writer;
-        std::thread::spawn(move || {
+        sender = Some(std::thread::spawn(move || {
             for chunk in chunks {
                 if writer
                     .write_all(&chunk)
@@ -1386,7 +1405,7 @@ fn connect_stream(
                 }
             }
             let _ = writer.shutdown(std::net::Shutdown::Both);
-        });
+        }));
         conn
     });
     let mut reader = stream;
@@ -1409,6 +1428,12 @@ fn connect_stream(
         if !streams.has(terminal) {
             break;
         }
+    }
+    // Writing ended, reading goes on: until the pane goes or the reader.
+    if let Some(sender) = sender
+        && streams.has(terminal)
+    {
+        let _ = sender.join();
     }
     if let Some(conn) = reading {
         streams.unsubscribe(terminal, name, conn);
@@ -1705,6 +1730,9 @@ pub(crate) fn run(options: Options, listener: Listener) -> io::Result<()> {
         }
         session.scripts(&shell);
         session.kernel_turn();
+        // A program's end is told before its pane is seen to end: what
+        // came since is heard now, while its pane is still there.
+        session.scripts(&shell);
         if session.manager.reap() {
             dirty = true;
             if session.manager.tree().panes().is_empty() {

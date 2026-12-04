@@ -51,6 +51,12 @@ pub(crate) struct Spawn {
     pub(crate) hold: bool,
     /// The pane's name: its title, before any the program sets.
     pub(crate) name: Option<String>,
+    /// Its stdout and stderr each a stream of their own (`stdout`,
+    /// `stderr`), shown in the pane as well, stderr in red.
+    pub(crate) split: bool,
+    /// It waits to start until something is written to its `gate`
+    /// stream: what reads its streams connects first.
+    pub(crate) gate: bool,
 }
 
 impl Spawn {
@@ -92,12 +98,20 @@ impl Spawn {
             .get("name")
             .and_then(serde_json::Value::as_str)
             .map(str::to_owned);
+        let flag = |key: &str| {
+            saved
+                .get(key)
+                .and_then(serde_json::Value::as_bool)
+                .unwrap_or(false)
+        };
         Self {
             command,
             cwd,
             env,
             hold,
             name,
+            split: flag("split"),
+            gate: flag("gate"),
         }
     }
 
@@ -123,6 +137,12 @@ impl Spawn {
         }
         if let Some(name) = &self.name {
             saved.insert("name".to_owned(), name.clone().into());
+        }
+        if self.split {
+            saved.insert("split".to_owned(), true.into());
+        }
+        if self.gate {
+            saved.insert("gate".to_owned(), true.into());
         }
         saved.into()
     }
@@ -282,14 +302,9 @@ impl Terminal {
                 pixel_height: 0,
             })
             .map_err(|err| format!("no pseudo-terminal: {err}"))?;
-        let mut command = match spawn.command.split_first() {
-            Some((program, args)) => {
-                let mut command = CommandBuilder::new(program);
-                command.args(args);
-                command
-            }
-            None => CommandBuilder::new_default_prog(),
-        };
+        let id = shell.next_id();
+        let mut command = command_for(&spawn)?;
+        command.env("IMUX_TERMINAL", id.to_string());
         command.env("TERM", "xterm-256color");
         command.env("COLORTERM", "truecolor");
         for (key, value) in shell
@@ -307,14 +322,6 @@ impl Terminal {
         for (key, value) in &spawn.env {
             command.env(key, value);
         }
-        let child = pair
-            .slave
-            .spawn_command(command)
-            .map_err(|err| format!("{}: {err}", spawn.program()))?;
-        let pid = child.process_id();
-        // The program holds the other end now: its output ends when it
-        // (and whatever it started on the terminal) has gone.
-        drop(pair.slave);
         let reader = pair
             .master
             .try_clone_reader()
@@ -324,6 +331,17 @@ impl Terminal {
                 .take_writer()
                 .map_err(|err| format!("the terminal's input: {err}"))?,
         ));
+        // Its streams exist before its program does: a program that
+        // connects to them at once (a gated task) finds them.
+        shell.streams.add_terminal(id, Arc::clone(&writer));
+        let child = pair.slave.spawn_command(command).map_err(|err| {
+            shell.streams.remove_terminal(id);
+            format!("{}: {err}", spawn.program())
+        })?;
+        let pid = child.process_id();
+        // The program holds the other end now: its output ends when it
+        // (and whatever it started on the terminal) has gone.
+        drop(pair.slave);
         let rows = std::num::NonZeroU16::MIN.saturating_add(size.0 - 1);
         let cols = std::num::NonZeroU16::MIN.saturating_add(size.1 - 1);
         let shared = Arc::new(Shared {
@@ -340,8 +358,6 @@ impl Terminal {
             code: Mutex::new(None),
             closed: AtomicBool::new(false),
         });
-        let id = shell.next_id();
-        shell.streams.add_terminal(id, Arc::clone(&writer));
         read_output(
             Reader {
                 id,
@@ -890,6 +906,41 @@ fn read_output(reading: Reader, mut reader: Box<dyn Read + Send>) {
         reading.shared.exited.store(true, Ordering::Release);
         reading.shell.waker.wake();
     });
+}
+
+/// The command a pane of `spawn` runs: its program, or the shell, or
+/// imux's own wrapper around them when the pane splits its streams or
+/// waits at a gate.
+fn command_for(spawn: &Spawn) -> Result<CommandBuilder, String> {
+    let command = match (spawn.split || spawn.gate, spawn.command.split_first()) {
+        // Through imux's own wrapper: it splits the streams, waits
+        // at the gate, then runs the program.
+        (true, _) => {
+            let exe = std::env::current_exe().map_err(|err| format!("imux's own path: {err}"))?;
+            let mut command = CommandBuilder::new(exe);
+            command.arg("task-wrap");
+            if spawn.split {
+                command.arg("--split");
+            }
+            if spawn.gate {
+                command.arg("--gate");
+            }
+            command.arg("--");
+            if spawn.command.is_empty() {
+                command.arg(std::env::var("SHELL").unwrap_or_else(|_| "sh".to_owned()));
+            } else {
+                command.args(&spawn.command);
+            }
+            command
+        }
+        (false, Some((program, args))) => {
+            let mut command = CommandBuilder::new(program);
+            command.args(args);
+            command
+        }
+        (false, None) => CommandBuilder::new_default_prog(),
+    };
+    Ok(command)
 }
 
 /// Now, in milliseconds since the Unix epoch.
@@ -1480,6 +1531,8 @@ impl Component for Terminal {
     /// that changed directory comes back there).
     fn save(&self) -> serde_json::Value {
         let mut spawn = self.spawn.clone();
+        // A pane brought back from a saved layout starts at once.
+        spawn.gate = false;
         if let Some(cwd) = self.cwd() {
             spawn.cwd = Some(cwd);
         }
