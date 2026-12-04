@@ -38,6 +38,17 @@ pub(crate) enum Request {
     /// Drive the session as a program would: answered with
     /// [`Reply::Control`], then closed.
     Control(Control),
+    /// Connect to a terminal's stream `name` (`output`, `input`,
+    /// `events`, or a channel of any other name): answered with
+    /// [`Reply::Control`] (`{"pane", "terminal", "stream"}`, or why
+    /// not), after which the connection carries the stream's raw bytes
+    /// each way until either side closes it.
+    Stream {
+        /// The pane; the focused one when none.
+        pane: Option<u32>,
+        /// The stream.
+        name: String,
+    },
 }
 
 /// What a program (a script outside, an agent) asks of a session. A pane
@@ -89,6 +100,12 @@ pub(crate) enum Control {
     },
     /// Reads the config file again.
     Reload,
+    /// A pane's terminal, by its number among the session's terminals,
+    /// and its streams with readers.
+    Streams {
+        /// The pane.
+        pane: Option<u32>,
+    },
     /// Renames the session.
     Rename(String),
     /// Runs one of a terminal pane's commands in it (`pipe cat >> log`,

@@ -853,6 +853,22 @@ impl Session {
                 let id = self.popup(command, cwd)?;
                 Ok(json!({ "pane": id.get() }))
             }
+            Control::Streams { pane } => {
+                let id = self.pane(pane)?;
+                let terminal = self
+                    .manager
+                    .pane_report(id)
+                    .and_then(|report| report["terminal"].as_u64())
+                    .ok_or_else(|| format!("pane {id} is not a terminal"))?;
+                let open: Vec<serde_json::Value> = self
+                    .shell
+                    .streams
+                    .names(terminal)
+                    .into_iter()
+                    .map(|(name, readers)| json!({ "stream": name, "readers": readers }))
+                    .collect();
+                Ok(json!({ "pane": id.get(), "terminal": terminal, "open": open }))
+            }
             Control::Reload => {
                 self.reload()?;
                 Ok(json!({ "said": "the config was read again" }))
@@ -1051,8 +1067,18 @@ impl Session {
 
 /// Serves connection `stream` as client `id`: its replies written on a
 /// thread of their own, its requests read here and handed to the loop.
-fn serve(id: u64, stream: Stream, msgs: &mpsc::Sender<Msg>) {
-    let Ok(mut writer) = stream.try_clone() else {
+fn serve(id: u64, stream: Stream, msgs: &mpsc::Sender<Msg>, shell: &Shared) {
+    let mut reader = stream;
+    // A stream's connection is the stream's from its first request on.
+    let first = match proto::read_request(&mut reader) {
+        Ok(Some(Request::Stream { pane, name })) => {
+            connect_stream(reader, pane, &name, msgs, shell);
+            return;
+        }
+        Ok(Some(first)) => first,
+        Ok(None) | Err(_) => return,
+    };
+    let Ok(mut writer) = reader.try_clone() else {
         return;
     };
     let (replies, outbox) = mpsc::sync_channel::<Reply>(BACKLOG);
@@ -1068,10 +1094,14 @@ fn serve(id: u64, stream: Stream, msgs: &mpsc::Sender<Msg>) {
         }
         let _ = writer.shutdown(std::net::Shutdown::Both);
     });
-    let mut reader = stream;
     let mut attached = false;
+    let mut first = Some(first);
     loop {
-        let msg = match proto::read_request(&mut reader) {
+        let request = match first.take() {
+            Some(first) => Ok(Some(first)),
+            None => proto::read_request(&mut reader),
+        };
+        let msg = match request {
             Ok(Some(Request::Attach {
                 cols,
                 rows,
@@ -1109,8 +1139,101 @@ fn serve(id: u64, stream: Stream, msgs: &mpsc::Sender<Msg>) {
     }
 }
 
+/// The session's side of its terminals, once it is made: what a
+/// stream's connection reads and writes through.
+type Shared = Arc<std::sync::OnceLock<Arc<Shell>>>;
+
+/// Serves a connection to pane `pane`'s stream `name`: the terminal found
+/// by the loop, the answer sent, then bytes each way.
+fn connect_stream(
+    stream: Stream,
+    pane: Option<u32>,
+    name: &str,
+    msgs: &mpsc::Sender<Msg>,
+    shell: &Shared,
+) {
+    use std::io::Read as _;
+    let (replies, answer) = mpsc::sync_channel(1);
+    let asked = msgs.send(Msg::Control {
+        control: Control::Streams { pane },
+        replies,
+    });
+    let found = match (asked, answer.recv_timeout(Duration::from_secs(10))) {
+        (Ok(()), Ok(Reply::Control(found))) => found,
+        _ => Err("the session did not answer".to_owned()),
+    };
+    let found = found.and_then(|found| {
+        let terminal = found["terminal"]
+            .as_u64()
+            .ok_or_else(|| "no terminal".to_owned())?;
+        Ok((found["pane"].clone(), terminal))
+    });
+    let Ok(mut writer) = stream.try_clone() else {
+        return;
+    };
+    let (pane, terminal) = match (found, shell.get()) {
+        (Ok(found), Some(_)) => found,
+        (Err(why), _) => {
+            let _ = proto::send_reply(&mut writer, &Reply::Control(Err(why)));
+            return;
+        }
+        (_, None) => return,
+    };
+    let Some(shell) = shell.get().map(Arc::clone) else {
+        return;
+    };
+    let hello = serde_json::json!({ "pane": pane, "terminal": terminal, "stream": name });
+    if proto::send_reply(&mut writer, &Reply::Control(Ok(hello))).is_err() {
+        return;
+    }
+    let streams = &shell.streams;
+    // Every stream but `input` is read: its bytes sent as they come.
+    let reading = (name != crate::streams::INPUT).then(|| {
+        let (conn, chunks) = streams.subscribe(terminal, name);
+        let mut writer = writer;
+        std::thread::spawn(move || {
+            for chunk in chunks {
+                if writer
+                    .write_all(&chunk)
+                    .and_then(|()| writer.flush())
+                    .is_err()
+                {
+                    break;
+                }
+            }
+            let _ = writer.shutdown(std::net::Shutdown::Both);
+        });
+        conn
+    });
+    let mut reader = stream;
+    let mut buf = vec![0; 16 * 1024];
+    loop {
+        let n = match reader.read(&mut buf) {
+            Ok(0) | Err(_) => break,
+            Ok(n) => n,
+        };
+        match name {
+            crate::streams::INPUT => {
+                if !streams.input(terminal, &buf[..n]) {
+                    break;
+                }
+            }
+            // What the program writes, and what happens: not written to.
+            crate::streams::OUTPUT | crate::streams::EVENTS => {}
+            _ => streams.publish(terminal, name, &buf[..n], reading),
+        }
+        if !streams.has(terminal) {
+            break;
+        }
+    }
+    if let Some(conn) = reading {
+        streams.unsubscribe(terminal, name, conn);
+    }
+    let _ = reader.shutdown(std::net::Shutdown::Both);
+}
+
 /// Takes connections on `listener`, each served on a thread of its own.
-fn accept(listener: Listener, msgs: mpsc::Sender<Msg>) {
+fn accept(listener: Listener, msgs: mpsc::Sender<Msg>, shell: Shared) {
     std::thread::spawn(move || {
         let mut next = 0;
         loop {
@@ -1128,7 +1251,8 @@ fn accept(listener: Listener, msgs: mpsc::Sender<Msg>) {
             next += 1;
             let id = next;
             let msgs = msgs.clone();
-            std::thread::spawn(move || serve(id, stream, &msgs));
+            let shell = Arc::clone(&shell);
+            std::thread::spawn(move || serve(id, stream, &msgs, &shell));
         }
     });
 }
@@ -1282,9 +1406,11 @@ pub(crate) fn run(options: Options, listener: Listener) -> io::Result<()> {
             let _ = msgs.send(Msg::Data);
         });
     }
-    accept(listener, msgs);
+    let shared: Shared = Arc::default();
+    accept(listener, msgs, Arc::clone(&shared));
 
     let (mut session, shell) = start(options, waker)?;
+    let _ = shared.set(Arc::clone(&shell));
 
     let mut dirty = true;
     let mut drawn_at: Option<Instant> = None;

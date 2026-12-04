@@ -101,6 +101,8 @@ struct Events {
     title: Option<String>,
     /// The bell rang since the pane was last seen.
     bell: bool,
+    /// How many times it rang.
+    bells: u64,
     /// Bytes owed to the program: answers to its queries.
     replies: Vec<u8>,
 }
@@ -108,6 +110,7 @@ struct Events {
 impl vt100::Callbacks for Events {
     fn audible_bell(&mut self, _: &mut vt100::Screen) {
         self.bell = true;
+        self.bells += 1;
     }
 
     fn set_window_title(&mut self, _: &mut vt100::Screen, title: &[u8]) {
@@ -156,9 +159,9 @@ impl Shared {
     }
 }
 
-/// Where the program reads its input: the pane's keys and the screen's
-/// answers both write here.
-type Writer = Arc<Mutex<Box<dyn Write + Send>>>;
+/// Where the program reads its input: the pane's keys, the screen's
+/// answers and its `input` stream all write here.
+type Writer = crate::streams::Writer;
 
 fn write_all(writer: &Writer, bytes: &[u8]) {
     let mut writer = writer.lock().unwrap_or_else(PoisonError::into_inner);
@@ -168,6 +171,8 @@ fn write_all(writer: &Writer, bytes: &[u8]) {
 
 /// A terminal pane.
 pub(crate) struct Terminal {
+    /// Its number among the session's terminals: its streams'.
+    id: u64,
     spawn: Spawn,
     shared: Arc<Shared>,
     writer: Writer,
@@ -276,6 +281,7 @@ impl Terminal {
             wrote: std::sync::atomic::AtomicU64::new(now_ms()),
         });
         let id = shell.next_id();
+        shell.streams.add_terminal(id, Arc::clone(&writer));
         read_output(
             Reader {
                 id,
@@ -287,6 +293,7 @@ impl Terminal {
             reader,
         );
         Ok(Self {
+            id,
             spawn: Spawn { cwd, ..spawn },
             shared,
             writer,
@@ -716,6 +723,7 @@ impl Drop for Terminal {
             let _ = self.child.kill();
         }
         let _ = self.child.try_wait();
+        self.shell.streams.remove_terminal(self.id);
     }
 }
 
@@ -739,11 +747,34 @@ fn read_output(reading: Reader, mut reader: Box<dyn Read + Send>) {
                 Ok(0) | Err(_) => break,
                 Ok(n) => n,
             };
-            let replies = {
+            let (replies, title, rang) = {
                 let mut parser = reading.shared.parser();
+                let (title, bells) = {
+                    let events = parser.callbacks();
+                    (events.title.clone(), events.bells)
+                };
                 parser.process(&buf[..n]);
-                std::mem::take(&mut parser.callbacks_mut().replies)
+                let events = parser.callbacks_mut();
+                let changed = (events.title != title)
+                    .then(|| events.title.clone())
+                    .flatten();
+                (
+                    std::mem::take(&mut events.replies),
+                    changed,
+                    events.bells != bells,
+                )
             };
+            let streams = &reading.shell.streams;
+            streams.publish(reading.id, crate::streams::OUTPUT, &buf[..n], None);
+            if let Some(title) = title {
+                streams.event(
+                    reading.id,
+                    &serde_json::json!({ "event": "title", "title": title }),
+                );
+            }
+            if rang {
+                streams.event(reading.id, &serde_json::json!({ "event": "bell" }));
+            }
             if !replies.is_empty() {
                 write_all(&reading.writer, &replies);
             }
@@ -755,6 +786,10 @@ fn read_output(reading: Reader, mut reader: Box<dyn Read + Send>) {
             }
         }
         reading.shared.exited.store(true, Ordering::Release);
+        reading
+            .shell
+            .streams
+            .event(reading.id, &serde_json::json!({ "event": "exit" }));
         reading.shell.push(TermEvent::Exited {
             id: reading.id,
             program: reading.program,
@@ -1284,6 +1319,7 @@ impl Component for Terminal {
             (parser.callbacks().bell, parser.screen().scrollback_len())
         };
         Some(serde_json::json!({
+            "terminal": self.id,
             "program": self.spawn.program(),
             "pid": pid,
             "running": foreground,

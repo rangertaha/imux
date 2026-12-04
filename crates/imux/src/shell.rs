@@ -47,6 +47,8 @@ pub(crate) struct Shell {
     next: AtomicU64,
     /// What copy mode copied, the newest first: the paste buffers.
     buffers: Mutex<Vec<String>>,
+    /// Each terminal's named streams, for programs outside.
+    pub(crate) streams: crate::streams::Hub,
 }
 
 /// `line` run by the system's shell: `sh -c` (`cmd /C` on Windows).

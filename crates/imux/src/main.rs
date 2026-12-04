@@ -17,6 +17,7 @@ mod script;
 mod server;
 mod shell;
 mod status;
+mod streams;
 mod term;
 mod transport;
 
@@ -190,6 +191,21 @@ enum Command {
         /// The command
         #[arg(required = true, trailing_var_arg = true, allow_hyphen_values = true)]
         line: Vec<String>,
+    },
+    /// Connects stdin and stdout to a pane's stream: `output` (what its
+    /// program writes), `input` (typed into it), `events` (JSON lines:
+    /// title, bell, exit), or a channel of any other name, shared by
+    /// every program connected to it
+    Stream {
+        #[command(flatten)]
+        at: At,
+        /// The stream
+        stream: String,
+    },
+    /// Lists a pane's streams that programs are reading
+    Streams {
+        #[command(flatten)]
+        at: At,
     },
     /// Renames a session
     #[command(visible_alias = "rename-session")]
@@ -541,6 +557,56 @@ fn session_name(name: &str) -> Result<&str, String> {
     }
 }
 
+/// Prints a session's panes and their status.
+fn list_panes(dir: &Path, name: Option<String>, json: bool) -> Result<(), String> {
+    let socket = paths::socket(dir, &target(name)?);
+    let panes = client::control(&socket, proto::Control::Panes)?;
+    if json {
+        println!("{panes}");
+        return Ok(());
+    }
+    for pane in panes.as_array().into_iter().flatten() {
+        let status = &pane["status"];
+        let doing = match status["running"].as_str() {
+            Some(program) => format!("running {program}"),
+            None if status.is_null() => "a script's pane".to_owned(),
+            None => "idle".to_owned(),
+        };
+        let place = if pane["focused"] == true {
+            "focused"
+        } else if pane["shown"] == true {
+            "shown"
+        } else {
+            "hidden"
+        };
+        println!(
+            "{}: {} [{doing}] workspace {}, {place}",
+            pane["pane"],
+            pane["title"].as_str().unwrap_or_default(),
+            pane["workspace"],
+        );
+    }
+    Ok(())
+}
+
+/// Prints a pane's streams.
+fn list_streams(dir: &Path, at: At) -> Result<(), String> {
+    let socket = paths::socket(dir, &target(at.name)?);
+    let found = client::control(&socket, proto::Control::Streams { pane: at.pane })?;
+    println!(
+        "pane {} (terminal {}): output, input, events always",
+        found["pane"], found["terminal"]
+    );
+    for open in found["open"].as_array().into_iter().flatten() {
+        println!(
+            "{}: {} reading",
+            open["stream"].as_str().unwrap_or_default(),
+            open["readers"]
+        );
+    }
+    Ok(())
+}
+
 /// Drives a running session from outside: the commands a script uses.
 fn remote(dir: &Path, command: Command) -> Result<(), String> {
     match command {
@@ -568,36 +634,7 @@ fn remote(dir: &Path, command: Command) -> Result<(), String> {
             }
             Ok(())
         }
-        Command::Panes { name, json } => {
-            let socket = paths::socket(dir, &target(name)?);
-            let panes = client::control(&socket, proto::Control::Panes)?;
-            if json {
-                println!("{panes}");
-                return Ok(());
-            }
-            for pane in panes.as_array().into_iter().flatten() {
-                let status = &pane["status"];
-                let doing = match status["running"].as_str() {
-                    Some(program) => format!("running {program}"),
-                    None if status.is_null() => "a script's pane".to_owned(),
-                    None => "idle".to_owned(),
-                };
-                let place = if pane["focused"] == true {
-                    "focused"
-                } else if pane["shown"] == true {
-                    "shown"
-                } else {
-                    "hidden"
-                };
-                println!(
-                    "{}: {} [{doing}] workspace {}, {place}",
-                    pane["pane"],
-                    pane["title"].as_str().unwrap_or_default(),
-                    pane["workspace"],
-                );
-            }
-            Ok(())
-        }
+        Command::Panes { name, json } => list_panes(dir, name, json),
         Command::Open { name, cwd, command } => {
             let socket = paths::socket(dir, &target(name)?);
             let cwd = cwd
@@ -616,6 +653,11 @@ fn remote(dir: &Path, command: Command) -> Result<(), String> {
             println!("{}", opened["pane"]);
             Ok(())
         }
+        Command::Stream { at, stream } => {
+            let socket = paths::socket(dir, &target(at.name)?);
+            client::stream(&socket, at.pane, &stream)
+        }
+        Command::Streams { at } => list_streams(dir, at),
         Command::Pane { at, line } => {
             let socket = paths::socket(dir, &target(at.name)?);
             let done = client::control(
@@ -689,6 +731,8 @@ fn run(cli: Cli) -> Result<(), String> {
             | Command::Open { .. }
             | Command::Rename { .. }
             | Command::Popup { .. }
+            | Command::Stream { .. }
+            | Command::Streams { .. }
             | Command::Pane { .. }
             | Command::Reload { .. }),
         ) => remote(&dir, command),

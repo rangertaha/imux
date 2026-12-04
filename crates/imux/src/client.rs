@@ -89,6 +89,52 @@ pub(crate) fn control(socket: &Path, control: Control) -> Result<serde_json::Val
     }
 }
 
+/// Connects this program's stdin and stdout to stream `name` of pane
+/// `pane` in the session at `socket`, until either side ends: what the
+/// stream sends is written out, what is read in is sent (not to the
+/// streams that are only read).
+pub(crate) fn stream(socket: &Path, pane: Option<u32>, name: &str) -> Result<(), String> {
+    let mut stream = connect(socket).map_err(|err| format!("no session answers: {err}"))?;
+    proto::send_request(
+        &mut stream,
+        &Request::Stream {
+            pane,
+            name: name.to_owned(),
+        },
+    )
+    .map_err(|err| err.to_string())?;
+    match proto::read_reply(&mut stream) {
+        Ok(Some(Reply::Control(Ok(_)))) => {}
+        Ok(Some(Reply::Control(Err(why)))) => return Err(why),
+        _ => return Err("the session gave no answer".to_owned()),
+    }
+    let read_only = matches!(name, crate::streams::OUTPUT | crate::streams::EVENTS);
+    if !read_only {
+        let mut sending = stream.try_clone().map_err(|err| err.to_string())?;
+        let input = name == crate::streams::INPUT;
+        std::thread::spawn(move || {
+            let _ = io::copy(&mut io::stdin().lock(), &mut sending);
+            // Input ended: so does a connection that only writes.
+            if input {
+                let _ = sending.shutdown(std::net::Shutdown::Both);
+            }
+        });
+    }
+    let mut out = io::stdout().lock();
+    let mut buf = vec![0; 16 * 1024];
+    loop {
+        match io::Read::read(&mut stream, &mut buf) {
+            Ok(0) | Err(_) => break,
+            Ok(n) => {
+                if out.write_all(&buf[..n]).and_then(|()| out.flush()).is_err() {
+                    break;
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Asks the session at `socket` to end.
 pub(crate) fn kill(socket: &Path) -> io::Result<()> {
     let mut stream = connect(socket)?;

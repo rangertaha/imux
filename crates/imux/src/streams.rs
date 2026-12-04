@@ -1,0 +1,203 @@
+//! Each terminal's named streams, for programs outside to connect to:
+//!
+//! * `output`: what the program writes, as it writes it (read);
+//! * `input`: bytes for the program, as if typed (write);
+//! * `events`: what happens to the pane, a JSON object a line (`title`,
+//!   `bell`, `exit`) (read);
+//! * any other name: a channel of the pane's own, which every program
+//!   connected to it reads and writes, each reading what the others
+//!   wrote.
+//!
+//! A connection names its stream once, then carries raw bytes each way
+//! (see [`crate::proto::Request::Stream`]).
+
+use std::collections::HashMap;
+use std::io::Write;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, PoisonError, mpsc};
+
+/// The streams every terminal has.
+pub(crate) const OUTPUT: &str = "output";
+pub(crate) const INPUT: &str = "input";
+pub(crate) const EVENTS: &str = "events";
+
+/// How many chunks a reader may fall behind before it misses some.
+const BACKLOG: usize = 4096;
+
+/// Where a program's input goes.
+pub(crate) type Writer = Arc<Mutex<Box<dyn Write + Send>>>;
+
+/// One reader of a stream.
+struct Reader {
+    /// Its connection.
+    conn: u64,
+    tx: mpsc::SyncSender<Arc<[u8]>>,
+}
+
+/// The session's streams: who reads each, and where each terminal's
+/// input goes.
+#[derive(Default)]
+pub(crate) struct Hub {
+    /// Whether anyone reads any stream: output pours past unlooked at
+    /// while no one does.
+    any: AtomicBool,
+    readers: Mutex<HashMap<(u64, String), Vec<Reader>>>,
+    inputs: Mutex<HashMap<u64, Writer>>,
+    next: AtomicU64,
+}
+
+impl Hub {
+    /// Terminal `term`'s input is written to `writer`.
+    pub(crate) fn add_terminal(&self, term: u64, writer: Writer) {
+        self.inputs
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(term, writer);
+    }
+
+    /// Terminal `term` is gone: its streams end, every reader let go.
+    pub(crate) fn remove_terminal(&self, term: u64) {
+        self.inputs
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(&term);
+        let mut readers = self.readers.lock().unwrap_or_else(PoisonError::into_inner);
+        readers.retain(|(of, _), _| *of != term);
+        self.any.store(!readers.is_empty(), Ordering::Relaxed);
+    }
+
+    /// Whether terminal `term` is here.
+    pub(crate) fn has(&self, term: u64) -> bool {
+        self.inputs
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .contains_key(&term)
+    }
+
+    /// A new reader of terminal `term`'s stream `name`: its connection
+    /// and what it is sent.
+    pub(crate) fn subscribe(&self, term: u64, name: &str) -> (u64, mpsc::Receiver<Arc<[u8]>>) {
+        let conn = self.next.fetch_add(1, Ordering::Relaxed) + 1;
+        let (tx, rx) = mpsc::sync_channel(BACKLOG);
+        self.readers
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .entry((term, name.to_owned()))
+            .or_default()
+            .push(Reader { conn, tx });
+        self.any.store(true, Ordering::Relaxed);
+        (conn, rx)
+    }
+
+    /// Reader `conn` of terminal `term`'s stream `name` is gone.
+    pub(crate) fn unsubscribe(&self, term: u64, name: &str, conn: u64) {
+        let mut readers = self.readers.lock().unwrap_or_else(PoisonError::into_inner);
+        let key = (term, name.to_owned());
+        if let Some(list) = readers.get_mut(&key) {
+            list.retain(|reader| reader.conn != conn);
+            if list.is_empty() {
+                readers.remove(&key);
+            }
+        }
+        self.any.store(!readers.is_empty(), Ordering::Relaxed);
+    }
+
+    /// Sends `bytes` to every reader of terminal `term`'s stream `name`
+    /// but connection `from`. A reader too far behind misses them; one
+    /// gone is dropped.
+    pub(crate) fn publish(&self, term: u64, name: &str, bytes: &[u8], from: Option<u64>) {
+        if !self.any.load(Ordering::Relaxed) || bytes.is_empty() {
+            return;
+        }
+        let mut readers = self.readers.lock().unwrap_or_else(PoisonError::into_inner);
+        let Some(list) = readers.get_mut(&(term, name.to_owned())) else {
+            return;
+        };
+        let chunk: Arc<[u8]> = Arc::from(bytes);
+        list.retain(|reader| {
+            if Some(reader.conn) == from {
+                return true;
+            }
+            !matches!(
+                reader.tx.try_send(Arc::clone(&chunk)),
+                Err(mpsc::TrySendError::Disconnected(_))
+            )
+        });
+    }
+
+    /// Sends event `event` (a JSON object) to terminal `term`'s `events`.
+    pub(crate) fn event(&self, term: u64, event: &serde_json::Value) {
+        if !self.any.load(Ordering::Relaxed) {
+            return;
+        }
+        let mut line = event.to_string();
+        line.push('\n');
+        self.publish(term, EVENTS, line.as_bytes(), None);
+    }
+
+    /// Writes `bytes` to terminal `term`'s program: whether it is there.
+    pub(crate) fn input(&self, term: u64, bytes: &[u8]) -> bool {
+        let writer = self
+            .inputs
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(&term)
+            .cloned();
+        let Some(writer) = writer else {
+            return false;
+        };
+        let mut writer = writer.lock().unwrap_or_else(PoisonError::into_inner);
+        writer
+            .write_all(bytes)
+            .and_then(|()| writer.flush())
+            .is_ok()
+    }
+
+    /// Terminal `term`'s streams with readers, and how many each has.
+    pub(crate) fn names(&self, term: u64) -> Vec<(String, usize)> {
+        let readers = self.readers.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut names: Vec<(String, usize)> = readers
+            .iter()
+            .filter(|((of, _), _)| *of == term)
+            .map(|((_, name), list)| (name.clone(), list.len()))
+            .collect();
+        names.sort();
+        names
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_channel_reaches_every_reader_but_the_writer() {
+        let hub = Hub::default();
+        let (a, from_a) = hub.subscribe(1, "chat");
+        let (_, from_b) = hub.subscribe(1, "chat");
+        let (_, other) = hub.subscribe(2, "chat");
+        hub.publish(1, "chat", b"hi", Some(a));
+        assert_eq!(
+            &*from_b.try_recv().unwrap_or_else(|_| Arc::from(&b""[..])),
+            b"hi"
+        );
+        assert!(from_a.try_recv().is_err(), "not back to who wrote it");
+        assert!(other.try_recv().is_err(), "another pane's channel");
+        assert_eq!(hub.names(1), [("chat".to_owned(), 2)]);
+        hub.unsubscribe(1, "chat", a);
+        assert_eq!(hub.names(1), [("chat".to_owned(), 1)]);
+    }
+
+    #[test]
+    fn a_terminal_gone_ends_its_streams() {
+        let hub = Hub::default();
+        let sink: Writer = Arc::new(Mutex::new(Box::new(Vec::new())));
+        hub.add_terminal(3, sink);
+        assert!(hub.input(3, b"ls\r"));
+        let (_, rx) = hub.subscribe(3, OUTPUT);
+        hub.remove_terminal(3);
+        assert!(rx.recv().is_err(), "the reader is let go");
+        assert!(!hub.input(3, b"ls\r"));
+        assert!(!hub.has(3));
+    }
+}
