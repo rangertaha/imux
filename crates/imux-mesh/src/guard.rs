@@ -87,6 +87,8 @@ struct Allowed {
     typing: Bucket,
     /// The panes it opened.
     opened: HashSet<u64>,
+    /// Admitted by a certificate: when it ends, in seconds.
+    until: Option<u64>,
 }
 
 /// What a request was let do.
@@ -130,6 +132,7 @@ impl Guard {
                         open: peer.open.clone(),
                         typing: Bucket::new(peer.typing, peer.typing * 16.0),
                         opened: HashSet::new(),
+                        until: peer.until,
                     },
                 )
             })
@@ -172,6 +175,9 @@ impl Guard {
         let Some(own) = allowed.role else {
             return Err("this peer makes no calls here (role none)".to_owned());
         };
+        if allowed.until.is_some_and(|until| now_ms / 1000 > until) {
+            return Err("its certificate has expired".to_owned());
+        }
         if request.id.len() != 16 {
             return Err("a request's id is 16 bytes".to_owned());
         }

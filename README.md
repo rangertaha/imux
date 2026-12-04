@@ -509,6 +509,18 @@ imux call mesh.revoke '{"peer":"ci","why":"key leaked"}'   # here, and told
 imux call mesh.reload                               # mesh.toml read again
 ```
 
+For many nodes and people, certificates replace the lists: a fleet CA
+signs nodes' and people's keys with their roles and limits, and a node
+with `[ca] root = "…"` lets in whoever presents a chain up to that root
+([docs/pki.md](docs/pki.md)):
+
+```sh
+imux-mesh ca init                                   # a root and a CA; prints [ca]
+imux-mesh ca sign node web1 --key 12D3KooW… --tags web > web1.chain
+imux-mesh ca sign user alice --key ecdsa:… --role operator --open make,cargo
+imux-mesh cert show web1.chain
+```
+
 A revocation ends the peer's access at once (its connections closed)
 and for good (kept in `$XDG_STATE_HOME/imux/mesh/revoked`), here and on
 every node that lets the revoker publish `revoke`. Nothing heard runs a

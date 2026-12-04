@@ -44,6 +44,69 @@ pub struct Config {
     pub subscribe: Vec<String>,
     /// This session's events it sends to the mesh, by topic.
     pub share: Vec<String>,
+    /// Admission by certificate (`[ca]`): none, by mesh.toml's peers only.
+    pub ca: Option<Ca>,
+}
+
+/// Admission by certificate (`docs/pki.md`).
+#[derive(Debug, Clone)]
+pub struct Ca {
+    /// The root's key, every chain checked up to it.
+    pub root: libp2p::identity::PublicKey,
+    /// The most a certificate gets here.
+    pub most: Option<Role>,
+    /// This node's tags: a certificate for other tags is not for it.
+    pub tags: Vec<String>,
+    /// This node's own chain, presented to the peers it reaches.
+    pub chain: Vec<crate::cert::Cert>,
+    /// How long a peer that is not in mesh.toml has to present its chain.
+    pub wait: std::time::Duration,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CaFile {
+    root: String,
+    #[serde(default = "viewer")]
+    most: String,
+    #[serde(default)]
+    tags: Vec<String>,
+    chain: Option<String>,
+    #[serde(default = "ten")]
+    wait: u64,
+}
+
+const fn ten() -> u64 {
+    10
+}
+
+impl CaFile {
+    fn read(self) -> Result<Ca, String> {
+        let most = match self.most.as_str() {
+            "none" => None,
+            most => Some(
+                most.parse::<Role>()
+                    .map_err(|err| format!("ca.most: {err}"))?,
+            ),
+        };
+        let chain = match &self.chain {
+            Some(path) => {
+                let path = expand(path);
+                let text = std::fs::read_to_string(&path)
+                    .map_err(|err| format!("ca.chain {}: {err}", path.display()))?;
+                crate::cert::chain_from_text(&text)?
+            }
+            None => Vec::new(),
+        };
+        Ok(Ca {
+            root: crate::cert::key_from_text(&self.root)
+                .map_err(|err| format!("ca.root: {err}"))?,
+            most,
+            tags: self.tags,
+            chain,
+            wait: std::time::Duration::from_secs(self.wait.max(1)),
+        })
+    }
 }
 
 /// A peer it allows.
@@ -73,6 +136,8 @@ pub struct Peer {
     pub publish: Vec<String>,
     /// Its tags: the tree groups peers by the first.
     pub tags: Vec<String>,
+    /// Admitted by a certificate: when it ends (seconds since the epoch).
+    pub until: Option<u64>,
 }
 
 /// `mesh.toml` as written.
@@ -96,6 +161,7 @@ struct File {
     subscribe: Vec<String>,
     #[serde(default)]
     share: Vec<String>,
+    ca: Option<CaFile>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -272,6 +338,7 @@ impl Config {
                     typing,
                     publish: peer.publish,
                     tags: peer.tags,
+                    until: None,
                 },
             );
         }
@@ -296,6 +363,7 @@ impl Config {
             pnet,
             subscribe: file.subscribe,
             share: file.share,
+            ca: file.ca.map(CaFile::read).transpose()?,
             bootstrap: named("bootstrap", &file.bootstrap)?,
             relays: named("relays", &file.relays)?,
             relay: file.relay,

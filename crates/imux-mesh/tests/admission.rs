@@ -1,0 +1,287 @@
+//! Admission by certificate (`docs/pki.md`, step 2): a node that lists
+//! no peers lets in those whose chain checks out up to its root, with
+//! what their certificates grant, and closes on the rest: a chain for
+//! another key, an expired one, one for other nodes' tags, none at all.
+#![expect(
+    clippy::unwrap_used,
+    clippy::too_many_lines,
+    reason = "tests: one scenario"
+)]
+
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use imux_kernel::Role;
+use imux_mesh::cert::{self, Cert, Kind};
+use imux_mesh::{Ask, Audit, Config, Here, Local, Node, Started};
+use libp2p::identity::Keypair;
+use serde_json::{Value, json};
+use tokio::sync::{mpsc, oneshot};
+
+const DAY: u64 = 86_400;
+
+fn now() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs()
+}
+
+/// The fleet: a root and a CA (P-256, as on `YubiKeys`), and where chains go.
+struct Fleet {
+    root: Keypair,
+    ca: Keypair,
+    ca_cert: Cert,
+    dir: PathBuf,
+}
+
+impl Fleet {
+    fn new() -> Self {
+        let dir = std::env::temp_dir().join(format!("imux-mesh-admission-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let (root, ca) = (Keypair::generate_ecdsa(), Keypair::generate_ecdsa());
+        let ca_cert = Cert::sign(
+            &cert::body(Kind::Ca, "fleet", &ca.public(), "admin", now(), 365),
+            &root,
+        )
+        .unwrap();
+        Self {
+            root,
+            ca,
+            ca_cert,
+            dir,
+        }
+    }
+
+    /// A chain file: `certs`, then the CA's.
+    fn chain(&self, file: &str, certs: &[Cert]) -> PathBuf {
+        let path = self.dir.join(file);
+        let text: String = certs
+            .iter()
+            .chain([&self.ca_cert])
+            .map(|cert| cert.to_text() + "\n")
+            .collect();
+        std::fs::write(&path, text).unwrap();
+        path
+    }
+
+    /// A node's certificate for `key`.
+    fn node(&self, name: &str, key: &Keypair, role: &str, tags: &[&str]) -> Cert {
+        let mut body = cert::body(Kind::Node, name, &key.public(), role, now(), 90);
+        body.tags = tags.iter().map(|tag| (*tag).to_owned()).collect();
+        Cert::sign(&body, &self.ca).unwrap()
+    }
+
+    /// `[ca]`, for a node of `tags` presenting `chain`.
+    fn section(&self, chain: Option<&Path>, tags: &[&str]) -> String {
+        format!(
+            "[ca]\nroot = \"{}\"\nmost = \"operator\"\nwait = 1\ntags = {:?}\n{}",
+            cert::key_to_text(&self.root.public()),
+            tags,
+            chain
+                .map(|chain| format!("chain = \"{}\"\n", chain.display()))
+                .unwrap_or_default()
+        )
+    }
+}
+
+type Heard = Arc<Mutex<Vec<Value>>>;
+
+/// A node of `config`, its session answering with the caller's role and
+/// refusing pane.open below operator.
+async fn node(config: &str, key: Keypair) -> (Started, Heard) {
+    let (local, mut asked) = mpsc::channel(256);
+    let heard: Heard = Arc::default();
+    let kept = Arc::clone(&heard);
+    tokio::spawn(async move {
+        while let Some(asked) = asked.recv().await {
+            match asked {
+                Local::Call {
+                    method,
+                    role,
+                    reply,
+                    ..
+                } => {
+                    let _ = reply.send(if method == "pane.open" && role < Role::Operator {
+                        Err("pane.open needs the operator role".into())
+                    } else {
+                        Ok(json!({ "role": role.name(), "pane": 9 }))
+                    });
+                }
+                Local::Audited(entry) => kept.lock().unwrap().push(entry),
+                _ => {}
+            }
+        }
+    });
+    let here = Here {
+        session: "main".into(),
+        imux: None,
+        state: None,
+    };
+    let started = Node::start(
+        Config::parse(config).unwrap(),
+        key,
+        here,
+        local,
+        Audit::open(None).unwrap(),
+    )
+    .await
+    .unwrap();
+    (started, heard)
+}
+
+async fn call(node: &Started, method: &str, params: Value) -> Result<Value, String> {
+    let (reply, answer) = oneshot::channel();
+    let ask = Ask::Call {
+        node: "home".into(),
+        method: method.into(),
+        params,
+        role: None,
+        reply,
+    };
+    node.asks.send(ask).await.unwrap();
+    answer.await.unwrap()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn certificates_admit_their_peers_and_nothing_else() {
+    let fleet = Fleet::new();
+    let home_key = Keypair::generate_ed25519();
+    let home_chain = fleet.chain(
+        "home.chain",
+        &[fleet.node("home", &home_key, "none", &["web"])],
+    );
+    let (home, heard) = node(
+        &format!(
+            "listen = [\"/ip4/127.0.0.1/udp/0/quic-v1\"]\n{}",
+            fleet.section(Some(&home_chain), &["web"])
+        ),
+        home_key,
+    )
+    .await;
+    // A caller lists home (to reach it) and presents `chain`.
+    let to_home = |chain: Option<&Path>| {
+        format!(
+            "{}[peer.home]\nid = \"{}\"\naddr = [\"{}\"]\nrole = \"none\"\n",
+            fleet.section(chain, &[]),
+            home.id,
+            home.listening[0]
+        )
+    };
+
+    // A node certified for web: in, as its certificate says.
+    let web_a = Keypair::generate_ed25519();
+    let a_chain = fleet.chain("a.chain", &[fleet.node("a", &web_a, "operator", &["web"])]);
+    let (a_node, _) = node(&to_home(Some(&a_chain)), web_a).await;
+    assert_eq!(
+        call(&a_node, "pane.type", json!({"pane": 1, "text": "x"}))
+            .await
+            .unwrap()["role"],
+        "operator"
+    );
+
+    // A person, from their laptop: an admin by their session's asking,
+    // an operator by their certificate, narrowed to make; named alice.
+    let (alice, laptop) = (Keypair::generate_ecdsa(), Keypair::generate_ed25519());
+    let mut user = cert::body(Kind::User, "alice", &alice.public(), "admin", now(), 365);
+    user.open = vec!["make".into()];
+    let user_cert = Cert::sign(&user, &fleet.ca).unwrap();
+    let session = Cert::sign(
+        &cert::body(
+            Kind::Session,
+            "alice@laptop",
+            &laptop.public(),
+            "admin",
+            now(),
+            1,
+        ),
+        &alice,
+    )
+    .unwrap();
+    let alice_chain = fleet.chain("alice.chain", &[session, user_cert]);
+    let (alice_node, _) = node(&to_home(Some(&alice_chain)), laptop).await;
+    assert_eq!(
+        call(&alice_node, "pane.list", json!({})).await.unwrap()["role"],
+        "viewer",
+        "narrowed: anything else as a viewer"
+    );
+    assert!(
+        call(&alice_node, "pane.open", json!({"command": ["sh"]}))
+            .await
+            .unwrap_err()
+            .contains("only make")
+    );
+    assert_eq!(
+        call(&alice_node, "pane.open", json!({"command": ["make"]}))
+            .await
+            .unwrap()["role"],
+        "operator",
+        "capped by most"
+    );
+
+    // Another's chain, an expired one, one for db nodes: refused.
+    let thief = Keypair::generate_ed25519();
+    let (b_node, _) = node(&to_home(Some(&a_chain)), thief).await;
+    assert!(call(&b_node, "pane.list", json!({})).await.is_err());
+    let stale = Keypair::generate_ed25519();
+    let mut old = cert::body(
+        Kind::Node,
+        "c",
+        &stale.public(),
+        "operator",
+        now() - 10 * DAY,
+        1,
+    );
+    old.not_after = now() - DAY;
+    let c_chain = fleet.chain("c.chain", &[Cert::sign(&old, &fleet.ca).unwrap()]);
+    let (c_node, _) = node(&to_home(Some(&c_chain)), stale).await;
+    assert!(call(&c_node, "pane.list", json!({})).await.is_err());
+    let db = Keypair::generate_ed25519();
+    let d_chain = fleet.chain("d.chain", &[fleet.node("d", &db, "operator", &["db"])]);
+    let (d_node, _) = node(&to_home(Some(&d_chain)), db).await;
+    assert!(call(&d_node, "pane.list", json!({})).await.is_err());
+    // A CA of its own making.
+    let counterfeiter = Keypair::generate_ed25519();
+    let impostor = Keypair::generate_ecdsa();
+    let forged = Cert::sign(
+        &cert::body(Kind::Node, "e", &counterfeiter.public(), "admin", now(), 90),
+        &impostor,
+    )
+    .unwrap();
+    let e_chain = fleet.chain("e.chain", &[forged]);
+    let (e_node, _) = node(&to_home(Some(&e_chain)), counterfeiter).await;
+    assert!(call(&e_node, "pane.list", json!({})).await.is_err());
+
+    // No chain at all: its calls refused, and it is closed in time.
+    let stranger = Keypair::generate_ed25519();
+    let (f_node, _) = node(&to_home(None), stranger).await;
+    assert!(
+        call(&f_node, "pane.list", json!({}))
+            .await
+            .unwrap_err()
+            .contains("not allowed")
+    );
+    tokio::time::sleep(Duration::from_millis(2500)).await;
+
+    let audit = heard.lock().unwrap().clone();
+    let said = |status: &str| {
+        audit
+            .iter()
+            .filter(|entry| {
+                entry["status"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .contains(status)
+            })
+            .count()
+    };
+    assert_eq!(said("ok: certificate"), 2, "a and alice: {audit:#?}");
+    assert!(said("another key") >= 1, "{audit:#?}");
+    assert!(said("not valid now") >= 1, "{audit:#?}");
+    assert!(said("not for this node's tags") >= 1, "{audit:#?}");
+    assert!(said("not signed") >= 1, "{audit:#?}");
+    assert!(said("no certificate in time") >= 1, "{audit:#?}");
+    let _ = std::fs::remove_dir_all(&fleet.dir);
+}

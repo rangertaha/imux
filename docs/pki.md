@@ -1,7 +1,8 @@
 # The fleet's PKI: design
 
-Status: step 1 of the build order below is built (`imux-mesh ca`,
-`imux-mesh cert`, `crates/imux-mesh/src/cert.rs`); the rest is design. Today each node lists the peers it allows
+Status: steps 1 and 2 of the build order below are built
+(`imux-mesh ca`, `imux-mesh cert`, admission by `[ca]`), and people's
+session certificates are checked (step 3's half); the rest is design. Today each node lists the peers it allows
 in `mesh.toml`, by peer ID ([the mesh](mesh.md)). That stays, for
 development and small fleets. For hundreds of nodes and many people it
 does not scale, and a node's key is a file that can be copied. The PKI
@@ -72,7 +73,9 @@ root = "p256:BASE64…"     # or ed25519:…; the root's public key
 most = "operator"         # the most any certificate gets here
 ```
 
-a peer not on the allow list may connect. Then:
+(`tags`: this node's own; `chain`: its own chain, presented to the
+peers it calls; `wait`: seconds a stranger has, default 10), a peer not
+on the allow list may connect. Then:
 
 - It must present a chain on `/imux/mesh/cert/0` within 10 s, or its
   connection is closed.
@@ -122,7 +125,13 @@ development and CI.
    0600); a node's key may be given as its peer ID (an Ed25519 one holds
    the key).
 2. Admission by certificate: the `cert` protocol, the guard built from
-   chains, the audit naming certificates. Tests with a hostile peer:
+   chains, the audit naming certificates. **Built**: chains travel as
+   `mesh.cert` on the call protocol, a node presenting its own before its
+   first call to a peer (and taking the peer's back, both ways); a peer
+   that checks out is added to the node's peers under its certificate's
+   name (`alice@xxxxxx` when the name is taken by another key) until its
+   certificate ends; the allow list is off with `[ca]`, a peer not proven
+   within `wait` seconds closed. Tests with a hostile peer:
    - no chain, or a chain for another key;
    - an expired chain, or a revoked one;
    - a session certificate past its user's.
