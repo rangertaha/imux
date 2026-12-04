@@ -979,6 +979,24 @@ fn color(color: vt100::Color) -> Color {
     }
 }
 
+/// Draws `screen` into `area` of `buf`.
+pub(crate) fn draw_screen(screen: &vt100::Screen, area: Rect, buf: &mut Buffer) {
+    for row in 0..area.height {
+        for col in 0..area.width {
+            let Some(cell) = screen.cell(row, col) else {
+                continue;
+            };
+            if cell.is_wide_continuation() {
+                continue;
+            }
+            let at = &mut buf[(area.x + col, area.y + row)];
+            at.set_style(style(cell));
+            let contents = cell.contents();
+            at.set_symbol(if contents.is_empty() { " " } else { contents });
+        }
+    }
+}
+
 /// A cell's look.
 fn style(cell: &vt100::Cell) -> Style {
     let mut modifier = Modifier::empty();
@@ -1060,20 +1078,7 @@ impl Component for Terminal {
             parser.callbacks_mut().bell = false;
         }
         let screen = parser.screen();
-        for row in 0..area.height {
-            for col in 0..area.width {
-                let Some(cell) = screen.cell(row, col) else {
-                    continue;
-                };
-                if cell.is_wide_continuation() {
-                    continue;
-                }
-                let at = &mut buf[(area.x + col, area.y + row)];
-                at.set_style(style(cell));
-                let contents = cell.contents();
-                at.set_symbol(if contents.is_empty() { " " } else { contents });
-            }
-        }
+        draw_screen(screen, area, buf);
         self.cursor = None;
         let kept = screen.scrollback_len();
         if self.scrolling {

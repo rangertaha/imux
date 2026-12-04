@@ -9,6 +9,7 @@ mod api;
 mod caps;
 mod client;
 mod copy;
+mod feed;
 mod find;
 mod host;
 mod keys;
@@ -698,6 +699,7 @@ fn open(
             name: None,
             split: false,
             gate: false,
+            kind: None,
         },
     )?;
     println!("{}", opened["pane"]);

@@ -17,6 +17,7 @@ contract an extension is written to: **v0** (it may change until imux
 * [Roles](#roles)
 * [The host API](#the-host-api)
 * [Streams](#streams)
+* [Feed panes](#feed-panes)
 
 ## Joining a session
 
@@ -111,7 +112,7 @@ a shell.
 | `pane.streams` | viewer | `{"pane"?}` | `{"pane", "terminal", "open": [{"stream", "readers"}]}` | a terminal's number and the streams being read |
 | `pane.type` | operator | `{"pane"?, "text"}` | `{"pane"}` | types text into a pane's program |
 | `pane.keys` | operator | `{"pane"?, "keys": ["Ctrl+c", "Return"]}` | `{"pane"}` | presses keys in a pane's program, by name |
-| `pane.open` | operator | `{"command"?, "cwd"?, "env"?, "name"?, "hold"?, "split"?, "gate"?, "beside"?}` | `{"pane"}` | opens a terminal beside the focused pane (or `beside`) |
+| `pane.open` | operator | `{"kind"?, "command"?, "cwd"?, "env"?, "name"?, "hold"?, "split"?, "gate"?, "beside"?}` | `{"pane"}` | opens a pane beside the focused one (or `beside`): a terminal, or a `feed` pane an extension draws |
 | `pane.popup` | operator | `{"command"?, "cwd"?}` | `{"pane"}` | opens a terminal floating over the tiling |
 | `pane.focus` | operator | `{"pane"}` | `{"pane"}` | focuses a pane, showing its workspace |
 | `pane.close` | operator | `{"pane"}` | `{"pane"}` | closes a pane, ending its program |
@@ -130,6 +131,7 @@ a shell.
 | `pane.closed` | `{"pane"}` | a pane closed |
 | `pane.focused` | `{"pane", "title"}` | the focus moved |
 | `pane.title` | `{"pane", "title"}` | a pane's title changed |
+| `pane.key` | `{"pane", "key"}` | a key was pressed in a feed pane |
 | `pane.exited` | `{"pane", "terminal", "program", "code", "title"}` | a terminal's program ended, with its exit code |
 <!-- api:end -->
 
@@ -167,3 +169,26 @@ NAME` connects one from a shell.
 A pipeline connects its readers before its producers start: open the
 panes with `gate` (and `split` for stdout and stderr apart), connect,
 wait until `pane.streams` shows the gates read, then write to each gate.
+
+## Feed panes
+
+An extension draws a pane of its own with a **feed pane**:
+
+```console
+$ imux call pane.open '{"kind":"feed","name":"dashboard"}'
+{"pane":4}
+$ printf '\033[1mBUILD OK\033[0m\r\n' | imux stream --send -p 4 feed
+$ imux stream -p 4 events
+{"event":"key","key":"j"}
+{"event":"mouse","kind":"down","col":3,"row":1}
+{"event":"resize","cols":80,"rows":20}
+```
+
+What is written to its `feed` stream is drawn as a terminal draws its
+program's output (text, colours, cursor movement, `\033[2J` to clear);
+the keys pressed in it, its mouse and its size come back on its `events`
+stream, and keys also as the kernel's `pane.key` event. Its size at any
+time is in `pane.list` (`status.rows`, `status.cols`). It closes with
+`pane.close`; its streams end with it. One contract for every kind of pane
+an extension may want: a dashboard, an agent's view, a fleet's tree.
+

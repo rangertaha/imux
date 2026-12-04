@@ -136,6 +136,10 @@ impl Components for Parts {
         name: &str,
         saved: Option<&serde_json::Value>,
     ) -> Option<Box<dyn Component>> {
+        if name == crate::feed::NAME {
+            let named = saved.and_then(|saved| saved["name"].as_str());
+            return Some(Box::new(crate::feed::Feed::new(named, &self.shell)));
+        }
         if name != term::NAME {
             let pane = script::ScriptPane::new(name)?;
             script::emit("pane-open", name);
@@ -867,6 +871,7 @@ impl Session {
                 name,
                 split,
                 gate,
+                kind,
             } => {
                 let spawn = Spawn {
                     command,
@@ -882,10 +887,18 @@ impl Session {
                 if let Some(id) = beside.and_then(|beside| self.pane(Some(beside)).ok()) {
                     self.manager.focus_pane(id);
                 }
-                let id = self
-                    .manager
-                    .open_saved(term::NAME, &spawn.to_saved())
-                    .ok_or_else(|| "the terminal did not open".to_owned())?;
+                let opened = match kind.as_deref() {
+                    None | Some("terminal") => {
+                        self.manager.open_saved(term::NAME, &spawn.to_saved())
+                    }
+                    Some(crate::feed::NAME) => self
+                        .manager
+                        .open_saved(crate::feed::NAME, &json!({ "name": spawn.name })),
+                    Some(other) => {
+                        return Err(format!("no kind of pane {other}: terminal or feed"));
+                    }
+                };
+                let id = opened.ok_or_else(|| "the pane did not open".to_owned())?;
                 Ok(json!({ "pane": id.get() }))
             }
             Control::Focus { pane } => {
@@ -1128,6 +1141,12 @@ impl Session {
                     line,
                     ..
                 } => script::output(&pattern, &line, &program),
+                TermEvent::Key { pane, key } => {
+                    if self.kernel.heard("pane.key") {
+                        self.kernel
+                            .publish("pane.key", serde_json::json!({ "pane": pane, "key": key }));
+                    }
+                }
                 TermEvent::Exited { id, program, code } => {
                     script::emit("pane-exit", &program);
                     if self.kernel.heard("pane.exited") {
@@ -1419,7 +1438,8 @@ fn connect_stream(
             Ok(n) => n,
         };
         match name {
-            crate::streams::INPUT => {
+            // A feed pane's screen is what its input draws.
+            crate::streams::INPUT | "feed" => {
                 if !streams.input(terminal, &buf[..n]) {
                     break;
                 }

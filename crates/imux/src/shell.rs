@@ -22,6 +22,13 @@ pub(crate) enum TermEvent {
         line: String,
     },
     /// Pane `id`'s program ended.
+    /// A key was pressed in feed pane `pane`.
+    Key {
+        /// The pane, by its number.
+        pane: u32,
+        /// The key, by name.
+        key: String,
+    },
     Exited {
         /// The pane.
         id: u64,

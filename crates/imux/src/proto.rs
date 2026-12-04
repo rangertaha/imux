@@ -121,6 +121,10 @@ pub(crate) enum Control {
         /// It starts once its `gate` stream is written to.
         #[serde(default)]
         gate: bool,
+        /// What kind of pane: `terminal` (the default) or `feed`, drawn
+        /// by whoever writes to its `feed` stream.
+        #[serde(default)]
+        kind: Option<String>,
     },
     /// Puts the focus on a pane, showing its workspace.
     Focus {

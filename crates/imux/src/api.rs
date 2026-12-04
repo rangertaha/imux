@@ -93,9 +93,9 @@ pub(crate) const METHODS: &[Method] = &[
     method(
         "pane.open",
         Operator,
-        r#"{"command"?, "cwd"?, "env"?, "name"?, "hold"?, "split"?, "gate"?, "beside"?}"#,
+        r#"{"kind"?, "command"?, "cwd"?, "env"?, "name"?, "hold"?, "split"?, "gate"?, "beside"?}"#,
         r#"{"pane"}"#,
-        "opens a terminal beside the focused pane (or `beside`)",
+        "opens a pane beside the focused one (or `beside`): a terminal, or a `feed` pane an extension draws",
     ),
     method(
         "pane.popup",
@@ -191,6 +191,11 @@ pub(crate) const EVENTS: &[Event] = &[
         topic: "pane.title",
         data: r#"{"pane", "title"}"#,
         about: "a pane's title changed",
+    },
+    Event {
+        topic: "pane.key",
+        data: r#"{"pane", "key"}"#,
+        about: "a key was pressed in a feed pane",
     },
     Event {
         topic: "pane.exited",

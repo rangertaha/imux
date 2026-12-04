@@ -233,3 +233,58 @@ fn contract_a_service_is_welcomed_and_calls_the_host() {
     let api = session.imux(&["call", "--list"]);
     assert!(String::from_utf8_lossy(&api.stdout).contains("pane.read"));
 }
+
+#[test]
+fn contract_a_feed_pane_shows_what_is_written_to_it() {
+    let session = Session::start("feed");
+    let opened = session.call("pane.open", r#"{"kind":"feed","name":"dashboard"}"#);
+    let pane = opened["pane"].as_u64().unwrap();
+    let mut feed = session
+        .command(&[
+            "stream",
+            "--send",
+            "-t",
+            "feed",
+            "-p",
+            &pane.to_string(),
+            "feed",
+        ])
+        .stdin(Stdio::piped())
+        .spawn()
+        .unwrap();
+    {
+        use std::io::Write as _;
+        feed.stdin
+            .take()
+            .unwrap()
+            .write_all(b"\x1b[1mBUILD OK\x1b[0m\r\nsecond line")
+            .unwrap();
+    }
+    assert!(feed.wait().unwrap().success());
+    wait_for("the feed drawn", || {
+        let shown = session.call("pane.read", &format!(r#"{{"pane":{pane}}}"#));
+        let text = shown["text"].as_str().unwrap_or_default();
+        text.starts_with("BUILD OK\n") && text.contains("second line")
+    });
+    let listed = session.call("pane.list", "{}");
+    let status = &listed
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|listed| listed["pane"].as_u64() == Some(pane))
+        .unwrap()["status"];
+    assert_eq!(status["kind"], "feed");
+    assert!(
+        status["cols"].as_u64().unwrap_or(0) > 0,
+        "its size, for the extension"
+    );
+    assert_eq!(
+        listed
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|listed| listed["pane"].as_u64() == Some(pane))
+            .unwrap()["title"],
+        "dashboard"
+    );
+}
