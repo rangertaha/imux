@@ -2,7 +2,7 @@
 source: crates/ctm/tests/it/screen.rs
 expression: terminal.backend()
 ---
-"MENU  1  -- COMMAND -- ws 1 split h › Table 2                           panes 2 "
+" 1  -- COMMAND -- ws 1 split h › Table 2                           panes 2 MENU "
 " Table ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┯MENU Table ━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓"
 "Table 1                                │Table 2                                ┃"
 "                    ┌ Settings · [Node]  Colours · containe┐                   ┃"

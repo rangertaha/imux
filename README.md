@@ -144,7 +144,9 @@ focus; a line of output floats its pane in the middle of the screen, in
 copy mode on that line, highlighted (Escape puts it back in the tiling); a
 command from the history is typed into the focused terminal.
 
-The `MENU` menu (`Alt+Shift+m`, or a click on the active pane's `MENU`) has a
+The `MENU` at the bar's right end opens the workspace menu: the
+workspaces, and MODES, the binding modes to enter (MOVE, RESIZE, the
+config's own). The `MENU` menu (`Alt+Shift+m`, or a click on the active pane's `MENU`) has a
 SESSION entry: Detach, and Kill session, which ends every program in it
 (as `imux kill -t NAME` does from outside).
 

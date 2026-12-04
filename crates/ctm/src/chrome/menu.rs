@@ -101,7 +101,7 @@ pub(crate) struct Menu {
     open: Vec<usize>,
     /// Where each item was drawn, by its path: what a click chooses.
     drawn: Vec<(Rect, Vec<usize>)>,
-    /// The workspace menu: laid out from the main bar's left end, its
+    /// The workspace menu: laid out to the main bar's right end, its
     /// drop-down below it (above, the bar at the foot).
     corner: bool,
 }
@@ -154,9 +154,32 @@ impl Menu {
             list.push(run("Load layout", load));
         }
         list.push(run("Map", Command::Map));
+        // The session's binding modes (MOVE, RESIZE, the config's own and
+        // extensions'): each to enter, the one on marked.
+        let on = manager.mode();
+        let modes: Vec<Item> = manager
+            .config()
+            .modes
+            .keys()
+            .map(|name| {
+                let word = if name == crate::config::DEFAULT_MODE {
+                    "NORMAL".to_owned()
+                } else {
+                    name.to_uppercase()
+                };
+                if name == on {
+                    Item::new(&format!("● {word}"), String::new(), Does::Here)
+                } else {
+                    run(&format!("  {word}"), Command::Mode(name.clone()))
+                }
+            })
+            .collect();
         Self {
             pane: None,
-            items: vec![Item::new("WORKSPACES", String::new(), Does::Open(list))],
+            items: vec![
+                Item::new("WORKSPACES", String::new(), Does::Open(list)),
+                Item::new("MODES", String::new(), Does::Open(modes)),
+            ],
             open: vec![0, 0],
             drawn: Vec::new(),
             corner: true,
@@ -510,9 +533,10 @@ impl<A: App> Overlay<A> for Menu {
             .collect();
         let total: u16 = labels.iter().map(|label| cells(width(label))).sum();
         // The bar: rightward from the `MENU` it opened from, on the pane's
-        // top line or at the main bar's left end.
+        // top line; or ending at the main bar's right end, where its own
+        // `MENU` is.
         let (y, right) = if self.corner {
-            (screen.bar.y, screen.bar.x + total + 3)
+            (screen.bar.y, screen.bar.x + screen.bar.width + 1)
         } else {
             (
                 inside.y.saturating_sub(1).max(tiling.y),
@@ -572,7 +596,14 @@ impl<A: App> Overlay<A> for Menu {
                         .iter()
                         .find(|(_, path)| path.as_slice() == [self.open[0]])
                         .map_or(start, |(area, _)| area.x);
-                    let x = under.min((right + 1).saturating_sub(wide)).max(inside.x);
+                    // Within the screen: the bar's menu, at its right end,
+                    // drops its list leftward as far as it needs.
+                    let limit = if self.corner {
+                        screen.bar.x + screen.bar.width
+                    } else {
+                        right + 1
+                    };
+                    let x = under.min(limit.saturating_sub(wide)).max(inside.x);
                     let top = if up { y.saturating_sub(high) } else { y + 1 };
                     Rect::new(x, top, wide, high)
                 }

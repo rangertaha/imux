@@ -29,14 +29,6 @@ pub(crate) fn draw<A: App>(
     let mut spans: Vec<Span<'_>> = Vec::new();
     let mut chips = Vec::new();
     let mut x = area.x;
-    // The workspace menu's `MENU`, before the workspaces.
-    let mark = Rect::new(x, area.y, 5, 1).intersection(area);
-    chips.push((mark, Target::WorkspaceMenu));
-    spans.push(Span::styled(
-        "MENU ",
-        theme.on_bar().add_modifier(Modifier::BOLD),
-    ));
-    x = x.saturating_add(mark.width);
     for (n, ws) in tree.workspaces() {
         let name = chip_name(manager, n, &ws.name);
         let style = if n == tree.current() {
@@ -77,10 +69,16 @@ pub(crate) fn draw<A: App>(
         tree.panes().len(),
         if status.is_empty() { "" } else { "  " }
     );
-    let right = fit(&right, usize::from(area.width));
-    let room = area.width.saturating_sub(cells(width(&right)) + 1);
+    // The workspace menu's `MENU`, at the right end, after the rest.
+    let mark = "MENU ";
+    let mark_wide = cells(width(mark)).min(area.width);
+    let right = fit(&right, usize::from(area.width.saturating_sub(mark_wide)));
+    let room = area
+        .width
+        .saturating_sub(cells(width(&right)) + mark_wide + 1);
     crate::text::put_line(buf, area.x, area.y, &Line::from(spans), room);
-    let right_at = area.x + area.width.saturating_sub(cells(width(&right)));
+    let mark_at = area.x + area.width - mark_wide;
+    let right_at = mark_at.saturating_sub(cells(width(&right)));
     crate::text::put(
         buf,
         right_at,
@@ -89,10 +87,22 @@ pub(crate) fn draw<A: App>(
         usize::from(area.width),
         theme.on_bar(),
     );
+    crate::text::put(
+        buf,
+        mark_at,
+        area.y,
+        mark,
+        usize::from(mark_wide),
+        theme.on_bar().add_modifier(Modifier::BOLD),
+    );
     // Drawn over the chips' end, and so hit before them.
     chips.push((
         Rect::new(right_at, area.y, cells(width(&right)), 1).intersection(area),
         Target::Nothing,
+    ));
+    chips.push((
+        Rect::new(mark_at, area.y, mark_wide, 1).intersection(area),
+        Target::WorkspaceMenu,
     ));
     chips
 }

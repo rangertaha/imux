@@ -2,7 +2,7 @@
 source: crates/ctm/tests/it/screen.rs
 expression: terminal.backend()
 ---
-"MENU  1  2:mail  -- COMMAND -- ws 2 split h › Table 4                   panes 4 "
+" 1  2:mail  -- COMMAND -- ws 2 split h › Table 4                   panes 4 MENU "
 "MENU Table ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓"
 "Table 4                                                                        ┃"
 "  ┌ Map · every workspace ───────────────────────────────────────────────────┐ ┃"

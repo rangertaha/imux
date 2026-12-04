@@ -164,16 +164,16 @@ fn a_click_on_the_bar_s_right_end_is_on_no_workspace() {
         "$mod+Return $mod+2 $mod+Return $mod+3 $mod+Return $mod+1",
     );
     m.set_status("12:34");
-    // After the bar's `MENU `, three chips of 24 cells would run to
-    // column 77; the right end, `panes 3  12:34 `, is drawn over the last
-    // of them from column 65.
-    click(&mut m, 68, 0);
+    // Three chips of 24 cells would run to column 72; the right end,
+    // `panes 3  12:34 MENU `, is drawn over the last of them from column
+    // 60.
+    click(&mut m, 64, 0);
     assert_eq!(
         m.tree().current(),
         1,
         "the clock is nothing to click, though the third chip would reach it"
     );
-    click(&mut m, 53, 0);
+    click(&mut m, 52, 0);
     assert_eq!(m.tree().current(), 3, "the third chip, where it is drawn");
 }
 
@@ -203,8 +203,8 @@ fn a_command_the_wheel_asks_for_is_a_step_of_its_own() {
 fn a_click_on_the_bar_goes_to_that_workspace_and_a_click_off_an_overlay_closes_it() {
     let mut m = manager();
     press(&mut m, "$mod+Return $mod+2 $mod+Return $mod+1");
-    // After the workspace menu's `::: `: the chips.
-    click(&mut m, 8, 0);
+    // The chips, from the bar's left end: ` 1 `, then ` 2 `.
+    click(&mut m, 4, 0);
     assert_eq!(m.tree().current(), 2, "the second chip on the bar");
     assert_eq!(m.model().commands.at.as_deref(), Some("workspace 2"));
     press(&mut m, "$mod+d");
@@ -242,7 +242,8 @@ fn a_click_on_a_vertical_tab_shows_it_and_the_wheel_steps_them() {
 fn the_bar_s_mark_opens_the_workspace_menu_and_it_goes_to_one() {
     let mut m = manager();
     press(&mut m, "$mod+Return $mod+2 $mod+Return");
-    click(&mut m, 0, 0);
+    // The bar's MENU, at its right end.
+    click(&mut m, 77, 0);
     assert!(m.overlay_open(), "the workspace menu");
     let shown = crate::support::screen(&mut m, 80, 24);
     for item in ["● 2", "  1", "New", "Rename", "Close", "Save layout", "Map"] {
@@ -306,4 +307,23 @@ fn a_pane_is_renamed_from_its_menu() {
         "its title: {shown}"
     );
     assert!(!m.overlay_open(), "the command line closed");
+}
+
+#[test]
+fn the_bar_s_menu_lists_the_binding_modes_and_enters_one() {
+    let mut m = manager();
+    press(&mut m, "$mod+Return");
+    let _ = crate::support::screen(&mut m, 80, 24);
+    // The bar's MENU, at its right end.
+    click(&mut m, 77, 0);
+    let shown = crate::support::screen(&mut m, 80, 24);
+    let (x, y) = find(&shown, "MODES");
+    click(&mut m, x + 1, y);
+    let shown = crate::support::screen(&mut m, 80, 24);
+    for mode in ["● NORMAL", "MOVE", "RESIZE"] {
+        assert!(shown.contains(mode), "{mode}: {shown}");
+    }
+    let (x, y) = find(&shown, "RESIZE");
+    click(&mut m, x + 1, y);
+    assert_eq!(m.mode(), "resize");
 }

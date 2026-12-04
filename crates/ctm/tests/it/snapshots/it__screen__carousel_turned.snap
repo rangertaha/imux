@@ -2,7 +2,7 @@
 source: crates/ctm/tests/it/screen.rs
 expression: terminal.backend()
 ---
-"MENU  1  -- NORMAL -- ws 1 carousel › Table 4                           panes 4 "
+" 1  -- NORMAL -- ws 1 carousel › Table 4                           panes 4 MENU "
 " ‹ Table MENU Table ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓"
 " ‹ Table Table 4                                                               ┃"
 " ‹ Table                                                                       ┃"

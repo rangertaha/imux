@@ -121,7 +121,7 @@ pub(crate) enum Target {
     Pane(PaneId),
     /// The `MENU` on a pane's top-left corner: its menu.
     Menu(PaneId),
-    /// The `MENU` at the bar's left: the workspace menu.
+    /// The `MENU` at the bar's right end: the workspace menu.
     WorkspaceMenu,
     /// Something drawn that takes no click: the bar's right end.
     Nothing,
