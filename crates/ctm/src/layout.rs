@@ -29,6 +29,11 @@ pub(crate) struct Screen {
 }
 
 impl Screen {
+    /// The whole screen: the bar, the tiling and the command line.
+    pub(crate) fn whole(&self) -> Rect {
+        self.bar.union(self.tiling).union(self.line)
+    }
+
     /// The parts of `area`, the bar where the config puts it.
     pub(crate) fn of(area: Rect, bar: BarPosition) -> Self {
         let row = |y: u16, height: u16| Rect::new(area.x, y, area.width, height.min(area.height));
@@ -732,6 +737,24 @@ fn cells_of(share: f32) -> u16 {
 /// The box in the middle of `area` with a tenth of the height clear
 /// above and below it and a quarter of the width at either side: where
 /// help and settings go. At least one cell.
+/// A floating pane's place in `area` (the whole screen): four fifths of
+/// it, centred, at most 120 columns wide and never less than what fits.
+pub(crate) fn floating(area: Rect) -> Rect {
+    let width = (area.width * 4 / 5)
+        .max(area.width.min(60))
+        .min(120)
+        .min(area.width);
+    let height = (area.height * 4 / 5)
+        .max(area.height.min(12))
+        .min(area.height);
+    Rect::new(
+        area.x + (area.width - width) / 2,
+        area.y + (area.height - height) / 2,
+        width,
+        height,
+    )
+}
+
 pub(crate) fn centred(area: Rect) -> Rect {
     let margin_x = area.width / 4;
     let margin_y = area.height / 10;

@@ -247,9 +247,9 @@ impl<A: App> Overlay<A> for Chooser<A> {
             return Some(self.draw_dropdown(cell, screen, theme, buf));
         }
         let several = self.source.several();
-        let rows: Vec<Row> = self
-            .rows()
-            .into_iter()
+        let choices = self.rows();
+        let rows: Vec<Row> = choices
+            .iter()
             .map(|choice| {
                 let tick = if !several {
                     ""
@@ -258,30 +258,71 @@ impl<A: App> Overlay<A> for Chooser<A> {
                 } else {
                     "[ ] "
                 };
-                Row::new(format!("{tick}{}", choice.label), choice.note)
+                Row::new(format!("{tick}{}", choice.label), choice.note.clone())
             })
             .collect();
         self.on = self.on.min(rows.len().saturating_sub(1));
-        let area = layout::centred(screen.tiling);
-        let hint = if several {
-            "type to find · Tab ticks · Enter · Esc"
+        // A floating pane in the middle of the screen, as Telescope's:
+        // the results above, the prompt below them, what the row holds
+        // beside them when the source says.
+        let area = layout::floating(screen.whole());
+        let preview = choices
+            .get(self.on)
+            .map(|choice| choice.id.clone())
+            .map(|id| self.source.preview(&id))
+            .unwrap_or_default();
+        let (left, right) = if !preview.is_empty() && area.width >= 56 {
+            let half = area.width / 2;
+            (
+                Rect::new(area.x, area.y, half, area.height),
+                Some(Rect::new(
+                    area.x + half,
+                    area.y,
+                    area.width - half,
+                    area.height,
+                )),
+            )
         } else {
-            "type to find · Enter picks · Esc"
+            (area, None)
         };
-        let inner = list::frame(&self.source.title(), area, theme, buf);
-        let cursor = list::input("> ", &self.query.text, hint, inner, theme, buf);
-        let below = Rect::new(
-            inner.x,
-            inner.y + 1,
-            inner.width,
-            inner.height.saturating_sub(1),
-        );
+        let prompt_high = 3.min(left.height);
+        let results = Rect::new(left.x, left.y, left.width, left.height - prompt_high);
+        let prompt = Rect::new(left.x, left.y + results.height, left.width, prompt_high);
+        let inner = list::frame(&self.source.title(), results, theme, buf);
         if rows.is_empty() {
-            list::line(" nothing matches", below, theme.dim(), buf);
+            list::line(" nothing matches", inner, theme.dim(), buf);
+            self.listed = None;
         } else {
-            list::draw(&rows, Some(self.on), below, theme, buf);
-            let top = (self.on + 1).saturating_sub(usize::from(below.height));
-            self.listed = Some((below, top));
+            list::draw(&rows, Some(self.on), inner, theme, buf);
+            let top = (self.on + 1).saturating_sub(usize::from(inner.height));
+            self.listed = Some((inner, top));
+        }
+        let hint = if several {
+            "Tab ticks · Enter · Esc"
+        } else {
+            "Enter picks · Esc"
+        };
+        let counted = format!("{} found", rows.len());
+        let typed = list::frame(&counted, prompt, theme, buf);
+        let cursor = list::input("> ", &self.query.text, hint, typed, theme, buf);
+        if let Some(right) = right {
+            let inner = list::frame("Preview", right, theme, buf);
+            for (row, line) in preview.iter().take(usize::from(inner.height)).enumerate() {
+                // The line itself, marked by its source, in the accent.
+                let style = if line.starts_with('▶') {
+                    ratatui::style::Style::default().fg(theme.focused)
+                } else {
+                    theme.plain()
+                };
+                crate::text::put(
+                    buf,
+                    inner.x,
+                    inner.y + crate::text::cells(row),
+                    line,
+                    usize::from(inner.width),
+                    style,
+                );
+            }
         }
         Some(cursor)
     }

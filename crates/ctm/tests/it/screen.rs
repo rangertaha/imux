@@ -276,3 +276,42 @@ fn tabs_go_at_the_top_left_bottom_or_right() {
     assert!(m.command("layout tabbed left").is_ok());
     assert_eq!(crate::shape::now(m.tree()), "T[1 2*]");
 }
+
+/// Three rows, each with lines to preview.
+struct Previewed;
+
+impl ctm::ChooserSource for Previewed {
+    fn title(&self) -> String {
+        "Find".to_owned()
+    }
+
+    fn rows(&mut self, text: &str) -> Vec<ctm::Choice> {
+        ["alpha", "beta", "gamma"]
+            .iter()
+            .filter(|name| name.contains(text.trim()))
+            .map(|name| ctm::Choice {
+                id: (*name).to_owned(),
+                label: (*name).to_owned(),
+                note: "a row".to_owned(),
+                ticked: false,
+            })
+            .collect()
+    }
+
+    fn preview(&mut self, id: &str) -> Vec<String> {
+        vec![format!("▶ {id}"), "  and what is around it".to_owned()]
+    }
+
+    fn pick(&mut self, _: Vec<String>) -> ctm::Outcome {
+        ctm::Outcome::Handled
+    }
+}
+
+#[test]
+fn a_finder_floats_in_the_middle_its_prompt_below_its_preview_beside() {
+    let mut m = manager();
+    press(&mut m, "$mod+Return");
+    m.choose(Box::new(Previewed));
+    type_in(&mut m, "a");
+    snapshot("finder", &mut m);
+}

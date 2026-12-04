@@ -284,8 +284,8 @@ fn help_lists_the_keys_of_the_config_the_leader_and_the_component() {
     };
     assert_eq!(
         (top, left),
-        (4, 30),
-        "a tenth of the 38 rows of tiling above, a quarter of 120 columns to the left: {shown}"
+        (4, 12),
+        "four fifths of the 120 by 40 screen, in its middle: {shown}"
     );
     press(&mut m, "Escape");
     assert!(!m.overlay_open());

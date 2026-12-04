@@ -228,6 +228,13 @@ pub trait ChooserSource<A: App = NoApp> {
         None
     }
 
+    /// What the row `id` holds, at more length: lines a preview shows
+    /// beside the list (as Telescope's). None by default.
+    fn preview(&mut self, id: &str) -> Vec<String> {
+        let _ = id;
+        Vec::new()
+    }
+
     /// Whether it can add one named by what is typed: the dropdown's last
     /// row offers it (`+ add …`), as Ctrl+a does.
     fn can_create(&self) -> bool {
