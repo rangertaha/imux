@@ -301,6 +301,51 @@ command = ["imux-dag", "--serve"]
 role = "operator"
 ```
 
+## Agents: imux-agents
+
+`imux-agents` (`crates/imux-agents`) runs AI agent CLIs in panes, each in
+a git worktree of its own, for you to watch and for another agent to
+drive (use case U4). As an extension:
+
+```toml
+# ~/.config/imux/extensions/agents.toml
+command = ["imux-agents"]
+role = "operator"
+```
+
+It provides `agent.spawn`, `agent.list`, `agent.read`, `agent.answer`,
+`agent.stop`, `agent.result` and `agent.remove`, the MCP tools
+`spawn_agent`, `list_agents`, `read_agent`, `answer_agent`, `stop_agent`,
+`agent_result` and `remove_agent` (so Claude, through `imux mcp`, starts
+and runs its sub-agents in panes you watch), `:agent PROMPT` on the
+command line, a bar segment (`agents: 2 working, 1 NEED YOU`) and
+`agent.*` events. Each agent's screen says its state: working, waiting
+for an answer, waiting for a person (only you answer those: an
+orchestrator's answer is refused), done or failed. `agent.result` gives
+its output and its worktree's changes (status, stat, diff from where it
+began).
+
+```toml
+# ~/.config/imux/agents.toml (all optional)
+max_agents = 4          # at once
+time_budget = "30m"     # stopped past it
+worktrees = true        # $XDG_STATE_HOME/imux/worktrees/REPO/AGENT, branch imux/agent/AGENT
+
+[profile.claude]        # built in: claude, codex, aider, gemini
+command = ["claude", "{prompt}"]
+waiting = ["Do you want", "❯ 1."]
+
+[[auto]]                # answered without asking
+when = "Trust this folder"
+answer = "1"
+
+[[escalate]]            # for a person only (git push and rm -rf by default)
+when = "kubectl apply"
+```
+
+Token budgets are the agent CLI's own (`args = ["--max-turns", "20"]`);
+imux enforces time.
+
 ## Streams
 
 Every terminal pane has named streams that programs outside connect to:

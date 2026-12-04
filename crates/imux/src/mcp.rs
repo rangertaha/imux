@@ -33,7 +33,11 @@ terminal running a program. A pane is named by its number (list_panes); leave it
 the focused pane. To run a shell command: type_text with enter, then wait_for (with the \
 text you expect, or none to wait for the output to settle), then read_pane. press_keys \
 takes key names: Return, Tab, Escape, BackSpace, Up, Ctrl+c, Alt+x, F5. The person can \
-watch with `imux attach -t SESSION`.";
+watch with `imux attach -t SESSION`. Sub-agents (when the imux-agents extension runs): \
+spawn_agent starts an agent CLI (claude, codex, aider, gemini, or a command) on a prompt in \
+a pane and a git worktree of its own; list_agents says which work, wait for an answer \
+(answer_agent), wait for a person (only they may answer), or are done; agent_result gives \
+an agent's output and its diff.";
 
 /// Starts a session detached: its name, its first command, where.
 pub(crate) type Starter<'a> = &'a dyn Fn(&str, &[String], Option<&Path>) -> Result<(), String>;
@@ -157,7 +161,76 @@ fn tools() -> Vec<Value> {
         ),
     ];
     tools.extend(pane_tools(&session, &pane, &command));
+    tools.extend(agent_tools(&session));
     tools
+}
+
+/// The tools for sub-agents: the agents extension's `agent.*` methods.
+fn agent_tools(session: &Value) -> Vec<Value> {
+    let agent =
+        json!({ "type": "string", "description": "The agent's name (spawn_agent, list_agents)" });
+    vec![
+        tool(
+            "spawn_agent",
+            "Starts an AI agent CLI on a prompt, in a pane and a git worktree of its own",
+            &json!({
+                "session": session,
+                "prompt": { "type": "string", "description": "What the agent is to do" },
+                "cli": { "type": "string", "description": "claude (default), codex, aider, gemini" },
+                "command": { "type": "array", "items": { "type": "string" }, "description": "Another agent program; {prompt} is replaced" },
+                "args": { "type": "array", "items": { "type": "string" }, "description": "More arguments for the CLI (a model, --max-turns)" },
+                "cwd": { "type": "string", "description": "The repository or folder it works in" },
+                "name": { "type": "string", "description": "Its name; made up when left out" },
+                "worktree": { "type": "boolean", "description": "A git worktree of its own (default true)" },
+            }),
+            &["prompt"],
+        ),
+        tool(
+            "list_agents",
+            "The agents: state (working, waiting, needs-person, done, failed), pane, worktree, time running",
+            &json!({ "session": session }),
+            &[],
+        ),
+        tool(
+            "read_agent",
+            "What an agent's pane shows, with its scrollback",
+            &json!({ "session": session, "agent": agent, "scrollback": { "type": "integer" } }),
+            &["agent"],
+        ),
+        tool(
+            "answer_agent",
+            "Types an answer to an agent waiting for one (not one waiting for a person)",
+            &json!({
+                "session": session,
+                "agent": agent,
+                "text": { "type": "string", "description": "The answer" },
+                "enter": { "type": "boolean", "description": "Press Return after it (default true)" },
+            }),
+            &["agent", "text"],
+        ),
+        tool(
+            "stop_agent",
+            "Interrupts an agent (Ctrl+C)",
+            &json!({ "session": session, "agent": agent }),
+            &["agent"],
+        ),
+        tool(
+            "agent_result",
+            "An agent's state, its last output, and the changes in its worktree (status, stat, diff)",
+            &json!({ "session": session, "agent": agent }),
+            &["agent"],
+        ),
+        tool(
+            "remove_agent",
+            "Closes an agent's pane; its worktree kept, or deleted when asked",
+            &json!({
+                "session": session,
+                "agent": agent,
+                "delete_worktree": { "type": "boolean" },
+            }),
+            &["agent"],
+        ),
+    ]
 }
 
 /// The tools of a session's panes.
@@ -274,8 +347,38 @@ fn call(dir: &Path, start: Starter<'_>, name: &str, args: &Value) -> Result<Stri
                 .map_err(|err| format!("session {session}: {err}"))?;
             Ok(format!("session {session} ended"))
         }
+        _ if name.ends_with("_agent") || name == "list_agents" || name == "agent_result" => {
+            agent_call(dir, name, args)
+        }
         _ => pane_call(dir, name, args),
     }
+}
+
+/// What agent tool `name` answers: the agents extension's method.
+fn agent_call(dir: &Path, name: &str, args: &Value) -> Result<String, String> {
+    let method = match name {
+        "spawn_agent" => "agent.spawn",
+        "list_agents" => "agent.list",
+        "read_agent" => "agent.read",
+        "answer_agent" => "agent.answer",
+        "stop_agent" => "agent.stop",
+        "agent_result" => "agent.result",
+        "remove_agent" => "agent.remove",
+        _ => return Err(format!("no tool {name}")),
+    };
+    let mut params = args.clone();
+    if let Some(params) = params.as_object_mut() {
+        params.remove("session");
+    }
+    let answer = control(
+        dir,
+        args,
+        Control::Call {
+            method: method.to_owned(),
+            params,
+        },
+    )?;
+    Ok(serde_json::to_string_pretty(&answer).unwrap_or_default())
 }
 
 /// What tool `name`, one of a session's panes', answers for `args`.
