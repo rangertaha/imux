@@ -13,10 +13,17 @@ use std::time::{Duration, Instant};
 use futures::StreamExt as _;
 use futures::stream::FuturesUnordered;
 use imux_kernel::Role;
+use libp2p::Transport as _;
 use libp2p::identity::Keypair;
+use libp2p::multiaddr::Protocol;
+use libp2p::pnet::PnetConfig;
 use libp2p::request_response::{self, OutboundRequestId, ProtocolSupport, ResponseChannel};
+use libp2p::swarm::behaviour::toggle::Toggle;
 use libp2p::swarm::{NetworkBehaviour, SwarmEvent};
-use libp2p::{Multiaddr, PeerId, Swarm, allow_block_list, connection_limits, noise, tcp, yamux};
+use libp2p::{
+    Multiaddr, PeerId, StreamProtocol, Swarm, allow_block_list, connection_limits, dcutr, identify,
+    kad, mdns, noise, relay, tcp, yamux,
+};
 use serde_json::{Value, json};
 use tokio::sync::{mpsc, oneshot};
 
@@ -146,7 +153,37 @@ struct Behaviour {
     limits: connection_limits::Behaviour,
     calls: request_response::Behaviour<Codec>,
     streams: libp2p_stream::Behaviour,
+    /// Its listen addresses, told to peers (and theirs heard), for
+    /// Kademlia.
+    identify: identify::Behaviour,
+    /// Peers found by ID through the bootstrap nodes.
+    kad: kad::Behaviour<kad::store::MemoryStore>,
+    /// Reached through relays, when behind NAT.
+    relay_client: relay::client::Behaviour,
+    /// A connection through a relay made direct, when it can be.
+    dcutr: dcutr::Behaviour,
+    /// Serving as a relay (`relay = true`), for allowed peers only.
+    relay: Toggle<relay::Behaviour>,
+    /// Allowed peers found on the LAN (`mdns = true`).
+    mdns: Toggle<mdns::tokio::Behaviour>,
 }
+
+/// A relay's limits for a circuit: long and large enough for a pane's
+/// stream (libp2p's defaults, two minutes and 128 KiB, are for hole
+/// punching only).
+fn relay_config() -> relay::Config {
+    relay::Config {
+        max_circuit_duration: Duration::from_hours(1),
+        max_circuit_bytes: 1 << 30,
+        ..relay::Config::default()
+    }
+}
+
+/// What waits for a peer to be found.
+type Pending = Box<dyn FnOnce(&mut Node) + Send>;
+
+/// The mesh's own Kademlia: not the public one.
+const KAD: StreamProtocol = StreamProtocol::new("/imux/mesh/kad/1.0.0");
 
 /// The session a node is part of.
 #[derive(Debug, Clone, Default)]
@@ -160,6 +197,101 @@ pub struct Here {
 
 /// A stream a peer asked for, its header read.
 type StreamAsked = (PeerId, Request, libp2p::Stream);
+
+/// The node's swarm: QUIC and TCP, or TCP alone behind a private
+/// network's key; relays reached either way.
+fn swarm(config: &Config, key: Keypair) -> Result<Swarm<Behaviour>, String> {
+    let (serve, mdns) = (config.relay, config.mdns);
+    let behaviour = move |key: &Keypair, relay_client| behaviour(key, relay_client, serve, mdns);
+    let idle =
+        |swarm: libp2p::swarm::Config| swarm.with_idle_connection_timeout(Duration::from_secs(60));
+    let swarm = match config.pnet {
+        None => libp2p::SwarmBuilder::with_existing_identity(key)
+            .with_tokio()
+            .with_tcp(
+                tcp::Config::default(),
+                noise::Config::new,
+                yamux::Config::default,
+            )
+            .map_err(|err| format!("tcp: {err}"))?
+            .with_quic()
+            .with_relay_client(noise::Config::new, yamux::Config::default)
+            .map_err(|err| format!("relays: {err}"))?
+            .with_behaviour(behaviour)
+            .map_err(|err| format!("the swarm: {err}"))?
+            .with_swarm_config(idle)
+            .build(),
+        // A private network: TCP, each connection first proving the
+        // shared key (QUIC cannot carry it).
+        Some(psk) => libp2p::SwarmBuilder::with_existing_identity(key)
+            .with_tokio()
+            .with_other_transport(move |key| {
+                let noise = noise::Config::new(key)?;
+                Ok::<_, Box<dyn std::error::Error + Send + Sync>>(
+                    tcp::tokio::Transport::new(tcp::Config::default())
+                        .and_then(move |socket, _| PnetConfig::new(psk).handshake(socket))
+                        .upgrade(libp2p::core::upgrade::Version::V1)
+                        .authenticate(noise)
+                        .multiplex(yamux::Config::default())
+                        .timeout(Duration::from_secs(20)),
+                )
+            })
+            .map_err(|err| format!("pnet: {err}"))?
+            .with_relay_client(noise::Config::new, yamux::Config::default)
+            .map_err(|err| format!("relays: {err}"))?
+            .with_behaviour(behaviour)
+            .map_err(|err| format!("the swarm: {err}"))?
+            .with_swarm_config(idle)
+            .build(),
+    };
+    Ok(swarm)
+}
+
+/// The node's behaviours: `serve`, a relay too; `mdns`, peers found on
+/// the LAN.
+fn behaviour(
+    key: &Keypair,
+    relay_client: relay::client::Behaviour,
+    serve: bool,
+    mdns: bool,
+) -> Result<Behaviour, Box<dyn std::error::Error + Send + Sync>> {
+    let id = key.public().to_peer_id();
+    let mdns = if mdns {
+        Some(mdns::tokio::Behaviour::new(mdns::Config::default(), id)?)
+    } else {
+        None
+    };
+    Ok(Behaviour {
+        relay_client,
+        dcutr: dcutr::Behaviour::new(id),
+        relay: Toggle::from(serve.then(|| relay::Behaviour::new(id, relay_config()))),
+        mdns: Toggle::from(mdns),
+        identify: identify::Behaviour::new(identify::Config::new(
+            "/imux/mesh/0".to_owned(),
+            key.public(),
+        )),
+        kad: kad::Behaviour::with_config(
+            key.public().to_peer_id(),
+            kad::store::MemoryStore::new(key.public().to_peer_id()),
+            kad::Config::new(KAD),
+        ),
+        allowed: allow_block_list::Behaviour::default(),
+        limits: connection_limits::Behaviour::new(
+            connection_limits::ConnectionLimits::default()
+                .with_max_pending_incoming(Some(32))
+                .with_max_established(Some(512))
+                .with_max_established_per_peer(Some(4)),
+        ),
+        calls: request_response::Behaviour::with_codec(
+            Codec,
+            [(wire::PROTOCOL, ProtocolSupport::Full)],
+            request_response::Config::default()
+                .with_request_timeout(Duration::from_secs(30))
+                .with_max_concurrent_streams(64),
+        ),
+        streams: libp2p_stream::Behaviour::new(),
+    })
+}
 
 /// Milliseconds since the Unix epoch.
 #[must_use]
@@ -208,6 +340,10 @@ pub struct Node {
     here: Here,
     control: libp2p_stream::Control,
     headers: (mpsc::Sender<StreamAsked>, mpsc::Receiver<StreamAsked>),
+    /// Lookups under way, by the peer looked for.
+    lookups: HashMap<kad::QueryId, PeerId>,
+    /// What waits for a peer to be found.
+    queued: HashMap<PeerId, Vec<Pending>>,
 }
 
 /// What [`Node::start`] gives: where to ask it, where it listens.
@@ -232,45 +368,40 @@ impl Node {
         local: mpsc::Sender<Local>,
         audit: Audit,
     ) -> Result<Started, String> {
-        let mut swarm = libp2p::SwarmBuilder::with_existing_identity(key)
-            .with_tokio()
-            .with_tcp(
-                tcp::Config::default(),
-                noise::Config::new,
-                yamux::Config::default,
-            )
-            .map_err(|err| format!("tcp: {err}"))?
-            .with_quic()
-            .with_behaviour(|_| Behaviour {
-                allowed: allow_block_list::Behaviour::default(),
-                limits: connection_limits::Behaviour::new(
-                    connection_limits::ConnectionLimits::default()
-                        .with_max_pending_incoming(Some(32))
-                        .with_max_established(Some(512))
-                        .with_max_established_per_peer(Some(4)),
-                ),
-                calls: request_response::Behaviour::with_codec(
-                    Codec,
-                    [(wire::PROTOCOL, ProtocolSupport::Full)],
-                    request_response::Config::default()
-                        .with_request_timeout(Duration::from_secs(30))
-                        .with_max_concurrent_streams(64),
-                ),
-                streams: libp2p_stream::Behaviour::new(),
-            })
-            .map_err(|err| format!("the swarm: {err}"))?
-            .with_swarm_config(|swarm| swarm.with_idle_connection_timeout(Duration::from_secs(60)))
-            .build();
+        let mut swarm = swarm(&config, key)?;
         for peer in config.peers.values() {
             swarm.behaviour_mut().allowed.allow_peer(peer.id);
             for addr in &peer.addrs {
                 swarm.add_peer_address(peer.id, addr.clone());
             }
         }
+        for (id, addr) in &config.bootstrap {
+            // It may connect (to find peers through); it calls nothing
+            // unless it is a peer with a role.
+            swarm.behaviour_mut().allowed.allow_peer(*id);
+            swarm.behaviour_mut().kad.add_address(id, addr.clone());
+            swarm.add_peer_address(*id, addr.clone());
+        }
         for addr in &config.listen {
             swarm
                 .listen_on(addr.clone())
                 .map_err(|err| format!("listen {addr}: {err}"))?;
+        }
+        for (id, addr) in &config.relays {
+            // Reachable through it: a reservation, kept up.
+            swarm.behaviour_mut().allowed.allow_peer(*id);
+            swarm.add_peer_address(*id, addr.clone());
+            swarm
+                .listen_on(addr.clone().with(Protocol::P2pCircuit))
+                .map_err(|err| format!("relay {addr}: {err}"))?;
+        }
+        if !config.listen.is_empty() {
+            // It answers others' lookups, as it is reachable.
+            swarm.behaviour_mut().kad.set_mode(Some(kad::Mode::Server));
+        }
+        if !config.bootstrap.is_empty() {
+            // Known to the bootstrap nodes, so others find it.
+            let _ = swarm.behaviour_mut().kad.bootstrap();
         }
         // Where it listens (a port of 0 is chosen now): known before
         // anyone is told.
@@ -282,6 +413,12 @@ impl Node {
                 Ok(SwarmEvent::ListenerError { error, .. }) => return Err(error.to_string()),
                 Ok(_) => {}
                 Err(_) => return Err("no address to listen on came up".to_owned()),
+            }
+        }
+        if config.relay {
+            // A relay tells its clients where it is: where it listens.
+            for addr in &listening {
+                swarm.add_external_address(addr.clone());
             }
         }
         let id = *swarm.local_peer_id();
@@ -296,6 +433,8 @@ impl Node {
             here,
             control,
             headers: mpsc::channel(64),
+            lookups: HashMap::new(),
+            queued: HashMap::new(),
             config,
             local,
             audit,
@@ -419,26 +558,32 @@ impl Node {
                 };
                 let (peer, mut control) = (peer.id, self.control.clone());
                 let header = request(&kind, &json!({ "pane": pane }), None);
-                tokio::spawn(async move {
-                    let opened = async {
-                        let mut stream = control
-                            .open_stream(peer, wire::STREAM)
-                            .await
-                            .map_err(|err| format!("{node}: {err}"))?;
-                        wire::send(&mut stream, &header)
-                            .await
-                            .map_err(|err| format!("{node}: {err}"))?;
-                        let answer: Response = wire::receive(&mut stream, wire::MOST_REQUEST)
-                            .await
-                            .map_err(|err| format!("{node}: {err}"))?;
-                        if answer.ok {
-                            Ok(stream)
-                        } else {
-                            Err(answer.result)
-                        }
-                    };
-                    let _ = reply.send(opened.await);
-                });
+                self.reach(
+                    peer,
+                    Box::new(move |_: &mut Self| {
+                        tokio::spawn(async move {
+                            let opened = async {
+                                let mut stream = control
+                                    .open_stream(peer, wire::STREAM)
+                                    .await
+                                    .map_err(|err| format!("{node}: {err}"))?;
+                                wire::send(&mut stream, &header)
+                                    .await
+                                    .map_err(|err| format!("{node}: {err}"))?;
+                                let answer: Response =
+                                    wire::receive(&mut stream, wire::MOST_REQUEST)
+                                        .await
+                                        .map_err(|err| format!("{node}: {err}"))?;
+                                if answer.ok {
+                                    Ok(stream)
+                                } else {
+                                    Err(answer.result)
+                                }
+                            };
+                            let _ = reply.send(opened.await);
+                        });
+                    }),
+                );
             }
             Ask::Peers { reply } => {
                 let peers: Vec<Value> = self
@@ -449,7 +594,7 @@ impl Node {
                         json!({
                             "peer": name,
                             "id": peer.id.to_string(),
-                            "role": peer.role.name(),
+                            "role": peer.role.map_or("none", Role::name),
                             "addrs": peer.addrs.iter().map(ToString::to_string).collect::<Vec<_>>(),
                             "connected": self.swarm.is_connected(&peer.id),
                         })
@@ -470,17 +615,103 @@ impl Node {
             let _ = reply.send(Err(format!("{node}: no such peer in mesh.toml")));
             return;
         };
-        let id = self
-            .swarm
-            .behaviour_mut()
-            .calls
-            .send_request(&peer.id, request);
-        self.waiting.insert(id, reply);
+        let peer = peer.id;
+        self.reach(
+            peer,
+            Box::new(move |node: &mut Self| {
+                let id = node
+                    .swarm
+                    .behaviour_mut()
+                    .calls
+                    .send_request(&peer, request);
+                node.waiting.insert(id, reply);
+            }),
+        );
+    }
+
+    /// Does `then` once `peer` can be dialled: at once when it is
+    /// connected, has an address in mesh.toml, or there is no one to ask;
+    /// else after looking it up through the bootstrap nodes.
+    fn reach(&mut self, peer: PeerId, then: Pending) {
+        let known = self.swarm.is_connected(&peer)
+            || self.config.bootstrap.is_empty()
+            || self
+                .config
+                .peers
+                .values()
+                .any(|known| known.id == peer && !known.addrs.is_empty());
+        if known {
+            then(self);
+            return;
+        }
+        let queue = self.queued.entry(peer).or_default();
+        queue.push(then);
+        if queue.len() == 1 {
+            let query = self.swarm.behaviour_mut().kad.get_closest_peers(peer);
+            self.lookups.insert(query, peer);
+        }
+    }
+
+    /// A lookup ended (or found its peer): its addresses kept, what
+    /// waited for it done (failing to dial, when it was not found).
+    fn found(&mut self, query: kad::QueryId, result: kad::GetClosestPeersResult, last: bool) {
+        let Some(&peer) = self.lookups.get(&query) else {
+            return;
+        };
+        let peers = match result {
+            Ok(ok) => ok.peers,
+            Err(kad::GetClosestPeersError::Timeout { peers, .. }) => peers,
+        };
+        let addrs: Vec<Multiaddr> = peers
+            .into_iter()
+            .filter(|info| info.peer_id == peer)
+            .flat_map(|info| info.addrs)
+            .collect();
+        if addrs.is_empty() && !last {
+            return;
+        }
+        self.lookups.remove(&query);
+        for addr in addrs {
+            self.swarm.add_peer_address(peer, addr);
+        }
+        for then in self.queued.remove(&peer).unwrap_or_default() {
+            then(self);
+        }
     }
 
     fn event(&mut self, event: SwarmEvent<BehaviourEvent>) {
-        let SwarmEvent::Behaviour(BehaviourEvent::Calls(event)) = event else {
-            return;
+        let event = match event {
+            SwarmEvent::Behaviour(BehaviourEvent::Calls(event)) => event,
+            SwarmEvent::Behaviour(BehaviourEvent::Identify(identify::Event::Received {
+                peer_id,
+                info,
+                ..
+            })) => {
+                for addr in info.listen_addrs {
+                    self.swarm.behaviour_mut().kad.add_address(&peer_id, addr);
+                }
+                return;
+            }
+            SwarmEvent::Behaviour(BehaviourEvent::Mdns(mdns::Event::Discovered(found))) => {
+                // Only peers it allows: the LAN's others are no one.
+                for (peer, addr) in found {
+                    if self.config.peers.values().any(|known| known.id == peer) {
+                        self.swarm.add_peer_address(peer, addr.clone());
+                        self.swarm.behaviour_mut().kad.add_address(&peer, addr);
+                    }
+                }
+                return;
+            }
+            SwarmEvent::Behaviour(BehaviourEvent::Kad(kad::Event::OutboundQueryProgressed {
+                id,
+                result: kad::QueryResult::GetClosestPeers(result),
+                step,
+                ..
+            })) => {
+                self.found(id, result, step.last);
+                return;
+            }
+            _ => return,
         };
         match event {
             request_response::Event::Message {

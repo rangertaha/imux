@@ -79,7 +79,8 @@ impl Bucket {
 #[derive(Debug, Clone)]
 struct Allowed {
     name: String,
-    role: Role,
+    /// None: it may connect, never call.
+    role: Option<Role>,
     bucket: Bucket,
     sessions: Option<Vec<String>>,
     open: Option<Vec<String>>,
@@ -152,6 +153,9 @@ impl Guard {
         let Some(allowed) = self.peers.get_mut(peer) else {
             return Err("not allowed".to_owned());
         };
+        let Some(own) = allowed.role else {
+            return Err("this peer makes no calls here (role none)".to_owned());
+        };
         if request.id.len() != 16 {
             return Err("a request's id is 16 bytes".to_owned());
         }
@@ -171,8 +175,8 @@ impl Guard {
             return Err("parameters are a JSON object".to_owned());
         }
         let mut role = match request.role.as_str() {
-            "" => allowed.role,
-            asked => asked.parse::<Role>()?.min(allowed.role),
+            "" => own,
+            asked => asked.parse::<Role>()?.min(own),
         };
         let key = (*peer, request.id.clone());
         if self.seen.contains_key(&key) {
@@ -548,5 +552,19 @@ mod tests {
                 .role,
             Role::Operator
         );
+    }
+
+    #[test]
+    fn a_peer_of_role_none_connects_but_calls_nothing() {
+        let hub = Keypair::generate_ed25519().public().to_peer_id();
+        let config =
+            Config::parse(&format!("[peer.hub]\nid = \"{hub}\"\nrole = \"none\"\n")).unwrap();
+        let mut guard = Guard::new(&config, "main");
+        assert!(
+            check(&mut guard, &hub, &request(1, NOW), NOW)
+                .unwrap_err()
+                .contains("no calls")
+        );
+        assert_eq!(guard.name(&hub), Some("hub"));
     }
 }

@@ -3,7 +3,11 @@
 //! the operator types into the other's pane; the viewer reads, and its
 //! typing is refused by the session itself; both are audited.
 #![cfg(unix)]
-#![expect(clippy::unwrap_used, clippy::too_many_lines, reason = "tests: one scenario, start to end")]
+#![expect(
+    clippy::unwrap_used,
+    clippy::too_many_lines,
+    reason = "tests: one scenario, start to end"
+)]
 
 use std::path::PathBuf;
 use std::process::Command;

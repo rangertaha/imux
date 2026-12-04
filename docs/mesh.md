@@ -1,6 +1,6 @@
 # The mesh: design and threat model
 
-Status: steps 1 and 2 of the build order below are built
+Status: steps 1 to 3 of the build order below are built
 (`crates/imux-mesh`); the rest is design. The mesh (`imux-mesh`, use cases U3, U6,
 U9) connects imux sessions on many machines over libp2p, so a client on
 one machine can list, read, type into, open and close panes on hundreds
@@ -138,6 +138,7 @@ see ciphertext), and archive or search on a node stay that node's own.
 | Setting | Default |
 |---|---|
 | Mesh | off; listens on nothing until configured |
+| Bootstrap nodes' and relays' rights | none (`role = "none"`) |
 | Peers | none allowed; each named by its peer ID |
 | A peer's role | viewer |
 | mDNS | off |
@@ -209,7 +210,16 @@ them unchanged. The reserved `fleet.*` namespace stays the fleet's.
    owns it; `input` is held to the peer's typing rate. The command is a
    node of its own for the while, with the machine's key, listening on
    nothing.
-3. Kademlia, bootstrap, relays and DCUtR; then mDNS; pnet.
+3. Kademlia, bootstrap, relays and DCUtR; then mDNS; pnet. **Built**:
+   a private Kademlia (`/imux/mesh/kad/1.0.0`, addresses learnt by
+   identify) finds a peer named by ID alone through the `bootstrap`
+   nodes; `relays` are reserved and listened through (`p2p-circuit`),
+   DCUtR making connections direct; `relay = true` serves allowed peers,
+   with circuits of an hour and 1 GiB (libp2p's defaults are for hole
+   punching only); `mdns = true` takes only allowed peers' addresses;
+   `pnet` puts TCP behind the shared key and refuses a QUIC listener,
+   which cannot carry it. Bootstrap nodes and relays connect through the
+   allow list like anyone, and `role = "none"` gives them no calls.
 4. Gossipsub events and signed fleet-wide messages (U6), revocations.
 5. A tree view of hundreds of nodes; the fleet's `via = "mesh"`.
 

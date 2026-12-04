@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 
 use imux_kernel::Role;
 use libp2p::identity::Keypair;
+use libp2p::pnet::PreSharedKey;
 use libp2p::{Multiaddr, PeerId};
 use serde::Deserialize;
 
@@ -24,6 +25,20 @@ pub struct Config {
     pub listen: Vec<Multiaddr>,
     /// The peers it allows, by name.
     pub peers: BTreeMap<String, Peer>,
+    /// Nodes to find peers through (Kademlia), each `…/p2p/ID`: named by
+    /// the owner, never found.
+    pub bootstrap: Vec<(PeerId, Multiaddr)>,
+    /// Relays to be reached through when behind NAT, each `…/p2p/ID`:
+    /// named by the owner; a connection through one is made direct when
+    /// it can be (hole punching).
+    pub relays: Vec<(PeerId, Multiaddr)>,
+    /// Whether it serves as a relay, for its allowed peers only.
+    pub relay: bool,
+    /// Whether it finds peers on the LAN by mDNS (its allowed peers only).
+    pub mdns: bool,
+    /// A private network's key: a stranger cannot even finish a
+    /// handshake. TCP only.
+    pub pnet: Option<PreSharedKey>,
 }
 
 /// A peer it allows.
@@ -31,8 +46,9 @@ pub struct Config {
 pub struct Peer {
     /// Its peer ID: the hash of its key.
     pub id: PeerId,
-    /// What it may do here.
-    pub role: Role,
+    /// What it may do here: none, it may connect (a bootstrap node, a
+    /// relay) but call nothing.
+    pub role: Option<Role>,
     /// Where to reach it, for calls from here.
     pub addrs: Vec<Multiaddr>,
     /// Its requests a second, at most.
@@ -57,6 +73,15 @@ struct File {
     listen: Vec<String>,
     #[serde(default)]
     peer: BTreeMap<String, PeerFile>,
+    #[serde(default)]
+    bootstrap: Vec<String>,
+    #[serde(default)]
+    relays: Vec<String>,
+    #[serde(default)]
+    relay: bool,
+    #[serde(default)]
+    mdns: bool,
+    pnet: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -64,9 +89,9 @@ struct File {
 struct PeerFile {
     id: String,
     /// Viewer unless said: never the kernel's default role (admin, for
-    /// the services the owner starts).
+    /// the services the owner starts); `none` for no calls at all.
     #[serde(default = "viewer")]
-    role: Role,
+    role: String,
     #[serde(default)]
     addr: Vec<String>,
     rate: Option<f64>,
@@ -76,8 +101,52 @@ struct PeerFile {
     typing: Option<f64>,
 }
 
-const fn viewer() -> Role {
-    Role::Viewer
+fn viewer() -> String {
+    "viewer".to_owned()
+}
+
+/// `path`, `~/` expanded.
+fn expand(path: &str) -> PathBuf {
+    match (path.strip_prefix("~/"), std::env::var_os("HOME")) {
+        (Some(rest), Some(home)) => PathBuf::from(home).join(rest),
+        _ => PathBuf::from(path),
+    }
+}
+
+/// A new private network key, in the swarm.key form other libp2p nodes
+/// read.
+#[must_use]
+pub fn new_pnet_key() -> String {
+    let bytes: [u8; 32] = rand::random();
+    let hex = bytes.iter().fold(String::new(), |mut hex, byte| {
+        use std::fmt::Write as _;
+        let _ = write!(hex, "{byte:02x}");
+        hex
+    });
+    format!("/key/swarm/psk/1.0.0/\n/base16/\n{hex}\n")
+}
+
+/// Addresses each ending with its node's peer ID, as `key` lists them.
+fn named(key: &str, addrs: &[String]) -> Result<Vec<(PeerId, Multiaddr)>, String> {
+    addrs
+        .iter()
+        .map(|addr| {
+            let parsed: Multiaddr = addr
+                .parse()
+                .map_err(|err| format!("{key} {addr:?}: {err}"))?;
+            let id = peer_of(&parsed)
+                .ok_or_else(|| format!("{key} {addr:?}: ends with /p2p/ and its peer ID"))?;
+            Ok((id, parsed))
+        })
+        .collect()
+}
+
+/// The peer ID an address ends with (`…/p2p/ID`).
+fn peer_of(addr: &Multiaddr) -> Option<PeerId> {
+    match addr.iter().last() {
+        Some(libp2p::multiaddr::Protocol::P2p(id)) => Some(id),
+        _ => None,
+    }
 }
 
 impl Config {
@@ -92,7 +161,7 @@ impl Config {
                 addr.parse()
                     .map_err(|err| format!("listen {addr:?}: {err}"))
             })
-            .collect::<Result<_, String>>()?;
+            .collect::<Result<Vec<Multiaddr>, String>>()?;
         let mut peers = BTreeMap::new();
         for (name, peer) in file.peer {
             let id: PeerId = peer
@@ -110,6 +179,13 @@ impl Config {
                         .map_err(|err| format!("peer.{name}: addr {addr:?}: {err}"))
                 })
                 .collect::<Result<_, String>>()?;
+            let role = match peer.role.as_str() {
+                "none" => None,
+                role => Some(
+                    role.parse::<Role>()
+                        .map_err(|err| format!("peer.{name}: {err}"))?,
+                ),
+            };
             let (rate, burst) = (peer.rate.unwrap_or(RATE), peer.burst.unwrap_or(BURST));
             let typing = peer.typing.unwrap_or(TYPING);
             if !(rate > 0.0 && burst >= 1.0 && typing > 0.0) {
@@ -126,7 +202,7 @@ impl Config {
                 name,
                 Peer {
                     id,
-                    role: peer.role,
+                    role,
                     addrs,
                     rate,
                     burst,
@@ -136,7 +212,35 @@ impl Config {
                 },
             );
         }
-        Ok(Self { listen, peers })
+        let pnet = match &file.pnet {
+            None => None,
+            Some(path) => {
+                let path = expand(path);
+                let text = std::fs::read_to_string(&path)
+                    .map_err(|err| format!("pnet {}: {err}", path.display()))?;
+                let key: PreSharedKey = text
+                    .parse()
+                    .map_err(|err| format!("pnet {}: {err}", path.display()))?;
+                if let Some(quic) = listen.iter().find(|addr| {
+                    addr.iter()
+                        .any(|part| matches!(part, libp2p::multiaddr::Protocol::QuicV1))
+                }) {
+                    return Err(format!(
+                        "listen {quic}: QUIC cannot carry a pnet key; listen on TCP"
+                    ));
+                }
+                Some(key)
+            }
+        };
+        Ok(Self {
+            listen,
+            peers,
+            pnet,
+            bootstrap: named("bootstrap", &file.bootstrap)?,
+            relays: named("relays", &file.relays)?,
+            relay: file.relay,
+            mdns: file.mdns,
+        })
     }
 
     /// The configuration at `path`: none when there is no file (the mesh
@@ -266,14 +370,19 @@ mod tests {
         let (name, peer) = config.peer("laptop").unwrap();
         assert_eq!(
             (name, peer.role, peer.rate, peer.burst),
-            ("laptop", Role::Operator, 5.0, BURST)
+            ("laptop", Some(Role::Operator), 5.0, BURST)
         );
         assert_eq!(config.peer(&one.to_string()).unwrap().0, "laptop");
         assert_eq!(config.name_of(&one), Some("laptop"));
 
         // A viewer unless said; nothing unknown, nothing malformed.
         let viewer = Config::parse(&format!("[peer.dash]\nid = \"{one}\"\n")).unwrap();
-        assert_eq!(viewer.peers["dash"].role, Role::Viewer);
+        assert_eq!(viewer.peers["dash"].role, Some(Role::Viewer));
+        let hub = Config::parse(&format!(
+            "bootstrap = [\"/ip4/10.0.0.1/udp/4001/quic-v1/p2p/{one}\"]\n[peer.hub]\nid = \"{one}\"\nrole = \"none\"\n"
+        ))
+        .unwrap();
+        assert_eq!((hub.peers["hub"].role, hub.bootstrap[0].0), (None, one));
         assert!(viewer.listen.is_empty(), "listens on nothing unless told");
         for bad in [
             "[peer.x]\nid = \"nope\"\n".to_owned(),
@@ -282,6 +391,7 @@ mod tests {
             format!("[peer.x]\nid = \"{one}\"\nrate = 0.0\n"),
             format!("[peer.x]\nid = \"{one}\"\nsudo = true\n"),
             "listen = [\"0.0.0.0:4001\"]\n".to_owned(),
+            "bootstrap = [\"/ip4/10.0.0.1/udp/4001/quic-v1\"]\n".to_owned(),
         ] {
             assert!(Config::parse(&bad).is_err(), "{bad}");
         }

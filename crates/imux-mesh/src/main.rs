@@ -45,6 +45,9 @@ enum Command {
     /// Print this node's peer ID (its key made when there is none), to
     /// put in other nodes' allow lists
     Id,
+    /// Print a new private network key (swarm.key): every node of the
+    /// network names the same one (`pnet = "PATH"`); keep it secret
+    PnetKey,
     /// Connect stdin and stdout to a pane's stream on another node:
     /// `output` (what its program writes), `events`, or `input` (an
     /// operator's: stdin typed into it)
@@ -281,6 +284,10 @@ impl Extension {
 }
 
 fn run(cli: &Cli) -> Result<(), String> {
+    if matches!(cli.command, Some(Command::PnetKey)) {
+        print!("{}", config::new_pnet_key());
+        return Ok(());
+    }
     let key = config::key(&key_path(cli)?)?;
     let id = key.public().to_peer_id().to_string();
     if matches!(cli.command, Some(Command::Id)) {
