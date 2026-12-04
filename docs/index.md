@@ -21,7 +21,7 @@ $ imux kill -t work             # end one
 
 Inside: `Alt+Return` opens a terminal, `Alt+h/j/k/l` moves the focus,
 `Alt+1…0` switches workspaces, `Alt+Shift+d` detaches, `Alt+?` shows
-help, and the ::: on the active pane opens its menu.
+help, and the MENU on the active pane opens its menu.
 
 <div class="cast" data-src="casts/tiling.cast"></div>
 

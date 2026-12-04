@@ -1,6 +1,6 @@
 //! What is drawn around a pane's content, the component's own drawing:
 //! its status bar (what it says about itself, the keys likely next, and
-//! the `:::` that opens its menu from the bar). One place draws it for
+//! the `MENU` that opens its menu from the bar). One place draws it for
 //! every pane, so a component draws its content and nothing else.
 
 use ratatui::buffer::Buffer;
@@ -160,6 +160,6 @@ mod tests {
             "{text}"
         );
         assert!(!text.contains("find"), "left out: {text}");
-        assert!(!text.contains(":::"), "no menu on it: {text}");
+        assert!(!text.contains("MENU"), "no menu on it: {text}");
     }
 }

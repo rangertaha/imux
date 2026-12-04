@@ -164,15 +164,16 @@ fn a_click_on_the_bar_s_right_end_is_on_no_workspace() {
         "$mod+Return $mod+2 $mod+Return $mod+3 $mod+Return $mod+1",
     );
     m.set_status("12:34");
-    // Three chips of 24 cells would run to column 74; the right end,
-    // `panes 3  12:34 `, is drawn over the last of them from column 65.
+    // After the bar's `MENU `, three chips of 24 cells would run to
+    // column 77; the right end, `panes 3  12:34 `, is drawn over the last
+    // of them from column 65.
     click(&mut m, 68, 0);
     assert_eq!(
         m.tree().current(),
         1,
         "the clock is nothing to click, though the third chip would reach it"
     );
-    click(&mut m, 52, 0);
+    click(&mut m, 53, 0);
     assert_eq!(m.tree().current(), 3, "the third chip, where it is drawn");
 }
 

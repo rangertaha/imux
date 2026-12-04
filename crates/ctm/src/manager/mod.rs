@@ -119,9 +119,9 @@ pub(crate) enum Target {
     Tab(NodeId),
     /// A pane, tiled or floating.
     Pane(PaneId),
-    /// The `:::` on a pane's top-left corner: its menu.
+    /// The `MENU` on a pane's top-left corner: its menu.
     Menu(PaneId),
-    /// The `:::` at the bar's left: the workspace menu.
+    /// The `MENU` at the bar's left: the workspace menu.
     WorkspaceMenu,
     /// Something drawn that takes no click: the bar's right end.
     Nothing,
@@ -318,7 +318,7 @@ pub(crate) struct Jumps {
 /// What the chrome shows besides content (`:set menu`, `:set hints`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Shows {
-    /// The panes' menu marks, `:::`.
+    /// The panes' menu marks, `MENU`.
     pub(crate) menu: bool,
     /// The idle command line's keys.
     pub(crate) hints: bool,
@@ -401,7 +401,7 @@ pub struct Manager<A: App = NoApp> {
     /// The panes focused, in turn: `focus back` and `focus forward` walk
     /// it.
     jumps: Jumps,
-    /// What the chrome shows besides content: the menus' `:::`, the
+    /// What the chrome shows besides content: the menus' `MENU`, the
     /// command line's keys.
     pub(crate) shows: Shows,
     /// When panes show their status bars (`:set statusbars`).
@@ -1275,7 +1275,7 @@ impl<A: App> Manager<A> {
         self.follow(pane, outcome);
     }
 
-    /// Whether the panes show their menu's `:::`.
+    /// Whether the panes show their menu's `MENU`.
     pub const fn set_menu_marks(&mut self, shown: bool) {
         self.shows.menu = shown;
     }

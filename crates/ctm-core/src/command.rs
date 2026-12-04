@@ -140,10 +140,10 @@ pub enum Command {
     /// `cmdline [text]`: starts typing a command on the global command
     /// line, `text` (and a space) typed already: `cmdline layout save`.
     CommandLine(String),
-    /// `menu`: opens the focused pane's menu (as a click on its `:::`).
+    /// `menu`: opens the focused pane's menu (as a click on its `MENU`).
     Menu,
     /// `menu workspace`: opens the workspace menu (as a click on the bar's
-    /// `:::`).
+    /// `MENU`).
     WorkspaceMenu,
     /// `close workspace`: closes every pane of the workspace showing.
     CloseWorkspace,

@@ -2,8 +2,8 @@
 source: crates/ctm/tests/it/screen.rs
 expression: terminal.backend()
 ---
-":::  1  2:mail  -- COMMAND -- ws 1 split h › Table 1                    panes 4 "
-"::: Table ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓ Table ────────────────────────────────┐"
+"MENU  1  2:mail  -- COMMAND -- ws 1 split h › Table 1                   panes 4 "
+"MENU Table ━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓ Table ────────────────────────────────┐"
 "Table 1                                ┃Table 2                                │"
 "  ┌ Map · every workspace ───────────────────────────────────────────────────┐ │"
 "  │ ↑↓ · Alt+Shift+hjkl move · Alt+Shift+1-9 send · Enter stays · Esc back   │ │"

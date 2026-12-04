@@ -201,7 +201,7 @@ impl Shell {
     }
 }
 
-/// The session's own items in every pane's `:::` menu: detach, and end
+/// The session's own items in every pane's `MENU` menu: detach, and end
 /// the session; each shows the key bound to it.
 pub(crate) fn session_menu() -> Vec<(String, Vec<ctm::MenuEntry>)> {
     let entry = |label: &str, line: &str| ctm::MenuEntry {

@@ -228,7 +228,7 @@ impl<A: App> Manager<A> {
                 continue;
             }
             // Its status bar, on its last line, when it shows: what it
-            // says, the keys likely next, its menu's `:::`.
+            // says, the keys likely next, its menu's `MENU`.
             let shows = inner.height > 2
                 && self
                     .panes
@@ -380,7 +380,7 @@ impl<A: App> Manager<A> {
             // The menu's mark before it all, at the corner (the active
             // pane's only).
             let title = if self.shows.menu && focused {
-                format!("   {title}")
+                format!("{}{title}", " ".repeat(usize::from(MENU_WIDTH)))
             } else {
                 title
             };
@@ -399,7 +399,7 @@ impl<A: App> Manager<A> {
         inner
     }
 
-    /// Pane `placed`'s menu, a `:::` on its top-left corner (`:set menu
+    /// Pane `placed`'s menu, a `MENU` on its top-left corner (`:set menu
     /// off` hides it): the focused pane's alone, in the accent.
     fn draw_menu_mark(&mut self, placed: &Placed, focused: bool, theme: &Theme, buf: &mut Buffer) {
         // On the active pane only: the others' corners stay quiet.
@@ -805,8 +805,8 @@ fn card_edge(buf: &mut Buffer, area: Rect, label: &str, focused: bool, theme: &T
 }
 
 /// The mark of a pane's menu, at its top-left corner, and its width.
-const MENU_MARK: &str = ":::";
-pub(crate) const MENU_WIDTH: u16 = 3;
+const MENU_MARK: &str = "MENU";
+pub(crate) const MENU_WIDTH: u16 = 4;
 
 /// Whether `symbol` is a box-drawing line of any kind (double, rounded
 /// too).
