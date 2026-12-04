@@ -85,7 +85,7 @@ pub(crate) fn stream(
     pane: Option<u64>,
 ) -> Result<(), String> {
     let (runtime, asks) = transient(key, path)?;
-    runtime.block_on(async {
+    let done = runtime.block_on(async {
         let mut stream = open(&asks, node, kind, pane).await?;
         if matches!(kind, "input" | "gate") {
             copy_in(&mut stream).await?;
@@ -93,7 +93,10 @@ pub(crate) fn stream(
         } else {
             copy_out(&mut stream).await
         }
-    })
+    });
+    // A read of stdin (a blocking thread) may still wait: not waited for.
+    runtime.shutdown_background();
+    done
 }
 
 /// Stdin to `stream`, until stdin ends.
@@ -145,7 +148,7 @@ pub(crate) fn run(
     command: &[String],
 ) -> Result<i32, String> {
     let (runtime, asks) = transient(key, path)?;
-    runtime.block_on(async {
+    let done = runtime.block_on(async {
         // Gated: it starts once its output is being read, so none is lost;
         // held: its exit is read before the pane goes.
         let mut params = json!({ "command": command, "gate": true, "hold": true });
@@ -163,7 +166,10 @@ pub(crate) fn run(
         }
         let _ = call(&asks, node, "pane.close", json!({ "pane": pane })).await;
         code
-    })
+    });
+    // A read of stdin (a blocking thread) may still wait: not waited for.
+    runtime.shutdown_background();
+    done
 }
 
 /// Reads pane `pane`'s output to its exit, after opening its gate.

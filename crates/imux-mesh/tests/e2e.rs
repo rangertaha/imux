@@ -273,6 +273,26 @@ fn two_sessions_call_each_other_within_their_roles() {
         "{ran:?}"
     );
     assert_eq!(ran.status.code(), Some(3), "{ran:?}");
+    // With --tty and its stdin still open (a pane's), it ends with its
+    // program all the same.
+    let mut command = Command::new(env!("CARGO_BIN_EXE_imux-mesh"));
+    command
+        .args(["run", "--tty", "b", "--", "sh", "-c", "exit 4"])
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::null());
+    a.env(&mut command);
+    let mut running = command.spawn().unwrap();
+    let held = running.stdin.take();
+    let code = (0..200).find_map(|_| {
+        std::thread::sleep(Duration::from_millis(100));
+        running.try_wait().unwrap().map(|status| status.code())
+    });
+    drop(held);
+    if code.is_none() {
+        let _ = running.kill();
+    }
+    let _ = running.wait();
+    assert_eq!(code, Some(Some(4)), "run --tty never ended");
 
     // The tree: a feed pane listing the peers, connected or not.
     a.call("command.mesh", "{}").unwrap();
