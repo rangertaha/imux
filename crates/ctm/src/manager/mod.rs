@@ -455,6 +455,8 @@ pub struct Manager<A: App = NoApp> {
     /// The tiling as last drawn: what a resize or a new pane is checked
     /// against, so none leaves a pane below its minimum.
     pub(crate) tiling: Option<Rect>,
+    /// The panes this drawing sizes; none: all it draws.
+    pub(crate) sizing: Option<std::collections::HashSet<PaneId>>,
 }
 
 impl<A: App> Manager<A> {
@@ -511,6 +513,7 @@ impl<A: App> Manager<A> {
             lint_said: None,
             theme,
             tiling: None,
+            sizing: None,
         }
     }
 

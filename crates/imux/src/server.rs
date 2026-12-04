@@ -7,7 +7,7 @@
 //! smallest client attached, and a larger client shows it in its top-left.
 
 use std::cell::RefCell;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -75,6 +75,8 @@ pub(crate) struct Options {
     pub(crate) watch: Option<PathBuf>,
     /// The extensions to start and keep running.
     pub(crate) extensions: Vec<crate::ext::Manifest>,
+    /// The view the session starts in: its first pane's.
+    pub(crate) view: String,
     /// The built-ins switched off (`service finder off`).
     pub(crate) off: Vec<String>,
 }
@@ -205,6 +207,7 @@ enum Msg {
         cols: u16,
         rows: u16,
         read_only: bool,
+        view: Option<String>,
         caps: crate::caps::Caps,
         replies: mpsc::SyncSender<Reply>,
     },
@@ -329,6 +332,8 @@ struct Client {
     terminal: Terminal<CrosstermBackend<Sink>>,
     /// It only watches: its keys do nothing but detach.
     read_only: bool,
+    /// The view it arranges and sees the panes in.
+    view: String,
     /// What its terminal can show: each frame is made to fit.
     caps: crate::caps::Caps,
 }
@@ -362,7 +367,15 @@ struct Session {
     /// The pane focused, as the scripts were last told.
     focused: Option<ctm::PaneId>,
     /// The size every client draws at: the smallest client's.
-    area: Rect,
+    /// Each view's size, agreed by its clients: the smallest of each side.
+    areas: HashMap<String, Rect>,
+    /// The views not in the manager now, by name.
+    views: HashMap<String, ctm::View>,
+    /// The view in the manager now.
+    active: String,
+    /// The view each pane was last focused or typed in: the one its
+    /// program's size follows.
+    owners: HashMap<ctm::PaneId, String>,
     started: u64,
     ending: Option<String>,
     /// Where its layout is saved, and what was written there last.
@@ -402,41 +415,113 @@ struct Session {
 }
 
 impl Session {
-    /// The size the clients agree on: the smallest of each side.
-    fn agreed(&self) -> Option<Rect> {
-        let cols = self.clients.values().map(|client| client.size.0).min()?;
-        let rows = self.clients.values().map(|client| client.size.1).min()?;
+    /// The size view `view`'s clients agree on: the smallest of each side.
+    fn agreed(&self, view: &str) -> Option<Rect> {
+        let sizes = || {
+            self.clients
+                .values()
+                .filter(|client| client.view == view)
+                .map(|client| client.size)
+        };
+        let cols = sizes().map(|size| size.0).min()?;
+        let rows = sizes().map(|size| size.1).min()?;
         Some(Rect::new(0, 0, cols.max(1), rows.max(1)))
     }
 
-    /// Sizes the session to its clients, every client's screen redrawn
-    /// whole when that changes it.
+    /// Sizes each view to its clients, a view's clients redrawn whole when
+    /// that changes it.
     fn fit(&mut self) {
-        let Some(area) = self.agreed() else {
-            return;
-        };
-        if area == self.area {
+        let views: std::collections::BTreeSet<String> = self
+            .clients
+            .values()
+            .map(|client| client.view.clone())
+            .collect();
+        self.areas.retain(|view, _| views.contains(view));
+        for view in views {
+            let Some(area) = self.agreed(&view) else {
+                continue;
+            };
+            if self.areas.get(&view) == Some(&area) {
+                continue;
+            }
+            self.areas.insert(view.clone(), area);
+            self.clients.retain(|_, client| {
+                client.view != view
+                    || match Client::terminal(&client.sink, area) {
+                        Ok(terminal) => {
+                            client.terminal = terminal;
+                            true
+                        }
+                        Err(_) => false,
+                    }
+            });
+        }
+    }
+
+    /// Puts view `name` in the manager (made, empty, if new), the one there
+    /// kept by its name.
+    fn enter(&mut self, name: &str) {
+        if self.active == name {
             return;
         }
-        self.area = area;
-        self.clients
-            .retain(|_, client| match Client::terminal(&client.sink, area) {
-                Ok(terminal) => {
-                    client.terminal = terminal;
-                    true
+        let mut view = self
+            .views
+            .remove(name)
+            .unwrap_or_else(|| self.manager.new_view());
+        self.manager.swap_view(&mut view);
+        let left = std::mem::replace(&mut self.active, name.to_owned());
+        self.views.insert(left, view);
+    }
+
+    /// The panes the view in the manager sizes: those it shows that no
+    /// other view showing them worked in last.
+    fn sizing(&self) -> std::collections::HashSet<ctm::PaneId> {
+        self.manager
+            .tree()
+            .panes()
+            .into_iter()
+            .filter(|id| match self.owners.get(id) {
+                Some(owner) if *owner != self.active => {
+                    !self.views.get(owner).is_some_and(|view| view.shows(*id))
                 }
-                Err(_) => false,
-            });
+                _ => true,
+            })
+            .collect()
+    }
+
+    /// The views that show pane `id`, by name.
+    fn views_of(&self, id: ctm::PaneId) -> Vec<String> {
+        let tree = self.manager.tree();
+        let mut views: Vec<String> = self
+            .views
+            .iter()
+            .filter(|(_, view)| view.shows(id))
+            .map(|(name, _)| name.clone())
+            .collect();
+        if tree.leaf(id).is_some() || tree.float(id).is_some() {
+            views.push(self.active.clone());
+        }
+        views.sort();
+        views
     }
 
     fn attach(
         &mut self,
         id: u64,
         (cols, rows): (u16, u16),
-        read_only: bool,
+        (read_only, view): (bool, Option<String>),
         caps: crate::caps::Caps,
         replies: mpsc::SyncSender<Reply>,
     ) {
+        let view = view.unwrap_or_else(|| self.active.clone());
+        // A view new to the session starts with a shell of its own; the
+        // other views' panes are a search away.
+        if view != self.active && !self.views.contains_key(&view) {
+            self.enter(&view);
+            let _ = self
+                .manager
+                .open_saved(term::NAME, &Spawn::default().to_saved());
+        }
         let sink = Sink::default();
         let area = Rect::new(0, 0, cols.max(1), rows.max(1));
         let Ok(terminal) = Client::terminal(&sink, area) else {
@@ -450,11 +535,12 @@ impl Session {
                 sink,
                 terminal,
                 read_only,
+                view: view.clone(),
                 caps,
             },
         );
         // A newcomer gets its first frame whole even when the size stays.
-        self.area = Rect::default();
+        self.areas.remove(&view);
         self.fit();
         script::emit("attach", &self.clients.len().to_string());
         if self.kernel.heard("client.attached") {
@@ -489,6 +575,7 @@ impl Session {
                 return;
             }
             Event::Key(key) if key.kind == KeyEventKind::Release => return,
+
             _ if self.clients.get(&id).is_some_and(|client| client.read_only) => {
                 // A watcher's `q`, Escape or `$mod+Shift+d` lets it go.
                 if let Event::Key(key) = event
@@ -507,7 +594,14 @@ impl Session {
             Event::Paste(text) => ctm::Event::Paste(text),
             Event::FocusGained | Event::FocusLost => return,
         };
+        if let Some(view) = self.clients.get(&id).map(|client| client.view.clone()) {
+            self.enter(&view);
+        }
         let effects = self.manager.update(handed);
+        // The pane worked in takes this view's size.
+        if let Some(focused) = self.manager.tree().focused() {
+            self.owners.insert(focused, self.active.clone());
+        }
         self.effects(Some(id), effects);
     }
 
@@ -602,7 +696,7 @@ impl Session {
     /// the shell's history.
     fn findings(&self) -> Vec<crate::find::Entry> {
         use crate::find::{Entry, Found};
-        let panes = self.manager.tree().panes();
+        let panes = self.manager.all_panes();
         let mut entries: Vec<Entry> = panes
             .iter()
             .map(|&id| {
@@ -638,7 +732,7 @@ impl Session {
             .parse()
             .map_err(|_| format!("reveal: {number} is no pane number"))?;
         let id = self.pane(Some(number))?;
-        self.manager.focus_pane(id);
+        self.manager.bring_into_view(id);
         if line.is_empty() {
             return Ok(());
         }
@@ -654,7 +748,8 @@ impl Session {
     fn rows(&self) -> Vec<crate::status::Row> {
         let tree = self.manager.tree();
         let focused = tree.focused();
-        tree.panes()
+        self.manager
+            .all_panes()
             .into_iter()
             .map(|id| crate::status::Row {
                 pane: id.get(),
@@ -678,6 +773,17 @@ impl Session {
                 self.pane(Some(n))
             })
             .collect::<Result<Vec<_>, String>>()?;
+        // Panes from other views come into this one first.
+        let focused = self.manager.tree().focused();
+        for &id in &panes {
+            let here = self.manager.tree().leaf(id).is_some();
+            if !here {
+                self.manager.show_pane(id, false);
+            }
+        }
+        if let Some(focused) = focused {
+            self.manager.focus_pane(focused);
+        }
         if self.manager.bring(&panes) {
             Ok(String::new())
         } else {
@@ -919,7 +1025,7 @@ impl Session {
 
     /// The pane numbered `number`, or the focused one.
     fn pane(&self, number: Option<u32>) -> Result<ctm::PaneId, String> {
-        let panes = self.manager.tree().panes();
+        let panes = self.manager.all_panes();
         match number {
             Some(n) => panes
                 .into_iter()
@@ -940,8 +1046,9 @@ impl Session {
             Control::Panes => {
                 let tree = self.manager.tree();
                 let focused = tree.focused();
-                let panes: Vec<serde_json::Value> = tree
-                    .panes()
+                let panes: Vec<serde_json::Value> = self
+                    .manager
+                    .all_panes()
                     .into_iter()
                     .map(|id| {
                         json!({
@@ -951,6 +1058,7 @@ impl Session {
                             "kind": self.manager.pane_component(id),
                             "focused": Some(id) == focused,
                             "shown": self.manager.pane_shown(id),
+                            "views": self.views_of(id),
                             "status": self.manager.pane_report(id),
                         })
                     })
@@ -1018,13 +1126,12 @@ impl Session {
             }
             Control::Focus { pane } => {
                 let id = self.pane(Some(pane))?;
-                self.manager.focus_pane(id);
+                self.manager.bring_into_view(id);
                 Ok(json!({ "pane": pane }))
             }
             Control::Close { pane } => {
                 let id = self.pane(Some(pane))?;
-                self.manager.focus_pane(id);
-                self.command("kill")?;
+                self.manager.kill_pane(id);
                 Ok(json!({ "pane": pane }))
             }
             other => self.control_session(other),
@@ -1152,9 +1259,10 @@ impl Session {
                 cols,
                 rows,
                 read_only,
+                view,
                 caps,
                 replies,
-            } => self.attach(id, (cols, rows), read_only, caps, replies),
+            } => self.attach(id, (cols, rows), (read_only, view), caps, replies),
             Msg::Event { id, event } => self.event(id, event),
             Msg::Gone { id } => {
                 if self.clients.remove(&id).is_some() {
@@ -1219,8 +1327,7 @@ impl Session {
             &mut self.kernel,
             || {
                 manager
-                    .tree()
-                    .panes()
+                    .all_panes()
                     .into_iter()
                     .map(|id| crate::host::Now {
                         pane: id.get(),
@@ -1462,7 +1569,7 @@ impl Session {
     /// Publishes that terminal `id`'s program `program` ended with exit
     /// code `code`, naming its pane.
     fn exited(&mut self, id: u64, program: &str, code: Option<u32>) {
-        let pane = self.manager.tree().panes().into_iter().find(|pane| {
+        let pane = self.manager.all_panes().into_iter().find(|pane| {
             self.manager
                 .pane_report(*pane)
                 .is_some_and(|report| report["terminal"].as_u64() == Some(id))
@@ -1513,30 +1620,54 @@ impl Session {
     fn info(&self) -> Info {
         Info {
             name: self.name.clone(),
-            panes: self.manager.tree().panes().len(),
+            panes: self.manager.all_panes().len(),
             clients: self.clients.len(),
-            size: (!self.clients.is_empty()).then_some((self.area.width, self.area.height)),
+            size: self
+                .areas
+                .get(&self.active)
+                .or_else(|| self.areas.values().next())
+                .map(|area| (area.width, area.height)),
             started: self.started,
         }
     }
 
     /// Draws the screen for every client; one too far behind is let go.
     fn draw(&mut self) {
-        let manager = &mut self.manager;
+        let mut views: Vec<String> = self
+            .clients
+            .values()
+            .map(|client| client.view.clone())
+            .collect();
+        views.sort();
+        views.dedup();
+        // The view in the manager first: one swap fewer.
+        if let Some(at) = views.iter().position(|view| *view == self.active) {
+            views.swap(0, at);
+        }
         let mut behind = Vec::new();
-        for (id, client) in &mut self.clients {
-            let caps = client.caps;
-            let drawn = client.terminal.draw(|frame| {
-                manager.view(frame);
-                caps.fit(frame.buffer_mut());
-            });
-            if drawn.is_err() {
-                behind.push(*id);
-                continue;
-            }
-            let bytes = client.sink.take();
-            if !bytes.is_empty() && !client.send(Reply::Output(bytes)) {
-                behind.push(*id);
+        for view in views {
+            self.enter(&view);
+            let sizing = self.sizing();
+            self.manager.set_sizing(Some(sizing));
+            let manager = &mut self.manager;
+            for (id, client) in self
+                .clients
+                .iter_mut()
+                .filter(|(_, client)| client.view == view)
+            {
+                let caps = client.caps;
+                let drawn = client.terminal.draw(|frame| {
+                    manager.view(frame);
+                    caps.fit(frame.buffer_mut());
+                });
+                if drawn.is_err() {
+                    behind.push(*id);
+                    continue;
+                }
+                let bytes = client.sink.take();
+                if !bytes.is_empty() && !client.send(Reply::Output(bytes)) {
+                    behind.push(*id);
+                }
             }
         }
         for id in behind {
@@ -1596,6 +1727,7 @@ fn serve(id: u64, stream: Stream, msgs: &mpsc::Sender<Msg>, shell: &Shared) {
                 rows,
                 read_only,
                 caps,
+                view,
             })) if !attached => {
                 attached = true;
                 Msg::Attach {
@@ -1603,6 +1735,7 @@ fn serve(id: u64, stream: Stream, msgs: &mpsc::Sender<Msg>, shell: &Shared) {
                     cols,
                     rows,
                     read_only,
+                    view,
                     caps,
                     replies: replies.clone(),
                 }
@@ -1893,7 +2026,10 @@ fn start(options: Options, waker: Waker) -> io::Result<(Session, Arc<Shell>)> {
         manager: Manager::new(config, Box::new(parts)),
         clients: BTreeMap::new(),
         focused: None,
-        area: Rect::default(),
+        areas: HashMap::new(),
+        views: HashMap::new(),
+        active: options.view.clone(),
+        owners: HashMap::new(),
         started: SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map_or(0, |since| since.as_secs()),
@@ -2047,7 +2183,7 @@ pub(crate) fn run(options: Options, listener: Listener) -> io::Result<()> {
         session.scripts(&shell);
         if session.manager.reap() {
             dirty = true;
-            if session.manager.tree().panes().is_empty() {
+            if session.manager.all_panes().is_empty() {
                 session.ending = Some("the last pane closed".to_owned());
             }
         }

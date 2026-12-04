@@ -169,6 +169,26 @@ impl<A: App> Manager<A> {
         self.tree.set_focus(id)
     }
 
+    /// Which panes the next drawings size (their programs resized to
+    /// fit); none: every pane drawn. Panes shown in several views are
+    /// sized by one of them.
+    pub fn set_sizing(&mut self, panes: Option<std::collections::HashSet<PaneId>>) {
+        self.sizing = panes;
+    }
+
+    /// Every pane open, whichever views show it: the pool.
+    #[must_use]
+    pub fn all_panes(&self) -> Vec<PaneId> {
+        self.panes.keys().copied().collect()
+    }
+
+    /// Shows pane `id` here if it is not already, then focuses it: a pane
+    /// from the pool brought into this view. Whether it could.
+    pub fn bring_into_view(&mut self, id: PaneId) -> bool {
+        let here = self.tree.leaf(id).is_some() || self.tree.float(id).is_some();
+        (here || self.show_pane(id, false)) && self.focus_pane(id)
+    }
+
     /// The panes open that no view shows: neither this one nor `views`.
     #[must_use]
     pub fn unshown(&self, views: &[&View<A>]) -> Vec<PaneId> {

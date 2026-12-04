@@ -28,6 +28,10 @@ pub(crate) enum Request {
         /// What its terminal can show.
         #[serde(default)]
         caps: crate::caps::Caps,
+        /// The view it arranges and sees the panes in, by name: made if
+        /// new; the session's first when none.
+        #[serde(default)]
+        view: Option<String>,
     },
     /// A key, the mouse, a paste or a resize.
     Event(Event),
@@ -311,6 +315,7 @@ mod tests {
                 rows: 24,
                 read_only: false,
                 caps: crate::caps::Caps::default(),
+                view: None,
             },
             Request::Event(Event::Key(KeyEvent::new(
                 KeyCode::Char('c'),

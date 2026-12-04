@@ -1065,7 +1065,11 @@ impl Component for Terminal {
     }
 
     fn render(&mut self, area: Rect, buf: &mut Buffer, pane: &PaneView<'_>) {
-        self.resize(area.height, area.width);
+        // Shown in several views, it is sized by one: elsewhere it is
+        // drawn as it is, cropped or padded.
+        if pane.sizes {
+            self.resize(area.height, area.width);
+        }
         if self.scrolling {
             self.sync();
             if let Some(text) = self.copy.reveal.take() {

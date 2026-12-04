@@ -259,6 +259,10 @@ pub struct PaneView<'a> {
     pub stats: &'a [LevelStats],
     /// The debug metrics, for the component that shows them.
     pub metrics: &'a crate::metrics::Book,
+    /// Whether this drawing decides the pane's size: false where the pane
+    /// shows in several views and another view sizes it (a terminal then
+    /// draws at its size, cropped or padded, its program not resized).
+    pub sizes: bool,
 }
 
 /// What a component is handed with an action: its pane, a line to say

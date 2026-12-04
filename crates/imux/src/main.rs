@@ -104,6 +104,10 @@ enum Command {
         /// Watch only: keys do nothing but `q` or Escape, which detach
         #[arg(short, long)]
         read_only: bool,
+        /// The view to arrange and see the panes in, by name: made if new
+        /// [default: the session's first, its starter's]
+        #[arg(long)]
+        view: Option<String>,
     },
     /// Lists the running sessions
     #[command(visible_alias = "ls")]
@@ -631,13 +635,13 @@ fn start(
 
 /// Attaches to the session at `socket`, and to the next one it switches
 /// to, saying why the last let go after.
-fn attach(socket: &Path, name: &str, read_only: bool) -> Result<(), String> {
+fn attach(socket: &Path, name: &str, read_only: bool, view: Option<&str>) -> Result<(), String> {
     not_nested()?;
     let mut socket = socket.to_path_buf();
     let mut name = name.to_owned();
     loop {
-        let left =
-            client::attach(&socket, read_only).map_err(|err| format!("session {name}: {err}"))?;
+        let left = client::attach(&socket, read_only, view)
+            .map_err(|err| format!("session {name}: {err}"))?;
         match left {
             client::Left::Because(why) => {
                 println!("[{why} (session {name})]");
@@ -1008,7 +1012,7 @@ fn run(cli: Cli) -> Result<(), String> {
                 not_nested()?;
                 start(&dir, name, &[], cli.config.as_ref(), false, None)?;
             }
-            attach(&socket, name, false)
+            attach(&socket, name, false, None)
         }
         Some(Command::New {
             name,
@@ -1027,15 +1031,19 @@ fn run(cli: Cli) -> Result<(), String> {
             if detached {
                 return Ok(());
             }
-            attach(&paths::socket(&dir, &name), &name, false)
+            attach(&paths::socket(&dir, &name), &name, false, None)
         }
-        Some(Command::Attach { name, read_only }) => {
+        Some(Command::Attach {
+            name,
+            read_only,
+            view,
+        }) => {
             let name = session_name(&name)?;
             let socket = paths::socket(&dir, name);
             if !running(&socket) {
                 return Err(format!("no session {name}: `imux ls` lists them"));
             }
-            attach(&socket, name, read_only)
+            attach(&socket, name, read_only, view.as_deref())
         }
         Some(
             command @ (Command::SendKeys { .. }
@@ -1132,6 +1140,9 @@ fn serve(
             },
             extensions: settings.extensions,
             off: settings.off,
+            view: std::env::var("USER")
+                .or_else(|_| std::env::var("USERNAME"))
+                .unwrap_or_else(|_| "main".to_owned()),
             watch: named
                 .cloned()
                 .or_else(|| config_dir().map(|dir| dir.join("config"))),

@@ -236,7 +236,7 @@ pub(crate) enum Left {
 
 /// Attaches this terminal to the session at `socket` until it lets the
 /// client go: why it did.
-pub(crate) fn attach(socket: &Path, read_only: bool) -> io::Result<Left> {
+pub(crate) fn attach(socket: &Path, read_only: bool, view: Option<&str>) -> io::Result<Left> {
     let mut stream = connect(socket)?;
     let (cols, rows) = terminal::size()?;
     let raw = Raw::on()?;
@@ -247,6 +247,7 @@ pub(crate) fn attach(socket: &Path, read_only: bool) -> io::Result<Left> {
             rows,
             read_only,
             caps: crate::caps::Caps::detect(),
+            view: view.map(str::to_owned),
         },
     )?;
 
