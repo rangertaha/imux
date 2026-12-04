@@ -204,6 +204,11 @@ time is in `pane.list` (`status.rows`, `status.cols`). It closes with
 `pane.close`; its streams end with it. One contract for every kind of pane
 an extension may want: a dashboard, an agent's view, a fleet's tree.
 
+`examples/extensions/board.py`, run from a pane, draws the session's panes
+in a feed pane of its own, and follows them as they open:
+
+<div class="cast" data-src="casts/extending.cast"></div>
+
 ## Commands, keys and the bar
 
 An extension adds to the command line, the keys and the bar through

@@ -145,7 +145,26 @@ def mesh_setup(env, work):
     return lambda: subprocess.run([f"{BIN}/imux", "kill", "-t", "b"], env=b_env, capture_output=True)
 
 
-SCENARIOS = {"tiling": tiling, "dag": dag, "streams": streams, "approve": approve, "mesh": mesh}
+def pki():
+    type_line("cd ~ && imux-mesh ca init | grep root | cut -c1-60", 1.5)
+    type_line("imux-mesh ca sign node web1 --key $(imux-mesh id) --tags web > web1.chain", 1.0)
+    type_line("imux-mesh cert show web1.chain | grep -E '\"(kind|name|role)\"'", 2.0)
+    type_line("imux-mesh key new alice.key | cut -c1-40", 1.0)
+    type_line("imux-mesh ca sign user alice --key $(imux-mesh key show alice.key) "
+              "--role operator > alice.chain", 1.0)
+    type_line("imux-mesh login --user-key alice.key --user-chain alice.chain "
+              "--out session.chain | cut -c1-30", 3.0)
+
+
+def extending():
+    type_line("python3 examples/extensions/board.py &", 2.5)
+    keys("M-Enter", pause=1.5)
+    keys("M-Enter", pause=1.5)
+    keys("M-h", pause=1.5)
+
+
+SCENARIOS = {"tiling": tiling, "dag": dag, "streams": streams, "approve": approve, "mesh": mesh,
+             "pki": pki, "extending": extending}
 SETUPS = {"mesh": mesh_setup}
 
 
@@ -159,7 +178,7 @@ def record(name):
     env = dict(os.environ, IMUX_DIR=f"{work}/run", XDG_STATE_HOME=f"{work}/state",
                XDG_CONFIG_HOME=f"{work}/cfg", PATH=f"{BIN}:{os.environ['PATH']}",
                PS1="$ ", HOME=work, TERM="xterm-256color",
-               SHELL=shell)
+               SHELL=shell, USER="demo", LOGNAME="demo")
     for var in ("IMUX", "IMUX_SESSION"):
         env.pop(var, None)
     subprocess.run([*TMUX, "kill-server"], stderr=subprocess.DEVNULL)
