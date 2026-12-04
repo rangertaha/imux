@@ -63,7 +63,9 @@ impl Item {
 
 /// ctm's commands for a pane, in its Pane menu: what it says, the
 /// command.
-const PANE: [(&str, &str); 7] = [
+const PANE: [(&str, &str); 8] = [
+    // Its name, typed on the command line (`label NAME`).
+    ("Rename", "cmdline label"),
     ("Split right", "split h"),
     ("Split down", "split v"),
     ("Lock", "lock"),
@@ -74,11 +76,13 @@ const PANE: [(&str, &str); 7] = [
 ];
 
 /// The layouts its Pane menu's Layout offers.
-const LAYOUTS: [(&str, &str); 5] = [
+const LAYOUTS: [(&str, &str); 7] = [
     ("Turn split", "layout toggle split"),
     ("Tabbed", "layout tabbed"),
     ("Tabs at the left", "layout tabbed v"),
     ("Stacked", "layout stacking"),
+    ("Cards", "layout cards"),
+    ("Carousel", "layout carousel"),
     ("Default", "layout default"),
 ];
 
@@ -235,7 +239,7 @@ impl Menu {
             .iter()
             .filter_map(|(label, text)| run(label, text))
             .collect();
-        pane_items.insert(2, Item::new("Layout", String::new(), Does::Open(layouts)));
+        pane_items.insert(3, Item::new("Layout", String::new(), Does::Open(layouts)));
         let send: Vec<Item> = (1..=9)
             .filter_map(|n| {
                 run(
@@ -244,7 +248,7 @@ impl Menu {
                 )
             })
             .collect();
-        pane_items.insert(3, Item::new("Send to", String::new(), Does::Open(send)));
+        pane_items.insert(4, Item::new("Send to", String::new(), Does::Open(send)));
         items.push(Item::new("PANE", String::new(), Does::Open(pane_items)));
         Self {
             pane: Some(pane),

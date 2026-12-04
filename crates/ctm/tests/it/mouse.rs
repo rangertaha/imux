@@ -265,3 +265,45 @@ fn close_workspace_closes_every_pane_of_the_one_showing() {
     assert_eq!(m.tree().panes().len(), 1, "workspace 2's pane alone");
     assert_eq!(m.message(), Some("workspace 1 closed"));
 }
+
+/// Where `text` is on the screen: its column and row.
+fn find(shown: &str, text: &str) -> (u16, u16) {
+    shown
+        .lines()
+        .enumerate()
+        .find_map(|(row, line)| {
+            line.find(text).map(|at| {
+                let column = line[..at].chars().count();
+                (
+                    u16::try_from(column).unwrap_or(0),
+                    u16::try_from(row).unwrap_or(0),
+                )
+            })
+        })
+        .unwrap_or_else(|| panic!("no {text} on the screen: {shown}"))
+}
+
+#[test]
+fn a_pane_is_renamed_from_its_menu() {
+    let mut m = manager();
+    press(&mut m, "$mod+Return $mod+Return");
+    let shown = crate::support::screen(&mut m, 80, 24);
+    // The active pane's MENU, then its PANE, then Rename.
+    let (x, y) = find(&shown, "MENU Table");
+    click(&mut m, x + 1, y);
+    let shown = crate::support::screen(&mut m, 80, 24);
+    let (x, y) = find(&shown, "PANE");
+    click(&mut m, x + 1, y);
+    let shown = crate::support::screen(&mut m, 80, 24);
+    let (x, y) = find(&shown, "Rename");
+    click(&mut m, x + 1, y);
+    // The command line, `label` typed: a name, Enter.
+    crate::support::type_in(&mut m, " build logs");
+    press(&mut m, "Return");
+    let shown = crate::support::screen(&mut m, 80, 24);
+    assert!(
+        shown.contains("MENU build logs · Table"),
+        "its title: {shown}"
+    );
+    assert!(!m.overlay_open(), "the command line closed");
+}
