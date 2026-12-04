@@ -63,6 +63,14 @@ impl<A: App> View<A> {
 }
 
 impl<A: App> Manager<A> {
+    /// A view arranged as `tree` (a saved view's), its other state fresh.
+    #[must_use]
+    pub fn view_of(&self, tree: Tree) -> View<A> {
+        let mut view = self.new_view();
+        view.tree = tree;
+        view
+    }
+
     /// A new view of this manager's panes: nothing in it, the config's
     /// workspace names.
     #[must_use]

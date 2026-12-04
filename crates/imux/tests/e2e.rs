@@ -391,3 +391,41 @@ fn contract_an_extension_runs_from_its_manifest_with_its_role() {
         "stopped on disable"
     );
 }
+
+#[test]
+fn views_a_hidden_pane_runs_on_and_comes_back() {
+    let session = Session::start("views");
+    let opened = session.call("pane.open", r#"{"command":["sleep","300"]}"#);
+    let pane = opened["pane"].as_u64().unwrap();
+    let views_of = |session: &Session| {
+        session
+            .call("pane.list", "{}")
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|listed| listed["pane"].as_u64() == Some(pane))
+            .unwrap()["views"]
+            .clone()
+    };
+    assert_eq!(
+        views_of(&session).as_array().unwrap().len(),
+        1,
+        "in the session's view"
+    );
+    let hidden = session.imux(&["cmd", "-t", "views", "hide"]);
+    assert!(hidden.status.success(), "{hidden:?}");
+    assert_eq!(
+        views_of(&session),
+        serde_json::json!([]),
+        "shown nowhere, still open"
+    );
+    session.call("pane.focus", &format!(r#"{{"pane":{pane}}}"#));
+    assert_eq!(
+        views_of(&session).as_array().unwrap().len(),
+        1,
+        "brought back"
+    );
+    let views = session.imux(&["views", "-t", "views"]);
+    let views = String::from_utf8_lossy(&views.stdout);
+    assert!(views.contains("0 attached"), "{views}");
+}

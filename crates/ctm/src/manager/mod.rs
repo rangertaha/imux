@@ -2546,6 +2546,15 @@ impl<A: App> Manager<A> {
             model: self.model.clone(),
             histories: self.histories.clone(),
             range: self.range,
+            view: None,
+            views: BTreeMap::new(),
+            // A host keeping other views takes theirs out of this.
+            unshown: self
+                .panes
+                .keys()
+                .copied()
+                .filter(|id| self.tree.leaf(*id).is_none() && self.tree.float(*id).is_none())
+                .collect(),
         }
     }
 

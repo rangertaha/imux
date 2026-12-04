@@ -56,6 +56,8 @@ bindsym $mod+Shift+s host sessions
 # The panes and how each is: Enter goes to one; Tab ticks, Enter brings.
 bindsym $mod+Shift+i host panes
 bindsym $mod+Shift+b host panes bring
+# Out of this view only: the pane runs on, findable (Alt+Shift+i).
+bindsym $mod+minus host hide
 # A deck of cards: one pane open, the others' titles above and below.
 bindsym $mod+x layout cards
 # Find in the panes, their output and the shell's history.
@@ -263,6 +265,12 @@ enum Command {
         /// The service's name
         service: String,
     },
+    /// Lists a session's views: who is in each, who follows it, its panes
+    Views {
+        /// The session [default: this one, else 0]
+        #[arg(short = 't', long = "target")]
+        name: Option<String>,
+    },
     /// Lists a pane's streams that programs are reading
     Streams {
         #[command(flatten)]
@@ -458,6 +466,8 @@ struct Settings {
     extensions: Vec<ext::Manifest>,
     /// The built-ins switched off.
     off: Vec<String>,
+    /// `set $unshown_ttl 24h`: how long a pane no view shows is kept.
+    unshown_ttl: Option<std::time::Duration>,
 }
 
 /// `text` with imux's own lines (`exec-service`) taken out for ctm, and
@@ -512,6 +522,7 @@ fn config(named: Option<&PathBuf>) -> Result<Settings, String> {
         scrollback: term::SCROLLBACK,
         extensions: Vec::new(),
         off: Vec::new(),
+        unshown_ttl: Some(std::time::Duration::from_hours(24)),
     };
     settings
         .config
@@ -531,6 +542,10 @@ fn config(named: Option<&PathBuf>) -> Result<Settings, String> {
             .config
             .extend(&own.rest)
             .map_err(|err| format!("{}: {err:?}", path.display()))?;
+        if let Some(ttl) = variable(&own.rest, "$unshown_ttl") {
+            settings.unshown_ttl =
+                duration(ttl).map_err(|err| format!("{}: $unshown_ttl: {err}", path.display()))?;
+        }
         if let Some(lines) = variable(&own.rest, "$scrollback") {
             settings.scrollback = lines
                 .parse()
@@ -545,6 +560,25 @@ fn config(named: Option<&PathBuf>) -> Result<Settings, String> {
         settings.extensions.extend(manifests);
     }
     Ok(settings)
+}
+
+/// A time as a config writes it (`90s`, `10m`, `24h`, `7d`, seconds):
+/// none for `0`, for ever.
+fn duration(text: &str) -> Result<Option<std::time::Duration>, String> {
+    let (number, unit) = text
+        .find(|c: char| !c.is_ascii_digit())
+        .map_or((text, "s"), |at| text.split_at(at));
+    let n: u64 = number
+        .parse()
+        .map_err(|_| format!("{text:?} is no time (90s, 10m, 24h, 7d)"))?;
+    let seconds = match unit {
+        "s" => n,
+        "m" => n * 60,
+        "h" => n * 3600,
+        "d" => n * 86_400,
+        _ => return Err(format!("{text:?} is no time (90s, 10m, 24h, 7d)")),
+    };
+    Ok((seconds > 0).then(|| std::time::Duration::from_secs(seconds)))
 }
 
 /// The value the last `set NAME value` of `text` gives variable `name`.
@@ -855,6 +889,32 @@ fn switch_extension(folder: &Path, socket: &Path, extension: &str, on: bool) -> 
     Ok(())
 }
 
+/// Prints a session's views.
+fn list_views(dir: &Path, name: Option<String>) -> Result<(), String> {
+    let socket = paths::socket(dir, &target(name)?);
+    let views = client::control(&socket, proto::Control::Views)?;
+    for view in views.as_array().into_iter().flatten() {
+        let followed: Vec<&str> = view["followed_by"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(serde_json::Value::as_str)
+            .collect();
+        println!(
+            "{}: {} attached, panes {}{}",
+            view["view"].as_str().unwrap_or_default(),
+            view["clients"],
+            view["panes"],
+            if followed.is_empty() {
+                String::new()
+            } else {
+                format!(", followed by {}", followed.join(", "))
+            }
+        );
+    }
+    Ok(())
+}
+
 /// Prints the session kernel's services.
 fn list_services(dir: &Path, name: Option<String>) -> Result<(), String> {
     let socket = paths::socket(dir, &target(name)?);
@@ -955,6 +1015,7 @@ fn remote(dir: &Path, command: Command) -> Result<(), String> {
         }
         Command::Streams { at } => list_streams(dir, at),
         Command::Services { name } => list_services(dir, name),
+        Command::Views { name } => list_views(dir, name),
         Command::Call {
             name,
             list,
@@ -1055,6 +1116,7 @@ fn run(cli: Cli) -> Result<(), String> {
             | Command::Popup { .. }
             | Command::Stream { .. }
             | Command::Services { .. }
+            | Command::Views { .. }
             | Command::Call { .. }
             | Command::Service { .. }
             | Command::Streams { .. }
@@ -1140,6 +1202,7 @@ fn serve(
             },
             extensions: settings.extensions,
             off: settings.off,
+            unshown_ttl: settings.unshown_ttl,
             view: std::env::var("USER")
                 .or_else(|_| std::env::var("USERNAME"))
                 .unwrap_or_else(|_| "main".to_owned()),

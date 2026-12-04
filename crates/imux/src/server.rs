@@ -50,6 +50,7 @@ const FIND: &str = "find";
 const PANES: &str = "panes";
 const BRING: &str = "bring";
 const VIEW: &str = "view";
+const HIDE: &str = "hide";
 const REVEAL: &str = "reveal";
 
 /// What a session starts with.
@@ -78,6 +79,9 @@ pub(crate) struct Options {
     pub(crate) extensions: Vec<crate::ext::Manifest>,
     /// The view the session starts in: its first pane's.
     pub(crate) view: String,
+    /// How long a pane no view shows is kept (`set $unshown_ttl 24h`):
+    /// none, for ever.
+    pub(crate) unshown_ttl: Option<Duration>,
     /// The built-ins switched off (`service finder off`).
     pub(crate) off: Vec<String>,
 }
@@ -246,6 +250,7 @@ impl Parts {
             BRING,
             REVEAL,
             VIEW,
+            HIDE,
         ]
     }
 }
@@ -442,6 +447,11 @@ struct Session {
     /// Follow requests waiting for an answer: the client asking, and
     /// whether it would type.
     pending: HashMap<u64, bool>,
+    /// Since when each pane no view shows has been so, and whether its
+    /// closing was warned of.
+    unshown: HashMap<ctm::PaneId, (Instant, bool)>,
+    /// How long a pane no view shows is kept: none, for ever.
+    unshown_ttl: Option<Duration>,
     started: u64,
     ending: Option<String>,
     /// Where its layout is saved, and what was written there last.
@@ -845,6 +855,20 @@ impl Session {
                 };
                 self.manager.say(said);
             }
+            HIDE => {
+                // Out of this view only: it runs on, and stays in the
+                // other views that show it.
+                if let Some(id) = self.manager.tree().focused()
+                    && self.manager.hide_pane(id)
+                {
+                    let elsewhere = self.views.values().any(|view| view.shows(id));
+                    self.manager.say(if elsewhere {
+                        format!("pane {id} hidden here; other views show it")
+                    } else {
+                        format!("pane {id} hidden: it runs on, findable (Alt+Shift+i)")
+                    });
+                }
+            }
             FIND if self.switched_off("finder") => {}
             SESSIONS if self.switched_off("sessions") => {}
             FIND => {
@@ -956,6 +980,7 @@ impl Session {
             .all_panes()
             .into_iter()
             .map(|id| crate::status::Row {
+                views: self.views_of(id),
                 pane: id.get(),
                 title: self.manager.pane_title(id).unwrap_or_default(),
                 workspace: tree.workspace_of(id).unwrap_or(0),
@@ -1131,6 +1156,40 @@ impl Session {
                     .map(|(manifest, _)| (manifest.name.clone(), manifest.role))
             })
             .unwrap_or((name, imux_kernel::Role::Admin))
+    }
+
+    /// Closes the panes no view has shown for `$unshown_ttl`, warning of
+    /// each a tenth of the time before (at least a minute).
+    fn sweep(&mut self) {
+        let views: Vec<&ctm::View> = self.views.values().collect();
+        let now: Vec<ctm::PaneId> = self.manager.unshown(&views);
+        self.unshown.retain(|id, _| now.contains(id));
+        let start = Instant::now();
+        for id in &now {
+            self.unshown.entry(*id).or_insert((start, false));
+        }
+        let Some(ttl) = self.unshown_ttl else {
+            return;
+        };
+        let warn = (ttl / 10).max(Duration::from_secs(60)).min(ttl);
+        let mut closing = Vec::new();
+        for (id, (since, warned)) in &mut self.unshown {
+            let shown_for = since.elapsed();
+            if shown_for >= ttl {
+                closing.push(*id);
+            } else if !*warned && shown_for + warn >= ttl {
+                *warned = true;
+                let left = ttl.saturating_sub(shown_for).as_secs() / 60;
+                let title = self.manager.pane_title(*id).unwrap_or_default();
+                self.manager.say(format!(
+                    "pane {id} ({title}) is shown nowhere: it closes in {left} min unless brought back"
+                ));
+            }
+        }
+        for id in closing {
+            self.unshown.remove(&id);
+            self.manager.kill_pane(id);
+        }
     }
 
     /// Whether built-in `name` is switched off: said if so.
@@ -1373,6 +1432,43 @@ impl Session {
                     .collect();
                 Ok(json!({ "pane": id.get(), "terminal": terminal, "open": open }))
             }
+            Control::Views => {
+                let mut names: Vec<String> = self.views.keys().cloned().collect();
+                names.push(self.active.clone());
+                names.sort();
+                let views: Vec<serde_json::Value> = names
+                    .iter()
+                    .map(|name| {
+                        let panes: Vec<u32> = if *name == self.active {
+                            self.manager.tree().panes()
+                        } else {
+                            self.views[name].tree().panes()
+                        }
+                        .into_iter()
+                        .map(ctm::PaneId::get)
+                        .collect();
+                        let clients = self.clients.values().filter(|client| client.view == *name);
+                        let followers: Vec<&str> = self
+                            .clients
+                            .values()
+                            .filter(|client| {
+                                client
+                                    .following
+                                    .as_ref()
+                                    .is_some_and(|follow| follow.view == *name)
+                            })
+                            .map(|client| client.view.as_str())
+                            .collect();
+                        json!({
+                            "view": name,
+                            "clients": clients.count(),
+                            "followed_by": followers,
+                            "panes": panes,
+                        })
+                    })
+                    .collect();
+                Ok(json!(views))
+            }
             Control::Services => Ok(json!({
                 "services": self.kernel.services(),
                 "programs": self.supervisor.names(),
@@ -1427,7 +1523,17 @@ impl Session {
         let Some(path) = &self.saved else {
             return;
         };
-        let state = self.manager.state();
+        let mut state = self.manager.state();
+        // Every named view, the one in the manager among them.
+        state.view = Some(self.active.clone());
+        state.views = self
+            .views
+            .iter()
+            .map(|(name, view)| (name.clone(), view.arrangement()))
+            .collect();
+        for view in self.views.values() {
+            state.unshown.retain(|id| !view.shows(*id));
+        }
         let Ok(json) = serde_json::to_string(&state) else {
             return;
         };
@@ -2191,6 +2297,33 @@ fn restoring(options: &Options, named: bool) -> Option<ctm::State> {
     }
 }
 
+/// Restores `session` from its saved `state`: the panes, and every view
+/// by name.
+fn restore(session: &mut Session, state: ctm::State) {
+    let panes = state.panes.len();
+    let views = state.views.clone();
+    let view = state.view.clone();
+    match session.manager.restore(state) {
+        Ok(()) => {
+            if let Some(view) = view {
+                session.active = view;
+            }
+            for (name, tree) in views {
+                let view = session.manager.view_of(tree);
+                session.views.insert(name, view);
+            }
+            session.manager.say(format!(
+                "restored {panes} panes of session {}",
+                session.name
+            ));
+        }
+        Err(err) => {
+            eprintln!("imux: the saved layout: {err:?}");
+            session.manager.say("the saved layout did not restore");
+        }
+    }
+}
+
 fn start(options: Options, waker: Waker) -> io::Result<(Session, Arc<Shell>)> {
     let shell = Arc::new(Shell::new(
         waker,
@@ -2235,6 +2368,8 @@ fn start(options: Options, waker: Waker) -> io::Result<(Session, Arc<Shell>)> {
         active: options.view.clone(),
         owners: HashMap::new(),
         pending: HashMap::new(),
+        unshown: HashMap::new(),
+        unshown_ttl: options.unshown_ttl,
         started: SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map_or(0, |since| since.as_secs()),
@@ -2261,17 +2396,7 @@ fn start(options: Options, waker: Waker) -> io::Result<(Session, Arc<Shell>)> {
     };
     session.extensions(options.extensions);
     if let Some(state) = restoring {
-        let panes = state.panes.len();
-        match session.manager.restore(state) {
-            Ok(()) => session.manager.say(format!(
-                "restored {panes} panes of session {}",
-                session.name
-            )),
-            Err(err) => {
-                eprintln!("imux: the saved layout: {err:?}");
-                session.manager.say("the saved layout did not restore");
-            }
-        }
+        restore(&mut session, state);
     }
     // A command named on the command line opens first; else the shell,
     // unless the layout or the scripts opened panes.
@@ -2338,6 +2463,7 @@ pub(crate) fn run(options: Options, listener: Listener) -> io::Result<()> {
             saved_at = Instant::now();
             session.persist();
             session.watch();
+            session.sweep();
         }
         let clock = chrono::Local::now().format("%H:%M").to_string();
         if clock != minute {

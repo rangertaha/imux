@@ -52,6 +52,15 @@ pub struct State {
     /// The time range set (TIMELINE mode), Unix seconds from and until.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub range: Option<(i64, i64)>,
+    /// The name of the view `tree` is, where a host keeps several.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub view: Option<String>,
+    /// The other views' arrangements, by name.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub views: BTreeMap<String, Tree>,
+    /// The panes open that no view shows.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub unshown: BTreeSet<PaneId>,
 }
 
 /// Why a stored session is refused.
@@ -131,9 +140,16 @@ impl State {
             return Err(StateError::Version(self.version));
         }
         self.tree.check().map_err(StateError::Tree)?;
-        let in_tree: BTreeSet<PaneId> = self.tree.panes().into_iter().collect();
+        let mut shown: BTreeSet<PaneId> = self.tree.panes().into_iter().collect();
+        for tree in self.views.values() {
+            tree.check().map_err(StateError::Tree)?;
+            shown.extend(tree.panes());
+        }
         let stored: BTreeSet<PaneId> = self.panes.keys().copied().collect();
-        if in_tree != stored {
+        // Every pane a view shows is stored; every pane stored is shown
+        // somewhere, or kept unshown.
+        let accounted: BTreeSet<PaneId> = shown.union(&self.unshown).copied().collect();
+        if !shown.is_subset(&stored) || stored != accounted {
             return Err(StateError::Panes);
         }
         Ok(())

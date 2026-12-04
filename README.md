@@ -56,6 +56,30 @@ On the command line, `:host popup CMD` opens a popup, `:host sessions`
 the session chooser, `:host switch NAME` and `:host new-session NAME`
 move this client.
 
+### Views: each client its own layout
+
+A session's panes are one pool; each attached client arranges and sees
+them in a **view** of its own: its own workspaces, layouts, focus and
+floating panes. A view has a name (`imux attach -t work --view alice`;
+by default the session's first, its starter's), comes back as it was
+when reattached, and is saved with the session. A new view starts with a
+shell; the other views' panes are a search away (`Alt+Shift+i`,
+`Alt+Shift+f`), and bringing one in leaves it in the others too.
+
+| on the command line | does |
+|---|---|
+| `:view follow NAME` | mirror another view live, read-only (`Escape` or `q` leaves); its people are asked first |
+| `:view follow NAME type` | mirror it and type into it: pair work |
+| `:view copy NAME` | arrange your own view as theirs |
+| `:view leave` | back to your own view |
+| `:hide` (`Alt+-`) | take the pane out of your view: it runs on, findable |
+
+A pane shown in several views is sized by the view it was last focused
+or typed in; the others draw it cropped or padded. A pane no view shows
+keeps running and is closed after `set $unshown_ttl 24h` (`0`: never),
+with a warning first. `imux views` lists the views, who is in each, who
+follows whom.
+
 A session is a server of its own (a socket in `$XDG_RUNTIME_DIR/imux/`,
 or `$IMUX_DIR`): its programs run on while no terminal is attached.
 Several terminals may attach at once; the session takes the smallest

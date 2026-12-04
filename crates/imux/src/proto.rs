@@ -146,6 +146,8 @@ pub(crate) enum Control {
     },
     /// Reads the config file again.
     Reload,
+    /// The views: names, their clients, who follows whom, their panes.
+    Views,
     /// The kernel's services: names, topics, methods.
     Services,
     /// Calls kernel method `method`: a service's, else the session's.
