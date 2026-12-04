@@ -22,4 +22,4 @@ tree.split(Layout::SplitV);
 assert_eq!(tree.focused(), Some(second));
 ```
 
-GPL-3.0-or-later.
+MIT OR Apache-2.0.

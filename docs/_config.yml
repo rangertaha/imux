@@ -3,3 +3,5 @@ description: An i3-style tiling terminal multiplexer, scriptable in Rune, with a
 theme: jekyll-theme-cayman
 exclude:
   - ui-tutorial.rst
+  - shots/
+  - casts/record.py

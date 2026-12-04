@@ -28,4 +28,4 @@ $ make example-dashboard
 $ make help                 # every example, with what it shows
 ```
 
-GPL-3.0-or-later.
+MIT OR Apache-2.0.

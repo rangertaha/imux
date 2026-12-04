@@ -180,7 +180,7 @@ sessions, rename), `?` help. `Space Space` launches.
   differ: `%` and `"` split, `c` new pane, `x` close, `z` zoom, `[` copy
   mode, `]` paste, `d` detach, `s` sessions, `,` rename, `n`/`p` next and
   previous workspace, `o` next pane, `;` last pane, `{`/`}` swap.
-- **Setup notes, in the README:** an i3 or sway desktop should keep its
+- **Setup notes, in [Systems and terminals](platforms.md#keys-and-your-desktop):** an i3 or sway desktop should keep its
   `$mod` on Super. GNOME users should free Alt+Space or use `$mod+;`.
   GNOME Terminal and Konsole users should switch off Alt+digit for tabs.
   macOS users should have the terminal send Option as Meta (iTerm2: Esc+;

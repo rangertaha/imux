@@ -38,4 +38,4 @@ $ make example-timeline
 $ COUNTDOWN=90 make example-countdown
 ```
 
-GPL-3.0-or-later.
+MIT OR Apache-2.0.
