@@ -29,7 +29,8 @@ use surrealdb::Surreal;
 use surrealdb::engine::local::{Db, SurrealKv};
 
 /// The topics kept.
-const TOPICS: [&str; 7] = [
+const TOPICS: [&str; 8] = [
+    "metrics.sample",
     "dag.*",
     "agent.*",
     "fleet.*",
@@ -57,6 +58,9 @@ struct Cli {
     /// The archive's size cap, in megabytes
     #[arg(long, default_value_t = 200)]
     archive_mb: usize,
+    /// How many days of metrics samples are kept
+    #[arg(long, default_value_t = 7)]
+    metrics_days: u32,
     /// The imux program [default: beside this one, else imux on PATH]
     #[arg(long, env = "IMUX_BIN")]
     imux: Option<PathBuf>,
@@ -124,6 +128,8 @@ struct Store {
     target: Option<String>,
     /// The archive's cap, in chunks.
     cap: usize,
+    /// How long metrics samples are kept, as SurrealQL takes it (`7d`).
+    metrics_kept: String,
 }
 
 impl Store {
@@ -156,7 +162,10 @@ impl Store {
              DEFINE TABLE IF NOT EXISTS archive SCHEMALESS;
              DEFINE INDEX IF NOT EXISTS archive_at ON archive FIELDS at;
              DEFINE TABLE IF NOT EXISTS dag_run SCHEMALESS;
-             DEFINE TABLE IF NOT EXISTS dag_task SCHEMALESS;",
+             DEFINE TABLE IF NOT EXISTS dag_task SCHEMALESS;
+             DEFINE TABLE IF NOT EXISTS metric SCHEMALESS;
+             DEFINE FIELD IF NOT EXISTS at ON metric DEFAULT time::now();
+             DEFINE INDEX IF NOT EXISTS metric_at ON metric FIELDS at;",
             Value::Null,
         )
         .map(drop)
@@ -165,6 +174,15 @@ impl Store {
     /// Keeps event `topic` and what it does to the runs' graphs; begins
     /// archiving a plan task's or an agent's pane.
     fn keep(&mut self, topic: &str, data: &Value) {
+        if topic == "metrics.sample" {
+            // A series of its own, kept for a while: not an event.
+            let _ = self.query(
+                "CREATE metric CONTENT $data RETURN NONE;
+                 DELETE metric WHERE at < time::now() - <duration>$kept;",
+                json!({ "data": data, "kept": self.metrics_kept }),
+            );
+            return;
+        }
         let _ = self.query(
             "CREATE event CONTENT { topic: $topic, data: $data, at: time::now() }",
             json!({ "topic": topic, "data": data }),
@@ -391,6 +409,10 @@ impl Store {
                 "SELECT topic, data, at FROM event WHERE string::starts_with(topic, $topic) ORDER BY at DESC LIMIT $limit",
                 json!({ "topic": params["topic"].as_str().unwrap_or_default(), "limit": limit }),
             )?)),
+            "store.metrics" => Ok(first(self.query(
+                "SELECT at, fps, frames, draw_us, input_to_frame_us, bytes_in, bytes_out, messages, clients, rss_kb, cpu_ms FROM metric WHERE at > time::now() - <duration>$since ORDER BY at DESC LIMIT $limit",
+                json!({ "since": params["since"].as_str().unwrap_or("1h"), "limit": limit }),
+            )?)),
             "store.runs" => Ok(first(self.query(
                 "SELECT record::id(id) AS run, plan, state, began, ended FROM dag_run ORDER BY began DESC LIMIT $limit",
                 json!({ "limit": limit }),
@@ -454,6 +476,7 @@ impl Store {
             "store.runs",
             "store.run",
             "store.watch",
+            "store.metrics",
             "store.query",
             "command.history",
         ];
@@ -526,6 +549,7 @@ fn main() -> ExitCode {
             imux,
             target,
             cap: cli.archive_mb * 1024 * 1024 / CHUNK,
+            metrics_kept: format!("{}d", cli.metrics_days),
         };
         store.define()?;
         store.serve()

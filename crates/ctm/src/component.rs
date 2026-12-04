@@ -475,9 +475,9 @@ pub trait Component<A: App = NoApp> {
         true
     }
 
-    /// What it counts, for the debug metrics: name and count (renders,
-    /// cache hits, rows read). Asked only while metrics record. None by
-    /// default.
+    /// What it counts, for the metrics: name and count (renders, cache
+    /// hits, rows read, bytes). Asked while the debug metrics record and
+    /// for a host's samples; keep it cheap. None by default.
     fn metrics(&self) -> Vec<(String, u64)> {
         Vec::new()
     }

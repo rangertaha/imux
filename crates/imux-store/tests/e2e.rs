@@ -37,7 +37,7 @@ impl Session {
         }
     }
 
-    /// Calls `method` until `done` holds of its answer, for up to twenty
+    /// Calls `method` until `done` holds of its answer, for up to thirty
     /// seconds.
     fn until(
         &self,
@@ -46,7 +46,7 @@ impl Session {
         done: impl Fn(&serde_json::Value) -> bool,
     ) -> serde_json::Value {
         let mut last = Err(String::new());
-        for _ in 0..200 {
+        for _ in 0..300 {
             last = self.call(method, params);
             if let Ok(answer) = &last
                 && done(answer)
@@ -115,4 +115,13 @@ fn events_and_output_are_kept_and_found() {
     }
     let none = session.call("store.search", r#"{"text":"never-printed"}"#);
     assert_eq!(none, Ok(serde_json::json!([])));
+
+    // The session's metrics, sampled every ten seconds, are kept.
+    let samples = session.until("store.metrics", r#"{"since":"1h"}"#, |samples| {
+        samples
+            .as_array()
+            .is_some_and(|samples| !samples.is_empty())
+    });
+    assert!(samples[0]["frames"].is_u64(), "{samples}");
+    assert!(samples[0]["at"].is_string(), "{samples}");
 }

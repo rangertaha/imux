@@ -168,6 +168,13 @@ pub(crate) const METHODS: &[Method] = &[
         "reads the config again",
     ),
     method(
+        "session.metrics",
+        Viewer,
+        "{}",
+        r#"{"uptime_s", "frames", "fps", "draw_us", "input_to_frame_us", "bytes_in", "bytes_out", "messages", "clients", "rss_kb", "cpu_ms", "panes": [{"pane", "bytes_in", "parse_us"}]}"#,
+        "what the session costs: frames and their draw times, input-to-frame latency (p50, p95, max in µs), bytes, memory, CPU, each pane's counters",
+    ),
+    method(
         "kernel.services",
         Viewer,
         "{}",
@@ -217,6 +224,11 @@ pub(crate) const EVENTS: &[Event] = &[
         topic: "pane.key",
         data: r#"{"pane", "key"}"#,
         about: "a key was pressed in a feed pane",
+    },
+    Event {
+        topic: "metrics.sample",
+        data: r#"{"uptime_s", "frames", "fps", "draw_us", "input_to_frame_us", "bytes_in", "bytes_out", "rss_kb", "cpu_ms", "panes", ...}"#,
+        about: "every ten seconds: what session.metrics answers",
     },
     Event {
         topic: "pane.exited",

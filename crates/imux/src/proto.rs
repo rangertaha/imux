@@ -153,6 +153,9 @@ pub(crate) enum Control {
     Views,
     /// The kernel's services: names, topics, methods.
     Services,
+    /// What the session costs: frames, draw and input times, bytes,
+    /// memory, each pane's counters.
+    Metrics,
     /// Calls kernel method `method`: a service's, else the session's.
     Call {
         /// The method.

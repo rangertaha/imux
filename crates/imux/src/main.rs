@@ -15,6 +15,7 @@ mod find;
 mod host;
 mod keys;
 mod mcp;
+mod metrics;
 mod paths;
 mod proto;
 mod script;

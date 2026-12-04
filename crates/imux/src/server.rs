@@ -452,6 +452,8 @@ struct Session {
     unshown: HashMap<ctm::PaneId, (Instant, bool)>,
     /// How long a pane no view shows is kept: none, for ever.
     unshown_ttl: Option<Duration>,
+    /// What the session costs.
+    metrics: crate::metrics::Metrics,
     started: u64,
     ending: Option<String>,
     /// Where its layout is saved, and what was written there last.
@@ -756,6 +758,7 @@ impl Session {
 
     /// Hands `event` from client `id` to the tree.
     fn event(&mut self, id: u64, event: Event) {
+        self.metrics.input();
         let handed = match event {
             Event::Resize(cols, rows) => {
                 if let Some(client) = self.clients.get_mut(&id) {
@@ -1471,6 +1474,7 @@ impl Session {
                     .collect();
                 Ok(json!(views))
             }
+            Control::Metrics => Ok(self.sample()),
             Control::Services => Ok(json!({
                 "services": self.kernel.services(),
                 "programs": self.supervisor.names(),
@@ -1565,6 +1569,7 @@ impl Session {
 
     /// Does what woke the loop.
     fn handle(&mut self, msg: Msg) {
+        self.metrics.handled();
         match msg {
             Msg::Attach {
                 id,
@@ -1950,8 +1955,29 @@ impl Session {
         }
     }
 
+    /// The metrics now, each pane's counters with them.
+    fn sample(&mut self) -> serde_json::Value {
+        let panes = self
+            .manager
+            .all_panes()
+            .into_iter()
+            .map(|pane| (pane.get(), self.manager.pane_metrics(pane)))
+            .collect();
+        self.metrics.sample(panes, self.clients.len())
+    }
+
+    /// Publishes a metrics sample, when one is due.
+    fn sample_due(&mut self) {
+        if self.metrics.due() {
+            let sample = self.sample();
+            self.kernel.publish("metrics.sample", sample);
+        }
+    }
+
     /// Draws the screen for every client; one too far behind is let go.
     fn draw(&mut self) {
+        let began = Instant::now();
+        let mut sent = 0;
         let mut views: Vec<String> = self
             .clients
             .values()
@@ -1984,11 +2010,13 @@ impl Session {
                     continue;
                 }
                 let bytes = client.sink.take();
+                sent += bytes.len();
                 if !bytes.is_empty() && !client.send(Reply::Output(bytes)) {
                     behind.push(*id);
                 }
             }
         }
+        self.metrics.drawn(began, sent);
         for id in behind {
             self.detach(id, "the client fell behind");
         }
@@ -2384,6 +2412,7 @@ fn start(options: Options, waker: Waker) -> io::Result<(Session, Arc<Shell>)> {
         pending: HashMap::new(),
         unshown: HashMap::new(),
         unshown_ttl: options.unshown_ttl,
+        metrics: crate::metrics::Metrics::default(),
         started: SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map_or(0, |since| since.as_secs()),
@@ -2522,6 +2551,7 @@ pub(crate) fn run(options: Options, listener: Listener) -> io::Result<()> {
             dirty = true;
         }
         session.scripts(&shell);
+        session.sample_due();
         session.kernel_turn();
         // A program's end is told before its pane is seen to end: what
         // came since is heard now, while its pane is still there.

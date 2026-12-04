@@ -228,6 +228,10 @@ struct Shared {
     exited: AtomicBool,
     /// When it last wrote, in milliseconds since the Unix epoch.
     wrote: std::sync::atomic::AtomicU64,
+    /// The bytes it wrote, for the metrics.
+    bytes: std::sync::atomic::AtomicU64,
+    /// The time its output took to parse, in nanoseconds.
+    parse_ns: std::sync::atomic::AtomicU64,
     /// The program: waited for once its output ends.
     child: Mutex<Box<dyn Child + Send + Sync>>,
     /// How it ended: its exit code, once known.
@@ -365,6 +369,8 @@ impl Terminal {
             dirty: AtomicBool::new(true),
             exited: AtomicBool::new(false),
             wrote: std::sync::atomic::AtomicU64::new(now_ms()),
+            bytes: std::sync::atomic::AtomicU64::new(0),
+            parse_ns: std::sync::atomic::AtomicU64::new(0),
             child: Mutex::new(child),
             code: Mutex::new(None),
             closed: AtomicBool::new(false),
@@ -847,7 +853,11 @@ fn read_output(reading: Reader, mut reader: Box<dyn Read + Send>) {
                     let events = parser.callbacks();
                     (events.title.clone(), events.bells)
                 };
+                let parsing = std::time::Instant::now();
                 parser.process(&buf[..n]);
+                let took = u64::try_from(parsing.elapsed().as_nanos()).unwrap_or(u64::MAX);
+                reading.shared.parse_ns.fetch_add(took, Ordering::Relaxed);
+                reading.shared.bytes.fetch_add(n as u64, Ordering::Relaxed);
                 let events = parser.callbacks_mut();
                 let changed = (events.title != title)
                     .then(|| events.title.clone())
@@ -1518,6 +1528,19 @@ impl Component for Terminal {
 
     /// Its program, what runs in the foreground (a command the shell
     /// started: it is busy), when it last wrote, its bell, its directory.
+    fn metrics(&self) -> Vec<(String, u64)> {
+        vec![
+            (
+                "bytes_in".to_owned(),
+                self.shared.bytes.load(Ordering::Relaxed),
+            ),
+            (
+                "parse_us".to_owned(),
+                self.shared.parse_ns.load(Ordering::Relaxed) / 1000,
+            ),
+        ]
+    }
+
     fn report(&self) -> Option<serde_json::Value> {
         let pid = self.pid;
         #[cfg(unix)]
