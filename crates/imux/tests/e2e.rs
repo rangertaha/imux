@@ -288,3 +288,45 @@ fn contract_a_feed_pane_shows_what_is_written_to_it() {
         "dashboard"
     );
 }
+
+#[test]
+fn contract_an_extension_registers_a_command_its_runs_call() {
+    let session = Session::start("commands");
+    // A moment after the probe registers, its command is run.
+    let runner = {
+        let command = {
+            let mut command = session.command(&["cmd", "-t", "commands", "greet", "world"]);
+            command.stdout(Stdio::null());
+            command
+        };
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(400));
+            let mut command = command;
+            command.status().map(|status| status.success())
+        })
+    };
+    let said = service_says(
+        &session,
+        &[
+            r#"{"provide":{"methods":["command.greet"]}}"#,
+            r#"{"call":{"id":1,"method":"command.register","params":{"name":"greet","help":"says hello"}}}"#,
+            r#"{"call":{"id":2,"method":"bar.set","params":{"segment":"build","text":"build: ok"}}}"#,
+            r#"{"call":{"id":3,"method":"command.register","params":{"name":"detach"}}}"#,
+        ],
+    );
+    assert!(runner.join().unwrap().unwrap(), "the command line takes it");
+    let reply = |id: u64| {
+        said.iter()
+            .find(|message| message["reply"]["id"] == id)
+            .unwrap()["reply"]["result"]
+            .clone()
+    };
+    assert_eq!(reply(1)["Ok"]["method"], "command.greet");
+    assert!(reply(2)["Ok"].is_object());
+    assert!(reply(3)["Err"].as_str().unwrap().contains("imux's own"));
+    let call = said
+        .iter()
+        .find(|message| message["call"]["method"] == "command.greet")
+        .unwrap();
+    assert_eq!(call["call"]["params"]["args"], "world");
+}

@@ -1376,7 +1376,12 @@ impl<A: App> Manager<A> {
     ///
     /// The text is no command.
     pub fn command(&mut self, text: &str) -> Result<Vec<Effect<A>>, crate::command::CommandError> {
-        let command: Command = text.parse()?;
+        // The host's own commands, as the command line takes them.
+        let command: Command = match text.parse() {
+            Ok(command) => command,
+            Err(_) if self.host_takes(text) => Command::Host(text.trim().to_owned()),
+            Err(err) => return Err(err),
+        };
         self.message = None;
         self.run(&command);
         self.after();

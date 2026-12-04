@@ -94,22 +94,20 @@ impl Components for Parts {
     }
 
     fn commands(&self) -> Vec<String> {
-        let mut commands = vec![
-            DETACH.to_owned(),
-            KILL_SESSION.to_owned(),
-            RELOAD.to_owned(),
-            RENAME.to_owned(),
-            SESSIONS.to_owned(),
-            SWITCH.to_owned(),
-            NEW_SESSION.to_owned(),
-            POPUP.to_owned(),
-            FIND.to_owned(),
-            PANES.to_owned(),
-            BRING.to_owned(),
-            REVEAL.to_owned(),
-            script::BIND.to_owned(),
-        ];
+        let mut commands: Vec<String> = Self::host_commands()
+            .iter()
+            .map(|&name| name.to_owned())
+            .collect();
+        commands.push(script::BIND.to_owned());
         commands.extend(script::commands());
+        commands.extend(
+            self.shell
+                .commands
+                .read()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .iter()
+                .map(|registered| registered.name.clone()),
+        );
         commands
     }
 
@@ -156,6 +154,34 @@ impl Components for Parts {
                 None
             }
         }
+    }
+}
+
+/// A call the host made through the kernel, waiting for its answer.
+enum Pending {
+    /// A control request's: the answer goes back to it.
+    Control(mpsc::SyncSender<Reply>),
+    /// An extension command's run: its answer is said.
+    Command(String),
+}
+
+impl Parts {
+    /// imux's own commands, which an extension may not take.
+    const fn host_commands() -> &'static [&'static str] {
+        &[
+            DETACH,
+            KILL_SESSION,
+            RELOAD,
+            RENAME,
+            SESSIONS,
+            SWITCH,
+            NEW_SESSION,
+            POPUP,
+            FIND,
+            PANES,
+            BRING,
+            REVEAL,
+        ]
     }
 }
 
@@ -346,7 +372,11 @@ struct Session {
     /// How the session was at the kernel's last look.
     seen: crate::host::Seen,
     /// Control requests waiting on a service's answer, by call number.
-    calls: std::collections::HashMap<u64, mpsc::SyncSender<Reply>>,
+    calls: std::collections::HashMap<u64, Pending>,
+    /// Bar segments extensions set: by name, whose and what.
+    segments: BTreeMap<String, (imux_kernel::ServiceId, String)>,
+    /// The clock, as the bar shows it now.
+    clock: String,
     next_call: u64,
     /// The services' programs, kept running.
     supervisor: imux_kernel::Supervisor,
@@ -478,7 +508,7 @@ impl Session {
     /// Runs one of imux's own commands, typed by client `by` (none: every
     /// client is meant).
     fn host(&mut self, by: Option<u64>, line: &str) {
-        if script::host(line) {
+        if script::host(line) || self.extension_command(line) {
             return;
         }
         match line.trim() {
@@ -1058,7 +1088,10 @@ impl Session {
                 let _ = id.try_send(joined);
             }
             Msg::Says { id, message } => self.kernel.take(id, message),
-            Msg::Left { id } => self.kernel.remove(id),
+            Msg::Left { id } => {
+                self.kernel.remove(id);
+                self.forget(id);
+            }
         }
     }
 
@@ -1069,7 +1102,7 @@ impl Session {
         self.next_call += 1;
         let id = self.next_call;
         if self.kernel.call(id, method, params.clone()) {
-            self.calls.insert(id, replies);
+            self.calls.insert(id, Pending::Control(replies));
         } else {
             let answer =
                 crate::host::control_of(method, params).and_then(|control| self.control(control));
@@ -1106,15 +1139,28 @@ impl Session {
                 break;
             }
             for call in calls {
-                let answer = crate::api::allowed(&call.method, call.role)
-                    .and_then(|()| crate::host::control_of(&call.method, &call.params))
-                    .and_then(|control| self.control(control));
+                let answer = crate::api::allowed(&call.method, call.role).and_then(|()| match self
+                    .extension_method(&call)
+                {
+                    Some(answer) => answer,
+                    None => crate::host::control_of(&call.method, &call.params)
+                        .and_then(|control| self.control(control)),
+                });
                 self.kernel.answer(&call, answer);
             }
         }
         for (id, answer) in self.kernel.take_host_replies() {
-            if let Some(replies) = self.calls.remove(&id) {
-                let _ = replies.try_send(Reply::Control(answer));
+            match self.calls.remove(&id) {
+                Some(Pending::Control(replies)) => {
+                    let _ = replies.try_send(Reply::Control(answer));
+                }
+                Some(Pending::Command(name)) => match answer {
+                    Ok(serde_json::Value::Null) => {}
+                    Ok(serde_json::Value::String(said)) => self.manager.say(said),
+                    Ok(said) => self.manager.say(said.to_string()),
+                    Err(why) => self.manager.say(format!("{name}: {why}")),
+                },
+                None => {}
             }
         }
         let now = Instant::now();
@@ -1127,6 +1173,135 @@ impl Session {
         if let Some(last) = said.last() {
             self.manager.say(last.clone());
         }
+    }
+
+    /// The host's methods for extensions themselves: registering
+    /// commands, binding keys, setting bar segments. None for another.
+    fn extension_method(
+        &mut self,
+        call: &imux_kernel::HostCall,
+    ) -> Option<Result<serde_json::Value, String>> {
+        use serde_json::json;
+        let text = |key: &str| call.params[key].as_str().map(str::to_owned);
+        let needs = |key: &str| text(key).ok_or_else(|| format!("{} needs \"{key}\"", call.method));
+        Some(match call.method.as_str() {
+            "command.register" => needs("name").and_then(|name| {
+                let valid = !name.is_empty()
+                    && name
+                        .chars()
+                        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'));
+                if !valid {
+                    return Err(format!("{name:?} is no command name"));
+                }
+                if Parts::host_commands().contains(&name.as_str()) {
+                    return Err(format!("{name} is imux's own command"));
+                }
+                let method = text("method").unwrap_or_else(|| format!("command.{name}"));
+                let mut commands = self
+                    .shell
+                    .commands
+                    .write()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                commands.retain(|registered| registered.name != name);
+                commands.push(shell::Registered {
+                    name: name.clone(),
+                    service: call.from,
+                    method: method.clone(),
+                    help: text("help").unwrap_or_default(),
+                });
+                Ok(json!({ "command": name, "method": method }))
+            }),
+            "keys.bind" => needs("keys").and_then(|keys| {
+                let command = needs("command")?;
+                // An extension's own command is run through the host.
+                let first = command.split_whitespace().next().unwrap_or_default();
+                let registered = self
+                    .shell
+                    .commands
+                    .read()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .iter()
+                    .any(|registered| registered.name == first);
+                let command = if registered {
+                    format!("host {command}")
+                } else {
+                    command
+                };
+                let line = format!("bindsym {keys} {command}");
+                let mut config = self.manager.config().clone();
+                config
+                    .extend(&line)
+                    .map_err(|err| format!("{line}: {err:?}"))?;
+                self.script_config.push(line);
+                self.reload()?;
+                Ok(json!({ "keys": keys, "command": command }))
+            }),
+            "bar.set" => needs("segment").map(|segment| {
+                match text("text").filter(|text| !text.is_empty()) {
+                    Some(text) => {
+                        self.segments.insert(segment.clone(), (call.from, text));
+                    }
+                    None => {
+                        self.segments.remove(&segment);
+                    }
+                }
+                self.show_status();
+                json!({ "segment": segment })
+            }),
+            _ => return None,
+        })
+    }
+
+    /// Runs extension command `line` if its first word is one an
+    /// extension registered: its method is called, its answer said.
+    fn extension_command(&mut self, line: &str) -> bool {
+        let (word, rest) = line.trim().split_once(' ').unwrap_or((line.trim(), ""));
+        let found = self
+            .shell
+            .commands
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .iter()
+            .find(|registered| registered.name == word)
+            .cloned();
+        let Some(registered) = found else {
+            return false;
+        };
+        self.next_call += 1;
+        let id = self.next_call;
+        let params = serde_json::json!({ "args": rest.trim() });
+        if self.kernel.call(id, &registered.method, params) {
+            self.calls.insert(id, Pending::Command(registered.name));
+        } else {
+            self.manager.say(format!("{word}: its extension is gone"));
+        }
+        true
+    }
+
+    /// Forgets what service `id` registered: its commands, its segments.
+    fn forget(&mut self, id: imux_kernel::ServiceId) {
+        self.shell
+            .commands
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .retain(|registered| registered.service != id);
+        let before = self.segments.len();
+        self.segments.retain(|_, (of, _)| *of != id);
+        if self.segments.len() != before {
+            self.show_status();
+        }
+    }
+
+    /// The bar's right end: the extensions' segments, then the clock.
+    fn show_status(&mut self) {
+        let mut status: Vec<&str> = self
+            .segments
+            .values()
+            .map(|(_, text)| text.as_str())
+            .collect();
+        status.push(&self.clock);
+        let status = status.join(" · ");
+        self.manager.set_status(status);
     }
 
     /// What the scripts are told and asked for after the session's work:
@@ -1634,6 +1809,8 @@ fn start(options: Options, waker: Waker) -> io::Result<(Session, Arc<Shell>)> {
         kernel,
         seen: crate::host::Seen::default(),
         calls: std::collections::HashMap::new(),
+        segments: BTreeMap::new(),
+        clock: String::new(),
         next_call: 0,
         supervisor: imux_kernel::Supervisor::new(
             shell.env.read().map(|env| env.clone()).unwrap_or_default(),
@@ -1723,7 +1900,8 @@ pub(crate) fn run(options: Options, listener: Listener) -> io::Result<()> {
         }
         let clock = chrono::Local::now().format("%H:%M").to_string();
         if clock != minute {
-            session.manager.set_status(clock.clone());
+            session.clock.clone_from(&clock);
+            session.show_status();
             minute = clock;
             dirty = true;
         }

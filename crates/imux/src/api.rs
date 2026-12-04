@@ -133,6 +133,27 @@ pub(crate) const METHODS: &[Method] = &[
         "runs a line of the command line (`split v`, `layout cards`, `workspace 2`)",
     ),
     method(
+        "command.register",
+        Operator,
+        r#"{"name", "help"?, "method"?}"#,
+        r#"{"command", "method"}"#,
+        "adds a command to the command line; running it calls `method` (default `command.NAME`, which the extension provides) with `{\"args\"}`, its answer said",
+    ),
+    method(
+        "keys.bind",
+        Operator,
+        r#"{"keys", "command"}"#,
+        r#"{"keys", "command"}"#,
+        "binds keys (`$mod+g`) to a line of the command line or a registered command",
+    ),
+    method(
+        "bar.set",
+        Operator,
+        r#"{"segment", "text"}"#,
+        r#"{"segment"}"#,
+        "shows `text` at the bar's right end, before the clock; empty text removes it",
+    ),
+    method(
         "session.rename",
         Admin,
         r#"{"name"}"#,
@@ -276,7 +297,8 @@ mod tests {
 
     #[test]
     fn every_method_the_host_answers_is_listed_and_back() {
-        for method in METHODS {
+        let own = ["command.register", "keys.bind", "bar.set"];
+        for method in METHODS.iter().filter(|method| !own.contains(&method.name)) {
             assert!(
                 crate::host::control_of(
                     method.name,

@@ -18,6 +18,7 @@ contract an extension is written to: **v0** (it may change until imux
 * [The host API](#the-host-api)
 * [Streams](#streams)
 * [Feed panes](#feed-panes)
+* [Commands, keys and the bar](#commands-keys-and-the-bar)
 
 ## Joining a session
 
@@ -118,6 +119,9 @@ a shell.
 | `pane.close` | operator | `{"pane"}` | `{"pane"}` | closes a pane, ending its program |
 | `pane.run` | operator | `{"pane"?, "line"}` | `{"pane", "said"}` | runs one of a terminal pane's commands (`clear`, `scroll`, `paste`) |
 | `command.run` | operator | `{"line"}` | `{"said"}` | runs a line of the command line (`split v`, `layout cards`, `workspace 2`) |
+| `command.register` | operator | `{"name", "help"?, "method"?}` | `{"command", "method"}` | adds a command to the command line; running it calls `method` (default `command.NAME`, which the extension provides) with `{"args"}`, its answer said |
+| `keys.bind` | operator | `{"keys", "command"}` | `{"keys", "command"}` | binds keys (`$mod+g`) to a line of the command line or a registered command |
+| `bar.set` | operator | `{"segment", "text"}` | `{"segment"}` | shows `text` at the bar's right end, before the clock; empty text removes it |
 | `session.rename` | admin | `{"name"}` | `{"session"}` | renames the session |
 | `session.reload` | admin | `{}` | `{"said"}` | reads the config again |
 | `kernel.services` | viewer | `{}` | `{"services": [{"id", "name", "remote", "role", "topics", "methods"}], "programs"}` | the kernel's services and the programs kept running |
@@ -191,4 +195,24 @@ stream, and keys also as the kernel's `pane.key` event. Its size at any
 time is in `pane.list` (`status.rows`, `status.cols`). It closes with
 `pane.close`; its streams end with it. One contract for every kind of pane
 an extension may want: a dashboard, an agent's view, a fleet's tree.
+
+## Commands, keys and the bar
+
+An extension adds to the command line, the keys and the bar through
+three host methods (each needs an `operator`):
+
+```json
+{"provide":{"methods":["command.greet"]}}
+{"call":{"id":1,"method":"command.register","params":{"name":"greet","help":"says hello"}}}
+{"call":{"id":2,"method":"keys.bind","params":{"keys":"$mod+z","command":"greet from-a-key"}}}
+{"call":{"id":3,"method":"bar.set","params":{"segment":"build","text":"build: ok"}}}
+```
+
+Running `:greet world` (or `imux cmd greet world`, or the key) calls the
+extension's `command.greet` (or the `method` it registered) with
+`{"args":"world"}`; a string it answers is said on the command line, an
+error said as one. imux's own commands cannot be taken. A key bound to a
+line of the command line runs it as a key in the config would. A bar
+segment shows at the bar's right end, before the clock, until it is set
+to empty text. What an extension registered and set goes when it does.
 
