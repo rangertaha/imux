@@ -176,12 +176,28 @@ def extending():
     keys("M-h", pause=1.5)
 
 
+def fleet():
+    type_line("imux run 'fleet run tag:lab uptime'", 7.0)
+
+
+def fleet_setup(env, work):
+    """The mesh's two nodes, and a fleet whose nodes are b, over the mesh."""
+    cleanup = mesh_setup(env, work)
+    cfg = f"{env['XDG_CONFIG_HOME']}/imux"
+    with open(f"{cfg}/extensions/fleet.toml", "w") as manifest:
+        manifest.write(f'command = ["{BIN}/imux-fleet"]\nrole = "operator"\n')
+    with open(f"{cfg}/fleet.toml", "w") as inventory:
+        inventory.write('[node.lab1]\nmesh = "b"\ntags = ["lab"]\n'
+                        '[node.lab2]\nmesh = "b"\ntags = ["lab"]\n')
+    return cleanup
+
+
 # Scenarios that start at a shell, outside imux, to attach themselves.
 FROM_A_SHELL = {"sessions"}
 
 SCENARIOS = {"sessions": sessions, "tiling": tiling, "dag": dag, "streams": streams, "approve": approve, "mesh": mesh,
-             "pki": pki, "extending": extending}
-SETUPS = {"mesh": mesh_setup}
+             "pki": pki, "extending": extending, "fleet": fleet}
+SETUPS = {"mesh": mesh_setup, "fleet": fleet_setup}
 
 
 def record(name):

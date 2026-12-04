@@ -21,6 +21,11 @@ each node's code.
 :fleet run web1,db1 df -h
 ```
 
+<div class="cast" data-src="../casts/fleet.cast"></div>
+
+Two fleet nodes reached over the mesh (`mesh = "b"`), a command on both,
+each a card; the bar: `fleet run1: 2/2 ok`.
+
 From a plan, a task with `node = "web1"` runs there; from scripts,
 `imux call fleet.run '{"nodes":"tag:web","command":"uptime"}'`.
 

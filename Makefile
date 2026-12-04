@@ -82,7 +82,7 @@ bench: release ## Throughput and load benchmarks (needs python3 and tmux)
 	python3 bench/load.py $(abspath $(BIN))
 
 casts: ## Record the docs' terminal recordings again (needs tmux)
-	$(CARGO) build -p imux -p imux-dag -p imux-mesh
+	$(CARGO) build -p imux -p imux-dag -p imux-mesh -p imux-fleet
 	python3 docs/casts/record.py target/debug
 
 perf-gate: ## Performance gates CI runs: idle CPU, a flood, draw and key-to-frame times, memory

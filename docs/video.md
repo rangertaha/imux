@@ -18,7 +18,7 @@ voice and posts it, linking the repository.
 | 4 | Streams (U2) | a pane's output filtered by another | `streams` | 1:00 |
 | 5 | Approval (U7) | a rollout stopping at "Deploy to production?" | `approve` | 0:45 |
 | 6 | Agents in panes (U4) | Claude spawning two agents; one waits for you | (to record by hand: needs an agent CLI) | 2:00 |
-| 7 | A fleet (U3, U5, U8) | `:fleet run tag:web uptime` as cards | (to record: needs hosts) | 1:30 |
+| 7 | A fleet (U3, U5, U8) | `:fleet run tag:web uptime` as cards | `fleet` (its nodes over the mesh) | 1:30 |
 | 8 | The mesh (U3, U6, U9) | `:mesh` tree, a remote pane streamed, `mesh.say` | `mesh` | 2:00 |
 | 9 | Trust (PKI) | `ca init`, `ca sign`, `login`, a revoked laptop dropped | `pki` | 1:15 |
 | 10 | Extending it | `docs/extending.md`, a Python extension drawing a feed pane | `extending` | 0:45 |
@@ -59,8 +59,8 @@ voice and posts it, linking the repository.
 
 ## Making it
 
-- Every scene but two is a scenario of `record.py` (`make casts`):
-  agents (an agent CLI) and the fleet (real hosts) are recorded by hand.
+- Every scene but one is a scenario of `record.py` (`make casts`): the
+  agents' (it needs an agent CLI) is recorded by hand.
 - Captures: play each cast at 100×28 in a clean terminal (asciinema-player
   or `agg` to a GIF), or record the screen while `record.py` runs.
 - Text on screen, in the scene's corner: the use case's number and name,
