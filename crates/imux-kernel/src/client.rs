@@ -50,6 +50,8 @@ pub struct Session {
     held: Vec<FromKernel>,
     /// The role the kernel gave this service.
     pub role: crate::Role,
+    /// The session's name.
+    pub name: String,
 }
 
 impl Session {
@@ -82,8 +84,8 @@ impl Session {
                 }
             }
         });
-        let role = match messages.recv_timeout(CALL) {
-            Ok(FromKernel::Welcome { role, .. }) => role,
+        let (role, session_name) = match messages.recv_timeout(CALL) {
+            Ok(FromKernel::Welcome { role, session, .. }) => (role, session),
             Ok(other) => return Err(format!("the session said {other:?} first")),
             Err(_) => return Err("the session did not answer: is it running? (imux ls)".to_owned()),
         };
@@ -94,6 +96,7 @@ impl Session {
             next: 0,
             held: Vec::new(),
             role,
+            name: session_name,
         };
         session.send(&ToKernel::Hello {
             name: name.to_owned(),

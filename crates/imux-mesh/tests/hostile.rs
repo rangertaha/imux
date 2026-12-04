@@ -19,9 +19,13 @@ use tokio::sync::{mpsc, oneshot};
 
 /// A session that answers every method with who called it, refusing
 /// `pane.type` below operator as the real one does.
-fn session(mut local: mpsc::Receiver<Local>) -> Arc<Mutex<Vec<Value>>> {
+type Kept<T> = Arc<Mutex<Vec<T>>>;
+
+fn session(mut local: mpsc::Receiver<Local>) -> (Kept<Value>, Kept<String>) {
     let audited = Arc::new(Mutex::new(Vec::new()));
     let kept = Arc::clone(&audited);
+    let shown = Arc::new(Mutex::new(Vec::new()));
+    let typed = Arc::clone(&shown);
     tokio::spawn(async move {
         while let Some(asked) = local.recv().await {
             match asked {
@@ -33,16 +37,23 @@ fn session(mut local: mpsc::Receiver<Local>) -> Arc<Mutex<Vec<Value>>> {
                 } => {
                     let answer = if method == "pane.type" && role < Role::Operator {
                         Err("pane.type needs the operator role".to_owned())
+                    } else if method == "pane.open" {
+                        Ok(json!({"pane": 42}))
+                    } else if method == "pane.type" {
+                        Ok(json!({"pane": params["pane"], "role": role.name()}))
                     } else {
                         Ok(json!({"method": method, "role": role.name(), "params": params}))
                     };
                     let _ = reply.send(answer);
                 }
                 Local::Audited(entry) => kept.lock().unwrap().push(entry),
+                Local::Typed { peer, pane } => {
+                    typed.lock().unwrap().push(format!("{peer} {pane}"));
+                }
             }
         }
     });
-    audited
+    (audited, shown)
 }
 
 /// A node calling only `home` (at `addr`), allowed there or not.
@@ -53,7 +64,7 @@ async fn caller(key: Keypair, home: &Started) -> mpsc::Sender<Ask> {
     ))
     .unwrap();
     let (local, _) = mpsc::channel(8);
-    Node::start(config, key, local, Audit::open(None).unwrap())
+    Node::start(config, key, "main", local, Audit::open(None).unwrap())
         .await
         .unwrap()
         .asks
@@ -92,7 +103,8 @@ async fn raw(node: &mpsc::Sender<Ask>, request: imux_mesh::wire::Request) -> Res
 
 #[tokio::test(flavor = "multi_thread")]
 async fn hostile_peers_get_nothing_they_may_not_have() {
-    let (viewer, operator, flooder, stranger) = (
+    let (viewer, operator, flooder, stranger, builder) = (
+        Keypair::generate_ed25519(),
         Keypair::generate_ed25519(),
         Keypair::generate_ed25519(),
         Keypair::generate_ed25519(),
@@ -102,10 +114,12 @@ async fn hostile_peers_get_nothing_they_may_not_have() {
         "listen = [\"/ip4/127.0.0.1/udp/0/quic-v1\"]\n\
          [peer.dash]\nid = \"{}\"\n\
          [peer.ci]\nid = \"{}\"\nrole = \"operator\"\n\
-         [peer.noisy]\nid = \"{}\"\nrate = 1.0\nburst = 5.0\n",
+         [peer.noisy]\nid = \"{}\"\nrate = 1.0\nburst = 5.0\n\
+         [peer.build]\nid = \"{}\"\nrole = \"operator\"\nopen = [\"make\"]\n",
         viewer.public().to_peer_id(),
         operator.public().to_peer_id(),
         flooder.public().to_peer_id(),
+        builder.public().to_peer_id(),
     ))
     .unwrap();
     let dir = std::env::temp_dir().join(format!("imux-mesh-hostile-{}", std::process::id()));
@@ -115,12 +129,13 @@ async fn hostile_peers_get_nothing_they_may_not_have() {
     let home = Node::start(
         config,
         Keypair::generate_ed25519(),
+        "main",
         local,
         Audit::open(Some(&log)).unwrap(),
     )
     .await
     .unwrap();
-    let audited = session(asked);
+    let (audited, shown) = session(asked);
 
     // A viewer reads, with its role; asking for more gets it nothing.
     let dash = caller(viewer, &home).await;
@@ -151,6 +166,50 @@ async fn hostile_peers_get_nothing_they_may_not_have() {
     );
     assert!(
         call(&ci, "pane.type", json!({}), Some(Role::Viewer))
+            .await
+            .is_err()
+    );
+
+    // An operator narrowed to `make`: opens with it, types only into
+    // what it opened; the bar is told who typed.
+    let build = caller(builder, &home).await;
+    assert!(
+        call(&build, "pane.open", json!({"command": ["sh"]}), None)
+            .await
+            .unwrap_err()
+            .contains("only make")
+    );
+    let opened = call(
+        &build,
+        "pane.open",
+        json!({"command": ["make", "-k"]}),
+        None,
+    )
+    .await
+    .unwrap();
+    assert_eq!(opened["pane"], 42);
+    assert!(
+        call(&build, "pane.type", json!({"pane": 3, "text": "x"}), None)
+            .await
+            .unwrap_err()
+            .contains("opened")
+    );
+    let typed_in = call(
+        &build,
+        "pane.type",
+        json!({"pane": 42, "text": "y\n"}),
+        None,
+    )
+    .await
+    .unwrap();
+    assert_eq!(typed_in["role"], "operator");
+    assert!(
+        shown.lock().unwrap().contains(&"build 42".to_owned()),
+        "{shown:?}"
+    );
+    home.asks.send(Ask::Closed { pane: 42 }).await.unwrap();
+    assert!(
+        call(&build, "pane.type", json!({"pane": 42, "text": "y"}), None)
             .await
             .is_err()
     );

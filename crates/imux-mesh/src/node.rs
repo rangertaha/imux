@@ -52,6 +52,11 @@ pub enum Ask {
         /// Where the answer goes.
         reply: oneshot::Sender<Answer>,
     },
+    /// Pane `pane` closed: no peer's any longer.
+    Closed {
+        /// The pane.
+        pane: u64,
+    },
     /// The peers, and which are connected.
     Peers {
         /// Where the answer goes.
@@ -75,6 +80,13 @@ pub enum Local {
     },
     /// A request answered, for the audit trail (`mesh.audit`).
     Audited(Value),
+    /// A peer typed into a pane: shown, so a person watching sees who.
+    Typed {
+        /// The peer's name.
+        peer: String,
+        /// The pane.
+        pane: Value,
+    },
 }
 
 /// The audit log: a JSON line for each request answered (who, what
@@ -144,9 +156,18 @@ pub fn request(method: &str, params: &Value, role: Option<Role>) -> Request {
     }
 }
 
+/// A peer's request let through, as the session answers it.
+struct Asked {
+    peer: PeerId,
+    name: String,
+    method: String,
+    typed: bool,
+    entry: Value,
+}
+
 /// An answer being made by the session, for a peer.
 type Answering =
-    std::pin::Pin<Box<dyn Future<Output = (Answer, ResponseChannel<Response>, Value)> + Send>>;
+    std::pin::Pin<Box<dyn Future<Output = (Answer, ResponseChannel<Response>, Asked)> + Send>>;
 
 /// A node, running.
 pub struct Node {
@@ -171,12 +192,13 @@ pub struct Started {
 }
 
 impl Node {
-    /// Starts a node of `config` with `key`, on the current Tokio
+    /// Starts a node of `config` with `key`, for session `session`, on the current Tokio
     /// runtime: it runs until every [`Started::asks`] is dropped. The
     /// session's methods are asked of `local`.
     pub async fn start(
         config: Config,
         key: Keypair,
+        session: &str,
         local: mpsc::Sender<Local>,
         audit: Audit,
     ) -> Result<Started, String> {
@@ -235,7 +257,7 @@ impl Node {
         let (asks, asked) = mpsc::channel(256);
         let node = Self {
             swarm,
-            guard: Guard::new(&config),
+            guard: Guard::new(&config, session),
             config,
             local,
             audit,
@@ -258,25 +280,52 @@ impl Node {
                     Some(ask) => self.ask(ask),
                     None => return,
                 },
-                Some((answer, channel, mut entry)) = self.answering.next(),
+                Some((answer, channel, asked)) = self.answering.next(),
                     if !self.answering.is_empty() =>
                 {
-                    let response = match answer {
-                        Ok(value) => {
-                            entry["status"] = "ok".into();
-                            Response { ok: true, result: value.to_string() }
-                        }
-                        Err(why) => {
-                            entry["status"] = format!("failed: {why}").into();
-                            Response { ok: false, result: why }
-                        }
-                    };
-                    self.audited(entry);
-                    // The peer gone: its answer has nowhere to go.
-                    let _ = self.swarm.behaviour_mut().calls.send_response(channel, response);
+                    self.answered(answer, channel, asked);
                 }
             }
         }
+    }
+
+    /// The session answered a peer's request: kept, audited, sent.
+    fn answered(&mut self, answer: Answer, channel: ResponseChannel<Response>, mut asked: Asked) {
+        let response = match answer {
+            Ok(value) => {
+                asked.entry["status"] = "ok".into();
+                let pane = value.get("pane").cloned().unwrap_or(Value::Null);
+                if matches!(asked.method.as_str(), "pane.open" | "pane.popup")
+                    && let Some(pane) = pane.as_u64()
+                {
+                    self.guard.opened(&asked.peer, pane);
+                }
+                if asked.typed {
+                    let _ = self.local.try_send(Local::Typed {
+                        peer: asked.name,
+                        pane,
+                    });
+                }
+                Response {
+                    ok: true,
+                    result: value.to_string(),
+                }
+            }
+            Err(why) => {
+                asked.entry["status"] = format!("failed: {why}").into();
+                Response {
+                    ok: false,
+                    result: why,
+                }
+            }
+        };
+        self.audited(asked.entry);
+        // The peer gone: its answer has nowhere to go.
+        let _ = self
+            .swarm
+            .behaviour_mut()
+            .calls
+            .send_response(channel, response);
     }
 
     fn audited(&mut self, entry: Value) {
@@ -298,6 +347,7 @@ impl Node {
                 request,
                 reply,
             } => self.send(&node, request, reply),
+            Ask::Closed { pane } => self.guard.closed(pane),
             Ask::Peers { reply } => {
                 let peers: Vec<Value> = self
                     .config
@@ -384,7 +434,11 @@ impl Node {
 
     /// A peer's request: checked, then made of the session.
     fn request(&mut self, peer: PeerId, request: &Request, channel: ResponseChannel<Response>) {
-        let params: Value = serde_json::from_str(&request.params).unwrap_or(Value::Null);
+        let params: Value = if request.params.is_empty() {
+            json!({})
+        } else {
+            serde_json::from_str(&request.params).unwrap_or(Value::Null)
+        };
         let mut entry = json!({
             "at_ms": now_ms(),
             "peer": self.guard.name(&peer).unwrap_or("?"),
@@ -392,13 +446,7 @@ impl Node {
             "method": request.method,
             "pane": params.get("pane").cloned().unwrap_or(Value::Null),
         });
-        let lets = self.guard.check(&peer, request, now_ms()).and_then(|lets| {
-            if request.params.is_empty() || params.is_object() {
-                Ok(lets)
-            } else {
-                Err("parameters are a JSON object".to_owned())
-            }
-        });
+        let lets = self.guard.check(&peer, request, &params, now_ms());
         let lets = match lets {
             Ok(lets) => lets,
             Err(why) => {
@@ -416,20 +464,27 @@ impl Node {
         };
         entry["role"] = lets.role.name().into();
         let (reply, answer) = oneshot::channel();
-        let asked = self.local.try_send(Local::Call {
+        let sent = self.local.try_send(Local::Call {
             method: request.method.clone(),
-            params: if params.is_null() { json!({}) } else { params },
+            params,
             role: lets.role,
             reply,
         });
+        let asked = Asked {
+            peer,
+            name: lets.peer,
+            method: request.method.clone(),
+            typed: lets.typed,
+            entry,
+        };
         self.answering.push(Box::pin(async move {
-            let answer = match asked {
+            let answer = match sent {
                 Ok(()) => answer
                     .await
                     .unwrap_or_else(|_| Err("the session is gone".to_owned())),
                 Err(_) => Err("busy: too many requests waiting".to_owned()),
             };
-            (answer, channel, entry)
+            (answer, channel, asked)
         }));
     }
 }

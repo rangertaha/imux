@@ -11,7 +11,7 @@
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::mpsc as std_mpsc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use clap::{Parser, Subcommand};
 use imux_kernel::client::{Session, imux_program};
@@ -67,7 +67,12 @@ struct Extension {
     id: String,
     runtime: tokio::runtime::Runtime,
     answers: (std_mpsc::Sender<Answered>, std_mpsc::Receiver<Answered>),
+    /// When the bar last said a peer typed: cleared a while after.
+    typed: Option<Instant>,
 }
+
+/// How long the bar says a peer typed.
+const TYPED_SHOWN: Duration = Duration::from_secs(10);
 
 impl Extension {
     fn call(&mut self, id: u64, method: &str, params: &Value, role: Role) -> Result<(), String> {
@@ -151,7 +156,21 @@ impl Extension {
                         let _ = reply.send(self.session.call_as(&method, params, Some(role)));
                     }
                     Local::Audited(entry) => self.session.publish("mesh.audit", entry)?,
+                    Local::Typed { peer, pane } => {
+                        // A person watching sees who types, and where.
+                        let text = format!("⌨ {peer} → pane {pane}");
+                        let _ = self
+                            .session
+                            .call("bar.set", json!({"segment": "mesh", "text": text}));
+                        self.typed = Some(Instant::now());
+                    }
                 }
+            }
+            if self.typed.is_some_and(|at| at.elapsed() >= TYPED_SHOWN) {
+                let _ = self
+                    .session
+                    .call("bar.set", json!({"segment": "mesh", "text": ""}));
+                self.typed = None;
             }
             while let Ok((id, result)) = self.answers.1.try_recv() {
                 self.session.send(&ToKernel::Reply { id, result })?;
@@ -163,6 +182,11 @@ impl Extension {
                     params,
                     role,
                 }) => self.call(id, &method, &params, role)?,
+                Some(FromKernel::Event { topic, data }) if topic == "pane.closed" => {
+                    if let (Some(node), Some(pane)) = (&self.node, data["pane"].as_u64()) {
+                        let _ = node.try_send(Ask::Closed { pane });
+                    }
+                }
                 None if self.session.gone() => return Err("the session ended".to_owned()),
                 _ => {}
             }
@@ -187,11 +211,18 @@ fn run(cli: &Cli) -> Result<(), String> {
         .enable_all()
         .build()
         .map_err(|err| err.to_string())?;
+    let imux = imux_program(cli.imux.clone());
+    let target = cli
+        .session
+        .clone()
+        .or_else(|| std::env::var("IMUX_SESSION").ok());
+    let session = Session::join(&imux, target.as_deref(), "mesh", &["pane.closed"])?;
     let (to_session, local) = mpsc::channel(256);
     let (node, off) = match Config::load(&path)? {
         Some(config) => {
             let audit = Audit::open(imux_mesh::node::audit_path().as_deref())?;
-            let started = runtime.block_on(Node::start(config, key, to_session, audit))?;
+            let started =
+                runtime.block_on(Node::start(config, key, &session.name, to_session, audit))?;
             for addr in &started.listening {
                 eprintln!("imux-mesh: {id} listening on {addr}");
             }
@@ -199,12 +230,6 @@ fn run(cli: &Cli) -> Result<(), String> {
         }
         None => (None, format!("no {}", path.display())),
     };
-    let imux = imux_program(cli.imux.clone());
-    let target = cli
-        .session
-        .clone()
-        .or_else(|| std::env::var("IMUX_SESSION").ok());
-    let session = Session::join(&imux, target.as_deref(), "mesh", &[])?;
     Extension {
         session,
         node,
@@ -212,6 +237,7 @@ fn run(cli: &Cli) -> Result<(), String> {
         id,
         runtime,
         answers: std_mpsc::channel(),
+        typed: None,
     }
     .serve(local)
 }

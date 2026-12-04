@@ -393,6 +393,12 @@ id = "12D3KooW…"
 role = "operator"
 addr = ["/ip4/10.0.0.2/udp/4001/quic-v1"]
 
+[peer.ci]                           # an operator, narrowed
+id = "12D3KooW…"
+role = "operator"
+sessions = ["build"]                # an operator in session build only
+open = ["make", "cargo"]            # opens panes with these programs only
+
 [peer.dash]                         # watches only (the default role)
 id = "12D3KooW…"
 rate = 5.0                          # requests a second (default 20)
@@ -411,7 +417,13 @@ the node that owns the panes: a connection from a peer not in its
 the peer's role (at most the caller's, too), so the session refuses a
 viewer's typing just as it refuses a viewer service's; stale (over 30 s)
 and replayed requests are refused, each peer held to its rate, and no
-node calls a third for a peer. Every request answered is written to
+node calls a third for a peer. An operator can be narrowed: `sessions`
+names where it is one (elsewhere it is a viewer); `open` names the
+programs it may open panes with (as written: `make`, not a path, no
+`env`), and then it may type only into the panes it opened and do
+nothing else an operator may. What a peer types is held to `typing`
+bytes a second (default 4096), and the session's bar shows who is
+typing where (`⌨ ci → pane 4`). Every request answered is written to
 `$XDG_STATE_HOME/imux/mesh/audit.log` and published as `mesh.audit`
 (which `imux-store` keeps): who, which method, which pane, how it went,
 never what was typed or read. `mesh.peers` lists this node's ID, where

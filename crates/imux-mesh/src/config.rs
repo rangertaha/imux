@@ -13,6 +13,9 @@ use serde::Deserialize;
 pub const RATE: f64 = 20.0;
 /// How many requests a peer may send at once, by default.
 pub const BURST: f64 = 40.0;
+/// The bytes a second a peer may type, by default (a burst is sixteen
+/// seconds' worth).
+pub const TYPING: f64 = 4096.0;
 
 /// The mesh's configuration: where it listens, who it lets in.
 #[derive(Debug, Clone, Default)]
@@ -36,6 +39,14 @@ pub struct Peer {
     pub rate: f64,
     /// How many it may send at once.
     pub burst: f64,
+    /// The sessions it is an operator in (elsewhere a viewer): all, when
+    /// none are named.
+    pub sessions: Option<Vec<String>>,
+    /// The programs it may open panes with; when named, it may type only
+    /// into the panes it opened, and nothing else an operator may do.
+    pub open: Option<Vec<String>>,
+    /// The bytes a second it may type.
+    pub typing: f64,
 }
 
 /// `mesh.toml` as written.
@@ -60,6 +71,9 @@ struct PeerFile {
     addr: Vec<String>,
     rate: Option<f64>,
     burst: Option<f64>,
+    sessions: Option<Vec<String>>,
+    open: Option<Vec<String>>,
+    typing: Option<f64>,
 }
 
 const fn viewer() -> Role {
@@ -97,10 +111,16 @@ impl Config {
                 })
                 .collect::<Result<_, String>>()?;
             let (rate, burst) = (peer.rate.unwrap_or(RATE), peer.burst.unwrap_or(BURST));
-            if !(rate > 0.0 && burst >= 1.0) {
+            let typing = peer.typing.unwrap_or(TYPING);
+            if !(rate > 0.0 && burst >= 1.0 && typing > 0.0) {
                 return Err(format!(
-                    "peer.{name}: rate must be above 0, burst at least 1"
+                    "peer.{name}: rate and typing must be above 0, burst at least 1"
                 ));
+            }
+            if let Some(open) = &peer.open
+                && open.iter().any(|program| program.trim().is_empty())
+            {
+                return Err(format!("peer.{name}: open names programs"));
             }
             peers.insert(
                 name,
@@ -110,6 +130,9 @@ impl Config {
                     addrs,
                     rate,
                     burst,
+                    sessions: peer.sessions,
+                    open: peer.open,
+                    typing,
                 },
             );
         }
