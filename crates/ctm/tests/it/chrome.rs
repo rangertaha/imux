@@ -506,7 +506,7 @@ fn stats_opens_the_model_in_a_floating_pane_or_goes_to_the_one_open() {
         Some("Table 1"),
         "it reports on the pane under it, not on itself"
     );
-    let shown = screen(&mut m, 100, 30);
+    let shown = screen(&mut m, 100, 80);
     assert!(
         shown.contains("NODES") && shown.contains("next from Table 1") && shown.contains("KEYS"),
         "{shown}"

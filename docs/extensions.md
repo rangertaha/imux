@@ -1,0 +1,458 @@
+---
+title: The kernel and the extensions
+---
+
+# The kernel and the extensions
+
+## Kernel and services
+
+A session runs a small kernel (`crates/imux-kernel`) that owns no
+feature: it routes messages between the session and its services.
+Services subscribe to topics and publish events, provide methods and
+call each other's; a method no service provides is the session's own. A
+service runs in imux's process or in a process of its own, the same
+messages either way; one in imux's process that fails is caught and
+started again, waiting longer each time.
+
+The session publishes `session.started`, `session.ending`,
+`client.attached`, `client.detached`, `pane.opened`, `pane.closed`,
+`pane.focused` and `pane.title` (each only made when someone listens), and
+answers `pane.list`, `pane.read`, `pane.type`, `pane.keys`, `pane.open`,
+`pane.popup`, `pane.focus`, `pane.close`, `pane.run`, `pane.streams`,
+`command.run`, `session.rename`, `session.reload` and `kernel.services`.
+
+```console
+$ imux services                              # the kernel's services
+$ imux call pane.read '{"pane":2}'           # any method, JSON in and out
+$ imux service watcher                       # join as a service: JSON lines on stdin/stdout
+{"subscribe":{"topics":["pane.*"]}}
+{"provide":{"methods":["greet"]}}
+```
+
+A service in another language joins the same way, or over the socket: a
+`{"Service":{"name":"…"}}` frame, then a JSON object a line each way
+(`welcome`, `event`, `call`, `reply` from the kernel; `subscribe`,
+`unsubscribe`, `provide`, `publish`, `call`, `reply` to it). The config's
+`exec-service NAME CMD…` lines keep such programs running (`$IMUX` names
+the socket): one that ends is started again after a wait.
+
+## DAG orchestration: imux-dag
+
+![imux-dag running a pipeline, a pane a task](img/dag.svg)
+
+`imux-dag` (`crates/imux-dag`) runs a DAG of tasks in a session, each in a
+pane of its own once the tasks it needs have succeeded: a program outside
+imux, a service of its kernel. A plan is TOML:
+
+```toml
+[settings]
+parallel = 4            # tasks at once
+on_failure = "stop"     # or "continue": what does not need a failed task runs
+keep = true             # a task's pane stays when it ends: done, or its exit code
+layout = "cards"        # the tasks' panes: cards, carousel, tabbed, stacking, splitv, splith
+# workspace = 5         # open them there
+
+[task.fetch]
+run = "git pull"
+
+[task.build]
+run = "cargo build"
+needs = ["fetch"]
+retry = 1               # once more if it fails
+timeout = "10m"         # Ctrl+C past it, the pane closed 5 s later: a failure
+cwd = "~/src/app"
+env = { RUST_LOG = "info" }
+
+[task.test]
+run = "cargo test"
+needs = ["build"]
+```
+
+```console
+$ imux-dag --dry-run plan.toml          # the levels: what can run together
+$ imux-dag -t work plan.toml            # run it in session work
+start fetch in pane 2: git pull
+done  fetch in 1.2s
+start build in pane 3: cargo build
+…
+```
+
+Tasks can stream into each other (use case U2), and wait for a person
+(U7):
+
+```toml
+[task.produce]
+run = "make test 2>&1"
+[task.filter]
+run = "grep -i fail"
+[task.deploy]
+run = "./deploy.sh"
+needs = ["filter"]
+approve = "Deploy to production?"   # y or n in a pane that asks
+
+[[pipe]]
+from = "produce.stdout"     # TASK.output | stdout | stderr | events | CHANNEL
+to = "filter.input"         # TASK.input | TASK.CHANNEL | "-" (printed) | "file:PATH"
+eof = true                  # the filter's input ends when produce's output does
+[[pipe]]
+from = "filter.output"
+to = "-"
+match = "FAIL"              # only lines holding this
+```
+
+Tasks joined by pipes start together: each opens at a gate, the pipes
+connect, and the gates open once every reader listens, so nothing is
+lost. A task piped from `stdout` or `stderr` has them apart (stderr shown
+in red in its pane); a task fed by a pipe does not echo its input.
+
+The tasks' panes open beside each other as stacked cards named by their
+tasks; a task that fails skips what needs it, and the run exits 1. Each
+task's state is published on the kernel as `dag.task` (`running`, `done`,
+`failed`, `skipped`), and each task sees `IMUX_DAG_TASK`.
+`examples/dag/` has plans to try (`demo.toml`, `pipes.toml`,
+`approve.toml`).
+
+As an extension, `imux-dag --serve` runs plans from imux's own command
+line: `:dag ~/plans/release.toml`, its outcome on the bar.
+
+```toml
+# ~/.config/imux/extensions/dag.toml
+description = "Runs plans: :dag PLAN"
+command = ["imux-dag", "--serve"]
+role = "operator"
+```
+
+## Fleet: imux-fleet
+
+`imux-fleet` (`crates/imux-fleet`) brings machines into panes: servers
+over SSH (your keys, your `~/.ssh/config`), Kubernetes pods through
+`kubectl exec`, Docker containers through `docker exec`. A node's shell,
+a command across tagged nodes as a deck of held panes with their exit
+codes summed up, a node's own imux session attached (use cases U3, U5,
+U8).
+
+```toml
+# ~/.config/imux/fleet.toml
+[node.web1]
+ssh = "deploy@web1.example.com"
+tags = ["web", "prod"]
+[node.db1]
+ssh = "db1"                 # a Host in ~/.ssh/config
+tags = ["db", "prod"]
+options = ["-J", "bastion"]
+[node.api]
+kube = { pod = "api-0", context = "prod", namespace = "web", container = "app" }
+[node.dev]
+docker = "dev-db"
+[node.laptop]
+mesh = "laptop"             # a peer in mesh.toml: imux-mesh run reaches it
+
+# Nodes found when the fleet loads (a node written above wins):
+[source.ssh]                # every Host in ~/.ssh/config, tagged ssh
+[source.kube.prod]          # running pods: prod/api-0, tagged kube, prod
+context = "prod"
+namespace = "web"
+selector = "app=api"
+[source.docker]             # running containers: docker/NAME, tagged docker
+filter = "label=env=dev"
+[source.command.aws]        # any program printing a node a line, as JSON:
+command = ["~/bin/ec2-nodes"]   # {"node": "web1", "ssh": "ec2-user@10.0.0.5", "tags": ["eu"]}
+
+# ~/.config/imux/extensions/fleet.toml
+command = ["imux-fleet"]
+role = "operator"
+```
+
+```console
+:fleet run tag:web uptime           # a pane a web node, as cards; bar: fleet run1: 3/3 ok
+:fleet run web1,db1 df -h
+:fleet open db1                     # a shell there
+:fleet attach web1 work             # web1's imux session work, in a pane
+$ imux call fleet.result '{"run":"run1"}'
+```
+
+Selectors: names (`web1,db1`), tags (`tag:web`, `tag:web+prod` for
+every tag), `all`: `:fleet run tag:kube+prod env | grep VERSION` asks
+every API pod at once. A command source makes any inventory a fleet, a
+cloud's for one:
+
+```sh
+#!/bin/sh
+# ~/bin/ec2-nodes: running EC2 instances, by their Name tag.
+aws ec2 describe-instances --filters Name=instance-state-name,Values=running \
+  --query 'Reservations[].Instances[].[Tags[?Key==`Name`]|[0].Value,PrivateIpAddress]' \
+  --output text |
+  awk '{ printf "{\"node\":\"%s\",\"ssh\":\"ec2-user@%s\",\"tags\":[\"ec2\"]}\n", $1, $2 }'
+```
+ `fleet.reload` finds the pods and containers
+again, and says what a source could not reach.
+
+Plans and agents reach the fleet too (use case U9): an `imux-dag` task
+with `node = "web1"` runs there (in its `cwd` there), and
+`agent.spawn` / `spawn_agent` with `"node": "web1"` starts the agent CLI
+on that server, so an orchestrating agent runs sub-agents across
+machines, every one in a pane you watch. (A task's `env` reaches the
+local `ssh`, not the server: set what the server needs in its command.) The methods are `fleet.nodes`, `fleet.open`,
+`fleet.attach`, `fleet.run`, `fleet.result`, `fleet.reload`; a finished
+run is published as `fleet.run.done`.
+
+## Mesh: imux-mesh
+
+Sessions on other machines, reached over libp2p instead of SSH: QUIC (or
+TCP with Noise and Yamux), encrypted and authenticated by each node's key.
+The design and threat model come first: [docs/mesh.md](mesh.md).
+This is its first step: static peers, calls both ways.
+
+```sh
+imux-mesh id          # this machine's peer ID (its key made, mode 0600)
+```
+
+```toml
+# ~/.config/imux/mesh.toml: none, and the mesh is off
+listen = ["/ip4/0.0.0.0/udp/4001/quic-v1"]
+
+[peer.laptop]                       # may type here
+id = "12D3KooW…"
+role = "operator"
+addr = ["/ip4/10.0.0.2/udp/4001/quic-v1"]
+
+[peer.ci]                           # an operator, narrowed
+id = "12D3KooW…"
+role = "operator"
+sessions = ["build"]                # an operator in session build only
+open = ["make", "cargo"]            # opens panes with these programs only
+
+[peer.dash]                         # watches only (the default role)
+id = "12D3KooW…"
+rate = 5.0                          # requests a second (default 20)
+```
+
+```toml
+# ~/.config/imux/extensions/mesh.toml
+command = ["imux-mesh"]
+role = "admin"
+```
+
+Then `imux call mesh.call '{"node":"laptop","method":"pane.list"}'`
+calls a method of that node's session. What a peer may do is decided by
+the node that owns the panes: a connection from a peer not in its
+`mesh.toml` is closed before it says anything; each call is made with
+the peer's role (at most the caller's, too), so the session refuses a
+viewer's typing just as it refuses a viewer service's; stale (over 30 s)
+and replayed requests are refused, each peer held to its rate, and no
+node calls a third for a peer. An operator can be narrowed: `sessions`
+names where it is one (elsewhere it is a viewer); `open` names the
+programs it may open panes with (as written: `make`, not a path, no
+`env`), and then it may type only into the panes it opened and do
+nothing else an operator may. What a peer types is held to `typing`
+bytes a second (default 4096), and the session's bar shows who is
+typing where (`⌨ ci → pane 4`). Every request answered is written to
+`$XDG_STATE_HOME/imux/mesh/audit.log` and published as `mesh.audit`
+(which `imux-store` keeps): who, which method, which pane, how it went,
+never what was typed or read. `mesh.peers` lists this node's ID, where
+it listens and its peers.
+
+A pane's streams reach across too, as bytes, on libp2p streams of their
+own:
+
+```sh
+imux-mesh stream laptop -p 3              # what pane 3 there writes, here
+imux open -- imux-mesh stream laptop -p 3 # ...in a pane of its own
+echo 'make test' | imux-mesh stream ci -p 4 input   # typed into it
+imux-mesh stream laptop events            # its title, bell, exit as JSON
+```
+
+`output` and `events` are a viewer's; `input` an operator's (a narrowed
+one's only into its own panes), held to its `typing` rate.
+
+A command runs on another node as ssh runs one: in a pane of its own
+there (you can watch it), its output here, its exit code this one's.
+A fleet node with `mesh = "PEER"` is reached this way, so `imux-dag`
+tasks and agents run on mesh nodes unchanged.
+
+```sh
+imux-mesh run laptop -- make test      # exit code: make's
+imux-mesh run --tty laptop -- htop     # stdin too, the terminal raw
+```
+
+`:mesh` opens the mesh as a tree, for hundreds of nodes: peers grouped
+by their first tag (`tags = ["prod"]` in mesh.toml), each with whether it
+is connected and its role here; Enter on a node asks it for its panes,
+Enter on a pane watches it here in a pane of its own (`j`/`k` move, `h`
+closes, `r` asks again, `q` quits).
+
+Finding peers, beyond fixed addresses: all named by the owner, never
+found by strangers.
+
+```toml
+bootstrap = ["/dns4/hub.example.com/udp/4001/quic-v1/p2p/12D3KooW…"]  # Kademlia
+relays = ["/dns4/relay.example.com/udp/4001/quic-v1/p2p/12D3KooW…"]   # behind NAT
+mdns = true                     # allowed peers on the LAN (default off)
+relay = true                    # serve as a relay for allowed peers
+pnet = "~/.config/imux/mesh/swarm.key"   # imux-mesh pnet-key > it; TCP only
+```
+
+A peer with an `id` and no `addr` is looked up through the bootstrap
+nodes (they hold peer IDs and addresses, nothing else); a node behind NAT
+is reached through a relay it reserves (`addr = ["…/p2p/RELAY/p2p-circuit/p2p/ID"]`,
+or found by lookup), and the connection is made direct when it can be.
+A bootstrap node or relay must be allowed by the nodes using it, but
+needs no rights there: `role = "none"` lets a peer connect and call
+nothing. With `pnet`, a stranger cannot finish even a handshake.
+
+Events across the fleet travel by gossip, each signed by its author; a
+node takes one only from a peer it lets publish that topic, and only
+the topics it subscribes to:
+
+```toml
+subscribe = ["message", "build.done"]   # taken, as mesh.event.TOPIC here
+share = ["build.done"]                  # this session's events, sent out
+
+[peer.laptop]
+id = "12D3KooW…"
+publish = ["message", "revoke"]         # what it may publish here
+```
+
+```sh
+imux call mesh.say '{"text":"deploying at 5"}'     # every node's bar shows it
+imux call mesh.publish '{"topic":"build.done","data":{"ok":true}}'
+imux call mesh.revoke '{"peer":"ci","why":"key leaked"}'   # here, and told
+imux call mesh.reload                               # mesh.toml read again
+```
+
+For many nodes and people, certificates replace the lists: a fleet CA
+signs nodes' and people's keys with their roles and limits, and a node
+with `[ca] root = "…"` lets in whoever presents a chain up to that root
+([docs/pki.md](pki.md)):
+
+```sh
+imux-mesh ca init                                   # a root and a CA; prints [ca]
+imux-mesh ca sign node web1 --key 12D3KooW… --tags web > web1.chain
+imux-mesh ca sign user alice --key ecdsa:… --role operator --open make,cargo
+imux-mesh cert show web1.chain
+imux-mesh key new alice.key                         # a person's key; prints it
+imux-mesh login --user-key alice.key --user-chain alice.chain   # 8 hours here
+imux-mesh ca revoke 983d61a5f1d6223b93eaee7a862f258d   # by serial, or peer ID
+imux call mesh.revocations "$(jq -Rs '{text: .}' ~/.local/state/imux/mesh/ca/revocations)"
+```
+
+Keys can live on a YubiKey instead of in files: `--pkcs11
+/usr/lib/libykcs11.so --slot 9c` (the PIN in `IMUX_PKCS11_PIN`) on `ca`,
+`key show` and `login`, and the token signs.
+
+The CA's revocation list reaches every node by gossip, taken from anyone
+since the CA's signature is what counts; a person revoked takes their
+sessions with them.
+
+A revocation ends the peer's access at once (its connections closed)
+and for good (kept in `$XDG_STATE_HOME/imux/mesh/revoked`), here and on
+every node that lets the revoker publish `revoke`. Nothing heard runs a
+command by itself: a session reacts to `mesh.event.*` only as its own
+config or extensions say.
+
+## Agents: imux-agents
+
+`imux-agents` (`crates/imux-agents`) runs AI agent CLIs in panes, each in
+a git worktree of its own, for you to watch and for another agent to
+drive (use case U4). As an extension:
+
+```toml
+# ~/.config/imux/extensions/agents.toml
+command = ["imux-agents"]
+role = "operator"
+```
+
+It provides `agent.spawn`, `agent.list`, `agent.read`, `agent.answer`,
+`agent.stop`, `agent.result` and `agent.remove`, the MCP tools
+`spawn_agent`, `list_agents`, `read_agent`, `answer_agent`, `stop_agent`,
+`agent_result` and `remove_agent` (so Claude, through `imux mcp`, starts
+and runs its sub-agents in panes you watch), `:agent PROMPT` on the
+command line, a bar segment (`agents: 2 working, 1 NEED YOU`) and
+`agent.*` events. Each agent's screen says its state: working, waiting
+for an answer, waiting for a person (only you answer those: an
+orchestrator's answer is refused), done or failed. `agent.result` gives
+its output and its worktree's changes (status, stat, diff from where it
+began).
+
+```toml
+# ~/.config/imux/agents.toml (all optional)
+max_agents = 4          # at once
+time_budget = "30m"     # stopped past it
+worktrees = true        # $XDG_STATE_HOME/imux/worktrees/REPO/AGENT, branch imux/agent/AGENT
+
+[profile.claude]        # built in: claude, codex, aider, gemini
+command = ["claude", "{prompt}"]
+waiting = ["Do you want", "❯ 1."]
+
+[[auto]]                # answered without asking
+when = "Trust this folder"
+answer = "1"
+
+[[escalate]]            # for a person only (git push and rm -rf by default)
+when = "kubectl apply"
+```
+
+Token budgets are the agent CLI's own (`args = ["--max-turns", "20"]`);
+imux enforces time.
+
+## History: imux-store
+
+`imux-store` (`crates/imux-store`) keeps a session's history in an
+embedded SurrealDB (SurrealKV, at `$XDG_STATE_HOME/imux/db`): every event
+of plans, agents, the fleet, panes and clients (the history and audit
+log), each `imux-dag` run as a graph (its tasks, `needs` and `pipe`
+edges, each task's state and exit code), and an archive of what panes
+wrote, searchable: every plan task's and agent's pane, any pane asked for
+(`store.watch`), within a size cap (`--archive-mb 200`), the oldest
+dropped first; and the session's metrics samples, a week of them
+(`--metrics-days 7`).
+
+```toml
+# ~/.config/imux/extensions/store.toml
+command = ["imux-store"]
+role = "operator"
+```
+
+```console
+:history connection refused                 # where it was seen, on the command line
+$ imux call store.search '{"text":"FAIL"}'  # archived lines holding it
+$ imux call store.runs                      # the plans run, newest first
+$ imux call store.run '{"run":"release-1764…"}'   # a run's tasks, needs, pipes, states
+$ imux call store.events '{"topic":"agent."}'     # what agents did
+$ imux call store.metrics '{"since":"6h"}'       # the session's metrics over time
+$ imux call store.query '{"query":"SELECT * FROM dag_task WHERE state = \"failed\""}'
+```
+
+`store.query` (SurrealQL) needs an admin. SurrealDB is licensed under the
+Business Source License 1.1: `imux-store` carries its terms; imux's core
+and other programs do not link it.
+
+## Search by meaning: imux-search
+
+`imux-search` (`crates/imux-search`) finds what panes show by meaning,
+not only by their words: "the build failed with a type error" finds
+`error[E0308]: mismatched types`, "web server requests" finds an access
+log. It keeps vectors, never the text: each pane's screen and
+scrollback is cut into chunks where their content says (so a chunk stays
+the same as the scrollback moves), each kept in memory as its hash and
+embedding; a search reads the panes it found again and shows the lines
+as they are now. Output gone from a pane's scrollback, or a pane closed,
+is gone from the index. Only panes that wrote since are read again, every
+three seconds.
+
+Embeddings come from a small Model2Vec model run on the CPU
+(`minishlab/potion-base-8M` by default, fetched once into the Hugging
+Face cache; `--model DIR` for a local copy). `--model hash` needs no
+model: hashed words, lexical and offline. No output leaves the machine.
+
+```toml
+# ~/.config/imux/extensions/search.toml
+command = ["imux-search"]
+role = "operator"
+```
+
+```console
+:like the database is down                        # on the command line
+$ imux call search.semantic '{"text":"disk full","limit":5}'
+$ imux call search.status                         # model, panes, chunks
+```

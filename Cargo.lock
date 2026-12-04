@@ -1407,8 +1407,10 @@ dependencies = [
 name = "ctm-widgets"
 version = "0.0.1"
 dependencies = [
+ "argon2",
  "ctm",
  "image",
+ "password-hash",
  "pulldown-cmark",
  "ratatui",
  "ratatui-image",

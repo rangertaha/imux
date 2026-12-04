@@ -54,5 +54,5 @@ From inside imux, with the extension on: `:dag plan.toml`, its outcome on
 the bar. Each task's state is an event (`dag.task`), so other extensions
 follow along; `imux-store` keeps every run as a graph (`store.runs`).
 
-Read more: [README: DAG orchestration](https://github.com/rangertaha/imux#dag-orchestration-imux-dag),
+Read more: [DAG orchestration](../extensions.md#dag-orchestration-imux-dag),
 `examples/dag/`.

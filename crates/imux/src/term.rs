@@ -365,11 +365,12 @@ impl Terminal {
             .master
             .try_clone_reader()
             .map_err(|err| format!("the terminal's output: {err}"))?;
-        let writer: Writer = Arc::new(Mutex::new(
+        let writer: Writer = Arc::new(Mutex::new(Box::new(crate::streams::Queued::new(
             pair.master
                 .take_writer()
                 .map_err(|err| format!("the terminal's input: {err}"))?,
-        ));
+            format!("imux input {id}"),
+        ))));
         // Its streams exist before its program does: a program that
         // connects to them at once (a gated task) finds them.
         shell.streams.add_terminal(id, Arc::clone(&writer));
@@ -1155,7 +1156,10 @@ fn style(cell: &vt100::Cell) -> Style {
 }
 
 /// What `parser`'s screen shows, as text, with up to `scrollback` lines
-/// from before it; the view is left `offset` lines back, as it was.
+/// from before it; the view is left `offset` lines back, as it was. A
+/// line the terminal wrapped onto the next row is one line again, so a
+/// search or a wait finds what crosses the pane's edge, and a resize
+/// does not change the text.
 fn text_of<C: vt100::Callbacks>(
     parser: &mut vt100::Parser<C>,
     scrollback: usize,
@@ -1163,7 +1167,15 @@ fn text_of<C: vt100::Callbacks>(
 ) -> String {
     let (rows, cols) = parser.screen().size();
     let (height, cols) = (usize::from(rows.get()), cols.get());
-    let mut lines: Vec<String> = Vec::new();
+    // Each row, and whether it goes on into the next.
+    let mut lines: Vec<(String, bool)> = Vec::new();
+    let window = |parser: &mut vt100::Parser<C>, take: usize, lines: &mut Vec<(String, bool)>| {
+        let screen = parser.screen();
+        for (row, text) in screen.rows(0, cols).take(take).enumerate() {
+            let wrapped = u16::try_from(row).is_ok_and(|row| screen.row_wrapped(row));
+            lines.push((text, wrapped));
+        }
+    };
     if scrollback > 0 {
         // A window `back` lines up shows them first, oldest at the top.
         parser.screen_mut().set_scrollback(usize::MAX);
@@ -1171,19 +1183,26 @@ fn text_of<C: vt100::Callbacks>(
         while back > 0 {
             parser.screen_mut().set_scrollback(back);
             let take = back.min(height);
-            lines.extend(parser.screen().rows(0, cols).take(take));
+            window(parser, take, &mut lines);
             back -= take;
         }
     }
     parser.screen_mut().set_scrollback(0);
-    lines.extend(parser.screen().rows(0, cols));
+    window(parser, height, &mut lines);
     parser.screen_mut().set_scrollback(offset);
-    while lines.last().is_some_and(|line| line.trim().is_empty()) {
+    while lines.last().is_some_and(|(line, _)| line.trim().is_empty()) {
         lines.pop();
     }
     let mut text = String::new();
-    for line in &lines {
-        text.push_str(line.trim_end());
+    for (line, wrapped) in &lines {
+        if *wrapped {
+            text.push_str(line);
+        } else {
+            text.push_str(line.trim_end());
+            text.push('\n');
+        }
+    }
+    if !text.is_empty() && !text.ends_with('\n') {
         text.push('\n');
     }
     text
@@ -1789,6 +1808,13 @@ mod tests {
         let expected: Vec<String> = (4892..=5000).map(|n| n.to_string()).collect();
         assert_eq!(lines, expected);
         assert_eq!(screen.screen().scrollback(), 0, "the view is put back");
+    }
+
+    #[test]
+    fn a_line_wrapped_at_the_edge_reads_as_one_line() {
+        let mut screen = parser(5, 10, 10);
+        screen.process(b"error: mismatched types\r\nok\r\n");
+        assert_eq!(text_of(&mut screen, 10, 0), "error: mismatched types\nok\n");
     }
 
     #[test]

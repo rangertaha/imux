@@ -440,7 +440,6 @@ impl Config {
     }
 
     /// Reads one line in `block`, and gives the block the next line is in.
-    #[expect(clippy::too_many_lines, reason = "one arm a kind of line")]
     fn line(
         &mut self,
         block: Block,
@@ -482,15 +481,11 @@ impl Config {
                 Ok(Block::Top)
             }
             // A container's own keys: `tabbed bindsym Left tab previous`.
-            (
-                Block::Top,
-                [
-                    layout @ ("tabbed" | "tabbed-v" | "stacking" | "cards"),
-                    "bindsym",
-                    chord,
-                    command @ ..,
-                ],
-            ) => {
+            (Block::Top, [layout, "bindsym", chord, command @ ..])
+                if crate::tree::Layout::ALL
+                    .iter()
+                    .any(|each| each.keys_word() == Some(*layout)) =>
+            {
                 self.bind(&layout_mode(layout), chord, command)?;
                 Ok(Block::Top)
             }
@@ -786,6 +781,26 @@ mod tests {
 
     fn chord(text: &str) -> Chord {
         text.parse().unwrap_or(Chord::plain(Key::Esc))
+    }
+
+    #[test]
+    fn every_layout_with_keys_of_its_own_takes_a_bindsym() {
+        for layout in crate::tree::Layout::ALL {
+            let Some(word) = layout.keys_word() else {
+                continue;
+            };
+            let config = Config::parse(&format!("{word} bindsym x focus left\n"))
+                .unwrap_or_else(|err| panic!("{word}: {err:?}"));
+            assert!(
+                config.modes.contains_key(&layout_mode(word)),
+                "{word}: {:?}",
+                config.modes.keys()
+            );
+        }
+        let defaults = Config::default();
+        for word in ["tabbed-bottom", "tabbed-right"] {
+            assert!(defaults.modes.contains_key(&layout_mode(word)), "{word}");
+        }
     }
 
     #[test]

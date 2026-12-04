@@ -44,5 +44,5 @@ a shell script that asks as agent CLIs ask, so the recording runs
 unattended: the edit's question is answered, the `git push` one is
 refused to anyone but a person, and the bar counts them.
 
-Read more: [README: Agents](https://github.com/rangertaha/imux#agents-imux-agents),
-[README: AI agents (MCP)](https://github.com/rangertaha/imux#ai-agents-mcp).
+Read more: [Agents](../extensions.md#agents-imux-agents),
+[AI agents (MCP)](../mcp.md).

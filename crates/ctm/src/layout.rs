@@ -393,8 +393,8 @@ fn float_area(float: &Float, tiling: Rect) -> Rect {
         u16::try_from(u32::from(whole) * u32::from(hundredths) / 100).unwrap_or(whole)
     };
     Rect::new(
-        tiling.x + part(tiling.width, float.x),
-        tiling.y + part(tiling.height, float.y),
+        tiling.x.saturating_add(part(tiling.width, float.x)),
+        tiling.y.saturating_add(part(tiling.height, float.y)),
         part(tiling.width, float.w).max(1),
         part(tiling.height, float.h).max(1),
     )
@@ -606,7 +606,8 @@ const CAROUSEL_BEHIND: u16 = 2;
 /// The width of a carousel's open card in `width`: three fifths, at
 /// least 30 cells (or all there is).
 fn carousel_front(width: u16) -> u16 {
-    (width * 3 / 5).max(width.min(30)).min(width)
+    let three_fifths = u16::try_from(u32::from(width) * 3 / 5).unwrap_or(u16::MAX);
+    three_fifths.max(width.min(30)).min(width)
 }
 
 /// Lays out a carousel: the open child (`active`) live in the middle,
@@ -744,11 +745,12 @@ fn cells_of(share: f32) -> u16 {
 /// A floating pane's place in `area` (the whole screen): four fifths of
 /// it, centred, at most 120 columns wide and never less than what fits.
 pub(crate) fn floating(area: Rect) -> Rect {
-    let width = (area.width * 4 / 5)
+    let four_fifths = |whole: u16| u16::try_from(u32::from(whole) * 4 / 5).unwrap_or(whole);
+    let width = four_fifths(area.width)
         .max(area.width.min(60))
         .min(120)
         .min(area.width);
-    let height = (area.height * 4 / 5)
+    let height = four_fifths(area.height)
         .max(area.height.min(12))
         .min(area.height);
     Rect::new(

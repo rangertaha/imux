@@ -6,6 +6,7 @@ use std::time::{Duration, Instant};
 
 use ctm::widget::{Axis, Stack, Widget, WidgetPane};
 use ctm::{Component, Keymaps, PaneView, Theme};
+use ctm_widgets::auth::{Login, LoginWidget, Logout, LogoutWidget, Passphrase};
 use ctm_widgets::chart::{Plot, PlotWidget, Series};
 use ctm_widgets::choice::{Choices, ChoicesWidget, Look, Pick};
 use ctm_widgets::datepick::{DatePicker, DatePickerWidget, RangePicker, RangePickerWidget};
@@ -33,7 +34,7 @@ use ratatui::widgets::Widget as _;
 
 /// The gallery's tabs, in order: each its name (a component) and what it
 /// shows.
-pub(crate) const TABS: [(&str, &str); 22] = [
+pub(crate) const TABS: [(&str, &str); 25] = [
     ("list", "a list: rows under headings, sorted"),
     ("fields", "a record's fields, in four layouts"),
     ("choices", "checkboxes, a radio group, a toggle"),
@@ -56,6 +57,12 @@ pub(crate) const TABS: [(&str, &str); 22] = [
     ("dialog", "a confirm, over what is behind"),
     ("timeline", "entries on a time axis"),
     ("sparks", "sparklines, a series a line"),
+    (
+        "login",
+        "a username and a hidden password (ada, open sesame); Enter logs in",
+    ),
+    ("lockout", "locked out after wrong tries, counting down"),
+    ("logout", "a logout confirm, counting down"),
 ];
 
 /// 2026-12-01, noon, UTC: the gallery's fixed now.
@@ -370,6 +377,29 @@ fn views(name: &str) -> Option<Box<dyn Component>> {
                 ("energy".to_owned(), vec![1.0, 3.0, 2.0, 5.0, 8.0, 6.0]),
                 ("shipping".to_owned(), vec![4.0, 2.0, 2.0, 1.0, 3.0, 2.0]),
             ]))),
+        ),
+        "login" | "lockout" => {
+            // The passphrase kept as a hash, as an application would.
+            let kept = Passphrase::new("open sesame").ok()?;
+            let check = move |user: &str, secret: &str| user == "ada" && kept.verify(secret);
+            let mut login = Login::new("Login");
+            if name == "lockout" {
+                login = login.with_user("ada");
+                for _ in 0..3 {
+                    login.type_str("guess");
+                    let _ = login.submit(start, |_, _| false);
+                }
+            }
+            pane(name, Box::new(LoginWidget::new(login, check, theme)))
+        }
+        "logout" => pane(
+            name,
+            Box::new(LogoutWidget::new(
+                Logout::new("ada")
+                    .with_message("Your panes keep running; log in again to see them.")
+                    .after(Duration::from_secs(60), start),
+                theme,
+            )),
         ),
         _ => return None,
     })

@@ -1029,6 +1029,10 @@ impl<A: App> Manager<A> {
         self.hints.clear();
         self.kept.clear();
         DEFAULT_MODE.clone_into(&mut self.mode);
+        // The modes panes were left in may be gone from the new config:
+        // every pane starts again in the default one.
+        self.pane_modes.clear();
+        self.mode_pane = self.tree.focused();
         self.prefix_pending = false;
         self.reader.reset();
         self.config = config;

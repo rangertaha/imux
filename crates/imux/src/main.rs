@@ -269,6 +269,43 @@ enum Command {
         /// The service's name
         service: String,
     },
+    /// Publishes a message under a topic, for the programs subscribed to
+    /// it (`imux subscribe`, services, extensions): the words given, or
+    /// each line stdin reads
+    #[command(visible_alias = "pub")]
+    Publish {
+        /// The session [default: this one, else 0]
+        #[arg(short = 't', long = "target")]
+        name: Option<String>,
+        /// The message is JSON (an object, a number), not text
+        #[arg(long)]
+        json: bool,
+        /// The topic: a word, dots between its parts (`chat`, `build.done`)
+        topic: String,
+        /// The message [default: each line of stdin, a message each]
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        message: Vec<String>,
+    },
+    /// Prints the messages published under topics, as they come: `chat`,
+    /// `build.*`, `*` (the session's own events too: `pane.*`)
+    #[command(visible_alias = "sub")]
+    Subscribe {
+        /// The session [default: this one, else 0]
+        #[arg(short = 't', long = "target")]
+        name: Option<String>,
+        /// Each message as a JSON line: `{"topic": …, "data": …}`
+        #[arg(long, conflicts_with = "topic")]
+        json: bool,
+        /// Each message after its topic and a space
+        #[arg(long)]
+        topic: bool,
+        /// Stop after this many messages
+        #[arg(short = 'n', long)]
+        count: Option<usize>,
+        /// The topics
+        #[arg(required = true)]
+        topics: Vec<String>,
+    },
     /// Lists a session's views: who is in each, who follows it, its panes
     Views {
         /// The session [default: this one, else 0]
@@ -975,6 +1012,71 @@ fn list_streams(dir: &Path, at: At) -> Result<(), String> {
 }
 
 /// Drives a running session from outside: the commands a script uses.
+/// `imux publish` and `imux subscribe`: messages under topics, through
+/// the session's kernel.
+fn messages(dir: &Path, command: Command) -> Result<(), String> {
+    match command {
+        Command::Publish {
+            name,
+            json,
+            topic,
+            message,
+        } => {
+            if imux_kernel::HOST_TOPICS
+                .iter()
+                .any(|prefix| topic.starts_with(prefix))
+            {
+                return Err(format!("{topic} is a topic of the session's own"));
+            }
+            let socket = paths::socket(dir, &target(name)?);
+            let read = |text: String| -> Result<serde_json::Value, String> {
+                if json {
+                    serde_json::from_str(&text).map_err(|err| format!("the message: {err}"))
+                } else {
+                    Ok(serde_json::Value::String(text))
+                }
+            };
+            if !message.is_empty() {
+                return client::publish(&socket, &topic, std::iter::once(read(message.join(" "))));
+            }
+            // Each line of stdin as it comes, bytes that are not UTF-8
+            // read as U+FFFD rather than ending it.
+            let mut input = std::io::BufReader::new(std::io::stdin().lock());
+            let lines = std::iter::from_fn(move || {
+                let mut line = Vec::new();
+                match std::io::BufRead::read_until(&mut input, b'\n', &mut line) {
+                    Ok(0) | Err(_) => None,
+                    Ok(_) => {
+                        while line.last().is_some_and(|b| *b == b'\n' || *b == b'\r') {
+                            line.pop();
+                        }
+                        Some(String::from_utf8_lossy(&line).into_owned())
+                    }
+                }
+            });
+            client::publish(&socket, &topic, lines.map(read))
+        }
+        Command::Subscribe {
+            name,
+            json,
+            topic,
+            count,
+            topics,
+        } => {
+            let socket = paths::socket(dir, &target(name)?);
+            let how = if json {
+                client::Printed::Json
+            } else if topic {
+                client::Printed::Topic
+            } else {
+                client::Printed::Data
+            };
+            client::subscribe(&socket, &topics, how, count)
+        }
+        _ => Ok(()),
+    }
+}
+
 fn remote(dir: &Path, command: Command) -> Result<(), String> {
     match command {
         Command::SendKeys { at, literal, keys } => {
@@ -1041,6 +1143,7 @@ fn remote(dir: &Path, command: Command) -> Result<(), String> {
             println!("{answer}");
             Ok(())
         }
+        command @ (Command::Publish { .. } | Command::Subscribe { .. }) => messages(dir, command),
         Command::Service { name, service } => {
             let socket = paths::socket(dir, &target(name)?);
             client::service(&socket, &service)
@@ -1127,6 +1230,8 @@ fn run(cli: Cli) -> Result<(), String> {
             | Command::Views { .. }
             | Command::Call { .. }
             | Command::Service { .. }
+            | Command::Publish { .. }
+            | Command::Subscribe { .. }
             | Command::Streams { .. }
             | Command::Pane { .. }
             | Command::Reload { .. }),

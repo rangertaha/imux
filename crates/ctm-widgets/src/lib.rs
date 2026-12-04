@@ -6,6 +6,10 @@
 //! drawn at is handed to it. Each is a ctm `Widget` too: a part of a
 //! pane, with its keys.
 //!
+//! - [`auth`]: login, lockout and logout screens: a passphrase typed
+//!   hidden, a lockout after wrong tries counting down, a logout
+//!   confirm with a countdown; passphrases kept as Argon2 hashes (the
+//!   `passphrase` feature).
 //! - [`chart`]: series as lines or bars, a cursor's tooltip, zoomed and
 //!   panned along x; a histogram.
 //! - [`choice`]: checkboxes, a radio group, toggles, a multi-select
@@ -51,6 +55,7 @@
 //! - [`tree`]: nodes in levels, opened and closed, children read as they
 //!   open.
 
+pub mod auth;
 pub mod chart;
 pub mod choice;
 pub mod datepick;

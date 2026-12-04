@@ -285,6 +285,7 @@ fn pane_tools(session: &Value, pane: &Value, command: &Value) -> Vec<Value> {
                 "timeout_ms": { "type": "integer", "description": "How long to wait at most (default 10000)" },
                 "quiet_ms": { "type": "integer", "description": "How long the screen must stay the same, waiting without text (default 500)" },
                 "scrollback": { "type": "integer", "description": "Lines of scrollback to search and show too (default 0)" },
+                "fresh": { "type": "boolean", "description": "Only text that appears after the wait starts counts, not what the pane shows already (a \"Finished\" left from the last build); default false" },
             }),
             &[],
         ),
@@ -570,15 +571,26 @@ fn wait(dir: &Path, args: &Value, pane: Option<u32>) -> Result<String, String> {
         .and_then(Value::as_u64)
         .map_or(0, saturate);
     let wanted = args.get("text").and_then(Value::as_str);
+    let fresh = args.get("fresh").and_then(Value::as_bool).unwrap_or(false);
     let socket = socket(dir, args)?;
     let since = Instant::now();
     let mut last = String::new();
     let mut same_since = Instant::now();
+    // Fresh: how many times the text was there already; lowered as old
+    // ones scroll away, so only one more than that is new.
+    let mut seen: Option<usize> = None;
     loop {
         let answer = client::control(&socket, Control::Read { pane, scrollback })?;
         let text = answer["text"].as_str().unwrap_or("").to_owned();
         let done = if let Some(wanted) = wanted {
-            text.contains(wanted)
+            let count = text.matches(wanted).count();
+            if fresh {
+                let before = *seen.get_or_insert(count);
+                seen = Some(before.min(count));
+                count > before
+            } else {
+                count > 0
+            }
         } else {
             if text != last {
                 same_since = Instant::now();
