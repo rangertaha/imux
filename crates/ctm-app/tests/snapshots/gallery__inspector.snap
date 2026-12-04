@@ -3,18 +3,18 @@ source: crates/ctm-app/tests/gallery.rs
 expression: drawn(name)
 ---
 MENU  1   NORMAL
- 1 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓
-▾                                                                      ┃
-    title: "Minister backs port deal"                                  ┃
-    sources: 6                                                         ┃
-  ▾ topics:                                                            ┃
-      [0]: "energy"                                                    ┃
-      [1]: "shipping"                                                  ┃
-                                                                       ┃
-                                                                       ┃
-                                                                       ┃
-                                                                       ┃
-                                                                       ┃
-                                                                       ┃
-                                                                       ┃
+ 1 ────────────────────────────────────────────────────────────────────┐
+▾                                                                      │
+    title: "Minister backs port deal"                                  │
+    sources: 6                                                         │
+  ▾ topics:                                                            │
+      [0]: "energy"                                                    │
+      [1]: "shipping"                                                  │
+                                                                       │
+                                                                       │
+                                                                       │
+                                                                       │
+                                                                       │
+                                                                       │
+                                                                       │
 New pane: inspector

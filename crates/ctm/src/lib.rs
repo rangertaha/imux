@@ -34,7 +34,6 @@ pub mod component;
 pub mod components;
 pub mod input;
 mod layout;
-mod lines;
 pub mod manager;
 pub mod memo;
 pub mod metrics;

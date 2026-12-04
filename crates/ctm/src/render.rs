@@ -334,11 +334,15 @@ impl<A: App> Manager<A> {
         let mut block = Block::new()
             .borders(sides)
             .border_type(line)
-            .border_style(if faint {
-                Theme::coloured(theme.unfocused).add_modifier(Modifier::DIM)
-            } else {
-                Theme::coloured(colour)
-            })
+            // The lines on the terminal's own background, not the ground.
+            .border_style(
+                if faint {
+                    Theme::coloured(theme.unfocused).add_modifier(Modifier::DIM)
+                } else {
+                    Theme::coloured(colour)
+                }
+                .bg(ratatui::style::Color::Reset),
+            )
             .style(theme.plain());
         if placed.titled {
             let word = mode
@@ -460,8 +464,8 @@ impl<A: App> Manager<A> {
     /// focused tiled pane, or the focused container (its panes' area as
     /// one). The outline takes the cells the lines take already: the
     /// node's top row and right column, and its neighbours' right column
-    /// to its left and top row below it; each line there made heavy, in
-    /// the accent (a container's, the scope's colour).
+    /// to its left and top row below it; each line there recoloured in
+    /// the accent (a container's, the scope's colour), its weight kept.
     fn draw_outline(
         &self,
         placement: &crate::layout::Placement,
@@ -494,10 +498,10 @@ impl<A: App> Manager<A> {
                 .unwrap_or_default();
             (area, theme.scope)
         };
-        let style = Theme::coloured(colour).add_modifier(Modifier::BOLD);
+        let style = Theme::coloured(colour);
         // The outline's path: its top row and right column, and where
         // there are neighbours, their right column to its left and top
-        // row below it. Each step along it is a heavy arm each way.
+        // row below it.
         let right = area.right().saturating_sub(1);
         let left = area.x.checked_sub(1).filter(|x| *x >= tiling.x);
         let below = Some(area.bottom()).filter(|y| *y < tiling.bottom());
@@ -505,47 +509,26 @@ impl<A: App> Manager<A> {
             left.unwrap_or(area.x),
             below.unwrap_or(area.bottom().saturating_sub(1)),
         );
-        let mut arms: std::collections::BTreeMap<(u16, u16), crate::lines::Arms> =
-            std::collections::BTreeMap::new();
-        let mut step = |from: (u16, u16), to: (u16, u16), out: usize, back: usize| {
-            arms.entry(from).or_default()[out] = crate::lines::HEAVY;
-            arms.entry(to).or_default()[back] = crate::lines::HEAVY;
-        };
-        // Arms: 0 up, 1 right, 2 down, 3 left.
-        for x in x0..right {
-            step((x, area.y), (x + 1, area.y), 1, 3);
+        let mut path = std::collections::BTreeSet::new();
+        for x in x0..=right {
+            path.insert((x, area.y));
             if below.is_some() {
-                step((x, y1), (x + 1, y1), 1, 3);
+                path.insert((x, y1));
             }
         }
-        for y in area.y..y1 {
-            step((right, y), (right, y + 1), 2, 0);
+        for y in area.y..=y1 {
+            path.insert((right, y));
             if left.is_some() {
-                step((x0, y), (x0, y + 1), 2, 0);
+                path.insert((x0, y));
             }
         }
-        for ((x, y), heavy) in arms {
-            let Some(cell) = buf.cell_mut((x, y)) else {
-                continue;
-            };
-            match crate::lines::arms_of(cell.symbol()) {
-                // A light or heavy line: its arms, the outline's made heavy.
-                Some(mut have) => {
-                    for (arm, weight) in have.iter_mut().zip(heavy) {
-                        *arm = (*arm).max(weight);
-                    }
-                    if let Some(glyph) = crate::lines::glyph_of(have) {
-                        cell.set_char(glyph);
-                    }
-                    cell.set_style(style);
-                }
-                // A mode's own line (double, rounded): recoloured, its
-                // shape kept, so the mode still shows.
-                None if is_line(cell.symbol()) => {
-                    cell.set_style(style);
-                }
-                // A title's letter: as it is.
-                None => {}
+        // Each line on it recoloured, its shape kept (a mode's double or
+        // rounded line still shows the mode); a title's letter as it is.
+        for (x, y) in path {
+            if let Some(cell) = buf.cell_mut((x, y))
+                && is_line(cell.symbol())
+            {
+                cell.set_style(style);
             }
         }
         // The edge the next pane opens at, over the outline.

@@ -3,18 +3,18 @@ source: crates/ctm-app/tests/gallery.rs
 expression: drawn(name)
 ---
 MENU  1   NORMAL
- 1 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓
-The gallery                                                            ┃
-                                                                       ┃
-Every widget of ctm-widgets, a tab each.                               ┃
-                                                                       ┃
-• Tab the next part                                                    ┃
-• / searches                                                           ┃
-                                                                       ┃
-                                                                       ┃
-                                                                       ┃
-                                                                       ┃
-                                                                       ┃
-                                                                       ┃
-                                                                       ┃
+ 1 ────────────────────────────────────────────────────────────────────┐
+The gallery                                                            │
+                                                                       │
+Every widget of ctm-widgets, a tab each.                               │
+                                                                       │
+• Tab the next part                                                    │
+• / searches                                                           │
+                                                                       │
+                                                                       │
+                                                                       │
+                                                                       │
+                                                                       │
+                                                                       │
+                                                                       │
 New pane: reader

@@ -3,18 +3,18 @@ source: crates/ctm-app/tests/gallery.rs
 expression: drawn(name)
 ---
 MENU  1   NORMAL
- 1 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓
-1 Port strike, Santos                                                  ┃
-2                                                                      ┃
-3 The union called it on November 20.                                  ┃
-                                                                       ┃
-                                                                       ┃
-                                                                       ┃
-                                                                       ┃
-                                                                       ┃
-                                                                       ┃
-                                                                       ┃
-                                                                       ┃
-                                                                       ┃
-                                                                       ┃
+ 1 ────────────────────────────────────────────────────────────────────┐
+1 Port strike, Santos                                                  │
+2                                                                      │
+3 The union called it on November 20.                                  │
+                                                                       │
+                                                                       │
+                                                                       │
+                                                                       │
+                                                                       │
+                                                                       │
+                                                                       │
+                                                                       │
+                                                                       │
+                                                                       │
 New pane: textarea

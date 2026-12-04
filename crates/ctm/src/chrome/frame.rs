@@ -13,7 +13,7 @@ use crate::theme::Theme;
 /// Which panes' lines show (`:set borders`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Outline {
-    /// What the focus is on alone: its outline heavy in the accent, every
+    /// What the focus is on alone: its outline in the accent, every
     /// other line faint, the titles kept.
     #[default]
     Focus,

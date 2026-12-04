@@ -3,18 +3,18 @@ source: crates/ctm-app/tests/gallery.rs
 expression: drawn(name)
 ---
 MENU  1   FORM
- 1 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓
-Name*                                                                  ┃
-Age                                                                    ┃
-Follow   ━●                                                            ┃
-Alerts   ‹ all ›                                                       ┃
-                                                                       ┃
-         [ Submit ] [ Cancel ]                                         ┃
-                                                                       ┃
-                                                                       ┃
-                                                                       ┃
-                                                                       ┃
-                                                                       ┃
-                                                                       ┃
-                                                                       ┃
+ 1 ────────────────────────────────────────────────────────────────────┐
+Name*                                                                  │
+Age                                                                    │
+Follow   ━●                                                            │
+Alerts   ‹ all ›                                                       │
+                                                                       │
+         [ Submit ] [ Cancel ]                                         │
+                                                                       │
+                                                                       │
+                                                                       │
+                                                                       │
+                                                                       │
+                                                                       │
+                                                                       │
 New pane: form
