@@ -119,9 +119,7 @@ pub(crate) enum Target {
     Tab(NodeId),
     /// A pane, tiled or floating.
     Pane(PaneId),
-    /// The `MENU` on a pane's top-left corner: its menu.
-    Menu(PaneId),
-    /// The `MENU` at the bar's right end: the workspace menu.
+    /// The menu's name at the bar's left end: the menu.
     WorkspaceMenu,
 }
 
@@ -313,11 +311,9 @@ pub(crate) struct Jumps {
     pub(crate) jumping: bool,
 }
 
-/// What the chrome shows besides content (`:set menu`, `:set hints`).
+/// What the chrome shows besides content (`:set hints`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Shows {
-    /// The panes' menu marks, `MENU`.
-    pub(crate) menu: bool,
     /// The idle command line's keys.
     pub(crate) hints: bool,
     /// Which panes' lines show.
@@ -327,7 +323,6 @@ pub(crate) struct Shows {
 impl Default for Shows {
     fn default() -> Self {
         Self {
-            menu: true,
             hints: true,
             outline: crate::chrome::frame::Outline::default(),
         }
@@ -395,10 +390,6 @@ pub struct Manager<A: App = NoApp> {
     /// A floating pane held by its top border: it, where the button went
     /// down, and where it was then.
     float_grab: Option<(PaneId, Position, crate::tree::Float)>,
-    /// The time range set (TIMELINE mode), Unix seconds from and until,
-    /// and the step it moves by.
-    pub(crate) range: Option<(i64, i64)>,
-    pub(crate) range_step: crate::time::Step,
     /// The panes focused, in turn: `focus back` and `focus forward` walk
     /// it.
     jumps: Jumps,
@@ -410,13 +401,13 @@ pub struct Manager<A: App = NoApp> {
     /// The keys likely next, as last worked out, and for what pane, mode
     /// and last key.
     hints: HashMap<PaneId, (HintsKey, Vec<(String, String)>)>,
-    /// The idle command line's keys, as last worked out, and for what
-    /// pane and mode.
-    pub(crate) line_said: crate::memo::Memo<(Option<PaneId>, String), String>,
     /// The debug metrics: recorded while the metrics pane is open.
     pub(crate) metrics: crate::metrics::Book,
-    /// The host's text at the right end of the bar: a clock, say.
+    /// The host's text at the bar's right end, before the clock: its
+    /// extensions' segments, say.
     status: String,
+    /// The time at the right end of the bar, as the host sets it.
+    clock: String,
     /// What the last draw put where.
     pub(crate) hits: Hits,
     /// Each pane's cells as it last drew them, and what they were drawn
@@ -503,15 +494,13 @@ impl<A: App> Manager<A> {
             last_click: None,
             dragging: None,
             float_grab: None,
-            range: None,
-            range_step: crate::time::Step::Day,
             jumps: Jumps::default(),
             shows: Shows::default(),
             statusbars: crate::chrome::frame::Bars::default(),
             hints: HashMap::new(),
-            line_said: crate::memo::Memo::new(),
             metrics: crate::metrics::Book::default(),
             status: String::new(),
+            clock: String::new(),
             hits: Hits::default(),
             kept: HashMap::new(),
             kept_draws: 0,
@@ -543,12 +532,24 @@ impl<A: App> Manager<A> {
         self.overlay = Some(Box::new(picker));
     }
 
-    /// Sets the host's text at the right end of the bar: a clock, say.
+    /// Sets the host's text at the bar's right end, before the clock.
     pub fn set_status(&mut self, status: impl Into<String>) {
         self.status = status.into();
     }
 
-    /// The host's text at the right end of the bar.
+    /// Sets the time at the right end of the bar (`14:05`); none when
+    /// empty.
+    pub fn set_clock(&mut self, clock: impl Into<String>) {
+        self.clock = clock.into();
+    }
+
+    /// The time at the right end of the bar.
+    #[must_use]
+    pub fn clock(&self) -> &str {
+        &self.clock
+    }
+
+    /// The host's text at the bar's right end.
     #[must_use]
     pub fn status(&self) -> &str {
         &self.status
@@ -960,12 +961,26 @@ impl<A: App> Manager<A> {
         }
     }
 
-    /// The key that runs `command`: its first in the default mode, or
-    /// its place under the leader.
+    /// The key that runs `command`: its first in the default mode, its
+    /// key in COMMAND mode after the one entering it, or its place under
+    /// the leader.
     #[must_use]
     pub fn key_of(&self, command: &Command) -> Option<String> {
         if let Some(chord) = self.config.chords_of(command).first() {
             return Some(self.show_chord(*chord));
+        }
+        let command_mode = crate::config::COMMAND_MODE;
+        if let (Some(chord), Some(enter)) = (
+            self.config.chords_in(command_mode, command).first(),
+            self.config
+                .chords_of(&Command::Mode(command_mode.to_owned()))
+                .first(),
+        ) {
+            return Some(format!(
+                "{} {}",
+                self.show_chord(*enter),
+                self.show_chord(*chord)
+            ));
         }
         leader_path(&self.config.leader, command).map(|path| format!("Space {path}"))
     }
@@ -1132,6 +1147,16 @@ impl<A: App> Manager<A> {
         false
     }
 
+    /// A right-click on a pane its program does not take: the pane
+    /// focused, the menu open on its PANE items.
+    fn right_click(&mut self, at: Position) {
+        if let Some(Target::Pane(pane)) = self.hits.at(at) {
+            self.tree.set_focus(pane);
+            self.after();
+            self.overlay = Some(Box::new(crate::chrome::menu::Menu::main(self)));
+        }
+    }
+
     fn mouse(&mut self, mouse: MouseEvent) {
         let at = Position::new(mouse.column, mouse.row);
         // An overlay takes the click: a row of a list, or outside it.
@@ -1148,6 +1173,10 @@ impl<A: App> Manager<A> {
             return;
         }
         self.mouse_held = None;
+        if mouse.kind == MouseEventKind::Down(MouseButton::Right) {
+            self.right_click(at);
+            return;
+        }
         let down = match mouse.kind {
             MouseEventKind::Down(MouseButton::Left) => None,
             MouseEventKind::ScrollDown => Some(true),
@@ -1223,14 +1252,9 @@ impl<A: App> Manager<A> {
                 self.tree.set_focus(pane);
                 self.click_in(pane, at);
             }
-            Some(Target::Menu(pane)) => {
-                self.act("click");
-                self.tree.set_focus(pane);
-                self.overlay = Some(Box::new(crate::chrome::menu::Menu::of(self, pane)));
-            }
             Some(Target::WorkspaceMenu) => {
                 self.act("click");
-                self.overlay = Some(Box::new(crate::chrome::menu::Menu::workspaces(self)));
+                self.overlay = Some(Box::new(crate::chrome::menu::Menu::main(self)));
             }
             None => return,
         }
@@ -1259,6 +1283,16 @@ impl<A: App> Manager<A> {
             jumps.panes.remove(0);
         }
         jumps.at = jumps.panes.len() - 1;
+    }
+
+    /// The workspace menu's name on the bar ([`Components::menu_name`]).
+    pub(crate) fn menu_name(&self) -> String {
+        self.components.menu_name()
+    }
+
+    /// What the host adds to the workspace menu.
+    pub(crate) fn host_menu(&self) -> Vec<(String, Vec<crate::MenuEntry>)> {
+        self.components.menu()
     }
 
     /// What pane `pane`'s component adds to its menu.
@@ -1291,11 +1325,6 @@ impl<A: App> Manager<A> {
             self.reader.reset();
         }
         self.follow(pane, outcome);
-    }
-
-    /// Whether the panes show their menu's `MENU`.
-    pub const fn set_menu_marks(&mut self, shown: bool) {
-        self.shows.menu = shown;
     }
 
     /// When panes show their status bars (`:set statusbars`).
@@ -1504,7 +1533,10 @@ impl<A: App> Manager<A> {
         }
         // A key of the mode's own (TREE's `l`) takes the mode along when
         // it moves the focus; a `$mod` key leaves it with its pane.
-        let own = self.mode != DEFAULT_MODE && self.config.binding(&self.mode, &chord).is_some();
+        let own = self.mode != DEFAULT_MODE
+            && (self.config.binding(&self.mode, &chord).is_some()
+                || (self.mode == crate::config::COMMAND_MODE
+                    && self.config.mode_binding(&self.mode, &chord).is_some()));
         let handled = if self.mode == DEFAULT_MODE {
             self.key_in_default(chord)
         } else {
@@ -1728,19 +1760,6 @@ impl<A: App> Manager<A> {
                 self.run(&Command::Focus(FocusArg::Parent));
                 true
             }
-            // `t` in a pane's NORMAL with nothing pending, where the pane
-            // has no `t` of its own: TIMELINE mode.
-            None if chord.key == Key::Char('t')
-                && !chord.ctrl
-                && !chord.alt
-                && !chord.shift
-                && !chord.modifier
-                && self.reader.is_idle()
-                && self.focused_lacks("t") =>
-            {
-                self.run(&Command::TimelineMode);
-                true
-            }
             // A container's own keys (arrows in tabs), while the pane is
             // in its first mode with nothing pending.
             None if let Some(command) = self.container_key(chord) => {
@@ -1777,16 +1796,7 @@ impl<A: App> Manager<A> {
     }
 
     fn key_in_mode(&mut self, chord: Chord) -> bool {
-        let bound = self
-            .config
-            .binding(&self.mode, &chord)
-            .cloned()
-            .or_else(|| {
-                chord
-                    .modifier
-                    .then(|| self.config.binding(DEFAULT_MODE, &chord).cloned())
-                    .flatten()
-            });
+        let bound = self.config.mode_binding(&self.mode, &chord).cloned();
         if self.action.is_none() {
             self.action = Some("mode");
         }
@@ -2616,7 +2626,7 @@ impl<A: App> Manager<A> {
         self.panes.get(&id).and_then(|pane| pane.instance.host())
     }
 
-    /// Where the focused pane runs, for the status line: `⇄ web1` on
+    /// Where the focused pane runs, for a host to show: `⇄ web1` on
     /// another host, else `⌂` and its directory (home as `~`). None for a
     /// pane that runs nowhere.
     #[must_use]
@@ -2873,7 +2883,6 @@ impl<A: App> Manager<A> {
                 .collect(),
             model: self.model.clone(),
             histories: self.histories.clone(),
-            range: self.range,
             view: None,
             views: BTreeMap::new(),
             // A host keeping other views takes theirs out of this.
@@ -2884,21 +2893,6 @@ impl<A: App> Manager<A> {
                 .filter(|id| self.tree.leaf(*id).is_none() && self.tree.float(*id).is_none())
                 .collect(),
         }
-    }
-
-    /// The time range set (TIMELINE mode), if any.
-    #[must_use]
-    pub const fn time_range(&self) -> Option<(i64, i64)> {
-        self.range
-    }
-
-    /// Sets the time range (or none), every pane told.
-    pub fn set_time_range(&mut self, range: Option<(i64, i64)>) {
-        self.range = range;
-        for pane in self.panes.values_mut() {
-            pane.instance.time_range(range);
-        }
-        self.effects.push(Effect::Save);
     }
 
     /// Replaces the session with a stored one: every pane's component is
@@ -2919,7 +2913,6 @@ impl<A: App> Manager<A> {
         self.panes = panes;
         self.model = state.model;
         self.histories = state.histories;
-        self.set_time_range(state.range);
         self.model.begin_session();
         // The session restored is no longer offered: `restore` would bring
         // the file back over the live one.
@@ -2985,12 +2978,7 @@ impl<A: App> Manager<A> {
                 saved, self.theme,
             )));
         }
-        let mut made = self.components.create(name, saved);
-        // A new pane narrows to the range set as the others do.
-        if let Some(made) = &mut made {
-            made.time_range(self.range);
-        }
-        made
+        self.components.create(name, saved)
     }
 }
 

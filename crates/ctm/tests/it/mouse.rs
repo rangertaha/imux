@@ -164,12 +164,12 @@ fn a_click_on_the_bar_s_right_end_is_on_its_menu() {
         &mut m,
         "$mod+Return $mod+2 $mod+Return $mod+3 $mod+Return $mod+1",
     );
-    m.set_status("12:34");
-    // Three chips of 24 cells would run to column 72; the clock is on the
-    // status line now, and `MENU ` is drawn over the bar's end from 75.
+    m.set_clock("12:34");
+    // `MENU ` first, then three chips of 24 cells from column 5, the last
+    // cut short at 73 by the clock at the bar's right end.
     click(&mut m, 64, 0);
     assert_eq!(m.tree().current(), 3, "the third chip, where it is drawn");
-    click(&mut m, 77, 0);
+    click(&mut m, 1, 0);
     assert_eq!(m.tree().current(), 3);
     assert!(m.overlay_open(), "the workspace menu");
 }
@@ -200,12 +200,12 @@ fn a_command_the_wheel_asks_for_is_a_step_of_its_own() {
 fn a_click_on_the_bar_goes_to_that_workspace_and_a_click_off_an_overlay_closes_it() {
     let mut m = manager();
     press(&mut m, "$mod+Return $mod+2 $mod+Return $mod+1");
-    // The chips, from the bar's left end: ` 1 `, then ` 2 `.
-    click(&mut m, 4, 0);
+    // The chips, after the bar's `MENU `: ` 1 `, then ` 2 `.
+    click(&mut m, 9, 0);
     assert_eq!(m.tree().current(), 2, "the second chip on the bar");
     assert_eq!(m.model().commands.at.as_deref(), Some("workspace 2"));
     press(&mut m, "$mod+d");
-    click(&mut m, 3, 0);
+    click(&mut m, 8, 0);
     assert!(
         !m.overlay_open() && m.tree().current() == 2,
         "the picker closed, as Esc would; nothing behind it moved"
@@ -239,9 +239,12 @@ fn a_click_on_a_vertical_tab_shows_it_and_the_wheel_steps_them() {
 fn the_bar_s_mark_opens_the_workspace_menu_and_it_goes_to_one() {
     let mut m = manager();
     press(&mut m, "$mod+Return $mod+2 $mod+Return");
-    // The bar's MENU, at its right end.
-    click(&mut m, 77, 0);
-    assert!(m.overlay_open(), "the workspace menu");
+    // The bar's MENU, at its left end; its WORKSPACES.
+    click(&mut m, 1, 0);
+    assert!(m.overlay_open(), "the menu");
+    let shown = crate::support::screen(&mut m, 80, 24);
+    let (x, y) = find(&shown, "WORKSPACES");
+    click(&mut m, x + 1, y);
     let shown = crate::support::screen(&mut m, 80, 24);
     for item in ["● 2", "  1", "New", "Rename", "Close", "Save layout", "Map"] {
         assert!(shown.contains(item), "{item}: {shown}");
@@ -285,21 +288,18 @@ fn find(shown: &str, text: &str) -> (u16, u16) {
 fn a_pane_is_renamed_from_its_menu() {
     let mut m = manager();
     press(&mut m, "$mod+Return $mod+Return");
+    // The bar's menu, open on the active pane's PANE (the command line's
+    // row says what the item chosen does): Rename.
+    click(&mut m, 1, 0);
     let shown = crate::support::screen(&mut m, 80, 24);
-    // The active pane's MENU, then its PANE, then Rename.
-    let (x, y) = find(&shown, "MENU 2");
-    click(&mut m, x + 1, y);
-    let shown = crate::support::screen(&mut m, 80, 24);
-    let (x, y) = find(&shown, "PANE");
-    click(&mut m, x + 1, y);
-    let shown = crate::support::screen(&mut m, 80, 24);
+    assert!(shown.contains("items  →"), "{shown}");
     let (x, y) = find(&shown, "Rename");
     click(&mut m, x + 1, y);
     // The command line, `label` typed: a name, Enter.
     crate::support::type_in(&mut m, " build logs");
     press(&mut m, "Return");
     let shown = crate::support::screen(&mut m, 80, 24);
-    assert!(shown.contains("MENU 2 · build logs"), "its title: {shown}");
+    assert!(shown.contains("2 · build logs"), "its title: {shown}");
     assert!(!m.overlay_open(), "the command line closed");
 }
 
@@ -308,38 +308,40 @@ fn the_bar_s_menu_lists_the_binding_modes_and_enters_one() {
     let mut m = manager();
     press(&mut m, "$mod+Return");
     let _ = crate::support::screen(&mut m, 80, 24);
-    // The bar's MENU, at its right end.
-    click(&mut m, 77, 0);
+    // The bar's MENU, at its left end.
+    click(&mut m, 1, 0);
     let shown = crate::support::screen(&mut m, 80, 24);
     let (x, y) = find(&shown, "MODES");
     click(&mut m, x + 1, y);
     let shown = crate::support::screen(&mut m, 80, 24);
-    assert!(shown.contains("COMMAND"), "{shown}");
-    // MOVE and RESIZE are under COMMAND.
-    assert!(!shown.contains("RESIZE"), "{shown}");
-    let (x, y) = find(&shown, "COMMAND");
-    click(&mut m, x + 1, y);
-    let shown = crate::support::screen(&mut m, 80, 24);
-    for mode in ["Command line", "MOVE", "RESIZE"] {
-        assert!(shown.contains(mode), "{mode}: {shown}");
+    // Every mode in one list, each with the key that enters it.
+    for (mode, key) in [
+        // $mod+; here: the tests' config keeps $mod+space for its old use.
+        ("COMMAND", "Alt+;"),
+        ("MOVE", "Alt+m"),
+        ("RESIZE", "Alt+r"),
+        ("TREE", "Alt+t"),
+    ] {
+        let line = shown
+            .lines()
+            .find(|line| line.contains(&format!("  {mode} ")))
+            .unwrap_or_else(|| panic!("{mode}: {shown}"));
+        assert!(line.contains(key), "{mode} {key}: {shown}");
     }
     // The pane's own modes (a table's: NORMAL, INPUT), never a
-    // container's key block or the timeline.
+    // container's key block.
     assert!(shown.contains("● NORMAL"), "{shown}");
-    assert!(
-        !shown.contains("LAYOUT:") && !shown.contains("TIMELINE"),
-        "{shown}"
-    );
+    assert!(!shown.contains("LAYOUT:"), "{shown}");
     let (x, y) = find(&shown, "RESIZE");
     click(&mut m, x + 1, y);
     assert_eq!(m.mode(), "resize");
-    // On again: COMMAND marked, and RESIZE inside it.
-    click(&mut m, 77, 0);
+    // On again: RESIZE marked.
+    click(&mut m, 1, 0);
     let shown = crate::support::screen(&mut m, 80, 24);
     let (x, y) = find(&shown, "MODES");
     click(&mut m, x + 1, y);
     let shown = crate::support::screen(&mut m, 80, 24);
-    assert!(shown.contains("● COMMAND"), "{shown}");
+    assert!(shown.contains("● RESIZE"), "{shown}");
 }
 
 #[test]
@@ -355,14 +357,14 @@ fn a_floating_pane_is_dragged_by_its_top_border_and_moved_by_keys() {
         .tree()
         .float_of(pane)
         .unwrap_or_else(|| panic!("it floats"));
-    // Its top border: the row its `MENU` is on, a little in from the left.
+    // Its top border: the row its title is on, a little in from the left.
     let shown = crate::support::screen(&mut m, 80, 24);
     let (row, column) = shown
         .lines()
         .enumerate()
         .skip(1)
         .find_map(|(row, line)| {
-            line.find(" MENU")
+            line.find("┌ 2 ")
                 .map(|at| (row, line[..at].chars().count() + 12))
         })
         .unwrap_or_else(|| panic!("a floating pane's top border: {shown}"));
@@ -391,8 +393,8 @@ fn a_floating_pane_is_dragged_by_its_top_border_and_moved_by_keys() {
         .unwrap_or_else(|| panic!("it floats"));
     assert_eq!(
         (dragged.x, dragged.y),
-        (before.x + 10, before.y + 19),
-        "8 cells of 80 across, 4 rows of 21 down"
+        (before.x + 10, before.y + 17),
+        "8 cells of 80 across, 4 rows of 23 down"
     );
     assert_eq!(
         (dragged.w, dragged.h),

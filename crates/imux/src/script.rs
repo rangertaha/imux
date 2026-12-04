@@ -458,7 +458,7 @@ impl ScriptPane {
 
 impl Component for ScriptPane {
     fn menu(&self) -> Vec<(String, Vec<ctm::MenuEntry>)> {
-        crate::shell::session_menu()
+        crate::shell::view_menu()
     }
 
     fn title(&self) -> Cow<'_, str> {

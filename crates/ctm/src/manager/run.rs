@@ -77,14 +77,12 @@ impl<A: App> Manager<A> {
                 self.toggle_bar();
                 None
             }
-            Command::WorkspaceMenu | Command::CloseWorkspace | Command::TimelineMode => {
+            Command::WorkspaceMenu | Command::CloseWorkspace => {
                 self.workspace_command(command);
                 None
             }
             Command::Menu => {
-                if let Some(pane) = self.tree.focused() {
-                    self.overlay = Some(Box::new(crate::chrome::menu::Menu::of(self, pane)));
-                }
+                self.overlay = Some(Box::new(crate::chrome::menu::Menu::main(self)));
                 None
             }
             Command::Split(_) | Command::Layout(_) | Command::FloatingToggle
@@ -158,9 +156,6 @@ impl<A: App> Manager<A> {
                 self.explore(root);
             }
             Command::Timer(arg) => self.timer(arg),
-            Command::Cards => {
-                self.overlay = Some(Box::new(crate::chrome::cards::Cards::open(self)));
-            }
             Command::Map => {
                 let map = Map::open(self);
                 self.overlay = Some(Box::new(map));
@@ -286,15 +281,11 @@ impl<A: App> Manager<A> {
     }
 
     /// `menu workspace`: the workspace menu; `close workspace`: its panes
-    /// closed; `timeline mode`: TIMELINE mode.
+    /// closed.
     fn workspace_command(&mut self, command: &Command) {
         match command {
             Command::WorkspaceMenu => {
-                self.overlay = Some(Box::new(crate::chrome::menu::Menu::workspaces(self)));
-            }
-            Command::TimelineMode => {
-                let mode = crate::chrome::timemode::TimeMode::open(self);
-                self.overlay = Some(Box::new(mode));
+                self.overlay = Some(Box::new(crate::chrome::menu::Menu::main(self)));
             }
             _ => self.close_workspace(),
         }

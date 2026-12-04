@@ -21,7 +21,8 @@ $ imux kill -t work             # end one
 
 Inside: `$mod+Return` opens a terminal, `$mod+h/j/k/l` moves the focus,
 `$mod+1…0` switches workspaces, `$mod+Shift+d` detaches, `$mod+?` shows
-help, and the MENU on the active pane opens its menu.
+help, and `IMUX` at the bar's left end (or a right-click on a pane)
+opens the menu.
 
 <div class="cast" data-src="casts/tiling.cast"></div>
 
@@ -40,6 +41,7 @@ you attach again.
 * [Extending imux: the service protocol, host API, streams](extending.md)
 * [The mesh: design and threat model](mesh.md)
 * [The fleet's PKI: certificates, YubiKeys](pki.md)
+* [Keys: conflicts and a pattern (proposal)](keys.md)
 * [Building a UI on ctm, step by step](https://github.com/rangertaha/imux/blob/main/docs/ui-tutorial.rst):
   the component tile manager imux is built on
 * [README](https://github.com/rangertaha/imux#readme): keys, config,

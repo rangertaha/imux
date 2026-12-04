@@ -2,19 +2,19 @@
 source: crates/ctm-app/tests/gallery.rs
 expression: drawn(name)
 ---
- 1                                                                 MENU
-MENU 1 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓
-                                                                       ┃
-                                                                       ┃
-                                                                       ┃
-              ╔ Delete ═════════════════════════════════╗              ┃
-              ║ Delete Ada Okafor? It cannot be undone. ║              ┃
-              ║                                         ║              ┃
-              ║                         [ Yes ] [ No ]  ║              ┃
-              ╚═════════════════════════════════════════╝              ┃
-                                                                       ┃
-                                                                       ┃
-                                                                       ┃
-                                                                       ╿
+MENU  1   NORMAL
+ 1 ────────────────────────────────────────────────────────────────────┐
+                                                                       │
+                                                                       │
+                                                                       │
+                                                                       │
+              ╔ Delete ═════════════════════════════════╗              │
+              ║ Delete Ada Okafor? It cannot be undone. ║              │
+              ║                                         ║              │
+              ║                         [ Yes ] [ No ]  ║              │
+              ╚═════════════════════════════════════════╝              │
+                                                                       │
+                                                                       │
+                                                                       │
+                                                                       │
 New pane: dialog
- NORMAL  Space keys · Space : command · ? help · Alt+o back

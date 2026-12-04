@@ -1,8 +1,8 @@
 //! Time as ctm reads it: Unix seconds, no time crate. Civil dates from a
 //! day's number (Howard Hinnant's algorithm), a date and a time of day
 //! as text, and the [`Step`]s time is bucketed by (an hour, a day, a
-//! week from Monday, a calendar month): what the timeline widget and
-//! TIMELINE mode share.
+//! week from Monday, a calendar month): what the timeline widget, the
+//! date picker and the charts share.
 
 /// Seconds in a minute.
 pub const MINUTE: i64 = 60;

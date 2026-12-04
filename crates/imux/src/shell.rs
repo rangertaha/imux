@@ -201,31 +201,38 @@ impl Shell {
     }
 }
 
-/// The session's own items in every pane's `MENU` menu: detach, and end
-/// the session; each shows the key bound to it.
+/// The view's items in every pane's `MENU` menu: hide the pane from this
+/// view, and the panes and views; each shows the key bound to it.
+pub(crate) fn view_menu() -> Vec<(String, Vec<ctm::MenuEntry>)> {
+    vec![(
+        "View".to_owned(),
+        vec![
+            // Out of this view: it runs on, findable ($mod+Shift+i).
+            host_entry("Hide from my view", "hide"),
+            host_entry("Panes and views", "panes"),
+        ],
+    )]
+}
+
+/// The session's items in the workspace menu: detach, and end the
+/// session; each shows the key bound to it.
 pub(crate) fn session_menu() -> Vec<(String, Vec<ctm::MenuEntry>)> {
-    let entry = |label: &str, line: &str| ctm::MenuEntry {
+    vec![(
+        "Session".to_owned(),
+        vec![
+            host_entry("Detach", "detach"),
+            host_entry("Kill session", "kill-session"),
+        ],
+    )]
+}
+
+/// A menu item running `:host LINE`.
+fn host_entry(label: &str, line: &str) -> ctm::MenuEntry {
+    ctm::MenuEntry {
         label: label.to_owned(),
         key: String::new(),
         action: format!(":host {line}"),
-    };
-    vec![
-        (
-            "View".to_owned(),
-            vec![
-                // Out of this view: it runs on, findable ($mod+Shift+i).
-                entry("Hide from my view", "hide"),
-                entry("Panes and views", "panes"),
-            ],
-        ),
-        (
-            "Session".to_owned(),
-            vec![
-                entry("Detach", "detach"),
-                entry("Kill session", "kill-session"),
-            ],
-        ),
-    ]
+    }
 }
 
 /// `text` with its escape sequences and control characters taken out.

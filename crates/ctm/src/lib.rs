@@ -34,7 +34,6 @@ pub mod component;
 pub mod components;
 pub mod input;
 mod layout;
-mod lines;
 pub mod manager;
 pub mod memo;
 pub mod metrics;
@@ -61,7 +60,8 @@ pub use ctm_core::command::{
     Command, CommandError, FocusArg, PickerTab, Sibling, TimerArg, TimerSpan, WorkspaceArg,
 };
 pub use ctm_core::config::{
-    BarPosition, Config, ConfigError, DEFAULT_CONFIG, DEFAULT_MODE, Leader, Map, Rgb, Role,
+    BarPosition, COMMAND_MODE, Config, ConfigError, DEFAULT_CONFIG, DEFAULT_MODE, Leader, Map, Rgb,
+    Role,
 };
 pub use ctm_core::keymap::{Act, Bind, Border, Keymaps, ModeMap, Motion};
 pub use ctm_core::keys::{Chord, Key, KeyError, ModKey};

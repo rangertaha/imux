@@ -14,10 +14,10 @@ fn focused(m: &Manager) -> PaneId {
 fn a_mode_shows_in_the_border_s_line_its_title_and_the_bar() {
     let mut m = manager();
     press(&mut m, "$mod+Return");
-    // NORMAL's plain line, heavy as the outline of what has the focus.
+    // NORMAL's plain line: the focus shows by its colour alone.
     let normal = screen(&mut m, 60, 12);
     assert!(
-        normal.contains('┓') && !normal.contains("INPUT"),
+        normal.contains('┐') && !normal.contains("INPUT"),
         "{normal}"
     );
     assert_eq!(m.chip(), "NORMAL");
@@ -31,7 +31,7 @@ fn a_mode_shows_in_the_border_s_line_its_title_and_the_bar() {
     assert_eq!(m.chip(), "INPUT");
     press(&mut m, "Escape");
     assert_eq!(m.chip(), "NORMAL");
-    assert!(screen(&mut m, 60, 12).contains('┓'));
+    assert!(screen(&mut m, 60, 12).contains('┐'));
 }
 
 #[test]

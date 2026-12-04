@@ -2,19 +2,19 @@
 source: crates/ctm-app/tests/gallery.rs
 expression: drawn(name)
 ---
- 1                                                                 MENU
-MENU 1 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓
-▾                                                                      ┃
-    title: "Minister backs port deal"                                  ┃
-    sources: 6                                                         ┃
-  ▾ topics:                                                            ┃
-      [0]: "energy"                                                    ┃
-      [1]: "shipping"                                                  ┃
-                                                                       ┃
-                                                                       ┃
-                                                                       ┃
-                                                                       ┃
-                                                                       ┃
- (root)                                                                ╿
+MENU  1   NORMAL
+ 1 ────────────────────────────────────────────────────────────────────┐
+▾                                                                      │
+    title: "Minister backs port deal"                                  │
+    sources: 6                                                         │
+  ▾ topics:                                                            │
+      [0]: "energy"                                                    │
+      [1]: "shipping"                                                  │
+                                                                       │
+                                                                       │
+                                                                       │
+                                                                       │
+                                                                       │
+                                                                       │
+                                                                       │
 New pane: inspector
- NORMAL  Space keys · Space : command · ? help · Alt+o back

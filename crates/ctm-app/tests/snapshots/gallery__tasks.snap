@@ -2,19 +2,19 @@
 source: crates/ctm-app/tests/gallery.rs
 expression: drawn(name)
 ---
- 1                                                                 MENU
-MENU 1 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓
-⟳ Indexing stories ████████▊░░░░░░░░░░░░░░░░░░░░░░░░░░ 25% · 100 of 400┃
-✗ Reading the feed: failed: the service went away                      ┃
-                                                                       ┃
-                                                                       ┃
-                                                                       ┃
-                                                                       ┃
-                                                                       ┃
-                                                                       ┃
-                                                                       ┃
-                                                                       ┃
-                                                                       ┃
- 1 running                                                             ╿
+MENU  1   NORMAL
+ 1 ────────────────────────────────────────────────────────────────────┐
+⟳ Indexing stories ████████▊░░░░░░░░░░░░░░░░░░░░░░░░░░ 25% · 100 of 400│
+✗ Reading the feed: failed: the service went away                      │
+                                                                       │
+                                                                       │
+                                                                       │
+                                                                       │
+                                                                       │
+                                                                       │
+                                                                       │
+                                                                       │
+                                                                       │
+                                                                       │
+                                                                       │
 New pane: tasks
- NORMAL  Space keys · Space : command · ? help · Alt+o back       ⟳ 1

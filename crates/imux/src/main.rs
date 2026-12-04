@@ -44,12 +44,8 @@ const DEFAULTS: &str = "\
 bindsym $mod+y pane scroll
 bindsym $mod+Prior pane scroll
 bindsym $mod+slash pane search
-# The last copy, typed into the focused terminal; or choose one.
-bindsym $mod+p pane paste
-bindsym $mod+Shift+p pane buffers
-# ctm's plain keys (`?` help, Space leader) are the terminal's: on $mod too.
+# ctm's plain keys (`?` help) are the terminal's: on $mod too.
 bindsym $mod+question help
-bindsym $mod+period leader
 # Detach: the session runs on; `imux attach` comes back to it.
 bindsym $mod+Shift+d host detach
 bindsym $mod+Shift+e host detach
@@ -60,12 +56,16 @@ bindsym $mod+Shift+i host panes
 bindsym $mod+Shift+b host panes bring
 # Out of this view only: the pane runs on, findable ($mod+Shift+i).
 bindsym $mod+minus host hide
-# A deck of cards: one pane open, the others' titles above and below.
-bindsym $mod+x layout cards
-# A carousel: one pane open in the middle, the others' titles at its sides.
-bindsym $mod+z layout carousel
 # Find in the panes, their output and the shell's history.
 bindsym $mod+Shift+f host find
+# The last copy, typed into the focused terminal; or choose one.
+bindsym $mod+Shift+p pane buffers
+# COMMAND mode's own (docs/keys.md): what TERM leaves to the shells
+# (Alt+p, Alt+. are theirs), and / to find as Neovim searches.
+mode \"command\" {
+    bindsym p pane paste
+    bindsym slash host find
+}
 ";
 
 /// An i3-style tiling terminal multiplexer.

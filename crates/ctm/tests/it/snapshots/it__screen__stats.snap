@@ -2,9 +2,9 @@
 source: crates/ctm/tests/it/screen.rs
 expression: terminal.backend()
 ---
-" 1                                                                         MENU "
+"MENU  1   NORMAL                                                                "
 " 1 ────────────────────────────────────┐ 2 ────────────────────────────────────┐"
-"Table 1 12                          MENU  3 ────────────────────────────────┐  │"
+"Table 1 12                          ┌ 3 ────────────────────────────────────┐  │"
 "                                    │NODES                                  │  │"
 "                                    │  8 steps · 3 states · 50% right of 6  │  │"
 "                                    │  next from Table 1  Table 1 50% · Tab…│  │"
@@ -17,6 +17,7 @@ expression: terminal.backend()
 "                                    │  actions  focus 3 · command 2 · plain…│  │"
 "                                    │COMMANDS                               │  │"
 "                                    │  5 steps · 4 states · 0% right of 2   │  │"
+"                                    │  most  focus left 2 · focus right 1 ·…│  │"
 "                                    │                                       │  │"
 "                                    └───────────────────────────────────────┘  │"
 "                                       │                                       │"
@@ -25,4 +26,3 @@ expression: terminal.backend()
 "                                       │                                       │"
 "                                       │                                       │"
 "Stats, floating: Alt+Space back to the tiling · Alt+Shift+Space tiles it        "
-" NORMAL  Space keys · Space : command · ? help · Alt+o back                     "

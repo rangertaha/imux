@@ -2,19 +2,19 @@
 source: crates/ctm-app/tests/gallery.rs
 expression: drawn(name)
 ---
- 1                                                                 MENU
-MENU 1 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓
- name:        Ada Okafor       title:       Minister of                ┃
- nationality: Nigeria          born:        1952-03-01                 ┃
-                                                                       ┃
-                                                                       ┃
-                                                                       ┃
-                                                                       ┃
-                                                                       ┃
-                                                                       ┃
-                                                                       ┃
-                                                                       ┃
-                                                                       ┃
- 4 fields · grid                                                       ╿
+MENU  1   NORMAL
+ 1 ────────────────────────────────────────────────────────────────────┐
+ name:        Ada Okafor       title:       Minister of                │
+ nationality: Nigeria          born:        1952-03-01                 │
+                                                                       │
+                                                                       │
+                                                                       │
+                                                                       │
+                                                                       │
+                                                                       │
+                                                                       │
+                                                                       │
+                                                                       │
+                                                                       │
+                                                                       │
 New pane: fields
- NORMAL  Space keys · Space : command · ? help · Alt+o back

@@ -13,6 +13,7 @@
 //! under `tests/`, and is listed here with why. There are none.
 
 mod chrome;
+mod command_mode;
 mod items;
 mod kept;
 mod layers;
@@ -30,6 +31,5 @@ mod regress_manager;
 mod screen;
 mod shape;
 mod support;
-mod timemode;
 mod tree;
 mod views;

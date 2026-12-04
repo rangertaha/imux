@@ -386,15 +386,42 @@ pub(crate) fn stack() -> ctm::widget::WidgetPane<ctm::widget::Stack> {
 
 /// A manager over the default config and the test registry.
 pub(crate) fn manager() -> Manager {
-    Manager::new(Config::default(), Box::new(Registry))
+    manager_with("")
 }
+
+/// The `$mod` keys TERM gave up to COMMAND mode (docs/keys.md), bound
+/// again for the tests of what they run: those test the commands, and
+/// `command_mode.rs` the keys.
+const OFF_TERM: &str = "\
+bindsym $mod+b split h
+bindsym $mod+s layout stacking
+bindsym $mod+e layout toggle split
+bindsym $mod+c collapse
+bindsym $mod+f fullscreen toggle
+bindsym $mod+d picker launch
+bindsym $mod+u undo
+bindsym $mod+n label
+bindsym $mod+comma settings
+bindsym $mod+Tab focus predicted
+bindsym $mod+Shift+Tab workspace predicted
+bindsym $mod+Left focus left
+bindsym $mod+Right focus right
+bindsym $mod+Up focus up
+bindsym $mod+Down focus down
+bindsym $mod+space focus mode_toggle
+";
 
 /// A manager over the default config with `config` read over it.
 pub(crate) fn manager_with(config: &str) -> Manager {
-    let Ok(config) = Config::parse(config) else {
+    let Ok(config) = Config::parse(&format!("{OFF_TERM}{config}")) else {
         panic!("the test's config reads");
     };
     Manager::new(config, Box::new(Registry))
+}
+
+/// A manager over the default config alone, as a person gets it.
+pub(crate) fn plain_manager() -> Manager {
+    Manager::new(Config::default(), Box::new(Registry))
 }
 
 /// The key event a terminal sends for `chord`, with Alt as `$mod`.

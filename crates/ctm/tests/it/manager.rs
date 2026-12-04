@@ -34,7 +34,7 @@ fn mod_keys_run_tree_commands_and_ask_the_host_to_save() {
 fn a_key_that_is_bound_to_nothing_under_mod_does_nothing() {
     let mut m = manager();
     press(&mut m, "$mod+Return");
-    assert_eq!(press(&mut m, "$mod+z"), Vec::new());
+    assert_eq!(press(&mut m, "$mod+Shift+o"), Vec::new());
     assert_eq!(keys_of(&m, focused(&m)), "");
 }
 
@@ -648,8 +648,7 @@ fn the_command_line_completes_on_tab_recalls_on_up_and_cuts_a_word() {
     assert!(
         shown
             .lines()
-            .rev()
-            .nth(1)
+            .last()
             .is_some_and(|line| line.trim_end() == ":layout"),
         "{shown}"
     );

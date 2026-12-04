@@ -145,7 +145,6 @@ impl<A: App> Manager<A> {
             self.hits.put(area, target);
         }
         self.draw_line(screen.line, &theme, buf);
-        crate::chrome::status::draw(self, screen.status, &theme, buf);
         // A which-key panel, the leader's or a pane's: timed from when it
         // first shows, so it rises from the command line.
         let pending = if self.overlay.is_none() {
@@ -220,9 +219,6 @@ impl<A: App> Manager<A> {
             let is_focused = focused == Some(placed.pane);
             let inner = self.draw_frame(placed, is_focused, theme, buf);
             self.hits.inside(placed.pane, inner);
-            if !inner.is_empty() {
-                self.draw_menu_mark(placed, is_focused, theme, buf);
-            }
             // A pane too small to have an inside is its border alone: a
             // component is never handed an empty area to write past.
             if inner.is_empty() {
@@ -338,11 +334,15 @@ impl<A: App> Manager<A> {
         let mut block = Block::new()
             .borders(sides)
             .border_type(line)
-            .border_style(if faint {
-                Theme::coloured(theme.unfocused).add_modifier(Modifier::DIM)
-            } else {
-                Theme::coloured(colour)
-            })
+            // The lines on the terminal's own background, not the ground.
+            .border_style(
+                if faint {
+                    Theme::coloured(theme.unfocused).add_modifier(Modifier::DIM)
+                } else {
+                    Theme::coloured(colour)
+                }
+                .bg(ratatui::style::Color::Reset),
+            )
             .style(theme.plain());
         if placed.titled {
             let word = mode
@@ -367,13 +367,6 @@ impl<A: App> Manager<A> {
                 Some((badge, _)) => format!("{title}{badge} "),
                 None => title,
             };
-            // The menu's mark before it all, at the corner (the active
-            // pane's only).
-            let title = if self.shows.menu && focused {
-                format!("{}{title}", " ".repeat(usize::from(MENU_WIDTH)))
-            } else {
-                title
-            };
             let style = if focused {
                 Theme::coloured(colour).add_modifier(Modifier::BOLD)
             } else {
@@ -389,23 +382,6 @@ impl<A: App> Manager<A> {
         inner
     }
 
-    /// Pane `placed`'s menu, a `MENU` on its top-left corner (`:set menu
-    /// off` hides it): the focused pane's alone, in the accent.
-    fn draw_menu_mark(&mut self, placed: &Placed, focused: bool, theme: &Theme, buf: &mut Buffer) {
-        // On the active pane only: the others' corners stay quiet.
-        if !self.shows.menu || !focused || placed.area.width <= 6 {
-            return;
-        }
-        let at = Rect::new(placed.area.x, placed.area.y, MENU_WIDTH, 1);
-        let style = if focused {
-            Theme::chip(theme.focused)
-        } else {
-            theme.dim()
-        };
-        buf.set_string(at.x, at.y, MENU_MARK, style);
-        self.hits.put(at, crate::manager::Target::Menu(placed.pane));
-    }
-
     /// Draws the tabs' lines, and keeps what a click hits, in the order
     /// drawn: the tiled panes, their tabs' lines, and the floating panes
     /// over all of it.
@@ -415,6 +391,19 @@ impl<A: App> Manager<A> {
         theme: &Theme,
         buf: &mut Buffer,
     ) {
+        // A carousel's cards behind its open one, under everything: a
+        // click on what shows of one turns the carousel to it.
+        for behind in &placement.behind {
+            self.draw_behind(behind, theme, buf);
+            self.hits.put(behind.area, Target::Tab(behind.node));
+        }
+        // The open card over them, from a clear ground.
+        if !placement.behind.is_empty() {
+            for placed in placement.panes.iter().filter(|placed| !placed.floating) {
+                crate::text::clear(buf, placed.area);
+                buf.set_style(placed.area, theme.plain());
+            }
+        }
         for placed in placement.panes.iter().filter(|placed| !placed.floating) {
             self.hits.put(placed.area, Target::Pane(placed.pane));
         }
@@ -428,12 +417,55 @@ impl<A: App> Manager<A> {
         }
     }
 
+    /// A carousel's card behind the open one: rounded, faint, its pane's
+    /// name on its top line and its last lines inside.
+    fn draw_behind(&self, behind: &crate::layout::Behind, theme: &Theme, buf: &mut Buffer) {
+        use ratatui::widgets::{Block, BorderType, Widget as _};
+        let area = behind.area;
+        if area.is_empty() {
+            return;
+        }
+        crate::text::clear(buf, area);
+        let border = Theme::coloured(theme.unfocused);
+        let title = behind
+            .pane
+            .map(|pane| format!(" {} ", self.pane_caption(pane)))
+            .unwrap_or_default();
+        let block = Block::bordered()
+            .border_type(BorderType::Rounded)
+            .border_style(border)
+            .title(Span::styled(title, border))
+            .style(theme.plain());
+        let inner = block.inner(area);
+        block.render(area, buf);
+        let Some(text) = behind.pane.and_then(|pane| self.pane_text(pane, 0)) else {
+            return;
+        };
+        let lines: Vec<&str> = text.lines().collect();
+        // The screen's last lines with something on them, as many as fit.
+        let used = lines
+            .iter()
+            .rposition(|line| !line.trim().is_empty())
+            .map_or(0, |last| last + 1);
+        let from = used.saturating_sub(usize::from(inner.height));
+        for (row, line) in lines[from..used].iter().enumerate() {
+            crate::text::put(
+                buf,
+                inner.x,
+                inner.y + cells(row),
+                line,
+                usize::from(inner.width),
+                theme.dim(),
+            );
+        }
+    }
+
     /// Outlines the selected node over the tiled panes' faint lines: the
     /// focused tiled pane, or the focused container (its panes' area as
     /// one). The outline takes the cells the lines take already: the
     /// node's top row and right column, and its neighbours' right column
-    /// to its left and top row below it; each line there made heavy, in
-    /// the accent (a container's, the scope's colour).
+    /// to its left and top row below it; each line there recoloured in
+    /// the accent (a container's, the scope's colour), its weight kept.
     fn draw_outline(
         &self,
         placement: &crate::layout::Placement,
@@ -466,10 +498,10 @@ impl<A: App> Manager<A> {
                 .unwrap_or_default();
             (area, theme.scope)
         };
-        let style = Theme::coloured(colour).add_modifier(Modifier::BOLD);
+        let style = Theme::coloured(colour);
         // The outline's path: its top row and right column, and where
         // there are neighbours, their right column to its left and top
-        // row below it. Each step along it is a heavy arm each way.
+        // row below it.
         let right = area.right().saturating_sub(1);
         let left = area.x.checked_sub(1).filter(|x| *x >= tiling.x);
         let below = Some(area.bottom()).filter(|y| *y < tiling.bottom());
@@ -477,47 +509,26 @@ impl<A: App> Manager<A> {
             left.unwrap_or(area.x),
             below.unwrap_or(area.bottom().saturating_sub(1)),
         );
-        let mut arms: std::collections::BTreeMap<(u16, u16), crate::lines::Arms> =
-            std::collections::BTreeMap::new();
-        let mut step = |from: (u16, u16), to: (u16, u16), out: usize, back: usize| {
-            arms.entry(from).or_default()[out] = crate::lines::HEAVY;
-            arms.entry(to).or_default()[back] = crate::lines::HEAVY;
-        };
-        // Arms: 0 up, 1 right, 2 down, 3 left.
-        for x in x0..right {
-            step((x, area.y), (x + 1, area.y), 1, 3);
+        let mut path = std::collections::BTreeSet::new();
+        for x in x0..=right {
+            path.insert((x, area.y));
             if below.is_some() {
-                step((x, y1), (x + 1, y1), 1, 3);
+                path.insert((x, y1));
             }
         }
-        for y in area.y..y1 {
-            step((right, y), (right, y + 1), 2, 0);
+        for y in area.y..=y1 {
+            path.insert((right, y));
             if left.is_some() {
-                step((x0, y), (x0, y + 1), 2, 0);
+                path.insert((x0, y));
             }
         }
-        for ((x, y), heavy) in arms {
-            let Some(cell) = buf.cell_mut((x, y)) else {
-                continue;
-            };
-            match crate::lines::arms_of(cell.symbol()) {
-                // A light or heavy line: its arms, the outline's made heavy.
-                Some(mut have) => {
-                    for (arm, weight) in have.iter_mut().zip(heavy) {
-                        *arm = (*arm).max(weight);
-                    }
-                    if let Some(glyph) = crate::lines::glyph_of(have) {
-                        cell.set_char(glyph);
-                    }
-                    cell.set_style(style);
-                }
-                // A mode's own line (double, rounded): recoloured, its
-                // shape kept, so the mode still shows.
-                None if is_line(cell.symbol()) => {
-                    cell.set_style(style);
-                }
-                // A title's letter: as it is.
-                None => {}
+        // Each line on it recoloured, its shape kept (a mode's double or
+        // rounded line still shows the mode); a title's letter as it is.
+        for (x, y) in path {
+            if let Some(cell) = buf.cell_mut((x, y))
+                && is_line(cell.symbol())
+            {
+                cell.set_style(style);
             }
         }
         // The edge the next pane opens at, over the outline.
@@ -673,111 +684,18 @@ impl<A: App> Manager<A> {
         if area.is_empty() {
             return;
         }
-        buf.set_style(area, theme.plain());
-        // A message, else the keys typed so far in the pane (`5d…`), else
-        // the input's `:`, waiting.
+        // A message, else the keys typed so far in the pane (`5d…`); else
+        // nothing: the tiling shows through.
         let pending = self.pending_keys();
         let (text, style) = match self.message() {
             Some(message) => (message.to_owned(), Style::default().fg(theme.text)),
             None if !pending.is_empty() => (format!("{pending}…"), theme.plain()),
-            None => (":".to_owned(), theme.dim()),
+            None => return,
         };
+        crate::text::clear(buf, area);
+        buf.set_style(area, theme.plain());
         let line = Line::from(Span::styled(fit(&text, usize::from(area.width)), style));
         crate::text::put_line(buf, area.x, area.y, &line, area.width);
-    }
-
-    /// The status line's keys: unless `:set hints off`, the keys most
-    /// used in what has the focus: an overlay its own, a binding mode
-    /// its own, a mode that takes text its own (`Enter write · Esc
-    /// cancel`), a terminal ctm's `$mod` keys, else the app's.
-    pub(crate) fn status_keys(&self) -> String {
-        if !self.shows.hints {
-            return String::new();
-        }
-        if let Some(overlay) = &self.overlay {
-            return overlay.line_keys().unwrap_or_default().to_owned();
-        }
-        // A binding mode (RESIZE, TREE): its first keys, and the way out.
-        if self.mode() != crate::config::DEFAULT_MODE {
-            let mut keys: Vec<String> = self
-                .config()
-                .modes
-                .get(self.mode())
-                .into_iter()
-                .flatten()
-                .filter(|(_, command)| !matches!(command, crate::command::Command::Mode(_)))
-                .take(6)
-                .map(|(chord, command)| format!("{} {command}", self.show_chord(*chord)))
-                .collect();
-            keys.push("Esc back".to_owned());
-            return keys.join(" · ");
-        }
-        // Worked out when the focused pane or its mode changes, not at
-        // every draw: a pane's keymaps are made whole to look.
-        let focused = self.tree().focused();
-        let mode = focused.and_then(|pane| self.panes.get(&pane).map(|found| found.mode.clone()));
-        let key = (focused, mode.unwrap_or_default());
-        if let Some(said) = self.line_said.get(&key) {
-            return said;
-        }
-        // A pane that takes every key: only `$mod`'s reach ctm.
-        if self.focused_takes_raw() {
-            let said = self.raw_hint();
-            self.line_said.keep(key, said.clone());
-            return said;
-        }
-        let typing = self.focused_keymaps().and_then(|(_, mode, keymaps)| {
-            let mode = keymaps.mode(&mode)?;
-            mode.text.then(|| {
-                mode.binds
-                    .iter()
-                    .take(5)
-                    .map(|bind| {
-                        format!(
-                            "{} {}",
-                            crate::chrome::frame::key_text(&bind.keys_text()),
-                            bind.title().to_lowercase()
-                        )
-                    })
-                    .collect::<Vec<_>>()
-                    .join(" · ")
-            })
-        });
-        let said = typing.unwrap_or_else(|| {
-            let back = self
-                .key_of(&crate::command::Command::Focus(
-                    crate::command::FocusArg::Back,
-                ))
-                .map(|key| format!(" · {key} back"))
-                .unwrap_or_default();
-            format!("Space keys · Space : command · ? help{back}")
-        });
-        self.line_said.keep(key, said.clone());
-        said
-    }
-
-    /// The hint while the focused pane takes every key: ctm's commands
-    /// on `$mod` keys, the only keys that reach it.
-    fn raw_hint(&self) -> String {
-        use crate::command::{Command, FocusArg};
-        let modded = |command: &Command| {
-            self.config()
-                .chords_of(command)
-                .into_iter()
-                .find(|chord| chord.modifier)
-                .map(|chord| self.show_chord(chord))
-        };
-        [
-            (Command::CommandLine(String::new()), "command"),
-            (Command::Open(None), "new"),
-            (Command::Help, "help"),
-            (Command::Picker(crate::command::PickerTab::Launch), "open"),
-            (Command::Focus(FocusArg::Back), "back"),
-        ]
-        .iter()
-        .filter_map(|(command, word)| modded(command).map(|key| format!("{key} {word}")))
-        .collect::<Vec<_>>()
-        .join(" · ")
     }
 
     /// The panes shown on a screen of `area`, each with where it is, the
@@ -808,10 +726,6 @@ fn card_edge(buf: &mut Buffer, area: Rect, label: &str, focused: bool, theme: &T
     let room = usize::from(area.width.saturating_sub(4));
     crate::text::put(buf, area.x + 2, area.y, fit(label, room), room, edge);
 }
-
-/// The mark of a pane's menu, at its top-left corner, and its width.
-const MENU_MARK: &str = "MENU";
-pub(crate) const MENU_WIDTH: u16 = 4;
 
 /// Whether `symbol` is a box-drawing line of any kind (double, rounded
 /// too).

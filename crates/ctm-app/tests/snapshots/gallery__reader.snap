@@ -2,19 +2,19 @@
 source: crates/ctm-app/tests/gallery.rs
 expression: drawn(name)
 ---
- 1                                                                 MENU
-MENU 1 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓
-The gallery                                                            ┃
-                                                                       ┃
-Every widget of ctm-widgets, a tab each.                               ┃
-                                                                       ┃
-• Tab the next part                                                    ┃
-• / searches                                                           ┃
-                                                                       ┃
-                                                                       ┃
-                                                                       ┃
-                                                                       ┃
-                                                                       ┃
- line 1 of 6                                                           ╿
+MENU  1   NORMAL
+ 1 ────────────────────────────────────────────────────────────────────┐
+The gallery                                                            │
+                                                                       │
+Every widget of ctm-widgets, a tab each.                               │
+                                                                       │
+• Tab the next part                                                    │
+• / searches                                                           │
+                                                                       │
+                                                                       │
+                                                                       │
+                                                                       │
+                                                                       │
+                                                                       │
+                                                                       │
 New pane: reader
- NORMAL  Space keys · Space : command · ? help · Alt+o back

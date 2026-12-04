@@ -1,9 +1,11 @@
-//! The menu: a pane's keys and commands, to reach by the mouse or the
-//! keyboard. It opens from the `MENU` on the active pane's top-left
-//! corner (`$mod+Shift+m`, `menu`): a one-line
-//! bar on the pane's top line, rightward from the `MENU`, never wider than
-//! the pane; an item drops its submenu below it, and a deeper one
-//! cascades sideways (left where there is no room to the right).
+//! The menu, the one there is: the active pane's keys and commands, the
+//! workspaces, the modes, the session, help; to reach by the mouse or the
+//! keyboard. It opens from the menu's name at the bar's left end (a
+//! click, `$mod+Shift+m`, `menu`, a right-click on a pane): a one-line
+//! bar over the main bar; an item drops its submenu below it, and a
+//! deeper one cascades sideways (left where there is no room to the
+//! right). The item chosen says on the command line what it runs and
+//! its key, so the menu teaches both.
 //!
 //! It is made when it opens, from what is there (the composite pattern:
 //! a tree of items, each running something or opening more): the
@@ -19,6 +21,7 @@ use ratatui::style::{Modifier, Style};
 use super::{Flow, Overlay};
 use crate::app::App;
 use crate::command::Command;
+use crate::component::MenuEntry;
 use crate::keymap::Role;
 use crate::keys::{Chord, Key};
 use crate::layout::Screen;
@@ -101,20 +104,18 @@ pub(crate) struct Menu {
     open: Vec<usize>,
     /// Where each item was drawn, by its path: what a click chooses.
     drawn: Vec<(Rect, Vec<usize>)>,
-    /// The workspace menu: laid out to the main bar's right end, its
-    /// drop-down below it (above, the bar at the foot).
-    corner: bool,
 }
 
 impl Menu {
     /// The widest a drop-down is: compact, its labels cut to fit.
     const WIDEST: u16 = 44;
 
-    /// The workspace menu, opened on its list: each workspace (the one
-    /// showing marked) to go to, New (the first number free), Rename,
-    /// Close (on the command line, to confirm with Enter), Save layout,
-    /// Load layout (where the config binds it), Map.
-    pub(crate) fn workspaces<A: App>(manager: &Manager<A>) -> Self {
+    /// The menu, the one there is (docs/keys.md): PANE, the active
+    /// pane's (its keys, what its component adds, rename, split, layout,
+    /// send to, close); WORKSPACES, each to go to, New, Rename, Close,
+    /// Save and Load layout, Map, Explorer, Timer; MODES, each with the
+    /// key into it; the host's own (SESSION); HELP. Opened on PANE.
+    pub(crate) fn main<A: App>(manager: &Manager<A>) -> Self {
         use crate::command::WorkspaceArg;
         let tree = manager.tree();
         let run = |label: &str, command: Command| {
@@ -154,13 +155,12 @@ impl Menu {
             list.push(run("Load layout", load));
         }
         list.push(run("Map", Command::Map));
-        list.push(run("Cards", Command::Cards));
         list.push(run("Explorer", Command::Explore));
         list.push(run("Timer", Command::CommandLine("timer ".to_owned())));
-        // Every mode, as the bar's chip names them: the active pane's own
-        // (TERM, SCROLL), then COMMAND, and under it the session's binding
-        // modes (MOVE, RESIZE, the config's and extensions' own); the one
-        // on marked.
+        // Every mode, as the bar's chip names them, each with the key that
+        // enters it: the active pane's own (TERM, SCROLL), then the
+        // session's binding modes (COMMAND, MOVE, RESIZE, TREE, the
+        // config's and extensions' own); the one on marked.
         let on = manager.mode();
         let binding = on != crate::config::DEFAULT_MODE;
         let mut modes: Vec<Item> = Vec::new();
@@ -168,9 +168,6 @@ impl Menu {
             && let Some(binds) = keymaps.mode(&pane_mode).map(|mode| mode.binds.clone())
         {
             for mut item in self::modes(&keymaps, &pane_mode, &binds) {
-                if item.label.contains("TIMELINE") {
-                    continue;
-                }
                 // In a binding mode, that is the one on, not the pane's.
                 if binding && let Some(word) = item.label.strip_prefix("● ") {
                     item.label = format!("  {word}");
@@ -178,40 +175,58 @@ impl Menu {
                 modes.push(item);
             }
         }
-        let mut command = vec![run("Command line", Command::CommandLine(String::new()))];
         for name in manager.config().modes.keys() {
             // A container's own keys (`layout:tabbed`) are no mode to enter.
             if name == crate::config::DEFAULT_MODE || name.contains(':') {
                 continue;
             }
             let word = name.to_uppercase();
-            command.push(if name == on {
+            modes.push(if name == on {
                 Item::new(&format!("● {word}"), String::new(), Does::Here)
             } else {
                 run(&format!("  {word}"), Command::Mode(name.clone()))
             });
         }
-        let mark = if binding { "●" } else { " " };
-        modes.push(Item::new(
-            &format!("{mark} COMMAND"),
-            String::new(),
-            Does::Open(command),
-        ));
+        let focused = tree.focused();
+        let mut items = Vec::new();
+        if let Some(pane) = focused {
+            items.push(Item::new(
+                "PANE",
+                String::new(),
+                Does::Open(Self::pane_items(manager, pane)),
+            ));
+        }
+        items.push(Item::new("WORKSPACES", String::new(), Does::Open(list)));
+        items.push(Item::new("MODES", String::new(), Does::Open(modes)));
+        // The host's own (SESSION), after them.
+        items.extend(groups(manager, manager.host_menu()));
+        // For someone who knows none of the keys yet.
+        let help = vec![
+            run("Keys and commands", Command::Help),
+            run(
+                "Search commands",
+                Command::Picker(crate::command::PickerTab::Commands),
+            ),
+            run("Command line", Command::CommandLine(String::new())),
+            run(
+                "COMMAND mode",
+                Command::Mode(crate::config::COMMAND_MODE.to_owned()),
+            ),
+            run("The leader's keys", Command::Leader),
+        ];
+        items.push(Item::new("HELP", String::new(), Does::Open(help)));
         Self {
-            pane: None,
-            items: vec![
-                Item::new("WORKSPACES", String::new(), Does::Open(list)),
-                Item::new("MODES", String::new(), Does::Open(modes)),
-            ],
+            pane: focused,
+            items,
             open: vec![0, 0],
             drawn: Vec::new(),
-            corner: true,
         }
     }
 
-    /// The menu of pane `pane` (the focused one): its component's keys
-    /// in its mode, what it adds, and Pane.
-    pub(crate) fn of<A: App>(manager: &Manager<A>, pane: PaneId) -> Self {
+    /// The PANE drop-down for pane `pane` (the focused one): its
+    /// component's keys in its mode, what it adds, then ctm's commands
+    /// for a pane (rename, split, layout, send to, close).
+    fn pane_items<A: App>(manager: &Manager<A>, pane: PaneId) -> Vec<Item> {
         let mut items = Vec::new();
         if let Some((_, mode, keymaps)) = manager.focused_keymaps()
             && let Some(binds) = keymaps.mode(&mode).map(|mode| mode.binds.clone())
@@ -245,34 +260,7 @@ impl Menu {
                 }
             }
         }
-        for (title, entries) in manager.pane_menu(pane) {
-            let inside: Vec<Item> = entries
-                .into_iter()
-                .map(|entry| {
-                    // `:line`: one of ctm's commands, its key the one bound.
-                    let command = entry
-                        .action
-                        .strip_prefix(':')
-                        .and_then(|line| line.parse::<Command>().ok());
-                    match command {
-                        Some(command) => {
-                            let key = if entry.key.is_empty() {
-                                manager.key_of(&command).unwrap_or_default()
-                            } else {
-                                entry.key
-                            };
-                            Item::new(&entry.label, key, Does::Run(command))
-                        }
-                        None => Item::new(&entry.label, entry.key, Does::Act(entry.action)),
-                    }
-                })
-                .collect();
-            if !inside.is_empty() {
-                // One word, in capitals, as the bar's others.
-                let word = title.split_whitespace().next().unwrap_or("").to_uppercase();
-                items.push(Item::new(&word, String::new(), Does::Open(inside)));
-            }
-        }
+        items.extend(groups(manager, manager.pane_menu(pane)));
         let run = |label: &str, text: &str| -> Option<Item> {
             let command: Command = text.parse().ok()?;
             let key = if command == Command::StatusBar {
@@ -306,14 +294,8 @@ impl Menu {
             })
             .collect();
         pane_items.insert(4, Item::new("Send to", String::new(), Does::Open(send)));
-        items.push(Item::new("PANE", String::new(), Does::Open(pane_items)));
-        Self {
-            pane: Some(pane),
-            items,
-            open: vec![0],
-            drawn: Vec::new(),
-            corner: false,
-        }
+        items.extend(pane_items);
+        items
     }
 
     /// The menu's ground: the tab line's band, its text muted.
@@ -322,6 +304,59 @@ impl Menu {
     }
 
     /// The items of the level `depth` levels down the open path.
+    /// What the item chosen does, said on the command line's row, so the
+    /// menu teaches: the command to type after `:`, and its key.
+    fn teaching<A: App>(&self, manager: &Manager<A>) -> Option<String> {
+        let depth = self.open.len().checked_sub(1)?;
+        let item = self.level(depth).get(self.open[depth])?;
+        let what = match &item.does {
+            Does::Run(command) => format!(":{command}"),
+            Does::Act(action) => action.clone(),
+            Does::Open(items) => format!("{} items  →", items.len()),
+            Does::Here => "the mode the pane is in".to_owned(),
+            Does::Dimmed => "no key of this mode enters it".to_owned(),
+        };
+        let key = if item.key.is_empty() {
+            match &item.does {
+                Does::Run(command) => manager.key_of(command).unwrap_or_default(),
+                _ => String::new(),
+            }
+        } else {
+            item.key.clone()
+        };
+        Some(if key.is_empty() {
+            format!(" {what}")
+        } else {
+            format!(" {what}   key: {key}")
+        })
+    }
+
+    fn draw_teaching<A: App>(
+        &self,
+        manager: &Manager<A>,
+        screen: &Screen,
+        theme: &Theme,
+        buf: &mut Buffer,
+    ) {
+        let line = screen.line;
+        if line.is_empty() {
+            return;
+        }
+        let Some(text) = self.teaching(manager) else {
+            return;
+        };
+        buf.set_style(line, theme.dim());
+        for x in line.x..line.x + line.width {
+            buf[(x, line.y)].set_symbol(" ");
+        }
+        buf.set_string(
+            line.x,
+            line.y,
+            fit(&text, usize::from(line.width)),
+            theme.dim(),
+        );
+    }
+
     fn level(&self, depth: usize) -> &[Item] {
         let mut items: &[Item] = &self.items;
         for at in self.open.iter().take(depth) {
@@ -459,6 +494,40 @@ impl Menu {
     }
 }
 
+/// Groups a component or the host adds to a menu, each a heading of one
+/// word in capitals (as the bar's others) over its items; an item whose
+/// action is `:line` runs one of ctm's commands, its key the one bound.
+fn groups<A: App>(manager: &Manager<A>, groups: Vec<(String, Vec<MenuEntry>)>) -> Vec<Item> {
+    groups
+        .into_iter()
+        .filter(|(_, entries)| !entries.is_empty())
+        .map(|(title, entries)| {
+            let inside = entries
+                .into_iter()
+                .map(|entry| {
+                    let command = entry
+                        .action
+                        .strip_prefix(':')
+                        .and_then(|line| line.parse::<Command>().ok());
+                    match command {
+                        Some(command) => {
+                            let key = if entry.key.is_empty() {
+                                manager.key_of(&command).unwrap_or_default()
+                            } else {
+                                entry.key
+                            };
+                            Item::new(&entry.label, key, Does::Run(command))
+                        }
+                        None => Item::new(&entry.label, entry.key, Does::Act(entry.action)),
+                    }
+                })
+                .collect();
+            let word = title.split_whitespace().next().unwrap_or("").to_uppercase();
+            Item::new(&word, String::new(), Does::Open(inside))
+        })
+        .collect()
+}
+
 /// The width a drop-down of `items` takes, within `most`: a label and
 /// its key, a space either side and between.
 fn box_width(items: &[Item], most: u16) -> u16 {
@@ -544,11 +613,7 @@ impl<A: App> Overlay<A> for Menu {
     ) -> Option<Position> {
         self.drawn.clear();
         let tiling = screen.tiling;
-        let inside = if self.corner {
-            tiling
-        } else {
-            manager.hits.inside_of(self.pane?)?
-        };
+        let inside = tiling;
         let letters = Self::letters(&self.items);
         let labels: Vec<String> = self
             .items
@@ -556,18 +621,13 @@ impl<A: App> Overlay<A> for Menu {
             .map(|item| format!(" {} ", item.label))
             .collect();
         let total: u16 = labels.iter().map(|label| cells(width(label))).sum();
-        // The bar: rightward from the `MENU` it opened from, on the pane's
-        // top line; or ending at the main bar's right end, where its own
-        // `MENU` is.
-        let (y, right) = if self.corner {
-            (screen.bar.y, screen.bar.x + screen.bar.width + 1)
-        } else {
-            (
-                inside.y.saturating_sub(1).max(tiling.y),
-                (inside.x + total + 4).min(inside.x + inside.width),
-            )
-        };
-        let up = self.corner && screen.bar.y > tiling.y;
+        // Its bar over the main bar, from its left end, where the menu's
+        // name is; its drop-downs below (above, the bar at the foot).
+        let (y, right) = (
+            screen.bar.y,
+            (screen.bar.x + total + 1).min(screen.bar.x + screen.bar.width + 1),
+        );
+        let up = screen.bar.y > tiling.y;
         let room = inside.width.saturating_sub(2);
         let mut x = right.saturating_sub(1 + total.min(room));
         let start = x;
@@ -620,13 +680,9 @@ impl<A: App> Overlay<A> for Menu {
                         .iter()
                         .find(|(_, path)| path.as_slice() == [self.open[0]])
                         .map_or(start, |(area, _)| area.x);
-                    // Within the screen: the bar's menu, at its right end,
-                    // drops its list leftward as far as it needs.
-                    let limit = if self.corner {
-                        screen.bar.x + screen.bar.width
-                    } else {
-                        right + 1
-                    };
+                    // Within the screen: a list near the bar's right end
+                    // goes leftward as far as it needs.
+                    let limit = screen.bar.x + screen.bar.width;
                     let x = under.min(limit.saturating_sub(wide)).max(inside.x);
                     let top = if up { y.saturating_sub(high) } else { y + 1 };
                     Rect::new(x, top, wide, high)
@@ -645,6 +701,7 @@ impl<A: App> Overlay<A> for Menu {
             let first = self.draw_box(depth, area, theme, buf);
             parent = Some((area, first));
         }
+        self.draw_teaching(manager, screen, theme, buf);
         None
     }
 
@@ -665,7 +722,7 @@ fn modes(
     binds: &[crate::keymap::Bind],
 ) -> Vec<Item> {
     let default = keymaps.default_mode().unwrap_or_default();
-    let mut items: Vec<Item> = keymaps
+    let items: Vec<Item> = keymaps
         .modes
         .iter()
         .map(|mode| {
@@ -723,11 +780,5 @@ fn modes(
             }
         })
         .collect();
-    // ctm's own, in every pane: a time range set live.
-    items.push(Item::new(
-        "  TIMELINE",
-        "t".to_owned(),
-        Does::Run(Command::TimelineMode),
-    ));
     items
 }

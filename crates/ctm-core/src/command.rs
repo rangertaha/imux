@@ -261,8 +261,6 @@ pub enum Command {
     WorkspaceMenu,
     /// `close workspace`: closes every pane of the workspace showing.
     CloseWorkspace,
-    /// `timeline mode`: TIMELINE mode, a time range set live (`t`).
-    TimelineMode,
     /// `tab next` / `tab previous`: the next or the previous tab of the
     /// nearest tabbed container (`gt` `gT`).
     Tab(bool),
@@ -288,9 +286,6 @@ pub enum Command {
     Exit,
     /// `nop`: nothing, to unbind a key.
     Nop,
-    /// `cards`: every pane as a card in a carousel over the screen, to
-    /// turn with ← → (h l) and go to with Enter.
-    Cards,
     /// `explore`: the files under the focused pane's directory, as a tree,
     /// a path picked typed into the pane (`:Ex`, as Neovim's).
     Explore,
@@ -516,7 +511,6 @@ fn parse(words: &[&str]) -> Option<Command> {
             word => PickerTab::Group(word.to_owned()),
         }),
         ["map"] => Command::Map,
-        ["cards"] => Command::Cards,
         ["explore" | "Explore" | "Ex" | "Explorer" | "Lexplore" | "Lex"] => Command::Explore,
         ["settings"] => Command::Settings,
         ["stats"] => Command::Stats,
@@ -525,7 +519,6 @@ fn parse(words: &[&str]) -> Option<Command> {
         ["menu"] => Command::Menu,
         ["menu", "workspace"] => Command::WorkspaceMenu,
         ["close", "workspace"] => Command::CloseWorkspace,
-        ["timeline", "mode"] => Command::TimelineMode,
         ["tab", "next"] => Command::Tab(true),
         ["tab", "previous"] => Command::Tab(false),
         ["statusbar"] => Command::StatusBar,
@@ -647,7 +640,6 @@ impl fmt::Display for Command {
             Self::Label(Some(text)) => write!(f, "label {text}"),
             Self::Picker(tab) => write!(f, "picker {}", tab.word()),
             Self::Map => f.write_str("map"),
-            Self::Cards => f.write_str("cards"),
             Self::Explore => f.write_str("explore"),
             Self::Settings => f.write_str("settings"),
             Self::Help => f.write_str("help"),
@@ -657,7 +649,6 @@ impl fmt::Display for Command {
             Self::Menu => f.write_str("menu"),
             Self::WorkspaceMenu => f.write_str("menu workspace"),
             Self::CloseWorkspace => f.write_str("close workspace"),
-            Self::TimelineMode => f.write_str("timeline mode"),
             Self::Tab(true) => f.write_str("tab next"),
             Self::Tab(false) => f.write_str("tab previous"),
             Self::StatusBar => f.write_str("statusbar"),
@@ -732,7 +723,6 @@ impl Command {
             | Self::Menu
             | Self::WorkspaceMenu
             | Self::CloseWorkspace
-            | Self::TimelineMode
             | Self::Tab(_)
             | Self::StatusBar
             | Self::Leader
@@ -742,7 +732,6 @@ impl Command {
             | Self::Pane(_)
             | Self::Exit
             | Self::Nop
-            | Self::Cards
             | Self::Explore
             | Self::Chain(_) => "command",
         }
@@ -856,7 +845,6 @@ mod tests {
         "picker launch",
         "picker commands",
         "map",
-        "cards",
         "explore",
         "settings",
         "help",
@@ -866,7 +854,6 @@ mod tests {
         "menu",
         "menu workspace",
         "close workspace",
-        "timeline mode",
         "tab next",
         "tab previous",
         "statusbar",

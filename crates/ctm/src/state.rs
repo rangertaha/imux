@@ -49,9 +49,6 @@ pub struct State {
     /// newest last.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub histories: BTreeMap<String, Vec<String>>,
-    /// The time range set (TIMELINE mode), Unix seconds from and until.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub range: Option<(i64, i64)>,
     /// The name of the view `tree` is, where a host keeps several.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub view: Option<String>,

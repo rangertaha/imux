@@ -2,19 +2,19 @@
 source: crates/ctm-app/tests/gallery.rs
 expression: drawn(name)
 ---
- 1                                                                 MENU
-MENU 1 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓
-[x] Reuters                                                            ┃
-[ ] AP                                                                 ┃
-[ ] Bloomberg                                                          ┃
-( ) error                                                              ┃
-(•) warn                                                               ┃
-( ) info                                                               ┃
-━● Live updates                                                        ┃
-                                                                       ┃
-                                                                       ┃
-                                                                       ┃
-                                                                       ┃
- 1 of 3 chosen                                                         ╿
+MENU  1   NORMAL
+ 1 ────────────────────────────────────────────────────────────────────┐
+[x] Reuters                                                            │
+[ ] AP                                                                 │
+[ ] Bloomberg                                                          │
+( ) error                                                              │
+(•) warn                                                               │
+( ) info                                                               │
+━● Live updates                                                        │
+                                                                       │
+                                                                       │
+                                                                       │
+                                                                       │
+                                                                       │
+                                                                       │
 New pane: choices
- NORMAL  Space keys · Space : command · ? help · Alt+o back

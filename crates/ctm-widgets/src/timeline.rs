@@ -181,7 +181,7 @@ pub struct Timeline {
     row: Option<usize>,
     /// The zone's offset from UTC, in seconds: what local time is.
     offset: i64,
-    /// A range set (TIMELINE mode), lit on the axis.
+    /// A range set ([`Timeline::set_range`]), lit on the axis.
     range: Option<(i64, i64)>,
 }
 

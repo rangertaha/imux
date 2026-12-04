@@ -114,6 +114,14 @@ impl Components for Parts {
         term::NAME.to_owned()
     }
 
+    fn menu_name(&self) -> String {
+        "IMUX".to_owned()
+    }
+
+    fn menu(&self) -> Vec<(String, Vec<ctm::MenuEntry>)> {
+        crate::shell::session_menu()
+    }
+
     fn commands(&self) -> Vec<String> {
         let mut commands: Vec<String> = Self::host_commands()
             .iter()
@@ -1880,17 +1888,16 @@ impl Session {
         }
     }
 
-    /// The status line's right end: the extensions' segments, then the
-    /// clock.
+    /// The bar's right end: the extensions' segments, then the clock.
     fn show_status(&mut self) {
-        let mut status: Vec<&str> = self
+        let status: Vec<&str> = self
             .segments
             .values()
             .map(|(_, text)| text.as_str())
             .collect();
-        status.push(&self.clock);
         let status = status.join(" · ");
         self.manager.set_status(status);
+        self.manager.set_clock(self.clock.clone());
     }
 
     /// What the scripts are told and asked for after the session's work:

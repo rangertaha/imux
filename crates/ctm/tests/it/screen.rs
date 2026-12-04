@@ -19,6 +19,11 @@ fn colour_at(m: &mut ctm::Manager, x: u16, y: u16) -> Option<Color> {
     terminal(m, 80, 24).backend().buffer()[(x, y)].style().fg
 }
 
+/// The background of the cell at `x`, `y`.
+fn background_at(m: &mut ctm::Manager, x: u16, y: u16) -> Option<Color> {
+    terminal(m, 80, 24).backend().buffer()[(x, y)].style().bg
+}
+
 /// Whether the cell at `x`, `y` is underlined: a pane's last row marked
 /// as the edge the next pane opens at (a pane has no bottom line).
 fn underlined_at(m: &mut ctm::Manager, x: u16, y: u16) -> bool {
@@ -172,9 +177,10 @@ fn colours_tell_the_focused_pane_and_the_edge_the_next_pane_opens_at() {
         Some(theme.indicator),
         "its right edge: a horizontal split"
     );
-    assert!(!underlined_at(&mut m, 60, 21), "not its bottom");
-    press(&mut m, "$mod+v");
-    assert!(underlined_at(&mut m, 60, 21), "after split v, its last row");
+    assert!(!underlined_at(&mut m, 60, 23), "not its bottom");
+    // A key clears the message drawn over the tiling's last row.
+    press(&mut m, "$mod+v j");
+    assert!(underlined_at(&mut m, 60, 23), "after split v, its last row");
     assert_eq!(colour_at(&mut m, 79, 10), Some(theme.focused));
 }
 
@@ -222,19 +228,21 @@ fn symbol_at(m: &mut ctm::Manager, x: u16, y: u16) -> String {
 }
 
 #[test]
-fn by_default_the_focused_pane_alone_is_outlined_heavy_in_the_accent() {
+fn by_default_the_focused_pane_alone_is_outlined_in_the_accent() {
     let theme = Theme::default();
     let mut m = manager();
     press(&mut m, "$mod+Return $mod+Return $mod+Return");
     // h[1 2 3*]: pane 2's right line is pane 3's left edge, so it is the
-    // outline; pane 1's right line is faint.
-    // Pane 2's light corner, the outline turning right and down from it.
-    assert_eq!(symbol_at(&mut m, 52, 1), "┲", "{}", screen(&mut m, 80, 24));
+    // outline; pane 1's right line is faint. Its colour shows the focus,
+    // the lines' weight kept, on the terminal's own background.
+    assert_eq!(symbol_at(&mut m, 52, 1), "┐", "{}", screen(&mut m, 80, 24));
     assert_eq!(colour_at(&mut m, 52, 5), Some(theme.focused));
-    assert_eq!(symbol_at(&mut m, 52, 5), "┃");
-    assert_eq!(symbol_at(&mut m, 79, 5), "┃", "its own right line");
+    assert_eq!(symbol_at(&mut m, 52, 5), "│");
+    // Its own right line: the edge the next pane opens at, its colour.
+    assert_eq!(symbol_at(&mut m, 79, 5), "│");
     assert_eq!(symbol_at(&mut m, 26, 5), "│", "pane 1's: faint");
     assert_eq!(colour_at(&mut m, 26, 5), Some(theme.unfocused));
+    assert_eq!(background_at(&mut m, 79, 5), Some(Color::Reset));
     // The titles stay: pane 1's name on its line.
     assert!(screen(&mut m, 80, 24).contains("Table 1"));
 }
@@ -253,8 +261,13 @@ fn a_focused_container_is_outlined_round_its_whole_area() {
         "its left: {shown}"
     );
     assert_eq!(colour_at(&mut m, 79, 15), Some(theme.scope), "its right");
-    assert_eq!(symbol_at(&mut m, 60, 1), "━", "its top");
-    assert_eq!(symbol_at(&mut m, 60, 12), "─", "between its panes: faint");
+    assert_eq!(colour_at(&mut m, 60, 1), Some(theme.scope), "its top");
+    assert_eq!(symbol_at(&mut m, 60, 1), "─", "a line's weight kept");
+    assert_eq!(
+        colour_at(&mut m, 60, 13),
+        Some(theme.unfocused),
+        "between its panes: faint"
+    );
 }
 
 #[test]
@@ -330,20 +343,6 @@ fn a_finder_floats_in_the_middle_its_prompt_below_its_preview_beside() {
     m.choose(Box::new(Previewed));
     type_in(&mut m, "a");
     snapshot("finder", &mut m);
-}
-
-#[test]
-fn the_cards_show_every_pane_in_a_carousel_turned_by_h_and_l() {
-    let mut m = manager();
-    press(&mut m, "$mod+Return $mod+Return $mod+Return $mod+Return");
-    let first = m.tree().focused();
-    press(&mut m, "$mod+grave");
-    assert!(m.overlay_open());
-    snapshot("cards", &mut m);
-    // l turns it to the next, h back; Enter goes there.
-    press(&mut m, "l l h Return");
-    assert!(!m.overlay_open());
-    assert_ne!(m.tree().focused(), first);
 }
 
 #[test]

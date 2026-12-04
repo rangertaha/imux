@@ -569,13 +569,6 @@ pub trait Component<A: App = NoApp> {
         None
     }
 
-    /// The time range set (TIMELINE mode), Unix seconds from and until,
-    /// or none: a component with a time narrows what it shows to it. Told
-    /// at every change and when it is made. Nothing by default.
-    fn time_range(&mut self, range: Option<(i64, i64)>) {
-        let _ = range;
-    }
-
     /// Takes a pick of the mouse at `at`, inside its pane (its top-left
     /// 0, 0), the pane focused: a drag from where the button went down
     /// ([`Pick::Drag`], `at` kept to the pane's inside as the pane
@@ -760,6 +753,19 @@ pub trait Components<A: App = NoApp> {
     /// the command line hands a line starting with one, word for word, to
     /// the host ([`crate::Effect::Host`]). None by default.
     fn commands(&self) -> Vec<String> {
+        Vec::new()
+    }
+
+    /// The name the workspace menu goes by at the bar's right end, where
+    /// a click opens it: `MENU` by default (imux's: `IMUX`).
+    fn menu_name(&self) -> String {
+        "MENU".to_owned()
+    }
+
+    /// What the host adds to the workspace menu, after WORKSPACES and
+    /// MODES: groups, each a title and its items (`SESSION`: detach,
+    /// end it). None by default.
+    fn menu(&self) -> Vec<(String, Vec<MenuEntry>)> {
         Vec::new()
     }
 

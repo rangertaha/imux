@@ -85,6 +85,7 @@ const NAMES: &[(&str, Key)] = &[
     ("bracketleft", Key::Char('[')),
     ("bracketright", Key::Char(']')),
     ("backslash", Key::Char('\\')),
+    ("bar", Key::Char('|')),
     ("grave", Key::Char('`')),
 ];
 

@@ -54,7 +54,7 @@ pub trait Application {
 
     /// The clock's minute changed: `clock` as `HH:MM`, for the bar.
     fn minute(&mut self, clock: &str) {
-        self.manager().set_status(clock.to_owned());
+        self.manager().set_clock(clock.to_owned());
     }
 
     /// Whether it is ending.

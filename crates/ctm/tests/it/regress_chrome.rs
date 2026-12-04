@@ -28,6 +28,7 @@ fn hunt_fit_never_gives_more_cells_than_asked() {
 fn hunt_bar_with_an_emoji_status_on_a_narrow_screen() {
     let mut m = manager();
     m.set_status(HEART.repeat(10));
+    m.set_clock(HEART.repeat(10));
     for w in 1..=30 {
         let _ = screen(&mut m, w, 5);
     }
@@ -48,16 +49,16 @@ fn hunt_picker_ctrl_u_empties_the_query() {
 }
 
 #[test]
-fn hunt_leader_panel_stays_off_the_command_line_on_a_two_line_screen() {
+fn hunt_leader_panel_stays_off_the_bar_on_a_one_line_screen() {
     let mut m = manager();
     press(&mut m, "$mod+Return");
     press(&mut m, "space");
     assert!(m.overlay_open());
-    let shown = screen(&mut m, 80, 2);
-    let line = shown.lines().nth(1).unwrap_or_default();
+    let shown = screen(&mut m, 80, 1);
+    let line = shown.lines().next().unwrap_or_default();
     assert!(
         !line.contains("SPC"),
-        "the tiling has no rows; the panel is drawn over the command line: {shown:?}"
+        "the tiling has no rows; the panel is drawn over the bar: {shown:?}"
     );
 }
 
@@ -79,6 +80,7 @@ fn hunt_every_overlay_on_every_tiny_screen() {
                 press(&mut m, "$mod+Return $mod+Return $mod+w");
                 assert!(m.command(&format!("label 日本{HEART}語")).is_ok());
                 m.set_status(format!("時計{HEART}"));
+                m.set_clock(format!("時計{HEART}"));
                 press(&mut m, open);
                 type_in(&mut m, "t");
                 let _ = terminal(&mut m, w, h);

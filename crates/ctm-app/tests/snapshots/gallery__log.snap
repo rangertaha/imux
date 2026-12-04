@@ -2,19 +2,19 @@
 source: crates/ctm-app/tests/gallery.rs
 expression: drawn(name)
 ---
- 1                                                                 MENU
-MENU 1 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓
-INFO  order placed                                                     ┃
-DEBUG cache hit                                                        ┃
-WARN  slow query: 2.4 s                                                ┃
-ERROR payment refused by the gateway                                   ┃
-INFO  invoice sent                                                     ┃
-                                                                       ┃
-                                                                       ┃
-                                                                       ┃
-                                                                       ┃
-                                                                       ┃
-                                                                       ┃
- 5 of 5 · ERROR WARN INFO DEBUG TRACE · following                      ╿
+MENU  1   NORMAL
+ 1 ────────────────────────────────────────────────────────────────────┐
+INFO  order placed                                                     │
+DEBUG cache hit                                                        │
+WARN  slow query: 2.4 s                                                │
+ERROR payment refused by the gateway                                   │
+INFO  invoice sent                                                     │
+                                                                       │
+                                                                       │
+                                                                       │
+                                                                       │
+                                                                       │
+                                                                       │
+                                                                       │
+                                                                       │
 New pane: log
- NORMAL  Space keys · Space : command · ? help · Alt+o back

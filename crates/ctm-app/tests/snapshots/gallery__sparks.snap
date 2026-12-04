@@ -2,19 +2,19 @@
 source: crates/ctm-app/tests/gallery.rs
 expression: drawn(name)
 ---
- 1                                                                 MENU
-MENU 1 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓
- energy   ▂▄▃▅█▆                                                    25 ┃
- shipping █▅▅▃▆▅                                                    14 ┃
-                                                                       ┃
-                                                                       ┃
-                                                                       ┃
-                                                                       ┃
-                                                                       ┃
-                                                                       ┃
-                                                                       ┃
-                                                                       ┃
-                                                                       ┃
-                                                                       ╿
+MENU  1   NORMAL
+ 1 ────────────────────────────────────────────────────────────────────┐
+ energy   ▂▄▃▅█▆                                                    25 │
+ shipping █▅▅▃▆▅                                                    14 │
+                                                                       │
+                                                                       │
+                                                                       │
+                                                                       │
+                                                                       │
+                                                                       │
+                                                                       │
+                                                                       │
+                                                                       │
+                                                                       │
+                                                                       │
 New pane: sparks
- NORMAL  Space keys · Space : command · ? help · Alt+o back
