@@ -51,7 +51,7 @@ jobs:
       - run: rustup show active-toolchain || rustup toolchain install
       - uses: Swatinem/rust-cache@v2
       - run: cargo test --workspace
-      - run: cargo build --release -p imux -p imux-dag -p imux-agents -p imux-fleet -p imux-store -p imux-search
+      - run: cargo build --release -p imux -p imux-dag -p imux-agents -p imux-fleet -p imux-store -p imux-search -p imux-mesh
 
   bsd:
     name: Check (FreeBSD, NetBSD)

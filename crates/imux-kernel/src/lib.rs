@@ -139,6 +139,11 @@ pub enum ToKernel {
         method: String,
         /// Its parameters.
         params: Value,
+        /// A role to make it with, at most the service's own: a service
+        /// acting for someone with less (the mesh, for a peer) gives
+        /// theirs, so the provider and the host check what they may do.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        role: Option<Role>,
     },
     /// The answer to a call the kernel brought it ([`FromKernel::Call`]).
     Reply {
@@ -589,6 +594,7 @@ impl Kernel {
                 id,
                 method: method.to_owned(),
                 params,
+                role: None,
             },
         );
         true
@@ -736,33 +742,41 @@ impl Kernel {
                     );
                 }
             }
-            ToKernel::Call { id, method, params } => match self.methods.get(&method) {
-                Some(&provider) if provider != from => {
-                    self.next_call = (self.next_call + 1) & ((1 << 48) - 1);
-                    let call = (provider << 48) | self.next_call;
-                    self.waiting.insert(call, (from, id));
-                    self.deliver(
-                        provider,
-                        FromKernel::Call {
-                            id: call,
-                            method,
-                            params,
-                            role,
-                        },
-                    );
+            ToKernel::Call {
+                id,
+                method,
+                params,
+                role: asked,
+            } => {
+                let role = asked.map_or(role, |asked| asked.min(role));
+                match self.methods.get(&method) {
+                    Some(&provider) if provider != from => {
+                        self.next_call = (self.next_call + 1) & ((1 << 48) - 1);
+                        let call = (provider << 48) | self.next_call;
+                        self.waiting.insert(call, (from, id));
+                        self.deliver(
+                            provider,
+                            FromKernel::Call {
+                                id: call,
+                                method,
+                                params,
+                                role,
+                            },
+                        );
+                    }
+                    _ if from == HOST => {
+                        self.host_replies
+                            .push((id, Err(format!("no service provides {method}"))));
+                    }
+                    _ => self.host_calls.push(HostCall {
+                        from,
+                        id,
+                        method,
+                        params,
+                        role,
+                    }),
                 }
-                _ if from == HOST => {
-                    self.host_replies
-                        .push((id, Err(format!("no service provides {method}"))));
-                }
-                _ => self.host_calls.push(HostCall {
-                    from,
-                    id,
-                    method,
-                    params,
-                    role,
-                }),
-            },
+            }
             ToKernel::Reply { id, result } => {
                 if let Some((caller, their)) = self.waiting.remove(&id) {
                     self.reply_to(caller, their, result);
@@ -923,6 +937,7 @@ mod tests {
                 id: 7,
                 method: "echo".to_owned(),
                 params: serde_json::json!("hi"),
+                role: None,
             },
         );
         assert_eq!(
@@ -939,6 +954,7 @@ mod tests {
                 id: 8,
                 method: "pane.read".to_owned(),
                 params: Value::Null,
+                role: None,
             },
         );
         let calls = kernel.take_host_calls();
@@ -1066,6 +1082,7 @@ mod tests {
                 id: 1,
                 method: "pane.type".to_owned(),
                 params: Value::Null,
+                role: None,
             },
         );
         assert_eq!(kernel.take_host_calls()[0].role, Role::Viewer);
@@ -1075,6 +1092,7 @@ mod tests {
                 id: 2,
                 method: "mine".to_owned(),
                 params: Value::Null,
+                role: None,
             },
         );
         assert!(matches!(
@@ -1088,6 +1106,39 @@ mod tests {
         assert_eq!(
             (about[0].role, about[1].role),
             (Role::Viewer, Role::Operator)
+        );
+    }
+
+    #[test]
+    fn a_role_asked_for_is_a_ceiling() {
+        let mut kernel = Kernel::new("s");
+        kernel.set_host_methods(["pane.type".to_owned()]);
+        let wire = Arc::new(Mutex::new(Vec::new()));
+        let viewer = kernel.add_remote("watch", Box::new(Wire(Arc::clone(&wire))), Role::Viewer);
+        let operator = kernel.add_remote("op", Box::new(Wire(Arc::clone(&wire))), Role::Operator);
+        // Lower is taken, higher is not.
+        kernel.take(
+            operator,
+            ToKernel::Call {
+                id: 3,
+                method: "pane.type".to_owned(),
+                params: Value::Null,
+                role: Some(Role::Viewer),
+            },
+        );
+        kernel.take(
+            viewer,
+            ToKernel::Call {
+                id: 4,
+                method: "pane.type".to_owned(),
+                params: Value::Null,
+                role: Some(Role::Admin),
+            },
+        );
+        let calls = kernel.take_host_calls();
+        assert_eq!(
+            calls.iter().map(|call| call.role).collect::<Vec<_>>(),
+            [Role::Viewer, Role::Viewer]
         );
     }
 
@@ -1115,6 +1166,7 @@ mod tests {
                 id: 1,
                 method: "slow".to_owned(),
                 params: Value::Null,
+                role: None,
             },
         );
         kernel.remove(provider);

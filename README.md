@@ -323,6 +323,8 @@ options = ["-J", "bastion"]
 kube = { pod = "api-0", context = "prod", namespace = "web", container = "app" }
 [node.dev]
 docker = "dev-db"
+[node.laptop]
+mesh = "laptop"             # a peer in mesh.toml: imux-mesh run reaches it
 
 # Nodes found when the fleet loads (a node written above wins):
 [source.ssh]                # every Host in ~/.ssh/config, tagged ssh
@@ -372,6 +374,136 @@ machines, every one in a pane you watch. (A task's `env` reaches the
 local `ssh`, not the server: set what the server needs in its command.) The methods are `fleet.nodes`, `fleet.open`,
 `fleet.attach`, `fleet.run`, `fleet.result`, `fleet.reload`; a finished
 run is published as `fleet.run.done`.
+
+## Mesh: imux-mesh
+
+Sessions on other machines, reached over libp2p instead of SSH: QUIC (or
+TCP with Noise and Yamux), encrypted and authenticated by each node's key.
+The design and threat model come first: [docs/mesh.md](docs/mesh.md).
+This is its first step: static peers, calls both ways.
+
+```sh
+imux-mesh id          # this machine's peer ID (its key made, mode 0600)
+```
+
+```toml
+# ~/.config/imux/mesh.toml: none, and the mesh is off
+listen = ["/ip4/0.0.0.0/udp/4001/quic-v1"]
+
+[peer.laptop]                       # may type here
+id = "12D3KooW…"
+role = "operator"
+addr = ["/ip4/10.0.0.2/udp/4001/quic-v1"]
+
+[peer.ci]                           # an operator, narrowed
+id = "12D3KooW…"
+role = "operator"
+sessions = ["build"]                # an operator in session build only
+open = ["make", "cargo"]            # opens panes with these programs only
+
+[peer.dash]                         # watches only (the default role)
+id = "12D3KooW…"
+rate = 5.0                          # requests a second (default 20)
+```
+
+```toml
+# ~/.config/imux/extensions/mesh.toml
+command = ["imux-mesh"]
+role = "admin"
+```
+
+Then `imux call mesh.call '{"node":"laptop","method":"pane.list"}'`
+calls a method of that node's session. What a peer may do is decided by
+the node that owns the panes: a connection from a peer not in its
+`mesh.toml` is closed before it says anything; each call is made with
+the peer's role (at most the caller's, too), so the session refuses a
+viewer's typing just as it refuses a viewer service's; stale (over 30 s)
+and replayed requests are refused, each peer held to its rate, and no
+node calls a third for a peer. An operator can be narrowed: `sessions`
+names where it is one (elsewhere it is a viewer); `open` names the
+programs it may open panes with (as written: `make`, not a path, no
+`env`), and then it may type only into the panes it opened and do
+nothing else an operator may. What a peer types is held to `typing`
+bytes a second (default 4096), and the session's bar shows who is
+typing where (`⌨ ci → pane 4`). Every request answered is written to
+`$XDG_STATE_HOME/imux/mesh/audit.log` and published as `mesh.audit`
+(which `imux-store` keeps): who, which method, which pane, how it went,
+never what was typed or read. `mesh.peers` lists this node's ID, where
+it listens and its peers.
+
+A pane's streams reach across too, as bytes, on libp2p streams of their
+own:
+
+```sh
+imux-mesh stream laptop -p 3              # what pane 3 there writes, here
+imux open -- imux-mesh stream laptop -p 3 # ...in a pane of its own
+echo 'make test' | imux-mesh stream ci -p 4 input   # typed into it
+imux-mesh stream laptop events            # its title, bell, exit as JSON
+```
+
+`output` and `events` are a viewer's; `input` an operator's (a narrowed
+one's only into its own panes), held to its `typing` rate.
+
+A command runs on another node as ssh runs one: in a pane of its own
+there (you can watch it), its output here, its exit code this one's.
+A fleet node with `mesh = "PEER"` is reached this way, so `imux-dag`
+tasks and agents run on mesh nodes unchanged.
+
+```sh
+imux-mesh run laptop -- make test      # exit code: make's
+imux-mesh run --tty laptop -- htop     # stdin too, the terminal raw
+```
+
+`:mesh` opens the mesh as a tree, for hundreds of nodes: peers grouped
+by their first tag (`tags = ["prod"]` in mesh.toml), each with whether it
+is connected and its role here; Enter on a node asks it for its panes,
+Enter on a pane watches it here in a pane of its own (`j`/`k` move, `h`
+closes, `r` asks again, `q` quits).
+
+Finding peers, beyond fixed addresses: all named by the owner, never
+found by strangers.
+
+```toml
+bootstrap = ["/dns4/hub.example.com/udp/4001/quic-v1/p2p/12D3KooW…"]  # Kademlia
+relays = ["/dns4/relay.example.com/udp/4001/quic-v1/p2p/12D3KooW…"]   # behind NAT
+mdns = true                     # allowed peers on the LAN (default off)
+relay = true                    # serve as a relay for allowed peers
+pnet = "~/.config/imux/mesh/swarm.key"   # imux-mesh pnet-key > it; TCP only
+```
+
+A peer with an `id` and no `addr` is looked up through the bootstrap
+nodes (they hold peer IDs and addresses, nothing else); a node behind NAT
+is reached through a relay it reserves (`addr = ["…/p2p/RELAY/p2p-circuit/p2p/ID"]`,
+or found by lookup), and the connection is made direct when it can be.
+A bootstrap node or relay must be allowed by the nodes using it, but
+needs no rights there: `role = "none"` lets a peer connect and call
+nothing. With `pnet`, a stranger cannot finish even a handshake.
+
+Events across the fleet travel by gossip, each signed by its author; a
+node takes one only from a peer it lets publish that topic, and only
+the topics it subscribes to:
+
+```toml
+subscribe = ["message", "build.done"]   # taken, as mesh.event.TOPIC here
+share = ["build.done"]                  # this session's events, sent out
+
+[peer.laptop]
+id = "12D3KooW…"
+publish = ["message", "revoke"]         # what it may publish here
+```
+
+```sh
+imux call mesh.say '{"text":"deploying at 5"}'     # every node's bar shows it
+imux call mesh.publish '{"topic":"build.done","data":{"ok":true}}'
+imux call mesh.revoke '{"peer":"ci","why":"key leaked"}'   # here, and told
+imux call mesh.reload                               # mesh.toml read again
+```
+
+A revocation ends the peer's access at once (its connections closed)
+and for good (kept in `$XDG_STATE_HOME/imux/mesh/revoked`), here and on
+every node that lets the revoker publish `revoke`. Nothing heard runs a
+command by itself: a session reacts to `mesh.event.*` only as its own
+config or extensions say.
 
 ## Agents: imux-agents
 
@@ -671,7 +803,9 @@ out is the only one running.
 ## Docs
 
 The site in `docs/` (GitHub Pages) compares imux with tmux, zellij and GNU
-screen side by side: [docs/comparison.md](docs/comparison.md).
+screen side by side: [docs/comparison.md](docs/comparison.md). Extensions'
+contracts: [docs/extending.md](docs/extending.md). The libp2p mesh, its
+design and threat model before its code: [docs/mesh.md](docs/mesh.md).
 
 ## Development
 

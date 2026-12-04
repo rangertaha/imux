@@ -1,0 +1,175 @@
+//! Events across the mesh: a message from a peer allowed to publish it
+//! taken; one from a peer not allowed dropped; a revocation from a peer
+//! allowed to revoke ending the revoked peer's access, for good.
+#![expect(clippy::unwrap_used, reason = "tests")]
+
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use imux_mesh::{Ask, Audit, Config, Here, Local, Node, Started};
+use libp2p::identity::Keypair;
+use serde_json::{Value, json};
+use tokio::sync::{mpsc, oneshot};
+
+type Heard = Arc<Mutex<Vec<(String, Value)>>>;
+
+/// A node of `config`; what its session hears (events, audit entries).
+async fn node(config: &str, key: Keypair, state: Option<std::path::PathBuf>) -> (Started, Heard) {
+    let (local, mut asked) = mpsc::channel(256);
+    let heard: Heard = Arc::default();
+    let kept = Arc::clone(&heard);
+    tokio::spawn(async move {
+        while let Some(asked) = asked.recv().await {
+            match asked {
+                Local::Call { reply, .. } => {
+                    let _ = reply.send(Ok(json!({})));
+                }
+                Local::Event { topic, data } => kept.lock().unwrap().push((topic, data)),
+                Local::Audited(entry) => kept.lock().unwrap().push(("audit".into(), entry)),
+                Local::Typed { .. } => {}
+            }
+        }
+    });
+    let here = Here {
+        session: "main".into(),
+        imux: None,
+        state,
+    };
+    let started = Node::start(
+        Config::parse(config).unwrap(),
+        key,
+        here,
+        local,
+        Audit::open(None).unwrap(),
+    )
+    .await
+    .unwrap();
+    (started, heard)
+}
+
+async fn call(node: &Started) -> Result<Value, String> {
+    let (reply, answer) = oneshot::channel();
+    let ask = Ask::Call {
+        node: "b".into(),
+        method: "pane.list".into(),
+        params: json!({}),
+        role: None,
+        reply,
+    };
+    node.asks.send(ask).await.unwrap();
+    answer.await.unwrap()
+}
+
+/// Publishes until it goes out: the mesh forms on a heartbeat.
+async fn publish(node: &Started, topic: &str, data: Value) {
+    for _ in 0..50 {
+        let (reply, answer) = oneshot::channel();
+        let ask = Ask::Publish {
+            topic: topic.into(),
+            data: data.clone(),
+            reply,
+        };
+        node.asks.send(ask).await.unwrap();
+        if answer.await.unwrap().is_ok() {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+    panic!("{topic} never went out");
+}
+
+/// Waits until `heard` holds an entry `done` likes.
+async fn until(heard: &Heard, done: impl Fn(&(String, Value)) -> bool) {
+    for _ in 0..100 {
+        if heard.lock().unwrap().iter().any(&done) {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    panic!("never heard it: {:?}", heard.lock().unwrap());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn events_are_taken_from_those_allowed_and_revocations_hold() {
+    let (a_key, b_key, c_key) = (
+        Keypair::generate_ed25519(),
+        Keypair::generate_ed25519(),
+        Keypair::generate_ed25519(),
+    );
+    let (a, b, c) = (
+        a_key.public().to_peer_id(),
+        b_key.public().to_peer_id(),
+        c_key.public().to_peer_id(),
+    );
+    let state = std::env::temp_dir().join(format!("imux-mesh-events-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&state);
+    let (b_node, b_heard) = node(
+        &format!(
+            "listen = [\"/ip4/127.0.0.1/udp/0/quic-v1\"]\nsubscribe = [\"message\"]\n\
+             [peer.a]\nid = \"{a}\"\npublish = [\"message\", \"revoke\"]\n\
+             [peer.c]\nid = \"{c}\"\n"
+        ),
+        b_key,
+        Some(state.clone()),
+    )
+    .await;
+    let to_b = format!(
+        "[peer.b]\nid = \"{b}\"\naddr = [\"{}\"]\n",
+        b_node.listening[0]
+    );
+    let (a_node, _) = node(&to_b, a_key, None).await;
+    let (c_node, _) = node(&to_b, c_key, None).await;
+    call(&a_node).await.unwrap();
+    call(&c_node).await.unwrap();
+
+    // c may not publish here: its message is dropped, and audited.
+    publish(&c_node, "message", json!({"text": "from c"})).await;
+    until(&b_heard, |(topic, entry)| {
+        topic == "audit"
+            && entry["method"] == "event message"
+            && entry["status"]
+                .as_str()
+                .unwrap()
+                .contains("may not publish")
+    })
+    .await;
+    // a may: b's session hears it, with who it came from.
+    publish(&a_node, "message", json!({"text": "deploying at 5"})).await;
+    until(&b_heard, |(topic, data)| {
+        topic == "message" && data["from"] == "a" && data["data"]["text"] == "deploying at 5"
+    })
+    .await;
+    assert!(
+        !b_heard
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|(topic, data)| topic == "message" && data["from"] == "c"),
+        "c's message was taken"
+    );
+
+    // a revokes c across the mesh: b drops it, and keeps that it did.
+    let (reply, answer) = oneshot::channel();
+    a_node
+        .asks
+        .send(Ask::Revoke {
+            peer: c.to_string(),
+            why: "laptop stolen".into(),
+            reply,
+        })
+        .await
+        .unwrap();
+    assert_eq!(answer.await.unwrap().unwrap()["told"], true);
+    until(&b_heard, |(topic, entry)| {
+        topic == "audit"
+            && entry["method"] == "revoke"
+            && entry["status"].as_str().unwrap().contains("laptop stolen")
+    })
+    .await;
+    assert!(call(&c_node).await.is_err(), "c still reaches b");
+    let kept = std::fs::read_to_string(state.join("revoked")).unwrap();
+    assert!(kept.contains(&c.to_string()));
+    // a is untouched.
+    call(&a_node).await.unwrap();
+    let _ = std::fs::remove_dir_all(&state);
+}

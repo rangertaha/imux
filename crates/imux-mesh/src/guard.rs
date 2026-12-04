@@ -1,0 +1,605 @@
+//! What a node lets a peer's request do: checked before anything runs.
+//! The peer must be allowed (the swarm closes a stranger's connection
+//! before this); the request fresh (not older than [`MOST_AGE`], not
+//! seen before); within the peer's rate; never for the mesh's own
+//! methods (a node does not act for a third). Its role is the peer's,
+//! or lower when the request asks: the session checks it against the
+//! method's, as it does for its own services.
+//!
+//! An operator may be narrowed: to sessions (`sessions`: a viewer in any
+//! other), and to the programs it may open panes with (`open`: then it
+//! may type only into the panes it opened, and do nothing else an
+//! operator may). What it types is held to a rate of its own.
+
+use std::collections::{HashMap, HashSet};
+
+use imux_kernel::Role;
+use libp2p::PeerId;
+
+use serde_json::Value;
+
+use crate::config::Config;
+use crate::wire::Request;
+
+/// The methods that type into a pane.
+const TYPING: [&str; 3] = ["pane.type", "pane.keys", "pane.run"];
+
+/// The methods that act on a pane named: a narrowed operator's own only.
+const ON_A_PANE: [&str; 5] = [
+    "pane.type",
+    "pane.keys",
+    "pane.run",
+    "pane.close",
+    "pane.focus",
+];
+
+/// The oldest a request may be, in milliseconds, and the furthest ahead
+/// a clock may run.
+pub const MOST_AGE: u64 = 30_000;
+
+/// A peer's allowance of requests: it fills at `rate` a second, to
+/// `burst`.
+#[derive(Debug, Clone)]
+struct Bucket {
+    tokens: f64,
+    at_ms: u64,
+    rate: f64,
+    burst: f64,
+}
+
+impl Bucket {
+    fn new(rate: f64, burst: f64) -> Self {
+        Self {
+            tokens: burst,
+            at_ms: 0,
+            rate,
+            burst,
+        }
+    }
+
+    fn take(&mut self, now_ms: u64) -> bool {
+        self.take_n(1.0, now_ms)
+    }
+
+    fn take_n(&mut self, n: f64, now_ms: u64) -> bool {
+        #[expect(clippy::cast_precision_loss, reason = "milliseconds since the last")]
+        let since = now_ms.saturating_sub(self.at_ms) as f64 / 1000.0;
+        self.tokens = (self.tokens + since * self.rate).min(self.burst);
+        self.at_ms = now_ms;
+        if self.tokens >= n {
+            self.tokens -= n;
+            true
+        } else {
+            false
+        }
+    }
+}
+
+/// An allowed peer, as the guard keeps it.
+#[derive(Debug, Clone)]
+struct Allowed {
+    name: String,
+    /// None: it may connect, never call.
+    role: Option<Role>,
+    bucket: Bucket,
+    sessions: Option<Vec<String>>,
+    open: Option<Vec<String>>,
+    typing: Bucket,
+    /// The panes it opened.
+    opened: HashSet<u64>,
+}
+
+/// What a request was let do.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Let {
+    /// The peer's name.
+    pub peer: String,
+    /// The role to call with.
+    pub role: Role,
+    /// Whether it types into a pane (shown in the session's bar).
+    pub typed: bool,
+}
+
+/// The checks, and what they remember: each peer's allowance, the
+/// requests seen.
+#[derive(Debug, Default)]
+pub struct Guard {
+    /// The session this node is.
+    session: String,
+    peers: HashMap<PeerId, Allowed>,
+    /// Requests seen, by peer and ID: when each was made.
+    seen: HashMap<(PeerId, Vec<u8>), u64>,
+    pruned_ms: u64,
+}
+
+impl Guard {
+    /// The guard of `config`'s peers, for session `session`.
+    #[must_use]
+    pub fn new(config: &Config, session: &str) -> Self {
+        let peers = config
+            .peers
+            .iter()
+            .map(|(name, peer)| {
+                (
+                    peer.id,
+                    Allowed {
+                        name: name.clone(),
+                        role: peer.role,
+                        bucket: Bucket::new(peer.rate, peer.burst),
+                        sessions: peer.sessions.clone(),
+                        open: peer.open.clone(),
+                        typing: Bucket::new(peer.typing, peer.typing * 16.0),
+                        opened: HashSet::new(),
+                    },
+                )
+            })
+            .collect();
+        Self {
+            session: session.to_owned(),
+            peers,
+            ..Self::default()
+        }
+    }
+
+    /// Takes `config`'s peers from now: what it remembers of the ones
+    /// still there (requests seen, panes opened, allowances) kept.
+    pub fn reload(&mut self, config: &Config) {
+        let mut fresh = Self::new(config, &self.session);
+        for (id, allowed) in &mut fresh.peers {
+            if let Some(known) = self.peers.remove(id) {
+                allowed.opened = known.opened;
+                allowed.bucket = known.bucket;
+                allowed.typing = known.typing;
+            }
+        }
+        self.peers = fresh.peers;
+        self.seen
+            .retain(|(peer, _), _| self.peers.contains_key(peer));
+    }
+
+    /// What `request` from `peer` (its parameters `params`) may do at
+    /// `now_ms`: refused with why.
+    pub fn check(
+        &mut self,
+        peer: &PeerId,
+        request: &Request,
+        params: &Value,
+        now_ms: u64,
+    ) -> Result<Let, String> {
+        let Some(allowed) = self.peers.get_mut(peer) else {
+            return Err("not allowed".to_owned());
+        };
+        let Some(own) = allowed.role else {
+            return Err("this peer makes no calls here (role none)".to_owned());
+        };
+        if request.id.len() != 16 {
+            return Err("a request's id is 16 bytes".to_owned());
+        }
+        if request.at_ms + MOST_AGE < now_ms {
+            return Err("stale: made more than 30 s ago".to_owned());
+        }
+        if request.at_ms > now_ms + MOST_AGE {
+            return Err("made more than 30 s from now: check the clocks".to_owned());
+        }
+        if request.method.starts_with("mesh.") {
+            return Err(format!(
+                "{}: a node does not act for another node",
+                request.method
+            ));
+        }
+        if !params.is_object() {
+            return Err("parameters are a JSON object".to_owned());
+        }
+        let mut role = match request.role.as_str() {
+            "" => own,
+            asked => asked.parse::<Role>()?.min(own),
+        };
+        let key = (*peer, request.id.clone());
+        if self.seen.contains_key(&key) {
+            return Err("replayed: this request was seen before".to_owned());
+        }
+        if !allowed.bucket.take(now_ms) {
+            return Err("rate limited: too many requests".to_owned());
+        }
+        self.seen.insert(key, request.at_ms);
+        if now_ms.saturating_sub(self.pruned_ms) >= 1000 {
+            // Older than this is refused as stale anyway.
+            self.seen.retain(|_, at| *at + MOST_AGE >= now_ms);
+            self.pruned_ms = now_ms;
+        }
+        let method = request.method.as_str();
+        if role >= Role::Operator
+            && allowed
+                .sessions
+                .as_ref()
+                .is_some_and(|sessions| !sessions.contains(&self.session))
+        {
+            role = Role::Viewer;
+        }
+        if role >= Role::Operator
+            && let Some(open) = &allowed.open
+        {
+            role = narrowed(method, params, open, &allowed.opened)?;
+        }
+        let typed = role >= Role::Operator && TYPING.contains(&method);
+        if typed && !allowed.typing.take_n(typed_bytes(method, params), now_ms) {
+            return Err("typing too fast: wait, or send less at once".to_owned());
+        }
+        Ok(Let {
+            peer: allowed.name.clone(),
+            role,
+            typed,
+        })
+    }
+
+    /// `peer` opened pane `pane`: it may type into it when narrowed.
+    pub fn opened(&mut self, peer: &PeerId, pane: u64) {
+        if let Some(allowed) = self.peers.get_mut(peer) {
+            allowed.opened.insert(pane);
+        }
+    }
+
+    /// Pane `pane` closed: no one's any longer.
+    pub fn closed(&mut self, pane: u64) {
+        for allowed in self.peers.values_mut() {
+            allowed.opened.remove(&pane);
+        }
+    }
+
+    /// The name of `peer`, when it is allowed.
+    #[must_use]
+    pub fn name(&self, peer: &PeerId) -> Option<&str> {
+        self.peers.get(peer).map(|allowed| allowed.name.as_str())
+    }
+}
+
+/// What a narrowed operator (`open`) may do with `method`: open a pane
+/// with a program named, act on a pane it opened (as an operator), any
+/// other method as a viewer; refused with why.
+fn narrowed(
+    method: &str,
+    params: &Value,
+    open: &[String],
+    opened: &HashSet<u64>,
+) -> Result<Role, String> {
+    match method {
+        "pane.open" | "pane.popup" => {
+            if params.get("env").is_some_and(|env| !env.is_null()) {
+                return Err(format!("{method}: this peer may not set env"));
+            }
+            if params
+                .get("kind")
+                .and_then(Value::as_str)
+                .is_some_and(|kind| kind != "terminal")
+            {
+                return Err(format!("{method}: this peer opens terminals only"));
+            }
+            // The program as written, not a path ending in its name.
+            match params["command"][0].as_str() {
+                Some(program) if open.iter().any(|allowed| allowed == program) => {
+                    Ok(Role::Operator)
+                }
+                _ => Err(format!(
+                    "{method}: this peer may open only {}",
+                    open.join(", ")
+                )),
+            }
+        }
+        _ if ON_A_PANE.contains(&method) => match params["pane"].as_u64() {
+            Some(pane) if opened.contains(&pane) => Ok(Role::Operator),
+            _ => Err(format!(
+                "{method}: this peer may act only on the panes it opened"
+            )),
+        },
+        _ => Ok(Role::Viewer),
+    }
+}
+
+/// How much `method` types: bytes of text, or keys.
+fn typed_bytes(method: &str, params: &Value) -> f64 {
+    let length = match method {
+        "pane.type" => params["text"].as_str().map_or(0, str::len),
+        "pane.run" => params["line"].as_str().map_or(0, str::len) + 1,
+        _ => params["keys"].as_array().map_or(1, Vec::len),
+    };
+    #[expect(clippy::cast_precision_loss, reason = "a length")]
+    let length = length as f64;
+    length
+}
+
+#[cfg(test)]
+mod tests {
+    #![expect(clippy::unwrap_used, reason = "tests")]
+    use super::*;
+    use libp2p::identity::Keypair;
+    use serde_json::json;
+
+    const NOW: u64 = 1_800_000_000_000;
+
+    fn check(
+        guard: &mut Guard,
+        peer: &PeerId,
+        request: &Request,
+        now_ms: u64,
+    ) -> Result<Let, String> {
+        guard.check(peer, request, &json!({}), now_ms)
+    }
+
+    fn request(n: u8, at_ms: u64) -> Request {
+        Request {
+            id: vec![n; 16],
+            at_ms,
+            method: "pane.list".into(),
+            params: "{}".into(),
+            role: String::new(),
+        }
+    }
+
+    fn guard() -> (Guard, PeerId, PeerId) {
+        let viewer = Keypair::generate_ed25519().public().to_peer_id();
+        let operator = Keypair::generate_ed25519().public().to_peer_id();
+        let config = Config::parse(&format!(
+            "[peer.dash]\nid = \"{viewer}\"\nrate = 2.0\nburst = 3.0\n\
+             [peer.ci]\nid = \"{operator}\"\nrole = \"operator\"\n"
+        ))
+        .unwrap();
+        (Guard::new(&config, "main"), viewer, operator)
+    }
+
+    #[test]
+    fn strangers_stale_and_replayed_requests_are_refused() {
+        let (mut guard, viewer, _) = guard();
+        let stranger = Keypair::generate_ed25519().public().to_peer_id();
+        assert_eq!(
+            check(&mut guard, &stranger, &request(1, NOW), NOW).unwrap_err(),
+            "not allowed"
+        );
+
+        let fresh = request(1, NOW - 1000);
+        assert_eq!(
+            check(&mut guard, &viewer, &fresh, NOW).unwrap(),
+            Let {
+                peer: "dash".into(),
+                role: Role::Viewer,
+                typed: false,
+            }
+        );
+        assert!(
+            check(&mut guard, &viewer, &fresh, NOW)
+                .unwrap_err()
+                .starts_with("replayed")
+        );
+        assert!(
+            check(&mut guard, &viewer, &request(2, NOW - 31_000), NOW)
+                .unwrap_err()
+                .starts_with("stale")
+        );
+        assert!(
+            check(&mut guard, &viewer, &request(3, NOW + 31_000), NOW)
+                .unwrap_err()
+                .contains("clocks")
+        );
+        let mut short = request(4, NOW);
+        short.id.truncate(8);
+        assert!(check(&mut guard, &viewer, &short, NOW).is_err());
+        // Seen requests are forgotten once they would be stale anyway,
+        // never sooner.
+        check(&mut guard, &viewer, &request(5, NOW + 2000), NOW + 2000).unwrap();
+        assert!(guard.seen.contains_key(&(viewer, vec![1; 16])));
+        check(&mut guard, &viewer, &request(6, NOW + 70_000), NOW + 70_000).unwrap();
+        assert!(!guard.seen.contains_key(&(viewer, vec![1; 16])));
+    }
+
+    #[test]
+    fn roles_only_go_down_and_the_mesh_is_not_a_relay() {
+        let (mut guard, viewer, operator) = guard();
+        let mut asked = request(1, NOW);
+        asked.role = "admin".into();
+        assert_eq!(
+            check(&mut guard, &viewer, &asked, NOW).unwrap().role,
+            Role::Viewer
+        );
+        let mut lower = request(2, NOW);
+        lower.role = "viewer".into();
+        assert_eq!(
+            check(&mut guard, &operator, &lower, NOW).unwrap().role,
+            Role::Viewer
+        );
+        assert_eq!(
+            check(&mut guard, &operator, &request(3, NOW), NOW)
+                .unwrap()
+                .role,
+            Role::Operator
+        );
+        let mut onward = request(4, NOW);
+        onward.method = "mesh.call".into();
+        assert!(
+            check(&mut guard, &operator, &onward, NOW)
+                .unwrap_err()
+                .contains("another node")
+        );
+        let mut nonsense = request(5, NOW);
+        nonsense.role = "root".into();
+        assert!(check(&mut guard, &operator, &nonsense, NOW).is_err());
+    }
+
+    #[test]
+    fn a_flood_is_cut_to_the_peers_rate() {
+        let (mut guard, viewer, operator) = guard();
+        let let_through = (0..20u8)
+            .filter(|&n| check(&mut guard, &viewer, &request(n, NOW), NOW).is_ok())
+            .count();
+        assert_eq!(let_through, 3, "its burst");
+        // Half a second later, one more (two a second).
+        assert!(check(&mut guard, &viewer, &request(100, NOW + 500), NOW + 500).is_ok());
+        assert!(check(&mut guard, &viewer, &request(101, NOW + 500), NOW + 500).is_err());
+        // Another peer is not slowed by it.
+        assert!(check(&mut guard, &operator, &request(1, NOW), NOW).is_ok());
+    }
+
+    fn call(method: &str, n: u8) -> Request {
+        Request {
+            method: method.into(),
+            ..request(n, NOW)
+        }
+    }
+
+    #[test]
+    #[expect(clippy::too_many_lines, reason = "one scenario, start to end")]
+    fn a_narrowed_operator_opens_what_it_may_and_types_only_there() {
+        let ci = Keypair::generate_ed25519().public().to_peer_id();
+        let elsewhere = Keypair::generate_ed25519().public().to_peer_id();
+        let config = Config::parse(&format!(
+            "[peer.ci]\nid = \"{ci}\"\nrole = \"operator\"\nopen = [\"make\", \"cargo\"]\ntyping = 10.0\n\
+             [peer.other]\nid = \"{elsewhere}\"\nrole = \"operator\"\nsessions = [\"build\"]\n"
+        ))
+        .unwrap();
+        let mut guard = Guard::new(&config, "main");
+        let mut n = 0;
+        let mut ask = |guard: &mut Guard, peer: &PeerId, method: &str, params: Value| {
+            n += 1;
+            guard.check(peer, &call(method, n), &params, NOW)
+        };
+
+        // Opens with a program named, as written; no env, no other kind.
+        let open = ask(
+            &mut guard,
+            &ci,
+            "pane.open",
+            json!({"command": ["make", "test"]}),
+        )
+        .unwrap();
+        assert_eq!((open.role, open.typed), (Role::Operator, false));
+        for refused in [
+            json!({}),
+            json!({"command": ["sh", "-c", "make"]}),
+            json!({"command": ["/tmp/x/make"]}),
+            json!({"command": "make"}),
+            json!({"command": ["make"], "env": {"LD_PRELOAD": "/tmp/x.so"}}),
+            json!({"command": ["make"], "kind": "feed"}),
+        ] {
+            assert!(
+                ask(&mut guard, &ci, "pane.open", refused.clone()).is_err(),
+                "{refused}"
+            );
+        }
+
+        // Types into its own pane, not another, not the focused one.
+        assert!(
+            ask(
+                &mut guard,
+                &ci,
+                "pane.type",
+                json!({"pane": 7, "text": "y"})
+            )
+            .is_err()
+        );
+        guard.opened(&ci, 7);
+        let typed = ask(
+            &mut guard,
+            &ci,
+            "pane.type",
+            json!({"pane": 7, "text": "y"}),
+        )
+        .unwrap();
+        assert_eq!((typed.role, typed.typed), (Role::Operator, true));
+        assert!(ask(&mut guard, &ci, "pane.type", json!({"text": "y"})).is_err());
+        assert!(
+            ask(
+                &mut guard,
+                &ci,
+                "pane.keys",
+                json!({"pane": 8, "keys": ["Enter"]})
+            )
+            .is_err()
+        );
+        // Anything else an operator may: as a viewer.
+        assert_eq!(
+            ask(&mut guard, &ci, "command.run", json!({"line": "exec sh"}))
+                .unwrap()
+                .role,
+            Role::Viewer
+        );
+        assert_eq!(
+            ask(&mut guard, &ci, "pane.list", json!({})).unwrap().role,
+            Role::Viewer
+        );
+
+        // Typing has a rate of its own (ten bytes a second here).
+        assert!(
+            ask(
+                &mut guard,
+                &ci,
+                "pane.type",
+                json!({"pane": 7, "text": "x".repeat(400)})
+            )
+            .unwrap_err()
+            .starts_with("typing too fast")
+        );
+        // A closed pane is no one's.
+        guard.closed(7);
+        assert!(
+            ask(
+                &mut guard,
+                &ci,
+                "pane.type",
+                json!({"pane": 7, "text": "y"})
+            )
+            .is_err()
+        );
+
+        // An operator in "build" only is a viewer in "main".
+        assert_eq!(
+            ask(&mut guard, &elsewhere, "pane.type", json!({"text": "y"}))
+                .unwrap()
+                .role,
+            Role::Viewer
+        );
+        let mut build = Guard::new(&config, "build");
+        assert_eq!(
+            build
+                .check(
+                    &elsewhere,
+                    &call("pane.type", 1),
+                    &json!({"text": "y"}),
+                    NOW
+                )
+                .unwrap()
+                .role,
+            Role::Operator
+        );
+    }
+
+    #[test]
+    fn a_peer_of_role_none_connects_but_calls_nothing() {
+        let hub = Keypair::generate_ed25519().public().to_peer_id();
+        let config =
+            Config::parse(&format!("[peer.hub]\nid = \"{hub}\"\nrole = \"none\"\n")).unwrap();
+        let mut guard = Guard::new(&config, "main");
+        assert!(
+            check(&mut guard, &hub, &request(1, NOW), NOW)
+                .unwrap_err()
+                .contains("no calls")
+        );
+        assert_eq!(guard.name(&hub), Some("hub"));
+    }
+
+    #[test]
+    fn a_reload_keeps_what_it_knew_of_peers_that_stay() {
+        let (mut guard, viewer, operator) = guard();
+        guard.opened(&operator, 4);
+        check(&mut guard, &viewer, &request(1, NOW), NOW).unwrap();
+        // The operator gone, the viewer kept: its request still seen.
+        let config = Config::parse(&format!("[peer.dash]\nid = \"{viewer}\"\n")).unwrap();
+        guard.reload(&config);
+        assert!(
+            check(&mut guard, &viewer, &request(1, NOW), NOW)
+                .unwrap_err()
+                .starts_with("replayed")
+        );
+        assert_eq!(
+            check(&mut guard, &operator, &request(2, NOW), NOW).unwrap_err(),
+            "not allowed"
+        );
+    }
+}

@@ -54,7 +54,8 @@ pub struct Kube {
     pub container: Option<String>,
 }
 
-/// A machine: one of `ssh`, `kube`, `docker` says how it is reached.
+/// A machine: one of `ssh`, `kube`, `docker`, `mesh` says how it is
+/// reached.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Node {
@@ -67,6 +68,9 @@ pub struct Node {
     /// The container it is, by name.
     #[serde(default)]
     pub docker: Option<String>,
+    /// The mesh peer it is, by its name in mesh.toml (`imux-mesh run`).
+    #[serde(default)]
+    pub mesh: Option<String>,
     /// Its tags.
     #[serde(default)]
     pub tags: Vec<String>,
@@ -91,6 +95,8 @@ impl Node {
             ("kube", at)
         } else if let Some(docker) = &self.docker {
             ("docker", docker.clone())
+        } else if let Some(peer) = &self.mesh {
+            ("mesh", peer.clone())
         } else {
             ("ssh", self.ssh.clone().unwrap_or_default())
         }
@@ -205,11 +211,14 @@ impl Fleet {
                 node.ssh.as_ref().is_some_and(|ssh| !ssh.trim().is_empty()),
                 node.kube.is_some(),
                 node.docker.is_some(),
+                node.mesh
+                    .as_ref()
+                    .is_some_and(|peer| !peer.trim().is_empty()),
             ];
             match ways.iter().filter(|&&way| way).count() {
-                0 => return Err(format!("node {name}: no ssh, kube or docker")),
+                0 => return Err(format!("node {name}: no ssh, kube, docker or mesh")),
                 1 => {}
-                _ => return Err(format!("node {name}: one of ssh, kube, docker")),
+                _ => return Err(format!("node {name}: one of ssh, kube, docker, mesh")),
             }
         }
         Ok(fleet)
@@ -396,6 +405,17 @@ impl Fleet {
             let mut words = vec!["docker".to_owned(), "exec".to_owned(), interactive];
             words.extend(node.options.iter().cloned());
             words.push(container.clone());
+            words.extend(shell_line());
+            return Ok(words);
+        }
+        if let Some(peer) = &node.mesh {
+            // A pane of its own on that node's session, over the mesh.
+            let mut words = vec!["imux-mesh".to_owned(), "run".to_owned()];
+            if tty {
+                words.push("--tty".to_owned());
+            }
+            words.extend(node.options.iter().cloned());
+            words.extend([peer.clone(), "--".to_owned()]);
             words.extend(shell_line());
             return Ok(words);
         }
@@ -639,6 +659,28 @@ mod tests {
         assert!(
             Fleet::read("[node.x]\nssh = \"a\"\ndocker = \"b\"").is_err(),
             "one way"
+        );
+        let mesh = Fleet::read("[node.far]\nmesh = \"laptop\"");
+        let Ok(mesh) = mesh else {
+            panic!("{mesh:?}");
+        };
+        assert_eq!(mesh.nodes["far"].via(), ("mesh", "laptop".to_owned()));
+        assert_eq!(
+            mesh.reach("far", Some("uptime"), false),
+            Ok(words(&[
+                "imux-mesh",
+                "run",
+                "laptop",
+                "--",
+                "sh",
+                "-c",
+                "uptime"
+            ]))
+        );
+        assert_eq!(
+            mesh.reach("far", None, true)
+                .map(|words| words[..4].to_vec()),
+            Ok(words(&["imux-mesh", "run", "--tty", "laptop"]))
         );
         assert!(
             Fleet::read("[node.x]\nhost = \"a\"").is_err(),

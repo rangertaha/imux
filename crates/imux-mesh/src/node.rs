@@ -1,0 +1,1282 @@
+//! A node: the swarm (QUIC, and TCP with Noise and Yamux), the allow
+//! list that closes a stranger's connection before it says anything,
+//! the guard each request passes, and the session's methods called for
+//! the peers it lets through.
+
+use std::collections::{HashMap, HashSet};
+use std::fs::File;
+use std::io::Write as _;
+use std::path::{Path, PathBuf};
+use std::process::Stdio;
+use std::time::{Duration, Instant};
+
+use futures::StreamExt as _;
+use futures::stream::FuturesUnordered;
+use imux_kernel::Role;
+use libp2p::Transport as _;
+use libp2p::identity::Keypair;
+use libp2p::multiaddr::Protocol;
+use libp2p::pnet::PnetConfig;
+use libp2p::request_response::{self, OutboundRequestId, ProtocolSupport, ResponseChannel};
+use libp2p::swarm::behaviour::toggle::Toggle;
+use libp2p::swarm::{NetworkBehaviour, SwarmEvent};
+use libp2p::{
+    Multiaddr, PeerId, StreamProtocol, Swarm, allow_block_list, connection_limits, dcutr,
+    gossipsub, identify, kad, mdns, noise, relay, tcp, yamux,
+};
+use serde_json::{Value, json};
+use tokio::sync::{mpsc, oneshot};
+
+use crate::config::Config;
+use crate::guard::Guard;
+use crate::wire::{self, Codec, Request, Response};
+
+/// An answer: the method's, or why there is none.
+pub type Answer = Result<Value, String>;
+
+/// What the node is asked, from the session it runs in.
+#[derive(Debug)]
+pub enum Ask {
+    /// Call `method` on node `node` (a peer's name or ID).
+    Call {
+        /// The node.
+        node: String,
+        /// The method.
+        method: String,
+        /// Its parameters.
+        params: Value,
+        /// The role to call with there, at most this node's own there.
+        role: Option<Role>,
+        /// Where the answer goes.
+        reply: oneshot::Sender<Answer>,
+    },
+    /// Send a request as it is (tests: a hostile peer's).
+    #[doc(hidden)]
+    Raw {
+        /// The node.
+        node: String,
+        /// The request.
+        request: Request,
+        /// Where the answer goes.
+        reply: oneshot::Sender<Answer>,
+    },
+    /// Open stream `kind` (`output`, `events`, `input`) of pane `pane`
+    /// (the focused one, when none) on node `node`.
+    Open {
+        /// The node.
+        node: String,
+        /// The stream.
+        kind: String,
+        /// The pane.
+        pane: Option<u64>,
+        /// Where the stream goes, open, or why not.
+        reply: oneshot::Sender<Result<libp2p::Stream, String>>,
+    },
+    /// Pane `pane` closed: no peer's any longer.
+    Closed {
+        /// The pane.
+        pane: u64,
+    },
+    /// Publish `data` on the mesh's topic `topic`, signed by this node.
+    Publish {
+        /// The topic.
+        topic: String,
+        /// What it says.
+        data: Value,
+        /// Whether it went out, or why not.
+        reply: oneshot::Sender<Result<(), String>>,
+    },
+    /// Revoke peer `peer` (a name or ID) here, for good, and tell the
+    /// mesh (`revoke`).
+    Revoke {
+        /// The peer.
+        peer: String,
+        /// Why, for the audit trail.
+        why: String,
+        /// Whether it was told to the mesh, or why not.
+        reply: oneshot::Sender<Result<Value, String>>,
+    },
+    /// Take `config` as the configuration from now: peers, their roles,
+    /// topics (listening, relays, mDNS and pnet need a restart).
+    Reload {
+        /// The configuration.
+        config: Box<Config>,
+        /// What changed.
+        reply: oneshot::Sender<Value>,
+    },
+    /// The peers, and which are connected.
+    Peers {
+        /// Where the answer goes.
+        reply: oneshot::Sender<Value>,
+    },
+}
+
+/// What the node asks of the session it runs in.
+#[derive(Debug)]
+pub enum Local {
+    /// Call `method` with `role`, for a peer.
+    Call {
+        /// The method.
+        method: String,
+        /// Its parameters.
+        params: Value,
+        /// The peer's role.
+        role: Role,
+        /// Where the answer goes.
+        reply: oneshot::Sender<Answer>,
+    },
+    /// A request answered, for the audit trail (`mesh.audit`).
+    Audited(Value),
+    /// A peer typed into a pane: shown, so a person watching sees who.
+    Typed {
+        /// The peer's name.
+        peer: String,
+        /// The pane.
+        pane: Value,
+    },
+    /// An event from the mesh, its author allowed to publish it here:
+    /// `{from, id, data}`.
+    Event {
+        /// The mesh topic.
+        topic: String,
+        /// Who published it, and what it says.
+        data: Value,
+    },
+}
+
+/// The audit log: a JSON line for each request answered (who, what
+/// method, what pane, how it went; never what was typed or read).
+#[derive(Debug)]
+pub struct Audit {
+    file: Option<File>,
+}
+
+impl Audit {
+    /// The log at `path`, appended to (made only its owner may read);
+    /// none, nothing is written.
+    pub fn open(path: Option<&Path>) -> Result<Self, String> {
+        let Some(path) = path else {
+            return Ok(Self { file: None });
+        };
+        if let Some(dir) = path.parent() {
+            std::fs::create_dir_all(dir).map_err(|err| format!("{}: {err}", dir.display()))?;
+        }
+        let mut options = std::fs::OpenOptions::new();
+        options.append(true).create(true);
+        #[cfg(unix)]
+        std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+        let file = options
+            .open(path)
+            .map_err(|err| format!("{}: {err}", path.display()))?;
+        Ok(Self { file: Some(file) })
+    }
+
+    fn write(&mut self, entry: &Value) {
+        if let Some(file) = &mut self.file {
+            // The log is not worth stopping for: a full disk shows here.
+            if let Err(err) = writeln!(file, "{entry}") {
+                eprintln!("imux-mesh: the audit log: {err}");
+            }
+        }
+    }
+}
+
+#[derive(NetworkBehaviour)]
+struct Behaviour {
+    /// Peers not on the allow list: their connections closed at once.
+    allowed: allow_block_list::Behaviour<allow_block_list::AllowedPeers>,
+    limits: connection_limits::Behaviour,
+    calls: request_response::Behaviour<Codec>,
+    streams: libp2p_stream::Behaviour,
+    /// Its listen addresses, told to peers (and theirs heard), for
+    /// Kademlia.
+    identify: identify::Behaviour,
+    /// Peers found by ID through the bootstrap nodes.
+    kad: kad::Behaviour<kad::store::MemoryStore>,
+    /// Reached through relays, when behind NAT.
+    relay_client: relay::client::Behaviour,
+    /// A connection through a relay made direct, when it can be.
+    dcutr: dcutr::Behaviour,
+    /// Serving as a relay (`relay = true`), for allowed peers only.
+    relay: Toggle<relay::Behaviour>,
+    /// Allowed peers found on the LAN (`mdns = true`).
+    mdns: Toggle<mdns::tokio::Behaviour>,
+    /// Events across the mesh, each signed by its author.
+    events: gossipsub::Behaviour,
+}
+
+/// The gossipsub topic of mesh topic `topic`.
+fn gossip_topic(topic: &str) -> gossipsub::IdentTopic {
+    gossipsub::IdentTopic::new(format!("imux/{topic}"))
+}
+
+/// The largest event: a message, not a file.
+const MOST_EVENT: usize = 64 * 1024;
+
+/// A relay's limits for a circuit: long and large enough for a pane's
+/// stream (libp2p's defaults, two minutes and 128 KiB, are for hole
+/// punching only).
+fn relay_config() -> relay::Config {
+    relay::Config {
+        max_circuit_duration: Duration::from_hours(1),
+        max_circuit_bytes: 1 << 30,
+        ..relay::Config::default()
+    }
+}
+
+/// What waits for a peer to be found.
+type Pending = Box<dyn FnOnce(&mut Node) + Send>;
+
+/// The mesh's own Kademlia: not the public one.
+const KAD: StreamProtocol = StreamProtocol::new("/imux/mesh/kad/1.0.0");
+
+/// The session a node is part of.
+#[derive(Debug, Clone, Default)]
+pub struct Here {
+    /// Its name.
+    pub session: String,
+    /// The imux program its panes' streams are read and written with:
+    /// none, peers' streams are refused.
+    pub imux: Option<PathBuf>,
+    /// Where revocations are kept (`revoked`, a peer ID a line): none,
+    /// only until it stops.
+    pub state: Option<PathBuf>,
+}
+
+/// A stream a peer asked for, its header read.
+type StreamAsked = (PeerId, Request, libp2p::Stream);
+
+/// The node's swarm: QUIC and TCP, or TCP alone behind a private
+/// network's key; relays reached either way.
+fn swarm(config: &Config, key: Keypair) -> Result<Swarm<Behaviour>, String> {
+    let (serve, mdns) = (config.relay, config.mdns);
+    let behaviour = move |key: &Keypair, relay_client| behaviour(key, relay_client, serve, mdns);
+    let idle =
+        |swarm: libp2p::swarm::Config| swarm.with_idle_connection_timeout(Duration::from_secs(60));
+    let swarm = match config.pnet {
+        None => libp2p::SwarmBuilder::with_existing_identity(key)
+            .with_tokio()
+            .with_tcp(
+                tcp::Config::default(),
+                noise::Config::new,
+                yamux::Config::default,
+            )
+            .map_err(|err| format!("tcp: {err}"))?
+            .with_quic()
+            .with_relay_client(noise::Config::new, yamux::Config::default)
+            .map_err(|err| format!("relays: {err}"))?
+            .with_behaviour(behaviour)
+            .map_err(|err| format!("the swarm: {err}"))?
+            .with_swarm_config(idle)
+            .build(),
+        // A private network: TCP, each connection first proving the
+        // shared key (QUIC cannot carry it).
+        Some(psk) => libp2p::SwarmBuilder::with_existing_identity(key)
+            .with_tokio()
+            .with_other_transport(move |key| {
+                let noise = noise::Config::new(key)?;
+                Ok::<_, Box<dyn std::error::Error + Send + Sync>>(
+                    tcp::tokio::Transport::new(tcp::Config::default())
+                        .and_then(move |socket, _| PnetConfig::new(psk).handshake(socket))
+                        .upgrade(libp2p::core::upgrade::Version::V1)
+                        .authenticate(noise)
+                        .multiplex(yamux::Config::default())
+                        .timeout(Duration::from_secs(20)),
+                )
+            })
+            .map_err(|err| format!("pnet: {err}"))?
+            .with_relay_client(noise::Config::new, yamux::Config::default)
+            .map_err(|err| format!("relays: {err}"))?
+            .with_behaviour(behaviour)
+            .map_err(|err| format!("the swarm: {err}"))?
+            .with_swarm_config(idle)
+            .build(),
+    };
+    Ok(swarm)
+}
+
+/// The node's behaviours: `serve`, a relay too; `mdns`, peers found on
+/// the LAN.
+fn behaviour(
+    key: &Keypair,
+    relay_client: relay::client::Behaviour,
+    serve: bool,
+    mdns: bool,
+) -> Result<Behaviour, Box<dyn std::error::Error + Send + Sync>> {
+    let id = key.public().to_peer_id();
+    let mdns = if mdns {
+        Some(mdns::tokio::Behaviour::new(mdns::Config::default(), id)?)
+    } else {
+        None
+    };
+    Ok(Behaviour {
+        relay_client,
+        dcutr: dcutr::Behaviour::new(id),
+        relay: Toggle::from(serve.then(|| relay::Behaviour::new(id, relay_config()))),
+        mdns: Toggle::from(mdns),
+        identify: identify::Behaviour::new(identify::Config::new(
+            "/imux/mesh/0".to_owned(),
+            key.public(),
+        )),
+        kad: kad::Behaviour::with_config(
+            key.public().to_peer_id(),
+            kad::store::MemoryStore::new(key.public().to_peer_id()),
+            kad::Config::new(KAD),
+        ),
+        allowed: allow_block_list::Behaviour::default(),
+        limits: connection_limits::Behaviour::new(
+            connection_limits::ConnectionLimits::default()
+                .with_max_pending_incoming(Some(32))
+                .with_max_established(Some(512))
+                .with_max_established_per_peer(Some(4)),
+        ),
+        calls: request_response::Behaviour::with_codec(
+            Codec,
+            [(wire::PROTOCOL, ProtocolSupport::Full)],
+            request_response::Config::default()
+                .with_request_timeout(Duration::from_secs(30))
+                .with_max_concurrent_streams(64),
+        ),
+        streams: libp2p_stream::Behaviour::new(),
+        events: gossipsub::Behaviour::new(
+            // Signed by its author, checked strictly; each one judged
+            // here before it is passed on.
+            gossipsub::MessageAuthenticity::Signed(key.clone()),
+            gossipsub::ConfigBuilder::default()
+                .validation_mode(gossipsub::ValidationMode::Strict)
+                .validate_messages()
+                .max_transmit_size(MOST_EVENT)
+                .build()?,
+        )?,
+    })
+}
+
+/// Milliseconds since the Unix epoch.
+#[must_use]
+pub fn now_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |since| {
+            u64::try_from(since.as_millis()).unwrap_or(u64::MAX)
+        })
+}
+
+/// A request for `method`: a fresh ID, made now.
+#[must_use]
+pub fn request(method: &str, params: &Value, role: Option<Role>) -> Request {
+    Request {
+        id: rand::random::<[u8; 16]>().to_vec(),
+        at_ms: now_ms(),
+        method: method.to_owned(),
+        params: params.to_string(),
+        role: role.map(|role| role.name().to_owned()).unwrap_or_default(),
+    }
+}
+
+/// A peer's request let through, as the session answers it.
+struct Asked {
+    peer: PeerId,
+    name: String,
+    method: String,
+    typed: bool,
+    entry: Value,
+}
+
+/// An answer being made by the session, for a peer.
+type Answering =
+    std::pin::Pin<Box<dyn Future<Output = (Answer, ResponseChannel<Response>, Asked)> + Send>>;
+
+/// A node, running.
+pub struct Node {
+    swarm: Swarm<Behaviour>,
+    config: Config,
+    guard: Guard,
+    local: mpsc::Sender<Local>,
+    audit: Audit,
+    waiting: HashMap<OutboundRequestId, oneshot::Sender<Answer>>,
+    answering: FuturesUnordered<Answering>,
+    here: Here,
+    control: libp2p_stream::Control,
+    headers: (mpsc::Sender<StreamAsked>, mpsc::Receiver<StreamAsked>),
+    /// Lookups under way, by the peer looked for.
+    lookups: HashMap<kad::QueryId, PeerId>,
+    /// What waits for a peer to be found.
+    queued: HashMap<PeerId, Vec<Pending>>,
+    /// Peers revoked: never allowed again, whatever mesh.toml says.
+    revoked: HashSet<PeerId>,
+}
+
+/// What [`Node::start`] gives: where to ask it, where it listens.
+#[derive(Debug)]
+pub struct Started {
+    /// Where to ask it.
+    pub asks: mpsc::Sender<Ask>,
+    /// Its peer ID.
+    pub id: PeerId,
+    /// Where it listens.
+    pub listening: Vec<Multiaddr>,
+}
+
+impl Node {
+    /// Starts a node of `config` with `key`, for the session `here`, on the current Tokio
+    /// runtime: it runs until every [`Started::asks`] is dropped. The
+    /// session's methods are asked of `local`.
+    pub async fn start(
+        config: Config,
+        key: Keypair,
+        here: Here,
+        local: mpsc::Sender<Local>,
+        audit: Audit,
+    ) -> Result<Started, String> {
+        let revoked = load_revoked(here.state.as_deref());
+        let config = without(config, &revoked);
+        let mut swarm = swarm(&config, key)?;
+        for peer in config.peers.values() {
+            swarm.behaviour_mut().allowed.allow_peer(peer.id);
+            for addr in &peer.addrs {
+                swarm.add_peer_address(peer.id, addr.clone());
+            }
+        }
+        for (id, addr) in &config.bootstrap {
+            // It may connect (to find peers through); it calls nothing
+            // unless it is a peer with a role.
+            swarm.behaviour_mut().allowed.allow_peer(*id);
+            swarm.behaviour_mut().kad.add_address(id, addr.clone());
+            swarm.add_peer_address(*id, addr.clone());
+        }
+        for addr in &config.listen {
+            swarm
+                .listen_on(addr.clone())
+                .map_err(|err| format!("listen {addr}: {err}"))?;
+        }
+        for (id, addr) in &config.relays {
+            // Reachable through it: a reservation, kept up.
+            swarm.behaviour_mut().allowed.allow_peer(*id);
+            swarm.add_peer_address(*id, addr.clone());
+            swarm
+                .listen_on(addr.clone().with(Protocol::P2pCircuit))
+                .map_err(|err| format!("relay {addr}: {err}"))?;
+        }
+        if !config.listen.is_empty() {
+            // It answers others' lookups, as it is reachable.
+            swarm.behaviour_mut().kad.set_mode(Some(kad::Mode::Server));
+        }
+        for topic in config
+            .subscribe
+            .iter()
+            .map(String::as_str)
+            .chain(["revoke"])
+        {
+            swarm
+                .behaviour_mut()
+                .events
+                .subscribe(&gossip_topic(topic))
+                .map_err(|err| format!("subscribe {topic}: {err}"))?;
+        }
+        if !config.bootstrap.is_empty() {
+            // Known to the bootstrap nodes, so others find it.
+            let _ = swarm.behaviour_mut().kad.bootstrap();
+        }
+        // Where it listens (a port of 0 is chosen now): known before
+        // anyone is told.
+        let mut listening = Vec::new();
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        while listening.len() < config.listen.len() {
+            match tokio::time::timeout_at(deadline, swarm.select_next_some()).await {
+                Ok(SwarmEvent::NewListenAddr { address, .. }) => listening.push(address),
+                Ok(SwarmEvent::ListenerError { error, .. }) => return Err(error.to_string()),
+                Ok(_) => {}
+                Err(_) => return Err("no address to listen on came up".to_owned()),
+            }
+        }
+        if config.relay {
+            // A relay tells its clients where it is: where it listens.
+            for addr in &listening {
+                swarm.add_external_address(addr.clone());
+            }
+        }
+        let id = *swarm.local_peer_id();
+        let (asks, asked) = mpsc::channel(256);
+        let mut control = swarm.behaviour().streams.new_control();
+        let incoming = control
+            .accept(wire::STREAM)
+            .map_err(|err| format!("streams: {err}"))?;
+        let node = Self {
+            swarm,
+            guard: Guard::new(&config, &here.session),
+            here,
+            control,
+            headers: mpsc::channel(64),
+            lookups: HashMap::new(),
+            revoked,
+            queued: HashMap::new(),
+            config,
+            local,
+            audit,
+            waiting: HashMap::new(),
+            answering: FuturesUnordered::new(),
+        };
+        tokio::spawn(node.run(asked, incoming));
+        Ok(Started {
+            asks,
+            id,
+            listening,
+        })
+    }
+
+    async fn run(
+        mut self,
+        mut asked: mpsc::Receiver<Ask>,
+        mut incoming: libp2p_stream::IncomingStreams,
+    ) {
+        loop {
+            tokio::select! {
+                Some((peer, mut stream)) = incoming.next() => {
+                    // Its header, read aside: a peer slow to say it
+                    // holds up nothing else, and is dropped.
+                    let headers = self.headers.0.clone();
+                    tokio::spawn(async move {
+                        let header = tokio::time::timeout(
+                            Duration::from_secs(10),
+                            wire::receive::<_, Request>(&mut stream, wire::MOST_REQUEST),
+                        );
+                        if let Ok(Ok(request)) = header.await {
+                            let _ = headers.send((peer, request, stream)).await;
+                        }
+                    });
+                }
+                Some((peer, request, stream)) = self.headers.1.recv() => {
+                    self.stream_asked(peer, &request, stream);
+                }
+                event = self.swarm.select_next_some() => self.event(event),
+                ask = asked.recv() => match ask {
+                    Some(ask) => self.ask(ask),
+                    None => return,
+                },
+                Some((answer, channel, asked)) = self.answering.next(),
+                    if !self.answering.is_empty() =>
+                {
+                    self.answered(answer, channel, asked);
+                }
+            }
+        }
+    }
+
+    /// The session answered a peer's request: kept, audited, sent.
+    fn answered(&mut self, answer: Answer, channel: ResponseChannel<Response>, mut asked: Asked) {
+        let response = match answer {
+            Ok(value) => {
+                asked.entry["status"] = "ok".into();
+                let pane = value.get("pane").cloned().unwrap_or(Value::Null);
+                if matches!(asked.method.as_str(), "pane.open" | "pane.popup")
+                    && let Some(pane) = pane.as_u64()
+                {
+                    self.guard.opened(&asked.peer, pane);
+                }
+                if asked.typed {
+                    let _ = self.local.try_send(Local::Typed {
+                        peer: asked.name,
+                        pane,
+                    });
+                }
+                Response {
+                    ok: true,
+                    result: value.to_string(),
+                }
+            }
+            Err(why) => {
+                asked.entry["status"] = format!("failed: {why}").into();
+                Response {
+                    ok: false,
+                    result: why,
+                }
+            }
+        };
+        self.audited(asked.entry);
+        // The peer gone: its answer has nowhere to go.
+        let _ = self
+            .swarm
+            .behaviour_mut()
+            .calls
+            .send_response(channel, response);
+    }
+
+    fn audited(&mut self, entry: Value) {
+        self.audit.write(&entry);
+        let _ = self.local.try_send(Local::Audited(entry));
+    }
+
+    fn ask(&mut self, ask: Ask) {
+        match ask {
+            Ask::Call {
+                node,
+                method,
+                params,
+                role,
+                reply,
+            } => self.send(&node, request(&method, &params, role), reply),
+            Ask::Raw {
+                node,
+                request,
+                reply,
+            } => self.send(&node, request, reply),
+            Ask::Closed { pane } => self.guard.closed(pane),
+            Ask::Open {
+                node,
+                kind,
+                pane,
+                reply,
+            } => {
+                let Some((_, peer)) = self.config.peer(&node) else {
+                    let _ = reply.send(Err(format!("{node}: no such peer in mesh.toml")));
+                    return;
+                };
+                let (peer, mut control) = (peer.id, self.control.clone());
+                let header = request(&kind, &json!({ "pane": pane }), None);
+                self.reach(
+                    peer,
+                    Box::new(move |_: &mut Self| {
+                        tokio::spawn(async move {
+                            let opened = async {
+                                let mut stream = control
+                                    .open_stream(peer, wire::STREAM)
+                                    .await
+                                    .map_err(|err| format!("{node}: {err}"))?;
+                                wire::send(&mut stream, &header)
+                                    .await
+                                    .map_err(|err| format!("{node}: {err}"))?;
+                                let answer: Response =
+                                    wire::receive(&mut stream, wire::MOST_REQUEST)
+                                        .await
+                                        .map_err(|err| format!("{node}: {err}"))?;
+                                if answer.ok {
+                                    Ok(stream)
+                                } else {
+                                    Err(answer.result)
+                                }
+                            };
+                            let _ = reply.send(opened.await);
+                        });
+                    }),
+                );
+            }
+            Ask::Publish { topic, data, reply } => {
+                let _ = reply.send(self.publish(&topic, &data));
+            }
+            Ask::Revoke { peer, why, reply } => {
+                let Some(id) = self
+                    .config
+                    .peer(&peer)
+                    .map(|(_, known)| known.id)
+                    .or_else(|| peer.parse().ok())
+                else {
+                    let _ = reply.send(Err(format!("{peer}: no such peer")));
+                    return;
+                };
+                self.revoke(id, &format!("revoked here: {why}"));
+                // Told to the mesh: each node that lets this one publish
+                // `revoke` revokes it too.
+                let told = self.publish("revoke", &json!({ "id": id.to_string(), "why": why }));
+                let _ = reply.send(Ok(json!({
+                    "revoked": id.to_string(),
+                    "told": told.is_ok(),
+                    "why_not": told.err(),
+                })));
+            }
+            Ask::Reload { config, reply } => {
+                let _ = reply.send(self.reload(*config));
+            }
+            Ask::Peers { reply } => {
+                let peers: Vec<Value> = self
+                    .config
+                    .peers
+                    .iter()
+                    .map(|(name, peer)| {
+                        json!({
+                            "peer": name,
+                            "id": peer.id.to_string(),
+                            "role": peer.role.map_or("none", Role::name),
+                            "tags": peer.tags,
+                            "addrs": peer.addrs.iter().map(ToString::to_string).collect::<Vec<_>>(),
+                            "connected": self.swarm.is_connected(&peer.id),
+                        })
+                    })
+                    .collect();
+                let _ = reply.send(json!({
+                    "id": self.swarm.local_peer_id().to_string(),
+                    "listening": self.swarm.listeners().map(ToString::to_string).collect::<Vec<_>>(),
+                    "peers": peers,
+                }));
+            }
+        }
+    }
+
+    /// Sends `request` to `node`, its answer to `reply`.
+    fn send(&mut self, node: &str, request: Request, reply: oneshot::Sender<Answer>) {
+        let Some((_, peer)) = self.config.peer(node) else {
+            let _ = reply.send(Err(format!("{node}: no such peer in mesh.toml")));
+            return;
+        };
+        let peer = peer.id;
+        self.reach(
+            peer,
+            Box::new(move |node: &mut Self| {
+                let id = node
+                    .swarm
+                    .behaviour_mut()
+                    .calls
+                    .send_request(&peer, request);
+                node.waiting.insert(id, reply);
+            }),
+        );
+    }
+
+    /// Does `then` once `peer` can be dialled: at once when it is
+    /// connected, has an address in mesh.toml, or there is no one to ask;
+    /// else after looking it up through the bootstrap nodes.
+    fn reach(&mut self, peer: PeerId, then: Pending) {
+        let known = self.swarm.is_connected(&peer)
+            || self.config.bootstrap.is_empty()
+            || self
+                .config
+                .peers
+                .values()
+                .any(|known| known.id == peer && !known.addrs.is_empty());
+        if known {
+            then(self);
+            return;
+        }
+        let queue = self.queued.entry(peer).or_default();
+        queue.push(then);
+        if queue.len() == 1 {
+            let query = self.swarm.behaviour_mut().kad.get_closest_peers(peer);
+            self.lookups.insert(query, peer);
+        }
+    }
+
+    /// A lookup ended (or found its peer): its addresses kept, what
+    /// waited for it done (failing to dial, when it was not found).
+    fn found(&mut self, query: kad::QueryId, result: kad::GetClosestPeersResult, last: bool) {
+        let Some(&peer) = self.lookups.get(&query) else {
+            return;
+        };
+        let peers = match result {
+            Ok(ok) => ok.peers,
+            Err(kad::GetClosestPeersError::Timeout { peers, .. }) => peers,
+        };
+        let addrs: Vec<Multiaddr> = peers
+            .into_iter()
+            .filter(|info| info.peer_id == peer)
+            .flat_map(|info| info.addrs)
+            .collect();
+        if addrs.is_empty() && !last {
+            return;
+        }
+        self.lookups.remove(&query);
+        for addr in addrs {
+            self.swarm.add_peer_address(peer, addr);
+        }
+        for then in self.queued.remove(&peer).unwrap_or_default() {
+            then(self);
+        }
+    }
+
+    fn event(&mut self, event: SwarmEvent<BehaviourEvent>) {
+        let event = match event {
+            SwarmEvent::Behaviour(BehaviourEvent::Calls(event)) => event,
+            SwarmEvent::Behaviour(BehaviourEvent::Identify(identify::Event::Received {
+                peer_id,
+                info,
+                ..
+            })) => {
+                for addr in info.listen_addrs {
+                    self.swarm.behaviour_mut().kad.add_address(&peer_id, addr);
+                }
+                return;
+            }
+            SwarmEvent::Behaviour(BehaviourEvent::Events(gossipsub::Event::Message {
+                propagation_source,
+                message_id,
+                message,
+            })) => {
+                self.heard(&propagation_source, &message_id, &message);
+                return;
+            }
+            SwarmEvent::Behaviour(BehaviourEvent::Mdns(mdns::Event::Discovered(found))) => {
+                // Only peers it allows: the LAN's others are no one.
+                for (peer, addr) in found {
+                    if self.config.peers.values().any(|known| known.id == peer) {
+                        self.swarm.add_peer_address(peer, addr.clone());
+                        self.swarm.behaviour_mut().kad.add_address(&peer, addr);
+                    }
+                }
+                return;
+            }
+            SwarmEvent::Behaviour(BehaviourEvent::Kad(kad::Event::OutboundQueryProgressed {
+                id,
+                result: kad::QueryResult::GetClosestPeers(result),
+                step,
+                ..
+            })) => {
+                self.found(id, result, step.last);
+                return;
+            }
+            _ => return,
+        };
+        match event {
+            request_response::Event::Message {
+                peer,
+                message:
+                    request_response::Message::Request {
+                        request, channel, ..
+                    },
+                ..
+            } => self.request(peer, &request, channel),
+            request_response::Event::Message {
+                message:
+                    request_response::Message::Response {
+                        request_id,
+                        response,
+                    },
+                ..
+            } => {
+                if let Some(reply) = self.waiting.remove(&request_id) {
+                    let answer = if response.ok {
+                        serde_json::from_str(&response.result)
+                            .map_err(|err| format!("the answer: {err}"))
+                    } else {
+                        Err(response.result)
+                    };
+                    let _ = reply.send(answer);
+                }
+            }
+            request_response::Event::OutboundFailure {
+                peer,
+                request_id,
+                error,
+                ..
+            } => {
+                if let Some(reply) = self.waiting.remove(&request_id) {
+                    let name = self.config.name_of(&peer).unwrap_or("the peer");
+                    let _ = reply.send(Err(format!("{name}: {error}")));
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Publishes `data` on mesh topic `topic`.
+    fn publish(&mut self, topic: &str, data: &Value) -> Result<(), String> {
+        let payload = json!({ "topic": topic, "data": data }).to_string();
+        self.swarm
+            .behaviour_mut()
+            .events
+            .publish(gossip_topic(topic), payload)
+            .map(|_| ())
+            .map_err(|err| format!("{topic}: {err}"))
+    }
+
+    /// An event heard: taken (and passed on) when its author, proved by
+    /// its signature, may publish its topic here; else dropped, counting
+    /// against the peer that sent it.
+    fn heard(&mut self, from: &PeerId, id: &gossipsub::MessageId, message: &gossipsub::Message) {
+        let author = message.source;
+        let name = author
+            .and_then(|author| self.config.name_of(&author).map(str::to_owned))
+            .unwrap_or_else(|| author.map_or_else(|| "?".to_owned(), |author| author.to_string()));
+        let payload: Value = serde_json::from_slice(&message.data).unwrap_or(Value::Null);
+        let topic = payload["topic"].as_str().unwrap_or_default().to_owned();
+        let judged = (|| {
+            let author = author.ok_or("unsigned")?;
+            if self.revoked.contains(&author) {
+                return Err("its author is revoked".to_owned());
+            }
+            if gossip_topic(&topic).hash() != message.topic {
+                return Err("its topic is not the one it was sent on".to_owned());
+            }
+            let peer = self
+                .config
+                .peers
+                .values()
+                .find(|peer| peer.id == author)
+                .ok_or("its author is not allowed here")?;
+            if !peer.may_publish(&topic) {
+                return Err(format!("its author may not publish {topic} here"));
+            }
+            Ok(author)
+        })();
+        let entry = json!({
+            "at_ms": now_ms(),
+            "peer": name,
+            "id": author.map(|author| author.to_string()),
+            "method": format!("event {topic}"),
+            "pane": null,
+            "status": judged.as_ref().map_or_else(|why| format!("refused: {why}"), |_| "ok".to_owned()),
+        });
+        self.audited(entry);
+        let acceptance = if judged.is_ok() {
+            gossipsub::MessageAcceptance::Accept
+        } else {
+            gossipsub::MessageAcceptance::Reject
+        };
+        self.swarm
+            .behaviour_mut()
+            .events
+            .report_message_validation_result(id, from, acceptance);
+        let Ok(author) = judged else {
+            return;
+        };
+        if topic == "revoke" {
+            if let Some(revoked) = payload["data"]["id"]
+                .as_str()
+                .and_then(|id| id.parse::<PeerId>().ok())
+                .filter(|revoked| revoked != self.swarm.local_peer_id())
+            {
+                let why = payload["data"]["why"].as_str().unwrap_or_default();
+                self.revoke(revoked, &format!("revoked by {name}: {why}"));
+            }
+            return;
+        }
+        let _ = self.local.try_send(Local::Event {
+            topic,
+            data: json!({ "from": name, "id": author.to_string(), "data": payload["data"] }),
+        });
+    }
+
+    /// Revokes `peer` here: never allowed again (kept in `revoked`),
+    /// disconnected now.
+    fn revoke(&mut self, peer: PeerId, why: &str) {
+        if self.revoked.insert(peer)
+            && let Some(dir) = &self.here.state
+        {
+            let kept = std::fs::create_dir_all(dir).and_then(|()| {
+                let mut file = std::fs::OpenOptions::new()
+                    .append(true)
+                    .create(true)
+                    .open(dir.join("revoked"))?;
+                writeln!(file, "{peer}")
+            });
+            if let Err(err) = kept {
+                eprintln!("imux-mesh: keeping a revocation: {err}");
+            }
+        }
+        let name = self.config.name_of(&peer).unwrap_or("?").to_owned();
+        self.config = without(std::mem::take(&mut self.config), &self.revoked);
+        self.guard.reload(&self.config);
+        self.swarm.behaviour_mut().allowed.disallow_peer(peer);
+        let _ = self.swarm.disconnect_peer_id(peer);
+        self.audited(json!({
+            "at_ms": now_ms(),
+            "peer": name,
+            "id": peer.to_string(),
+            "method": "revoke",
+            "pane": null,
+            "status": why,
+        }));
+    }
+
+    /// Takes `config` from now: peers no longer allowed disconnected, new
+    /// ones allowed, topics subscribed to and left.
+    fn reload(&mut self, config: Config) -> Value {
+        let config = without(config, &self.revoked);
+        let kept: HashSet<PeerId> = config
+            .peers
+            .values()
+            .map(|peer| peer.id)
+            .chain(config.bootstrap.iter().map(|(id, _)| *id))
+            .chain(config.relays.iter().map(|(id, _)| *id))
+            .collect();
+        let mut gone = Vec::new();
+        for peer in self.config.peers.values() {
+            if !kept.contains(&peer.id) {
+                gone.push(peer.id.to_string());
+                self.swarm.behaviour_mut().allowed.disallow_peer(peer.id);
+                let _ = self.swarm.disconnect_peer_id(peer.id);
+            }
+        }
+        for peer in config.peers.values() {
+            self.swarm.behaviour_mut().allowed.allow_peer(peer.id);
+            for addr in &peer.addrs {
+                self.swarm.add_peer_address(peer.id, addr.clone());
+            }
+        }
+        let events = &mut self.swarm.behaviour_mut().events;
+        for topic in &self.config.subscribe {
+            if !config.subscribe.contains(topic) {
+                events.unsubscribe(&gossip_topic(topic));
+            }
+        }
+        for topic in &config.subscribe {
+            let _ = events.subscribe(&gossip_topic(topic));
+        }
+        let restart = self.config.listen != config.listen
+            || self.config.relays != config.relays
+            || self.config.mdns != config.mdns
+            || self.config.relay != config.relay
+            || self.config.pnet != config.pnet;
+        self.config = config;
+        self.guard.reload(&self.config);
+        json!({
+            "peers": self.config.peers.len(),
+            "gone": gone,
+            "restart": restart.then_some("listen, relays, relay, mdns and pnet take effect at a restart"),
+        })
+    }
+
+    /// A peer asked for a pane's stream: checked as reading the pane
+    /// (`output`, `events`) or typing into it (`input`, an operator's,
+    /// at its typing rate), then piped to the session's.
+    fn stream_asked(&mut self, peer: PeerId, request: &Request, mut stream: libp2p::Stream) {
+        let params: Value = serde_json::from_str(&request.params).unwrap_or(Value::Null);
+        let pane = params.get("pane").and_then(Value::as_u64);
+        let mut entry = json!({
+            "at_ms": now_ms(),
+            "peer": self.guard.name(&peer).unwrap_or("?"),
+            "id": peer.to_string(),
+            "method": format!("stream {}", request.method),
+            "pane": pane,
+        });
+        let kind = request.method.clone();
+        let checked = match kind.as_str() {
+            "output" | "events" => Ok("pane.read"),
+            // Starting a gated pane's program is typing into it.
+            "input" | "gate" => Ok("pane.type"),
+            other => Err(format!(
+                "{other}: not a stream (output, events, input, gate)"
+            )),
+        }
+        .and_then(|method| {
+            let checked = Request {
+                method: method.to_owned(),
+                ..request.clone()
+            };
+            self.guard.check(&peer, &checked, &params, now_ms())
+        })
+        .and_then(|lets| {
+            if matches!(kind.as_str(), "input" | "gate") && lets.role < Role::Operator {
+                Err(format!("{kind} needs the operator role"))
+            } else {
+                Ok(lets)
+            }
+        })
+        .and_then(|lets| {
+            self.here
+                .imux
+                .clone()
+                .map(|imux| (lets, imux))
+                .ok_or_else(|| "streams are off on this node".to_owned())
+        });
+        match checked {
+            Err(why) => {
+                entry["status"] = format!("refused: {why}").into();
+                self.audited(entry);
+                tokio::spawn(async move {
+                    let _ = wire::send(
+                        &mut stream,
+                        &Response {
+                            ok: false,
+                            result: why,
+                        },
+                    )
+                    .await;
+                    let _ = futures::AsyncWriteExt::close(&mut stream).await;
+                });
+            }
+            Ok((lets, imux)) => {
+                entry["status"] = "ok".into();
+                entry["role"] = lets.role.name().into();
+                self.audited(entry);
+                if lets.typed {
+                    let _ = self.local.try_send(Local::Typed {
+                        peer: lets.peer,
+                        pane: pane.map_or(Value::Null, Value::from),
+                    });
+                }
+                let typing = self
+                    .config
+                    .peers
+                    .values()
+                    .find(|known| known.id == peer)
+                    .map_or(crate::config::TYPING, |known| known.typing);
+                let session = self.here.session.clone();
+                tokio::spawn(async move {
+                    if let Err(err) = pipe(&imux, &session, pane, &kind, typing, stream).await {
+                        eprintln!("imux-mesh: a peer's {kind} stream: {err}");
+                    }
+                });
+            }
+        }
+    }
+
+    /// A peer's request: checked, then made of the session.
+    fn request(&mut self, peer: PeerId, request: &Request, channel: ResponseChannel<Response>) {
+        let params: Value = if request.params.is_empty() {
+            json!({})
+        } else {
+            serde_json::from_str(&request.params).unwrap_or(Value::Null)
+        };
+        let mut entry = json!({
+            "at_ms": now_ms(),
+            "peer": self.guard.name(&peer).unwrap_or("?"),
+            "id": peer.to_string(),
+            "method": request.method,
+            "pane": params.get("pane").cloned().unwrap_or(Value::Null),
+        });
+        let lets = self.guard.check(&peer, request, &params, now_ms());
+        let lets = match lets {
+            Ok(lets) => lets,
+            Err(why) => {
+                entry["status"] = format!("refused: {why}").into();
+                self.audited(entry);
+                let _ = self.swarm.behaviour_mut().calls.send_response(
+                    channel,
+                    Response {
+                        ok: false,
+                        result: why,
+                    },
+                );
+                return;
+            }
+        };
+        entry["role"] = lets.role.name().into();
+        let (reply, answer) = oneshot::channel();
+        let sent = self.local.try_send(Local::Call {
+            method: request.method.clone(),
+            params,
+            role: lets.role,
+            reply,
+        });
+        let asked = Asked {
+            peer,
+            name: lets.peer,
+            method: request.method.clone(),
+            typed: lets.typed,
+            entry,
+        };
+        self.answering.push(Box::pin(async move {
+            let answer = match sent {
+                Ok(()) => answer
+                    .await
+                    .unwrap_or_else(|_| Err("the session is gone".to_owned())),
+                Err(_) => Err("busy: too many requests waiting".to_owned()),
+            };
+            (answer, channel, asked)
+        }));
+    }
+}
+
+/// Pipes pane `pane`'s stream `kind` of session `session` and a peer's
+/// `stream`, through `imux stream`: output and events to the peer; input
+/// from it, at `typing` bytes a second at most.
+async fn pipe(
+    imux: &Path,
+    session: &str,
+    pane: Option<u64>,
+    kind: &str,
+    typing: f64,
+    mut stream: libp2p::Stream,
+) -> Result<(), String> {
+    use futures::{AsyncReadExt as _, AsyncWriteExt as _};
+    use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+    let mut command = tokio::process::Command::new(imux);
+    command.args(["stream", "-t", session]);
+    if let Some(pane) = pane {
+        command.args(["-p", &pane.to_string()]);
+    }
+    let input = matches!(kind, "input" | "gate");
+    if input {
+        command.arg("--send");
+    }
+    command
+        .arg(kind)
+        .stdin(if input { Stdio::piped() } else { Stdio::null() })
+        .stdout(if input { Stdio::null() } else { Stdio::piped() })
+        .kill_on_drop(true);
+    let mut child = command
+        .spawn()
+        .map_err(|err| format!("{}: {err}", imux.display()))?;
+    wire::send(
+        &mut stream,
+        &Response {
+            ok: true,
+            result: "{}".to_owned(),
+        },
+    )
+    .await
+    .map_err(|err| err.to_string())?;
+    let mut buffer = vec![0; 16 * 1024];
+    if input {
+        let mut to = child.stdin.take().ok_or("no way into the stream")?;
+        // An allowance of bytes, refilled at `typing` a second, to sixteen
+        // seconds' worth.
+        let (most, mut allowance, mut at) = (typing * 16.0, typing * 16.0, Instant::now());
+        loop {
+            let read = stream
+                .read(&mut buffer)
+                .await
+                .map_err(|err| err.to_string())?;
+            if read == 0 {
+                break;
+            }
+            #[expect(clippy::cast_precision_loss, reason = "a length")]
+            let bytes = read as f64;
+            allowance = (allowance + at.elapsed().as_secs_f64() * typing).min(most);
+            at = Instant::now();
+            if allowance < bytes {
+                tokio::time::sleep(Duration::from_secs_f64((bytes - allowance) / typing)).await;
+                allowance = bytes;
+                at = Instant::now();
+            }
+            allowance -= bytes;
+            to.write_all(&buffer[..read])
+                .await
+                .map_err(|err| err.to_string())?;
+        }
+        drop(to);
+        let _ = child.wait().await;
+    } else {
+        let mut from = child.stdout.take().ok_or("no way out of the stream")?;
+        loop {
+            let read = from
+                .read(&mut buffer)
+                .await
+                .map_err(|err| err.to_string())?;
+            if read == 0 {
+                break;
+            }
+            // The peer gone: the pane's stream is let go.
+            stream
+                .write_all(&buffer[..read])
+                .await
+                .map_err(|err| err.to_string())?;
+        }
+        let _ = stream.close().await;
+    }
+    Ok(())
+}
+
+/// The peers revoked, kept in `dir`'s `revoked`.
+fn load_revoked(dir: Option<&Path>) -> HashSet<PeerId> {
+    dir.and_then(|dir| std::fs::read_to_string(dir.join("revoked")).ok())
+        .map(|text| {
+            text.lines()
+                .filter_map(|line| line.trim().parse().ok())
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// `config` without the peers `revoked`, as peers, bootstrap nodes or
+/// relays.
+fn without(mut config: Config, revoked: &HashSet<PeerId>) -> Config {
+    config.peers.retain(|_, peer| !revoked.contains(&peer.id));
+    config.bootstrap.retain(|(id, _)| !revoked.contains(id));
+    config.relays.retain(|(id, _)| !revoked.contains(id));
+    config
+}
+
+/// The audit log's usual place: `audit.log` in the mesh's state folder.
+#[must_use]
+pub fn audit_path() -> Option<PathBuf> {
+    crate::config::state_dir().map(|dir| dir.join("audit.log"))
+}

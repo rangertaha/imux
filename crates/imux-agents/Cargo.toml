@@ -18,7 +18,7 @@ serde_json.workspace = true
 clap.workspace = true
 imux-kernel.workspace = true
 # The fleet inventory: tasks and agents on other servers.
-imux-fleet = { path = "../imux-fleet" }
+imux-fleet.workspace = true
 # The agents' settings.
 toml = "1"
 

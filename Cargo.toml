@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/ctm-core", "crates/ctm", "crates/ctm-data", "crates/ctm-widgets", "crates/ctm-app", "crates/imux-kernel", "crates/imux", "crates/imux-dag", "crates/imux-agents", "crates/imux-fleet", "crates/imux-store", "crates/imux-search"]
+members = ["crates/ctm-core", "crates/ctm", "crates/ctm-data", "crates/ctm-widgets", "crates/ctm-app", "crates/imux-kernel", "crates/imux", "crates/imux-dag", "crates/imux-agents", "crates/imux-fleet", "crates/imux-store", "crates/imux-search", "crates/imux-mesh"]
 # vt100, patched for a faster scroll (vendor/README.md): not a member.
 exclude = ["vendor"]
 
@@ -19,6 +19,7 @@ ctm-data = { path = "crates/ctm-data", version = "0.1.0" }
 ctm-widgets = { path = "crates/ctm-widgets", version = "0.1.0" }
 ctm-app = { path = "crates/ctm-app", version = "0.1.0" }
 imux-kernel = { path = "crates/imux-kernel", version = "0.1.0" }
+imux-fleet = { path = "crates/imux-fleet", version = "0.1.0" }
 # The data port's methods are async, held as `dyn Api`.
 async-trait = "0.1"
 # The clock at the right end of the bar, and the time a record is shown at.
@@ -95,3 +96,6 @@ debug = false
 
 [patch.crates-io]
 vt100 = { path = "vendor/vt100" }
+# libp2p-swarm 0.48.0 pins wasm-bindgen-futures (wasm targets only), which
+# conflicts with SurrealDB's js-sys: the pin relaxed (vendor/README.md).
+libp2p-swarm = { path = "vendor/libp2p-swarm" }

@@ -16,3 +16,14 @@ default (`set $scrollback N` in its config).
 
 To update: copy the new release over `vt100/`, then apply `vt100.patch`
 (regenerate it with `diff -ru` against the registry copy).
+
+## libp2p-swarm 0.48.0
+
+[libp2p-swarm](https://crates.io/crates/libp2p-swarm) (MIT), patched in
+the same way, for `imux-mesh`. The one change is in its `Cargo.toml`
+(`libp2p-swarm.patch`): its dependency on `wasm-bindgen-futures`, used on
+wasm targets only, is pinned exactly (`=0.4.58`, so `js-sys =0.3.85`),
+which no version of `js-sys` SurrealDB 4 (`imux-store`) accepts; one
+workspace has one lock file, so the pin is relaxed to `0.4.58`. Nothing
+else is changed, and imux builds no wasm target. Drop the patch when a
+libp2p release no longer pins it.
