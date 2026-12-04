@@ -25,6 +25,11 @@ help, and the ::: on every pane opens its menu.
 
 <div class="cast" data-src="casts/tiling.cast"></div>
 
+A session lives on when you detach: vim, its text, all of it, there when
+you attach again.
+
+<div class="cast" data-src="casts/sessions.cast"></div>
+
 ## Pages
 
 * [Use cases: what imux is for, each with its diagram](use-cases/index.md)

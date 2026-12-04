@@ -145,6 +145,19 @@ def mesh_setup(env, work):
     return lambda: subprocess.run([f"{BIN}/imux", "kill", "-t", "b"], env=b_env, capture_output=True)
 
 
+def sessions():
+    type_line("imux attach -t demo", 1.5)
+    type_line("vim -u NONE notes.txt", 1.0)
+    keys("i", pause=0.3)
+    for char in "work in progress, kept by the session":
+        subprocess.run([*TMUX, "send-keys", "-t", "cast", "-l", char], check=True)
+        time.sleep(0.04)
+    keys("Escape", pause=1.0)
+    keys("M-D", pause=1.5)       # detach: the session runs on
+    type_line("imux ls", 2.0)
+    type_line("imux attach -t demo", 3.0)
+
+
 def pki():
     type_line("cd ~ && imux-mesh ca init | grep root | cut -c1-60", 1.5)
     type_line("imux-mesh ca sign node web1 --key $(imux-mesh id) --tags web > web1.chain", 1.0)
@@ -163,7 +176,10 @@ def extending():
     keys("M-h", pause=1.5)
 
 
-SCENARIOS = {"tiling": tiling, "dag": dag, "streams": streams, "approve": approve, "mesh": mesh,
+# Scenarios that start at a shell, outside imux, to attach themselves.
+FROM_A_SHELL = {"sessions"}
+
+SCENARIOS = {"sessions": sessions, "tiling": tiling, "dag": dag, "streams": streams, "approve": approve, "mesh": mesh,
              "pki": pki, "extending": extending}
 SETUPS = {"mesh": mesh_setup}
 
@@ -188,7 +204,8 @@ def record(name):
             cleanup = SETUPS[name](env, work)
         subprocess.run([f"{BIN}/imux", "new", "-s", "demo", "-d"], env=env, check=True, cwd=ROOT)
         subprocess.run([*TMUX, "new-session", "-d", "-s", "cast", "-x", str(COLS), "-y", str(ROWS),
-                        f"{BIN}/imux attach -t demo"], env=dict(env, SHELL="/bin/sh"), check=True)
+                        shell if name in FROM_A_SHELL else f"{BIN}/imux attach -t demo"],
+                       env=dict(env, SHELL="/bin/sh"), check=True, cwd=env["HOME"])
         time.sleep(1.5)
         recorder = Recorder(name)
         recorder.thread.start()

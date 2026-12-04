@@ -13,7 +13,7 @@ voice and posts it, linking the repository.
 | # | Scene | On screen | Recording | Length |
 |---|---|---|---|---|
 | 1 | What imux is | three terminals tiled, tabbed, a second workspace | `tiling` | 0:45 |
-| 2 | Sessions that outlive you | detach, `imux ls`, attach from another terminal | (to record: `sessions`) | 0:45 |
+| 2 | Sessions that outlive you | detach, `imux ls`, attach from another terminal | `sessions` | 0:45 |
 | 3 | A plan of tasks (U1) | `imux-dag examples/dag/demo.toml`: cards filling in | `dag` | 1:15 |
 | 4 | Streams (U2) | a pane's output filtered by another | `streams` | 1:00 |
 | 5 | Approval (U7) | a rollout stopping at "Deploy to production?" | `approve` | 0:45 |
@@ -59,8 +59,8 @@ voice and posts it, linking the repository.
 
 ## Making it
 
-- The recordings marked "to record" become scenarios in `record.py` as
-  they can run unattended (`sessions`); agents and real hosts are recorded by hand.
+- Every scene but two is a scenario of `record.py` (`make casts`):
+  agents (an agent CLI) and the fleet (real hosts) are recorded by hand.
 - Captures: play each cast at 100×28 in a clean terminal (asciinema-player
   or `agg` to a GIF), or record the screen while `record.py` runs.
 - Text on screen, in the scene's corner: the use case's number and name,
