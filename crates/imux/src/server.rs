@@ -1474,7 +1474,7 @@ impl Session {
                     .collect();
                 Ok(json!(views))
             }
-            Control::Metrics => Ok(self.sample()),
+            Control::Metrics => Ok(self.sample(false)),
             Control::Services => Ok(json!({
                 "services": self.kernel.services(),
                 "programs": self.supervisor.names(),
@@ -1956,20 +1956,20 @@ impl Session {
     }
 
     /// The metrics now, each pane's counters with them.
-    fn sample(&mut self) -> serde_json::Value {
+    fn sample(&mut self, publish: bool) -> serde_json::Value {
         let panes = self
             .manager
             .all_panes()
             .into_iter()
             .map(|pane| (pane.get(), self.manager.pane_metrics(pane)))
             .collect();
-        self.metrics.sample(panes, self.clients.len())
+        self.metrics.sample(panes, self.clients.len(), publish)
     }
 
     /// Publishes a metrics sample, when one is due.
     fn sample_due(&mut self) {
         if self.metrics.due() {
-            let sample = self.sample();
+            let sample = self.sample(true);
             self.kernel.publish("metrics.sample", sample);
         }
     }

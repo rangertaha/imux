@@ -58,8 +58,10 @@ pub(crate) struct Metrics {
     input_at: Option<Instant>,
     sent: u64,
     handled: u64,
-    /// When the last sample was taken, and the frames then.
+    /// When the last sample was published, and the frames then.
     sampled: (Instant, u64),
+    /// The frame rate the last published sample found.
+    fps: f64,
 }
 
 impl Default for Metrics {
@@ -74,6 +76,7 @@ impl Default for Metrics {
             sent: 0,
             handled: 0,
             sampled: (now, 0),
+            fps: 0.0,
         }
     }
 }
@@ -106,21 +109,27 @@ impl Metrics {
     }
 
     /// The counters now, with the session's `panes` (each one's number and
-    /// counters) and `clients`; the frame rate since the last sample.
+    /// counters) and `clients`; the frame rate since the last published
+    /// sample (that one's, under a second after it). A sample to publish
+    /// (`publish`) begins the next rate's window; one asked for does not.
     pub(crate) fn sample(
         &mut self,
         panes: Vec<(u32, Vec<(String, u64)>)>,
         clients: usize,
+        publish: bool,
     ) -> Value {
         let now = Instant::now();
         let secs = (now - self.sampled.0).as_secs_f64();
         #[expect(clippy::cast_precision_loss, reason = "a rate")]
-        let fps = if secs > 0.0 {
+        let fps = if secs >= 1.0 {
             (self.frames - self.sampled.1) as f64 / secs
         } else {
-            0.0
+            self.fps
         };
-        self.sampled = (now, self.frames);
+        if publish {
+            self.sampled = (now, self.frames);
+            self.fps = fps;
+        }
         let bytes_in: u64 = panes
             .iter()
             .flat_map(|(_, counters)| counters.iter())
@@ -209,6 +218,7 @@ mod tests {
                 (2, vec![("bytes_in".to_owned(), 5)]),
             ],
             1,
+            false,
         );
         assert_eq!(sample["frames"], 2);
         assert_eq!(sample["bytes_out"], 150);

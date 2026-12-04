@@ -81,6 +81,10 @@ bench: release ## Throughput and load benchmarks (needs python3 and tmux)
 	python3 bench/throughput.py $(abspath $(BIN))
 	python3 bench/load.py $(abspath $(BIN))
 
+perf-gate: ## Performance gates CI runs: idle CPU, a flood, draw and key-to-frame times, memory
+	$(CARGO) build --release -p imux
+	python3 bench/gate.py $(abspath $(BIN))
+
 ##@ Install
 
 install: release ## Install every program to BINDIR (default ~/.local/bin)

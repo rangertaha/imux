@@ -11,3 +11,10 @@ folder (or `$BENCH_DIR`), apart from yours.
   every pane flooding: the server's CPU, memory, and how fast it answers.
 
 `make bench` runs both on a release build. They need python3 and tmux.
+
+`gate.py IMUX` is what CI runs (`make perf-gate`): twelve idle panes,
+a million lines through one, typing through the client, judged by the
+server's own `session.metrics` (idle CPU, the flood's time, draw and
+key-to-frame p95, memory). Its limits are loose, to catch a change that
+makes imux several times slower on a shared machine; each can be set by
+environment (`GATE_FLOOD_S=10`).
