@@ -78,6 +78,7 @@ are i3's:
 | `Alt+Shift+h/j/k/l`    | move the pane                               |
 | `Alt+b` / `Alt+v`      | next pane opens to the right / below        |
 | `Alt+w` / `Alt+s` / `Alt+e` | tabbed / stacked / split layout       |
+| `Alt+x`                | stacked cards: one open, the rest's titles above and below |
 | `Alt+f`                | fullscreen                                  |
 | `Alt+1`…`Alt+0`        | workspace 1…10                              |
 | `Alt+r`                | resize mode                                 |

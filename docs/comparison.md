@@ -50,7 +50,7 @@ Versions compared: **imux 0.1.0** (unreleased), **tmux 3.8** (2026-09-09)
 
 | | imux | tmux | zellij | GNU screen |
 |---|---|---|---|---|
-| **Layout** | i3's: ten workspaces; containers split horizontally or vertically, tabbed or stacked, nested freely; floating panes and popups (`imux popup`); fullscreen | Splits; presets (even-*, main-*, tiled); zoom; popups; floating and modal panes (3.7, 3.8) [2][3] | Tiled, floating (pinnable), stacked; swap layouts by pane count [11][13] | Regions split by hand [22] |
+| **Layout** | i3's: ten workspaces; containers split horizontally or vertically, tabbed, stacked or stacked cards (one open, the others' edges above and below in order), nested freely; floating panes and popups (`imux popup`); fullscreen | Splits; presets (even-*, main-*, tiled); zoom; popups; floating and modal panes (3.7, 3.8) [2][3] | Tiled, floating (pinnable), stacked; swap layouts by pane count [11][13] | Regions split by hand [22] |
 | **Saved layouts** | The session's own, as above | Layout strings (JSON subset in 3.8) [2] | KDL layout files [13] | `layout save`, for the session's life [22] |
 | **Keys** | `$mod` (Alt) and a key, as i3: `Alt+Return` a terminal, `Alt+hjkl` focus, `Alt+Shift+hjkl` move, `Alt+1…0` workspaces; every other key reaches the program. `set $mod Ctrl+a` for a prefix-like modifier | Prefix, key tables, repeatable keys [3][4] | Modal; `default` and `unlock-first` presets [13] | Prefix, `bindkey` [22] |
 | **Fuzzy finder** | Built in (`Alt+Shift+f`): panes, every pane's output, shell history; a line found floats its pane centred on it | `choose-tree` filters panes; output search with plugins (tmux-fzf) | Session manager, plugins | No |

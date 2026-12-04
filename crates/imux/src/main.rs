@@ -46,6 +46,8 @@ bindsym $mod+Shift+d host detach
 bindsym $mod+Shift+e host detach
 # The sessions: choose one to switch to, or name a new one.
 bindsym $mod+Shift+s host sessions
+# A deck of cards: one pane open, the others' titles above and below.
+bindsym $mod+x layout cards
 # Find in the panes, their output and the shell's history.
 bindsym $mod+Shift+f host find
 ";

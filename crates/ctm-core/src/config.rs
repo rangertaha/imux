@@ -352,7 +352,7 @@ impl Config {
             (
                 Block::Top,
                 [
-                    layout @ ("tabbed" | "tabbed-v" | "stacking"),
+                    layout @ ("tabbed" | "tabbed-v" | "stacking" | "cards"),
                     "bindsym",
                     chord,
                     command @ ..,

@@ -626,9 +626,13 @@ impl<A: App> Manager<A> {
                 (true, false, false) => Theme::chip(theme.muted),
                 (false, ..) => band,
             };
-            buf.set_style(area, style);
-            let label = fit(&label, usize::from(area.width));
-            crate::text::put(buf, area.x, area.y, label, usize::from(area.width), style);
+            if tabs.cards {
+                card_edge(buf, area, &label, has_focus, theme);
+            } else {
+                buf.set_style(area, style);
+                let label = fit(&label, usize::from(area.width));
+                crate::text::put(buf, area.x, area.y, label, usize::from(area.width), style);
+            }
         }
         // A column's rows below its tabs: the shown tab's, so the wheel
         // there steps the tabs and a click keeps the one shown.
@@ -769,6 +773,21 @@ impl<A: App> Manager<A> {
             .map(|placed| (placed.pane, placed.area))
             .collect()
     }
+}
+
+/// A card's top edge in `area`: its corners, its name `label`, its line;
+/// in the accent when it holds the focus.
+fn card_edge(buf: &mut Buffer, area: Rect, label: &str, focused: bool, theme: &Theme) {
+    let edge = if focused {
+        Theme::coloured(theme.focused)
+    } else {
+        theme.dim()
+    };
+    let inside = usize::from(area.width.saturating_sub(2));
+    let line = format!("┌{}┐", "─".repeat(inside));
+    crate::text::put(buf, area.x, area.y, &line, usize::from(area.width), edge);
+    let room = usize::from(area.width.saturating_sub(4));
+    crate::text::put(buf, area.x + 2, area.y, fit(label, room), room, edge);
 }
 
 /// The mark of a pane's menu, at its top-left corner, and its width.

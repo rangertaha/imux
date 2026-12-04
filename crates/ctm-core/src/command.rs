@@ -257,6 +257,7 @@ fn parse(words: &[&str]) -> Option<Command> {
         }
         ["layout", "tabbed", "v"] => Command::Layout(LayoutArg::Set(Layout::TabbedV)),
         ["layout", "stacking"] => Command::Layout(LayoutArg::Set(Layout::Stacking)),
+        ["layout", "cards"] => Command::Layout(LayoutArg::Set(Layout::Cards)),
         ["kill"] => Command::Kill,
         ["resize", "even"] => Command::ResizeEven,
         [
@@ -356,6 +357,7 @@ impl fmt::Display for Command {
                     Layout::TabbedH => "tabbed",
                     Layout::TabbedV => "tabbed v",
                     Layout::Stacking => "stacking",
+                    Layout::Cards => "cards",
                 };
                 write!(f, "layout {word}")
             }
