@@ -9,6 +9,7 @@ mod caps;
 mod client;
 mod copy;
 mod find;
+mod host;
 mod keys;
 mod mcp;
 mod paths;
@@ -202,6 +203,33 @@ enum Command {
         /// The stream
         stream: String,
     },
+    /// Lists the session kernel's services: their topics and methods
+    Services {
+        /// The session [default: this one, else 0]
+        #[arg(short = 't', long = "target")]
+        name: Option<String>,
+    },
+    /// Calls a kernel method (`pane.list`, `pane.read`, a service's own)
+    /// with JSON parameters; prints the answer
+    Call {
+        /// The session [default: this one, else 0]
+        #[arg(short = 't', long = "target")]
+        name: Option<String>,
+        /// The method
+        method: String,
+        /// Its parameters, as JSON
+        #[arg(default_value = "{}")]
+        params: String,
+    },
+    /// Joins the session's kernel as a service: stdin and stdout carry
+    /// its messages, a JSON object a line (`{"subscribe":{"topics":["pane.*"]}}`)
+    Service {
+        /// The session [default: this one, else 0]
+        #[arg(short = 't', long = "target")]
+        name: Option<String>,
+        /// The service's name
+        service: String,
+    },
     /// Lists a pane's streams that programs are reading
     Streams {
         #[command(flatten)]
@@ -357,6 +385,28 @@ struct Settings {
     config: Config,
     /// `set $scrollback N`: the lines each terminal keeps.
     scrollback: usize,
+    /// `exec-service NAME CMD…`: the services' programs to keep running.
+    services: Vec<(String, Vec<String>)>,
+}
+
+/// `text` with imux's own lines (`exec-service`) taken out for ctm, and
+/// the services they name.
+fn own_lines(text: &str) -> (String, Vec<(String, Vec<String>)>) {
+    let mut rest = String::with_capacity(text.len());
+    let mut services = Vec::new();
+    for line in text.lines() {
+        let mut words = line.split_whitespace();
+        if words.next() == Some("exec-service") {
+            if let Some(name) = words.next() {
+                services.push((name.to_owned(), words.map(str::to_owned).collect()));
+            }
+            rest.push('\n');
+        } else {
+            rest.push_str(line);
+            rest.push('\n');
+        }
+    }
+    (rest, services)
 }
 
 /// ctm's defaults, imux's, then the person's file.
@@ -364,6 +414,7 @@ fn config(named: Option<&PathBuf>) -> Result<Settings, String> {
     let mut settings = Settings {
         config: Config::default(),
         scrollback: term::SCROLLBACK,
+        services: Vec::new(),
     };
     settings
         .config
@@ -372,6 +423,8 @@ fn config(named: Option<&PathBuf>) -> Result<Settings, String> {
     if let Some(path) = named.cloned().or_else(default_config) {
         let text =
             std::fs::read_to_string(&path).map_err(|err| format!("{}: {err}", path.display()))?;
+        let (text, services) = own_lines(&text);
+        settings.services = services;
         settings
             .config
             .extend(&text)
@@ -589,6 +642,39 @@ fn list_panes(dir: &Path, name: Option<String>, json: bool) -> Result<(), String
     Ok(())
 }
 
+/// Prints the session kernel's services.
+fn list_services(dir: &Path, name: Option<String>) -> Result<(), String> {
+    let socket = paths::socket(dir, &target(name)?);
+    let found = client::control(&socket, proto::Control::Services)?;
+    for service in found["services"].as_array().into_iter().flatten() {
+        let list = |key: &str| {
+            service[key]
+                .as_array()
+                .map(|words| {
+                    words
+                        .iter()
+                        .filter_map(serde_json::Value::as_str)
+                        .collect::<Vec<_>>()
+                        .join(" ")
+                })
+                .unwrap_or_default()
+        };
+        println!(
+            "{} {}{}: topics [{}] methods [{}]",
+            service["id"],
+            service["name"].as_str().unwrap_or_default(),
+            if service["remote"] == true {
+                " (process)"
+            } else {
+                ""
+            },
+            list("topics"),
+            list("methods"),
+        );
+    }
+    Ok(())
+}
+
 /// Prints a pane's streams.
 fn list_streams(dir: &Path, at: At) -> Result<(), String> {
     let socket = paths::socket(dir, &target(at.name)?);
@@ -658,6 +744,23 @@ fn remote(dir: &Path, command: Command) -> Result<(), String> {
             client::stream(&socket, at.pane, &stream)
         }
         Command::Streams { at } => list_streams(dir, at),
+        Command::Services { name } => list_services(dir, name),
+        Command::Call {
+            name,
+            method,
+            params,
+        } => {
+            let socket = paths::socket(dir, &target(name)?);
+            let params: serde_json::Value =
+                serde_json::from_str(&params).map_err(|err| format!("the parameters: {err}"))?;
+            let answer = client::control(&socket, proto::Control::Call { method, params })?;
+            println!("{answer}");
+            Ok(())
+        }
+        Command::Service { name, service } => {
+            let socket = paths::socket(dir, &target(name)?);
+            client::service(&socket, &service)
+        }
         Command::Pane { at, line } => {
             let socket = paths::socket(dir, &target(at.name)?);
             let done = client::control(
@@ -732,6 +835,9 @@ fn run(cli: Cli) -> Result<(), String> {
             | Command::Rename { .. }
             | Command::Popup { .. }
             | Command::Stream { .. }
+            | Command::Services { .. }
+            | Command::Call { .. }
+            | Command::Service { .. }
             | Command::Streams { .. }
             | Command::Pane { .. }
             | Command::Reload { .. }),
@@ -791,6 +897,7 @@ fn serve(
                 let named = named.cloned();
                 Box::new(move || config(named.as_ref()).map(|settings| settings.config))
             },
+            services: settings.services,
             watch: named
                 .cloned()
                 .or_else(|| config_dir().map(|dir| dir.join("config"))),
@@ -835,6 +942,24 @@ mod tests {
         assert_eq!(key("ls"), None);
         assert_eq!(key("a"), None);
         assert_eq!(key("echo hi"), None);
+    }
+
+    #[test]
+    fn exec_service_lines_are_imux_own() {
+        let (rest, services) = own_lines(
+            "set $mod Alt\nexec-service metrics imux-metrics --fast\nbindsym $mod+z kill\n",
+        );
+        assert_eq!(
+            rest, "set $mod Alt\n\nbindsym $mod+z kill\n",
+            "line numbers kept"
+        );
+        assert_eq!(
+            services,
+            [(
+                "metrics".to_owned(),
+                vec!["imux-metrics".to_owned(), "--fast".to_owned()]
+            )]
+        );
     }
 
     #[test]

@@ -38,6 +38,13 @@ pub(crate) enum Request {
     /// Drive the session as a program would: answered with
     /// [`Reply::Control`], then closed.
     Control(Control),
+    /// Join the session's kernel as service `name`, in a process of its
+    /// own: from then on the connection carries the kernel's messages,
+    /// a JSON object a line each way (`imux_kernel::wire`).
+    Service {
+        /// The service's name.
+        name: String,
+    },
     /// Connect to a terminal's stream `name` (`output`, `input`,
     /// `events`, or a channel of any other name): answered with
     /// [`Reply::Control`] (`{"pane", "terminal", "stream"}`, or why
@@ -100,6 +107,15 @@ pub(crate) enum Control {
     },
     /// Reads the config file again.
     Reload,
+    /// The kernel's services: names, topics, methods.
+    Services,
+    /// Calls kernel method `method`: a service's, else the session's.
+    Call {
+        /// The method.
+        method: String,
+        /// Its parameters.
+        params: serde_json::Value,
+    },
     /// A pane's terminal, by its number among the session's terminals,
     /// and its streams with readers.
     Streams {

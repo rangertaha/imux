@@ -135,6 +135,27 @@ pub(crate) fn stream(socket: &Path, pane: Option<u32>, name: &str) -> Result<(),
     Ok(())
 }
 
+/// Joins the kernel of the session at `socket` as service `name`, this
+/// program's stdin and stdout its messages (a JSON object a line), until
+/// either side ends.
+pub(crate) fn service(socket: &Path, name: &str) -> Result<(), String> {
+    let mut stream = connect(socket).map_err(|err| format!("no session answers: {err}"))?;
+    proto::send_request(
+        &mut stream,
+        &Request::Service {
+            name: name.to_owned(),
+        },
+    )
+    .map_err(|err| err.to_string())?;
+    let mut sending = stream.try_clone().map_err(|err| err.to_string())?;
+    std::thread::spawn(move || {
+        let _ = io::copy(&mut io::stdin().lock(), &mut sending);
+        let _ = sending.shutdown(std::net::Shutdown::Write);
+    });
+    let _ = io::copy(&mut stream, &mut io::stdout().lock());
+    Ok(())
+}
+
 /// Asks the session at `socket` to end.
 pub(crate) fn kill(socket: &Path) -> io::Result<()> {
     let mut stream = connect(socket)?;

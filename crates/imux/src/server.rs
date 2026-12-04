@@ -73,6 +73,8 @@ pub(crate) struct Options {
     pub(crate) reload: Box<dyn Fn() -> Result<Config, String>>,
     /// The config file, watched: it is read again when it changes.
     pub(crate) watch: Option<PathBuf>,
+    /// The services' programs to keep running (`exec-service NAME CMD`).
+    pub(crate) services: Vec<(String, Vec<String>)>,
 }
 
 /// The components a session opens: terminals, and the scripts' panes.
@@ -179,6 +181,20 @@ enum Msg {
     },
     /// A pane's program wrote.
     Data,
+    /// A service in another process joins: its messages go to `link`;
+    /// its number comes back on `id`.
+    Join {
+        name: String,
+        link: mpsc::SyncSender<imux_kernel::FromKernel>,
+        id: mpsc::SyncSender<imux_kernel::ServiceId>,
+    },
+    /// Service `id` says `message`.
+    Says {
+        id: imux_kernel::ServiceId,
+        message: imux_kernel::ToKernel,
+    },
+    /// Service `id`'s connection closed.
+    Left { id: imux_kernel::ServiceId },
 }
 
 /// The running sessions, to choose one to switch to; typing a name no
@@ -321,6 +337,15 @@ struct Session {
     script_config: Vec<String>,
     /// The config file watched, and when it last changed.
     watch: Option<(PathBuf, Option<SystemTime>)>,
+    /// The kernel: the session's services and the messages between them.
+    kernel: imux_kernel::Kernel,
+    /// How the session was at the kernel's last look.
+    seen: crate::host::Seen,
+    /// Control requests waiting on a service's answer, by call number.
+    calls: std::collections::HashMap<u64, mpsc::SyncSender<Reply>>,
+    next_call: u64,
+    /// The services' programs, kept running.
+    supervisor: imux_kernel::Supervisor,
 }
 
 impl Session {
@@ -379,6 +404,11 @@ impl Session {
         self.area = Rect::default();
         self.fit();
         script::emit("attach", &self.clients.len().to_string());
+        if self.kernel.heard("client.attached") {
+            let clients = self.clients.len();
+            self.kernel
+                .publish("client.attached", serde_json::json!({ "clients": clients }));
+        }
     }
 
     /// Lets client `id` go, telling it why.
@@ -386,6 +416,11 @@ impl Session {
         if let Some(client) = self.clients.remove(&id) {
             let _ = client.send(Reply::Exit(why.to_owned()));
             script::emit("detach", &self.clients.len().to_string());
+            if self.kernel.heard("client.detached") {
+                let clients = self.clients.len();
+                self.kernel
+                    .publish("client.detached", serde_json::json!({ "clients": clients }));
+            }
         }
         self.fit();
     }
@@ -747,6 +782,7 @@ impl Session {
         }
         self.socket = socket;
         to.clone_into(&mut self.name);
+        self.kernel.rename(to);
         script::emit("rename", to);
         Ok(())
     }
@@ -843,6 +879,15 @@ impl Session {
                 self.command("kill")?;
                 Ok(json!({ "pane": pane }))
             }
+            other => self.control_session(other),
+        }
+    }
+
+    /// The control requests about the session rather than a pane: its
+    /// kernel, its config, its name.
+    fn control_session(&mut self, control: Control) -> Result<serde_json::Value, String> {
+        use serde_json::json;
+        match control {
             Control::Pane { pane, line } => {
                 let id = self.pane(pane)?;
                 self.in_pane(id, &line)?;
@@ -869,6 +914,12 @@ impl Session {
                     .collect();
                 Ok(json!({ "pane": id.get(), "terminal": terminal, "open": open }))
             }
+            Control::Services => Ok(json!({
+                "services": self.kernel.services(),
+                "programs": self.supervisor.names(),
+            })),
+            // Answered in `handle`, where a service's answer can wait.
+            Control::Call { method, .. } => Err(format!("{method}: no answer here")),
             Control::Reload => {
                 self.reload()?;
                 Ok(json!({ "said": "the config was read again" }))
@@ -877,6 +928,7 @@ impl Session {
                 self.rename(&to)?;
                 Ok(json!({ "session": self.name }))
             }
+            _ => Err("not a session request".to_owned()),
         }
     }
 
@@ -922,6 +974,11 @@ impl Session {
     /// Keeps the layout to come back to if the session was stopped;
     /// forgets it if the session was ended.
     fn finish(&mut self) {
+        if self.kernel.heard("session.ending") {
+            let why = self.ending.clone().unwrap_or_default();
+            self.kernel
+                .publish("session.ending", serde_json::json!({ "why": why }));
+        }
         if self.keep {
             self.persist();
         } else if let Some(path) = &self.saved {
@@ -951,10 +1008,88 @@ impl Session {
                 let _ = replies.try_send(Reply::Info(self.info()));
             }
             Msg::Kill => self.ending = Some("the session was killed".to_owned()),
+            Msg::Control {
+                control: Control::Call { method, params },
+                replies,
+            } => self.call(&method, &params, replies),
             Msg::Control { control, replies } => {
                 let _ = replies.try_send(Reply::Control(self.control(control)));
             }
             Msg::Data => {}
+            Msg::Join { name, link, id } => {
+                let joined = self
+                    .kernel
+                    .add_remote(&name, Box::new(crate::host::Remote(link)));
+                let _ = id.try_send(joined);
+            }
+            Msg::Says { id, message } => self.kernel.take(id, message),
+            Msg::Left { id } => self.kernel.remove(id),
+        }
+    }
+
+    /// Calls kernel method `method` for a control request: a service's
+    /// answer comes later, through [`Session::kernel_turn`]; the host's
+    /// at once.
+    fn call(&mut self, method: &str, params: &serde_json::Value, replies: mpsc::SyncSender<Reply>) {
+        self.next_call += 1;
+        let id = self.next_call;
+        if self.kernel.call(id, method, params.clone()) {
+            self.calls.insert(id, replies);
+        } else {
+            let answer =
+                crate::host::control_of(method, params).and_then(|control| self.control(control));
+            let _ = replies.try_send(Reply::Control(answer));
+        }
+    }
+
+    /// The kernel's turn, after the session's: what changed published,
+    /// the calls for the host answered, the answers for control requests
+    /// sent, failed services made again, services' programs kept up.
+    fn kernel_turn(&mut self) {
+        let manager = &self.manager;
+        let focused = manager.tree().focused().map(ctm::PaneId::get);
+        self.seen.observe(
+            &mut self.kernel,
+            || {
+                manager
+                    .tree()
+                    .panes()
+                    .into_iter()
+                    .map(|id| crate::host::Now {
+                        pane: id.get(),
+                        title: manager.pane_title(id).unwrap_or_default(),
+                        kind: manager.pane_component(id).unwrap_or_default().to_owned(),
+                    })
+                    .collect()
+            },
+            focused,
+        );
+        // An answer may bring another call: as deep as this, no deeper.
+        for _ in 0..16 {
+            let calls = self.kernel.take_host_calls();
+            if calls.is_empty() {
+                break;
+            }
+            for call in calls {
+                let answer = crate::host::control_of(&call.method, &call.params)
+                    .and_then(|control| self.control(control));
+                self.kernel.answer(&call, answer);
+            }
+        }
+        for (id, answer) in self.kernel.take_host_replies() {
+            if let Some(replies) = self.calls.remove(&id) {
+                let _ = replies.try_send(Reply::Control(answer));
+            }
+        }
+        let now = Instant::now();
+        self.kernel.tick(now);
+        let mut said = self.kernel.take_faults();
+        said.extend(self.supervisor.poll(now));
+        for line in &said {
+            eprintln!("imux: {line}");
+        }
+        if let Some(last) = said.last() {
+            self.manager.say(last.clone());
         }
     }
 
@@ -1073,6 +1208,10 @@ fn serve(id: u64, stream: Stream, msgs: &mpsc::Sender<Msg>, shell: &Shared) {
     let first = match proto::read_request(&mut reader) {
         Ok(Some(Request::Stream { pane, name })) => {
             connect_stream(reader, pane, &name, msgs, shell);
+            return;
+        }
+        Ok(Some(Request::Service { name })) => {
+            connect_service(reader, name, msgs);
             return;
         }
         Ok(Some(first)) => first,
@@ -1232,6 +1371,46 @@ fn connect_stream(
     let _ = reader.shutdown(std::net::Shutdown::Both);
 }
 
+/// Serves a service in another process: it joins the kernel, then its
+/// messages are a JSON object a line each way until either side ends.
+fn connect_service(stream: Stream, name: String, msgs: &mpsc::Sender<Msg>) {
+    let Ok(writer) = stream.try_clone() else {
+        return;
+    };
+    let (link, outbox) = mpsc::sync_channel(crate::host::BACKLOG);
+    let (ids, joined) = mpsc::sync_channel(1);
+    if msgs
+        .send(Msg::Join {
+            name,
+            link,
+            id: ids,
+        })
+        .is_err()
+    {
+        return;
+    }
+    let Ok(id) = joined.recv_timeout(Duration::from_secs(10)) else {
+        return;
+    };
+    std::thread::spawn(move || {
+        let mut writer = io::BufWriter::new(writer);
+        for message in outbox {
+            if imux_kernel::wire::write(&mut writer, &message).is_err() {
+                break;
+            }
+        }
+        let _ = writer.get_ref().shutdown(std::net::Shutdown::Both);
+    });
+    let mut reader = io::BufReader::new(stream);
+    // A message that does not read ends the connection, as its end does.
+    while let Ok(Some(message)) = imux_kernel::wire::read_to_kernel(&mut reader) {
+        if msgs.send(Msg::Says { id, message }).is_err() {
+            return;
+        }
+    }
+    let _ = msgs.send(Msg::Left { id });
+}
+
 /// Takes connections on `listener`, each served on a thread of its own.
 fn accept(listener: Listener, msgs: mpsc::Sender<Msg>, shell: Shared) {
     std::thread::spawn(move || {
@@ -1329,6 +1508,7 @@ fn start(options: Options, waker: Waker) -> io::Result<(Session, Arc<Shell>)> {
     let parts = Parts {
         shell: Arc::clone(&shell),
     };
+    let kernel = imux_kernel::Kernel::new(&options.name);
     let mut session = Session {
         name: options.name,
         manager: Manager::new(config, Box::new(parts)),
@@ -1347,7 +1527,17 @@ fn start(options: Options, waker: Waker) -> io::Result<(Session, Arc<Shell>)> {
         reload: options.reload,
         script_config,
         watch,
+        kernel,
+        seen: crate::host::Seen::default(),
+        calls: std::collections::HashMap::new(),
+        next_call: 0,
+        supervisor: imux_kernel::Supervisor::new(
+            shell.env.read().map(|env| env.clone()).unwrap_or_default(),
+        ),
     };
+    for (name, command) in options.services {
+        session.supervisor.add(&name, command);
+    }
     if let Some(state) = restoring {
         let panes = state.panes.len();
         match session.manager.restore(state) {
@@ -1469,6 +1659,7 @@ pub(crate) fn run(options: Options, listener: Listener) -> io::Result<()> {
             dirty = true;
         }
         session.scripts(&shell);
+        session.kernel_turn();
         if session.manager.reap() {
             dirty = true;
             if session.manager.tree().panes().is_empty() {

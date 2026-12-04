@@ -1063,6 +1063,7 @@ dependencies = [
  "crossterm",
  "ctm",
  "ctm-data",
+ "imux-kernel",
  "portable-pty",
  "ratatui",
  "rune",

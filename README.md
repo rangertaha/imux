@@ -133,6 +133,38 @@ more than the 2000 lines a terminal keeps by default). imux does not write
 one: without it, the defaults apply. A session reads it again when it
 changes, or on `:reload`.
 
+## Kernel and services
+
+A session runs a small kernel (`crates/imux-kernel`) that owns no
+feature: it routes messages between the session and its services.
+Services subscribe to topics and publish events, provide methods and
+call each other's; a method no service provides is the session's own. A
+service runs in imux's process or in a process of its own, the same
+messages either way; one in imux's process that fails is caught and
+started again, waiting longer each time.
+
+The session publishes `session.started`, `session.ending`,
+`client.attached`, `client.detached`, `pane.opened`, `pane.closed`,
+`pane.focused` and `pane.title` (each only made when someone listens), and
+answers `pane.list`, `pane.read`, `pane.type`, `pane.keys`, `pane.open`,
+`pane.popup`, `pane.focus`, `pane.close`, `pane.run`, `pane.streams`,
+`command.run`, `session.rename`, `session.reload` and `kernel.services`.
+
+```console
+$ imux services                              # the kernel's services
+$ imux call pane.read '{"pane":2}'           # any method, JSON in and out
+$ imux service watcher                       # join as a service: JSON lines on stdin/stdout
+{"subscribe":{"topics":["pane.*"]}}
+{"provide":{"methods":["greet"]}}
+```
+
+A service in another language joins the same way, or over the socket: a
+`{"Service":{"name":"…"}}` frame, then a JSON object a line each way
+(`welcome`, `event`, `call`, `reply` from the kernel; `subscribe`,
+`unsubscribe`, `provide`, `publish`, `call`, `reply` to it). The config's
+`exec-service NAME CMD…` lines keep such programs running (`$IMUX` names
+the socket): one that ends is started again after a wait.
+
 ## Streams
 
 Every terminal pane has named streams that programs outside connect to:
