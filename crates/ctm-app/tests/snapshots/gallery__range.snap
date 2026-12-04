@@ -2,8 +2,8 @@
 source: crates/ctm-app/tests/gallery.rs
 expression: drawn(name)
 ---
-:::  1  -- NORMAL -- ws 1 split h › range 1                     panes 1
-::: range ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓
+ 1                                                                 MENU
+MENU 1 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓
    December 2026           January 2027                                ┃
 Mo Tu We Th Fr Sa Su   Mo Tu We Th Fr Sa Su                            ┃
     1  2  3  4  5  6                1  2  3                            ┃
@@ -15,6 +15,6 @@ Mo Tu We Th Fr Sa Su   Mo Tu We Th Fr Sa Su                            ┃
 2026-11-25 → 2026-12-01                                                ┃
                                                                        ┃
                                                                        ┃
-                                                                       ┃
  2026-11-25 → 2026-12-01                                               ╿
- New pane: range
+New pane: range
+ NORMAL  Space keys · Space : command · ? help · Alt+o back

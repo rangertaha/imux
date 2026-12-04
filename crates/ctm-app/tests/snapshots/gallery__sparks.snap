@@ -2,8 +2,8 @@
 source: crates/ctm-app/tests/gallery.rs
 expression: drawn(name)
 ---
-:::  1  -- NORMAL -- ws 1 split h › sparks 1                    panes 1
-::: sparks ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓
+ 1                                                                 MENU
+MENU 1 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓
  energy   ▂▄▃▅█▆                                                    25 ┃
  shipping █▅▅▃▆▅                                                    14 ┃
                                                                        ┃
@@ -15,6 +15,6 @@ expression: drawn(name)
                                                                        ┃
                                                                        ┃
                                                                        ┃
-                                                                       ┃
                                                                        ╿
- New pane: sparks
+New pane: sparks
+ NORMAL  Space keys · Space : command · ? help · Alt+o back

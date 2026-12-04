@@ -239,7 +239,7 @@ shows any text, made from a table of parts:
        (
            "notes",
            "Notes",
-           &["A second component.", "$mod+hjkl moves the focus."],
+           &["A second component.", "Alt+hjkl moves the focus."],
        ),
    ];
 
