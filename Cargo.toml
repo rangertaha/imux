@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/ctm-core", "crates/ctm", "crates/ctm-data", "crates/ctm-widgets", "crates/ctm-app", "crates/imux"]
+members = ["crates/ctm-core", "crates/ctm", "crates/ctm-data", "crates/ctm-widgets", "crates/ctm-app", "crates/imux-kernel", "crates/imux"]
 # vt100, patched for a faster scroll (vendor/README.md): not a member.
 exclude = ["vendor"]
 
@@ -18,6 +18,7 @@ ctm = { path = "crates/ctm", version = "0.1.0" }
 ctm-data = { path = "crates/ctm-data", version = "0.1.0" }
 ctm-widgets = { path = "crates/ctm-widgets", version = "0.1.0" }
 ctm-app = { path = "crates/ctm-app", version = "0.1.0" }
+imux-kernel = { path = "crates/imux-kernel", version = "0.1.0" }
 # The data port's methods are async, held as `dyn Api`.
 async-trait = "0.1"
 # The clock at the right end of the bar, and the time a record is shown at.

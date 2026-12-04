@@ -1,0 +1,864 @@
+//! imux's micro-kernel: a router of messages between a session (the
+//! host) and its services.
+//!
+//! The kernel owns no feature. It knows services, each an end it sends
+//! [`FromKernel`] messages to and takes [`ToKernel`] messages from, the
+//! same whether the service runs in the session's process (a
+//! [`Service`]) or in its own (a [`Link`] to it over the session's
+//! socket, its messages a JSON object a line: [`wire`]). It does three
+//! things with them:
+//!
+//! * **events**: what one publishes reaches every end subscribed to its
+//!   topic (`pane.opened`, or `pane.*`);
+//! * **calls**: a call of a method goes to the service that provides it,
+//!   its reply back to the caller; a method no service provides is the
+//!   host's ([`Kernel::take_host_calls`], [`Kernel::answer`]);
+//! * **lifetimes**: a service gone takes its subscriptions and methods
+//!   with it, and the calls waiting on it are answered with an error. A
+//!   service in this process that panics is caught, dropped, and made
+//!   again from its factory after a wait that doubles with each fault
+//!   ([`Kernel::tick`]); the session goes on.
+//!
+//! [`Supervisor`] starts services' programs and starts them again when
+//! they end, waiting longer each time.
+
+pub mod supervisor;
+pub mod wire;
+
+use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::time::{Duration, Instant};
+
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+pub use supervisor::Supervisor;
+
+/// A service, by the number the kernel gave it.
+pub type ServiceId = u64;
+
+/// The host's own number: the session, which publishes the session's
+/// events and answers the methods no service provides.
+pub const HOST: ServiceId = 0;
+
+/// What a service tells the kernel.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ToKernel {
+    /// A program's first message: its name.
+    Hello {
+        /// The service's name.
+        name: String,
+    },
+    /// Sends it the events of these topics (`pane.opened`, `pane.*`, `*`).
+    Subscribe {
+        /// The topics.
+        topics: Vec<String>,
+    },
+    /// No longer these.
+    Unsubscribe {
+        /// The topics.
+        topics: Vec<String>,
+    },
+    /// It answers these methods: their calls come to it.
+    Provide {
+        /// The methods.
+        methods: Vec<String>,
+    },
+    /// An event, for whoever subscribes to `topic`.
+    Publish {
+        /// Its topic.
+        topic: String,
+        /// What it says.
+        data: Value,
+    },
+    /// Calls `method`: the answer comes back as [`FromKernel::Reply`]
+    /// with the same `id`.
+    Call {
+        /// The caller's number for the call.
+        id: u64,
+        /// The method.
+        method: String,
+        /// Its parameters.
+        params: Value,
+    },
+    /// The answer to a call the kernel brought it ([`FromKernel::Call`]).
+    Reply {
+        /// The call's number, as it was brought.
+        id: u64,
+        /// What it came to.
+        result: Result<Value, String>,
+    },
+}
+
+/// What the kernel tells a service.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FromKernel {
+    /// It is known: its number, and the session's name.
+    Welcome {
+        /// Its number.
+        service: ServiceId,
+        /// The session.
+        session: String,
+    },
+    /// An event of a topic it subscribes to.
+    Event {
+        /// The topic.
+        topic: String,
+        /// What it says.
+        data: Value,
+    },
+    /// A call of a method it provides, to answer with
+    /// [`ToKernel::Reply`] of the same `id`.
+    Call {
+        /// The call's number.
+        id: u64,
+        /// The method.
+        method: String,
+        /// Its parameters.
+        params: Value,
+    },
+    /// The answer to a call it made.
+    Reply {
+        /// The call's number, as it made it.
+        id: u64,
+        /// What it came to.
+        result: Result<Value, String>,
+    },
+}
+
+/// A service in the session's process.
+pub trait Service {
+    /// Its name.
+    fn name(&self) -> &str;
+
+    /// What it asks as it starts: subscriptions, methods.
+    fn start(&mut self) -> Vec<ToKernel> {
+        Vec::new()
+    }
+
+    /// Takes a message, answering with what it tells the kernel.
+    fn receive(&mut self, message: FromKernel) -> Vec<ToKernel>;
+}
+
+/// The way to a service in a process of its own.
+pub trait Link {
+    /// Sends it `message`: false when it is gone.
+    fn send(&mut self, message: &FromKernel) -> bool;
+}
+
+/// A call of a method the host answers.
+#[derive(Debug, Clone, PartialEq)]
+pub struct HostCall {
+    /// The caller.
+    pub from: ServiceId,
+    /// The caller's number for it.
+    pub id: u64,
+    /// The method.
+    pub method: String,
+    /// Its parameters.
+    pub params: Value,
+}
+
+/// A service as [`Kernel::services`] tells of it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct About {
+    /// Its number.
+    pub id: ServiceId,
+    /// Its name.
+    pub name: String,
+    /// Whether it runs in a process of its own.
+    pub remote: bool,
+    /// The topics it subscribes to.
+    pub topics: Vec<String>,
+    /// The methods it provides.
+    pub methods: Vec<String>,
+}
+
+/// Makes a service in this process: again after it fails.
+pub type Factory = Box<dyn Fn() -> Box<dyn Service>>;
+
+/// Where a service is.
+enum End {
+    Local(Box<dyn Service>),
+    Remote(Box<dyn Link>),
+}
+
+/// A service the kernel knows.
+struct Known {
+    name: String,
+    end: End,
+    /// What makes it again, for one in this process.
+    make: Option<std::rc::Rc<Factory>>,
+    /// How many times it failed in a row.
+    faults: u32,
+    /// When it last started.
+    since: Instant,
+}
+
+/// A service to make again, once its wait is over.
+struct Restart {
+    at: Instant,
+    make: std::rc::Rc<Factory>,
+    faults: u32,
+}
+
+/// The first wait before a failed service is made again; it doubles with
+/// each fault in a row, to [`MOST_WAIT`].
+const FIRST_WAIT: Duration = Duration::from_millis(250);
+const MOST_WAIT: Duration = Duration::from_secs(60);
+/// A service that ran this long before failing starts its count afresh.
+const STEADY: Duration = Duration::from_secs(30);
+
+/// Whether `topic` is one `pattern` names: the same, `*` (every one), or
+/// a prefix and `.*` (`pane.*` names `pane.opened` and `pane.title.set`).
+#[must_use]
+pub fn matches(pattern: &str, topic: &str) -> bool {
+    if pattern == "*" || pattern == topic {
+        return true;
+    }
+    pattern.strip_suffix(".*").is_some_and(|prefix| {
+        topic
+            .strip_prefix(prefix)
+            .is_some_and(|rest| rest.starts_with('.'))
+    })
+}
+
+/// The kernel.
+pub struct Kernel {
+    session: String,
+    services: BTreeMap<ServiceId, Known>,
+    next: ServiceId,
+    /// Who subscribes to what.
+    topics: Vec<(ServiceId, String)>,
+    /// Who provides each method.
+    methods: BTreeMap<String, ServiceId>,
+    /// Calls brought to a provider, by the number given them there: the
+    /// caller and its own number.
+    waiting: HashMap<u64, (ServiceId, u64)>,
+    next_call: u64,
+    /// Messages to deliver, in order: from whom, what.
+    queue: VecDeque<(ServiceId, ToKernel)>,
+    /// Calls for the host to answer.
+    host_calls: Vec<HostCall>,
+    /// Answers to the host's own calls, by its number.
+    host_replies: Vec<(u64, Result<Value, String>)>,
+    /// Failed services waiting to be made again.
+    restarts: Vec<Restart>,
+    /// What went wrong, for the host to log.
+    faults: Vec<String>,
+}
+
+impl Kernel {
+    /// A kernel for session `session`, no service in it.
+    #[must_use]
+    pub fn new(session: &str) -> Self {
+        Self {
+            session: session.to_owned(),
+            services: BTreeMap::new(),
+            next: HOST,
+            topics: Vec::new(),
+            methods: BTreeMap::new(),
+            waiting: HashMap::new(),
+            next_call: 0,
+            queue: VecDeque::new(),
+            host_calls: Vec::new(),
+            host_replies: Vec::new(),
+            restarts: Vec::new(),
+            faults: Vec::new(),
+        }
+    }
+
+    /// Makes failed services again whose wait is over: when the next
+    /// one is due, if any is waiting.
+    pub fn tick(&mut self, now: Instant) -> Option<Instant> {
+        let (due, waiting): (Vec<Restart>, Vec<Restart>) = std::mem::take(&mut self.restarts)
+            .into_iter()
+            .partition(|restart| restart.at <= now);
+        self.restarts = waiting;
+        for restart in due {
+            self.start_local(restart.make, restart.faults);
+        }
+        self.restarts.iter().map(|restart| restart.at).min()
+    }
+
+    /// What went wrong with services since last asked.
+    pub fn take_faults(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.faults)
+    }
+
+    /// The session is renamed.
+    pub fn rename(&mut self, session: &str) {
+        session.clone_into(&mut self.session);
+    }
+
+    /// Adds a service in this process, made by `make`, and starts it:
+    /// its number (none when it failed as it started; it is made again
+    /// later).
+    pub fn add_local(&mut self, make: Factory) -> Option<ServiceId> {
+        self.start_local(std::rc::Rc::new(make), 0)
+    }
+
+    /// Makes and starts a service from `make`, after `faults` faults.
+    fn start_local(&mut self, make: std::rc::Rc<Factory>, faults: u32) -> Option<ServiceId> {
+        let started = catch_unwind(AssertUnwindSafe(|| {
+            let mut service = make();
+            let asked = service.start();
+            (service, asked)
+        }));
+        let (service, asked) = match started {
+            Ok(started) => started,
+            Err(panic) => {
+                self.failed("a service", &make, faults, &*panic);
+                return None;
+            }
+        };
+        self.next += 1;
+        let id = self.next;
+        let name = service.name().to_owned();
+        self.services.insert(
+            id,
+            Known {
+                name,
+                end: End::Local(service),
+                make: Some(make),
+                faults,
+                since: Instant::now(),
+            },
+        );
+        self.deliver(
+            id,
+            FromKernel::Welcome {
+                service: id,
+                session: self.session.clone(),
+            },
+        );
+        self.queue
+            .extend(asked.into_iter().map(|message| (id, message)));
+        self.pump();
+        Some(id)
+    }
+
+    /// Service `name`, made by `make`, failed (`panic` says how) after
+    /// `faults` faults in a row: told, and made again after a wait.
+    fn failed(
+        &mut self,
+        name: &str,
+        make: &std::rc::Rc<Factory>,
+        faults: u32,
+        panic: &(dyn std::any::Any + Send),
+    ) {
+        let why = panic
+            .downcast_ref::<String>()
+            .map(String::as_str)
+            .or_else(|| panic.downcast_ref::<&str>().copied())
+            .unwrap_or("a panic");
+        let wait = FIRST_WAIT
+            .saturating_mul(1 << faults.min(16))
+            .min(MOST_WAIT);
+        self.faults.push(format!(
+            "service {name} failed ({why}); made again in {:.1}s",
+            wait.as_secs_f32()
+        ));
+        self.restarts.push(Restart {
+            at: Instant::now() + wait,
+            make: std::rc::Rc::clone(make),
+            faults: faults + 1,
+        });
+    }
+
+    /// Adds a service in a process of its own, reached by `link`: its
+    /// number. It is welcomed.
+    pub fn add_remote(&mut self, name: &str, link: Box<dyn Link>) -> ServiceId {
+        self.next += 1;
+        let id = self.next;
+        self.services.insert(
+            id,
+            Known {
+                name: name.to_owned(),
+                end: End::Remote(link),
+                make: None,
+                faults: 0,
+                since: Instant::now(),
+            },
+        );
+        self.deliver(
+            id,
+            FromKernel::Welcome {
+                service: id,
+                session: self.session.clone(),
+            },
+        );
+        id
+    }
+
+    /// Service `id` is gone: its subscriptions and methods go, and the
+    /// calls waiting on it are answered with an error.
+    pub fn remove(&mut self, id: ServiceId) {
+        let Some(known) = self.services.remove(&id) else {
+            return;
+        };
+        self.topics.retain(|(of, _)| *of != id);
+        self.methods.retain(|_, of| *of != id);
+        let lost: Vec<u64> = self
+            .waiting
+            .iter()
+            .filter(|(_, (caller, _))| *caller == id)
+            .map(|(call, _)| *call)
+            .collect();
+        for call in lost {
+            self.waiting.remove(&call);
+        }
+        // Calls it was answering: their callers are told.
+        let unanswered: Vec<(u64, (ServiceId, u64))> = self
+            .waiting
+            .iter()
+            .map(|(call, waiter)| (*call, *waiter))
+            .collect();
+        for (call, (caller, their)) in unanswered {
+            if Self::provider_of_call(call) == id {
+                self.waiting.remove(&call);
+                self.reply_to(caller, their, Err(format!("service {} went", known.name)));
+            }
+        }
+        self.pump();
+    }
+
+    /// Takes message `message` from service `id`.
+    pub fn take(&mut self, id: ServiceId, message: ToKernel) {
+        if self.services.contains_key(&id) || id == HOST {
+            self.queue.push_back((id, message));
+            self.pump();
+        }
+    }
+
+    /// Publishes the host's event `topic`.
+    pub fn publish(&mut self, topic: &str, data: Value) {
+        self.take(
+            HOST,
+            ToKernel::Publish {
+                topic: topic.to_owned(),
+                data,
+            },
+        );
+    }
+
+    /// Whether anyone subscribes to `topic`: an event no one hears need
+    /// not be made.
+    #[must_use]
+    pub fn heard(&self, topic: &str) -> bool {
+        self.topics
+            .iter()
+            .any(|(_, pattern)| matches(pattern, topic))
+    }
+
+    /// The host calls `method`, as number `id`: false when no service
+    /// provides it. The answer comes in [`Kernel::take_host_replies`].
+    pub fn call(&mut self, id: u64, method: &str, params: Value) -> bool {
+        if !self.methods.contains_key(method) {
+            return false;
+        }
+        self.take(
+            HOST,
+            ToKernel::Call {
+                id,
+                method: method.to_owned(),
+                params,
+            },
+        );
+        true
+    }
+
+    /// The calls waiting for the host to answer.
+    pub fn take_host_calls(&mut self) -> Vec<HostCall> {
+        std::mem::take(&mut self.host_calls)
+    }
+
+    /// The answers to the host's calls.
+    pub fn take_host_replies(&mut self) -> Vec<(u64, Result<Value, String>)> {
+        std::mem::take(&mut self.host_replies)
+    }
+
+    /// The host answers `call`.
+    pub fn answer(&mut self, call: &HostCall, result: Result<Value, String>) {
+        self.reply_to(call.from, call.id, result);
+        self.pump();
+    }
+
+    /// The services, as they are now.
+    #[must_use]
+    pub fn services(&self) -> Vec<About> {
+        self.services
+            .iter()
+            .map(|(id, known)| About {
+                id: *id,
+                name: known.name.clone(),
+                remote: matches!(known.end, End::Remote(_)),
+                topics: self
+                    .topics
+                    .iter()
+                    .filter(|(of, _)| of == id)
+                    .map(|(_, topic)| topic.clone())
+                    .collect(),
+                methods: self
+                    .methods
+                    .iter()
+                    .filter(|(_, of)| *of == id)
+                    .map(|(method, _)| method.clone())
+                    .collect(),
+            })
+            .collect()
+    }
+
+    /// The service call `call` was brought to: a routed call's number
+    /// carries its provider in its top 16 bits.
+    const fn provider_of_call(call: u64) -> ServiceId {
+        call >> 48
+    }
+
+    /// Delivers what waits, in order; what a local service answers joins
+    /// the queue.
+    fn pump(&mut self) {
+        while let Some((from, message)) = self.queue.pop_front() {
+            self.route(from, message);
+        }
+    }
+
+    fn route(&mut self, from: ServiceId, message: ToKernel) {
+        match message {
+            // Its name, from a program: kept.
+            ToKernel::Hello { name } => {
+                if let Some(known) = self.services.get_mut(&from) {
+                    known.name = name;
+                }
+            }
+            ToKernel::Subscribe { topics } => {
+                for topic in topics {
+                    if !self.topics.iter().any(|(of, t)| *of == from && *t == topic) {
+                        self.topics.push((from, topic));
+                    }
+                }
+            }
+            ToKernel::Unsubscribe { topics } => {
+                self.topics
+                    .retain(|(of, topic)| *of != from || !topics.contains(topic));
+            }
+            ToKernel::Provide { methods } => {
+                for method in methods {
+                    self.methods.insert(method, from);
+                }
+            }
+            ToKernel::Publish { topic, data } => {
+                let to: Vec<ServiceId> = self
+                    .topics
+                    .iter()
+                    .filter(|(of, pattern)| *of != from && matches(pattern, &topic))
+                    .map(|(of, _)| *of)
+                    .collect::<std::collections::BTreeSet<_>>()
+                    .into_iter()
+                    .collect();
+                for id in to {
+                    self.deliver(
+                        id,
+                        FromKernel::Event {
+                            topic: topic.clone(),
+                            data: data.clone(),
+                        },
+                    );
+                }
+            }
+            ToKernel::Call { id, method, params } => match self.methods.get(&method) {
+                Some(&provider) if provider != from => {
+                    self.next_call = (self.next_call + 1) & ((1 << 48) - 1);
+                    let call = (provider << 48) | self.next_call;
+                    self.waiting.insert(call, (from, id));
+                    self.deliver(
+                        provider,
+                        FromKernel::Call {
+                            id: call,
+                            method,
+                            params,
+                        },
+                    );
+                }
+                _ if from == HOST => {
+                    self.host_replies
+                        .push((id, Err(format!("no service provides {method}"))));
+                }
+                _ => self.host_calls.push(HostCall {
+                    from,
+                    id,
+                    method,
+                    params,
+                }),
+            },
+            ToKernel::Reply { id, result } => {
+                if let Some((caller, their)) = self.waiting.remove(&id) {
+                    self.reply_to(caller, their, result);
+                }
+            }
+        }
+    }
+
+    /// Sends the answer `result` of call `id` to `caller`.
+    fn reply_to(&mut self, caller: ServiceId, id: u64, result: Result<Value, String>) {
+        if caller == HOST {
+            self.host_replies.push((id, result));
+        } else {
+            self.deliver(caller, FromKernel::Reply { id, result });
+        }
+    }
+
+    /// Sends `message` to service `id`: a local one's answer queued, a
+    /// remote one gone removed.
+    fn deliver(&mut self, id: ServiceId, message: FromKernel) {
+        let Some(known) = self.services.get_mut(&id) else {
+            return;
+        };
+        match &mut known.end {
+            End::Local(service) => {
+                match catch_unwind(AssertUnwindSafe(|| service.receive(message))) {
+                    Ok(answers) => {
+                        self.queue
+                            .extend(answers.into_iter().map(|answer| (id, answer)));
+                    }
+                    Err(panic) => {
+                        // Steady for a while: its count starts afresh.
+                        let faults = if known.since.elapsed() >= STEADY {
+                            0
+                        } else {
+                            known.faults
+                        };
+                        let name = known.name.clone();
+                        let make = known.make.clone();
+                        self.remove(id);
+                        if let Some(make) = make {
+                            self.failed(&name, &make, faults, &*panic);
+                        }
+                    }
+                }
+            }
+            End::Remote(link) => {
+                if !link.send(&message) {
+                    self.remove(id);
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::{Arc, Mutex};
+
+    /// A service that subscribes to `pane.*`, provides `echo`, and keeps
+    /// what it is sent.
+    struct Echo {
+        seen: Arc<Mutex<Vec<FromKernel>>>,
+    }
+
+    impl Service for Echo {
+        fn name(&self) -> &str {
+            "echo"
+        }
+
+        fn start(&mut self) -> Vec<ToKernel> {
+            vec![
+                ToKernel::Subscribe {
+                    topics: vec!["pane.*".to_owned()],
+                },
+                ToKernel::Provide {
+                    methods: vec!["echo".to_owned()],
+                },
+            ]
+        }
+
+        fn receive(&mut self, message: FromKernel) -> Vec<ToKernel> {
+            let answer = match &message {
+                FromKernel::Call { id, params, .. } => vec![ToKernel::Reply {
+                    id: *id,
+                    result: Ok(params.clone()),
+                }],
+                _ => Vec::new(),
+            };
+            self.seen.lock().map(|mut seen| seen.push(message)).ok();
+            answer
+        }
+    }
+
+    /// A remote service's link: what it was sent.
+    struct Wire(Arc<Mutex<Vec<FromKernel>>>);
+
+    impl Link for Wire {
+        fn send(&mut self, message: &FromKernel) -> bool {
+            self.0
+                .lock()
+                .map(|mut sent| sent.push(message.clone()))
+                .is_ok()
+        }
+    }
+
+    fn sent(of: &Arc<Mutex<Vec<FromKernel>>>) -> Vec<FromKernel> {
+        of.lock()
+            .map(|mut sent| std::mem::take(&mut *sent))
+            .unwrap_or_default()
+    }
+
+    #[test]
+    fn topics_match_exactly_by_prefix_or_all() {
+        assert!(matches("pane.opened", "pane.opened"));
+        assert!(matches("pane.*", "pane.opened"));
+        assert!(matches("pane.*", "pane.title.set"));
+        assert!(!matches("pane.*", "panes"));
+        assert!(!matches("pane.*", "pane"));
+        assert!(matches("*", "anything"));
+    }
+
+    #[test]
+    fn events_reach_subscribers_and_calls_their_providers() {
+        let mut kernel = Kernel::new("work");
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let made = Arc::clone(&seen);
+        let echo = kernel
+            .add_local(Box::new(move || {
+                Box::new(Echo {
+                    seen: Arc::clone(&made),
+                })
+            }))
+            .unwrap_or_default();
+        let wire = Arc::new(Mutex::new(Vec::new()));
+        let remote = kernel.add_remote("tool", Box::new(Wire(Arc::clone(&wire))));
+        sent(&seen);
+        assert_eq!(
+            sent(&wire),
+            [FromKernel::Welcome {
+                service: remote,
+                session: "work".to_owned()
+            }]
+        );
+
+        kernel.publish("pane.opened", serde_json::json!({ "pane": 1 }));
+        kernel.publish("session.renamed", Value::Null);
+        assert_eq!(sent(&seen).len(), 1, "pane.* only");
+        assert!(kernel.heard("pane.closed") && !kernel.heard("session.renamed"));
+
+        // The remote calls echo: the local service answers it.
+        kernel.take(
+            remote,
+            ToKernel::Call {
+                id: 7,
+                method: "echo".to_owned(),
+                params: serde_json::json!("hi"),
+            },
+        );
+        assert_eq!(
+            sent(&wire),
+            [FromKernel::Reply {
+                id: 7,
+                result: Ok(serde_json::json!("hi"))
+            }]
+        );
+        // A method no service provides is the host's.
+        kernel.take(
+            remote,
+            ToKernel::Call {
+                id: 8,
+                method: "pane.read".to_owned(),
+                params: Value::Null,
+            },
+        );
+        let calls = kernel.take_host_calls();
+        assert_eq!(calls.len(), 1);
+        kernel.answer(&calls[0], Ok(serde_json::json!("text")));
+        assert_eq!(
+            sent(&wire),
+            [FromKernel::Reply {
+                id: 8,
+                result: Ok(serde_json::json!("text"))
+            }]
+        );
+        // The host calls a service.
+        assert!(kernel.call(1, "echo", serde_json::json!(5)));
+        assert_eq!(kernel.take_host_replies(), [(1, Ok(serde_json::json!(5)))]);
+        assert!(!kernel.call(2, "nothing", Value::Null));
+        let about = kernel.services();
+        assert_eq!(about[0].methods, ["echo"]);
+        assert_eq!(about[0].id, echo);
+        assert!(about[1].remote);
+    }
+
+    /// A service that panics at every event.
+    struct Faulty;
+
+    impl Service for Faulty {
+        fn name(&self) -> &str {
+            "faulty"
+        }
+
+        fn start(&mut self) -> Vec<ToKernel> {
+            vec![ToKernel::Subscribe {
+                topics: vec!["boom".to_owned()],
+            }]
+        }
+
+        fn receive(&mut self, message: FromKernel) -> Vec<ToKernel> {
+            assert!(!matches!(message, FromKernel::Event { .. }), "boom");
+            Vec::new()
+        }
+    }
+
+    #[test]
+    fn a_service_that_panics_is_made_again_after_a_wait() {
+        let mut kernel = Kernel::new("s");
+        assert!(kernel.add_local(Box::new(|| Box::new(Faulty))).is_some());
+        kernel.publish("boom", Value::Null);
+        assert!(kernel.services().is_empty(), "dropped");
+        let faults = kernel.take_faults();
+        assert!(faults[0].contains("faulty failed (boom)"), "{faults:?}");
+        let due = kernel.tick(Instant::now());
+        assert!(due.is_some(), "not yet");
+        kernel.tick(Instant::now() + MOST_WAIT);
+        assert_eq!(kernel.services()[0].name, "faulty", "made again");
+        assert!(kernel.heard("boom"));
+    }
+
+    #[test]
+    fn a_provider_gone_fails_its_calls_and_frees_its_methods() {
+        let mut kernel = Kernel::new("s");
+        let provider_wire = Arc::new(Mutex::new(Vec::new()));
+        let provider = kernel.add_remote("p", Box::new(Wire(Arc::clone(&provider_wire))));
+        kernel.take(
+            provider,
+            ToKernel::Provide {
+                methods: vec!["slow".to_owned()],
+            },
+        );
+        let caller_wire = Arc::new(Mutex::new(Vec::new()));
+        let caller = kernel.add_remote("c", Box::new(Wire(Arc::clone(&caller_wire))));
+        sent(&caller_wire);
+        kernel.take(
+            caller,
+            ToKernel::Call {
+                id: 1,
+                method: "slow".to_owned(),
+                params: Value::Null,
+            },
+        );
+        kernel.remove(provider);
+        assert!(matches!(
+            sent(&caller_wire).as_slice(),
+            [FromKernel::Reply {
+                id: 1,
+                result: Err(_)
+            }]
+        ));
+        assert!(
+            kernel
+                .services()
+                .iter()
+                .all(|about| about.methods.is_empty())
+        );
+    }
+}

@@ -1073,6 +1073,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "imux-kernel"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "indexmap"
 version = "2.14.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
