@@ -59,8 +59,8 @@ pub(crate) const METHODS: &[Method] = &[
         "pane.list",
         Viewer,
         "{}",
-        r#"[{"pane", "workspace", "title", "kind", "focused", "shown", "status"}]"#,
-        "every pane, with its status (a terminal's program, whether it runs a command, exit code)",
+        r#"[{"pane", "workspace", "title", "kind", "focused", "shown", "views", "status"}]"#,
+        "every pane of the session's pool, the views showing it, its status (a terminal's program, whether it runs a command, exit code)",
     ),
     method(
         "pane.read",
@@ -205,8 +205,8 @@ pub(crate) const EVENTS: &[Event] = &[
     },
     Event {
         topic: "pane.focused",
-        data: r#"{"pane", "title"}"#,
-        about: "the focus moved",
+        data: r#"{"pane", "title", "view"}"#,
+        about: "the focus moved in a view",
     },
     Event {
         topic: "pane.title",

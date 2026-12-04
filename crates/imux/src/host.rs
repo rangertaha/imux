@@ -33,7 +33,8 @@ impl Link for Remote {
 pub(crate) struct Seen {
     /// Each pane, by number, and its title.
     panes: BTreeMap<u32, String>,
-    focused: Option<u32>,
+    /// The pane focused in each view, by the view's name.
+    focused: BTreeMap<String, u32>,
 }
 
 /// What a pane is, for the events.
@@ -45,12 +46,13 @@ pub(crate) struct Now {
 
 impl Seen {
     /// Publishes what changed since the last look: the panes `now`, the
-    /// one `focused`. Nothing is compared when no one listens.
+    /// one `focused` in view `view`. Nothing is compared when no one
+    /// listens.
     pub(crate) fn observe(
         &mut self,
         kernel: &mut Kernel,
         now: impl FnOnce() -> Vec<Now>,
-        focused: Option<u32>,
+        (view, focused): (&str, Option<u32>),
     ) {
         if !kernel.heard("pane.opened")
             && !kernel.heard("pane.closed")
@@ -78,16 +80,16 @@ impl Seen {
         for gone in self.panes.keys().filter(|pane| !panes.contains_key(pane)) {
             kernel.publish("pane.closed", json!({ "pane": gone }));
         }
-        if focused != self.focused
-            && let Some(pane) = focused
+        if let Some(pane) = focused
+            && self.focused.get(view) != Some(&pane)
         {
             kernel.publish(
                 "pane.focused",
-                json!({ "pane": pane, "title": panes.get(&pane) }),
+                json!({ "pane": pane, "title": panes.get(&pane), "view": view }),
             );
+            self.focused.insert(view.to_owned(), pane);
         }
         self.panes = panes;
-        self.focused = focused;
     }
 }
 
@@ -147,6 +149,7 @@ pub(crate) fn control_of(method: &str, params: &Value) -> Result<Control, String
             name: text("name"),
             split: params["split"].as_bool().unwrap_or(false),
             gate: params["gate"].as_bool().unwrap_or(false),
+            no_echo: params["no_echo"].as_bool().unwrap_or(false),
             kind: text("kind"),
         },
         "pane.popup" => Control::Popup {
@@ -220,26 +223,30 @@ mod tests {
         let mut kernel = Kernel::new("s");
         let mut seen = Seen::default();
         // No one listens: the panes are not even looked at.
-        seen.observe(&mut kernel, || unreachable!("not asked"), Some(1));
+        seen.observe(&mut kernel, || unreachable!("not asked"), ("v", Some(1)));
         let heard = Arc::new(Mutex::new(Vec::new()));
         let made = Arc::clone(&heard);
         kernel.add_local(Box::new(move || Box::new(Listener(Arc::clone(&made)))));
-        seen.observe(&mut kernel, || vec![pane(1, "sh"), pane(2, "vim")], Some(1));
+        seen.observe(
+            &mut kernel,
+            || vec![pane(1, "sh"), pane(2, "vim")],
+            ("v", Some(1)),
+        );
         seen.observe(
             &mut kernel,
             || vec![pane(1, "make"), pane(2, "vim")],
-            Some(2),
+            ("v", Some(2)),
         );
-        seen.observe(&mut kernel, || vec![pane(2, "vim")], Some(2));
+        seen.observe(&mut kernel, || vec![pane(2, "vim")], ("v", Some(2)));
         let heard = heard.lock().map(|heard| heard.clone()).unwrap_or_default();
         assert_eq!(
             heard,
             [
                 r#"pane.opened {"pane":1,"title":"sh","kind":"terminal"}"#,
                 r#"pane.opened {"pane":2,"title":"vim","kind":"terminal"}"#,
-                r#"pane.focused {"pane":1,"title":"sh"}"#,
+                r#"pane.focused {"pane":1,"title":"sh","view":"v"}"#,
                 r#"pane.title {"pane":1,"title":"make"}"#,
-                r#"pane.focused {"pane":2,"title":"vim"}"#,
+                r#"pane.focused {"pane":2,"title":"vim","view":"v"}"#,
                 r#"pane.closed {"pane":1}"#,
             ]
         );

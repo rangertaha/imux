@@ -249,6 +249,10 @@ impl<A: App> Manager<A> {
                 model: &pane.model,
                 stats: &stats,
                 metrics: &self.metrics,
+                sizes: self
+                    .sizing
+                    .as_ref()
+                    .is_none_or(|sized| sized.contains(&placed.pane)),
             };
             let rendering = std::time::Instant::now();
             let body = if shows {

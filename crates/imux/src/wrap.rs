@@ -56,7 +56,7 @@ fn tee(
 }
 
 /// Runs `command`, at its gate first and its streams apart as asked.
-pub(crate) fn run(split: bool, gate: bool, command: &[String]) -> ExitCode {
+pub(crate) fn run(split: bool, gate: bool, no_echo: bool, command: &[String]) -> ExitCode {
     let Some((program, args)) = command.split_first() else {
         eprintln!("imux task-wrap: no program");
         return ExitCode::FAILURE;
@@ -67,6 +67,13 @@ pub(crate) fn run(split: bool, gate: bool, command: &[String]) -> ExitCode {
         signal_hook::consts::SIGINT,
         Arc::new(std::sync::atomic::AtomicBool::new(false)),
     );
+    // Fed by a program: its input not echoed, set before any arrives.
+    #[cfg(unix)]
+    if no_echo {
+        let _ = Command::new("stty").arg("-echo").status();
+    }
+    #[cfg(not(unix))]
+    let _ = no_echo;
     let here = here();
     if gate && let Some((socket, terminal)) = &here {
         match client::terminal_stream(socket, *terminal, "gate", false) {

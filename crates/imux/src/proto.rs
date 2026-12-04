@@ -28,6 +28,10 @@ pub(crate) enum Request {
         /// What its terminal can show.
         #[serde(default)]
         caps: crate::caps::Caps,
+        /// The view it arranges and sees the panes in, by name: made if
+        /// new; the session's first when none.
+        #[serde(default)]
+        view: Option<String>,
     },
     /// A key, the mouse, a paste or a resize.
     Event(Event),
@@ -125,6 +129,9 @@ pub(crate) enum Control {
         /// It starts once its `gate` stream is written to.
         #[serde(default)]
         gate: bool,
+        /// Its terminal does not echo its input (fed by a program).
+        #[serde(default)]
+        no_echo: bool,
         /// What kind of pane: `terminal` (the default) or `feed`, drawn
         /// by whoever writes to its `feed` stream.
         #[serde(default)]
@@ -142,6 +149,8 @@ pub(crate) enum Control {
     },
     /// Reads the config file again.
     Reload,
+    /// The views: names, their clients, who follows whom, their panes.
+    Views,
     /// The kernel's services: names, topics, methods.
     Services,
     /// Calls kernel method `method`: a service's, else the session's.
@@ -311,6 +320,7 @@ mod tests {
                 rows: 24,
                 read_only: false,
                 caps: crate::caps::Caps::default(),
+                view: None,
             },
             Request::Event(Event::Key(KeyEvent::new(
                 KeyCode::Char('c'),

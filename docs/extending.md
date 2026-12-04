@@ -103,7 +103,10 @@ in each call and refuses what it will.
 
 ## The host API
 
-The methods the session answers (those no service provides) and the
+Any call may name the `view` it acts in (`{"view":"alice", …}`): the
+session's panes are one pool, and each attached client arranges them in
+a view of its own; without one, a call acts in the view used last. The
+methods the session answers (those no service provides) and the
 events it publishes, each only made when some service subscribes to its
 topic. `imux api` prints the same; `imux call METHOD JSON` calls one from
 a shell.
@@ -111,7 +114,7 @@ a shell.
 <!-- api:begin -->
 | method | role | parameters | answer | does |
 |---|---|---|---|---|
-| `pane.list` | viewer | `{}` | `[{"pane", "workspace", "title", "kind", "focused", "shown", "status"}]` | every pane, with its status (a terminal's program, whether it runs a command, exit code) |
+| `pane.list` | viewer | `{}` | `[{"pane", "workspace", "title", "kind", "focused", "shown", "views", "status"}]` | every pane of the session's pool, the views showing it, its status (a terminal's program, whether it runs a command, exit code) |
 | `pane.read` | viewer | `{"pane"?, "scrollback"?}` | `{"pane", "text"}` | what a pane shows, as text, with scrollback lines before it |
 | `pane.streams` | viewer | `{"pane"?}` | `{"pane", "terminal", "open": [{"stream", "readers"}]}` | a terminal's number and the streams being read |
 | `pane.type` | operator | `{"pane"?, "text"}` | `{"pane"}` | types text into a pane's program |
@@ -136,7 +139,7 @@ a shell.
 | `client.detached` | `{"clients"}` | a terminal let go |
 | `pane.opened` | `{"pane", "title", "kind"}` | a pane opened |
 | `pane.closed` | `{"pane"}` | a pane closed |
-| `pane.focused` | `{"pane", "title"}` | the focus moved |
+| `pane.focused` | `{"pane", "title", "view"}` | the focus moved in a view |
 | `pane.title` | `{"pane", "title"}` | a pane's title changed |
 | `pane.key` | `{"pane", "key"}` | a key was pressed in a feed pane |
 | `pane.exited` | `{"pane", "terminal", "program", "code", "title"}` | a terminal's program ended, with its exit code |

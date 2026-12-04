@@ -25,6 +25,8 @@ pub(crate) struct Row {
     pub(crate) shown: bool,
     /// What its component reports ([`ctm::Component::report`]).
     pub(crate) report: Option<Value>,
+    /// The views that show it, by name: none, shown nowhere.
+    pub(crate) views: Vec<String>,
 }
 
 impl Row {
@@ -63,11 +65,13 @@ impl Row {
     /// Where it is and how lately it wrote.
     fn note(&self) -> String {
         let place = if self.focused {
-            "focused"
+            "focused".to_owned()
         } else if self.shown {
-            "shown"
+            "shown".to_owned()
+        } else if self.views.is_empty() {
+            "shown nowhere".to_owned()
         } else {
-            "hidden"
+            format!("in {}", self.views.join(", "))
         };
         let state = if self.active() { "active" } else { "inactive" };
         let wrote = self
@@ -170,6 +174,7 @@ mod tests {
             workspace: 1,
             focused,
             shown: focused,
+            views: vec!["me".to_owned()],
             report: Some(serde_json::json!({
                 "idle_ms": idle_ms,
                 "running": running,

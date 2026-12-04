@@ -88,6 +88,74 @@ pub struct Task {
     /// How long it may run (`90s`, `10m`, `1h`).
     #[serde(default)]
     pub timeout: Option<String>,
+    /// Its stdout and stderr each a stream of its own (`task.stdout`,
+    /// `task.stderr`); set by itself when a pipe reads either.
+    #[serde(default)]
+    pub split: bool,
+    /// A question a person answers yes before it starts (a rollout's
+    /// approval gate); no, and it fails.
+    #[serde(default)]
+    pub approve: Option<String>,
+}
+
+/// One end of a pipe: a task's stream, this program's stdout, or a file.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum End {
+    /// Stream `stream` of task `task`.
+    Task {
+        /// The task.
+        task: String,
+        /// The stream: `output`, `stdout`, `stderr`, `events`, `input`, or
+        /// a channel's name.
+        stream: String,
+    },
+    /// `-`: what this program prints.
+    Print,
+    /// `file:PATH`: appended to a file.
+    File(String),
+}
+
+impl End {
+    /// Reads `text` as a pipe's end.
+    pub fn read(text: &str) -> Result<Self, String> {
+        if text == "-" {
+            return Ok(Self::Print);
+        }
+        if let Some(path) = text.strip_prefix("file:") {
+            return Ok(Self::File(path.to_owned()));
+        }
+        let (task, stream) = text
+            .split_once('.')
+            .ok_or_else(|| format!("{text:?}: a pipe's end is TASK.STREAM, \"-\" or file:PATH"))?;
+        Ok(Self::Task {
+            task: task.to_owned(),
+            stream: stream.to_owned(),
+        })
+    }
+}
+
+/// A pipe: one task's stream into another's (or printed, or a file).
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Pipe {
+    /// Where it reads: `TASK.output`, `TASK.stdout`, `TASK.stderr`,
+    /// `TASK.events`, `TASK.CHANNEL`.
+    pub from: String,
+    /// Where it writes: `TASK.input`, `TASK.CHANNEL`, `-`, `file:PATH`.
+    pub to: String,
+    /// Only the lines holding this.
+    #[serde(default, rename = "match")]
+    pub filter: Option<String>,
+    /// When what it reads ends, so does the target's input (Ctrl+D).
+    #[serde(default)]
+    pub eof: bool,
+}
+
+impl Pipe {
+    /// Its ends, read.
+    pub fn ends(&self) -> Result<(End, End), String> {
+        Ok((End::read(&self.from)?, End::read(&self.to)?))
+    }
 }
 
 impl Task {
@@ -127,6 +195,9 @@ pub struct Plan {
     /// Its tasks, by name.
     #[serde(rename = "task")]
     pub tasks: BTreeMap<String, Task>,
+    /// Its pipes: streams from task to task.
+    #[serde(default, rename = "pipe")]
+    pub pipes: Vec<Pipe>,
 }
 
 impl Plan {
@@ -158,7 +229,71 @@ impl Plan {
             task.time_limit()
                 .map_err(|err| format!("task {name}: {err}"))?;
         }
+        for pipe in &self.pipes {
+            let (from, to) = pipe.ends()?;
+            let End::Task { task, stream } = &from else {
+                return Err(format!("pipe from {}: it reads a task's stream", pipe.from));
+            };
+            if !self.tasks.contains_key(task) {
+                return Err(format!("pipe from {}: no task {task}", pipe.from));
+            }
+            if matches!(stream.as_str(), "input" | "gate" | "feed") {
+                return Err(format!(
+                    "pipe from {}: {stream} is written, not read",
+                    pipe.from
+                ));
+            }
+            if let End::Task { task, stream } = &to {
+                if !self.tasks.contains_key(task) {
+                    return Err(format!("pipe to {}: no task {task}", pipe.to));
+                }
+                if matches!(
+                    stream.as_str(),
+                    "output" | "stdout" | "stderr" | "events" | "gate"
+                ) {
+                    return Err(format!(
+                        "pipe to {}: {stream} is read, not written",
+                        pipe.to
+                    ));
+                }
+            }
+        }
         self.levels().map(drop)
+    }
+
+    /// Whether task `name`'s stdout and stderr are streams apart: it says
+    /// so, or a pipe reads either.
+    #[must_use]
+    pub fn splits(&self, name: &str) -> bool {
+        self.tasks.get(name).is_some_and(|task| task.split)
+            || self.pipes.iter().any(|pipe| {
+                pipe.from == format!("{name}.stdout") || pipe.from == format!("{name}.stderr")
+            })
+    }
+
+    /// The group task `name` starts with: every task joined to it by
+    /// pipes, itself included, in order.
+    #[must_use]
+    pub fn group(&self, name: &str) -> Vec<String> {
+        let task_of = |text: &str| match End::read(text) {
+            Ok(End::Task { task, .. }) => Some(task),
+            _ => None,
+        };
+        let mut group = BTreeSet::from([name.to_owned()]);
+        loop {
+            let before = group.len();
+            for pipe in &self.pipes {
+                let (from, to) = (task_of(&pipe.from), task_of(&pipe.to));
+                let joined = |end: &Option<String>| end.as_ref().is_some_and(|t| group.contains(t));
+                if joined(&from) || joined(&to) {
+                    group.extend(from.clone());
+                    group.extend(to.clone());
+                }
+            }
+            if group.len() == before {
+                return group.into_iter().collect();
+            }
+        }
     }
 
     /// The tasks in levels: each level's tasks need only earlier levels'.
@@ -223,9 +358,12 @@ pub enum State {
         /// Which run this is.
         attempt: u32,
     },
+    /// Waiting for a person to approve it.
+    Approving,
     /// It succeeded.
     Done,
-    /// It failed, with this exit code (none: unknown, or timed out).
+    /// It failed, with this exit code (none: unknown, timed out, or
+    /// refused).
     Failed(Option<u32>),
     /// A task it needs failed, or the plan stopped first.
     Skipped,
@@ -249,6 +387,8 @@ pub struct Scheduler {
     states: BTreeMap<String, State>,
     /// A failure stopped the plan: nothing more starts.
     stopped: bool,
+    /// The tasks a person approved.
+    approved: BTreeSet<String>,
 }
 
 impl Scheduler {
@@ -264,6 +404,7 @@ impl Scheduler {
             plan,
             states,
             stopped: false,
+            approved: BTreeSet::new(),
         }
     }
 
@@ -295,25 +436,69 @@ impl Scheduler {
         if self.stopped {
             return Vec::new();
         }
-        let room = self.plan.settings.parallel.saturating_sub(self.running());
-        let mut ready: Vec<(usize, &String)> = self
-            .states
-            .iter()
-            .filter(|(_, state)| **state == State::Waiting)
-            .filter(|(name, _)| {
-                self.plan.tasks[*name]
-                    .needs
+        let mut room = self.plan.settings.parallel.saturating_sub(self.running());
+        // A group starts whole: every member waiting, all they need from
+        // outside it done.
+        let mut ready: Vec<(usize, Vec<String>)> = Vec::new();
+        let mut seen = BTreeSet::new();
+        for name in self.states.keys() {
+            if seen.contains(name) {
+                continue;
+            }
+            let group = self.plan.group(name);
+            seen.extend(group.iter().cloned());
+            let startable = group.iter().all(|member| {
+                self.states.get(member) == Some(&State::Waiting)
+                    && self.plan.tasks[member].needs.iter().all(|need| {
+                        group.contains(need) || self.states.get(need) == Some(&State::Done)
+                    })
+            });
+            if startable {
+                let waiting_on: usize = group
                     .iter()
-                    .all(|need| self.states.get(need) == Some(&State::Done))
-            })
-            .map(|(name, _)| (self.plan.dependents(name).len(), name))
-            .collect();
-        ready.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(b.1)));
-        ready
-            .into_iter()
-            .take(room)
-            .map(|(_, name)| name.clone())
-            .collect()
+                    .map(|member| self.plan.dependents(member).len())
+                    .sum();
+                ready.push((waiting_on, group));
+            }
+        }
+        ready.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
+        let idle = self.running() == 0;
+        let mut out = Vec::new();
+        for (_, group) in ready {
+            // A group larger than the room starts alone, when nothing runs.
+            if group.len() <= room || (idle && out.is_empty()) {
+                room = room.saturating_sub(group.len());
+                out.extend(group);
+            }
+        }
+        out
+    }
+
+    /// Whether task `name` waits for a person's approval before it
+    /// starts.
+    #[must_use]
+    pub fn needs_approval(&self, name: &str) -> bool {
+        self.plan
+            .tasks
+            .get(name)
+            .is_some_and(|task| task.approve.is_some())
+            && !self.approved.contains(name)
+    }
+
+    /// Task `name` is put to a person.
+    pub fn approving(&mut self, name: &str) {
+        self.states.insert(name.to_owned(), State::Approving);
+    }
+
+    /// A person approved task `name`: it waits for its turn again.
+    pub fn approved(&mut self, name: &str) {
+        self.approved.insert(name.to_owned());
+        self.states.insert(name.to_owned(), State::Waiting);
+    }
+
+    /// A person refused task `name`: it fails, its dependents skipped.
+    pub fn refused(&mut self, name: &str) -> Vec<String> {
+        self.fail(name, None)
     }
 
     /// Task `name` started in pane `pane`.
@@ -351,10 +536,21 @@ impl Scheduler {
                 .insert(name.clone(), State::Running { pane: 0, attempt });
             return Some((name, Ended::Retry(attempt + 1)));
         }
-        self.states.insert(name.clone(), State::Failed(code));
+        let skipped = self.fail(&name, code);
+        Some((name, Ended::Failed(skipped)))
+    }
+
+    /// Task `name` failed for good with `code`: its dependents waiting
+    /// are skipped (theirs returned), and a plan that stops on failure
+    /// stops.
+    fn fail(&mut self, name: &str, code: Option<u32>) -> Vec<String> {
+        self.states.insert(name.to_owned(), State::Failed(code));
         let mut skipped = Vec::new();
-        for dependent in self.plan.dependents(&name) {
-            if self.states.get(&dependent) == Some(&State::Waiting) {
+        for dependent in self.plan.dependents(name) {
+            if matches!(
+                self.states.get(&dependent),
+                Some(State::Waiting | State::Approving)
+            ) {
                 self.states.insert(dependent.clone(), State::Skipped);
                 skipped.push(dependent);
             }
@@ -362,13 +558,14 @@ impl Scheduler {
         if self.plan.settings.on_failure == OnFailure::Stop {
             self.stopped = true;
         }
-        Some((name, Ended::Failed(skipped)))
+        skipped
     }
 
     /// Whether the plan is over: nothing runs, and nothing more will
     /// start. What never started is then skipped.
     pub fn over(&mut self) -> bool {
-        if self.running() > 0 || !self.ready().is_empty() {
+        let approving = self.states.values().any(|state| *state == State::Approving);
+        if self.running() > 0 || approving || !self.ready().is_empty() {
             return false;
         }
         for state in self.states.values_mut() {
@@ -560,6 +757,87 @@ mod tests {
             Some(("lint".to_owned(), Ended::Failed(vec!["ship".to_owned()])))
         );
         assert_eq!(run.ready(), ["build"], "build does not need lint");
+    }
+
+    #[test]
+    fn pipes_join_tasks_into_groups_that_start_together() {
+        let text = r#"
+            [settings]
+            parallel = 4
+            [task.fetch]
+            run = "true"
+            [task.produce]
+            run = "seq 100"
+            needs = ["fetch"]
+            [task.filter]
+            run = "grep 7"
+            [task.report]
+            run = "cat"
+            approve = "Publish the report?"
+            needs = ["filter"]
+            [[pipe]]
+            from = "produce.stdout"
+            to = "filter.input"
+            eof = true
+            [[pipe]]
+            from = "filter.output"
+            to = "-"
+            match = "7"
+        "#;
+        let Ok(plan) = Plan::load(text) else {
+            panic!("the plan reads");
+        };
+        assert_eq!(plan.group("filter"), ["filter", "produce"]);
+        assert!(plan.splits("produce") && !plan.splits("filter"));
+        let mut run = Scheduler::new(plan);
+        assert_eq!(
+            run.ready(),
+            ["fetch"],
+            "the group waits for what produce needs"
+        );
+        run.started("fetch", 1);
+        run.ended(1, Some(0));
+        assert_eq!(run.ready(), ["filter", "produce"], "the group starts whole");
+        run.started("filter", 2);
+        run.started("produce", 3);
+        run.ended(3, Some(0));
+        run.ended(2, Some(0));
+        assert_eq!(run.ready(), ["report"]);
+        assert!(run.needs_approval("report"));
+        run.approving("report");
+        assert!(run.ready().is_empty() && !run.over(), "a person is asked");
+        run.approved("report");
+        assert!(!run.needs_approval("report"));
+        assert_eq!(run.ready(), ["report"]);
+    }
+
+    #[test]
+    fn a_refused_approval_fails_the_task() {
+        let text = "[task.deploy]\nrun = \"true\"\napprove = \"Deploy?\"\n[task.after]\nrun = \"true\"\nneeds = [\"deploy\"]\n";
+        let Ok(plan) = Plan::load(text) else {
+            panic!("the plan reads");
+        };
+        let mut run = Scheduler::new(plan);
+        run.approving("deploy");
+        assert_eq!(run.refused("deploy"), ["after"]);
+        assert!(run.over());
+        assert_eq!(run.states()["deploy"], State::Failed(None));
+    }
+
+    #[test]
+    fn bad_pipes_are_refused() {
+        let refused = |pipe: &str| {
+            Plan::load(&format!(
+                "[task.a]\nrun = \"x\"\n[task.b]\nrun = \"y\"\n[[pipe]]\n{pipe}\n"
+            ))
+            .err()
+            .unwrap_or_default()
+        };
+        assert!(refused("from = \"a.input\"\nto = \"b.input\"").contains("written, not read"));
+        assert!(refused("from = \"a.output\"\nto = \"b.output\"").contains("read, not written"));
+        assert!(refused("from = \"z.output\"\nto = \"-\"").contains("no task z"));
+        assert!(refused("from = \"-\"\nto = \"b.input\"").contains("reads a task's stream"));
+        assert!(refused("from = \"aoutput\"\nto = \"-\"").contains("TASK.STREAM"));
     }
 
     #[test]

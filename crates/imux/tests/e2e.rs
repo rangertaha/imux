@@ -391,3 +391,83 @@ fn contract_an_extension_runs_from_its_manifest_with_its_role() {
         "stopped on disable"
     );
 }
+
+#[test]
+fn views_a_hidden_pane_runs_on_and_comes_back() {
+    let session = Session::start("views");
+    let opened = session.call("pane.open", r#"{"command":["sleep","300"]}"#);
+    let pane = opened["pane"].as_u64().unwrap();
+    let views_of = |session: &Session| {
+        session
+            .call("pane.list", "{}")
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|listed| listed["pane"].as_u64() == Some(pane))
+            .unwrap()["views"]
+            .clone()
+    };
+    assert_eq!(
+        views_of(&session).as_array().unwrap().len(),
+        1,
+        "in the session's view"
+    );
+    let hidden = session.imux(&["cmd", "-t", "views", "hide"]);
+    assert!(hidden.status.success(), "{hidden:?}");
+    assert_eq!(
+        views_of(&session),
+        serde_json::json!([]),
+        "shown nowhere, still open"
+    );
+    session.call("pane.focus", &format!(r#"{{"pane":{pane}}}"#));
+    assert_eq!(
+        views_of(&session).as_array().unwrap().len(),
+        1,
+        "brought back"
+    );
+    let views = session.imux(&["views", "-t", "views"]);
+    let views = String::from_utf8_lossy(&views.stdout);
+    assert!(views.contains("0 attached"), "{views}");
+}
+
+#[test]
+fn proof_an_example_extension_draws_its_feed_pane() {
+    if Command::new("python3").arg("--version").output().is_err() {
+        return;
+    }
+    let name = "board";
+    let dir = std::env::temp_dir().join(format!("imux-e2e-{}-{name}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let extensions = dir.join("config/imux/extensions");
+    std::fs::create_dir_all(&extensions).unwrap();
+    let script =
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../examples/extensions/board.py");
+    std::fs::write(
+        extensions.join("board.toml"),
+        format!(
+            "command = [\"python3\", {}]\n",
+            serde_json::Value::from(script.display().to_string())
+        ),
+    )
+    .unwrap();
+    let session = Session {
+        name: name.to_owned(),
+        dir,
+    };
+    assert!(session.imux(&["new", "-s", name, "-d"]).status.success());
+    wait_for("the board", || {
+        session
+            .call("pane.list", "{}")
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|listed| listed["title"] == "board")
+            .any(|listed| {
+                let read = session.call("pane.read", &format!(r#"{{"pane":{}}}"#, listed["pane"]));
+                read["text"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .contains("imux panes")
+            })
+    });
+}

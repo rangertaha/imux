@@ -639,6 +639,7 @@ mod tests {
             model: &model,
             stats: &[],
             metrics: &book,
+            sizes: true,
         };
         pane.render(area, &mut buf, &view);
         assert_eq!(pane.lines, ["count 0 in 30x3"]);
