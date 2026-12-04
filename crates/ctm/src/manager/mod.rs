@@ -435,6 +435,9 @@ pub struct Manager<A: App = NoApp> {
     items: bool,
     /// When keys became pending in the focused pane: its which-key panel
     /// shows `timeoutlen` after.
+    /// A `$mod` digit path (`$mod+1 1 1`): when the last was pressed and
+    /// the node it reached.
+    path: Option<(std::time::Instant, crate::tree::NodeId)>,
     pending_since: Option<std::time::Instant>,
     /// When the mode that is on last took a key (or was entered): one
     /// with a `--timeout` ends that long after.
@@ -509,6 +512,7 @@ impl<A: App> Manager<A> {
             last_focused: None,
             items: true,
             pending_since: None,
+            path: None,
             mode_since: std::time::Instant::now(),
             histories: BTreeMap::new(),
             beside: BTreeMap::new(),
@@ -1553,6 +1557,22 @@ impl<A: App> Manager<A> {
                         && !self.focused_binds_first(chord)) =>
             {
                 self.reader.reset();
+                // `$mod+1 1 1`: the workspace, then soon after, a level
+                // down each: its container 1, that one's child 1.
+                if chord.modifier
+                    && let Command::Workspace(crate::command::WorkspaceArg::Number(n)) = command
+                {
+                    if self.path_step(n) {
+                        return true;
+                    }
+                    self.run(&command);
+                    self.path = self
+                        .tree
+                        .workspace(n)
+                        .map(|ws| (std::time::Instant::now(), ws.root));
+                    return true;
+                }
+                self.path = None;
                 self.run(&command);
                 true
             }
@@ -2432,6 +2452,35 @@ impl<A: App> Manager<A> {
         self.overlay = Some(Box::new(crate::chrome::explorer::Explorer::new(
             root, cwd, target,
         )));
+    }
+
+    /// How long after a `$mod` digit another goes a level down rather
+    /// than to a workspace.
+    const PATH_WAIT: std::time::Duration = std::time::Duration::from_millis(1000);
+
+    /// A `$mod` digit soon after another: child `n` of the node the path
+    /// is at, focused, the path there now. False when the path has
+    /// lapsed or there is no such child.
+    fn path_step(&mut self, n: u16) -> bool {
+        let Some((since, node)) = self.path else {
+            return false;
+        };
+        if since.elapsed() > Self::PATH_WAIT {
+            self.path = None;
+            return false;
+        }
+        let child = self
+            .tree
+            .container(node)
+            .and_then(|con| con.children.get(usize::from(n.saturating_sub(1))).copied());
+        // No such child: the digit is the workspace's, as ever.
+        let Some(child) = child else {
+            self.path = None;
+            return false;
+        };
+        self.tree.focus_node(child);
+        self.path = Some((std::time::Instant::now(), child));
+        true
     }
 
     /// The command line's history, the oldest first.

@@ -36,6 +36,24 @@ pub enum FocusArg {
     Back,
     /// The pane focused after, on the jump list (vim's `Ctrl-i`).
     Forward,
+    /// The focused container's child of this number (from 1), or the
+    /// focused pane's container's: `focus child 2`.
+    ChildAt(u16),
+    /// The focused node's sibling: `focus sibling next`.
+    Sibling(Sibling),
+}
+
+/// Which sibling `focus sibling` goes to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Sibling {
+    /// The one after (after the last, the first).
+    Next,
+    /// The one before (before the first, the last).
+    Prev,
+    /// The first.
+    First,
+    /// The last.
+    Last,
 }
 
 /// What `workspace` is asked for.
@@ -315,6 +333,16 @@ fn parse(words: &[&str]) -> Option<Command> {
             .filter(|s| !s.is_empty())
     };
     Some(match words {
+        ["focus", "child", n] => {
+            Command::Focus(FocusArg::ChildAt(n.parse().ok().filter(|n: &u16| *n > 0)?))
+        }
+        ["focus", "sibling", which] => Command::Focus(FocusArg::Sibling(match *which {
+            "next" => Sibling::Next,
+            "prev" => Sibling::Prev,
+            "first" => Sibling::First,
+            "last" => Sibling::Last,
+            _ => return None,
+        })),
         ["focus", arg] => Command::Focus(match *arg {
             "parent" => FocusArg::Parent,
             "child" => FocusArg::Child,
@@ -418,11 +446,24 @@ impl fmt::Display for Command {
     #[expect(clippy::too_many_lines, reason = "an arm a command")]
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::Focus(FocusArg::ChildAt(n)) => write!(f, "focus child {n}"),
+            Self::Focus(FocusArg::Sibling(which)) => write!(
+                f,
+                "focus sibling {}",
+                match which {
+                    Sibling::Next => "next",
+                    Sibling::Prev => "prev",
+                    Sibling::First => "first",
+                    Sibling::Last => "last",
+                }
+            ),
             Self::Focus(arg) => {
                 let word = match arg {
                     FocusArg::Direction(dir) => dir.word(),
                     FocusArg::Parent => "parent",
-                    FocusArg::Child => "child",
+                    // ChildAt and Sibling are written above, with their
+                    // arguments.
+                    FocusArg::Child | FocusArg::ChildAt(_) | FocusArg::Sibling(_) => "child",
                     FocusArg::ModeToggle => "mode_toggle",
                     FocusArg::Next => "next",
                     FocusArg::Prev => "prev",

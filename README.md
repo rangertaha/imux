@@ -109,6 +109,8 @@ goes to the focused terminal (TERM, the default mode) except `$mod`
 | `Alt+z`                | a carousel: one open in the middle, the rest's titles at its sides; `Alt+h/l` turns it |
 | `Alt+\`, `:Ex`         | the explorer: the files under the pane's directory as a tree (as snacks.nvim's); `j`/`k`, `l` opens, `h` closes, `-` goes up, `/` filters; Enter on a file offers its name, its path (from here, from home), its URI, typed into the terminal |
 | ``Alt+` ``             | the cards: every pane, every workspace's, as a card in a carousel over the whole screen; `←`/`→` (`h`/`l`) turn it, Enter goes there |
+| `Alt+1 1 2`            | down the tree: workspace 1, its first child, that one's second (each digit within a second of the last) |
+| `Alt+t`                | TREE mode: `h`/`l` up to the parent and down to a child, `j`/`k` the next and previous sibling, `g`/`G` the first and last, a digit the child of that number |
 | `Alt+f`                | fullscreen                                  |
 | `Alt+1`…`Alt+0`        | workspace 1…10                              |
 | `Alt+r`                | resize mode                                 |

@@ -649,3 +649,33 @@ fn the_command_line_completes_on_tab_recalls_on_up_and_cuts_a_word() {
     press(&mut m, "Ctrl+c");
     assert!(!m.overlay_open());
 }
+
+#[test]
+fn mod_digits_walk_down_the_tree_and_tree_mode_moves_as_vim() {
+    let mut m = manager();
+    // 1 beside a column of 2 over 3.
+    press(&mut m, "$mod+Return $mod+Return $mod+v $mod+Return");
+    assert_eq!(crate::shape::now(m.tree()), "h[1 v[2 3*]]");
+    press(&mut m, "$mod+h");
+    assert_eq!(crate::shape::now(m.tree()), "h[1* v[2 3]]");
+    // $mod+1 2 2: workspace 1, its second child (the column), that one's
+    // second: pane 3.
+    press(&mut m, "$mod+1 $mod+2 $mod+2");
+    assert_eq!(crate::shape::now(m.tree()), "h[1 v[2 3*]]");
+    // A pause, and $mod+2 is workspace 2 again.
+    std::thread::sleep(std::time::Duration::from_millis(1100));
+    press(&mut m, "$mod+2");
+    assert_eq!(m.tree().current(), 2);
+    press(&mut m, "$mod+1");
+    // TREE: h up to the column, k to its sibling (pane 1), g, digits.
+    press(&mut m, "$mod+t");
+    assert_eq!(m.mode(), "tree");
+    press(&mut m, "h");
+    assert_eq!(crate::shape::now(m.tree()), "h[1 ^v[2 3*]]");
+    press(&mut m, "k");
+    assert_eq!(crate::shape::now(m.tree()), "h[1* v[2 3]]");
+    press(&mut m, "2 1");
+    assert_eq!(crate::shape::now(m.tree()), "h[1 v[2* 3]]");
+    press(&mut m, "Escape");
+    assert_eq!(m.mode(), "default");
+}

@@ -400,6 +400,8 @@ impl<A: App> Manager<A> {
                 note
             }
             FocusArg::ModeToggle => self.tree.focus_mode_toggle(),
+            FocusArg::ChildAt(n) => self.tree.focus_child_numbered(n),
+            FocusArg::Sibling(which) => self.tree.focus_sibling(which),
             FocusArg::Next => self.tree.focus_cycle(true),
             FocusArg::Prev => self.tree.focus_cycle(false),
             FocusArg::Predicted => {

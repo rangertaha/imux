@@ -166,9 +166,8 @@ fn a_click_on_the_bar_s_right_end_is_on_no_workspace() {
     );
     m.set_status("12:34");
     // Three chips of 24 cells would run to column 72; the right end,
-    // `panes 3  12:34 MENU `, is drawn over the last of them from column
-    // 60.
-    click(&mut m, 64, 0);
+    // `12:34 MENU `, is drawn over the last of them from column 69.
+    click(&mut m, 70, 0);
     assert_eq!(
         m.tree().current(),
         1,

@@ -9,7 +9,6 @@ use ratatui::text::{Line, Span};
 use crate::app::App;
 use crate::config::DEFAULT_MODE;
 use crate::manager::{Manager, Target};
-use crate::scope::ScopeStep;
 use crate::text::{cells, fit, width};
 use crate::theme::Theme;
 
@@ -56,7 +55,6 @@ pub(crate) fn draw<A: App>(
             Theme::coloured(theme.scope).bg(theme.bar),
         ));
     }
-    spans.extend(scope_spans(manager, theme));
     let status = manager.status();
     // The focused pane's word first (`✎ WRITE`), then the panes, then the
     // host's status.
@@ -64,11 +62,9 @@ pub(crate) fn draw<A: App>(
         .focused_bar_word()
         .map(|word| format!("{word}  "))
         .unwrap_or_default();
-    let right = format!(
-        "{word}panes {}{}{status} ",
-        tree.panes().len(),
-        if status.is_empty() { "" } else { "  " }
-    );
+    // The focused pane's word and the host's status (the clock): no
+    // layout path, no count of panes.
+    let right = format!("{word}{status} ");
     // The workspace menu's `MENU`, at the right end, after the rest.
     let mark = "MENU ";
     let mark_wide = cells(width(mark)).min(area.width);
@@ -141,64 +137,3 @@ pub(crate) fn chip(
     overlay.or(pane).unwrap_or("NORMAL").to_owned()
 }
 
-/// The scope line: the path from the workspace to the focused node, it
-/// bold; with the scope on the focused pane's items, the item after the
-/// pane, it the focused step.
-fn scope_spans<A: App>(manager: &Manager<A>, theme: &Theme) -> Vec<Span<'static>> {
-    let tree = manager.tree();
-    let mut spans = Vec::new();
-    // The scope on the focused pane's items: the item after the pane, it
-    // the focused step, not the pane.
-    let item = manager.scoped_item();
-    for (index, part) in tree.scope_line().into_iter().enumerate() {
-        let pane_step = matches!(part.step, ScopeStep::Pane(..));
-        if index > 0 {
-            spans.push(Span::styled(" › ", theme.on_bar()));
-        }
-        let (text, colour) = match part.step {
-            ScopeStep::Workspace(n, label, layout) => (
-                format!(
-                    "ws {n} {}{}",
-                    label.map(|l| format!("{l} ")).unwrap_or_default(),
-                    layout.name()
-                ),
-                theme.scope,
-            ),
-            ScopeStep::Container(label, layout) => (
-                format!(
-                    "{}{}",
-                    label.map(|l| format!("{l} ")).unwrap_or_default(),
-                    layout.name()
-                ),
-                theme.scope,
-            ),
-            ScopeStep::Pane(pane, floating) => (
-                format!(
-                    "{}{}",
-                    manager.pane_name(pane),
-                    if floating { " (floating)" } else { "" }
-                ),
-                theme.text,
-            ),
-        };
-        let on = part.on && !(item.is_some() && pane_step);
-        let style = if on {
-            Theme::coloured(colour)
-                .bg(theme.bar)
-                .add_modifier(Modifier::BOLD)
-        } else {
-            theme.on_bar()
-        };
-        spans.push(Span::styled(text, style));
-    }
-    if let Some(item) = item {
-        spans.push(Span::styled(" › ", theme.on_bar()));
-        spans.push(Span::styled(
-            item,
-            Theme::coloured(theme.text)
-                .bg(theme.bar)
-                .add_modifier(Modifier::BOLD),
-        ));
-    }
-    spans
-}
