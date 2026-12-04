@@ -302,6 +302,14 @@ impl ctm::ChooserSource for Previewed {
         vec![format!("▶ {id}"), "  and what is around it".to_owned()]
     }
 
+    fn tabs(&self) -> Vec<String> {
+        vec!["Rows".to_owned(), "Other".to_owned()]
+    }
+
+    fn total(&mut self) -> Option<usize> {
+        Some(3)
+    }
+
     fn pick(&mut self, _: Vec<String>) -> ctm::Outcome {
         ctm::Outcome::Handled
     }

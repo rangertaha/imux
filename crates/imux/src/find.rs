@@ -42,6 +42,8 @@ const PREVIEW: usize = 10;
 /// The finder over `entries`, gathered as it opened.
 pub(crate) struct Finder {
     entries: Vec<Entry>,
+    /// The tab searched: all, panes, output, history.
+    tab: usize,
     /// The last search and what it found, by index: asked again at each
     /// draw, answered from here.
     last: Option<(String, Vec<usize>)>,
@@ -51,8 +53,20 @@ impl Finder {
     pub(crate) fn new(entries: Vec<Entry>) -> Self {
         Self {
             entries,
+            tab: 0,
             last: None,
         }
+    }
+
+    /// The finder's tabs, as search.nvim has them.
+    const TABS: [&str; 4] = ["All", "Panes", "Output", "History"];
+
+    /// Whether entry `n` is in the tab searched.
+    fn in_tab(&self, n: usize) -> bool {
+        matches!(
+            (self.tab, &self.entries[n].found),
+            (0, _) | (1, Found::Pane(_)) | (2, Found::Output(_)) | (3, Found::History)
+        )
     }
 
     /// The indexes of the entries matching `text`, best first.
@@ -60,7 +74,9 @@ impl Finder {
         let query: Vec<char> = text.chars().filter(|c| !c.is_whitespace()).collect();
         if query.is_empty() {
             // Nothing typed: the panes, then the newest of the rest.
-            let mut all: Vec<usize> = (0..self.entries.len()).collect();
+            let mut all: Vec<usize> = (0..self.entries.len())
+                .filter(|&n| self.in_tab(n))
+                .collect();
             all.sort_by_key(|&n| !matches!(self.entries[n].found, Found::Pane(_)));
             all.truncate(SHOWN);
             return all;
@@ -69,6 +85,7 @@ impl Finder {
             .entries
             .iter()
             .enumerate()
+            .filter(|(n, _)| self.in_tab(*n))
             .filter_map(|(n, entry)| score(&query, &entry.text).map(|score| (score, n)))
             .collect();
         // Best first; of equals, panes then the newest line.
@@ -153,6 +170,26 @@ impl ChooserSource for Finder {
                 }
             })
             .collect()
+    }
+
+    fn tabs(&self) -> Vec<String> {
+        Self::TABS.iter().map(|tab| (*tab).to_owned()).collect()
+    }
+
+    fn set_tab(&mut self, tab: usize) {
+        self.tab = tab.min(Self::TABS.len() - 1);
+        self.last = None;
+    }
+
+    fn total(&mut self) -> Option<usize> {
+        Some((0..self.entries.len()).filter(|&n| self.in_tab(n)).count())
+    }
+
+    fn preview_title(&self) -> String {
+        match self.tab {
+            0 => "Preview".to_owned(),
+            tab => format!("{} Preview", Self::TABS[tab]),
+        }
     }
 
     /// The entry in its place: a line of output among the lines around it,
@@ -402,5 +439,33 @@ mod tests {
         assert_eq!(shown[0], "▶ pane 2: build");
         assert_eq!(shown.last().map(String::as_str), Some("  line 29"));
         assert_eq!(finder.preview("99"), Vec::<String>::new());
+    }
+
+    #[test]
+    fn tabs_search_panes_output_or_history_alone() {
+        let entry = |found: Found, text: &str| Entry {
+            found,
+            text: text.to_owned(),
+            note: String::new(),
+        };
+        let mut finder = Finder::new(vec![
+            entry(Found::Pane(1), "build"),
+            entry(Found::Output(1), "build failed"),
+            entry(Found::History, "make build"),
+        ]);
+        assert_eq!(finder.rows("build").len(), 3, "All");
+        assert_eq!(finder.total(), Some(3));
+        finder.set_tab(2);
+        let rows = finder.rows("build");
+        assert_eq!(
+            rows.iter()
+                .map(|row| row.label.as_str())
+                .collect::<Vec<_>>(),
+            ["build failed"]
+        );
+        assert_eq!(finder.total(), Some(1));
+        assert_eq!(finder.preview_title(), "Output Preview");
+        finder.set_tab(3);
+        assert_eq!(finder.rows("")[0].label, "make build");
     }
 }

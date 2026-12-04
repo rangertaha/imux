@@ -140,9 +140,12 @@ cards (`Alt+Shift+b` brings even one). `imux panes` prints the same.
 every terminal's output (scrollback and screen: what its programs wrote
 to stdout and stderr alike, as a terminal gets both) and the shell's
 history (`$HISTFILE`, zsh's, bash's, fish's), floating in the middle of
-the screen as Telescope does: the results above, the prompt below them,
-and beside them a preview of the row (a line among the lines around it,
-a pane by its last lines). Help (`Alt+?`) floats in the middle too. A pane picked takes the
+the screen as search.nvim does: the results above (the best at the
+bottom, by the prompt, matched letters coloured), the prompt below them
+with how many were found of how many, tabs below that (All, Panes,
+Output, History: Tab and Shift+Tab), and beside them a preview of the
+row (a line highlighted among the lines around it, a pane by its last
+lines). Help (`Alt+?`) floats in the middle too. A pane picked takes the
 focus; a line of output floats its pane in the middle of the screen, in
 copy mode on that line, highlighted (Escape puts it back in the tiling); a
 command from the history is typed into the focused terminal.
