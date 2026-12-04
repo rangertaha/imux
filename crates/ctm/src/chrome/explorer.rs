@@ -15,8 +15,8 @@
 
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet, VecDeque};
-use std::rc::Rc;
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 
 use ratatui::buffer::Buffer;
 use ratatui::layout::{Alignment, Position, Rect};
@@ -66,6 +66,9 @@ const FORMS: [&str; 7] = [
     "URI",
 ];
 
+/// A folder's entries as read: each path, and whether a folder.
+type Listing = Rc<[(PathBuf, bool)]>;
+
 /// The explorer.
 pub(crate) struct Explorer {
     root: PathBuf,
@@ -84,7 +87,7 @@ pub(crate) struct Explorer {
     /// How many a filter searched: what it found is of these.
     searched: usize,
     /// Each folder's entries, as read.
-    listings: RefCell<HashMap<PathBuf, Rc<[(PathBuf, bool)]>>>,
+    listings: RefCell<HashMap<PathBuf, Listing>>,
     /// Everything a filter searches under the root: its path from the
     /// root, the path, whether a folder. Read at the first filter.
     index: Option<Vec<(String, PathBuf, bool)>>,
@@ -115,11 +118,11 @@ impl Explorer {
     }
 
     /// The folder's entries, read once.
-    fn listing(&self, dir: &Path) -> Rc<[(PathBuf, bool)]> {
+    fn listing(&self, dir: &Path) -> Listing {
         if let Some(kept) = self.listings.borrow().get(dir) {
             return Rc::clone(kept);
         }
-        let read: Rc<[(PathBuf, bool)]> = Self::entries(dir).into();
+        let read: Listing = Self::entries(dir).into();
         self.listings
             .borrow_mut()
             .insert(dir.to_path_buf(), Rc::clone(&read));
@@ -220,7 +223,10 @@ impl Explorer {
                 .collect(),
         };
         let found = fuzzy::filter(query, among, |(_, text)| text);
-        self.last = Some((query.to_owned(), found.iter().map(|((at, _), _)| *at).collect()));
+        self.last = Some((
+            query.to_owned(),
+            found.iter().map(|((at, _), _)| *at).collect(),
+        ));
         let rows = found
             .into_iter()
             .map(|((at, _), matched)| Node {
