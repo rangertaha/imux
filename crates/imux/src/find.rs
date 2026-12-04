@@ -1,0 +1,333 @@
+//! The finder: one fuzzy search over the session's panes, every line of
+//! their output (scrollback and screen), and the shell's history.
+//!
+//! A pane picked takes the focus; a line of output floats its pane in
+//! the middle of the screen, in copy mode on that line (`Escape` puts it
+//! back); a line of history is typed into the focused terminal.
+
+use std::path::PathBuf;
+
+use ctm::{Choice, ChooserSource, Outcome};
+
+/// The most rows the finder shows.
+const SHOWN: usize = 200;
+/// The most lines of history read from the end of each file.
+const HISTORY: usize = 5000;
+
+/// What a row of the finder is.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Found {
+    /// A pane, by number.
+    Pane(u32),
+    /// A line of a pane's output.
+    Output(u32),
+    /// A command from the shell's history.
+    History,
+}
+
+/// One thing to find.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Entry {
+    /// What it is.
+    pub(crate) found: Found,
+    /// The text searched and shown.
+    pub(crate) text: String,
+    /// Where it is from, shown at the right.
+    pub(crate) note: String,
+}
+
+/// The finder over `entries`, gathered as it opened.
+pub(crate) struct Finder {
+    entries: Vec<Entry>,
+    /// The last search and what it found, by index: asked again at each
+    /// draw, answered from here.
+    last: Option<(String, Vec<usize>)>,
+}
+
+impl Finder {
+    pub(crate) fn new(entries: Vec<Entry>) -> Self {
+        Self {
+            entries,
+            last: None,
+        }
+    }
+
+    /// The indexes of the entries matching `text`, best first.
+    fn search(&self, text: &str) -> Vec<usize> {
+        let query: Vec<char> = text.chars().filter(|c| !c.is_whitespace()).collect();
+        if query.is_empty() {
+            // Nothing typed: the panes, then the newest of the rest.
+            let mut all: Vec<usize> = (0..self.entries.len()).collect();
+            all.sort_by_key(|&n| !matches!(self.entries[n].found, Found::Pane(_)));
+            all.truncate(SHOWN);
+            return all;
+        }
+        let mut scored: Vec<(i64, usize)> = self
+            .entries
+            .iter()
+            .enumerate()
+            .filter_map(|(n, entry)| score(&query, &entry.text).map(|score| (score, n)))
+            .collect();
+        // Best first; of equals, panes then the newest line.
+        scored.sort_by(|a, b| {
+            b.0.cmp(&a.0).then_with(|| {
+                let pane = |n: usize| !matches!(self.entries[n].found, Found::Pane(_));
+                pane(a.1).cmp(&pane(b.1)).then(a.1.cmp(&b.1))
+            })
+        });
+        scored.into_iter().take(SHOWN).map(|(_, n)| n).collect()
+    }
+}
+
+/// How well `query` matches `text` as a fuzzy search does: its characters
+/// in order, each anywhere after the last (smart case: any capital in the
+/// query matches case). More for runs, for word starts, for an early
+/// start, less for gaps; none when it does not match.
+pub(crate) fn score(query: &[char], text: &str) -> Option<i64> {
+    let fold = !query.iter().any(|c| c.is_uppercase());
+    let same = |a: char, b: char| {
+        if fold {
+            a.to_lowercase().eq(b.to_lowercase())
+        } else {
+            a == b
+        }
+    };
+    let mut score = 0i64;
+    let mut at = 0;
+    let mut last: Option<usize> = None;
+    let mut before = ' ';
+    let mut first = None;
+    for (n, c) in text.chars().enumerate() {
+        if at == query.len() {
+            break;
+        }
+        if same(c, query[at]) {
+            score += 10;
+            if last.is_some_and(|last| last + 1 == n) {
+                score += 15;
+            } else if let Some(last) = last {
+                score -= i64::try_from((n - last).min(20)).unwrap_or(20);
+            }
+            if !before.is_alphanumeric() {
+                score += 8;
+            }
+            first.get_or_insert(n);
+            last = Some(n);
+            at += 1;
+        }
+        before = c;
+    }
+    (at == query.len()).then(|| {
+        score
+            - i64::try_from(first.unwrap_or(0).min(30)).unwrap_or(30)
+            - i64::try_from(text.chars().count() / 40).unwrap_or(0)
+    })
+}
+
+impl ChooserSource for Finder {
+    fn title(&self) -> String {
+        "Find: panes, output, history".to_owned()
+    }
+
+    fn rows(&mut self, text: &str) -> Vec<Choice> {
+        let found = match &self.last {
+            Some((asked, found)) if asked == text => found.clone(),
+            _ => {
+                let found = self.search(text);
+                self.last = Some((text.to_owned(), found.clone()));
+                found
+            }
+        };
+        found
+            .into_iter()
+            .map(|n| {
+                let entry = &self.entries[n];
+                Choice {
+                    id: n.to_string(),
+                    label: entry.text.clone(),
+                    note: entry.note.clone(),
+                    ticked: false,
+                }
+            })
+            .collect()
+    }
+
+    fn pick(&mut self, ids: Vec<String>) -> Outcome {
+        let Some(entry) = ids
+            .first()
+            .and_then(|id| id.parse::<usize>().ok())
+            .and_then(|n| self.entries.get(n))
+        else {
+            return Outcome::Handled;
+        };
+        let line = match entry.found {
+            Found::Pane(pane) => format!("reveal {pane}"),
+            Found::Output(pane) => format!("reveal {pane} {}", entry.text),
+            Found::History => format!("pane send {}", crate::shell::escape(&entry.text)),
+        };
+        if matches!(entry.found, Found::History) {
+            return line
+                .parse::<ctm::Command>()
+                .map_or(Outcome::Handled, Outcome::Run);
+        }
+        Outcome::Host(line)
+    }
+}
+
+/// The shell history files there are: `$HISTFILE`, zsh's, bash's, fish's.
+fn history_files() -> Vec<PathBuf> {
+    let home = std::env::var_os("HOME").map(PathBuf::from);
+    let mut files: Vec<PathBuf> = std::env::var_os("HISTFILE")
+        .map(PathBuf::from)
+        .into_iter()
+        .collect();
+    if let Some(home) = home {
+        for name in [
+            ".zsh_history",
+            ".bash_history",
+            ".histfile",
+            ".local/share/fish/fish_history",
+        ] {
+            files.push(home.join(name));
+        }
+    }
+    let mut seen = Vec::new();
+    files.retain(|file| {
+        let fresh = file.is_file() && !seen.contains(file);
+        seen.push(file.clone());
+        fresh
+    });
+    files
+}
+
+/// A line of a history file as the command it holds: zsh's extended
+/// `: 1700000000:0;cmd`, fish's `- cmd: cmd`, or the line itself.
+fn command_of(line: &str) -> Option<&str> {
+    let line = line.trim_end();
+    if let Some(rest) = line.strip_prefix(": ")
+        && let Some((_, command)) = rest.split_once(';')
+    {
+        return Some(command);
+    }
+    if let Some(command) = line.strip_prefix("- cmd: ") {
+        return Some(command);
+    }
+    // fish's other lines (`  when: …`), and a timestamp bash wrote.
+    if line.starts_with("  ") || line.starts_with('#') || line.trim().is_empty() {
+        return None;
+    }
+    Some(line)
+}
+
+/// The shell's history, the newest first, each command once.
+pub(crate) fn history() -> Vec<Entry> {
+    let mut entries: Vec<Entry> = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    for file in history_files() {
+        let Ok(bytes) = std::fs::read(&file) else {
+            continue;
+        };
+        let text = String::from_utf8_lossy(&bytes);
+        let name = file
+            .file_name()
+            .map(|name| name.to_string_lossy().trim_start_matches('.').to_owned())
+            .unwrap_or_default();
+        let lines: Vec<&str> = text.lines().collect();
+        for line in lines.iter().rev().take(HISTORY) {
+            let Some(command) = command_of(line) else {
+                continue;
+            };
+            if seen.insert(command.to_owned()) {
+                entries.push(Entry {
+                    found: Found::History,
+                    text: command.to_owned(),
+                    note: format!("history · {name}"),
+                });
+            }
+        }
+    }
+    entries
+}
+
+/// The lines of pane `pane`'s output `text` (its scrollback and screen,
+/// oldest first) as entries, the newest first, each line once.
+pub(crate) fn output(pane: u32, title: &str, text: &str) -> Vec<Entry> {
+    let mut seen = std::collections::HashSet::new();
+    text.lines()
+        .rev()
+        .map(str::trim_end)
+        .filter(|line| !line.trim().is_empty() && seen.insert(*line))
+        .map(|line| Entry {
+            found: Found::Output(pane),
+            text: line.to_owned(),
+            note: format!("pane {pane} · {title}"),
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn chars(text: &str) -> Vec<char> {
+        text.chars().collect()
+    }
+
+    #[test]
+    fn a_fuzzy_match_takes_the_letters_in_order() {
+        assert!(score(&chars("gco"), "git checkout main").is_some());
+        assert!(score(&chars("ogc"), "git checkout main").is_none());
+        assert!(score(&chars("GIT"), "git status").is_none(), "smart case");
+        assert!(score(&chars("git"), "GIT status").is_some());
+    }
+
+    #[test]
+    fn runs_and_word_starts_score_higher() {
+        let run = score(&chars("make"), "make test");
+        let spread = score(&chars("make"), "my awful kettle exploded");
+        assert!(run > spread);
+    }
+
+    #[test]
+    fn the_finder_ranks_and_picks() {
+        let mut finder = Finder::new(vec![
+            Entry {
+                found: Found::Output(2),
+                text: "error: linking failed".to_owned(),
+                note: String::new(),
+            },
+            Entry {
+                found: Found::History,
+                text: "cargo build".to_owned(),
+                note: String::new(),
+            },
+            Entry {
+                found: Found::Pane(1),
+                text: "vim".to_owned(),
+                note: String::new(),
+            },
+        ]);
+        let rows = finder.rows("");
+        assert_eq!(rows[0].label, "vim", "the panes first with nothing typed");
+        let rows = finder.rows("err");
+        assert_eq!(rows.len(), 1);
+        assert!(matches!(
+            finder.pick(vec![rows[0].id.clone()]),
+            Outcome::Host(line) if line == "reveal 2 error: linking failed"
+        ));
+        let rows = finder.rows("cb");
+        assert!(matches!(
+            finder.pick(vec![rows[0].id.clone()]),
+            Outcome::Run(_)
+        ));
+    }
+
+    #[test]
+    fn history_lines_read_from_each_shell() {
+        assert_eq!(command_of(": 1700000000:0;ls -la"), Some("ls -la"));
+        assert_eq!(command_of("- cmd: git push"), Some("git push"));
+        assert_eq!(command_of("  when: 1700000000"), None);
+        assert_eq!(command_of("make test"), Some("make test"));
+        assert_eq!(command_of("#1700000000"), None);
+    }
+}

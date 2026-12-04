@@ -196,6 +196,11 @@ struct Copy {
     backward: bool,
     /// A search being typed: its text, and whether it goes up.
     typing: Option<(String, bool)>,
+    /// The finder floated the pane to show a line: leaving copy mode
+    /// puts it back in the tiling.
+    float_back: bool,
+    /// A line to go to, from the end up, at the next draw.
+    reveal: Option<String>,
 }
 
 impl Terminal {
@@ -429,6 +434,24 @@ impl Terminal {
         match found {
             Some(at) => self.move_to(at),
             None => pane.say(format!("not found: {}", self.copy.query)),
+        }
+    }
+
+    /// Goes to the newest line holding `text`, as the search for it.
+    fn go_to_last(&mut self, text: &str) {
+        let last = Lines::new(&mut self.shared.parser()).last();
+        let from = At {
+            line: last,
+            col: u16::MAX,
+        };
+        text.clone_into(&mut self.copy.query);
+        self.copy.backward = true;
+        let found = Lines::new(&mut self.shared.parser()).search(text, from, true);
+        if let Some(at) = found {
+            self.move_to(at);
+            // The line in the middle of the view, where there is room.
+            let half = isize::from(self.size.0.cast_signed()) / 2;
+            self.scroll_to(usize::try_from(half - at.line).unwrap_or(0));
         }
     }
 
@@ -783,6 +806,9 @@ impl Component for Terminal {
         self.resize(area.height, area.width);
         if self.scrolling {
             self.sync();
+            if let Some(text) = self.copy.reveal.take() {
+                self.go_to_last(&text);
+            }
         }
         self.shared.dirty.store(false, Ordering::Release);
         let mut parser = self.shared.parser();
@@ -940,7 +966,13 @@ impl Component for Terminal {
                 self.copy.anchor = None;
                 self.shared.dirty.store(true, Ordering::Relaxed);
             }
-            "exit" | "escape" => self.set_scrolling(false, pane),
+            "exit" | "escape" => {
+                let back = std::mem::take(&mut self.copy.float_back);
+                self.set_scrolling(false, pane);
+                if back {
+                    return Outcome::Run(ctm::Command::FloatingToggle);
+                }
+            }
             _ => return Outcome::Ignored,
         }
         Outcome::Handled
@@ -1106,6 +1138,17 @@ impl Component for Terminal {
                 return Outcome::Choose(Box::new(Buffers { buffers }));
             }
             "edit" => return self.edit(),
+            "reveal" => {
+                let (float, text) = match rest.strip_prefix("-f ") {
+                    Some(text) => (true, text),
+                    None => (false, rest),
+                };
+                self.set_scrolling(true, pane);
+                self.copy.float_back = float;
+                // Searched once the pane is drawn at its new size.
+                self.copy.reveal = Some(text.trim().to_owned());
+                self.shared.dirty.store(true, Ordering::Relaxed);
+            }
             "send" => self.send(&unescape(rest)),
             "key" => {
                 let modes = Modes {

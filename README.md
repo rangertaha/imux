@@ -89,6 +89,7 @@ are i3's:
 | `Alt+?`, `Alt+.`       | help, the leader's keys                     |
 | `Alt+Shift+d`, `Alt+Shift+e` | detach                                |
 | `Alt+Shift+s`          | the sessions: switch to one, or name a new one |
+| `Alt+Shift+f`          | find: panes, every pane's output, shell history |
 
 SCROLL mode is copy mode, as vi's: `hjkl`, `w/b/e`, `0 ^ $`, `H/M/L`,
 `Ctrl+u/d/b/f`, `gg/G` move a cursor back through the scrollback; `/` and
@@ -97,6 +98,14 @@ select, `o` swaps the ends; `y` (or Return) copies the selection, `Y` the
 line, to every attached terminal's clipboard and a new paste buffer; `p`
 pastes the last; `E` opens the whole scrollback in `$EDITOR`; `q` or
 Escape goes back. A session keeps 50 paste buffers (`:pane buffers`).
+
+`Alt+Shift+f` is a fuzzy finder over the session's panes, every line of
+every terminal's output (scrollback and screen: what its programs wrote
+to stdout and stderr alike, as a terminal gets both) and the shell's
+history (`$HISTFILE`, zsh's, bash's, fish's). A pane picked takes the
+focus; a line of output floats its pane in the middle of the screen, in
+copy mode on that line, highlighted (Escape puts it back in the tiling); a
+command from the history is typed into the focused terminal.
 
 The `:::` menu (`Alt+Shift+m`, or a click on any pane's `:::`) has a
 SESSION entry: Detach, and Kill session, which ends every program in it

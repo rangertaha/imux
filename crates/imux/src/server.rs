@@ -46,6 +46,8 @@ const SESSIONS: &str = "sessions";
 const SWITCH: &str = "switch";
 const NEW_SESSION: &str = "new-session";
 const POPUP: &str = "popup";
+const FIND: &str = "find";
+const REVEAL: &str = "reveal";
 
 /// What a session starts with.
 pub(crate) struct Options {
@@ -97,6 +99,8 @@ impl Components for Parts {
             SWITCH.to_owned(),
             NEW_SESSION.to_owned(),
             POPUP.to_owned(),
+            FIND.to_owned(),
+            REVEAL.to_owned(),
             script::BIND.to_owned(),
         ];
         commands.extend(script::commands());
@@ -447,6 +451,10 @@ impl Session {
                 };
                 self.manager.say(said);
             }
+            FIND => {
+                let finder = crate::find::Finder::new(self.findings());
+                self.manager.choose(Box::new(finder));
+            }
             SESSIONS => {
                 let dir = self.dir();
                 self.manager.choose(Box::new(Sessions {
@@ -462,6 +470,7 @@ impl Session {
                         .rename(rest)
                         .map(|()| format!("the session is {} now", self.name)),
                     SWITCH => self.switch(by, rest),
+                    REVEAL => self.reveal(rest).map(|()| String::new()),
                     NEW_SESSION => self
                         .new_session(rest)
                         .and_then(|name| self.switch(by, &name)),
@@ -481,6 +490,58 @@ impl Session {
                 }
             }
         }
+    }
+
+    /// What the finder searches: the panes, each terminal's output, and
+    /// the shell's history.
+    fn findings(&self) -> Vec<crate::find::Entry> {
+        use crate::find::{Entry, Found};
+        let panes = self.manager.tree().panes();
+        let mut entries: Vec<Entry> = panes
+            .iter()
+            .map(|&id| {
+                let title = self.manager.pane_title(id).unwrap_or_default();
+                Entry {
+                    found: Found::Pane(id.get()),
+                    text: title,
+                    note: format!(
+                        "pane {} · workspace {}",
+                        id.get(),
+                        self.manager.tree().workspace_of(id).unwrap_or(0)
+                    ),
+                }
+            })
+            .collect();
+        for &id in &panes {
+            if let Some(text) = self.manager.pane_text(id, usize::MAX) {
+                let title = self.manager.pane_title(id).unwrap_or_default();
+                entries.extend(crate::find::output(id.get(), &title, &text));
+            }
+        }
+        entries.extend(crate::find::history());
+        entries
+    }
+
+    /// Shows pane `number` (`reveal 3`): focused, on its workspace; with
+    /// a line of its output after (`reveal 3 error: …`), floating in the
+    /// middle of the screen in copy mode on that line, until copy mode
+    /// is left.
+    fn reveal(&mut self, rest: &str) -> Result<(), String> {
+        let (number, line) = rest.split_once(' ').unwrap_or((rest, ""));
+        let number: u32 = number
+            .parse()
+            .map_err(|_| format!("reveal: {number} is no pane number"))?;
+        let id = self.pane(Some(number))?;
+        self.manager.focus_pane(id);
+        if line.is_empty() {
+            return Ok(());
+        }
+        let float = self.manager.tree().float(id).is_none();
+        if float {
+            self.command("floating toggle")?;
+        }
+        let flag = if float { "-f " } else { "" };
+        self.in_pane(id, &format!("reveal {flag}{line}")).map(drop)
     }
 
     /// The folder the session's socket is in, with every other's.

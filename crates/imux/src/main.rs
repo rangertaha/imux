@@ -7,6 +7,7 @@
 
 mod client;
 mod copy;
+mod find;
 mod keys;
 mod mcp;
 mod paths;
@@ -43,6 +44,8 @@ bindsym $mod+Shift+d host detach
 bindsym $mod+Shift+e host detach
 # The sessions: choose one to switch to, or name a new one.
 bindsym $mod+Shift+s host sessions
+# Find in the panes, their output and the shell's history.
+bindsym $mod+Shift+f host find
 ";
 
 /// An i3-style tiling terminal multiplexer.
