@@ -199,6 +199,7 @@ fn service_says(session: &Session, lines: &[&str]) -> Vec<serde_json::Value> {
     }
     drop(input);
     let _ = child.kill();
+    let _ = child.wait();
     said
 }
 
