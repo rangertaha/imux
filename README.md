@@ -133,6 +133,22 @@ more than the 2000 lines a terminal keeps by default). imux does not write
 one: without it, the defaults apply. A session reads it again when it
 changes, or on `:reload`.
 
+## As a service
+
+`imux server -s NAME` runs a session's server in the foreground, for a
+service manager. With systemd, `contrib/systemd/imux@.service` is a user
+unit for any session (`make systemd` installs it):
+
+```console
+$ systemctl --user enable --now imux@work    # session work, started at login
+$ loginctl enable-linger "$USER"             # and kept while logged out
+$ imux attach -t work
+$ journalctl --user -u imux@work             # what its server said
+```
+
+Stopping the unit keeps the session's layout, brought back at the next
+start; ending the session from inside stops the unit without a restart.
+
 ## Kernel and services
 
 A session runs a small kernel (`crates/imux-kernel`) that owns no

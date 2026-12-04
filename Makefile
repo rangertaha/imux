@@ -15,7 +15,7 @@ BIN     := target/release/imux
 PROGRAMS := imux imux-dag
 
 .DEFAULT_GOAL := help
-.PHONY: help build release example examples-list run attach ls test test-imux clippy fmt fmt-check bench \
+.PHONY: help build release systemd example examples-list run attach ls test test-imux clippy fmt fmt-check bench \
         check doc deny install uninstall examples clean
 
 ##@ General
@@ -87,6 +87,11 @@ install: release ## Install every program to BINDIR (default ~/.local/bin)
 	@for program in $(PROGRAMS); do \
 		install -Dm755 target/release/$$program $(BINDIR)/$$program && echo "installed $(BINDIR)/$$program"; \
 	done
+
+systemd: install ## Install the systemd user unit; then: systemctl --user enable --now imux@$(SESSION)
+	install -Dm644 contrib/systemd/imux@.service $(or $(XDG_CONFIG_HOME),$(HOME)/.config)/systemd/user/imux@.service
+	systemctl --user daemon-reload
+	@echo "systemctl --user enable --now imux@$(SESSION)   # then: imux attach -t $(SESSION)"
 
 uninstall: ## Remove every program from BINDIR
 	rm -f $(addprefix $(BINDIR)/,$(PROGRAMS))

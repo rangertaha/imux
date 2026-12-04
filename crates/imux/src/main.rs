@@ -281,14 +281,17 @@ enum Command {
         #[arg(trailing_var_arg = true, required = true)]
         command: Vec<String>,
     },
-    /// Runs a session's server (what `new` starts)
-    #[command(hide = true)]
+    /// Runs a session's server in the foreground (what `new` starts in
+    /// the background): for a service manager, as systemd's imux@.service
     Server {
+        /// The session's name
         #[arg(short = 's', long = "session")]
         name: String,
+        /// Start afresh, forgetting a layout saved under its name
         #[arg(long)]
         fresh: bool,
-        #[arg(trailing_var_arg = true)]
+        /// The program its first pane runs; the shell when none
+        #[arg(trailing_var_arg = true, value_name = "COMMAND")]
         command: Vec<String>,
     },
 }
