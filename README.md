@@ -521,7 +521,13 @@ imux-mesh ca sign user alice --key ecdsa:… --role operator --open make,cargo
 imux-mesh cert show web1.chain
 imux-mesh key new alice.key                         # a person's key; prints it
 imux-mesh login --user-key alice.key --user-chain alice.chain   # 8 hours here
+imux-mesh ca revoke 983d61a5f1d6223b93eaee7a862f258d   # by serial, or peer ID
+imux call mesh.revocations "$(jq -Rs '{text: .}' ~/.local/state/imux/mesh/ca/revocations)"
 ```
+
+The CA's revocation list reaches every node by gossip, taken from anyone
+since the CA's signature is what counts; a person revoked takes their
+sessions with them.
 
 A revocation ends the peer's access at once (its connections closed)
 and for good (kept in `$XDG_STATE_HOME/imux/mesh/revoked`), here and on

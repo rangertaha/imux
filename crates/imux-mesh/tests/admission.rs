@@ -92,6 +92,11 @@ type Heard = Arc<Mutex<Vec<Value>>>;
 /// A node of `config`, its session answering with the caller's role and
 /// refusing pane.open below operator.
 async fn node(config: &str, key: Keypair) -> (Started, Heard) {
+    node_in(config, key, None).await
+}
+
+/// A node of `config` keeping its state in `state`.
+async fn node_in(config: &str, key: Keypair, state: Option<PathBuf>) -> (Started, Heard) {
     let (local, mut asked) = mpsc::channel(256);
     let heard: Heard = Arc::default();
     let kept = Arc::clone(&heard);
@@ -118,7 +123,7 @@ async fn node(config: &str, key: Keypair) -> (Started, Heard) {
     let here = Here {
         session: "main".into(),
         imux: None,
-        state: None,
+        state,
     };
     let started = Node::start(
         Config::parse(config).unwrap(),
@@ -153,12 +158,13 @@ async fn certificates_admit_their_peers_and_nothing_else() {
         "home.chain",
         &[fleet.node("home", &home_key, "none", &["web"])],
     );
-    let (home, heard) = node(
+    let (home, heard) = node_in(
         &format!(
             "listen = [\"/ip4/127.0.0.1/udp/0/quic-v1\"]\n{}",
             fleet.section(Some(&home_chain), &["web"])
         ),
         home_key,
+        Some(fleet.dir.join("home-state")),
     )
     .await;
     // A caller lists home (to reach it) and presents `chain`.
@@ -188,6 +194,7 @@ async fn certificates_admit_their_peers_and_nothing_else() {
     let mut user = cert::body(Kind::User, "alice", &alice.public(), "admin", now(), 365);
     user.open = vec!["make".into()];
     let user_cert = Cert::sign(&user, &fleet.ca).unwrap();
+    let alice_serial = user.serial.clone();
     let session = Cert::sign(
         &cert::body(
             Kind::Session,
@@ -264,6 +271,43 @@ async fn certificates_admit_their_peers_and_nothing_else() {
             .contains("not allowed")
     );
     tokio::time::sleep(Duration::from_millis(2500)).await;
+
+    // The CA revokes alice (her person's certificate): her session goes
+    // with it, at once; the node certified for web stays.
+    let list = |issued: u64, serials: Vec<Vec<u8>>| {
+        let list = cert::RevocationList {
+            issued,
+            serials,
+            keys: Vec::new(),
+        };
+        cert::sign_revocations(&list, &fleet.ca, &fleet.ca_cert).unwrap()
+    };
+    let revoke = |text: String| {
+        let asks = home.asks.clone();
+        async move {
+            let (reply, answer) = oneshot::channel();
+            asks.send(Ask::Revocations { text, reply }).await.unwrap();
+            answer.await.unwrap()
+        }
+    };
+    let taken = revoke(list(now(), vec![alice_serial])).await.unwrap();
+    assert_eq!(taken["closed"], json!(["alice"]), "{taken}");
+    assert!(call(&alice_node, "pane.list", json!({})).await.is_err());
+    assert_eq!(
+        call(&a_node, "pane.list", json!({})).await.unwrap()["role"],
+        "operator"
+    );
+    // Kept; an older list is not taken; a forged one is refused.
+    assert!(fleet.dir.join("home-state/revocations").exists());
+    assert_eq!(
+        revoke(list(now() - 100, Vec::new())).await.unwrap()["taken"],
+        false
+    );
+    let impostor = Keypair::generate_ecdsa();
+    let forged =
+        cert::sign_revocations(&cert::RevocationList::default(), &impostor, &fleet.ca_cert)
+            .unwrap();
+    assert!(revoke(forged).await.is_err());
 
     let audit = heard.lock().unwrap().clone();
     let said = |status: &str| {

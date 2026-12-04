@@ -46,6 +46,14 @@ pub(crate) enum Ca {
         #[arg(long)]
         days: Option<u64>,
     },
+    /// Revoke certificates (by serial) or keys (by peer ID): the CA's
+    /// signed list written again (`revocations` in the CA's folder), to
+    /// give every node (`imux call mesh.revocations`)
+    Revoke {
+        /// Serials (hex, as `cert show` shows them) or peer IDs
+        #[arg(required = true)]
+        items: Vec<String>,
+    },
 }
 
 /// Whose certificate.
@@ -173,7 +181,67 @@ pub(crate) fn ca(what: &Ca, dir: &Path) -> Result<String, String> {
                 ca_cert.trim()
             ))
         }
+        Ca::Revoke { items } => revoke(dir, items),
     }
+}
+
+/// A serial written as hex, as bytes.
+fn serial_of(hex: &str) -> Option<Vec<u8>> {
+    (hex.len() == 32 && hex.chars().all(|c| c.is_ascii_hexdigit())).then(|| {
+        (0..hex.len())
+            .step_by(2)
+            .filter_map(|at| u8::from_str_radix(&hex[at..at + 2], 16).ok())
+            .collect()
+    })
+}
+
+/// `imux-mesh ca revoke`: `items` added to the CA's list, the list signed
+/// again.
+fn revoke(dir: &Path, items: &[String]) -> Result<String, String> {
+    let ca = config::key(&dir.join("ca.key"))?;
+    let ca_cert = std::fs::read_to_string(dir.join("ca.cert")).map_err(|err| {
+        format!(
+            "{}: {err} (imux-mesh ca init)",
+            dir.join("ca.cert").display()
+        )
+    })?;
+    let ca_cert = Cert::from_text(&ca_cert)?;
+    let listed = dir.join("revoked");
+    let mut revoked: Vec<String> = std::fs::read_to_string(&listed)
+        .unwrap_or_default()
+        .lines()
+        .map(str::to_owned)
+        .collect();
+    for item in items {
+        if serial_of(item).is_none() && item.parse::<libp2p::PeerId>().is_err() {
+            return Err(format!("{item}: a serial (32 hex digits) or a peer ID"));
+        }
+        if !revoked.contains(item) {
+            revoked.push(item.clone());
+        }
+    }
+    let mut list = cert::RevocationList {
+        issued: now(),
+        ..cert::RevocationList::default()
+    };
+    for item in &revoked {
+        match (serial_of(item), item.parse::<libp2p::PeerId>()) {
+            (Some(serial), _) => list.serials.push(serial),
+            (None, Ok(peer)) => list.keys.push(peer.to_bytes()),
+            (None, Err(_)) => {}
+        }
+    }
+    let text = cert::sign_revocations(&list, &ca, &ca_cert)?;
+    std::fs::write(&listed, revoked.join("\n") + "\n")
+        .map_err(|err| format!("{}: {err}", listed.display()))?;
+    let out = dir.join("revocations");
+    std::fs::write(&out, &text).map_err(|err| format!("{}: {err}", out.display()))?;
+    Ok(format!(
+        "{} revoked; give every node {}: imux call mesh.revocations \"$(jq -Rs '{{text: .}}' {})\"",
+        revoked.len(),
+        out.display(),
+        out.display()
+    ))
 }
 
 /// `imux-mesh key …`

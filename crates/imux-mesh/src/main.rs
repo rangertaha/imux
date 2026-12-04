@@ -148,7 +148,8 @@ const TYPED_SHOWN: Duration = Duration::from_secs(10);
 const SAID_SHOWN: Duration = Duration::from_secs(30);
 
 /// The methods it provides, and the role each needs of its caller.
-const METHODS: [(&str, Role); 7] = [
+const METHODS: [(&str, Role); 8] = [
+    ("mesh.revocations", Role::Admin),
     ("command.mesh", Role::Viewer),
     ("mesh.peers", Role::Viewer),
     ("mesh.call", Role::Viewer),
@@ -349,6 +350,12 @@ impl Extension {
                 None => Err("mesh.revoke takes {peer, why?}".to_owned()),
             },
             "mesh.reload" => self.reload(),
+            "mesh.revocations" => match text("text") {
+                Some(text) => self
+                    .ask(|reply| Ask::Revocations { text, reply })
+                    .and_then(|taken| taken),
+                None => Err("mesh.revocations takes {text}: imux-mesh ca revoke's list".to_owned()),
+            },
             "command.mesh" => self.show_tree().map(|()| json!({})),
             "mesh.peers" => match &self.node {
                 Some(node) => {

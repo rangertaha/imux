@@ -66,6 +66,24 @@ fn a_ca_signs_a_node_whose_chain_checks_out() {
     )
     .unwrap();
     assert_eq!(grant.name, "web1");
+    // Revoked: the CA's list names it, signed, up to the root.
+    let serial = shown[0]["serial"].as_str().unwrap().to_owned();
+    mesh(&["ca", "revoke", "--dir", ca, &serial], &dir);
+    let text = std::fs::read_to_string(dir.join("ca/revocations")).unwrap();
+    let revocations = imux_mesh::cert::check_revocations(&text, &root, now).unwrap();
+    let bytes: Vec<u8> = (0..32)
+        .step_by(2)
+        .map(|at| u8::from_str_radix(&serial[at..at + 2], 16).unwrap())
+        .collect();
+    assert!(revocations.revokes(&bytes, &peer.trim().parse().unwrap()));
+    let grant = imux_mesh::cert::check(
+        &chain,
+        &root,
+        &peer.trim().parse().unwrap(),
+        now,
+        &|serial, key| revocations.revokes(serial, key),
+    );
+    assert!(grant.unwrap_err().contains("revoked"));
     // A second CA in the same place is refused.
     let again = Command::new(env!("CARGO_BIN_EXE_imux-mesh"))
         .args(["ca", "init", "--dir", ca])

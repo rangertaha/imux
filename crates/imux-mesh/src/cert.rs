@@ -278,6 +278,89 @@ pub fn check(
     })
 }
 
+/// What the CA revokes: certificates by serial, keys by peer ID.
+#[derive(Clone, PartialEq, prost::Message)]
+pub struct RevocationList {
+    /// When it was issued, in seconds: a later list replaces an earlier.
+    #[prost(uint64, tag = "1")]
+    pub issued: u64,
+    /// Certificates' serials.
+    #[prost(bytes = "vec", repeated, tag = "2")]
+    pub serials: Vec<Vec<u8>>,
+    /// Keys, by their peer IDs' bytes.
+    #[prost(bytes = "vec", repeated, tag = "3")]
+    pub keys: Vec<Vec<u8>>,
+}
+
+/// A revocation list that checked out.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Revocations {
+    /// When it was issued.
+    pub issued: u64,
+    /// Certificates revoked, by serial.
+    pub serials: std::collections::HashSet<Vec<u8>>,
+    /// Keys revoked.
+    pub keys: std::collections::HashSet<PeerId>,
+}
+
+impl Revocations {
+    /// Whether a certificate of `serial`, or `key`, is revoked.
+    #[must_use]
+    pub fn revokes(&self, serial: &[u8], key: &PeerId) -> bool {
+        self.serials.contains(serial) || self.keys.contains(key)
+    }
+}
+
+/// `list` signed by the CA (`ca`, its certificate `ca_cert`): as text,
+/// the signed list, then the CA's certificate.
+pub fn sign_revocations(
+    list: &RevocationList,
+    ca: &Keypair,
+    ca_cert: &Cert,
+) -> Result<String, String> {
+    let body = list.encode_to_vec();
+    let signature = ca.sign(&body).map_err(|err| err.to_string())?;
+    Ok(format!(
+        "{}\n{}\n",
+        Cert { body, signature }.to_text(),
+        ca_cert.to_text()
+    ))
+}
+
+/// A revocation list as text, checked: signed by a CA whose certificate
+/// checks out up to `root` at `now`.
+pub fn check_revocations(text: &str, root: &PublicKey, now: u64) -> Result<Revocations, String> {
+    let lines = chain_from_text(text)?;
+    let [signed, ca_cert] = lines.as_slice() else {
+        return Err("a revocation list is two lines: the list, the CA's certificate".to_owned());
+    };
+    let ca = ca_cert.body()?;
+    if ca.kind != Kind::Ca as i32 {
+        return Err("a revocation list is signed by the CA".to_owned());
+    }
+    if now < ca.not_before || now > ca.not_after {
+        return Err("the CA's certificate is not valid now".to_owned());
+    }
+    if ca.issuer != root.to_peer_id().to_bytes() || !root.verify(&ca_cert.body, &ca_cert.signature)
+    {
+        return Err("the CA's certificate is not the root's".to_owned());
+    }
+    let ca_key = PublicKey::try_decode_protobuf(&ca.key).map_err(|err| err.to_string())?;
+    if !ca_key.verify(&signed.body, &signed.signature) {
+        return Err("the list is not signed by the CA".to_owned());
+    }
+    let list = RevocationList::decode(signed.body.as_slice()).map_err(|err| err.to_string())?;
+    Ok(Revocations {
+        issued: list.issued,
+        serials: list.serials.into_iter().collect(),
+        keys: list
+            .keys
+            .iter()
+            .filter_map(|key| PeerId::from_bytes(key).ok())
+            .collect(),
+    })
+}
+
 /// `bytes` as hex.
 #[must_use]
 pub fn hex(bytes: &[u8]) -> String {
@@ -507,5 +590,25 @@ mod tests {
                 .unwrap_err()
                 .contains("holds no key")
         );
+    }
+
+    #[test]
+    fn a_revocation_list_is_the_cas_or_nothing() {
+        let fleet = fleet();
+        let gone = Keypair::generate_ed25519().public().to_peer_id();
+        let list = RevocationList {
+            issued: NOW,
+            serials: vec![vec![7; 16]],
+            keys: vec![gone.to_bytes()],
+        };
+        let text = sign_revocations(&list, &fleet.ca, &fleet.ca_cert).unwrap();
+        let revocations = check_revocations(&text, &fleet.root.public(), NOW).unwrap();
+        assert!(revocations.revokes(&[7; 16], &Keypair::generate_ed25519().public().to_peer_id()));
+        assert!(revocations.revokes(&[1; 16], &gone));
+        // Signed by another key, or with another root: nothing.
+        let impostor = Keypair::generate_ecdsa();
+        let forged = sign_revocations(&list, &impostor, &fleet.ca_cert).unwrap();
+        assert!(check_revocations(&forged, &fleet.root.public(), NOW).is_err());
+        assert!(check_revocations(&text, &Keypair::generate_ecdsa().public(), NOW).is_err());
     }
 }

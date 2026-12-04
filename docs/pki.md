@@ -1,8 +1,7 @@
 # The fleet's PKI: design
 
-Status: steps 1 to 3 of the build order below are built, with software
-keys; YubiKeys (step 4) and the CA's revocation list (step 5) are
-design. Today each node lists the peers it allows
+Status: steps 1, 2, 3 and 5 of the build order below are built, with
+software keys; YubiKeys (step 4) are design. Today each node lists the peers it allows
 in `mesh.toml`, by peer ID ([the mesh](mesh.md)). That stays, for
 development and small fleets. For hundreds of nodes and many people it
 does not scale, and a node's key is a file that can be copied. The PKI
@@ -145,3 +144,12 @@ development and CI.
 4. YubiKeys over PKCS#11 (`cryptoki`): P-256 signing with touch. Tested
    in CI against SoftHSM (no YubiKey there), by hand against a YubiKey.
 5. The CA's signed revocation list, gossiped and kept; renewal.
+   **Built** (renewal is signing again): `imux-mesh ca revoke SERIAL|ID…`
+   signs the CA's list again; `mesh.revocations {text}` gives it to a
+   node, which takes it when it checks out up to its root and is newer
+   than the one it holds, keeps it (`revocations` in its state folder,
+   and `[ca] revocations` names one to start with), closes every admitted
+   peer whose key or any certificate of whose chain it names (a person
+   revoked takes their sessions with them), and gossips it on
+   `revocations`, which every node takes from any peer: the CA's
+   signature is what counts.

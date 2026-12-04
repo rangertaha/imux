@@ -61,6 +61,8 @@ pub struct Ca {
     pub chain: Vec<crate::cert::Cert>,
     /// How long a peer that is not in mesh.toml has to present its chain.
     pub wait: std::time::Duration,
+    /// The CA's revocation list as given (`[ca] revocations`), as text.
+    pub revocations: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -74,6 +76,7 @@ struct CaFile {
     chain: Option<String>,
     #[serde(default = "ten")]
     wait: u64,
+    revocations: Option<String>,
 }
 
 const fn ten() -> u64 {
@@ -105,6 +108,16 @@ impl CaFile {
             tags: self.tags,
             chain,
             wait: std::time::Duration::from_secs(self.wait.max(1)),
+            revocations: match &self.revocations {
+                Some(path) => {
+                    let path = expand(path);
+                    Some(
+                        std::fs::read_to_string(&path)
+                            .map_err(|err| format!("ca.revocations {}: {err}", path.display()))?,
+                    )
+                }
+                None => None,
+            },
         })
     }
 }

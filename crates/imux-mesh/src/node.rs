@@ -96,6 +96,14 @@ pub enum Ask {
         /// Whether it was told to the mesh, or why not.
         reply: oneshot::Sender<Result<Value, String>>,
     },
+    /// Take the CA's revocation list `text`, when it checks out and is
+    /// newer than the one held, and pass it on.
+    Revocations {
+        /// The list, as `imux-mesh ca revoke` writes it.
+        text: String,
+        /// What it came to.
+        reply: oneshot::Sender<Result<Value, String>>,
+    },
     /// Take `config` as the configuration from now: peers, their roles,
     /// topics (listening, relays, mDNS and pnet need a restart).
     Reload {
@@ -298,6 +306,61 @@ fn swarm(config: &Config, key: Keypair) -> Result<Swarm<Behaviour>, String> {
     Ok(swarm)
 }
 
+/// `swarm` set up for `config`: its peers allowed and where they are,
+/// its bootstrap nodes and relays, where it listens, what it subscribes
+/// to.
+fn prepare(swarm: &mut Swarm<Behaviour>, config: &Config) -> Result<(), String> {
+    for peer in config.peers.values() {
+        allow(swarm, peer.id);
+        for addr in &peer.addrs {
+            swarm.add_peer_address(peer.id, addr.clone());
+        }
+    }
+    for (id, addr) in &config.bootstrap {
+        // It may connect (to find peers through); it calls nothing
+        // unless it is a peer with a role.
+        allow(swarm, *id);
+        swarm.behaviour_mut().kad.add_address(id, addr.clone());
+        swarm.add_peer_address(*id, addr.clone());
+    }
+    for addr in &config.listen {
+        swarm
+            .listen_on(addr.clone())
+            .map_err(|err| format!("listen {addr}: {err}"))?;
+    }
+    for (id, addr) in &config.relays {
+        // Reachable through it: a reservation, kept up.
+        allow(swarm, *id);
+        swarm.add_peer_address(*id, addr.clone());
+        swarm
+            .listen_on(addr.clone().with(Protocol::P2pCircuit))
+            .map_err(|err| format!("relay {addr}: {err}"))?;
+    }
+    if !config.listen.is_empty() {
+        // It answers others' lookups, as it is reachable.
+        swarm.behaviour_mut().kad.set_mode(Some(kad::Mode::Server));
+    }
+    let certified = config.ca.is_some().then_some("revocations");
+    for topic in config
+        .subscribe
+        .iter()
+        .map(String::as_str)
+        .chain(["revoke"])
+        .chain(certified)
+    {
+        swarm
+            .behaviour_mut()
+            .events
+            .subscribe(&gossip_topic(topic))
+            .map_err(|err| format!("subscribe {topic}: {err}"))?;
+    }
+    if !config.bootstrap.is_empty() {
+        // Known to the bootstrap nodes, so others find it.
+        let _ = swarm.behaviour_mut().kad.bootstrap();
+    }
+    Ok(())
+}
+
 /// Allows `peer` through the allow list, when there is one.
 fn allow(swarm: &mut Swarm<Behaviour>, peer: PeerId) {
     if let Some(list) = swarm.behaviour_mut().allowed.as_mut() {
@@ -429,6 +492,10 @@ pub struct Node {
     presenting: HashMap<OutboundRequestId, PeerId>,
     /// Peers connected that are not allowed yet: when they connected.
     unproven: HashMap<PeerId, Instant>,
+    /// The CA's revocation list held: the newest that checked out.
+    crl: crate::cert::Revocations,
+    /// The serials of each admitted peer's chain: revoking any ends it.
+    chains: HashMap<PeerId, Vec<Vec<u8>>>,
 }
 
 /// What [`Node::start`] gives: where to ask it, where it listens.
@@ -456,52 +523,7 @@ impl Node {
         let revoked = load_revoked(here.state.as_deref());
         let config = without(config, &revoked);
         let mut swarm = swarm(&config, key)?;
-        for peer in config.peers.values() {
-            allow(&mut swarm, peer.id);
-            for addr in &peer.addrs {
-                swarm.add_peer_address(peer.id, addr.clone());
-            }
-        }
-        for (id, addr) in &config.bootstrap {
-            // It may connect (to find peers through); it calls nothing
-            // unless it is a peer with a role.
-            allow(&mut swarm, *id);
-            swarm.behaviour_mut().kad.add_address(id, addr.clone());
-            swarm.add_peer_address(*id, addr.clone());
-        }
-        for addr in &config.listen {
-            swarm
-                .listen_on(addr.clone())
-                .map_err(|err| format!("listen {addr}: {err}"))?;
-        }
-        for (id, addr) in &config.relays {
-            // Reachable through it: a reservation, kept up.
-            allow(&mut swarm, *id);
-            swarm.add_peer_address(*id, addr.clone());
-            swarm
-                .listen_on(addr.clone().with(Protocol::P2pCircuit))
-                .map_err(|err| format!("relay {addr}: {err}"))?;
-        }
-        if !config.listen.is_empty() {
-            // It answers others' lookups, as it is reachable.
-            swarm.behaviour_mut().kad.set_mode(Some(kad::Mode::Server));
-        }
-        for topic in config
-            .subscribe
-            .iter()
-            .map(String::as_str)
-            .chain(["revoke"])
-        {
-            swarm
-                .behaviour_mut()
-                .events
-                .subscribe(&gossip_topic(topic))
-                .map_err(|err| format!("subscribe {topic}: {err}"))?;
-        }
-        if !config.bootstrap.is_empty() {
-            // Known to the bootstrap nodes, so others find it.
-            let _ = swarm.behaviour_mut().kad.bootstrap();
-        }
+        prepare(&mut swarm, &config)?;
         // Where it listens (a port of 0 is chosen now): known before
         // anyone is told.
         let mut listening = Vec::new();
@@ -537,6 +559,8 @@ impl Node {
             presented: HashMap::new(),
             presenting: HashMap::new(),
             unproven: HashMap::new(),
+            crl: crate::cert::Revocations::default(),
+            chains: HashMap::new(),
             queued: HashMap::new(),
             config,
             local,
@@ -544,6 +568,22 @@ impl Node {
             waiting: HashMap::new(),
             answering: FuturesUnordered::new(),
         };
+        let mut node = node;
+        // The newest list held: the one mesh.toml names, or the last one
+        // taken (kept in the state folder).
+        let kept = node
+            .here
+            .state
+            .as_ref()
+            .and_then(|dir| std::fs::read_to_string(dir.join("revocations")).ok());
+        let named = node
+            .config
+            .ca
+            .as_ref()
+            .and_then(|ca| ca.revocations.clone());
+        for text in [named, kept].into_iter().flatten() {
+            let _ = node.take_revocations(&text);
+        }
         tokio::spawn(node.run(asked, incoming));
         Ok(Started {
             asks,
@@ -656,40 +696,7 @@ impl Node {
                 kind,
                 pane,
                 reply,
-            } => {
-                let Some((_, peer)) = self.config.peer(&node) else {
-                    let _ = reply.send(Err(format!("{node}: no such peer in mesh.toml")));
-                    return;
-                };
-                let (peer, mut control) = (peer.id, self.control.clone());
-                let header = request(&kind, &json!({ "pane": pane }), None);
-                self.reach(
-                    peer,
-                    Box::new(move |_: &mut Self| {
-                        tokio::spawn(async move {
-                            let opened = async {
-                                let mut stream = control
-                                    .open_stream(peer, wire::STREAM)
-                                    .await
-                                    .map_err(|err| format!("{node}: {err}"))?;
-                                wire::send(&mut stream, &header)
-                                    .await
-                                    .map_err(|err| format!("{node}: {err}"))?;
-                                let answer: Response =
-                                    wire::receive(&mut stream, wire::MOST_REQUEST)
-                                        .await
-                                        .map_err(|err| format!("{node}: {err}"))?;
-                                if answer.ok {
-                                    Ok(stream)
-                                } else {
-                                    Err(answer.result)
-                                }
-                            };
-                            let _ = reply.send(opened.await);
-                        });
-                    }),
-                );
-            }
+            } => self.open(node, &kind, pane, reply),
             Ask::Publish { topic, data, reply } => {
                 let _ = reply.send(self.publish(&topic, &data));
             }
@@ -712,6 +719,13 @@ impl Node {
                     "told": told.is_ok(),
                     "why_not": told.err(),
                 })));
+            }
+            Ask::Revocations { text, reply } => {
+                let taken = self.take_revocations(&text);
+                if taken.as_ref().is_ok_and(|taken| taken["taken"] == true) {
+                    let _ = self.publish("revocations", &Value::String(text));
+                }
+                let _ = reply.send(taken);
             }
             Ask::Reload { config, reply } => {
                 let _ = reply.send(self.reload(*config));
@@ -739,6 +753,47 @@ impl Node {
                 }));
             }
         }
+    }
+
+    /// Opens stream `kind` of pane `pane` on `node`, for `reply`.
+    fn open(
+        &mut self,
+        node: String,
+        kind: &str,
+        pane: Option<u64>,
+        reply: oneshot::Sender<Result<libp2p::Stream, String>>,
+    ) {
+        let Some((_, peer)) = self.config.peer(&node) else {
+            let _ = reply.send(Err(format!("{node}: no such peer in mesh.toml")));
+            return;
+        };
+        let (peer, mut control) = (peer.id, self.control.clone());
+        let header = request(kind, &json!({ "pane": pane }), None);
+        self.reach(
+            peer,
+            Box::new(move |_: &mut Self| {
+                tokio::spawn(async move {
+                    let opened = async {
+                        let mut stream = control
+                            .open_stream(peer, wire::STREAM)
+                            .await
+                            .map_err(|err| format!("{node}: {err}"))?;
+                        wire::send(&mut stream, &header)
+                            .await
+                            .map_err(|err| format!("{node}: {err}"))?;
+                        let answer: Response = wire::receive(&mut stream, wire::MOST_REQUEST)
+                            .await
+                            .map_err(|err| format!("{node}: {err}"))?;
+                        if answer.ok {
+                            Ok(stream)
+                        } else {
+                            Err(answer.result)
+                        }
+                    };
+                    let _ = reply.send(opened.await);
+                });
+            }),
+        );
     }
 
     /// Sends `request` to `node`, its answer to `reply`.
@@ -836,10 +891,15 @@ impl Node {
             .as_ref()
             .ok_or("this node takes no certificates")?;
         let chain = crate::cert::chain_from_text(text)?;
-        let revoked = &self.revoked;
-        let grant = crate::cert::check(&chain, &ca.root, &peer, now_ms() / 1000, &|_, key| {
-            revoked.contains(key)
-        })?;
+        let (revoked, crl) = (&self.revoked, &self.crl);
+        let grant =
+            crate::cert::check(&chain, &ca.root, &peer, now_ms() / 1000, &|serial, key| {
+                revoked.contains(key) || crl.revokes(serial, key)
+            })?;
+        let serials = chain
+            .iter()
+            .filter_map(|cert| cert.body().ok().map(|body| body.serial))
+            .collect();
         if !grant.tags.is_empty() && !grant.tags.iter().any(|tag| ca.tags.contains(tag)) {
             return Err(format!(
                 "{}: its certificate is not for this node's tags",
@@ -873,6 +933,7 @@ impl Node {
             until: Some(grant.until),
         };
         self.config.peers.insert(name.clone(), admitted);
+        self.chains.insert(peer, serials);
         self.guard.reload(&self.config);
         allow(&mut self.swarm, peer);
         self.unproven.remove(&peer);
@@ -1082,6 +1143,17 @@ impl Node {
                 .values()
                 .find(|peer| peer.id == author)
                 .ok_or("its author is not allowed here")?;
+            if topic == "revocations" {
+                // The CA's signature makes it, whoever passes it on.
+                let text = payload["data"].as_str().unwrap_or_default();
+                let ca = self
+                    .config
+                    .ca
+                    .as_ref()
+                    .ok_or("this node takes no certificates")?;
+                crate::cert::check_revocations(text, &ca.root, now_ms() / 1000)?;
+                return Ok(author);
+            }
             if !peer.may_publish(&topic) {
                 return Err(format!("its author may not publish {topic} here"));
             }
@@ -1108,6 +1180,11 @@ impl Node {
         let Ok(author) = judged else {
             return;
         };
+        if topic == "revocations" {
+            let text = payload["data"].as_str().unwrap_or_default().to_owned();
+            let _ = self.take_revocations(&text);
+            return;
+        }
         if topic == "revoke" {
             if let Some(revoked) = payload["data"]["id"]
                 .as_str()
@@ -1123,6 +1200,64 @@ impl Node {
             topic,
             data: json!({ "from": name, "id": author.to_string(), "data": payload["data"] }),
         });
+    }
+
+    /// The CA's revocation list `text`: taken when it checks out and is
+    /// newer than the one held (and kept); every admitted peer it
+    /// revokes, by key or by any certificate of its chain, closed.
+    fn take_revocations(&mut self, text: &str) -> Result<Value, String> {
+        let ca = self
+            .config
+            .ca
+            .as_ref()
+            .ok_or("this node takes no certificates")?;
+        let list = crate::cert::check_revocations(text, &ca.root, now_ms() / 1000)?;
+        if list.issued <= self.crl.issued {
+            return Ok(json!({ "taken": false, "why": "not newer than the list held" }));
+        }
+        self.crl = list;
+        if let Some(dir) = &self.here.state {
+            let kept = std::fs::create_dir_all(dir)
+                .and_then(|()| std::fs::write(dir.join("revocations"), text));
+            if let Err(err) = kept {
+                eprintln!("imux-mesh: keeping the revocation list: {err}");
+            }
+        }
+        let gone: Vec<(String, PeerId)> = self
+            .config
+            .peers
+            .iter()
+            .filter(|(_, peer)| peer.until.is_some())
+            .filter(|(_, peer)| {
+                self.crl.keys.contains(&peer.id)
+                    || self.chains.get(&peer.id).is_some_and(|serials| {
+                        serials
+                            .iter()
+                            .any(|serial| self.crl.serials.contains(serial))
+                    })
+            })
+            .map(|(name, peer)| (name.clone(), peer.id))
+            .collect();
+        for (name, peer) in &gone {
+            self.config.peers.remove(name);
+            self.chains.remove(peer);
+            self.presented.remove(peer);
+            let _ = self.swarm.disconnect_peer_id(*peer);
+            self.audited(json!({
+                "at_ms": now_ms(),
+                "peer": name,
+                "id": peer.to_string(),
+                "method": "revoke",
+                "pane": null,
+                "status": "revoked by the CA",
+            }));
+        }
+        self.guard.reload(&self.config);
+        Ok(json!({
+            "taken": true,
+            "issued": self.crl.issued,
+            "closed": gone.iter().map(|(name, _)| name.clone()).collect::<Vec<_>>(),
+        }))
     }
 
     /// Revokes `peer` here: never allowed again (kept in `revoked`),
