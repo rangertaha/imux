@@ -155,6 +155,11 @@ pub(crate) fn run(
         if let Some(cwd) = cwd {
             params["cwd"] = cwd.into();
         }
+        // This terminal's size, for a node no client shows (its layout's,
+        // when one does).
+        if tty && let Ok((cols, rows)) = crossterm::terminal::size() {
+            params["size"] = json!([rows, cols]);
+        }
         let opened = call(&asks, node, "pane.open", params).await?;
         let pane = opened["pane"]
             .as_u64()

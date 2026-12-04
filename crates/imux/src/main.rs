@@ -812,6 +812,7 @@ fn open(
             split: false,
             gate: false,
             no_echo: false,
+            size: None,
             kind: None,
         },
     )?;

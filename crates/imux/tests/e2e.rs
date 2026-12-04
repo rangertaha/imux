@@ -506,3 +506,17 @@ fn modes_chained_commands_exec_and_an_extensions_own_mode() {
     assert!(reply["reply"]["result"]["Ok"].is_object(), "{reply}");
     assert!(!run("mode launch").contains("No mode"));
 }
+
+#[test]
+fn a_pane_opened_with_a_size_has_it_until_it_is_drawn() {
+    let session = Session::start("sized");
+    let opened = session.call(
+        "pane.open",
+        r#"{"command":["sh","-c","stty size; sleep 30"],"size":[40,132]}"#,
+    );
+    let pane = opened["pane"].to_string();
+    wait_for("its size, as its program reads it", || {
+        let shown = session.imux(&["capture", "-t", "sized", "-p", &pane]);
+        String::from_utf8_lossy(&shown.stdout).contains("40 132")
+    });
+}

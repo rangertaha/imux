@@ -132,6 +132,9 @@ pub(crate) enum Control {
         /// Its terminal does not echo its input (fed by a program).
         #[serde(default)]
         no_echo: bool,
+        /// Its terminal's size until first drawn, rows and columns.
+        #[serde(default)]
+        size: Option<(u16, u16)>,
         /// What kind of pane: `terminal` (the default) or `feed`, drawn
         /// by whoever writes to its `feed` stream.
         #[serde(default)]

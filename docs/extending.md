@@ -119,7 +119,7 @@ a shell.
 | `pane.streams` | viewer | `{"pane"?}` | `{"pane", "terminal", "open": [{"stream", "readers"}]}` | a terminal's number and the streams being read |
 | `pane.type` | operator | `{"pane"?, "text"}` | `{"pane"}` | types text into a pane's program |
 | `pane.keys` | operator | `{"pane"?, "keys": ["Ctrl+c", "Return"]}` | `{"pane"}` | presses keys in a pane's program, by name |
-| `pane.open` | operator | `{"kind"?, "command"?, "cwd"?, "env"?, "name"?, "hold"?, "split"?, "gate"?, "beside"?}` | `{"pane"}` | opens a pane beside the focused one (or `beside`): a terminal, or a `feed` pane an extension draws |
+| `pane.open` | operator | `{"kind"?, "command"?, "cwd"?, "env"?, "name"?, "hold"?, "split"?, "gate"?, "beside"?, "size"?}` | `{"pane"}` | opens a pane beside the focused one (or `beside`): a terminal, or a `feed` pane an extension draws; `size` [rows, cols] until it is first drawn |
 | `pane.popup` | operator | `{"command"?, "cwd"?}` | `{"pane"}` | opens a terminal floating over the tiling |
 | `pane.focus` | operator | `{"pane"}` | `{"pane"}` | focuses a pane, showing its workspace |
 | `pane.close` | operator | `{"pane"}` | `{"pane"}` | closes a pane, ending its program |

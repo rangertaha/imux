@@ -1385,6 +1385,7 @@ impl Session {
                 split,
                 gate,
                 no_echo,
+                size,
                 kind,
             } => {
                 let spawn = Spawn {
@@ -1396,6 +1397,7 @@ impl Session {
                     split,
                     gate,
                     no_echo,
+                    size,
                 };
                 // Beside a pane named: it takes the focus first.
                 // A pane named that has gone: beside the focused one.

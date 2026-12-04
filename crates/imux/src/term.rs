@@ -37,6 +37,18 @@ const CWD_EVERY: std::time::Duration = std::time::Duration::from_secs(30);
 const TERMINAL: &str = "terminal";
 const SCROLL: &str = "scroll";
 
+/// A size as `[rows, columns]`, each 1 to 1000.
+pub(crate) fn size_of(value: Option<&serde_json::Value>) -> Option<(u16, u16)> {
+    let pair = value?.as_array()?;
+    let part = |at: usize| {
+        pair.get(at)?
+            .as_u64()
+            .and_then(|n| u16::try_from(n).ok())
+            .filter(|n| (1..=1000).contains(n))
+    };
+    Some((part(0)?, part(1)?))
+}
+
 /// What a terminal pane runs, and where: kept with the layout.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 #[expect(
@@ -64,6 +76,9 @@ pub(crate) struct Spawn {
     /// Its terminal does not echo what is written to it: input fed by a
     /// program, not typed by a person.
     pub(crate) no_echo: bool,
+    /// Its terminal's size until it is first drawn (rows, columns): what
+    /// it keeps in a session no client shows (a remote one's `run --tty`).
+    pub(crate) size: Option<(u16, u16)>,
 }
 
 impl Spawn {
@@ -120,6 +135,7 @@ impl Spawn {
             split: flag("split"),
             gate: flag("gate"),
             no_echo: flag("no_echo"),
+            size: size_of(saved.get("size")),
         }
     }
 
@@ -154,6 +170,9 @@ impl Spawn {
         }
         if self.no_echo {
             saved.insert("no_echo".to_owned(), true.into());
+        }
+        if let Some((rows, cols)) = self.size {
+            saved.insert("size".to_owned(), serde_json::json!([rows, cols]));
         }
         saved.into()
     }
@@ -308,7 +327,7 @@ impl Terminal {
     /// Starts `spawn` in a new pseudo-terminal, `shell`'s environment
     /// added; its output wakes `shell`'s loop as it arrives.
     pub(crate) fn spawn(spawn: Spawn, shell: &Arc<Shell>) -> Result<Self, String> {
-        let size = (24, 80);
+        let size = spawn.size.unwrap_or((24, 80));
         let pair = native_pty_system()
             .openpty(PtySize {
                 rows: size.0,
