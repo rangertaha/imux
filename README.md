@@ -127,6 +127,18 @@ The mouse goes to a program that asked for it (vim, htop, less with
 scrolls back, or sends arrows to a full-screen program. A copy (OSC 52)
 reaches every attached terminal's clipboard. A pane closes when its program exits; the session ends with the last.
 
+Modes are i3's: `$mod+r` is RESIZE (`h/j/k/l` resize, Escape leaves),
+`$mod+m` MOVE, and a config defines its own:
+
+```
+bindsym $mod+x mode "layout"
+mode "layout" {
+    bindsym c layout cards
+    bindsym t layout tabbed
+    bindsym Escape mode "default"
+}
+```
+
 A config in i3's grammar is read from `$XDG_CONFIG_HOME/imux/config`
 (`set $mod Ctrl+a` for a tmux-style prefix; `set $scrollback 5000` for
 more than the 2000 lines a terminal keeps by default). imux does not write
