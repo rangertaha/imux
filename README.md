@@ -420,6 +420,36 @@ $ imux call store.query '{"query":"SELECT * FROM dag_task WHERE state = \"failed
 Business Source License 1.1: `imux-store` carries its terms; imux's core
 and other programs do not link it.
 
+## Search by meaning: imux-search
+
+`imux-search` (`crates/imux-search`) finds what panes show by meaning,
+not only by their words: "the build failed with a type error" finds
+`error[E0308]: mismatched types`, "web server requests" finds an access
+log. It keeps vectors, never the text: each pane's screen and
+scrollback is cut into chunks where their content says (so a chunk stays
+the same as the scrollback moves), each kept in memory as its hash and
+embedding; a search reads the panes it found again and shows the lines
+as they are now. Output gone from a pane's scrollback, or a pane closed,
+is gone from the index. Only panes that wrote since are read again, every
+three seconds.
+
+Embeddings come from a small Model2Vec model run on the CPU
+(`minishlab/potion-base-8M` by default, fetched once into the Hugging
+Face cache; `--model DIR` for a local copy). `--model hash` needs no
+model: hashed words, lexical and offline. No output leaves the machine.
+
+```toml
+# ~/.config/imux/extensions/search.toml
+command = ["imux-search"]
+role = "operator"
+```
+
+```console
+:like the database is down                        # on the command line
+$ imux call search.semantic '{"text":"disk full","limit":5}'
+$ imux call search.status                         # model, panes, chunks
+```
+
 ## Streams
 
 Every terminal pane has named streams that programs outside connect to:

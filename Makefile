@@ -12,7 +12,7 @@ ARGS    ?=
 
 BIN     := target/release/imux
 # Every program imux ships: the core and its extensions.
-PROGRAMS := imux imux-dag imux-agents imux-fleet imux-store
+PROGRAMS := imux imux-dag imux-agents imux-fleet imux-store imux-search
 
 .DEFAULT_GOAL := help
 .PHONY: help build release systemd example examples-list run attach ls test test-imux clippy fmt fmt-check bench \
