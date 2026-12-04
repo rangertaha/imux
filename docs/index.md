@@ -35,6 +35,7 @@ you attach again.
 * [Use cases: what imux is for, each with its diagram](use-cases/index.md)
 * [Architecture: the core, the kernel, the extensions](architecture.md)
 * [The video, storyboarded: a tour, scene by scene](video.md)
+* [A fleet in 3D: nodes, panes, streams and events, to turn and zoom](fleet-3d.html)
 * [imux, tmux, zellij and GNU screen compared](comparison.md)
 * [Extending imux: the service protocol, host API, streams](extending.md)
 * [The mesh: design and threat model](mesh.md)

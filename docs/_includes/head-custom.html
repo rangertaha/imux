@@ -1,11 +1,19 @@
 <!-- Diagrams: ```mermaid blocks drawn by Mermaid, in the page's colours. -->
 <script type="module">
+  await new Promise((ready) => document.readyState === "loading" ? document.addEventListener("DOMContentLoaded", ready) : ready());
   import mermaid from "https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.esm.min.mjs";
-  for (const code of document.querySelectorAll("pre > code.language-mermaid")) {
+  // Jekyll (kramdown, Rouge) marks the block's outer div; plain kramdown,
+  // the code itself.
+  const blocks = [
+    ...document.querySelectorAll("div.language-mermaid"),
+    ...[...document.querySelectorAll("pre > code.language-mermaid")].map((code) => code.parentElement),
+  ];
+  for (const block of blocks) {
+    if (!block.isConnected) continue;
     const diagram = document.createElement("pre");
     diagram.className = "mermaid";
-    diagram.textContent = code.textContent;
-    code.parentElement.replaceWith(diagram);
+    diagram.textContent = block.querySelector("code")?.textContent ?? block.textContent;
+    block.replaceWith(diagram);
   }
   mermaid.initialize({ startOnLoad: false, theme: "neutral" });
   await mermaid.run();
