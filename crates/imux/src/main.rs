@@ -52,7 +52,6 @@ bindsym $mod+slash pane search
 bindsym $mod+question help
 # Detach: the session runs on; `imux attach` comes back to it.
 bindsym $mod+Shift+d host detach
-bindsym $mod+Shift+e host detach
 # The sessions: choose one to switch to, or name a new one.
 bindsym $mod+Shift+s host sessions
 # The panes and how each is: Enter goes to one; Tab ticks, Enter brings.
@@ -69,6 +68,8 @@ bindsym $mod+Shift+p pane buffers
 mode \"command\" {
     bindsym p pane paste
     bindsym slash host find
+    # i3's Shift+e leaves it: here, the session runs on.
+    bindsym Shift+e host detach
 }
 ";
 

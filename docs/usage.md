@@ -83,62 +83,61 @@ closed) forgets it.
 A pane is titled by its number; a name follows it once it is given one
 (the menu's PANE › Rename, or `label NAME`: `2 · build logs`). Every key
 goes to the focused terminal (TERM, the default mode) except a few
-`$mod` keys, which are i3's; none is a key a shell edits its line with
-(Alt+b, Alt+f, Alt+d, Alt+. stay the shell's) or one a desktop takes.
-`$mod+Space` (or `$mod+;`) enters **COMMAND mode**, which is `$mod` held
-down: every `$mod` key works there without `$mod` (`v` is `$mod+v`), and
-so do the keys TERM leaves to the shells. Escape or `i` goes back to
-TERM. `$mod` is Alt unless the config says otherwise (`set $mod Ctrl+a`
-makes it a prefix: `$mod+h` is then Ctrl+a, h); the bar and help show
+`$mod` keys, none of them i3's; none is a key a shell edits its line
+with (Alt+b, Alt+f, Alt+d, Alt+. stay the shell's) or one a desktop
+takes. `$mod+Space` (or `$mod+;`) enters **COMMAND mode**, which holds
+every i3 key without `$mod`: `j k l ;` move the focus (i3's `$mod+j` is
+`j`), `Shift` with them moves the pane, digits are workspaces, `Return`
+opens a terminal. A TERM `$mod` key works there without `$mod` too.
+Escape or `i` goes back to TERM. `$mod` is Alt unless the config says
+otherwise (`set $mod Ctrl+a` makes it a prefix); the bar and help show
 the key it is. Why each key is where it is, and what it would clash
 with elsewhere: [docs/keys.md](keys.md).
 
 | in TERM                | does                                        |
 |------------------------|---------------------------------------------|
 | `$mod+Space`, `$mod+;`  | COMMAND mode (below); Escape or `i` back    |
-| `$mod+Return`           | a new terminal beside the focused one       |
-| `$mod+h/j/k/l`          | focus left/down/up/right                    |
-| `$mod+Shift+h/j/k/l`    | move the pane; a floating one a step across the screen (or drag it by its top border) |
-| `$mod+v`                | the next pane opens below                   |
-| `$mod+w`, `$mod+Shift+w` | tabbed; tabs at the left (`layout tabbed top\|left\|bottom\|right` puts them on any side) |
-| `$mod+z`                | zoom: fullscreen and back, as tmux's        |
-| `$mod+1 1 2`            | down the tree: workspace 1, its first child, that one's second (each digit within a second of the last) |
-| `$mod+1`…`$mod+0`        | workspace 1…10; with Shift, send the pane there |
-| `$mod+t`                | TREE mode: `h`/`l` up to the parent and down to a child, `j`/`k` the next and previous sibling, `g`/`G` the first and last, a digit the child of that number |
-| `$mod+r`, `$mod+m`       | RESIZE, MOVE                                 |
-| `$mod+o`, `$mod+i`       | focus back, forward                          |
 | `$mod+\`, `:Ex`         | the explorer: the files under the pane's directory as a tree (as snacks.nvim's); `j`/`k`, `l` opens, `h` closes, `-` goes up, `/` filters; Enter on a file offers its name, its path (from here, from home), its URI, typed into the terminal |
 | `$mod+y`, `$mod+PageUp`  | SCROLL (copy) mode, below                   |
 | `$mod+/`                | copy mode, searching up                     |
 | `$mod+Shift+p`          | choose a paste buffer                       |
-| `$mod+Shift+q`          | close the pane                              |
 | `$mod+:`                | the command line                            |
 | `$mod+?`                | help                                        |
-| `$mod+Shift+d`, `$mod+Shift+e` | detach                                |
+| `$mod+g`                | the map                                     |
+| `$mod+Shift+d`          | detach                                      |
 | `$mod+Shift+s`          | the sessions: switch to one, or name a new one |
 | `$mod+Shift+f`          | find: panes, every pane's output, shell history |
 | `$mod+Shift+i`          | the panes and their status: go to one, or bring some here |
 | `$mod+Shift+b`          | bring panes here, as stacked cards          |
 | `$mod+-`                | hide the pane from this view                |
+| `$mod+Shift+m`, `$mod+Shift+x`, `$mod+Shift+c` | the menu; lock; expand |
 
 | in COMMAND             | does                                        |
 |------------------------|---------------------------------------------|
-| any `$mod` key, bare   | the same: `h` focus, `H` move, `3` workspace, `Q` close, `r` RESIZE |
-| `b`, `\|` / `v`, `-`    | the next pane opens to the right / below    |
-| `s`, `e`, `c`           | stacked; toggle split; collapse              |
+| `Return`                | a new terminal beside the focused one, back to TERM |
+| `j k l ;`, arrows       | focus left/down/up/right                    |
+| `J K L`, Shift+arrows   | move the pane (right is Shift+Right: a terminal sends Shift+`;` as `:`); a floating one a step across the screen (or drag it by its top border) |
+| `1`…`0`                 | workspace 1…10; with Shift, send the pane there |
+| `1 1 2`                 | down the tree: workspace 1, its first child, that one's second (each digit within a second of the last) |
+| `a`, `A`                | focus parent, child                         |
+| `h`, `b`, `\|` / `v`, `-` | the next pane opens to the right / below  |
+| `f`, `z`                | fullscreen (zoom) and back                  |
+| `w`, `W`, `s`, `e`      | tabbed; tabs at the left; stacked; toggle split (`layout tabbed top\|left\|bottom\|right` puts tabs on any side) |
 | `x`                     | stacked cards: one open, the rest's titles above and below |
-| `Shift+z`, `` ` ``      | a carousel: one pane open and live in the middle, the two before and after it as cards behind it, smaller and fainter the farther; `$mod+h`/`$mod+l` (or a click on a card) turn it |
-| `f`                     | fullscreen                                  |
+| `Shift+z`, `` ` ``      | a carousel: one pane open and live in the middle, the two before and after it as cards behind it, smaller and fainter the farther; `j`/`;` (or a click on a card) turn it |
+| `c`, `C`                | collapse; expand                            |
+| `Shift+Space`           | floating                                    |
+| `Q`                     | close the pane                              |
+| `E`, `D`                | detach (i3's exit: here the session runs on) |
+| `r`, `m`, `t`           | RESIZE (`j k l ;`), MOVE (`j k l ;`, digits), TREE (`h`/`l` up to the parent and down to a child, `j`/`k` the next and previous sibling, `g`/`G` the first and last, a digit the child of that number) |
+| `o`, `O`, `Ctrl+o`      | focus back, forward, back                   |
 | `d`                     | the launcher                                |
 | `u`                     | undo the last close                         |
 | `n`, `,`                | rename the pane; its settings               |
 | `p`                     | paste the last copy                         |
 | `/`                     | find, as `$mod+Shift+f`                     |
 | `Tab`, `Shift+Tab`      | focus predicted; workspace predicted        |
-| `Ctrl+o`                | focus back                                  |
-| arrows, Shift+arrows    | focus; move                                 |
 | `Space`, `:`, `?`       | the leader; the command line; help          |
-| `Return`                | a new terminal, back to TERM                |
 | `Escape`, `i`           | back to TERM                                |
 
 ## Layouts
@@ -235,8 +234,8 @@ reaches every attached terminal's clipboard. A pane closes when its program exit
 ![COMMAND mode and the command line](img/command.svg)
 
 A terminal pane is in TERM, the default mode (every key typed goes to
-its program), or SCROLL (copy mode); the command modes are i3's, under COMMAND: `$mod+r` is RESIZE (`h/j/k/l` resize, Escape leaves),
-`$mod+m` MOVE, and a config defines its own. Each pane has its own mode:
+its program), or SCROLL (copy mode); the command modes are i3's, under COMMAND: `r` is RESIZE (`j k l ;` resize, Escape leaves),
+`m` MOVE, and a config defines its own. Each pane has its own mode:
 leave a pane in RESIZE for another and that one is in its own mode, the
 first back in RESIZE when the focus returns. A mode's own keys that move
 the focus (TREE's `h`/`l`) take the mode along.

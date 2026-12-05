@@ -103,13 +103,13 @@ fn raw_manager() -> (Manager, Rc<RefCell<Seen>>) {
 #[test]
 fn every_key_but_mod_s_goes_to_the_pane() {
     let (mut m, seen) = raw_manager();
-    press(&mut m, "$mod+Return");
+    press(&mut m, "$mod+space Return");
     // ctm's own plain keys (`:`, Space, `?`, Esc) are the pane's here.
     press(&mut m, "colon space question Escape ctrl+c Up");
     assert_eq!(seen.borrow().keys.len(), 6, "{:?}", seen.borrow().keys);
     assert!(!m.overlay_open(), "no command line, leader or help opened");
-    // A `$mod` key is ctm's still: a split and a second pane.
-    press(&mut m, "$mod+v $mod+Return");
+    // A `$mod` key is ctm's still: into COMMAND, a split and a pane.
+    press(&mut m, "$mod+space v Return");
     assert_eq!(m.tree().panes().len(), 2);
     assert_eq!(seen.borrow().keys.len(), 6);
 }
@@ -117,7 +117,7 @@ fn every_key_but_mod_s_goes_to_the_pane() {
 #[test]
 fn pasted_text_and_pane_lines_reach_the_pane() {
     let (mut m, seen) = raw_manager();
-    press(&mut m, "$mod+Return");
+    press(&mut m, "$mod+space Return");
     m.update(Event::Paste("echo hi".to_owned()));
     assert_eq!(seen.borrow().pasted, "echo hi");
     let _ = some(m.command("pane scroll").ok(), "pane is a command");
@@ -127,7 +127,7 @@ fn pasted_text_and_pane_lines_reach_the_pane() {
 #[test]
 fn an_ended_pane_is_reaped() {
     let (mut m, seen) = raw_manager();
-    press(&mut m, "$mod+Return $mod+Return");
+    press(&mut m, "$mod+space Return $mod+space Return");
     assert_eq!(m.tree().panes().len(), 2);
     assert!(!m.reap());
     seen.borrow_mut().ended = true;
@@ -140,7 +140,7 @@ fn the_bar_says_term_the_idle_command_line_is_hidden_and_the_mouse_is_the_pane_s
     use ratatui::crossterm::event::{KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
     let (mut m, seen) = raw_manager();
     // A key clears what opening said: nothing on the command line.
-    press(&mut m, "$mod+Return a");
+    press(&mut m, "$mod+space Return a");
     let drawn = screen(&mut m, 60, 12);
     let bar = drawn.lines().next().unwrap_or_default();
     assert!(
@@ -173,7 +173,7 @@ fn the_bar_says_term_the_idle_command_line_is_hidden_and_the_mouse_is_the_pane_s
 #[test]
 fn the_host_s_menu_is_in_the_one_menu_beside_the_pane_s() {
     let (mut m, _) = raw_manager();
-    press(&mut m, "$mod+Return");
+    press(&mut m, "$mod+space Return");
     let bar = screen(&mut m, 90, 20);
     let first = bar.lines().next().unwrap_or_default();
     assert!(first.starts_with("IMUX "), "the host's name first: {bar}");

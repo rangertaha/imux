@@ -102,7 +102,8 @@ fn a_binding_mode_reads_its_own_keys_and_the_mod_keys() {
     assert_eq!(m.mode(), "move");
     // The bar says the mode; no key list unasked.
     assert_eq!(m.message(), None);
-    press(&mut m, "h");
+    // i3's keys: j is left.
+    press(&mut m, "j");
     assert_eq!(now(m.tree()), "h[1 3* 2]");
     press(&mut m, "z");
     assert_eq!(
