@@ -1454,16 +1454,19 @@ impl Node {
     /// at its typing rate), then piped to the session's.
     fn stream_asked(&mut self, peer: PeerId, request: &Request, stream: libp2p::Stream) {
         let params: Value = serde_json::from_str(&request.params).unwrap_or(Value::Null);
-        let pane = params.get("pane").and_then(Value::as_u64);
+        // The pane read once: what is checked is what is piped. The
+        // audit keeps what was asked, as a request's audit does.
+        let parsed = imux_kernel::params::pane(params.get("pane"));
+        let pane = parsed.clone().ok().flatten().map(u64::from);
         let mut entry = json!({
             "at_ms": now_ms(),
             "peer": self.guard.name(&peer).unwrap_or("?"),
             "id": peer.to_string(),
             "method": format!("stream {}", request.method),
-            "pane": pane,
+            "pane": params.get("pane").cloned().unwrap_or(Value::Null),
         });
         let kind = request.method.clone();
-        let checked = imux_kernel::params::pane(params.get("pane"))
+        let checked = parsed
             .and_then(|_| match kind.as_str() {
                 "output" | "events" => Ok("pane.read"),
                 // Starting a gated pane's program is typing into it.

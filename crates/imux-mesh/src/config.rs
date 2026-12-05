@@ -94,7 +94,7 @@ impl CaFile {
         };
         let chain = match &self.chain {
             Some(path) => {
-                let path = expand(path);
+                let path = expand(path)?;
                 let text = std::fs::read_to_string(&path)
                     .map_err(|err| format!("ca.chain {}: {err}", path.display()))?;
                 crate::cert::chain_from_text(&text)?
@@ -110,7 +110,7 @@ impl CaFile {
             wait: std::time::Duration::from_secs(self.wait.max(1)),
             revocations: match &self.revocations {
                 Some(path) => {
-                    let path = expand(path);
+                    let path = expand(path)?;
                     Some(
                         std::fs::read_to_string(&path)
                             .map_err(|err| format!("ca.revocations {}: {err}", path.display()))?,
@@ -234,7 +234,7 @@ impl Peer {
 /// The private network key at `path`, for a node listening on `listen`
 /// (QUIC refused: it cannot carry the key).
 fn pnet_key(path: &str, listen: &[Multiaddr]) -> Result<PreSharedKey, String> {
-    let path = expand(path);
+    let path = expand(path)?;
     let text =
         std::fs::read_to_string(&path).map_err(|err| format!("pnet {}: {err}", path.display()))?;
     let key: PreSharedKey = text
@@ -251,9 +251,9 @@ fn pnet_key(path: &str, listen: &[Multiaddr]) -> Result<PreSharedKey, String> {
     Ok(key)
 }
 
-/// `path`, `~/` expanded.
-fn expand(path: &str) -> PathBuf {
-    imux_kernel::dirs::expand_home(path)
+/// `path`, `~/` expanded: an error when there is no home folder.
+fn expand(path: &str) -> Result<PathBuf, String> {
+    imux_kernel::dirs::expand_home(path).ok_or_else(|| format!("{path}: no home folder"))
 }
 
 /// A new private network key, in the swarm.key form other libp2p nodes

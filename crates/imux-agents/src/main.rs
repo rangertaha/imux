@@ -103,10 +103,14 @@ fn git(dir: &Path, args: &[&str]) -> Result<String, String> {
 }
 
 /// Where agents' worktrees are kept: beside imux's saved layouts.
-fn worktrees_dir() -> PathBuf {
-    imux_kernel::dirs::state_home()
-        .unwrap_or_else(std::env::temp_dir)
-        .join("imux/worktrees")
+fn worktrees_dir() -> Result<PathBuf, String> {
+    // Never a shared folder (`/tmp`) when there is no state folder: the
+    // worktrees hold the repository's code.
+    let dir = imux_kernel::dirs::state_home()
+        .ok_or("no state folder for worktrees: set XDG_STATE_HOME or HOME")?
+        .join("imux/worktrees");
+    imux_kernel::dirs::private_dir(&dir).map_err(|err| err.to_string())?;
+    Ok(dir)
 }
 
 /// The settings: the file named, else the config folder's, else none.
@@ -295,7 +299,7 @@ impl Agents {
             || "repo".to_owned(),
             |name| name.to_string_lossy().into_owned(),
         );
-        let path = worktrees_dir().join(folder).join(name);
+        let path = worktrees_dir()?.join(folder).join(name);
         let branch = format!("imux/agent/{name}");
         git(
             &repo,

@@ -76,7 +76,11 @@ impl Pane {
     /// end, so that a line is never cut between two rows, unless it has
     /// waited [`UNFINISHED`], grown past four chunks, the pane closed or
     /// it is [`Flush::All`].
-    pub(crate) fn take(&mut self, flush: Flush, now: Instant) -> Option<String> {
+    ///
+    /// Nothing is taken away here: what is due stays until
+    /// [`Pane::written`] says it is in the archive, so a write that
+    /// fails loses nothing.
+    pub(crate) fn due(&self, flush: Flush, now: Instant) -> Option<&str> {
         let pending = &self.text.pending;
         if pending.is_empty() {
             return None;
@@ -99,12 +103,30 @@ impl Pane {
             None if pending.len() >= 4 * CHUNK => pending.len(),
             None => return None,
         };
+        Some(&pending[..upto])
+    }
+
+    /// The first `len` bytes of what was due are in the archive: taken
+    /// away (none when the write failed, to be tried again a
+    /// [`FLUSH`] later).
+    pub(crate) fn written(&mut self, len: usize, now: Instant) {
         self.written = now;
-        if upto == pending.len() {
+        let mut len = len.min(self.text.pending.len());
+        while !self.text.pending.is_char_boundary(len) {
+            len -= 1;
+        }
+        self.text.pending.drain(..len);
+        if self.text.pending.is_empty() {
             self.text.line_since = None;
         }
-        let rest = self.text.pending.split_off(upto);
-        Some(std::mem::replace(&mut self.text.pending, rest))
+    }
+
+    /// What is due, taken away as written.
+    #[cfg(test)]
+    fn take(&mut self, flush: Flush, now: Instant) -> Option<String> {
+        let text = self.due(flush, now)?.to_owned();
+        self.written(text.len(), now);
+        Some(text)
     }
 }
 
@@ -156,7 +178,17 @@ impl vte::Perform for Text {
         self.shifted = intermediates.is_empty() && matches!(byte, b'N' | b'O');
     }
 
+    // Any other sequence ends a single shift too: the flag is the next
+    // character's only when the next thing is a character.
     fn csi_dispatch(&mut self, _: &vte::Params, _: &[u8], _: bool, _: char) {
+        self.shifted = false;
+    }
+
+    fn osc_dispatch(&mut self, _: &[&[u8]], _: bool) {
+        self.shifted = false;
+    }
+
+    fn hook(&mut self, _: &vte::Params, _: &[u8], _: bool, _: char) {
         self.shifted = false;
     }
 }
@@ -241,6 +273,9 @@ mod tests {
     fn single_shifts_and_doubled_escapes_leave_no_text() {
         assert_eq!(plain(b"key \x1bOA up \x1bNx"), "key  up ");
         assert_eq!(plain(b"a\x1b\x1b[31mb"), "ab");
+        // A stray single shift, then a string: the next character is text.
+        assert_eq!(plain(b"\x1bO\x1b]0;t\x07x"), "x");
+        assert_eq!(plain(b"\x1bO\x1bPq\x1b\\x"), "x");
     }
 
     #[test]
@@ -281,6 +316,21 @@ mod tests {
         // The rest of it begins a line of its own, timed from now.
         pane.feed(b"rgo", then);
         assert_eq!(pane.take(Flush::Due, then + FLUSH), None);
+    }
+
+    #[test]
+    fn what_a_failed_write_was_to_hold_stays_to_be_written_again() {
+        let now = Instant::now();
+        let mut pane = Pane::new("t", now);
+        pane.feed(b"one\ntwo\n", now);
+        assert_eq!(pane.due(Flush::Lines, now), Some("one\ntwo\n"));
+        // The write failed: nothing taken, tried again a FLUSH later.
+        pane.written(0, now);
+        assert_eq!(pane.due(Flush::Due, now), None);
+        assert_eq!(pane.due(Flush::Due, now + FLUSH), Some("one\ntwo\n"));
+        // Half of it written (its first row): the rest stays.
+        pane.written(4, now + FLUSH);
+        assert_eq!(pane.due(Flush::Lines, now + FLUSH), Some("two\n"));
     }
 
     #[test]

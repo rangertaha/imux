@@ -16,6 +16,7 @@
 //! Methods: `store.search`, `store.events`, `store.runs`, `store.run`,
 //! `store.watch`, `store.query` (SurrealQL, for an admin); `:history TEXT`.
 
+mod database;
 mod pane;
 
 use std::io::Read;
@@ -28,8 +29,6 @@ use clap::Parser;
 use imux_kernel::client::{Session, imux_program};
 use imux_kernel::{FromKernel, Role, ToKernel};
 use serde_json::{Value, json};
-use surrealdb::Surreal;
-use surrealdb::engine::local::{Db, SurrealKv};
 
 use pane::{CHUNK, Flush, Pane, pieces};
 
@@ -73,10 +72,8 @@ struct Cli {
 }
 
 /// The database's folder by default.
-fn default_db() -> PathBuf {
-    imux_kernel::dirs::state_home()
-        .unwrap_or_else(std::env::temp_dir)
-        .join("imux/db")
+fn default_db() -> Option<PathBuf> {
+    imux_kernel::dirs::state_home().map(|state| state.join("imux/db"))
 }
 
 /// The SurrealQL that finds the newest chunks holding each of `words`,
@@ -127,8 +124,7 @@ const PRUNE_EVERY: u32 = 500;
 /// The extension.
 struct Store {
     session: Session,
-    db: Surreal<Db>,
-    runtime: tokio::runtime::Runtime,
+    db: database::Database,
     /// Text read from panes' output streams, by pane.
     text: mpsc::Receiver<(u32, Vec<u8>)>,
     feed: mpsc::Sender<(u32, Vec<u8>)>,
@@ -149,57 +145,19 @@ struct Store {
 }
 
 impl Store {
-    /// Runs SurrealQL `query` with `params` bound: its results, as JSON, a
-    /// list a statement.
-    fn query(&self, query: &str, params: Value) -> Result<Vec<Value>, String> {
-        self.runtime.block_on(async {
-            let mut request = self.db.query(query);
-            if let Value::Object(params) = params {
-                for (key, value) in params {
-                    request = request.bind((key, value));
-                }
-            }
-            let mut response = request.await.map_err(|err| err.to_string())?;
-            let mut results = Vec::new();
-            for at in 0..response.num_statements() {
-                let found: surrealdb::types::Value =
-                    response.take(at).map_err(|err| err.to_string())?;
-                results.push(found.into_json_value());
-            }
-            Ok(results)
-        })
-    }
-
-    /// The tables and indexes, defined when missing.
-    fn define(&self) -> Result<(), String> {
-        self.query(
-            "DEFINE TABLE IF NOT EXISTS event SCHEMALESS;
-             DEFINE INDEX IF NOT EXISTS event_at ON event FIELDS at;
-             DEFINE TABLE IF NOT EXISTS archive SCHEMALESS;
-             DEFINE INDEX IF NOT EXISTS archive_at ON archive FIELDS at;
-             DEFINE TABLE IF NOT EXISTS dag_run SCHEMALESS;
-             DEFINE TABLE IF NOT EXISTS dag_task SCHEMALESS;
-             DEFINE TABLE IF NOT EXISTS metric SCHEMALESS;
-             DEFINE FIELD IF NOT EXISTS at ON metric DEFAULT time::now();
-             DEFINE INDEX IF NOT EXISTS metric_at ON metric FIELDS at;",
-            Value::Null,
-        )
-        .map(drop)
-    }
-
     /// Keeps event `topic` and what it does to the runs' graphs; begins
     /// archiving a plan task's or an agent's pane.
     fn keep(&mut self, topic: &str, data: &Value) {
         if topic == "metrics.sample" {
             // A series of its own, kept for a while: not an event.
-            let _ = self.query(
+            self.db.write(
                 "CREATE metric CONTENT $data RETURN NONE;
                  DELETE metric WHERE at < time::now() - <duration>$kept;",
                 json!({ "data": data, "kept": self.metrics_kept }),
             );
             return;
         }
-        let _ = self.query(
+        self.db.write(
             "CREATE event CONTENT { topic: $topic, data: $data, at: time::now() }",
             json!({ "topic": topic, "data": data }),
         );
@@ -207,7 +165,7 @@ impl Store {
         self.events_since_pruned += 1;
         if self.events_since_pruned >= PRUNE_EVERY {
             self.events_since_pruned = 0;
-            let _ = self.query(
+            self.db.write(
                 "DELETE event WHERE at < time::now() - <duration>$kept;",
                 json!({ "kept": self.events_kept }),
             );
@@ -215,13 +173,13 @@ impl Store {
         match topic {
             "dag.run" if data["tasks"].is_array() => self.run_graph(data),
             "dag.run" => {
-                let _ = self.query(
+                self.db.write(
                     "UPDATE type::record('dag_run', $run) MERGE { state: $state, ended: time::now() }",
                     json!({ "run": data["run"], "state": data["state"] }),
                 );
             }
             "dag.task" => {
-                let _ = self.query(
+                self.db.write(
                     "UPDATE type::record('dag_task', [$run, $task]) MERGE { state: $state, pane: $pane, code: $code, at: time::now() }",
                     json!({
                         "run": data["run"], "task": data["task"], "state": data["state"],
@@ -271,19 +229,19 @@ impl Store {
     /// edges.
     fn run_graph(&self, data: &Value) {
         let run = data["run"].clone();
-        let _ = self.query(
+        self.db.write(
             "CREATE type::record('dag_run', $run) CONTENT { plan: $plan, state: 'running', began: time::now() }",
             json!({ "run": run, "plan": data["plan"] }),
         );
         for task in data["tasks"].as_array().into_iter().flatten() {
-            let _ = self.query(
+            self.db.write(
                 "CREATE type::record('dag_task', [$run, $task]) CONTENT { run: type::record('dag_run', $run), task: $task, command: $command, node: $node, state: 'waiting' }",
                 json!({ "run": run, "task": task["task"], "command": task["run"], "node": task["node"] }),
             );
         }
         for task in data["tasks"].as_array().into_iter().flatten() {
             for need in task["needs"].as_array().into_iter().flatten() {
-                let _ = self.query(
+                self.db.write(
                     "RELATE (type::record('dag_task', [$run, $task]))->needs->(type::record('dag_task', [$run, $need]))",
                     json!({ "run": run, "task": task["task"], "need": need }),
                 );
@@ -295,7 +253,7 @@ impl Store {
                 pipe["from"].as_str().and_then(task),
                 pipe["to"].as_str().and_then(task),
             ) {
-                let _ = self.query(
+                self.db.write(
                     "RELATE (type::record('dag_task', [$run, $from]))->pipe->(type::record('dag_task', [$run, $to])) CONTENT { from: $from_end, to: $to_end }",
                     json!({ "run": run, "from": from, "to": to, "from_end": pipe["from"], "to_end": pipe["to"] }),
                 );
@@ -370,51 +328,57 @@ impl Store {
         }
         let due: Vec<(u32, String, String)> = self
             .watched
-            .iter_mut()
+            .iter()
             .filter_map(|(pane, watched)| {
-                let text = watched.take(flush, now)?;
-                Some((*pane, watched.title.clone(), text))
+                let text = watched.due(flush, now)?;
+                Some((*pane, watched.title.clone(), text.to_owned()))
             })
             .collect();
-        self.watched.retain(|_, watched| !watched.done(now));
-        if due.is_empty() {
-            return;
+        if !due.is_empty() {
+            self.write_rows(due, now);
         }
-        let mut archived = match self.archived {
-            Some(archived) => archived,
-            None => self
-                .query("RETURN count(SELECT id FROM archive)", Value::Null)
-                .ok()
-                .and_then(|results| results.into_iter().next())
-                .and_then(|count| count.as_u64())
-                .and_then(|count| usize::try_from(count).ok())
-                .unwrap_or(0),
+        self.watched.retain(|_, watched| !watched.done(now));
+    }
+
+    /// Writes `due` (pane, title, text) as rows of a chunk at most, each
+    /// pane's text taken away only as far as its rows were written; then
+    /// drops the oldest rows past the cap. A failure is told and tried
+    /// again, never lost unseen.
+    fn write_rows(&mut self, due: Vec<(u32, String, String)>, now: Instant) {
+        // Counted once, then kept: no count of the table at each write.
+        let mut archived = match self.archived.map_or_else(|| self.db.archive_rows(), Ok) {
+            Ok(archived) => archived,
+            Err(err) => {
+                eprintln!("imux-store: the archive's count: {err}");
+                return;
+            }
         };
-        // No row over a chunk, so that the cap, in chunks, holds the
-        // archive to its megabytes.
-        let due = due.into_iter().flat_map(|(pane, title, text)| {
-            pieces(&text)
-                .into_iter()
-                .map(move |piece| (pane, title.clone(), piece.to_owned()))
-                .collect::<Vec<_>>()
-        });
         for (pane, title, text) in due {
-            if self
-                .query(
-                    "CREATE archive CONTENT { pane: $pane, title: $title, text: $text, at: time::now() }",
-                    json!({ "pane": pane, "title": title, "text": text }),
-                )
-                .is_ok()
-            {
+            // No row over a chunk, so that the cap, in chunks, holds the
+            // archive to its megabytes.
+            let mut wrote = 0;
+            for piece in pieces(&text) {
+                if let Err(err) = self.db.add_row(pane, &title, piece) {
+                    eprintln!("imux-store: archive pane {pane}: {err}");
+                    break;
+                }
+                wrote += piece.len();
                 archived += 1;
+            }
+            if let Some(watched) = self.watched.get_mut(&pane) {
+                watched.written(wrote, now);
             }
         }
         if archived > self.cap {
-            let _ = self.query(
-                "DELETE (SELECT id, at FROM archive ORDER BY at ASC LIMIT $over)",
-                json!({ "over": archived - self.cap }),
-            );
-            archived = self.cap;
+            match self.db.drop_oldest(archived - self.cap) {
+                Ok(()) => archived = self.cap,
+                Err(err) => {
+                    // Counted again next time, the drop tried again.
+                    eprintln!("imux-store: the archive's oldest rows: {err}");
+                    self.archived = None;
+                    return;
+                }
+            }
         }
         self.archived = Some(archived);
     }
@@ -433,7 +397,7 @@ impl Store {
                 }
                 // Every word, anywhere in a chunk, in any order.
                 let (query, bound) = search_query(&words, limit);
-                let found = first(self.query(&query, bound)?);
+                let found = first(self.db.query(&query, bound)?);
                 let hits: Vec<Value> = found
                     .as_array()
                     .into_iter()
@@ -445,21 +409,21 @@ impl Store {
                     .collect();
                 Ok(Value::Array(hits))
             }
-            "store.events" => Ok(first(self.query(
+            "store.events" => Ok(first(self.db.query(
                 "SELECT topic, data, at FROM event WHERE string::starts_with(topic, $topic) ORDER BY at DESC LIMIT $limit",
                 json!({ "topic": params["topic"].as_str().unwrap_or_default(), "limit": limit }),
             )?)),
-            "store.metrics" => Ok(first(self.query(
+            "store.metrics" => Ok(first(self.db.query(
                 "SELECT at, fps, frames, draw_us, input_to_frame_us, bytes_in, bytes_out, messages, clients, rss_kb, cpu_ms FROM metric WHERE at > time::now() - <duration>$since ORDER BY at DESC LIMIT $limit",
                 json!({ "since": params["since"].as_str().unwrap_or("1h"), "limit": limit }),
             )?)),
-            "store.runs" => Ok(first(self.query(
+            "store.runs" => Ok(first(self.db.query(
                 "SELECT record::id(id) AS run, plan, state, began, ended FROM dag_run ORDER BY began DESC LIMIT $limit",
                 json!({ "limit": limit }),
             )?)),
             "store.run" => {
                 let run = params["run"].as_str().ok_or("store.run: which run?")?;
-                Ok(first(self.query(
+                Ok(first(self.db.query(
                     "SELECT task, command, node, state, code, ->needs->dag_task.task AS needs, ->pipe->dag_task.task AS pipes_to FROM dag_task WHERE run = type::record('dag_run', $run) ORDER BY task",
                     json!({ "run": run }),
                 )?))
@@ -476,7 +440,7 @@ impl Store {
                     return Err("store.query needs the admin role".to_owned());
                 }
                 let query = params["query"].as_str().ok_or("store.query: what query?")?;
-                Ok(Value::Array(self.query(query, params["params"].clone())?))
+                Ok(Value::Array(self.db.query(query, params["params"].clone())?))
             }
             "command.history" => {
                 let text = params["args"].as_str().unwrap_or_default();
@@ -553,23 +517,14 @@ impl Store {
 fn main() -> ExitCode {
     let cli = Cli::parse();
     let run = || -> Result<(), String> {
-        let runtime = tokio::runtime::Builder::new_multi_thread()
-            .worker_threads(2)
-            .enable_all()
-            .build()
-            .map_err(|err| err.to_string())?;
-        let path = cli.db.clone().unwrap_or_else(default_db);
-        std::fs::create_dir_all(&path).map_err(|err| format!("{}: {err}", path.display()))?;
-        let db = runtime.block_on(async {
-            let db = Surreal::new::<SurrealKv>(path.display().to_string())
-                .await
-                .map_err(|err| format!("{}: {err}", path.display()))?;
-            db.use_ns("imux")
-                .use_db("imux")
-                .await
-                .map_err(|err| err.to_string())?;
-            Ok::<_, String>(db)
-        })?;
+        // Never a shared folder (`/tmp`) when there is no state folder:
+        // the archive holds what panes wrote.
+        let path =
+            cli.db.clone().or_else(default_db).ok_or(
+                "no state folder for the database: set XDG_STATE_HOME or HOME, or give --db",
+            )?;
+        imux_kernel::dirs::private_dir(&path).map_err(|err| err.to_string())?;
+        let db = database::Database::open(&path)?;
         let target = cli
             .session
             .clone()
@@ -580,7 +535,6 @@ fn main() -> ExitCode {
         let mut store = Store {
             session,
             db,
-            runtime,
             text,
             feed,
             watched: std::collections::BTreeMap::new(),
@@ -592,7 +546,6 @@ fn main() -> ExitCode {
             events_kept: format!("{}d", cli.event_days),
             events_since_pruned: 0,
         };
-        store.define()?;
         store.serve()
     };
     match run() {

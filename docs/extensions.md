@@ -184,7 +184,15 @@ aws ec2 describe-instances --filters Name=instance-state-name,Values=running \
   --output text |
   awk '{ printf "{\"node\":\"%s\",\"ssh\":\"ec2-user@%s\",\"tags\":[\"ec2\"]}\n", $1, $2 }'
 ```
- `fleet.reload` finds the pods and containers
+
+A line a source prints gives a node's `node`, one of `ssh`, `kube`,
+`docker` or `mesh`, and `tags`, and nothing else: what a source prints
+is data, so it cannot give `options` (an `-oProxyCommand=...` there
+would run a program on this machine), a key it does not know is
+refused, and a name that starts with `-` is not a name. Options are the
+inventory's own (`[node.NAME] options = [...]`). A name the inventory
+has keeps the inventory's node; a name two sources find keeps the
+first's, and says so. `fleet.reload` finds the pods and containers
 again, and says what a source could not reach.
 
 Plans and agents reach the fleet too (use case U9): an `imux-dag` task

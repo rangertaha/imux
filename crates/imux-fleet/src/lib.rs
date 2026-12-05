@@ -206,12 +206,42 @@ pub struct CommandSource {
     pub tags: Vec<String>,
 }
 
-/// A line a command source printed.
+/// A line a command source printed: how a node is reached and its tags,
+/// never `options`. What a source prints is data, not trusted as the
+/// inventory is: an option there (`-oProxyCommand=...`) would run a
+/// program here, so a source cannot give one, and a key it does not
+/// know is refused, not dropped.
 #[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct Printed {
     node: String,
-    #[serde(flatten)]
-    rest: Node,
+    #[serde(default)]
+    ssh: Option<String>,
+    #[serde(default)]
+    kube: Option<Kube>,
+    #[serde(default)]
+    docker: Option<String>,
+    #[serde(default)]
+    mesh: Option<String>,
+    #[serde(default)]
+    tags: Vec<String>,
+}
+
+impl Printed {
+    /// The node it names, and its name.
+    fn into_node(self) -> (String, Node) {
+        (
+            self.node,
+            Node {
+                ssh: self.ssh,
+                kube: self.kube,
+                docker: self.docker,
+                mesh: self.mesh,
+                tags: self.tags,
+                options: Vec::new(),
+            },
+        )
+    }
 }
 
 /// Where nodes are found.
@@ -321,7 +351,8 @@ impl Fleet {
                 Ok(printed) => {
                     for line in printed.lines().filter(|line| !line.trim().is_empty()) {
                         match serde_json::from_str::<Printed>(line) {
-                            Ok(Printed { node: id, mut rest }) => {
+                            Ok(printed) => {
+                                let (id, mut rest) = printed.into_node();
                                 rest.tags.push(name.clone());
                                 rest.tags.extend(source.tags.iter().cloned());
                                 found.push((format!("command.{name}"), id, rest));
@@ -333,12 +364,21 @@ impl Fleet {
                 Err(err) => said.push(format!("source command.{name}: {err}")),
             }
         }
+        // A name the inventory has: the inventory's node, as the person
+        // wrote it. A name two sources found: the first's, and told.
+        let mut by: BTreeMap<String, String> = BTreeMap::new();
         for (source, name, node) in found {
-            match node.check(&name) {
-                Ok(()) => {
-                    self.nodes.entry(name).or_insert(node);
-                }
-                Err(err) => said.push(format!("source {source}: {err}")),
+            if let Err(err) = node.check(&name) {
+                said.push(format!("source {source}: {err}"));
+            } else if let Some(first) = by.get(&name) {
+                said.push(format!(
+                    "source {source}: node {name}: found by source {first} too, kept as it found it"
+                ));
+            } else if let std::collections::btree_map::Entry::Vacant(slot) =
+                self.nodes.entry(name.clone())
+            {
+                slot.insert(node);
+                by.insert(name, source);
             }
         }
         said
@@ -557,22 +597,78 @@ fn kube_pods(
 }
 
 /// Runs `words` and gives what they printed: an error with what they
-/// said on stderr when they failed.
+/// said on stderr when they failed. The program runs in a process group
+/// of its own (on Unix), stopped whole: when it has not answered in
+/// [`SOURCE_WAIT`], and once it has ended, what it left running (an
+/// `aws` call, a `sleep 999 &`), so that nothing outlives the source or
+/// holds its pipes open.
 pub fn run_program(words: &[String]) -> Result<String, String> {
     let (program, args) = words.split_first().ok_or("nothing to run")?;
     // `~/bin/inventory`: in the home folder.
-    let path = imux_kernel::dirs::expand_home(program);
-    let mut child = std::process::Command::new(path)
+    let path = imux_kernel::dirs::expand_home(program)
+        .ok_or_else(|| format!("{program}: no home folder"))?;
+    let mut command = std::process::Command::new(path);
+    command
         .args(args)
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped())
-        .spawn()
-        .map_err(|err| format!("{program}: {err}"))?;
-    // Read as it is written (a full pipe would stop it), on threads,
-    // into what is kept here: what was read can be had though a program
-    // it left running (`sleep 999 &`) holds the pipe open.
-    let drain = |pipe: Option<Box<dyn std::io::Read + Send>>| {
+        .stderr(std::process::Stdio::piped());
+    #[cfg(unix)]
+    std::os::unix::process::CommandExt::process_group(&mut command, 0);
+    let mut child = command.spawn().map_err(|err| format!("{program}: {err}"))?;
+    let stdout = Drained::new(child.stdout.take().map(|pipe| Box::new(pipe) as _));
+    let stderr = Drained::new(child.stderr.take().map(|pipe| Box::new(pipe) as _));
+    let started = std::time::Instant::now();
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break Ok(status),
+            Ok(None) if started.elapsed() < SOURCE_WAIT => {
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            Ok(None) => {
+                break Err(format!(
+                    "{program}: no answer in {}s",
+                    SOURCE_WAIT.as_secs()
+                ));
+            }
+            Err(err) => break Err(format!("{program}: {err}")),
+        }
+    };
+    stop_group(&mut child);
+    let status = status?;
+    // Each pipe its own while: one held open costs the other nothing.
+    let stdout = stdout.text(PIPES_WAIT);
+    let stderr = stderr.text(PIPES_WAIT);
+    if status.success() {
+        Ok(stdout)
+    } else {
+        Err(format!("{program}: {}", stderr.trim()))
+    }
+}
+
+/// Stops `child` and its process group (on Unix: by `kill`, the
+/// workspace taking no `unsafe` for a signal), and waits for it.
+fn stop_group(child: &mut std::process::Child) {
+    #[cfg(unix)]
+    let _ = std::process::Command::new("kill")
+        .args(["-KILL", "--", &format!("-{}", child.id())])
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status();
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
+/// A pipe read as it is written (a full pipe would stop its program), on
+/// a thread, into what is kept here: what was read can be had even
+/// though the pipe is held open.
+struct Drained {
+    read: std::sync::Arc<std::sync::Mutex<Vec<u8>>>,
+    ended: std::sync::mpsc::Receiver<()>,
+}
+
+impl Drained {
+    fn new(pipe: Option<Box<dyn std::io::Read + Send>>) -> Self {
         let read = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
         let (done, ended) = std::sync::mpsc::channel::<()>();
         let into = std::sync::Arc::clone(&read);
@@ -595,49 +691,22 @@ pub fn run_program(words: &[String]) -> Result<String, String> {
             }
             let _ = done.send(());
         });
-        (read, ended)
-    };
-    let stdout = drain(child.stdout.take().map(|pipe| Box::new(pipe) as _));
-    let stderr = drain(child.stderr.take().map(|pipe| Box::new(pipe) as _));
-    // A cluster that does not answer holds nothing up past SOURCE_WAIT.
-    let started = std::time::Instant::now();
-    let status = loop {
-        match child.try_wait() {
-            Ok(Some(status)) => break status,
-            Ok(None) if started.elapsed() < SOURCE_WAIT => {
-                std::thread::sleep(std::time::Duration::from_millis(20));
-            }
-            Ok(None) => {
-                let _ = child.kill();
-                let _ = child.wait();
-                return Err(format!(
-                    "{program}: no answer in {}s",
-                    SOURCE_WAIT.as_secs()
-                ));
-            }
-            Err(err) => return Err(format!("{program}: {err}")),
-        }
-    };
-    // Its pipes' ends, a little while at most once it has ended.
-    let deadline = std::time::Instant::now() + PIPES_WAIT;
-    let text = |(read, ended): (
-        std::sync::Arc<std::sync::Mutex<Vec<u8>>>,
-        std::sync::mpsc::Receiver<()>,
-    )| {
-        let _ = ended.recv_timeout(deadline.saturating_duration_since(std::time::Instant::now()));
-        let bytes = read.lock().map(|read| read.clone()).unwrap_or_default();
+        Self { read, ended }
+    }
+
+    /// What was read, once the pipe ends or `wait` has passed.
+    fn text(self, wait: std::time::Duration) -> String {
+        let _ = self.ended.recv_timeout(wait);
+        let bytes = self
+            .read
+            .lock()
+            .map(|read| read.clone())
+            .unwrap_or_default();
         String::from_utf8_lossy(&bytes).into_owned()
-    };
-    let stdout = text(stdout);
-    let stderr = text(stderr);
-    if status.success() {
-        Ok(stdout)
-    } else {
-        Err(format!("{program}: {}", stderr.trim()))
     }
 }
 
-/// How long a program's pipes are waited on once it has ended.
+/// How long each of a program's pipes is waited on once it has ended.
 const PIPES_WAIT: std::time::Duration = std::time::Duration::from_secs(1);
 
 /// How long a source's program (`kubectl`, `docker`, an inventory) has.
@@ -651,7 +720,10 @@ fn ssh_config(fleet: &Fleet) -> Result<Option<String>, String> {
         return Ok(None);
     };
     let (path, given) = match &source.config {
-        Some(path) => (imux_kernel::dirs::expand_home(path), true),
+        Some(path) => (
+            imux_kernel::dirs::expand_home(path).ok_or("source ssh: no home folder")?,
+            true,
+        ),
         None => (
             imux_kernel::dirs::home()
                 .ok_or("source ssh: no home folder")?
@@ -956,6 +1028,35 @@ mod tests {
     }
 
     #[test]
+    fn a_source_gives_no_options_and_no_key_it_does_not_know() {
+        let mut fleet =
+            Fleet::read("[source.command.inv]\ncommand = [\"inv\"]\n").unwrap_or_default();
+        let run = |_: &[String]| -> Result<String, String> {
+            Ok(concat!(
+                r#"{"node": "a", "ssh": "a", "options": ["-oProxyCommand=touch /tmp/x"]}"#,
+                "\n",
+                r#"{"node": "b", "ssh": "b", "tgas": ["x"]}"#,
+                "\n",
+                r#"{"node": "c", "ssh": "c"}"#,
+                "\n",
+                r#"{"node": "c", "docker": "c"}"#,
+                "\n",
+            )
+            .to_owned())
+        };
+        let said = fleet.find(None, &run);
+        assert_eq!(fleet.nodes.keys().collect::<Vec<_>>(), ["c"]);
+        assert_eq!(fleet.nodes["c"].ssh.as_deref(), Some("c"));
+        assert_eq!(said.len(), 3, "{said:?}");
+        assert!(said[0].contains("unknown field `options`"), "{said:?}");
+        assert!(said[1].contains("unknown field `tgas`"), "{said:?}");
+        assert!(
+            said[2].contains("found by source command.inv too"),
+            "{said:?}"
+        );
+    }
+
+    #[test]
     fn every_source_comes_in_by_the_one_door() {
         let mut fleet = Fleet::read("[source.docker]\n").unwrap_or_default();
         let run = |_: &[String]| -> Result<String, String> { Ok("web\n-v\n".to_owned()) };
@@ -1009,6 +1110,19 @@ mod tests {
         let started = std::time::Instant::now();
         assert_eq!(run_program(&words), Ok("hi\n".to_owned()));
         assert!(started.elapsed() < std::time::Duration::from_secs(5));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn what_a_source_left_running_is_stopped_with_it() {
+        let marker = std::env::temp_dir().join(format!("imux-fleet-left-{}", std::process::id()));
+        let line = format!("echo hi; (sleep 2; touch {}) &", marker.display());
+        let words = ["sh".to_owned(), "-c".to_owned(), line];
+        assert_eq!(run_program(&words), Ok("hi\n".to_owned()));
+        std::thread::sleep(std::time::Duration::from_secs(3));
+        let left = marker.exists();
+        let _ = std::fs::remove_file(&marker);
+        assert!(!left, "what it left running ran on");
     }
 
     #[test]

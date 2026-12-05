@@ -66,11 +66,10 @@ fn publish(session: &mut Session, run: &str, name: &str, state: &str, extra: &Va
 
 use imux_kernel::client::imux_program;
 
-/// A directory as the plan writes it, `~` its owner's home.
-fn expand(path: &str) -> String {
-    imux_kernel::dirs::expand_home(path)
-        .to_string_lossy()
-        .into_owned()
+/// A path as the plan's caller writes it, `~` its owner's home: an
+/// error when there is none.
+fn expand(path: &str) -> Result<PathBuf, String> {
+    imux_kernel::dirs::expand_home(path).ok_or_else(|| format!("{path}: no home folder"))
 }
 
 /// The command a task's pane runs: its `run` by the system's shell.
@@ -637,8 +636,8 @@ fn serve(imux: &Path, target: Option<&str>) -> Result<(), String> {
             .unwrap_or_default()
             .trim()
             .to_owned();
-        let answer = match std::fs::read_to_string(expand(&path))
-            .map_err(|err| format!("{path}: {err}"))
+        let answer = match expand(&path)
+            .and_then(|file| std::fs::read_to_string(file).map_err(|err| format!("{path}: {err}")))
             .and_then(|text| Plan::load(&text).map_err(|err| format!("{path}: {err}")))
         {
             Ok(plan) => {
