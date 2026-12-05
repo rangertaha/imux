@@ -33,7 +33,8 @@ const QUEUED_MOST: usize = 4 * 1024 * 1024;
 /// A program's input, written by a thread of its own: a program that
 /// stops reading its terminal (a raw-mode TUI busy elsewhere) fills its
 /// queue, never the session's loop. Past [`QUEUED_MOST`] waiting, more
-/// is refused (`WouldBlock`), not waited for.
+/// is refused (`WouldBlock`), not waited for: the bound is on what
+/// waits, so one write larger than it into an empty queue is taken.
 pub(crate) struct Queued {
     send: std::sync::mpsc::Sender<Vec<u8>>,
     waiting: Arc<std::sync::atomic::AtomicUsize>,
@@ -62,7 +63,8 @@ impl Queued {
 impl Write for Queued {
     fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
         let ordering = std::sync::atomic::Ordering::Relaxed;
-        if self.waiting.load(ordering) + bytes.len() > QUEUED_MOST {
+        let waiting = self.waiting.load(ordering);
+        if waiting > 0 && waiting + bytes.len() > QUEUED_MOST {
             return Err(std::io::Error::new(
                 std::io::ErrorKind::WouldBlock,
                 "the program is not reading its input",
@@ -287,6 +289,13 @@ mod tests {
             taken >= QUEUED_MOST - chunk.len() && taken <= QUEUED_MOST,
             "{taken}"
         );
+        drop(unstick);
+        // The bound is on what waits: one write past it into an empty
+        // queue is taken (a large paste), the next refused while it waits.
+        let (unstick, stuck) = std::sync::mpsc::channel();
+        let mut queued = Queued::new(Box::new(Stuck(stuck)), "test input".to_owned());
+        assert!(queued.write_all(&vec![b'x'; QUEUED_MOST + 1]).is_ok());
+        assert!(queued.write_all(b"more").is_err());
         drop(unstick);
     }
 

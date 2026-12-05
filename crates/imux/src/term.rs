@@ -334,10 +334,13 @@ impl Shared {
 /// answers and its `input` stream all write here.
 type Writer = crate::streams::Writer;
 
-fn write_all(writer: &Writer, bytes: &[u8]) {
+/// Writes `bytes` to the program's input: whether it took them, for
+/// each caller to decide what a refusal means (a program not reading,
+/// one gone), never dropped unseen.
+fn write_all(writer: &Writer, bytes: &[u8]) -> std::io::Result<()> {
     let mut writer = writer.lock().unwrap_or_else(PoisonError::into_inner);
-    let _ = writer.write_all(bytes);
-    let _ = writer.flush();
+    writer.write_all(bytes)?;
+    writer.flush()
 }
 
 /// A terminal pane.
@@ -518,12 +521,25 @@ impl Terminal {
     }
 
     /// Writes `bytes` to the program, back at the live screen.
-    fn send(&mut self, bytes: &[u8]) {
+    fn send(&mut self, bytes: &[u8]) -> std::io::Result<()> {
         if self.offset > 0 {
             self.offset = 0;
             self.shared.parser().screen_mut().set_scrollback(0);
         }
-        write_all(&self.writer, bytes);
+        write_all(&self.writer, bytes)
+    }
+
+    /// Typed into the pane by a command (`send`, `key`: a person's or a
+    /// caller's): copy mode left first, as tmux does (typing moves the
+    /// view to the live screen, which copy mode's lines would not
+    /// follow), and a refusal said.
+    fn typed(&mut self, bytes: &[u8], pane: &mut PaneCtx<'_>) {
+        if self.scrolling {
+            self.set_scrolling(false, pane);
+        }
+        if let Err(err) = self.send(bytes) {
+            pane.say(format!("not typed: {err}"));
+        }
     }
 
     /// Into SCROLL mode, the cursor where the terminal's is, or out of
@@ -1059,7 +1075,8 @@ fn read_chunks(reading: &Reader, reader: &mut Box<dyn Read + Send>) {
             streams.event(reading.id, &serde_json::json!({ "event": "bell" }));
         }
         if !replies.is_empty() {
-            write_all(&reading.writer, &replies);
+            // A program not reading its input misses its own answers.
+            let _ = write_all(&reading.writer, &replies);
         }
         reading
             .shell
@@ -1588,7 +1605,8 @@ impl Component for Terminal {
         };
         match keys::encode(&chord, modes) {
             Some(bytes) => {
-                self.send(&bytes);
+                // A key a program does not read: the person sees it untaken.
+                let _ = self.send(&bytes);
                 Outcome::Handled
             }
             None => Outcome::Ignored,
@@ -1613,7 +1631,8 @@ impl Component for Terminal {
 
     fn paste(&mut self, text: &str) {
         let bracketed = self.shared.parser().screen().bracketed_paste();
-        self.send(&pasted(text, bracketed));
+        // A paste a program does not read: the person sees it untaken.
+        let _ = self.send(&pasted(text, bracketed));
     }
 
     fn mouse(&mut self, mouse: ratatui::crossterm::event::MouseEvent) -> bool {
@@ -1631,7 +1650,8 @@ impl Component for Terminal {
         };
         match bytes {
             Some(bytes) => {
-                self.send(&bytes);
+                // A mouse report a program does not read is lost, as a terminal's.
+                let _ = self.send(&bytes);
                 true
             }
             None => false,
@@ -1648,7 +1668,8 @@ impl Component for Terminal {
             };
             let arrow = Chord::plain(if down { ctm::Key::Down } else { ctm::Key::Up });
             if let Some(bytes) = keys::encode(&arrow, modes) {
-                self.send(&bytes.repeat(lines));
+                // Wheel lines a program does not read are lost, as a terminal's.
+                let _ = self.send(&bytes.repeat(lines));
             }
             return Outcome::Handled;
         }
@@ -1747,7 +1768,7 @@ impl Component for Terminal {
                 self.copy.reveal = Some(text.trim().to_owned());
                 self.shared.dirty.store(true, Ordering::Relaxed);
             }
-            "send" => self.send(&unescape(rest)),
+            "send" => self.typed(&unescape(rest), pane),
             "key" => {
                 let modes = Modes {
                     application_cursor: self.shared.parser().screen().application_cursor(),
@@ -1764,7 +1785,7 @@ impl Component for Terminal {
                     };
                     bytes.extend(sent);
                 }
-                self.send(&bytes);
+                self.typed(&bytes, pane);
             }
             "clear" => {
                 self.scroll_to(0);
@@ -1934,6 +1955,20 @@ fn pasted(text: &str, bracketed: bool) -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_alternate_screen_moves_no_main_screen_line() {
+        let mut parser = parser(4, 10, 100);
+        parser.process(b"1\r\n2\r\n3\r\n4\r\n5\r\n6");
+        let before = parser.screen().scrolled();
+        assert_eq!(before, 2);
+        // An editor: its own screen, scrolled a lot, then left.
+        parser.process(b"\x1b[?1049h");
+        parser.process(b"a\r\nb\r\nc\r\nd\r\ne\r\nf\r\ng");
+        assert_eq!(parser.screen().scrolled(), before, "in the editor");
+        parser.process(b"\x1b[?1049l");
+        assert_eq!(parser.screen().scrolled(), before, "back");
+    }
 
     #[test]
     fn a_paste_is_text_and_cannot_end_its_own_brackets() {

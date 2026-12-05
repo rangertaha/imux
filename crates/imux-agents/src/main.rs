@@ -205,10 +205,7 @@ impl Agents {
         if let Some(name) = &named {
             check_name(name)?;
         }
-        self.next += 1;
-        let mut name = named
-            .clone()
-            .unwrap_or_else(|| format!("{cli}-{}", self.next));
+        let mut name = named.clone().unwrap_or_else(|| self.free_name(&cli));
         if self.known.contains_key(&name) {
             return Err(format!("there is an agent {name} already"));
         }
@@ -243,8 +240,7 @@ impl Agents {
                             && err.contains("already exists")
                             && self.next < 1000 =>
                     {
-                        self.next += 1;
-                        name = format!("{cli}-{}", self.next);
+                        name = self.free_name(&cli);
                     }
                     Err(err) => return Err(format!("no worktree for {name}: {err}")),
                 }
@@ -268,22 +264,29 @@ impl Agents {
                 return Err(err);
             }
         };
-        self.known.insert(
-            name.clone(),
-            Agent {
-                cli,
-                profile,
-                prompt,
-                pane,
-                worktree: worktree.clone(),
-                started: Instant::now(),
-                state: State::Working,
-                because: None,
-                exit: None,
-                answered: None,
-                transcript,
-            },
-        );
+        // The name claimed where it is final: one taken meanwhile is
+        // refused, never written over (its agent left unwatched).
+        let std::collections::btree_map::Entry::Vacant(vacant) = self.known.entry(name.clone())
+        else {
+            let _ = self.session.call("pane.close", json!({ "pane": pane }));
+            if let Some((path, repo, _)) = &worktree {
+                Self::drop_worktree(repo, path, &name);
+            }
+            return Err(format!("there is an agent {name} already"));
+        };
+        vacant.insert(Agent {
+            cli,
+            profile,
+            prompt,
+            pane,
+            worktree: worktree.clone(),
+            started: Instant::now(),
+            state: State::Working,
+            because: None,
+            exit: None,
+            answered: None,
+            transcript,
+        });
         let _ = self
             .session
             .publish("agent.spawned", json!({ "agent": name, "pane": pane }));
@@ -293,6 +296,18 @@ impl Agents {
             "pane": pane,
             "worktree": worktree.map(|(path, _, _)| path.display().to_string()),
         }))
+    }
+
+    /// The next name of CLI `cli`'s own choosing (`claude-3`) that no
+    /// agent has: every name made for an agent comes from here.
+    fn free_name(&mut self, cli: &str) -> String {
+        loop {
+            self.next += 1;
+            let name = format!("{cli}-{}", self.next);
+            if !self.known.contains_key(&name) {
+                return name;
+            }
+        }
     }
 
     /// `agent.answer`: `text` typed to an agent waiting for an answer,

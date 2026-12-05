@@ -2,8 +2,11 @@
 //! program, copied (filtered to the lines holding `match`, if set) to its
 //! target: a task's input or channel (written by `imux stream --send`),
 //! this program's stdout, or a file. Several pipes into one target share
-//! its writer; when the last of them ends, a target's input given `eof`
-//! is sent Ctrl+D, and the writer closed.
+//! its writer. When the last of them ends, the target waits for the
+//! scheduler (see [`Plumbing::settle`]): a source tried again lets it go
+//! unended, its next run's pipes ending it; sources whose runs are over
+//! end it (Ctrl+D, for a task's input given `eof`) and close it. Whether
+//! a source runs again is the scheduler's to say, never a reader's.
 
 use std::collections::HashMap;
 use std::io::{BufReader, Read, Write};
@@ -12,7 +15,7 @@ use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
-use imux_dag::{End, Pipe};
+use imux_dag::{End, Pipe, State};
 
 /// Where a pipe writes, shared by the pipes into it.
 struct Target {
@@ -23,6 +26,8 @@ struct Target {
     /// `eof`.
     input: bool,
     eof: std::sync::atomic::AtomicBool,
+    /// The runs feeding it: each source task and the pane of its run.
+    sources: Vec<(String, u32)>,
 }
 
 impl Target {
@@ -37,19 +42,37 @@ impl Target {
         }
     }
 
-    /// One pipe into it ended: the last closes it.
-    fn ended(&self) {
-        if self.feeding.fetch_sub(1, Ordering::AcqRel) == 1 {
-            if self.input && self.eof.load(Ordering::Acquire) {
-                self.write(b"\x04");
-            }
-            self.writer
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .take();
+    /// Closes it: ended first (Ctrl+D, a task's input given `eof`)
+    /// when `end`.
+    fn close(&self, end: bool) {
+        if end && self.input && self.eof.load(Ordering::Acquire) {
+            self.write(b"\x04");
         }
+        self.writer
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take();
+    }
+
+    /// What the runs feeding it say of it, by `states`: none while one
+    /// still runs; `Some(false)` when one is tried again (another run
+    /// will feed and end it); `Some(true)` when all are over.
+    fn verdict(&self, states: &std::collections::BTreeMap<String, State>) -> Option<bool> {
+        let mut end = true;
+        for (task, pane) in &self.sources {
+            match states.get(task) {
+                Some(State::Running { pane: now, .. }) if now == pane => return None,
+                Some(State::Running { .. } | State::Retrying { .. }) => end = false,
+                _ => {}
+            }
+        }
+        Some(end)
     }
 }
+
+/// The targets every pipe into which has ended, waiting for the
+/// scheduler's word on their sources.
+type Drained = Arc<Mutex<Vec<Arc<Target>>>>;
 
 /// The programs and threads carrying a group's pipes.
 #[derive(Default)]
@@ -57,6 +80,7 @@ pub(crate) struct Plumbing {
     children: Vec<Child>,
     /// The threads copying, one a pipe.
     copies: Vec<std::thread::JoinHandle<()>>,
+    drained: Drained,
 }
 
 impl Drop for Plumbing {
@@ -69,9 +93,29 @@ impl Drop for Plumbing {
 }
 
 impl Plumbing {
+    /// Closes the targets drained whose sources' runs `states` says are
+    /// over (ended) or tried again (let go unended); the rest wait.
+    pub(crate) fn settle(&self, states: &std::collections::BTreeMap<String, State>) {
+        self.drained
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .retain(|target| match target.verdict(states) {
+                Some(end) => {
+                    target.close(end);
+                    false
+                }
+                None => true,
+            });
+    }
+
     /// Waits for what the pipes carry to arrive (their sources end with
-    /// their tasks), at most `wait`; then lets the writers finish.
-    pub(crate) fn finish(&mut self, wait: std::time::Duration) {
+    /// their tasks), at most `wait`, the targets settled by `states`
+    /// (every task's run over); then lets the writers finish.
+    pub(crate) fn finish(
+        &mut self,
+        wait: std::time::Duration,
+        states: &std::collections::BTreeMap<String, State>,
+    ) {
         let since = std::time::Instant::now();
         for copy in std::mem::take(&mut self.copies) {
             while !copy.is_finished() && since.elapsed() < wait {
@@ -81,6 +125,7 @@ impl Plumbing {
                 let _ = copy.join();
             }
         }
+        self.settle(states);
         for child in &mut self.children {
             while since.elapsed() < wait {
                 if let Ok(Some(_)) = child.try_wait() {
@@ -138,6 +183,7 @@ impl Plumbing {
             feeding: AtomicUsize::new(0),
             input,
             eof: std::sync::atomic::AtomicBool::new(false),
+            sources: Vec::new(),
         })
     }
 
@@ -150,7 +196,7 @@ impl Plumbing {
         pipes: &[Pipe],
         panes: &HashMap<String, u32>,
     ) -> Result<(), String> {
-        let mut targets: HashMap<End, Arc<Target>> = HashMap::new();
+        let mut targets: HashMap<End, Target> = HashMap::new();
         let mut plumbed = Vec::new();
         for pipe in pipes {
             let End::Task { task, stream } = &pipe.from else {
@@ -166,20 +212,28 @@ impl Plumbing {
                 },
                 _ => None,
             };
-            let sink = if let Some(sink) = targets.get(&pipe.to) {
-                Arc::clone(sink)
-            } else {
-                let sink = Arc::new(self.open(imux, target, &pipe.to, target_end.as_ref())?);
-                targets.insert(pipe.to.clone(), Arc::clone(&sink));
-                sink
-            };
-            sink.feeding.fetch_add(1, Ordering::AcqRel);
-            if pipe.eof {
-                sink.eof.store(true, Ordering::Release);
+            if !targets.contains_key(&pipe.to) {
+                let opened = self.open(imux, target, &pipe.to, target_end.as_ref())?;
+                targets.insert(pipe.to.clone(), opened);
             }
-            plumbed.push((source, stream.clone(), pipe.clone(), sink));
+            if let Some(sink) = targets.get_mut(&pipe.to) {
+                sink.feeding.fetch_add(1, Ordering::AcqRel);
+                if pipe.eof {
+                    sink.eof.store(true, Ordering::Release);
+                }
+                sink.sources.push((task.clone(), source));
+            }
+            plumbed.push((source, stream.clone(), pipe.clone()));
         }
-        for (source, stream, pipe, sink) in plumbed {
+        let targets: HashMap<End, Arc<Target>> = targets
+            .into_iter()
+            .map(|(end, sink)| (end, Arc::new(sink)))
+            .collect();
+        for (source, stream, pipe) in plumbed {
+            let Some(sink) = targets.get(&pipe.to).map(Arc::clone) else {
+                continue;
+            };
+            let drained = Arc::clone(&self.drained);
             let mut reader = Self::stream(imux, target, source, &stream, false)
                 .stdin(Stdio::null())
                 .stdout(Stdio::piped())
@@ -190,14 +244,20 @@ impl Plumbing {
             let filter = pipe.filter.clone();
             self.copies.push(std::thread::spawn(move || {
                 copy(out, &sink, filter.as_deref());
+                // The last pipe into it ended: the scheduler says how.
+                if sink.feeding.fetch_sub(1, Ordering::AcqRel) == 1 {
+                    drained
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .push(sink);
+                }
             }));
         }
         Ok(())
     }
 }
 
-/// Copies `from` to `to`, only lines holding `filter` when set; then
-/// tells `to` this pipe ended (the last may end the target's input).
+/// Copies `from` to `to`, only lines holding `filter` when set.
 fn copy(from: impl Read, to: &Target, filter: Option<&str>) {
     if let Some(filter) = filter {
         let mut lines = BufReader::new(from);
@@ -223,5 +283,4 @@ fn copy(from: impl Read, to: &Target, filter: Option<&str>) {
             eprintln!("imux-dag: a pipe's reading: {err}");
         }
     }
-    to.ended();
 }

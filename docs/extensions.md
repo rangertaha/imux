@@ -401,7 +401,7 @@ waiting = ["Do you want", "❯ 1."]
 when = "Trust this folder"
 answer = "1"
 
-[[escalate]]            # for a person only (git push and rm -rf by default)
+[[escalate]]            # for a person only (added to git push and rm -rf, always)
 when = "kubectl apply"
 ```
 

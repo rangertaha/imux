@@ -74,9 +74,15 @@ pub struct Settings {
     pub profiles: BTreeMap<String, Profile>,
     /// Answers given without asking.
     pub auto: Vec<Auto>,
-    /// What only a person answers.
+    /// What only a person answers, besides [`ESCALATE_ALWAYS`]: the
+    /// settings add to that floor, never take from it.
     pub escalate: Vec<Escalate>,
 }
+
+/// What only a person answers whatever the settings say: a safety floor
+/// the settings' own `escalate` list adds to (a list of one's own once
+/// replaced it, and with it these).
+pub const ESCALATE_ALWAYS: &[&str] = &["git push", "rm -rf"];
 
 impl Default for Settings {
     fn default() -> Self {
@@ -86,14 +92,7 @@ impl Default for Settings {
             worktrees: true,
             profiles: BTreeMap::new(),
             auto: Vec::new(),
-            escalate: vec![
-                Escalate {
-                    when: "git push".to_owned(),
-                },
-                Escalate {
-                    when: "rm -rf".to_owned(),
-                },
-            ],
+            escalate: Vec::new(),
         }
     }
 }
@@ -214,11 +213,17 @@ pub const QUIET: Duration = Duration::from_millis(1500);
 /// by where it stood; a person asked once too often costs a glance).
 #[must_use]
 pub fn needs_person(settings: &Settings, screen: &str) -> Option<String> {
-    settings
-        .escalate
+    ESCALATE_ALWAYS
         .iter()
-        .find(|escalate| screen.contains(escalate.when.as_str()))
-        .map(|escalate| escalate.when.clone())
+        .copied()
+        .chain(
+            settings
+                .escalate
+                .iter()
+                .map(|escalate| escalate.when.as_str()),
+        )
+        .find(|when| screen.contains(when))
+        .map(str::to_owned)
 }
 
 /// What `screen` (an agent's screen as text), quiet for `quiet`, its
@@ -343,7 +348,20 @@ mod tests {
         assert_eq!(settings.max_agents, 2);
         assert_eq!(settings.budget(), Ok(Some(Duration::from_mins(30))));
         assert!(settings.worktrees, "the default");
-        assert_eq!(settings.escalate.len(), 2, "git push and rm -rf by default");
+        assert_eq!(settings.escalate.len(), 0, "none of its own");
+        // The floor holds with a list of one's own: added to, not replaced.
+        let Ok(own) = Settings::read("[[escalate]]\nwhen = \"DROP TABLE\"\n") else {
+            panic!("the settings read");
+        };
+        assert_eq!(
+            needs_person(&own, "Run: git push origin main\nDo you want to proceed?").as_deref(),
+            Some("git push")
+        );
+        assert_eq!(
+            needs_person(&own, "DROP TABLE users").as_deref(),
+            Some("DROP TABLE")
+        );
+        assert_eq!(needs_person(&own, "cargo test"), None);
         let mine = settings.profile("mine").unwrap_or_else(claude);
         assert_eq!(
             command(&mine, "fix the bug"),

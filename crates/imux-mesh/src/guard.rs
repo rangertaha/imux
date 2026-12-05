@@ -52,7 +52,7 @@ pub fn fresh(at_ms: u64, now_ms: u64) -> Result<(), &'static str> {
 
 /// A peer's allowance of requests: it fills at `rate` a second, to
 /// `burst`.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Copy)]
 struct Bucket {
     tokens: f64,
     at_ms: u64,
@@ -96,6 +96,61 @@ impl Bucket {
     }
 }
 
+/// A peer's typing allowance, `typing` bytes a second to sixteen
+/// seconds' worth: one for all it types, its calls (`pane.type`, refused
+/// past it) and its input streams (charged each chunk they carry, made
+/// to wait past it), so no way of typing escapes the rate.
+#[derive(Debug, Clone)]
+pub struct Typing(std::sync::Arc<std::sync::Mutex<Bucket>>);
+
+impl Typing {
+    fn new(typing: f64) -> Self {
+        Self(std::sync::Arc::new(std::sync::Mutex::new(Bucket::new(
+            typing,
+            typing * 16.0,
+        ))))
+    }
+
+    fn bucket(&self) -> std::sync::MutexGuard<'_, Bucket> {
+        self.0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// Takes `n` bytes at `now_ms` if they are there: whether they were.
+    fn take(&self, n: f64, now_ms: u64) -> bool {
+        self.bucket().take_n(n, now_ms)
+    }
+
+    /// Takes the rate and most of `new`, keeping what was spent.
+    fn retune(&self, new: &Self) {
+        let new = *new.bucket();
+        let mut bucket = self.bucket();
+        bucket.rate = new.rate;
+        bucket.burst = new.burst;
+        bucket.tokens = bucket.tokens.min(new.burst);
+    }
+
+    /// Charges `n` bytes carried at `now_ms`: how long to wait before
+    /// passing them on (none when the allowance holds them). They are
+    /// charged at once, so bytes waiting count against what comes next.
+    #[must_use]
+    pub fn charge(&self, n: usize, now_ms: u64) -> std::time::Duration {
+        let mut bucket = self.bucket();
+        #[expect(clippy::cast_precision_loss, reason = "a length")]
+        let n = n as f64;
+        #[expect(clippy::cast_precision_loss, reason = "milliseconds since the last")]
+        let since = now_ms.saturating_sub(bucket.at_ms) as f64 / 1000.0;
+        bucket.tokens = (bucket.tokens + since * bucket.rate).min(bucket.burst) - n;
+        bucket.at_ms = now_ms;
+        if bucket.tokens >= 0.0 {
+            std::time::Duration::ZERO
+        } else {
+            std::time::Duration::from_secs_f64(-bucket.tokens / bucket.rate)
+        }
+    }
+}
+
 /// An allowed peer, as the guard keeps it.
 #[derive(Debug, Clone)]
 struct Allowed {
@@ -105,7 +160,7 @@ struct Allowed {
     bucket: Bucket,
     sessions: Option<Vec<String>>,
     open: Option<Vec<Allowance>>,
-    typing: Bucket,
+    typing: Typing,
     /// The panes it opened.
     opened: HashSet<u64>,
     /// Admitted by a certificate: when it ends, in seconds.
@@ -155,7 +210,7 @@ impl Guard {
                                 .filter_map(|line| Allowance::parse(line).ok())
                                 .collect()
                         }),
-                        typing: Bucket::new(peer.typing, peer.typing * 16.0),
+                        typing: Typing::new(peer.typing),
                         opened: HashSet::new(),
                         until: peer.until,
                     },
@@ -178,7 +233,9 @@ impl Guard {
                 allowed.opened = known.opened;
                 // What it spent is kept; its allowance is the new config's.
                 allowed.bucket.spent(&known.bucket);
-                allowed.typing.spent(&known.typing);
+                // The same allowance (its streams hold it), at the new rate.
+                known.typing.retune(&allowed.typing);
+                allowed.typing = known.typing;
             }
         }
         self.peers = fresh.peers;
@@ -249,7 +306,7 @@ impl Guard {
             role = narrowed(method, params, open, &allowed.opened)?;
         }
         let typed = role >= Role::Operator && TYPING.contains(&method);
-        if typed && !allowed.typing.take_n(typed_bytes(method, params), now_ms) {
+        if typed && !allowed.typing.take(typed_bytes(method, params), now_ms) {
             return Err("typing too fast: wait, or send less at once".to_owned());
         }
         Ok(Let {
@@ -271,6 +328,13 @@ impl Guard {
         for allowed in self.peers.values_mut() {
             allowed.opened.remove(&pane);
         }
+    }
+
+    /// `peer`'s typing allowance: what its input streams charge, the
+    /// one its typed calls take from.
+    #[must_use]
+    pub fn typing(&self, peer: &PeerId) -> Option<Typing> {
+        self.peers.get(peer).map(|allowed| allowed.typing.clone())
     }
 
     /// The name of `peer`, when it is allowed.
@@ -749,6 +813,21 @@ mod tests {
             .filter(|&n| check(&mut guard, &viewer, &request(n, much_later), much_later).is_ok())
             .count();
         assert_eq!(through, 1);
+    }
+
+    #[test]
+    fn what_a_stream_pipes_and_what_a_call_types_share_one_allowance() {
+        // 10 bytes a second, 160 at most.
+        let typing = Typing::new(10.0);
+        assert_eq!(typing.charge(160, NOW), std::time::Duration::ZERO);
+        // Spent by the stream: a typed call is refused...
+        assert!(!typing.take(1.0, NOW));
+        // ...and more piped waits for its bytes, a second for ten.
+        assert_eq!(typing.charge(10, NOW), std::time::Duration::from_secs(1));
+        // Retuned by a reload: what was spent kept, the new rate used.
+        typing.retune(&Typing::new(100.0));
+        assert_eq!(typing.charge(0, NOW + 1000), std::time::Duration::ZERO);
+        assert!(typing.take(90.0, NOW + 1000));
     }
 
     #[test]

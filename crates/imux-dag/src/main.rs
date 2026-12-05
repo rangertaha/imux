@@ -629,10 +629,15 @@ impl Run {
                 }
             }
             self.clocks();
+            // Pipes drained close as their sources' runs end: a source
+            // tried again leaves its target to its next run's pipes.
+            for plumbing in &self.plumbing {
+                plumbing.settle(self.scheduler.states());
+            }
         }
         // What the pipes carry arrives before the run is over.
         for plumbing in &mut self.plumbing {
-            plumbing.finish(GRACE);
+            plumbing.finish(GRACE, self.scheduler.states());
         }
         Ok(self.scheduler.succeeded())
     }

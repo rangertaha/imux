@@ -266,13 +266,51 @@ fn revoke(dir: &Path, items: &[String], token: &TokenArgs) -> Result<String, Str
     })?;
     let ca_cert = Cert::from_text(&ca_cert)?;
     let listed = dir.join("revoked");
-    let mut revoked: Vec<String> = std::fs::read_to_string(&listed)
-        .unwrap_or_default()
+    let out = dir.join("revocations");
+    // What was revoked before stays revoked: the CA's record read
+    // strictly (none yet is an empty list; one unreadable, or a line in
+    // it neither a serial nor a peer ID, is an error, never taken for
+    // nothing and written over), and what the signed list says too.
+    let read = |path: &Path| match std::fs::read_to_string(path) {
+        Ok(text) => Ok(text),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(String::new()),
+        Err(err) => Err(format!("{}: {err}", path.display())),
+    };
+    let well_formed =
+        |item: &str| serial_of(item).is_some() || item.parse::<libp2p::PeerId>().is_ok();
+    let mut revoked: Vec<String> = Vec::new();
+    for line in read(&listed)?
         .lines()
-        .map(str::to_owned)
-        .collect();
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+    {
+        if !well_formed(line) {
+            return Err(format!(
+                "{}: {line:?} is neither a serial nor a peer ID: mend it first",
+                listed.display()
+            ));
+        }
+        revoked.push(line.to_owned());
+    }
+    let signed = read(&out)?;
+    if !signed.trim().is_empty() {
+        let before =
+            cert::listed_revocations(&signed).map_err(|err| format!("{}: {err}", out.display()))?;
+        let carried = before.serials.iter().map(|serial| cert::hex(serial)).chain(
+            before
+                .keys
+                .iter()
+                .filter_map(|key| libp2p::PeerId::from_bytes(key).ok())
+                .map(|peer| peer.to_string()),
+        );
+        for item in carried {
+            if !revoked.contains(&item) {
+                revoked.push(item);
+            }
+        }
+    }
     for item in items {
-        if serial_of(item).is_none() && item.parse::<libp2p::PeerId>().is_err() {
+        if !well_formed(item) {
             return Err(format!("{item}: a serial (32 hex digits) or a peer ID"));
         }
         if !revoked.contains(item) {
@@ -299,7 +337,6 @@ fn revoke(dir: &Path, items: &[String], token: &TokenArgs) -> Result<String, Str
             .map_err(|err| format!("{}: {err}", path.display()))
     };
     replace(&listed, &(revoked.join("\n") + "\n"))?;
-    let out = dir.join("revocations");
     replace(&out, &text)?;
     Ok(format!(
         "{} revoked; give every node {}: imux call mesh.revocations \"$(jq -Rs '{{text: .}}' {})\"",

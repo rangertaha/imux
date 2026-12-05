@@ -3,7 +3,7 @@
 //! the guard each request passes, and the session's methods called for
 //! the peers it lets through.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs::File;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
@@ -489,7 +489,15 @@ type Answering =
 /// A node, running.
 pub struct Node {
     swarm: Swarm<Behaviour>,
+    /// The peers as they are: [`Node::file`] and [`Node::admitted`]
+    /// together ([`effective`]), one entry a key. Never changed but by
+    /// [`Node::rebuild`].
     config: Config,
+    /// `mesh.toml` as last read: what a reload replaces, nothing else.
+    file: Config,
+    /// The peers admitted by a certificate, by key: their name and what
+    /// the certificate grants. A reload leaves them.
+    admitted: BTreeMap<PeerId, (String, crate::config::Peer)>,
     guard: Guard,
     local: mpsc::Sender<Local>,
     audit: Audit,
@@ -589,6 +597,8 @@ impl Node {
             crl: crate::cert::Revocations::default(),
             chains: HashMap::new(),
             queued: HashMap::new(),
+            file: config.clone(),
+            admitted: BTreeMap::new(),
             config,
             local,
             audit,
@@ -952,17 +962,6 @@ impl Node {
             ));
         }
         let role = grant.role.min(ca.most);
-        let mut name = grant.name.clone();
-        if self
-            .config
-            .peers
-            .get(&name)
-            .is_some_and(|known| known.id != peer)
-        {
-            // The same person from another key: named apart.
-            let id = peer.to_string();
-            name = format!("{name}@{}", &id[id.len().saturating_sub(6)..]);
-        }
         let nonempty = |list: &Vec<String>| (!list.is_empty()).then(|| list.clone());
         let admitted = crate::config::Peer {
             id: peer,
@@ -978,9 +977,10 @@ impl Node {
             tags: grant.tags.clone(),
             until: Some(grant.until),
         };
-        self.config.peers.insert(name.clone(), admitted);
+        self.admitted.insert(peer, (grant.name.clone(), admitted));
         self.chains.insert(peer, serials);
-        self.guard.reload(&self.config);
+        self.rebuild();
+        let name = self.config.name_of(&peer).unwrap_or("?").to_owned();
         allow(&mut self.swarm, peer);
         self.unproven.remove(&peer);
         self.audited(json!({
@@ -1091,17 +1091,25 @@ impl Node {
                 return;
             }
             SwarmEvent::ConnectionEstablished { peer_id, .. } => {
-                // A revoked peer, or one not allowed, with no allow list
-                // to stop it: closed, or given its time to prove itself.
-                if self.revoked.contains(&peer_id) {
-                    let _ = self.swarm.disconnect_peer_id(peer_id);
-                } else if self.config.ca.is_some() && !self.known(&peer_id) {
-                    self.unproven.entry(peer_id).or_insert_with(Instant::now);
-                }
+                self.connected(peer_id, true);
+                return;
+            }
+            SwarmEvent::ConnectionClosed {
+                peer_id,
+                num_established: 0,
+                ..
+            } => {
+                self.connected(peer_id, false);
                 return;
             }
             _ => return,
         };
+        self.call_event(event);
+    }
+
+    /// An event of the calls between nodes: a request, an answer, a
+    /// failure.
+    fn call_event(&mut self, event: request_response::Event<Request, Response>) {
         match event {
             request_response::Event::Message {
                 peer,
@@ -1304,7 +1312,9 @@ impl Node {
             .map(|(name, peer)| (name.clone(), peer.id))
             .collect();
         for (name, peer) in &gone {
-            self.config.peers.remove(name);
+            // Its certificate's grant gone; what mesh.toml grants it, if
+            // anything, stands (it reconnects to that).
+            self.admitted.remove(peer);
             self.chains.remove(peer);
             self.presented.remove(peer);
             let _ = self.swarm.disconnect_peer_id(*peer);
@@ -1317,7 +1327,7 @@ impl Node {
                 "status": "revoked by the CA",
             }));
         }
-        self.guard.reload(&self.config);
+        self.rebuild();
         json!({
             "taken": true,
             "issued": self.crl.issued,
@@ -1341,8 +1351,8 @@ impl Node {
             }
         }
         let name = self.config.name_of(&peer).unwrap_or("?").to_owned();
-        self.config = without(std::mem::take(&mut self.config), &self.revoked);
-        self.guard.reload(&self.config);
+        self.admitted.remove(&peer);
+        self.rebuild();
         disallow(&mut self.swarm, peer);
         let _ = self.swarm.disconnect_peer_id(peer);
         self.audited(json!({
@@ -1355,10 +1365,36 @@ impl Node {
         }));
     }
 
+    /// `peer` connected (`up`), or its last connection closed.
+    fn connected(&mut self, peer: PeerId, up: bool) {
+        if up {
+            // A revoked peer, or one not allowed, with no allow list to
+            // stop it: closed, or given its time to prove itself.
+            if self.revoked.contains(&peer) {
+                let _ = self.swarm.disconnect_peer_id(peer);
+            } else if self.config.ca.is_some() && !self.known(&peer) {
+                self.unproven.entry(peer).or_insert_with(Instant::now);
+            }
+        } else if matches!(self.presented.get(&peer), Some(None)) {
+            // Presented to a connection now gone: presented again to the
+            // next (what is under way finishes or fails itself).
+            self.presented.remove(&peer);
+        }
+    }
+
+    /// The peers as they are made again from the file and the
+    /// admissions: the one way they change, the guard told.
+    fn rebuild(&mut self) {
+        self.config = effective(&self.file, &self.admitted, &self.revoked);
+        self.guard.reload(&self.config);
+    }
+
     /// Takes `config` from now: peers no longer allowed disconnected, new
     /// ones allowed, topics subscribed to and left.
-    fn reload(&mut self, config: Config) -> Value {
-        let config = without(config, &self.revoked);
+    fn reload(&mut self, file: Config) -> Value {
+        // The file replaced; the certificates' admissions kept (they are
+        // not the file's to drop), each narrowed by the file anew.
+        let config = effective(&file, &self.admitted, &self.revoked);
         let kept: HashSet<PeerId> = config
             .peers
             .values()
@@ -1399,8 +1435,8 @@ impl Node {
             // A new chain (a session renewed): presented afresh.
             self.presented.clear();
         }
-        self.config = config;
-        self.guard.reload(&self.config);
+        self.file = file;
+        self.rebuild();
         json!({
             "peers": self.config.peers.len(),
             "gone": gone,
@@ -1520,12 +1556,11 @@ impl Node {
                         pane: pane.map_or(Value::Null, Value::from),
                     });
                 }
-                let typing = self
-                    .config
-                    .peers
-                    .values()
-                    .find(|known| known.id == peer)
-                    .map_or(crate::config::TYPING, |known| known.typing);
+                // The peer's own allowance, which its typed calls take
+                // from too: every byte it pipes in is charged to it.
+                let Some(typing) = self.guard.typing(&peer) else {
+                    return;
+                };
                 let session = self.here.session.clone();
                 tokio::spawn(async move {
                     if let Err(err) = pipe(&imux, &session, pane, &kind, typing, stream).await {
@@ -1803,13 +1838,14 @@ fn refuse(mut stream: libp2p::Stream, why: String) {
 
 /// Pipes pane `pane`'s stream `kind` of session `session` and a peer's
 /// `stream`, through `imux stream`: output and events to the peer; input
-/// from it, at `typing` bytes a second at most.
+/// from it, each chunk charged to its `typing` allowance (shared with its
+/// typed calls and its other streams).
 async fn pipe(
     imux: &Path,
     session: &str,
     pane: Option<u64>,
     kind: &str,
-    typing: f64,
+    typing: crate::guard::Typing,
     mut stream: libp2p::Stream,
 ) -> Result<(), String> {
     use futures::{AsyncReadExt as _, AsyncWriteExt as _};
@@ -1843,9 +1879,6 @@ async fn pipe(
     let mut buffer = vec![0; 16 * 1024];
     if input {
         let mut to = child.stdin.take().ok_or("no way into the stream")?;
-        // An allowance of bytes, refilled at `typing` a second, to sixteen
-        // seconds' worth.
-        let (most, mut allowance, mut at) = (typing * 16.0, typing * 16.0, Instant::now());
         loop {
             let read = stream
                 .read(&mut buffer)
@@ -1854,16 +1887,10 @@ async fn pipe(
             if read == 0 {
                 break;
             }
-            #[expect(clippy::cast_precision_loss, reason = "a length")]
-            let bytes = read as f64;
-            allowance = (allowance + at.elapsed().as_secs_f64() * typing).min(most);
-            at = Instant::now();
-            if allowance < bytes {
-                tokio::time::sleep(Duration::from_secs_f64((bytes - allowance) / typing)).await;
-                allowance = bytes;
-                at = Instant::now();
+            let wait = typing.charge(read, now_ms());
+            if !wait.is_zero() {
+                tokio::time::sleep(wait).await;
             }
-            allowance -= bytes;
             to.write_all(&buffer[..read])
                 .await
                 .map_err(|err| err.to_string())?;
@@ -1902,6 +1929,57 @@ fn load_revoked(dir: Option<&Path>) -> HashSet<PeerId> {
         .unwrap_or_default()
 }
 
+/// The peers as they are: `file`'s, and those `admitted` by a
+/// certificate, none `revoked`; one entry a key. A key both name has the
+/// narrower of the two (the lower role; `open`, `sessions` and `publish`
+/// as both allow; the sooner end), under the file's name: a certificate
+/// adds a peer, never widens one the file holds. One admitted under a
+/// name the file gives another key is named apart (`alice@x1y2z3`).
+fn effective(
+    file: &Config,
+    admitted: &BTreeMap<PeerId, (String, crate::config::Peer)>,
+    revoked: &HashSet<PeerId>,
+) -> Config {
+    let mut config = without(file.clone(), revoked);
+    for (id, (name, granted)) in admitted {
+        if revoked.contains(id) {
+            continue;
+        }
+        if let Some(known) = config.peers.values_mut().find(|known| known.id == *id) {
+            narrow(known, granted);
+            continue;
+        }
+        let mut name = name.clone();
+        if config.peers.contains_key(&name) {
+            let key = id.to_string();
+            name = format!("{name}@{}", &key[key.len().saturating_sub(6)..]);
+        }
+        config.peers.insert(name, granted.clone());
+    }
+    config
+}
+
+/// `known` narrowed to what `granted` allows too.
+fn narrow(known: &mut crate::config::Peer, granted: &crate::config::Peer) {
+    fn both(a: Option<&Vec<String>>, b: Option<&Vec<String>>) -> Option<Vec<String>> {
+        match (a, b) {
+            (Some(a), Some(b)) => Some(a.iter().filter(|item| b.contains(item)).cloned().collect()),
+            (Some(one), None) | (None, Some(one)) => Some(one.clone()),
+            (None, None) => None,
+        }
+    }
+    known.role = known.role.min(granted.role);
+    known.open = both(known.open.as_ref(), granted.open.as_ref());
+    known.sessions = both(known.sessions.as_ref(), granted.sessions.as_ref());
+    known
+        .publish
+        .retain(|topic| granted.publish.contains(topic));
+    known.until = match (known.until, granted.until) {
+        (Some(a), Some(b)) => Some(a.min(b)),
+        (one, other) => one.or(other),
+    };
+}
+
 /// `config` without the peers `revoked`, as peers, bootstrap nodes or
 /// relays.
 fn without(mut config: Config, revoked: &HashSet<PeerId>) -> Config {
@@ -1915,4 +1993,65 @@ fn without(mut config: Config, revoked: &HashSet<PeerId>) -> Config {
 #[must_use]
 pub fn audit_path() -> Option<PathBuf> {
     crate::config::state_dir().map(|dir| dir.join("audit.log"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn granted(peer: PeerId, role: Option<Role>, open: Option<Vec<String>>) -> crate::config::Peer {
+        crate::config::Peer {
+            id: peer,
+            role,
+            addrs: Vec::new(),
+            rate: crate::config::RATE,
+            burst: crate::config::BURST,
+            sessions: None,
+            open,
+            typing: crate::config::TYPING,
+            publish: Vec::new(),
+            channels: Vec::new(),
+            tags: Vec::new(),
+            until: Some(100),
+        }
+    }
+
+    #[test]
+    fn a_certificate_adds_a_peer_and_never_widens_one_the_file_holds() {
+        let alice = Keypair::generate_ed25519().public().to_peer_id();
+        let other = Keypair::generate_ed25519().public().to_peer_id();
+        let file = Config::parse(&format!(
+            "[peer.alice]\nid = \"{alice}\"\nrole = \"operator\"\nopen = [\"make test\"]\n"
+        ))
+        .unwrap_or_else(|err| panic!("{err}"));
+        let mut admitted = BTreeMap::new();
+        // Her key, granted more: held to the file's narrower grant.
+        admitted.insert(
+            alice,
+            ("zed".to_owned(), granted(alice, Some(Role::Admin), None)),
+        );
+        // Another key under her name: named apart.
+        admitted.insert(
+            other,
+            ("alice".to_owned(), granted(other, Some(Role::Viewer), None)),
+        );
+        let config = effective(&file, &admitted, &HashSet::new());
+        assert_eq!(config.peers.len(), 2, "one entry a key");
+        let held = &config.peers["alice"];
+        assert_eq!(held.role, Some(Role::Operator));
+        assert_eq!(held.open.as_deref(), Some(&["make test".to_owned()][..]));
+        assert_eq!(held.until, Some(100));
+        let apart = config.peers.keys().find(|name| name.starts_with("alice@"));
+        assert!(apart.is_some(), "{:?}", config.peers.keys());
+        // A reload (the file without her) keeps her certificate's grant.
+        let config = effective(
+            &Config::parse("").unwrap_or_default(),
+            &admitted,
+            &HashSet::new(),
+        );
+        assert_eq!(config.name_of(&alice), Some("zed"));
+        // Revoked: gone, whatever grants it.
+        let config = effective(&file, &admitted, &HashSet::from([alice]));
+        assert_eq!(config.name_of(&alice), None);
+    }
 }

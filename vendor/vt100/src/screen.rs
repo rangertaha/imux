@@ -200,10 +200,13 @@ impl Screen {
     /// How many rows have ever scrolled up into the scrollback, wrapping:
     /// the difference between two readings is how far every line moved
     /// up between them, even when a full scrollback let its oldest go and
-    /// kept the view's offset where it was (imux's patch).
+    /// kept the view's offset where it was (imux's patch). The main
+    /// screen's count, whichever screen is shown: the alternate screen
+    /// (an editor, a pager) has no scrollback and never moves the main
+    /// screen's lines, so its rows are not counted.
     #[must_use]
     pub fn scrolled(&self) -> u64 {
-        self.grid().scrolled()
+        self.grid.scrolled()
     }
 
     /// Returns the text contents of the terminal.

@@ -338,6 +338,8 @@ enum Msg {
         view: Option<String>,
         caps: crate::caps::Caps,
         replies: mpsc::SyncSender<Reply>,
+        /// Its connection, to close it by: see [`Client::close`].
+        closer: crate::transport::Stream,
     },
     /// A client's terminal sent an event.
     Event { id: u64, event: Event },
@@ -488,6 +490,8 @@ struct Client {
     /// Its terminal's size, columns by rows.
     size: (u16, u16),
     replies: mpsc::SyncSender<Reply>,
+    /// Its connection: closed when it is let go, whatever its queue.
+    closer: crate::transport::Stream,
     sink: Sink,
     /// What draws for it, at its view's size.
     terminal: Terminal<CrosstermBackend<Sink>>,
@@ -529,6 +533,18 @@ impl Client {
     /// Sends `reply`: false when the client is gone or too far behind.
     fn send(&self, reply: Reply) -> bool {
         self.replies.try_send(reply).is_ok()
+    }
+
+    /// The client let go, `last` its last word: its connection closes
+    /// however it stands. With `last` queued, its writer closes it after
+    /// sending it; with no room for it (a client too far behind, its
+    /// writer stuck on a full socket) or none to send, it is closed here,
+    /// so a let-go client is never left connected, its keys unheard.
+    fn close(self, last: Option<Reply>) {
+        let queued = last.is_some_and(|last| self.send(last));
+        if !queued {
+            let _ = self.closer.shutdown(std::net::Shutdown::Both);
+        }
     }
 }
 
@@ -846,7 +862,7 @@ impl Session {
         (cols, rows): (u16, u16),
         (read_only, view): (bool, Option<String>),
         caps: crate::caps::Caps,
-        replies: mpsc::SyncSender<Reply>,
+        (replies, closer): (mpsc::SyncSender<Reply>, crate::transport::Stream),
     ) {
         let view = view.unwrap_or_else(|| self.active.clone());
         // A view new to the session starts with a shell of its own; the
@@ -872,6 +888,7 @@ impl Session {
             Client {
                 size: (cols, rows),
                 replies,
+                closer,
                 sink,
                 terminal,
                 // Unset: its first frame is drawn whole.
@@ -905,9 +922,7 @@ impl Session {
         let Some(client) = self.clients.remove(&id) else {
             return false;
         };
-        if let Some(last) = last {
-            let _ = client.send(last);
-        }
+        client.close(last);
         script::emit("detach", &self.clients.len().to_string());
         if self.kernel.heard("client.detached") {
             let clients = self.clients.len();
@@ -1806,7 +1821,8 @@ impl Session {
                 view,
                 caps,
                 replies,
-            } => self.attach(id, (cols, rows), (read_only, view), caps, replies),
+                closer,
+            } => self.attach(id, (cols, rows), (read_only, view), caps, (replies, closer)),
             Msg::Event { id, event } => self.event(id, event),
             Msg::Gone { id } => {
                 self.let_go(id, None);
@@ -2452,8 +2468,12 @@ fn serve(id: u64, stream: Stream, msgs: &mpsc::SyncSender<Msg>, shell: &Shared) 
                 caps,
                 view,
             })) if !attached => {
+                let Ok(closer) = reader.try_clone() else {
+                    break;
+                };
                 attached = true;
                 Msg::Attach {
+                    closer,
                     id,
                     cols,
                     rows,

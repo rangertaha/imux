@@ -310,6 +310,16 @@ pub struct RevocationList {
     pub keys: Vec<Vec<u8>>,
 }
 
+/// What a signed revocation list (as [`sign_revocations`] writes it)
+/// lists, read without checking its signature: for the CA carrying what
+/// it revoked before into a new list, where an entry can only revoke
+/// more, never let anyone in.
+pub fn listed_revocations(text: &str) -> Result<RevocationList, String> {
+    let lines = chain_from_text(text)?;
+    let signed = lines.first().ok_or("an empty revocation list")?;
+    RevocationList::decode(signed.body.as_slice()).map_err(|err| err.to_string())
+}
+
 /// A revocation list that checked out.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Revocations {
