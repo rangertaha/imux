@@ -188,19 +188,44 @@ fn keys_into<A: App>(manager: &Manager<A>, parent: &str, sub: &str) -> String {
 /// Mode `name`'s keys, one item a command (its keys together), by task
 /// when there are many.
 fn mode_items<A: App>(manager: &Manager<A>, name: &str) -> Vec<Item> {
-    let mut items: Vec<(Command, Item)> = Vec::new();
+    // Each command's keys: those that run it where the focus is, and the
+    // default mode's plain keys that give way to the focused pane there
+    // (a terminal takes `:`, Space and `?` as typing): shown only when
+    // no other key runs it, and dimmed.
+    let mut keyed: Vec<(Command, Vec<String>, Vec<String>)> = Vec::new();
     for (chord, command) in manager.config().modes.get(name).into_iter().flatten() {
         if *command == Command::Nop {
             continue;
         }
         let key = manager.show_chord(*chord);
-        if let Some((_, item)) = items.iter_mut().find(|(was, _)| was == command) {
-            item.key = format!("{}, {key}", item.key);
-            continue;
+        let gives_way = name == DEFAULT_MODE && manager.gives_way(*chord);
+        let at = if let Some(at) = keyed.iter().position(|(was, ..)| was == command) {
+            at
+        } else {
+            keyed.push((command.clone(), Vec::new(), Vec::new()));
+            keyed.len() - 1
+        };
+        if gives_way {
+            keyed[at].2.push(key);
+        } else {
+            keyed[at].1.push(key);
         }
-        let item = Item::new(&label(command), key, Does::Run(command.clone()));
-        items.push((command.clone(), item));
     }
+    let items: Vec<(Command, Item)> = keyed
+        .into_iter()
+        .map(|(command, live, given)| {
+            let item = if live.is_empty() {
+                Item::new(&label(&command), given.join(", "), Does::Dimmed)
+            } else {
+                Item::new(
+                    &label(&command),
+                    live.join(", "),
+                    Does::Run(command.clone()),
+                )
+            };
+            (command, item)
+        })
+        .collect();
     if items.len() <= FLAT {
         return items.into_iter().map(|(_, item)| item).collect();
     }

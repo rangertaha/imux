@@ -1562,7 +1562,8 @@ impl<A: App> Manager<A> {
                 return;
             }
         }
-        // A pane that takes every key (a terminal) has each but `$mod`'s.
+        // A pane that takes every key (a terminal) has each but `$mod`'s,
+        // bound or not ([`Self::gives_way`] says so of the bound ones).
         if self.mode == DEFAULT_MODE && !chord.modifier && self.focused_takes_raw() {
             self.reader.reset();
             self.hand_raw(chord);
@@ -1746,10 +1747,7 @@ impl<A: App> Manager<A> {
             // ctm's own plain keys (`:`, Space, `?`) give way while the
             // pane takes text or reads a sequence; `$mod` keys never do.
             Some(command)
-                if chord.modifier
-                    || (!self.focused_takes_text()
-                        && self.reader.is_idle()
-                        && !self.focused_binds_first(chord)) =>
+                if chord.modifier || (self.reader.is_idle() && !self.gives_way(chord)) =>
             {
                 self.reader.reset();
                 if chord.modifier && self.path_digit(&command) {
@@ -1940,6 +1938,19 @@ impl<A: App> Manager<A> {
                 .iter()
                 .any(|bind| bind.keys.first() == Some(&chord))
         })
+    }
+
+    /// Whether `chord`, bound in the default mode, gives way to the
+    /// focused pane: a plain key (`:`, Space, `?`) while the pane takes
+    /// every key (a terminal), takes text (a field), or binds a sequence
+    /// starting with it; a `$mod` key never does. The one test: keys are
+    /// handed out by it, and the KEYS menu shows by it what runs where
+    /// the focus is.
+    pub(crate) fn gives_way(&self, chord: Chord) -> bool {
+        !chord.modifier
+            && (self.focused_takes_raw()
+                || self.focused_takes_text()
+                || self.focused_binds_first(chord))
     }
 
     fn focused_takes_text(&self) -> bool {

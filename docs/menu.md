@@ -230,7 +230,7 @@ KEYS
 │   │   └── Expand                       $mod+Shift+c
 │   ├── Panes                            ›
 │   │   ├── Lock                         $mod+Shift+x
-│   │   ├── Pane-cmdline                 :
+│   │   ├── Pane-cmdline                 :                (dimmed)
 │   │   ├── Pane scroll                  $mod+y, $mod+PageUp
 │   │   ├── Pane search                  $mod+/
 │   │   └── Pane buffers                 $mod+Shift+p
@@ -240,8 +240,8 @@ KEYS
 │   │   ├── Explore                      $mod+\
 │   │   ├── Map                          $mod+g
 │   │   ├── Cmdline                      $mod+:
-│   │   ├── Leader                       Space
-│   │   ├── Help                         ?, $mod+?
+│   │   ├── Leader                       Space            (dimmed)
+│   │   ├── Help                         $mod+?
 │   │   └── Menu                         $mod+Shift+m
 │   └── Session                          ›
 │       ├── Host detach                  $mod+Shift+d
@@ -291,6 +291,11 @@ KEYS
         ├── Exit                         q, i
         └── Escape                       Escape
 ```
+
+In a terminal pane, the plain keys bound in TERM (`:`, `Space`, `?`) are
+typed into the program, so TERM ($mod) shows them dimmed, or leaves them
+out where a `$mod` key runs the same command (Help). They run their
+commands in panes that take neither every key nor typing.
 
 `TERM (sh)` is named after the pane's program, so it reads differently
 for another program (`TERM (nvim)`).

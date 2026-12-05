@@ -194,3 +194,22 @@ fn the_host_s_menu_is_in_the_one_menu_beside_the_pane_s() {
         "{shown}"
     );
 }
+
+#[test]
+fn the_keys_menu_shows_no_plain_key_the_pane_takes_as_running_ctm_s_command() {
+    let (mut m, _) = raw_manager();
+    press(&mut m, "$mod+space Return");
+    // `?` and `:` bound in TERM are typed into this pane: they run
+    // nothing here, so the menu shows them dimmed, not as items to run.
+    // COMMAND's `?` runs help still.
+    press(&mut m, "$mod+shift+m slash h e l p");
+    let found = screen(&mut m, 120, 40);
+    assert!(found.contains("KEYS › COMMAND › Tools"), "{found}");
+    assert!(!found.contains("Help  KEYS › TERM"), "{found}");
+    press(
+        &mut m,
+        "Escape Escape $mod+shift+m slash p a n e minus c m d",
+    );
+    let found = screen(&mut m, 120, 40);
+    assert!(!found.contains("Pane-cmdline"), "{found}");
+}

@@ -6,9 +6,10 @@
 //! every [`SAMPLE`] for a store to keep.
 //!
 //! In debug mode ([`Phases`]: a debug build, or `IMUX_PROFILE=1`) each
-//! phase of the server's loop and of a frame is timed too, shown on the
-//! bar as it runs and answered under `phases`: where a turn's time goes,
-//! to find what to make faster.
+//! phase of the server's loop and of a frame is timed too, answered
+//! under `phases`: where a turn's time goes, to find what to make
+//! faster. It is shown on the bar as it runs only when asked for
+//! (`IMUX_PROFILE=1`), never just because the build is a debug one.
 
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};
@@ -56,6 +57,8 @@ impl Series {
 #[derive(Debug, Default)]
 pub(crate) struct Phases {
     on: bool,
+    /// Shown on the bar: asked for by `IMUX_PROFILE`.
+    shown: bool,
     series: std::collections::BTreeMap<&'static str, Series>,
     /// Each phase's total since the bar last showed them, to rank them.
     spent: std::collections::BTreeMap<&'static str, Duration>,
@@ -64,13 +67,20 @@ pub(crate) struct Phases {
 }
 
 impl Phases {
-    /// On in a debug build, or when `IMUX_PROFILE` is set (not `0`).
+    /// On in a debug build, or when `IMUX_PROFILE` is set (not `0`);
+    /// shown on the bar only in the second case.
     pub(crate) fn from_env() -> Self {
         let asked = std::env::var_os("IMUX_PROFILE").is_some_and(|value| value != "0");
         Self {
             on: cfg!(debug_assertions) || asked,
+            shown: asked,
             ..Self::default()
         }
+    }
+
+    /// Whether its line is shown on the bar.
+    pub(crate) const fn shown(&self) -> bool {
+        self.shown
     }
 
     /// Whether phases are timed.
