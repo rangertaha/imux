@@ -9,6 +9,10 @@
 //!   follow them in the background, kept as they change.
 //! - [`pace`]: how often a background feed works, as its pane is seen.
 //! - [`waker`]: how background work wakes the application's loop.
+#![cfg_attr(
+    test,
+    allow(clippy::disallowed_methods, reason = "tests write as they like")
+)]
 
 pub mod cell;
 pub mod json;

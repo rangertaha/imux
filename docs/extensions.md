@@ -100,9 +100,11 @@ to = "-"
 match = "FAIL"              # only lines holding this
 ```
 
-Tasks joined by pipes start together: each opens at a gate, the pipes
-connect, and the gates open once every reader listens, so nothing is
-lost. A task piped from `stdout` or `stderr` has them apart (stderr shown
+A task's name is letters, digits, `-` and `_` (a `.` ends it in a
+pipe's end). Tasks joined by pipes start together: each opens at a gate,
+the pipes connect, and the gates open once every reader listens, so
+nothing is lost; a task cannot need one it is piped to, nor a cycle run
+through pipes. A task piped from `stdout` or `stderr` has them apart (stderr shown
 in red in its pane); a task fed by a pipe does not echo its input.
 
 The tasks' panes open beside each other as stacked cards named by their
@@ -184,7 +186,15 @@ aws ec2 describe-instances --filters Name=instance-state-name,Values=running \
   --output text |
   awk '{ printf "{\"node\":\"%s\",\"ssh\":\"ec2-user@%s\",\"tags\":[\"ec2\"]}\n", $1, $2 }'
 ```
- `fleet.reload` finds the pods and containers
+
+A line a source prints gives a node's `node`, one of `ssh`, `kube`,
+`docker` or `mesh`, and `tags`, and nothing else: what a source prints
+is data, so it cannot give `options` (an `-oProxyCommand=...` there
+would run a program on this machine), a key it does not know is
+refused, and a name that starts with `-` is not a name. Options are the
+inventory's own (`[node.NAME] options = [...]`). A name the inventory
+has keeps the inventory's node; a name two sources find keeps the
+first's, and says so. `fleet.reload` finds the pods and containers
 again, and says what a source could not reach.
 
 Plans and agents reach the fleet too (use case U9): an `imux-dag` task
@@ -220,7 +230,7 @@ addr = ["/ip4/10.0.0.2/udp/4001/quic-v1"]
 id = "12D3KooW…"
 role = "operator"
 sessions = ["build"]                # an operator in session build only
-open = ["make", "cargo"]            # opens panes with these programs only
+open = ["make test", "cargo *"]     # opens panes with these command lines only
 
 [peer.dash]                         # watches only (the default role)
 id = "12D3KooW…"
@@ -242,8 +252,10 @@ viewer's typing just as it refuses a viewer service's; stale (over 30 s)
 and replayed requests are refused, each peer held to its rate, and no
 node calls a third for a peer. An operator can be narrowed: `sessions`
 names where it is one (elsewhere it is a viewer); `open` names the
-programs it may open panes with (as written: `make`, not a path, no
-`env`), and then it may type only into the panes it opened and do
+command lines it may open panes with, word for word (`make test`: that
+and nothing more; `cargo *`: cargo with any arguments, which can make a
+program run anything, so it is said; a program by name, not a path),
+with no `cwd`, `env` or other parameter that changes what runs, and then it may type only into the panes it opened and do
 nothing else an operator may. What a peer types is held to `typing`
 bytes a second (default 4096), and the session's bar shows who is
 typing where (`⌨ ci → pane 4`). Every request answered is written to
@@ -328,7 +340,7 @@ with `[ca] root = "…"` lets in whoever presents a chain up to that root
 ```sh
 imux-mesh ca init                                   # a root and a CA; prints [ca]
 imux-mesh ca sign node web1 --key 12D3KooW… --tags web > web1.chain
-imux-mesh ca sign user alice --key ecdsa:… --role operator --open make,cargo
+imux-mesh ca sign user alice --key ecdsa:… --role operator --open 'make test,cargo *'
 imux-mesh cert show web1.chain
 imux-mesh key new alice.key                         # a person's key; prints it
 imux-mesh login --user-key alice.key --user-chain alice.chain   # 8 hours here
@@ -371,7 +383,8 @@ command line, a bar segment (`agents: 2 working, 1 NEED YOU`) and
 `agent.*` events. Each agent's screen says its state: working, waiting
 for an answer, waiting for a person (only you answer those: an
 orchestrator's answer is refused), done or failed. `agent.result` gives
-its output and its worktree's changes (status, stat, diff from where it
+its output (all it wrote, as text, from its first byte: the newest
+256 KiB, whatever its pane's size or scrollback) and its worktree's changes (status, stat, diff from where it
 began).
 
 ```toml
@@ -388,9 +401,12 @@ waiting = ["Do you want", "❯ 1."]
 when = "Trust this folder"
 answer = "1"
 
-[[escalate]]            # for a person only (git push and rm -rf by default)
+[[escalate]]            # for a person only (added to git push and rm -rf, always)
 when = "kubectl apply"
 ```
+
+A prompt whose screen holds an `escalate` phrase anywhere waits for a
+person, and `agent.answer` weighs the screen again as it answers.
 
 Token budgets are the agent CLI's own (`args = ["--max-turns", "20"]`);
 imux enforces time.
@@ -437,10 +453,10 @@ and other programs do not link it.
 `imux-search` (`crates/imux-search`) finds what panes show by meaning,
 not only by their words: "the build failed with a type error" finds
 `error[E0308]: mismatched types`, "web server requests" finds an access
-log. It keeps vectors and hashed words, never the text: each pane's
-screen and scrollback is cut into chunks where their content says (so a
-chunk stays the same as the scrollback moves), each kept in memory as
-its hash, its embedding and its words hashed. A search ranks the chunks
+log. Each pane's screen and scrollback is cut into chunks where their
+content says (so a chunk stays the same as the scrollback moves), each
+kept in memory only, never written down, as its hash, its embedding,
+its words hashed and its lines as last read (what a hit shows). A search ranks the chunks
 twice, by meaning and by the words (BM25), and fuses the two by
 reciprocal rank: the very words come up even where the model ranks them
 low, and a chunk with none of them must be near in meaning to be found

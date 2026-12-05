@@ -4,6 +4,10 @@
 //! and stacks, and its `$mod` keys (Alt) move between them. Each other
 //! key goes to the focused terminal's program. A session is a server of
 //! its own that outlives the terminals attached to it.
+#![cfg_attr(
+    test,
+    allow(clippy::disallowed_methods, reason = "tests write as they like")
+)]
 
 mod api;
 mod caps;
@@ -616,20 +620,8 @@ fn config(named: Option<&PathBuf>) -> Result<Settings, String> {
 /// A time as a config writes it (`90s`, `10m`, `24h`, `7d`, seconds):
 /// none for `0`, for ever.
 fn duration(text: &str) -> Result<Option<std::time::Duration>, String> {
-    let (number, unit) = text
-        .find(|c: char| !c.is_ascii_digit())
-        .map_or((text, "s"), |at| text.split_at(at));
-    let n: u64 = number
-        .parse()
-        .map_err(|_| format!("{text:?} is no time (90s, 10m, 24h, 7d)"))?;
-    let seconds = match unit {
-        "s" => n,
-        "m" => n * 60,
-        "h" => n * 3600,
-        "d" => n * 86_400,
-        _ => return Err(format!("{text:?} is no time (90s, 10m, 24h, 7d)")),
-    };
-    Ok((seconds > 0).then(|| std::time::Duration::from_secs(seconds)))
+    let time = imux_kernel::duration::parse(text)?;
+    Ok((!time.is_zero()).then_some(time))
 }
 
 /// The value the last `set NAME value` of `text` gives variable `name`.
@@ -678,8 +670,10 @@ fn start(
         return Err(format!("session {name} is running already"));
     }
     let log = paths::log(dir, name);
-    let stderr = std::fs::File::create(&log).map_err(|err| format!("{}: {err}", log.display()))?;
-    let exe = std::env::current_exe().map_err(|err| format!("imux's own path: {err}"))?;
+    // What a session says may be anything: its owner's alone.
+    let stderr = imux_kernel::dirs::private_file(&log, imux_kernel::dirs::Private::Replace)
+        .map_err(|err| format!("{}: {err}", log.display()))?;
+    let exe = imux_kernel::process::this_program()?;
     let mut server = std::process::Command::new(exe);
     if let Some(config) = config {
         server.arg("--config").arg(config);
@@ -693,8 +687,7 @@ fn start(
         server.current_dir(cwd);
     }
     // A process group of its own: the terminal's signals are not its.
-    #[cfg(unix)]
-    std::os::unix::process::CommandExt::process_group(&mut server, 0);
+    imux_kernel::process::own_group(&mut server);
     // No console of its own, and not in the terminal's group (Ctrl+C).
     #[cfg(windows)]
     std::os::windows::process::CommandExt::creation_flags(&mut server, 0x0800_0000 | 0x0000_0200);
@@ -1052,9 +1045,9 @@ fn messages(dir: &Path, command: Command) -> Result<(), String> {
             let mut input = std::io::BufReader::new(std::io::stdin().lock());
             let lines = std::iter::from_fn(move || {
                 let mut line = Vec::new();
-                match std::io::BufRead::read_until(&mut input, b'\n', &mut line) {
-                    Ok(0) | Err(_) => None,
-                    Ok(_) => {
+                match imux_kernel::read::line(&mut input, &mut line, imux_kernel::read::MOST_LINE) {
+                    Ok(None) | Err(_) => None,
+                    Ok(Some(_)) => {
                         while line.last().is_some_and(|b| *b == b'\n' || *b == b'\r') {
                             line.pop();
                         }
@@ -1343,6 +1336,8 @@ fn serve(
 }
 
 fn main() -> ExitCode {
+    // Found now, before a rebuild can replace the binary under a server.
+    let _ = imux_kernel::process::program_path();
     let cli = Cli::parse();
     if let Some(Command::TaskWrap {
         split,

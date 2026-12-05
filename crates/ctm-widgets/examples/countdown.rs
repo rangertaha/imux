@@ -5,6 +5,10 @@
 //! a minute, u counts up instead, . shows tenths, p the progress bar under
 //! the digits, q quits. Until ctm-app's runner lands, it drives the
 //! terminal itself with ratatui.
+#![allow(
+    clippy::disallowed_methods,
+    reason = "tests and examples write as they like"
+)]
 
 use std::io::Write as _;
 use std::time::{Duration, Instant};

@@ -197,6 +197,18 @@ impl Screen {
         self.grid().scrollback()
     }
 
+    /// How many rows have ever scrolled up into the scrollback, wrapping:
+    /// the difference between two readings is how far every line moved
+    /// up between them, even when a full scrollback let its oldest go and
+    /// kept the view's offset where it was (imux's patch). The main
+    /// screen's count, whichever screen is shown: the alternate screen
+    /// (an editor, a pager) has no scrollback and never moves the main
+    /// screen's lines, so its rows are not counted.
+    #[must_use]
+    pub fn scrolled(&self) -> u64 {
+        self.grid.scrolled()
+    }
+
     /// Returns the text contents of the terminal.
     ///
     /// This will not include any formatting information, and will be in plain
@@ -670,6 +682,13 @@ impl Screen {
         self.grid().visible_cell(crate::grid::Pos { row, col })
     }
 
+    /// The visible rows' cells, top to bottom, each row left to right:
+    /// a whole screen walked once, not found again for each cell as
+    /// `cell` does (imux's patch).
+    pub fn visible_cells(&self) -> impl Iterator<Item = &[crate::Cell]> {
+        self.grid().visible_rows().map(crate::row::Row::cell_slice)
+    }
+
     /// Returns whether the text in row `row` should wrap to the next line.
     #[must_use]
     pub fn row_wrapped(&self, row: u16) -> bool {
@@ -972,51 +991,47 @@ impl Screen {
             }
         }
 
+        // imux's patch: a wide cell need not have a cell after it (one
+        // made wide in the last column, by U+FE0F): then there is none to
+        // clean up, not a panic.
         if cell_was_wide && !cell_is_wide {
-            let next_cell = self
-                .grid_mut()
-                .drawing_cell_mut(crate::grid::Pos {
+            if let Some(next_cell) =
+                self.grid_mut().drawing_cell_mut(crate::grid::Pos {
                     row: base_pos.row,
                     col: base_pos.col + 1,
                 })
-                // base_pos.row is assumed valid, and this cell previously
-                // was wide, so there must have been a continuation cell
-                // after it.
-                .unwrap();
-            next_cell.set(' ', attrs);
+            {
+                next_cell.set(' ', attrs);
+            }
         }
 
         if !cell_was_wide && cell_is_wide {
-            let next_cell = self
-                .grid_mut()
-                .drawing_cell_mut(crate::grid::Pos {
+            let Some(next_cell) =
+                self.grid_mut().drawing_cell_mut(crate::grid::Pos {
                     row: base_pos.row,
                     col: base_pos.col + 1,
                 })
-                // base_pos.row is assumed valid, and the cell at base_pos
-                // has become wide, so it must have a cell after it (if it
-                // didn't, we would have wrapped earlier when widening the
-                // cell).
-                .unwrap();
+            else {
+                return;
+            };
             let next_cell_was_wide = next_cell.is_wide();
             next_cell.clear(crate::attrs::Attrs::default());
             next_cell.set_wide_continuation(true);
             if next_cell_was_wide {
-                let next_next_cell = self
-                    .grid_mut()
-                    .drawing_cell_mut(crate::grid::Pos {
+                if let Some(next_next_cell) =
+                    self.grid_mut().drawing_cell_mut(crate::grid::Pos {
                         row: base_pos.row,
                         col: base_pos.col + 2,
                     })
-                    // the cell at base_pos.col + 1 was previously wide, so
-                    // it must have had a continuation cell after it.
-                    .unwrap();
-                next_next_cell.clear(attrs);
+                {
+                    next_next_cell.clear(attrs);
+                }
                 if base_pos.col + 2 == size.cols() - 1 {
-                    self.grid_mut()
-                        .drawing_row_mut(base_pos.row)
-                        .unwrap()
-                        .wrap(false);
+                    if let Some(row) =
+                        self.grid_mut().drawing_row_mut(base_pos.row)
+                    {
+                        row.wrap(false);
+                    }
                 }
             }
         }
@@ -1069,6 +1084,24 @@ impl<CB: crate::Callbacks> WrappedScreen<CB> {
         let screen = &mut self.screen;
         let pos = screen.grid().pos();
         let attrs = screen.attrs;
+
+        // imux's patch: printable ASCII short of the last column, nothing
+        // wide in the way, is written in one row lookup; the rest (a wrap,
+        // a wide or combining character) as below.
+        if (c.is_ascii_graphic() || c == ' ')
+            && pos.col + 1 < screen.grid().size().cols()
+        {
+            let byte = u8::try_from(c).unwrap_or(b' ');
+            let written = screen
+                .grid_mut()
+                .drawing_row_mut(pos.row)
+                .is_some_and(|row| row.set_ascii(pos.col, byte, attrs));
+            if written {
+                screen.last_char = Some(c);
+                screen.grid_mut().col_inc(1);
+                return;
+            }
+        }
 
         let Some(width) = screen.calculate_width(c) else {
             return;

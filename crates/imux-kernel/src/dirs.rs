@@ -2,6 +2,10 @@
 //! everywhere: as the XDG Base Directory spec says, a variable that is
 //! empty or not an absolute path is as if unset, so that nothing is ever
 //! read from, or written to, the folder a program happens to run in.
+#![allow(
+    clippy::disallowed_methods,
+    reason = "the one door to folders and private files"
+)]
 
 use std::ffi::OsString;
 use std::path::PathBuf;
@@ -29,11 +33,189 @@ pub fn state_home() -> Option<PathBuf> {
     state_home_in(&system)
 }
 
-/// `path` with a leading `~` (`~`, `~/x`) the home folder; as it is
-/// otherwise, and when there is no home folder.
+/// The runtime folder (sockets): `$XDG_RUNTIME_DIR`.
 #[must_use]
-pub fn expand_home(path: &str) -> PathBuf {
+pub fn runtime_dir() -> Option<PathBuf> {
+    folder_var("XDG_RUNTIME_DIR")
+}
+
+/// A folder environment variable `name` names (imux's own, `IMUX_DIR`;
+/// Windows', `APPDATA`), by the same rule: none when it is unset, empty
+/// or not absolute. The one way a folder is read from the environment
+/// outside this module (a test fails on another).
+#[must_use]
+pub fn folder_var(name: &str) -> Option<PathBuf> {
+    absolute(&system, name)
+}
+
+/// `path` with a leading `~` (`~`, `~/x`) the home folder, as it is
+/// otherwise: none when it has one and there is no home folder (never
+/// `~/x` taken as a folder named `~` where the program runs).
+#[must_use]
+pub fn expand_home(path: &str) -> Option<PathBuf> {
     expand_home_in(path, &system)
+}
+
+/// How [`private_file`] opens a file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Private {
+    /// A new file: an error when one is there (a key, a certificate).
+    New,
+    /// Written to its end, made when missing (a log).
+    Append,
+    /// Written over, made when missing (a list kept whole).
+    Replace,
+}
+
+// The policy, stated once, every function below keeping to it:
+//
+// * A folder imux names for itself (`…/imux`, its database, worktrees,
+//   the mesh's state, `/tmp/imux-$USER`) is made its owner's alone
+//   (0700), and one already there is made so: [`private_dir`].
+// * A folder the person names (`IMUX_DIR`) is theirs, never changed: it
+//   is refused unless it is already theirs alone: [`own_dir`].
+// * A private file is its owner's alone (0600), whether made now or
+//   there before (a log written world-readable by an older imux is made
+//   private), and the folders above it are left as they are, those made
+//   for it made 0700: [`private_file`].
+// * Every check is of what was opened, never of a path that could be
+//   changed between the check and the use: a link at the path is
+//   refused, not followed.
+
+/// Folder `dir`, imux's own: made (with those above it it needs) when
+/// missing, its owner's alone (0700); one there must be a folder of this
+/// user's, not a link, and is made its owner's alone. So a folder made
+/// first by someone else (in `/tmp`) is an error, never written to.
+/// On Windows, a user's own folders are private already.
+pub fn private_dir(dir: &std::path::Path) -> std::io::Result<()> {
+    make_dirs(dir)?;
+    folder_check(dir, Fix::Chmod)
+}
+
+/// Folder `dir`, named by the person: made when missing (0700), and one
+/// there kept as it is, but refused unless it is a folder of this
+/// user's, not a link, that only they can open.
+pub fn own_dir(dir: &std::path::Path) -> std::io::Result<()> {
+    make_dirs(dir)?;
+    folder_check(dir, Fix::Refuse)
+}
+
+/// File `path`, opened as `how` says, its owner's alone (0600) whether
+/// made now or there before; a link at `path` is refused, not followed.
+/// The folders above it that are missing are made 0700; those there are
+/// left as they are (a folder the person named keeps its mode). The one
+/// way a private file is written: no call site picks a mode.
+pub fn private_file(path: &std::path::Path, how: Private) -> std::io::Result<std::fs::File> {
+    if let Some(parent) = path
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+    {
+        make_dirs(parent)?;
+    }
+    open_private(path, how)
+}
+
+/// What [`folder_check`] does with a folder others can open.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Fix {
+    Chmod,
+    Refuse,
+}
+
+/// Makes `dir` and those above it it needs, each 0700; none when there.
+fn make_dirs(dir: &std::path::Path) -> std::io::Result<()> {
+    if dir.exists() {
+        return Ok(());
+    }
+    let mut builder = std::fs::DirBuilder::new();
+    builder.recursive(true);
+    #[cfg(unix)]
+    std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+    builder.create(dir)
+}
+
+#[cfg(unix)]
+fn folder_check(dir: &std::path::Path, fix: Fix) -> std::io::Result<()> {
+    use rustix::fs::{FileType, Mode, OFlags};
+    let refused = |why: &str| std::io::Error::other(format!("{}: {why}", dir.display()));
+    let fd = rustix::fs::open(
+        dir,
+        OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+        Mode::empty(),
+    )
+    .map_err(|err| refused(&format!("not a folder of its own (a link, a file): {err}")))?;
+    let stat = rustix::fs::fstat(&fd)?;
+    if FileType::from_raw_mode(stat.st_mode) != FileType::Directory {
+        return Err(refused("not a folder"));
+    }
+    if stat.st_uid != rustix::process::getuid().as_raw() {
+        return Err(refused("not this user's"));
+    }
+    if stat.st_mode & 0o077 != 0 {
+        match fix {
+            Fix::Chmod => rustix::fs::fchmod(&fd, Mode::from_raw_mode(0o700))?,
+            Fix::Refuse => {
+                return Err(refused(&format!(
+                    "others can open it ({:o}): make it 0700",
+                    stat.st_mode & 0o777
+                )));
+            }
+        }
+    }
+    Ok(())
+}
+
+#[cfg(not(unix))]
+fn folder_check(dir: &std::path::Path, _: Fix) -> std::io::Result<()> {
+    if std::fs::symlink_metadata(dir)?.is_dir() {
+        Ok(())
+    } else {
+        Err(std::io::Error::other(format!(
+            "{}: not a folder",
+            dir.display()
+        )))
+    }
+}
+
+#[cfg(unix)]
+fn open_private(path: &std::path::Path, how: Private) -> std::io::Result<std::fs::File> {
+    use rustix::fs::{FileType, Mode, OFlags};
+    let flags = OFlags::WRONLY
+        | OFlags::NOFOLLOW
+        | OFlags::CLOEXEC
+        | match how {
+            Private::New => OFlags::CREATE | OFlags::EXCL,
+            Private::Append => OFlags::CREATE | OFlags::APPEND,
+            Private::Replace => OFlags::CREATE,
+        };
+    let fd = rustix::fs::open(path, flags, Mode::from_raw_mode(0o600))?;
+    let stat = rustix::fs::fstat(&fd)?;
+    let refused = |why: &str| std::io::Error::other(format!("{}: {why}", path.display()));
+    if FileType::from_raw_mode(stat.st_mode) != FileType::RegularFile {
+        return Err(refused("not a file"));
+    }
+    if stat.st_uid != rustix::process::getuid().as_raw() {
+        return Err(refused("not this user's"));
+    }
+    if stat.st_mode & 0o077 != 0 {
+        rustix::fs::fchmod(&fd, Mode::from_raw_mode(0o600))?;
+    }
+    if how == Private::Replace {
+        // Emptied only once it is known to be ours.
+        rustix::fs::ftruncate(&fd, 0)?;
+    }
+    Ok(std::fs::File::from(fd))
+}
+
+#[cfg(not(unix))]
+fn open_private(path: &std::path::Path, how: Private) -> std::io::Result<std::fs::File> {
+    let mut options = std::fs::OpenOptions::new();
+    match how {
+        Private::New => options.write(true).create_new(true),
+        Private::Append => options.append(true).create(true),
+        Private::Replace => options.write(true).create(true).truncate(true),
+    };
+    options.open(path)
 }
 
 fn system(name: &str) -> Option<OsString> {
@@ -66,22 +248,23 @@ fn state_home_in(env: Env<'_>) -> Option<PathBuf> {
         .or_else(|| home_in(env).map(|home| home.join(".local").join("state")))
 }
 
-fn expand_home_in(path: &str, env: Env<'_>) -> PathBuf {
+fn expand_home_in(path: &str, env: Env<'_>) -> Option<PathBuf> {
     let rest = match path.strip_prefix('~') {
         Some("") => "",
         Some(rest) if rest.starts_with('/') || rest.starts_with(std::path::MAIN_SEPARATOR) => {
             &rest[1..]
         }
-        _ => return PathBuf::from(path),
+        _ => return Some(PathBuf::from(path)),
     };
-    match home_in(env) {
-        Some(home) if rest.is_empty() => home,
-        Some(home) => home.join(rest),
-        None => PathBuf::from(path),
-    }
+    let home = home_in(env)?;
+    Some(if rest.is_empty() {
+        home
+    } else {
+        home.join(rest)
+    })
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
 
@@ -127,14 +310,106 @@ mod tests {
     #[test]
     fn a_leading_tilde_is_the_home_folder_and_nothing_else_is() {
         let set = env(&[("HOME", "/home/a")]);
-        assert_eq!(
-            expand_home_in("~/src/x", &set),
-            PathBuf::from("/home/a/src/x")
-        );
-        assert_eq!(expand_home_in("~", &set), PathBuf::from("/home/a"));
-        assert_eq!(expand_home_in("~other/x", &set), PathBuf::from("~other/x"));
-        assert_eq!(expand_home_in("/srv/~/x", &set), PathBuf::from("/srv/~/x"));
+        let expanded = |path| expand_home_in(path, &set);
+        assert_eq!(expanded("~/src/x"), Some(PathBuf::from("/home/a/src/x")));
+        assert_eq!(expanded("~"), Some(PathBuf::from("/home/a")));
+        assert_eq!(expanded("~other/x"), Some(PathBuf::from("~other/x")));
+        assert_eq!(expanded("/srv/~/x"), Some(PathBuf::from("/srv/~/x")));
+        // No home: none, never `~/x` where the program runs.
         let homeless = env(&[("HOME", "relative")]);
-        assert_eq!(expand_home_in("~/x", &homeless), PathBuf::from("~/x"));
+        assert_eq!(expand_home_in("~/x", &homeless), None);
+        assert_eq!(
+            expand_home_in("/abs", &homeless),
+            Some(PathBuf::from("/abs"))
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_private_file_is_its_owners_alone_and_so_are_the_folders_made_for_it() {
+        use std::io::Write as _;
+        use std::os::unix::fs::PermissionsExt;
+        let base = std::env::temp_dir().join(format!("imux-private-{}", std::process::id()));
+        let path = base.join("made/key");
+        let mode = |path: &std::path::Path| {
+            std::fs::metadata(path).map_or(0, |meta| meta.permissions().mode() & 0o777)
+        };
+        assert!(private_file(&path, Private::New).is_ok());
+        assert_eq!(mode(&path), 0o600);
+        assert_eq!(mode(&base.join("made")), 0o700);
+        assert!(
+            private_file(&path, Private::New).is_err(),
+            "a new file is new"
+        );
+        for how in [Private::Append, Private::Append] {
+            let wrote = private_file(&path, how).and_then(|mut file| file.write_all(b"x"));
+            assert!(wrote.is_ok());
+        }
+        assert_eq!(std::fs::read(&path).unwrap_or_default(), b"xx");
+        let wrote = private_file(&path, Private::Replace).and_then(|mut file| file.write_all(b"y"));
+        assert!(wrote.is_ok());
+        assert_eq!(std::fs::read(&path).unwrap_or_default(), b"y");
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_private_folder_is_made_owner_only_and_a_link_is_refused() {
+        use std::os::unix::fs::PermissionsExt;
+        let base = std::env::temp_dir().join(format!("imux-dirs-{}", std::process::id()));
+        let dir = base.join("a/b");
+        assert!(private_dir(&dir).is_ok());
+        let mode = |path: &std::path::Path| {
+            std::fs::metadata(path).map_or(0, |meta| meta.permissions().mode() & 0o777)
+        };
+        assert_eq!(mode(&dir), 0o700);
+        // One there, too open: made its owner's alone.
+        let _ = std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755));
+        assert!(private_dir(&dir).is_ok());
+        assert_eq!(mode(&dir), 0o700);
+        // A link (where someone else's folder would be): refused.
+        let link = base.join("link");
+        let _ = std::os::unix::fs::symlink(&dir, &link);
+        assert!(private_dir(&link).is_err());
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_folder_the_person_named_is_never_changed_and_refused_when_open() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("imux-own-{}", std::process::id()));
+        assert!(own_dir(&dir).is_ok(), "made when missing");
+        let _ = std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755));
+        let refused = own_dir(&dir)
+            .err()
+            .map(|err| err.to_string())
+            .unwrap_or_default();
+        assert!(refused.contains("make it 0700"), "{refused}");
+        let mode = std::fs::metadata(&dir).map_or(0, |meta| meta.permissions().mode() & 0o777);
+        assert_eq!(mode, 0o755, "left as it was");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_private_file_there_before_is_made_private_and_a_link_is_not_followed() {
+        use std::os::unix::fs::PermissionsExt;
+        let base = std::env::temp_dir().join(format!("imux-pf-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&base);
+        let log = base.join("audit.log");
+        let _ = std::fs::write(&log, "old\n");
+        let _ = std::fs::set_permissions(&log, std::fs::Permissions::from_mode(0o644));
+        assert!(private_file(&log, Private::Append).is_ok());
+        let mode = std::fs::metadata(&log).map_or(0, |meta| meta.permissions().mode() & 0o777);
+        assert_eq!(mode, 0o600);
+        // A link planted where the file goes: refused, its target untouched.
+        let target = base.join("target");
+        let _ = std::fs::write(&target, "keep");
+        let link = base.join("revocations");
+        let _ = std::os::unix::fs::symlink(&target, &link);
+        assert!(private_file(&link, Private::Replace).is_err());
+        assert_eq!(std::fs::read_to_string(&target).unwrap_or_default(), "keep");
+        let _ = std::fs::remove_dir_all(&base);
     }
 }

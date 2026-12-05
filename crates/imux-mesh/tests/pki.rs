@@ -1,5 +1,9 @@
 //! The CA's commands, as a person runs them: a CA made, a node's
 //! certificate signed and shown, its chain checking out for that node.
+#![allow(
+    clippy::disallowed_methods,
+    reason = "tests and examples write as they like"
+)]
 #![expect(clippy::unwrap_used, reason = "tests")]
 
 use std::process::Command;
@@ -84,6 +88,30 @@ fn a_ca_signs_a_node_whose_chain_checks_out() {
         &|serial, key| revocations.revokes(serial, key),
     );
     assert!(grant.unwrap_err().contains("revoked"));
+    // The record unreadable: refused, never taken for an empty list and
+    // written over (every earlier revocation lost).
+    let record = dir.join("ca/revoked");
+    std::fs::write(&record, b"\xff not a serial\n").unwrap();
+    let other = mesh(&["id"], &dir.join("other"));
+    let out = Command::new(env!("CARGO_BIN_EXE_imux-mesh"))
+        .args(["ca", "revoke", "--dir", ca, other.trim()])
+        .env("XDG_STATE_HOME", &dir)
+        .output()
+        .unwrap();
+    assert!(!out.status.success(), "{out:?}");
+    // The record lost: what the signed list held is carried over.
+    std::fs::remove_file(&record).unwrap();
+    mesh(&["ca", "revoke", "--dir", ca, other.trim()], &dir);
+    let text = std::fs::read_to_string(dir.join("ca/revocations")).unwrap();
+    let revocations = imux_mesh::cert::check_revocations(&text, &root, now).unwrap();
+    assert!(
+        revocations.revokes(&bytes, &peer.trim().parse().unwrap()),
+        "kept"
+    );
+    assert!(
+        revocations.keys.contains(&other.trim().parse().unwrap()),
+        "added"
+    );
     // A second CA in the same place is refused.
     let again = Command::new(env!("CARGO_BIN_EXE_imux-mesh"))
         .args(["ca", "init", "--dir", ca])

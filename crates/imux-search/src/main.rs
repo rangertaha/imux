@@ -2,11 +2,12 @@
 //! by the words alone ("the build broke" finds `error[E0308]: mismatched
 //! types`).
 //!
-//! What it keeps is vectors and hashed words, never the text: each
-//! pane's screen and scrollback is cut into chunks of lines where their
-//! content says (so a chunk is the same chunk when the scrollback moves),
-//! and each chunk kept as its hash, its embedding, and its words hashed
-//! with how often each comes, in memory. A search ranks the chunks by
+//! Each pane's screen and scrollback is cut into chunks of lines where
+//! their content says (so a chunk is the same chunk when the scrollback
+//! moves), and each chunk kept in memory, nowhere else, as its hash, its
+//! embedding, its words hashed with how often each comes, and its lines
+//! as last read (what a hit shows: a pane's scrollback at most, never
+//! written down). A search ranks the chunks by
 //! meaning (the embeddings) and by the words (BM25) and fuses the two
 //! rankings by reciprocal rank: a chunk with the very words comes up
 //! even when a model ranks it low, and one only like the query in
@@ -18,6 +19,10 @@
 //! `minishlab/potion-base-8M`, fetched once into the Hugging Face cache,
 //! or a local folder: `--model DIR`); `--model hash` uses hashed words
 //! and no model at all. Nothing is sent anywhere.
+#![cfg_attr(
+    test,
+    allow(clippy::disallowed_methods, reason = "tests write as they like")
+)]
 
 use std::collections::{HashMap, HashSet};
 use std::hash::{DefaultHasher, Hash, Hasher};
@@ -31,6 +36,9 @@ use imux_kernel::{FromKernel, Role, ToKernel};
 use serde_json::{Value, json};
 
 /// How often the panes that wrote are read again.
+/// The most hits a search answers with.
+const MOST_HITS: usize = 200;
+
 const EVERY: Duration = Duration::from_secs(3);
 
 /// Lines of scrollback read with a pane's screen.
@@ -103,6 +111,7 @@ impl Embedder {
 /// dimensions with a sign each.
 fn hashed(text: &str) -> Vec<f32> {
     let mut vector = vec![0.0; HASHED];
+    let (mut chars, mut gram): (Vec<char>, String) = (Vec::new(), String::new());
     let mut add = |feature: &str, weight: f32| {
         let hash = hash_of(feature);
         #[expect(clippy::cast_possible_truncation, reason = "a bucket")]
@@ -119,9 +128,16 @@ fn hashed(text: &str) -> Vec<f32> {
     {
         let word = word.to_lowercase();
         add(&word, 1.0);
-        let chars: Vec<char> = format!(" {word} ").chars().collect();
-        for gram in chars.windows(3) {
-            add(&gram.iter().collect::<String>(), 0.3);
+        // Its trigrams, the word set off by spaces, each built in one
+        // buffer: no string a trigram.
+        chars.clear();
+        chars.push(' ');
+        chars.extend(word.chars());
+        chars.push(' ');
+        for window in chars.windows(3) {
+            gram.clear();
+            gram.extend(window);
+            add(&gram, 0.3);
         }
     }
     vector
@@ -194,8 +210,12 @@ fn terms(text: &str) -> HashMap<u64, u32> {
     counts
 }
 
-/// A chunk as kept: its vector, and its words hashed with their counts.
+/// A chunk as kept: its text, its vector, and its words hashed with
+/// their counts.
 struct Kept {
+    /// Its lines, as the pane showed them when it was last read: a hit
+    /// is shown from here, never by reading the pane again.
+    text: String,
     vector: Vec<f32>,
     terms: HashMap<u64, u32>,
     /// Its words, counted.
@@ -207,6 +227,7 @@ impl Kept {
         let terms = terms(text);
         let length = terms.values().sum();
         Self {
+            text: text.to_owned(),
             vector,
             terms,
             length,
@@ -322,15 +343,15 @@ struct Search {
 
 impl Search {
     /// Reads again each pane that wrote since it was last read, embeds
-    /// its new chunks and forgets those gone; forgets panes gone. What it
-    /// read, by pane, for a search to show without reading it again.
-    fn index(&mut self) -> Result<HashMap<u32, String>, String> {
-        let mut read_now = HashMap::new();
+    /// its new chunks and forgets those gone; forgets panes gone. It
+    /// keeps each chunk's text, for a search to show without reading
+    /// the pane again.
+    fn index(&mut self) -> Result<(), String> {
         let metrics = self.session.call("session.metrics", json!({}))?;
         // A reply with no panes listed is no list: nothing is forgotten
         // for it (an empty list forgets every pane).
         let Some(listed) = metrics["panes"].as_array() else {
-            return Ok(read_now);
+            return Ok(());
         };
         let mut alive = HashSet::new();
         for pane in listed {
@@ -355,11 +376,10 @@ impl Search {
                 continue;
             };
             // A reply with no text is no reading: what was indexed stays.
-            let Some(text) = read["text"].as_str().map(str::to_owned) else {
+            let Some(text) = read["text"].as_str() else {
                 continue;
             };
-            let now = chunks(&text);
-            read_now.insert(number, text);
+            let now = chunks(text);
             let indexed = self.panes.entry(number).or_default();
             indexed.bytes = bytes;
             // Each new chunk once, though the pane shows it twice.
@@ -381,20 +401,7 @@ impl Search {
             }
         }
         self.panes.retain(|pane, _| alive.contains(pane));
-        Ok(read_now)
-    }
-
-    /// Whether pane `pane` is open (when the list cannot be had, it is
-    /// taken as open).
-    fn still_open(&mut self, pane: u32) -> bool {
-        self.session
-            .call("pane.list", json!({}))
-            .map_or(true, |list| {
-                list.as_array()
-                    .into_iter()
-                    .flatten()
-                    .any(|open| open["pane"].as_u64() == Some(u64::from(pane)))
-            })
+        Ok(())
     }
 
     /// The chunks best for `text`, by meaning and by its words, best
@@ -404,7 +411,7 @@ impl Search {
         if text.trim().is_empty() {
             return Err("search what?".to_owned());
         }
-        let read_now = self.index()?;
+        self.index()?;
         let query = self
             .embedder
             .embed(&[text.to_owned()])
@@ -439,76 +446,42 @@ impl Search {
             .flatten()
             .filter_map(|pane| Some((pane["pane"].as_u64()?, pane["title"].clone())))
             .collect();
-        // The lines as the pane shows them now: what indexing just read,
-        // else read once a pane; a chunk gone since is left out.
-        let mut shown: HashMap<u32, HashMap<u64, String>> = HashMap::new();
-        let mut hits = Vec::new();
-        // Best first, to `limit` of those still shown: a chunk gone from
-        // its pane makes room for the next.
-        for Ranked {
-            key: (pane, hash),
-            score,
-            words,
-            near,
-        } in found
-        {
-            if hits.len() >= limit {
-                break;
-            }
-            if let std::collections::hash_map::Entry::Vacant(slot) = shown.entry(pane) {
-                // A pane closed since it was indexed: its chunks are
-                // left out, the search goes on. One still open that
-                // cannot be read is an error.
-                let text = match read_now.get(&pane) {
-                    Some(text) => text.clone(),
-                    None => match self.session.call(
-                        "pane.read",
-                        json!({ "pane": pane, "scrollback": SCROLLBACK }),
-                    ) {
-                        // Its hits cannot be shown without the text (the
-                        // index keeps none): an error, not hits gone.
-                        Ok(read) => read["text"]
-                            .as_str()
-                            .ok_or_else(|| format!("pane {pane}: read with no text"))?
-                            .to_owned(),
-                        Err(err) if self.still_open(pane) => {
-                            return Err(format!("pane {pane}: {err}"));
-                        }
-                        Err(_) => String::new(),
-                    },
-                };
-                slot.insert(
-                    chunks(&text)
-                        .into_iter()
-                        .map(|chunk| (chunk.hash, chunk.text))
-                        .collect(),
-                );
-            }
-            if let Some(text) = shown.get(&pane).and_then(|chunks| chunks.get(&hash)) {
-                let round = |x: f32| (f64::from(x) * 1000.0).round() / 1000.0;
-                hits.push(json!({
-                    "pane": pane,
-                    "title": titles.get(&u64::from(pane)).cloned().unwrap_or(Value::Null),
-                    "score": round(score),
-                    "words": words,
-                    "near": round(near),
-                    "lines": text.lines().collect::<Vec<_>>(),
-                }));
-            }
-        }
+        // The lines as the pane shows them now: indexing has just read
+        // every pane that wrote since, so what it keeps is what shows.
+        let hits: Vec<Value> = found
+            .into_iter()
+            .filter_map(
+                |Ranked {
+                     key: (pane, hash),
+                     score,
+                     words,
+                     near,
+                 }| {
+                    let text = &self.panes.get(&pane)?.chunks.get(&hash)?.text;
+                    let round = |x: f32| (f64::from(x) * 1000.0).round() / 1000.0;
+                    Some(json!({
+                        "pane": pane,
+                        "title": titles.get(&u64::from(pane)).cloned().unwrap_or(Value::Null),
+                        "score": round(score),
+                        "words": words,
+                        "near": round(near),
+                        "lines": text.lines().collect::<Vec<_>>(),
+                    }))
+                },
+            )
+            .take(limit)
+            .collect();
         Ok(Value::Array(hits))
     }
 
     /// Answers a call to one of its methods.
     fn call(&mut self, method: &str, params: &Value, _role: Role) -> Result<Value, String> {
-        let limit = params["limit"]
-            .as_u64()
-            .and_then(|n| usize::try_from(n).ok())
-            .unwrap_or(10);
+        use imux_kernel::params::text;
+        let limit = imux_kernel::params::limit(params, "limit", 10, MOST_HITS)?;
         match method {
             "search.semantic" => {
                 let pane = imux_kernel::params::pane(params.get("pane"))?;
-                self.search(params["text"].as_str().unwrap_or_default(), limit, pane)
+                self.search(&text(params, "text")?.unwrap_or_default(), limit, pane)
             }
             "search.status" => Ok(json!({
                 "model": match self.embedder {
@@ -519,8 +492,8 @@ impl Search {
                 "chunks": self.panes.values().map(|pane| pane.chunks.len()).sum::<usize>(),
             })),
             "command.like" => {
-                let text = params["args"].as_str().unwrap_or_default();
-                let hits = self.search(text, 5, None)?;
+                let text = text(params, "args")?.unwrap_or_default();
+                let hits = self.search(&text, 5, None)?;
                 let said: Vec<String> = hits
                     .as_array()
                     .into_iter()

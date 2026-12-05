@@ -13,6 +13,7 @@
 //! # Ok::<(), String>(())
 //! ```
 
+use std::collections::VecDeque;
 use std::io::BufReader;
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
@@ -33,7 +34,7 @@ pub fn imux_program(named: Option<PathBuf>) -> PathBuf {
     named
         .or_else(|| std::env::var_os("IMUX_BIN").map(PathBuf::from))
         .or_else(|| {
-            let here = std::env::current_exe().ok()?;
+            let here = crate::process::program_path().ok()?;
             let beside = here.with_file_name(format!("imux{}", std::env::consts::EXE_SUFFIX));
             beside.is_file().then_some(beside)
         })
@@ -46,8 +47,11 @@ pub struct Session {
     input: ChildStdin,
     messages: mpsc::Receiver<FromKernel>,
     next: u64,
-    /// Messages heard while waiting for a reply, to hand out after.
-    held: Vec<FromKernel>,
+    /// Messages heard while waiting for a reply, to hand out after: at
+    /// most [`crate::BACKLOG`] of them, the oldest event let go past it.
+    held: VecDeque<FromKernel>,
+    /// How many events were let go, held past [`crate::BACKLOG`].
+    pub dropped: u64,
     /// The role the kernel gave this service.
     pub role: crate::Role,
     /// The session's name.
@@ -73,9 +77,26 @@ impl Session {
             .stdout(Stdio::piped())
             .spawn()
             .map_err(|err| format!("{}: {err}", imux.display()))?;
-        let input = child.stdin.take().ok_or("no way to the session")?;
-        let output = child.stdout.take().ok_or("no way from the session")?;
-        let (tx, messages) = mpsc::channel();
+        // Owned by the session from here: every way out below, early or
+        // not, goes by its Drop, which stops and waits on the child.
+        let (Some(input), Some(output)) = (child.stdin.take(), child.stdout.take()) else {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err("no way to the session".to_owned());
+        };
+        // Bounded as the session's end is: a service that does not read
+        // fills it, and the session, finding its own end full, lets go.
+        let (tx, messages) = mpsc::sync_channel(crate::BACKLOG);
+        let mut session = Self {
+            child,
+            input,
+            messages,
+            next: 0,
+            held: VecDeque::new(),
+            dropped: 0,
+            role: crate::Role::default(),
+            name: String::new(),
+        };
         std::thread::spawn(move || {
             let mut reader = BufReader::new(output);
             while let Ok(Some(message)) = crate::wire::read_from_kernel(&mut reader) {
@@ -84,20 +105,18 @@ impl Session {
                 }
             }
         });
-        let (role, session_name) = match messages.recv_timeout(CALL) {
-            Ok(FromKernel::Welcome { role, session, .. }) => (role, session),
+        match session.messages.recv_timeout(CALL) {
+            Ok(FromKernel::Welcome {
+                role,
+                session: name,
+                ..
+            }) => {
+                session.role = role;
+                session.name = name;
+            }
             Ok(other) => return Err(format!("the session said {other:?} first")),
             Err(_) => return Err("the session did not answer: is it running? (imux ls)".to_owned()),
-        };
-        let mut session = Self {
-            child,
-            input,
-            messages,
-            next: 0,
-            held: Vec::new(),
-            role,
-            name: session_name,
-        };
+        }
         session.send(&ToKernel::Hello {
             name: name.to_owned(),
             protocol: crate::PROTOCOL,
@@ -147,8 +166,7 @@ impl Session {
                 }) if answered == id => {
                     return result.map_err(|err| format!("{method}: {err}"));
                 }
-                Ok(FromKernel::Refused { message }) => return Err(format!("{method}: {message}")),
-                Ok(other) => self.held.push(other),
+                Ok(other) => self.hold(other),
                 Err(_) => break,
             }
         }
@@ -166,8 +184,8 @@ impl Session {
     /// The next message (an event, a call brought to it), waiting at most
     /// `wait`.
     pub fn next(&mut self, wait: Duration) -> Option<FromKernel> {
-        if !self.held.is_empty() {
-            return Some(self.held.remove(0));
+        if let Some(held) = self.held.pop_front() {
+            return Some(held);
         }
         self.messages.recv_timeout(wait).ok()
     }
@@ -178,7 +196,7 @@ impl Session {
             .held
             .iter()
             .position(|held| matches!(held, FromKernel::Event { .. }))
-            && let FromKernel::Event { topic, data } = self.held.remove(at)
+            && let Some(FromKernel::Event { topic, data }) = self.held.remove(at)
         {
             return Some((topic, data));
         }
@@ -186,11 +204,27 @@ impl Session {
         while let Some(left) = wait.checked_sub(since.elapsed()) {
             match self.messages.recv_timeout(left) {
                 Ok(FromKernel::Event { topic, data }) => return Some((topic, data)),
-                Ok(other) => self.held.push(other),
+                Ok(other) => self.hold(other),
                 Err(_) => return None,
             }
         }
         None
+    }
+
+    /// Keeps `message` to hand out later: past [`crate::BACKLOG`], the
+    /// oldest event is let go (and counted) for it; a call brought to
+    /// this service never is, since it waits on an answer.
+    fn hold(&mut self, message: FromKernel) {
+        if self.held.len() >= crate::BACKLOG
+            && let Some(at) = self
+                .held
+                .iter()
+                .position(|held| matches!(held, FromKernel::Event { .. }))
+        {
+            self.held.remove(at);
+            self.dropped += 1;
+        }
+        self.held.push_back(message);
     }
 
     /// Whether the session went: its connection ended.

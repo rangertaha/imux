@@ -30,29 +30,25 @@ fn tee(
     colour: Option<(&'static [u8], &'static [u8])>,
     mut stream: Option<crate::transport::Stream>,
 ) {
-    let mut buf = vec![0; 16 * 1024];
-    loop {
-        let n = match from.read(&mut buf) {
-            Ok(0) | Err(_) => break,
-            Ok(n) => n,
-        };
+    let _ = imux_kernel::read::each_chunk(&mut from, 16 * 1024, |chunk| {
         {
             let mut shown = shown.lock().unwrap_or_else(PoisonError::into_inner);
             if let Some((on, _)) = colour {
                 let _ = shown.write_all(on);
             }
-            let _ = shown.write_all(&buf[..n]);
+            let _ = shown.write_all(chunk);
             if let Some((_, off)) = colour {
                 let _ = shown.write_all(off);
             }
             let _ = shown.flush();
         }
         if let Some(out) = &mut stream
-            && out.write_all(&buf[..n]).is_err()
+            && out.write_all(chunk).is_err()
         {
             stream = None;
         }
-    }
+        true
+    });
 }
 
 /// Runs `command`, at its gate first and its streams apart as asked.
@@ -79,7 +75,7 @@ pub(crate) fn run(split: bool, gate: bool, no_echo: bool, command: &[String]) ->
         match client::terminal_stream(socket, *terminal, "gate", false) {
             // Waits for the first byte written to it, or its end.
             Ok(mut stream) => {
-                let _ = stream.read(&mut [0; 64]);
+                let _ = imux_kernel::read::each_chunk(&mut stream, 64, |_| false);
             }
             Err(why) => eprintln!("imux task-wrap: the gate: {why}"),
         }

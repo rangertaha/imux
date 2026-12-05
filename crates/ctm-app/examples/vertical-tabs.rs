@@ -3,6 +3,10 @@
 //! `$mod+j` / `$mod+k` go tab to tab, `$mod+a` then `$mod+Shift+j` / `k`
 //! moves the tab, `$mod+w` puts the tabs in a row on top and `$mod+Shift+w`
 //! back in the column; a click on a tab shows it. `:q` quits.
+#![allow(
+    clippy::disallowed_methods,
+    reason = "tests and examples write as they like"
+)]
 
 #[path = "support/mod.rs"]
 mod support;

@@ -4,6 +4,10 @@
 //! `a` an alert, `c` a dangerous confirm, `p` a prompt (Tab, Enter, Esc
 //! in them, their answer a toast); `q` quits. It drives the terminal
 //! itself with ratatui.
+#![allow(
+    clippy::disallowed_methods,
+    reason = "tests and examples write as they like"
+)]
 
 use std::time::{Duration, Instant};
 

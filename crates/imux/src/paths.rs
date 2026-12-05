@@ -8,31 +8,25 @@ use std::path::{Path, PathBuf};
 pub(crate) const DEFAULT_SESSION: &str = "0";
 
 /// The folder of sockets: `$IMUX_DIR`, else `$XDG_RUNTIME_DIR/imux`, else
-/// `/tmp/imux-$USER`; made, readable by its owner alone, when missing.
+/// (as tmux's) `/tmp/imux-$USER`. Each by the XDG rule (one empty or
+/// relative is as if unset). The person's `IMUX_DIR` is theirs: kept as
+/// it is, refused unless it is theirs alone. imux's own is made, and
+/// kept, its owner's alone: one someone else made first is refused.
 pub(crate) fn socket_dir() -> io::Result<PathBuf> {
-    let dir = std::env::var_os("IMUX_DIR").map_or_else(
-        || {
-            std::env::var_os("XDG_RUNTIME_DIR").map_or_else(
-                || {
-                    let user = std::env::var("USER")
-                        .or_else(|_| std::env::var("USERNAME"))
-                        .unwrap_or_else(|_| "user".to_owned());
-                    std::env::temp_dir().join(format!("imux-{user}"))
-                },
-                |runtime| PathBuf::from(runtime).join("imux"),
-            )
-        },
-        PathBuf::from,
-    );
-    private_dir(&dir)?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let mode = std::fs::metadata(&dir)?.permissions().mode();
-        if mode & 0o077 != 0 {
-            std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700))?;
-        }
+    if let Some(named) = imux_kernel::dirs::folder_var("IMUX_DIR") {
+        imux_kernel::dirs::own_dir(&named)?;
+        return Ok(named);
     }
+    let dir = imux_kernel::dirs::runtime_dir().map_or_else(
+        || {
+            let user = std::env::var("USER")
+                .or_else(|_| std::env::var("USERNAME"))
+                .unwrap_or_else(|_| "user".to_owned());
+            std::env::temp_dir().join(format!("imux-{user}"))
+        },
+        |runtime| runtime.join("imux"),
+    );
+    imux_kernel::dirs::private_dir(&dir)?;
     Ok(dir)
 }
 
@@ -42,21 +36,8 @@ pub(crate) fn state_dir() -> io::Result<PathBuf> {
     let base = imux_kernel::dirs::state_home()
         .ok_or_else(|| io::Error::other("neither XDG_STATE_HOME nor HOME is set"))?;
     let dir = base.join("imux");
-    private_dir(&dir)?;
+    imux_kernel::dirs::private_dir(&dir)?;
     Ok(dir)
-}
-
-/// Makes folder `dir` when missing, its owner's alone (on Windows, a
-/// user's own folders are already).
-fn private_dir(dir: &Path) -> io::Result<()> {
-    if dir.is_dir() {
-        return Ok(());
-    }
-    let mut builder = std::fs::DirBuilder::new();
-    builder.recursive(true);
-    #[cfg(unix)]
-    std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
-    builder.create(dir)
 }
 
 /// The person's home folder: `$HOME`, else (Windows) `%USERPROFILE%`.

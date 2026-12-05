@@ -20,6 +20,10 @@
 //! [[escalate]]            # never answered for a person: they decide
 //! when = "git push"
 //! ```
+#![cfg_attr(
+    test,
+    allow(clippy::disallowed_methods, reason = "tests write as they like")
+)]
 
 use std::collections::BTreeMap;
 use std::time::Duration;
@@ -70,9 +74,15 @@ pub struct Settings {
     pub profiles: BTreeMap<String, Profile>,
     /// Answers given without asking.
     pub auto: Vec<Auto>,
-    /// What only a person answers.
+    /// What only a person answers, besides [`ESCALATE_ALWAYS`]: the
+    /// settings add to that floor, never take from it.
     pub escalate: Vec<Escalate>,
 }
+
+/// What only a person answers whatever the settings say: a safety floor
+/// the settings' own `escalate` list adds to (a list of one's own once
+/// replaced it, and with it these).
+pub const ESCALATE_ALWAYS: &[&str] = &["git push", "rm -rf"];
 
 impl Default for Settings {
     fn default() -> Self {
@@ -82,14 +92,7 @@ impl Default for Settings {
             worktrees: true,
             profiles: BTreeMap::new(),
             auto: Vec::new(),
-            escalate: vec![
-                Escalate {
-                    when: "git push".to_owned(),
-                },
-                Escalate {
-                    when: "rm -rf".to_owned(),
-                },
-            ],
+            escalate: Vec::new(),
         }
     }
 }
@@ -139,22 +142,9 @@ pub fn built_in(name: &str) -> Option<Profile> {
     })
 }
 
-/// `90s`, `30m`, `2h` or seconds, as a duration.
-pub fn duration(text: &str) -> Result<Duration, String> {
-    let text = text.trim();
-    let (number, unit) = text
-        .find(|c: char| !c.is_ascii_digit())
-        .map_or((text, "s"), |at| text.split_at(at));
-    let n: u64 = number
-        .parse()
-        .map_err(|_| format!("{text:?} is no duration (90s, 30m, 2h)"))?;
-    Ok(Duration::from_secs(match unit {
-        "s" => n,
-        "m" => n * 60,
-        "h" => n * 3600,
-        _ => return Err(format!("{text:?} is no duration (90s, 30m, 2h)")),
-    }))
-}
+/// `90s`, `30m`, `2h` or seconds, as a duration: read as everywhere in
+/// imux.
+pub use imux_kernel::duration::parse as duration;
 
 /// The command starting `profile` with `prompt`.
 #[must_use]
@@ -214,6 +204,27 @@ pub struct Look {
 /// How long an agent quiet with a waiting prompt on its screen must have
 /// been quiet before it is taken to be waiting.
 pub const QUIET: Duration = Duration::from_millis(1500);
+
+/// The one test of what only a person decides: the phrase to escalate
+/// that `screen` holds anywhere, if one. Every prompt is weighed by it,
+/// and an answer is weighed by it again on the screen it goes to: it
+/// fails closed (a window of lines above a prompt let a long command
+/// push the phrase out of sight, and the same question get two answers
+/// by where it stood; a person asked once too often costs a glance).
+#[must_use]
+pub fn needs_person(settings: &Settings, screen: &str) -> Option<String> {
+    ESCALATE_ALWAYS
+        .iter()
+        .copied()
+        .chain(
+            settings
+                .escalate
+                .iter()
+                .map(|escalate| escalate.when.as_str()),
+        )
+        .find(|when| screen.contains(when))
+        .map(str::to_owned)
+}
 
 /// What `screen` (an agent's screen as text), quiet for `quiet`, its
 /// program's end `exit` (when it ended), says of it.
@@ -297,21 +308,15 @@ pub fn look(
                 || last.ends_with('>'))
             .then(|| (0, 1, None, last.to_owned()))
         });
-    let Some((at, above, answer, because)) = prompt else {
+    let Some((_, _, answer, because)) = prompt else {
         return working;
     };
-    // What it asks to do, a person decides: looked for in the prompt and
-    // the lines just above it (the command it shows), not all it said.
-    let asks = &tail[..tail.len().min(at + above + 1)];
-    if let Some(escalate) = settings
-        .escalate
-        .iter()
-        .find(|escalate| asks.iter().any(|line| line.contains(&escalate.when)))
-    {
+    // What only a person decides wins over any answer.
+    if let Some(when) = needs_person(settings, screen) {
         return Look {
             state: State::NeedsPerson,
             answer: None,
-            because: Some(escalate.when.clone()),
+            because: Some(when),
         };
     }
     Look {
@@ -343,7 +348,20 @@ mod tests {
         assert_eq!(settings.max_agents, 2);
         assert_eq!(settings.budget(), Ok(Some(Duration::from_mins(30))));
         assert!(settings.worktrees, "the default");
-        assert_eq!(settings.escalate.len(), 2, "git push and rm -rf by default");
+        assert_eq!(settings.escalate.len(), 0, "none of its own");
+        // The floor holds with a list of one's own: added to, not replaced.
+        let Ok(own) = Settings::read("[[escalate]]\nwhen = \"DROP TABLE\"\n") else {
+            panic!("the settings read");
+        };
+        assert_eq!(
+            needs_person(&own, "Run: git push origin main\nDo you want to proceed?").as_deref(),
+            Some("git push")
+        );
+        assert_eq!(
+            needs_person(&own, "DROP TABLE users").as_deref(),
+            Some("DROP TABLE")
+        );
+        assert_eq!(needs_person(&own, "cargo test"), None);
         let mine = settings.profile("mine").unwrap_or_else(claude);
         assert_eq!(
             command(&mine, "fix the bug"),
@@ -422,14 +440,29 @@ mod tests {
     }
 
     #[test]
-    fn a_risky_word_in_what_it_said_before_is_not_a_risky_prompt() {
+    fn a_dialog_with_a_risky_command_far_above_its_question_asks_a_person() {
+        let settings = Settings::default();
+        let screen = "Bash command\n  git push origin main\n  line a\n  line b\n  line c\n  line d\nDo you want to proceed?\n❯ 1. Yes\n  2. No\n";
+        let seen = look(&settings, &claude(), screen, Duration::from_secs(3), None);
+        assert_eq!((seen.state, seen.answer), (State::NeedsPerson, None));
+    }
+
+    #[test]
+    fn a_risky_word_anywhere_on_a_prompts_screen_asks_a_person() {
         let settings = Settings::default();
         let quiet = Duration::from_secs(3);
         let state = |screen: &str| look(&settings, &claude(), screen, quiet, None).state;
+        // One rule for every prompt, failing closed: a bare question
+        // after a risky command is asked of a person, as a dialog is.
         assert_eq!(
             state("I ran: git push origin main\nPushed.\nWhat next?"),
-            State::Waiting
+            State::NeedsPerson
         );
+        assert_eq!(
+            state("git push origin main\ncompiling\nok\nContinue?"),
+            State::NeedsPerson
+        );
+        assert_eq!(state("Tests pass.\nWhat next?"), State::Waiting);
         // Claude's own dialog: the command shown above its question.
         assert_eq!(
             state(

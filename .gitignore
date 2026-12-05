@@ -19,3 +19,6 @@ __pycache__/
 
 # Release archives (contrib/release/package.sh).
 /dist/
+
+# The vendored crates own lock files, made when their tests run.
+vendor/*/Cargo.lock

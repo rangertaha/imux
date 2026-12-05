@@ -100,11 +100,19 @@ pub fn save(path: &Path, state: &State) -> io::Result<()> {
         .to_json()
         .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "the state is not JSON"))?;
     if let Some(folder) = path.parent() {
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "ctm takes no kernel; imux gives it a folder made private (paths::state_dir)"
+        )]
         fs::create_dir_all(folder)?;
     }
     let mut name = path.file_name().unwrap_or_default().to_os_string();
     name.push(".part");
     let part = path.with_file_name(name);
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "a layout, in the private folder its caller gives: not a secret of its own"
+    )]
     fs::write(&part, text)?;
     fs::rename(&part, path)
 }

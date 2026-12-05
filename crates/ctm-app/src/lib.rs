@@ -11,6 +11,10 @@
 //!
 //! [`testing`] is the headless harness for an application's tests: keys
 //! handed over, the screen as text at a size, waits on what it shows.
+#![cfg_attr(
+    test,
+    allow(clippy::disallowed_methods, reason = "tests write as they like")
+)]
 
 mod run;
 pub mod testing;

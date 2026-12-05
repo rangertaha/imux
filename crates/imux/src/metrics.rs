@@ -4,6 +4,11 @@
 //! process's memory and CPU time; each terminal's bytes and parse time.
 //! `session.metrics` answers with it; `metrics.sample` publishes it
 //! every [`SAMPLE`] for a store to keep.
+//!
+//! In debug mode ([`Phases`]: a debug build, or `IMUX_PROFILE=1`) each
+//! phase of the server's loop and of a frame is timed too, shown on the
+//! bar as it runs and answered under `phases`: where a turn's time goes,
+//! to find what to make faster.
 
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};
@@ -46,6 +51,91 @@ impl Series {
     }
 }
 
+/// Each phase's recent durations, by name, in debug mode; nothing, and
+/// no clock read, otherwise.
+#[derive(Debug, Default)]
+pub(crate) struct Phases {
+    on: bool,
+    series: std::collections::BTreeMap<&'static str, Series>,
+    /// Each phase's total since the bar last showed them, to rank them.
+    spent: std::collections::BTreeMap<&'static str, Duration>,
+    /// Each phase's total and count since the session began.
+    total: std::collections::BTreeMap<&'static str, (Duration, u64)>,
+}
+
+impl Phases {
+    /// On in a debug build, or when `IMUX_PROFILE` is set (not `0`).
+    pub(crate) fn from_env() -> Self {
+        let asked = std::env::var_os("IMUX_PROFILE").is_some_and(|value| value != "0");
+        Self {
+            on: cfg!(debug_assertions) || asked,
+            ..Self::default()
+        }
+    }
+
+    /// Whether phases are timed.
+    pub(crate) const fn on(&self) -> bool {
+        self.on
+    }
+
+    /// When a phase begins: none when phases are not timed.
+    pub(crate) fn start(&self) -> Option<Instant> {
+        self.on.then(Instant::now)
+    }
+
+    /// Phase `name`, begun at `began`, ended now.
+    pub(crate) fn add(&mut self, name: &'static str, began: Option<Instant>) {
+        if let Some(began) = began {
+            let took = began.elapsed();
+            self.series.entry(name).or_default().add(took);
+            *self.spent.entry(name).or_default() += took;
+            let total = self.total.entry(name).or_default();
+            total.0 += took;
+            total.1 += 1;
+        }
+    }
+
+    /// Each phase's median, 95th percentile and most of its recent
+    /// durations, and its total and count since the session began, in
+    /// microseconds.
+    fn summary(&self) -> Value {
+        self.series
+            .iter()
+            .map(|(name, series)| {
+                let mut summary = series.summary();
+                let (total, count) = self.total.get(name).copied().unwrap_or_default();
+                summary["total_us"] = u64::try_from(total.as_micros()).unwrap_or(u64::MAX).into();
+                summary["times"] = count.into();
+                ((*name).to_owned(), summary)
+            })
+            .collect::<serde_json::Map<_, _>>()
+            .into()
+    }
+
+    /// The bar's line: the phases that took the most time since it last
+    /// showed, each with its share of a second, the most first; the
+    /// window begun again.
+    pub(crate) fn line(&mut self, over: Duration) -> String {
+        let mut spent: Vec<(&str, Duration)> =
+            std::mem::take(&mut self.spent).into_iter().collect();
+        spent.sort_by_key(|(_, took)| std::cmp::Reverse(*took));
+        let over = over.as_secs_f64().max(f64::EPSILON);
+        let shown: Vec<String> = spent
+            .iter()
+            .take(3)
+            .map(|(name, took)| format!("{name} {:.1}%", took.as_secs_f64() / over * 100.0))
+            .collect();
+        format!(
+            "prof: {}",
+            if shown.is_empty() {
+                "idle".to_owned()
+            } else {
+                shown.join(" ")
+            }
+        )
+    }
+}
+
 /// The session's counters.
 #[derive(Debug)]
 pub(crate) struct Metrics {
@@ -62,6 +152,8 @@ pub(crate) struct Metrics {
     sampled: (Instant, u64),
     /// The frame rate the last published sample found.
     fps: f64,
+    /// Each phase's time, in debug mode.
+    pub(crate) phases: Phases,
 }
 
 impl Default for Metrics {
@@ -77,6 +169,7 @@ impl Default for Metrics {
             handled: 0,
             sampled: (now, 0),
             fps: 0.0,
+            phases: Phases::from_env(),
         }
     }
 }
@@ -137,7 +230,9 @@ impl Metrics {
             .map(|(_, n)| n)
             .sum();
         let (rss_kb, cpu_ms) = process();
+        let phases = self.phases.on().then(|| self.phases.summary());
         json!({
+            "phases": phases,
             "uptime_s": self.began.elapsed().as_secs(),
             "frames": self.frames,
             "fps": (fps * 10.0).round() / 10.0,
@@ -187,6 +282,22 @@ fn process() -> (Option<u64>, Option<u64>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn phases_are_timed_only_in_debug_mode() {
+        let mut off = Phases::default();
+        assert!(off.start().is_none());
+        off.add("draw", off.start());
+        assert_eq!(off.summary(), json!({}));
+        let mut on = Phases {
+            on: true,
+            ..Phases::default()
+        };
+        on.add("draw", Instant::now().checked_sub(Duration::from_millis(5)));
+        assert_eq!(on.summary()["draw"]["count"], 1);
+        assert!(on.line(Duration::from_secs(1)).starts_with("prof: draw "));
+        assert_eq!(on.line(Duration::from_secs(1)), "prof: idle");
+    }
 
     #[test]
     fn series_sum_up_recent_durations() {

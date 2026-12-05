@@ -3,6 +3,10 @@
 //! A click on it, or `Space W`, opens it: each workspace to go to, New,
 //! Rename, Close (on the command line, Enter to confirm), Save layout,
 //! Map. Three workspaces are open to try it on. `:q` quits.
+#![allow(
+    clippy::disallowed_methods,
+    reason = "tests and examples write as they like"
+)]
 
 #[path = "support/mod.rs"]
 mod support;

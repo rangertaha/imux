@@ -121,11 +121,8 @@ impl Supervisor {
                     continue;
                 };
                 let (out, err) = match kept.log.as_ref().and_then(|log| {
-                    let file = std::fs::OpenOptions::new()
-                        .create(true)
-                        .append(true)
-                        .open(log)
-                        .ok()?;
+                    // What an extension says may be anything: its owner's alone.
+                    let file = crate::dirs::private_file(log, crate::dirs::Private::Append).ok()?;
                     Some((Stdio::from(file.try_clone().ok()?), Stdio::from(file)))
                 }) {
                     Some(files) => files,

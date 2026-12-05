@@ -5,10 +5,16 @@
 //! stopped, and its result collected (its output, its diff). People watch
 //! the agents in their panes; an orchestrating agent (Claude, through
 //! `imux mcp`) drives them.
+#![cfg_attr(
+    test,
+    allow(clippy::disallowed_methods, reason = "tests write as they like")
+)]
 
+use imux_kernel::params;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use clap::Parser;
@@ -16,10 +22,16 @@ use imux_agents::{Exit, Profile, Settings, State, command, look};
 use imux_kernel::FromKernel;
 use imux_kernel::ToKernel;
 use imux_kernel::client::{Session, imux_program};
+use imux_kernel::plain::Plain;
+use imux_kernel::stream::Streams;
 use serde_json::{Value, json};
 
 /// How often the agents' screens are looked at.
 const LOOK: Duration = Duration::from_millis(500);
+/// How much of what an agent wrote its transcript keeps: the newest.
+const TRANSCRIPT_MOST: usize = 256 * 1024;
+/// How long an agent's pane may take to have its transcript listening.
+const CONNECT: Duration = Duration::from_secs(10);
 
 /// AI agents in imux panes: an extension serving the agent.* methods.
 #[derive(Debug, Parser)]
@@ -51,11 +63,16 @@ struct Agent {
     exit: Option<Exit>,
     /// The screen an answer was last given to: not answered twice.
     answered: Option<String>,
+    /// All it wrote, as text, from its first byte (the newest
+    /// [`TRANSCRIPT_MOST`]): its result, whatever its pane's size or
+    /// scrollback made of its screen.
+    transcript: Arc<Mutex<Plain>>,
 }
 
 /// The extension.
 struct Agents {
     session: Session,
+    streams: Streams,
     settings: Settings,
     known: BTreeMap<String, Agent>,
     next: u32,
@@ -103,10 +120,14 @@ fn git(dir: &Path, args: &[&str]) -> Result<String, String> {
 }
 
 /// Where agents' worktrees are kept: beside imux's saved layouts.
-fn worktrees_dir() -> PathBuf {
-    imux_kernel::dirs::state_home()
-        .unwrap_or_else(std::env::temp_dir)
-        .join("imux/worktrees")
+fn worktrees_dir() -> Result<PathBuf, String> {
+    // Never a shared folder (`/tmp`) when there is no state folder: the
+    // worktrees hold the repository's code.
+    let dir = imux_kernel::dirs::state_home()
+        .ok_or("no state folder for worktrees: set XDG_STATE_HOME or HOME")?
+        .join("imux/worktrees");
+    imux_kernel::dirs::private_dir(&dir).map_err(|err| err.to_string())?;
+    Ok(dir)
 }
 
 /// The settings: the file named, else the config folder's, else none.
@@ -131,32 +152,30 @@ impl Agents {
     /// profile of the CLI named, claude by default.
     fn profile_of(&self, params: &Value) -> Result<(String, Profile), String> {
         // Named as asked; a command of its own, `command`; else claude.
-        let cli = params["cli"]
-            .as_str()
-            .unwrap_or(if params["command"].is_array() {
-                "command"
-            } else {
-                "claude"
-            })
-            .to_owned();
-        let profile = match params["command"].as_array() {
+        let command = params::words(params, "command")?;
+        let given = params
+            .get("command")
+            .is_some_and(|command| !command.is_null());
+        let cli = params::text(params, "cli")?
+            .unwrap_or_else(|| if given { "command" } else { "claude" }.to_owned());
+        // An agent is named after its CLI when not named (`claude-3`):
+        // the CLI's name is held to the rule for names, so every name
+        // made from it keeps it too.
+        check_name(&cli).map_err(|err| format!("\"cli\": {err}"))?;
+        if cli.len() > 58 {
+            return Err(format!("\"cli\": {cli:?} is too long for a name"));
+        }
+        let profile = if given {
             // A command of its own: run as given, `{prompt}` replaced, with
             // the text it shows when it waits for an answer, if given.
-            Some(words) => Profile {
-                command: words
-                    .iter()
-                    .filter_map(|word| word.as_str().map(str::to_owned))
-                    .collect(),
-                waiting: params["waiting"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .filter_map(|text| text.as_str().map(str::to_owned))
-                    .collect(),
-            },
-            None => self.settings.profile(&cli).ok_or_else(|| {
+            Profile {
+                command,
+                waiting: params::words(params, "waiting")?,
+            }
+        } else {
+            self.settings.profile(&cli).ok_or_else(|| {
                 format!("no agent CLI {cli}: claude, codex, aider, gemini, or a command")
-            })?,
+            })?
         };
         Ok((cli, profile))
     }
@@ -175,43 +194,38 @@ impl Agents {
                 self.settings.max_agents
             ));
         }
-        let prompt = params["prompt"].as_str().unwrap_or_default().to_owned();
+        let prompt = params::text(params, "prompt")?.unwrap_or_default();
         let (cli, profile) = self.profile_of(params)?;
         let mut run = command(&profile, &prompt);
-        run.extend(
-            params["args"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter_map(|arg| arg.as_str().map(str::to_owned)),
-        );
+        run.extend(params::words(params, "args")?);
         if run.is_empty() {
             return Err("nothing to run".to_owned());
         }
-        let named = params["name"].as_str();
-        if let Some(name) = named {
+        let named = params::text(params, "name")?;
+        if let Some(name) = &named {
             check_name(name)?;
         }
-        self.next += 1;
-        let mut name = named.map_or_else(|| format!("{cli}-{}", self.next), str::to_owned);
+        let mut name = named.clone().unwrap_or_else(|| self.free_name(&cli));
         if self.known.contains_key(&name) {
             return Err(format!("there is an agent {name} already"));
         }
         // On another server: over ssh, from the fleet's inventory, in the
         // folder named there (no worktree: that is the server's).
-        let remote = params["node"].is_string();
-        if let Some(node) = params["node"].as_str() {
+        let node = params::text(params, "node")?;
+        let given_cwd = params::text(params, "cwd")?;
+        let remote = node.is_some();
+        if let Some(node) = &node {
             let fleet = imux_fleet::load_default()?;
-            run = fleet.remote(node, &run, params["cwd"].as_str())?;
+            run = fleet.remote(node, &run, given_cwd.as_deref())?;
         }
-        let cwd = params["cwd"].as_str().filter(|_| !remote).map_or_else(
+        let cwd = given_cwd.filter(|_| !remote).map_or_else(
             || std::env::current_dir().unwrap_or_default(),
             PathBuf::from,
         );
         // Asked for, a worktree that cannot be made is an error, not the
         // agent run in the person's own checkout; by the settings, only
         // where there is a repository.
-        let asked = params["worktree"].as_bool();
+        let asked = params::maybe(params, "worktree")?;
         let wanted = !remote
             && asked.unwrap_or(self.settings.worktrees)
             && (asked.is_some() || git(&cwd, &["rev-parse", "--show-toplevel"]).is_ok());
@@ -226,8 +240,7 @@ impl Agents {
                             && err.contains("already exists")
                             && self.next < 1000 =>
                     {
-                        self.next += 1;
-                        name = format!("{cli}-{}", self.next);
+                        name = self.free_name(&cli);
                     }
                     Err(err) => return Err(format!("no worktree for {name}: {err}")),
                 }
@@ -236,45 +249,44 @@ impl Agents {
             None
         };
         let dir = worktree.as_ref().map_or(cwd, |(path, _, _)| path.clone());
-        let opened = self.session.call(
-            "pane.open",
-            json!({
-                "command": run,
-                "cwd": dir.display().to_string(),
-                "name": format!("agent {name}{}", params["node"].as_str().map_or_else(String::new, |node| format!(" on {node}"))),
-                "hold": true,
-                "env": { "IMUX_AGENT": name },
-            }),
+        let label = format!(
+            "agent {name}{}",
+            node.as_deref()
+                .map_or_else(String::new, |node| format!(" on {node}"))
         );
-        let opened = match opened {
+        let (pane, transcript) = match self.open(&run, &dir, &label, &name) {
             Ok(opened) => opened,
             Err(err) => {
-                // Nothing runs in it: it goes.
+                // Nothing runs: its worktree goes.
                 if let Some((path, repo, _)) = &worktree {
                     Self::drop_worktree(repo, path, &name);
                 }
                 return Err(err);
             }
         };
-        let pane = opened["pane"]
-            .as_u64()
-            .and_then(|pane| u32::try_from(pane).ok())
-            .ok_or("pane.open gave no pane")?;
-        self.known.insert(
-            name.clone(),
-            Agent {
-                cli,
-                profile,
-                prompt,
-                pane,
-                worktree: worktree.clone(),
-                started: Instant::now(),
-                state: State::Working,
-                because: None,
-                exit: None,
-                answered: None,
-            },
-        );
+        // The name claimed where it is final: one taken meanwhile is
+        // refused, never written over (its agent left unwatched).
+        let std::collections::btree_map::Entry::Vacant(vacant) = self.known.entry(name.clone())
+        else {
+            let _ = self.session.call("pane.close", json!({ "pane": pane }));
+            if let Some((path, repo, _)) = &worktree {
+                Self::drop_worktree(repo, path, &name);
+            }
+            return Err(format!("there is an agent {name} already"));
+        };
+        vacant.insert(Agent {
+            cli,
+            profile,
+            prompt,
+            pane,
+            worktree: worktree.clone(),
+            started: Instant::now(),
+            state: State::Working,
+            because: None,
+            exit: None,
+            answered: None,
+            transcript,
+        });
         let _ = self
             .session
             .publish("agent.spawned", json!({ "agent": name, "pane": pane }));
@@ -286,6 +298,104 @@ impl Agents {
         }))
     }
 
+    /// The next name of CLI `cli`'s own choosing (`claude-3`) that no
+    /// agent has: every name made for an agent comes from here.
+    fn free_name(&mut self, cli: &str) -> String {
+        loop {
+            self.next += 1;
+            let name = format!("{cli}-{}", self.next);
+            if !self.known.contains_key(&name) {
+                return name;
+            }
+        }
+    }
+
+    /// `agent.answer`: `text` typed to an agent waiting for an answer,
+    /// weighed on the screen it goes to.
+    fn answer(&mut self, params: &Value) -> Result<Value, String> {
+        let (name, agent) = self.agent(params)?;
+        if agent.state == State::NeedsPerson {
+            return Err(format!(
+                "{name} waits for a person ({}): answer it in pane {}",
+                agent.because.clone().unwrap_or_default(),
+                agent.pane
+            ));
+        }
+        let pane = agent.pane;
+        let mut text = params::text(params, "text")?.unwrap_or_default();
+        if params::flag_or(params, "enter", true)? {
+            text.push('\r');
+        }
+        // Weighed on the screen it goes to, not the one last looked
+        // at (up to a look ago): what changed since may be a person's.
+        let screen = self.session.call("pane.read", json!({ "pane": pane }))?;
+        if let Some(when) =
+            imux_agents::needs_person(&self.settings, screen["text"].as_str().unwrap_or_default())
+        {
+            return Err(format!(
+                "{name} waits for a person ({when}): answer it in pane {pane}"
+            ));
+        }
+        self.session
+            .call("pane.type", json!({ "pane": pane, "text": text }))?;
+        Ok(json!({ "agent": name }))
+    }
+
+    /// Opens agent `name`'s pane running `run` in `dir`, titled `label`:
+    /// at its gate, its transcript reading its output, then the gate
+    /// opened, so the transcript holds all it writes from its first byte.
+    /// One step failing closes the pane: nothing is left running.
+    fn open(
+        &mut self,
+        run: &[String],
+        dir: &Path,
+        label: &str,
+        name: &str,
+    ) -> Result<(u32, Arc<Mutex<Plain>>), String> {
+        let opened = self.session.call(
+            "pane.open",
+            json!({
+                "command": run,
+                "cwd": dir.display().to_string(),
+                "name": label,
+                "hold": true,
+                "gate": true,
+                "env": { "IMUX_AGENT": name },
+            }),
+        )?;
+        let pane = opened["pane"]
+            .as_u64()
+            .and_then(|pane| u32::try_from(pane).ok())
+            .ok_or("pane.open gave no pane")?;
+        let transcript = Arc::new(Mutex::new(Plain::default()));
+        let started = self.transcribe(pane, &transcript).and_then(|()| {
+            Streams::wait_for(&mut self.session, pane, &["output", "gate"], CONNECT)?;
+            self.streams.open_gate(pane)
+        });
+        if let Err(err) = started {
+            let _ = self.session.call("pane.close", json!({ "pane": pane }));
+            return Err(err);
+        }
+        Ok((pane, transcript))
+    }
+
+    /// Keeps what pane `pane` writes in `transcript`, as text, on a
+    /// thread of its own till the pane's output ends.
+    fn transcribe(&self, pane: u32, transcript: &Arc<Mutex<Plain>>) -> Result<(), String> {
+        let (mut child, mut out) = self.streams.read(pane, "output")?;
+        let transcript = Arc::clone(transcript);
+        std::thread::spawn(move || {
+            let _ = imux_kernel::read::each_chunk(&mut out, 16 * 1024, |chunk| {
+                let mut text = transcript.lock().unwrap_or_else(PoisonError::into_inner);
+                text.feed(chunk);
+                text.keep_last(TRANSCRIPT_MOST);
+                true
+            });
+            let _ = child.wait();
+        });
+        Ok(())
+    }
+
     /// A worktree for agent `name` of the repository `cwd` is in: its
     /// path, the repository, the commit it begins at.
     fn worktree(cwd: &Path, name: &str) -> Result<(PathBuf, PathBuf, String), String> {
@@ -295,7 +405,7 @@ impl Agents {
             || "repo".to_owned(),
             |name| name.to_string_lossy().into_owned(),
         );
-        let path = worktrees_dir().join(folder).join(name);
+        let path = worktrees_dir()?.join(folder).join(name);
         let branch = format!("imux/agent/{name}");
         git(
             &repo,
@@ -323,7 +433,8 @@ impl Agents {
 
     /// The agent named in `params`.
     fn agent(&self, params: &Value) -> Result<(String, &Agent), String> {
-        let name = params["agent"].as_str().ok_or("which agent? (\"agent\")")?;
+        let name = params::text(params, "agent")?.ok_or("which agent? (\"agent\")")?;
+        let name = name.as_str();
         self.known
             .get(name)
             .map(|agent| (name.to_owned(), agent))
@@ -358,30 +469,13 @@ impl Agents {
             "agent.read" => {
                 let (_, agent) = self.agent(params)?;
                 let pane = agent.pane;
-                let scrollback = params["scrollback"].as_u64().unwrap_or(200);
+                let scrollback = params::count(params, "scrollback")?.unwrap_or(200);
                 self.session.call(
                     "pane.read",
                     json!({ "pane": pane, "scrollback": scrollback }),
                 )
             }
-            "agent.answer" => {
-                let (name, agent) = self.agent(params)?;
-                if agent.state == State::NeedsPerson {
-                    return Err(format!(
-                        "{name} waits for a person ({}): answer it in pane {}",
-                        agent.because.clone().unwrap_or_default(),
-                        agent.pane
-                    ));
-                }
-                let pane = agent.pane;
-                let mut text = params["text"].as_str().unwrap_or_default().to_owned();
-                if params["enter"].as_bool().unwrap_or(true) {
-                    text.push('\r');
-                }
-                self.session
-                    .call("pane.type", json!({ "pane": pane, "text": text }))?;
-                Ok(json!({ "agent": name }))
-            }
+            "agent.answer" => self.answer(params),
             "agent.stop" => {
                 let (name, agent) = self.agent(params)?;
                 let pane = agent.pane;
@@ -391,7 +485,6 @@ impl Agents {
             }
             "agent.result" => {
                 let (name, agent) = self.agent(params)?;
-                let pane = agent.pane;
                 let about = Self::about(&name, agent);
                 let changes = agent.worktree.as_ref().map(|(path, _, base)| {
                     json!({
@@ -400,34 +493,49 @@ impl Agents {
                         "diff": git(path, &["diff", base]).map(|diff| truncate(&diff, 200_000)).unwrap_or_default(),
                     })
                 });
-                let output = self
-                    .session
-                    .call("pane.read", json!({ "pane": pane, "scrollback": 100 }))
-                    .map(|read| read["text"].clone())
-                    .unwrap_or_default();
+                // All it wrote, not its screen: a narrow pane or a short
+                // scrollback cuts nothing from it.
+                let output = agent
+                    .transcript
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .text();
                 Ok(json!({ "agent": about, "output": output, "changes": changes }))
             }
             "agent.remove" => {
+                // Every parameter read before anything is taken away.
+                let delete = params::flag(params, "delete_worktree")?;
                 let (name, agent) = self.agent(params)?;
                 let pane = agent.pane;
                 let worktree = agent.worktree.clone();
                 let _ = self.session.call("pane.close", json!({ "pane": pane }));
-                if params["delete_worktree"].as_bool().unwrap_or(false)
-                    && let Some((path, repo, _)) = &worktree
-                {
-                    git(
+                // Forgotten whatever the clean-up finds: a worktree gone
+                // already (deleted by hand) is told, never an agent left
+                // that cannot be removed.
+                self.known.remove(&name);
+                self.bar();
+                let mut warning = None;
+                if delete && let Some((path, repo, _)) = &worktree {
+                    let removed = git(
                         repo,
                         &["worktree", "remove", "--force", &path.display().to_string()],
-                    )?;
+                    );
+                    if let Err(err) = removed {
+                        warning = Some(format!("its worktree: {err}"));
+                        // Git's own record of it, if the folder went.
+                        let _ = git(repo, &["worktree", "prune"]);
+                    }
                     // Its branch too: the name can be used again.
                     let _ = git(repo, &["branch", "-D", &format!("imux/agent/{name}")]);
                 }
-                self.known.remove(&name);
-                self.bar();
+                if let Some(warning) = warning {
+                    return Ok(json!({ "agent": name, "warning": warning }));
+                }
                 Ok(json!({ "agent": name }))
             }
             "command.agent" => {
-                let prompt = params["args"].as_str().unwrap_or_default();
+                let prompt = params::text(params, "args")?.unwrap_or_default();
+                let prompt = prompt.as_str();
                 if prompt.is_empty() {
                     return Ok(Value::from("agent PROMPT: starts a claude agent on PROMPT"));
                 }
@@ -444,6 +552,10 @@ impl Agents {
     /// Looks at every agent still running: its state, answers it by the
     /// settings, stops it past its budget, and tells of changes.
     fn watch(&mut self) {
+        // None running: nothing to look at, no call made.
+        if self.known.values().all(|agent| agent.exit.is_some()) {
+            return;
+        }
         let Ok(panes) = self.session.call("pane.list", json!({})) else {
             return;
         };
@@ -634,6 +746,7 @@ fn main() -> ExitCode {
         )?;
         let mut agents = Agents {
             session,
+            streams: Streams::new(&imux_program(cli.imux.clone()), target.as_deref()),
             settings,
             known: BTreeMap::new(),
             next: 0,

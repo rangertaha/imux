@@ -1,6 +1,10 @@
 //! Peers found by ID: a hub (a bootstrap node, allowed to connect but
 //! to call nothing), a node known to it, and a node that knows the other
 //! only by its peer ID, finding it through the hub.
+#![allow(
+    clippy::disallowed_methods,
+    reason = "tests and examples write as they like"
+)]
 #![expect(clippy::unwrap_used, reason = "tests")]
 
 use std::time::Duration;

@@ -7,6 +7,10 @@
 //! `$mod+Shift+x` locks one. In the table, `$mod+h` / `$mod+l` and
 //! `$mod+Shift+h` / `l`. `$mod+a` lifts the scope to the pane (the bar's
 //! path loses the item), `$mod+Shift+a` takes it back down. `:q` quits.
+#![allow(
+    clippy::disallowed_methods,
+    reason = "tests and examples write as they like"
+)]
 
 #[path = "support/mod.rs"]
 mod support;

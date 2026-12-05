@@ -105,7 +105,8 @@ in each call and refuses what it will.
 
 Any call may name the `view` it acts in (`{"view":"alice", …}`): the
 session's panes are one pool, and each attached client arranges them in
-a view of its own; without one, a call acts in the view used last. The
+a view of its own; without one, a call acts in the view used last (one
+named that is not there is an error). The
 methods the session answers (those no service provides) and the
 events it publishes, each only made when some service subscribes to its
 topic. `imux api` prints the same; `imux call METHOD JSON` calls one from

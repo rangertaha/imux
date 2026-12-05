@@ -37,9 +37,22 @@ const ON_A_PANE: [&str; 5] = [
 /// a clock may run.
 pub const MOST_AGE: u64 = 30_000;
 
+/// Whether a request made at `at_ms` (a peer's word, any number) is
+/// fresh at `now_ms`: the one check of a request's age, done without
+/// arithmetic a peer's number could overflow.
+pub fn fresh(at_ms: u64, now_ms: u64) -> Result<(), &'static str> {
+    if at_ms.abs_diff(now_ms) <= MOST_AGE {
+        Ok(())
+    } else if at_ms < now_ms {
+        Err("stale: made more than 30 s ago")
+    } else {
+        Err("made more than 30 s from now: check the clocks")
+    }
+}
+
 /// A peer's allowance of requests: it fills at `rate` a second, to
 /// `burst`.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Copy)]
 struct Bucket {
     tokens: f64,
     at_ms: u64,
@@ -55,6 +68,14 @@ impl Bucket {
             rate,
             burst,
         }
+    }
+
+    /// Carries over what `old` has spent (its tokens, when it last
+    /// counted), held to this bucket's own burst: a reload changes the
+    /// allowance, not what was used of it.
+    fn spent(&mut self, old: &Self) {
+        self.tokens = old.tokens.min(self.burst);
+        self.at_ms = old.at_ms;
     }
 
     fn take(&mut self, now_ms: u64) -> bool {
@@ -75,6 +96,61 @@ impl Bucket {
     }
 }
 
+/// A peer's typing allowance, `typing` bytes a second to sixteen
+/// seconds' worth: one for all it types, its calls (`pane.type`, refused
+/// past it) and its input streams (charged each chunk they carry, made
+/// to wait past it), so no way of typing escapes the rate.
+#[derive(Debug, Clone)]
+pub struct Typing(std::sync::Arc<std::sync::Mutex<Bucket>>);
+
+impl Typing {
+    fn new(typing: f64) -> Self {
+        Self(std::sync::Arc::new(std::sync::Mutex::new(Bucket::new(
+            typing,
+            typing * 16.0,
+        ))))
+    }
+
+    fn bucket(&self) -> std::sync::MutexGuard<'_, Bucket> {
+        self.0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// Takes `n` bytes at `now_ms` if they are there: whether they were.
+    fn take(&self, n: f64, now_ms: u64) -> bool {
+        self.bucket().take_n(n, now_ms)
+    }
+
+    /// Takes the rate and most of `new`, keeping what was spent.
+    fn retune(&self, new: &Self) {
+        let new = *new.bucket();
+        let mut bucket = self.bucket();
+        bucket.rate = new.rate;
+        bucket.burst = new.burst;
+        bucket.tokens = bucket.tokens.min(new.burst);
+    }
+
+    /// Charges `n` bytes carried at `now_ms`: how long to wait before
+    /// passing them on (none when the allowance holds them). They are
+    /// charged at once, so bytes waiting count against what comes next.
+    #[must_use]
+    pub fn charge(&self, n: usize, now_ms: u64) -> std::time::Duration {
+        let mut bucket = self.bucket();
+        #[expect(clippy::cast_precision_loss, reason = "a length")]
+        let n = n as f64;
+        #[expect(clippy::cast_precision_loss, reason = "milliseconds since the last")]
+        let since = now_ms.saturating_sub(bucket.at_ms) as f64 / 1000.0;
+        bucket.tokens = (bucket.tokens + since * bucket.rate).min(bucket.burst) - n;
+        bucket.at_ms = now_ms;
+        if bucket.tokens >= 0.0 {
+            std::time::Duration::ZERO
+        } else {
+            std::time::Duration::from_secs_f64(-bucket.tokens / bucket.rate)
+        }
+    }
+}
+
 /// An allowed peer, as the guard keeps it.
 #[derive(Debug, Clone)]
 struct Allowed {
@@ -83,8 +159,8 @@ struct Allowed {
     role: Option<Role>,
     bucket: Bucket,
     sessions: Option<Vec<String>>,
-    open: Option<Vec<String>>,
-    typing: Bucket,
+    open: Option<Vec<Allowance>>,
+    typing: Typing,
     /// The panes it opened.
     opened: HashSet<u64>,
     /// Admitted by a certificate: when it ends, in seconds.
@@ -129,8 +205,12 @@ impl Guard {
                         role: peer.role,
                         bucket: Bucket::new(peer.rate, peer.burst),
                         sessions: peer.sessions.clone(),
-                        open: peer.open.clone(),
-                        typing: Bucket::new(peer.typing, peer.typing * 16.0),
+                        open: peer.open.as_ref().map(|open| {
+                            open.iter()
+                                .filter_map(|line| Allowance::parse(line).ok())
+                                .collect()
+                        }),
+                        typing: Typing::new(peer.typing),
                         opened: HashSet::new(),
                         until: peer.until,
                     },
@@ -151,7 +231,10 @@ impl Guard {
         for (id, allowed) in &mut fresh.peers {
             if let Some(known) = self.peers.remove(id) {
                 allowed.opened = known.opened;
-                allowed.bucket = known.bucket;
+                // What it spent is kept; its allowance is the new config's.
+                allowed.bucket.spent(&known.bucket);
+                // The same allowance (its streams hold it), at the new rate.
+                known.typing.retune(&allowed.typing);
                 allowed.typing = known.typing;
             }
         }
@@ -181,12 +264,7 @@ impl Guard {
         if request.id.len() != 16 {
             return Err("a request's id is 16 bytes".to_owned());
         }
-        if request.at_ms + MOST_AGE < now_ms {
-            return Err("stale: made more than 30 s ago".to_owned());
-        }
-        if request.at_ms > now_ms + MOST_AGE {
-            return Err("made more than 30 s from now: check the clocks".to_owned());
-        }
+        fresh(request.at_ms, now_ms)?;
         if request.method.starts_with("mesh.") {
             return Err(format!(
                 "{}: a node does not act for another node",
@@ -210,7 +288,7 @@ impl Guard {
         self.seen.insert(key, request.at_ms);
         if now_ms.saturating_sub(self.pruned_ms) >= 1000 {
             // Older than this is refused as stale anyway.
-            self.seen.retain(|_, at| *at + MOST_AGE >= now_ms);
+            self.seen.retain(|_, at| fresh(*at, now_ms).is_ok());
             self.pruned_ms = now_ms;
         }
         let method = request.method.as_str();
@@ -228,7 +306,7 @@ impl Guard {
             role = narrowed(method, params, open, &allowed.opened)?;
         }
         let typed = role >= Role::Operator && TYPING.contains(&method);
-        if typed && !allowed.typing.take_n(typed_bytes(method, params), now_ms) {
+        if typed && !allowed.typing.take(typed_bytes(method, params), now_ms) {
             return Err("typing too fast: wait, or send less at once".to_owned());
         }
         Ok(Let {
@@ -252,6 +330,13 @@ impl Guard {
         }
     }
 
+    /// `peer`'s typing allowance: what its input streams charge, the
+    /// one its typed calls take from.
+    #[must_use]
+    pub fn typing(&self, peer: &PeerId) -> Option<Typing> {
+        self.peers.get(peer).map(|allowed| allowed.typing.clone())
+    }
+
     /// The name of `peer`, when it is allowed.
     #[must_use]
     pub fn name(&self, peer: &PeerId) -> Option<&str> {
@@ -259,19 +344,75 @@ impl Guard {
     }
 }
 
+/// A command line a narrowed operator may open a pane with: its words
+/// exactly as written (a program by name, not a path ending in it), and
+/// any further arguments only when the line ends in `*`. A program's
+/// arguments can make it run anything (`git -c core.pager=…`, `make
+/// -f`), so allowing them is said, never implied.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Allowance {
+    words: Vec<String>,
+    more: bool,
+}
+
+impl Allowance {
+    /// `line`'s words (split on whitespace), a last `*` allowing more.
+    pub fn parse(line: &str) -> Result<Self, String> {
+        let mut words: Vec<String> = line.split_whitespace().map(str::to_owned).collect();
+        let more = words.last().is_some_and(|word| word == "*");
+        if more {
+            words.pop();
+        }
+        if words.is_empty() || words.iter().any(|word| word == "*") {
+            return Err(format!(
+                "{line:?}: a command line, its program first, `*` only last"
+            ));
+        }
+        Ok(Self { words, more })
+    }
+
+    fn allows(&self, command: &[Value]) -> bool {
+        let given: Option<Vec<&str>> = command.iter().map(Value::as_str).collect();
+        given.is_some_and(|given| {
+            given.len() >= self.words.len()
+                && (self.more || given.len() == self.words.len())
+                && self.words.iter().zip(&given).all(|(word, arg)| word == arg)
+        })
+    }
+}
+
+impl std::fmt::Display for Allowance {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.words.join(" "))?;
+        if self.more {
+            f.write_str(" *")?;
+        }
+        Ok(())
+    }
+}
+
+/// The parameters a narrowed operator may give `pane.open` and
+/// `pane.popup`: any other (`cwd`, `env`, `gate`, one added later) is
+/// refused, so a new way to change what runs is closed until allowed.
+const NARROWED_OPEN: &[&str] = &["command", "kind", "hold", "name", "split", "beside", "size"];
+
 /// What a narrowed operator (`open`) may do with `method`: open a pane
-/// with a program named, act on a pane it opened (as an operator), any
-/// other method as a viewer; refused with why.
+/// with a command line allowed, act on a pane it opened (as an
+/// operator), any other method as a viewer; refused with why.
 fn narrowed(
     method: &str,
     params: &Value,
-    open: &[String],
+    open: &[Allowance],
     opened: &HashSet<u64>,
 ) -> Result<Role, String> {
     match method {
         "pane.open" | "pane.popup" => {
-            if params.get("env").is_some_and(|env| !env.is_null()) {
-                return Err(format!("{method}: this peer may not set env"));
+            if let Some((name, _)) = params.as_object().and_then(|given| {
+                given.iter().find(|(name, value)| {
+                    !value.is_null() && !NARROWED_OPEN.contains(&name.as_str())
+                })
+            }) {
+                return Err(format!("{method}: this peer may not give {name}"));
             }
             if params
                 .get("kind")
@@ -280,14 +421,16 @@ fn narrowed(
             {
                 return Err(format!("{method}: this peer opens terminals only"));
             }
-            // The program as written, not a path ending in its name.
-            match params["command"][0].as_str() {
-                Some(program) if open.iter().any(|allowed| allowed == program) => {
+            match params["command"].as_array() {
+                Some(command) if open.iter().any(|allowed| allowed.allows(command)) => {
                     Ok(Role::Operator)
                 }
                 _ => Err(format!(
                     "{method}: this peer may open only {}",
-                    open.join(", ")
+                    open.iter()
+                        .map(ToString::to_string)
+                        .collect::<Vec<_>>()
+                        .join(", ")
                 )),
             }
         }
@@ -385,6 +528,18 @@ mod tests {
                 .unwrap_err()
                 .contains("clocks")
         );
+        // A peer's number at either end is refused, never overflowed.
+        assert!(
+            check(&mut guard, &viewer, &request(5, u64::MAX), NOW)
+                .unwrap_err()
+                .contains("clocks")
+        );
+        assert!(
+            check(&mut guard, &viewer, &request(6, 0), NOW)
+                .unwrap_err()
+                .starts_with("stale")
+        );
+        assert_eq!(super::fresh(u64::MAX, u64::MAX), Ok(()));
         let mut short = request(4, NOW);
         short.id.truncate(8);
         assert!(check(&mut guard, &viewer, &short, NOW).is_err());
@@ -456,7 +611,7 @@ mod tests {
         let ci = Keypair::generate_ed25519().public().to_peer_id();
         let elsewhere = Keypair::generate_ed25519().public().to_peer_id();
         let config = Config::parse(&format!(
-            "[peer.ci]\nid = \"{ci}\"\nrole = \"operator\"\nopen = [\"make\", \"cargo\"]\ntyping = 10.0\n\
+            "[peer.ci]\nid = \"{ci}\"\nrole = \"operator\"\nopen = [\"make test\", \"cargo *\"]\ntyping = 10.0\n\
              [peer.other]\nid = \"{elsewhere}\"\nrole = \"operator\"\nsessions = [\"build\"]\n"
         ))
         .unwrap();
@@ -476,13 +631,30 @@ mod tests {
         )
         .unwrap();
         assert_eq!((open.role, open.typed), (Role::Operator, false));
+        // A line ending in `*` takes any arguments after its words.
+        assert!(
+            ask(
+                &mut guard,
+                &ci,
+                "pane.open",
+                json!({"command": ["cargo", "test", "-p", "x"], "name": "t", "hold": true}),
+            )
+            .is_ok()
+        );
         for refused in [
             json!({}),
+            // A line without `*` is the whole command: nothing less, no more.
+            json!({"command": ["make"]}),
+            json!({"command": ["make", "test", "-f", "/tmp/x.mk"]}),
+            json!({"command": ["make", "-f", "/tmp/x.mk"]}),
+            // Only the parameters allowed: none that changes what runs.
+            json!({"command": ["make", "test"], "cwd": "/tmp/x"}),
+            json!({"command": ["make", "test"], "gate": true}),
             json!({"command": ["sh", "-c", "make"]}),
             json!({"command": ["/tmp/x/make"]}),
             json!({"command": "make"}),
-            json!({"command": ["make"], "env": {"LD_PRELOAD": "/tmp/x.so"}}),
-            json!({"command": ["make"], "kind": "feed"}),
+            json!({"command": ["make", "test"], "env": {"LD_PRELOAD": "/tmp/x.so"}}),
+            json!({"command": ["make", "test"], "kind": "feed"}),
         ] {
             assert!(
                 ask(&mut guard, &ci, "pane.open", refused.clone()).is_err(),
@@ -607,5 +779,68 @@ mod tests {
             check(&mut guard, &operator, &request(2, NOW), NOW).unwrap_err(),
             "not allowed"
         );
+    }
+
+    #[test]
+    fn a_reload_keeps_what_was_spent_and_takes_the_new_allowance() {
+        let (mut guard, viewer, _) = guard();
+        // Its burst of 3 spent.
+        for n in 0..3 {
+            check(&mut guard, &viewer, &request(n, NOW), NOW).unwrap();
+        }
+        assert!(check(&mut guard, &viewer, &request(3, NOW), NOW).is_err());
+        // A reload does not refill it...
+        let config = Config::parse(&format!(
+            "[peer.dash]\nid = \"{viewer}\"\nrate = 100.0\nburst = 50.0\n"
+        ))
+        .unwrap();
+        guard.reload(&config);
+        assert!(check(&mut guard, &viewer, &request(4, NOW), NOW).is_err());
+        // ...but it refills at the new rate (100 a second: 10 in 100 ms).
+        let later = NOW + 100;
+        let through = (10..40u8)
+            .filter(|&n| check(&mut guard, &viewer, &request(n, later), later).is_ok())
+            .count();
+        assert_eq!(through, 10);
+        // A lower burst holds what was saved to it at once.
+        let config = Config::parse(&format!(
+            "[peer.dash]\nid = \"{viewer}\"\nrate = 1.0\nburst = 1.0\n"
+        ))
+        .unwrap();
+        let much_later = NOW + 60_000;
+        guard.reload(&config);
+        let through = (50..60u8)
+            .filter(|&n| check(&mut guard, &viewer, &request(n, much_later), much_later).is_ok())
+            .count();
+        assert_eq!(through, 1);
+    }
+
+    #[test]
+    fn what_a_stream_pipes_and_what_a_call_types_share_one_allowance() {
+        // 10 bytes a second, 160 at most.
+        let typing = Typing::new(10.0);
+        assert_eq!(typing.charge(160, NOW), std::time::Duration::ZERO);
+        // Spent by the stream: a typed call is refused...
+        assert!(!typing.take(1.0, NOW));
+        // ...and more piped waits for its bytes, a second for ten.
+        assert_eq!(typing.charge(10, NOW), std::time::Duration::from_secs(1));
+        // Retuned by a reload: what was spent kept, the new rate used.
+        typing.retune(&Typing::new(100.0));
+        assert_eq!(typing.charge(0, NOW + 1000), std::time::Duration::ZERO);
+        assert!(typing.take(90.0, NOW + 1000));
+    }
+
+    #[test]
+    fn an_allowance_is_a_command_line_and_star_only_last() {
+        assert!(Allowance::parse("make test").is_ok());
+        assert!(Allowance::parse("cargo *").is_ok());
+        for bad in ["", "  ", "*", "make * test"] {
+            assert!(Allowance::parse(bad).is_err(), "{bad:?}");
+        }
+        let id = Keypair::generate_ed25519().public().to_peer_id();
+        let config =
+            |open: &str| Config::parse(&format!("[peer.x]\nid = \"{id}\"\nopen = [{open}]\n"));
+        assert!(config("\"make *\"").is_ok());
+        assert!(config("\"*\"").unwrap_err().contains("open"));
     }
 }

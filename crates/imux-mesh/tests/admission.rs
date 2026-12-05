@@ -2,6 +2,10 @@
 //! no peers lets in those whose chain checks out up to its root, with
 //! what their certificates grant, and closes on the rest: a chain for
 //! another key, an expired one, one for other nodes' tags, none at all.
+#![allow(
+    clippy::disallowed_methods,
+    reason = "tests and examples write as they like"
+)]
 #![expect(
     clippy::unwrap_used,
     clippy::too_many_lines,

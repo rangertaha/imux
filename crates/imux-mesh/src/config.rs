@@ -94,7 +94,7 @@ impl CaFile {
         };
         let chain = match &self.chain {
             Some(path) => {
-                let path = expand(path);
+                let path = expand(path)?;
                 let text = std::fs::read_to_string(&path)
                     .map_err(|err| format!("ca.chain {}: {err}", path.display()))?;
                 crate::cert::chain_from_text(&text)?
@@ -110,7 +110,7 @@ impl CaFile {
             wait: std::time::Duration::from_secs(self.wait.max(1)),
             revocations: match &self.revocations {
                 Some(path) => {
-                    let path = expand(path);
+                    let path = expand(path)?;
                     Some(
                         std::fs::read_to_string(&path)
                             .map_err(|err| format!("ca.revocations {}: {err}", path.display()))?,
@@ -234,7 +234,7 @@ impl Peer {
 /// The private network key at `path`, for a node listening on `listen`
 /// (QUIC refused: it cannot carry the key).
 fn pnet_key(path: &str, listen: &[Multiaddr]) -> Result<PreSharedKey, String> {
-    let path = expand(path);
+    let path = expand(path)?;
     let text =
         std::fs::read_to_string(&path).map_err(|err| format!("pnet {}: {err}", path.display()))?;
     let key: PreSharedKey = text
@@ -251,9 +251,9 @@ fn pnet_key(path: &str, listen: &[Multiaddr]) -> Result<PreSharedKey, String> {
     Ok(key)
 }
 
-/// `path`, `~/` expanded.
-fn expand(path: &str) -> PathBuf {
-    imux_kernel::dirs::expand_home(path)
+/// `path`, `~/` expanded: an error when there is no home folder.
+fn expand(path: &str) -> Result<PathBuf, String> {
+    imux_kernel::dirs::expand_home(path).ok_or_else(|| format!("{path}: no home folder"))
 }
 
 /// A new private network key, in the swarm.key form other libp2p nodes
@@ -336,10 +336,9 @@ impl Config {
                     "peer.{name}: rate and typing must be above 0, burst at least 1"
                 ));
             }
-            if let Some(open) = &peer.open
-                && open.iter().any(|program| program.trim().is_empty())
-            {
-                return Err(format!("peer.{name}: open names programs"));
+            for line in peer.open.iter().flatten() {
+                crate::guard::Allowance::parse(line)
+                    .map_err(|e| format!("peer.{name}: open: {e}"))?;
             }
             if let Some(bad) = peer
                 .channels
@@ -466,9 +465,6 @@ pub fn key_of_kind(path: &Path, ecdsa: bool) -> Result<Keypair, String> {
             let bytes = key
                 .to_protobuf_encoding()
                 .map_err(|err| format!("{shown}: {err}"))?;
-            if let Some(dir) = path.parent() {
-                std::fs::create_dir_all(dir).map_err(|err| format!("{}: {err}", dir.display()))?;
-            }
             write_private(path, &bytes).map_err(|err| format!("{shown}: {err}"))?;
             Ok(key)
         }
@@ -505,11 +501,7 @@ fn refuse_open(_: &Path) -> Result<(), String> {
 /// Writes a new file only its owner may read.
 pub(crate) fn write_private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     use std::io::Write as _;
-    let mut options = std::fs::OpenOptions::new();
-    options.write(true).create_new(true);
-    #[cfg(unix)]
-    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
-    options.open(path)?.write_all(bytes)
+    imux_kernel::dirs::private_file(path, imux_kernel::dirs::Private::New)?.write_all(bytes)
 }
 
 #[cfg(test)]

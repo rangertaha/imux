@@ -54,6 +54,10 @@
 //! - [`toast`]: short notices coming and going in a corner, by level.
 //! - [`tree`]: nodes in levels, opened and closed, children read as they
 //!   open.
+#![cfg_attr(
+    test,
+    allow(clippy::disallowed_methods, reason = "tests write as they like")
+)]
 
 pub mod auth;
 pub mod chart;

@@ -7,6 +7,10 @@
 //! `gg` / `G`, `r`. The tasks: `j` / `k`, `x` cancels, `c` clears the
 //! finished; the bar counts those running. `$mod+hjkl` between panes;
 //! `:q` quits.
+#![allow(
+    clippy::disallowed_methods,
+    reason = "tests and examples write as they like"
+)]
 
 #[path = "support/mod.rs"]
 mod support;

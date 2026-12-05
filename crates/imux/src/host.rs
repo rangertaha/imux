@@ -16,7 +16,7 @@ use crate::proto::Control;
 
 /// How many messages a service in another process may fall behind
 /// before it is let go: it never slows the session.
-pub(crate) const BACKLOG: usize = 1024;
+pub(crate) use imux_kernel::BACKLOG;
 
 /// A service in another process: its messages go to the thread writing
 /// its connection.
@@ -30,6 +30,10 @@ impl Link for Remote {
     fn send_shared(&mut self, message: &Arc<FromKernel>) -> bool {
         self.0.try_send(Arc::clone(message)).is_ok()
     }
+
+    fn send_owned(&mut self, message: FromKernel) -> bool {
+        self.0.try_send(Arc::new(message)).is_ok()
+    }
 }
 
 /// How the session was at the last look: what the events are found from.
@@ -39,6 +43,8 @@ pub(crate) struct Seen {
     panes: BTreeMap<u32, String>,
     /// The pane focused in each view, by the view's name.
     focused: BTreeMap<String, u32>,
+    /// The session's retitle count when the titles were last compared.
+    retitled: u64,
 }
 
 /// What a pane is, for the events.
@@ -51,10 +57,14 @@ pub(crate) struct Now {
 impl Seen {
     /// Publishes what changed since the last look: the panes `now`, the
     /// one `focused` in view `view`. Nothing is compared when no one
-    /// listens.
+    /// listens, and the panes only when one opened or closed (`panes`,
+    /// their numbers in order, asked only when someone listens) or a
+    /// program retitled one (`retitled`, the count read before the
+    /// titles): an idle turn reads no title.
     pub(crate) fn observe(
         &mut self,
         kernel: &mut Kernel,
+        (panes, retitled): (impl FnOnce() -> Vec<u32>, u64),
         now: impl FnOnce() -> Vec<Now>,
         (view, focused): (&str, Option<u32>),
     ) {
@@ -63,9 +73,29 @@ impl Seen {
             && !kernel.heard("pane.title")
             && !kernel.heard("pane.focused")
         {
+            // Nothing kept from before: the next listener hears every
+            // pane opened, never one closed it was not told of.
+            *self = Self::default();
             return;
         }
-        let now = now();
+        if retitled != self.retitled || !self.panes.keys().eq(panes().iter()) {
+            self.retitled = retitled;
+            self.compare(kernel, now());
+        }
+        if let Some(pane) = focused
+            && self.focused.get(view) != Some(&pane)
+        {
+            kernel.publish(
+                "pane.focused",
+                json!({ "pane": pane, "title": self.panes.get(&pane), "view": view }),
+            );
+            self.focused.insert(view.to_owned(), pane);
+        }
+    }
+
+    /// Publishes the panes opened, retitled and closed since the last
+    /// look, `now` the panes as they are.
+    fn compare(&mut self, kernel: &mut Kernel, now: Vec<Now>) {
         let mut panes = BTreeMap::new();
         for pane in now {
             match self.panes.get(&pane.pane) {
@@ -84,15 +114,6 @@ impl Seen {
         for gone in self.panes.keys().filter(|pane| !panes.contains_key(pane)) {
             kernel.publish("pane.closed", json!({ "pane": gone }));
         }
-        if let Some(pane) = focused
-            && self.focused.get(view) != Some(&pane)
-        {
-            kernel.publish(
-                "pane.focused",
-                json!({ "pane": pane, "title": panes.get(&pane), "view": view }),
-            );
-            self.focused.insert(view.to_owned(), pane);
-        }
         self.panes = panes;
     }
 }
@@ -103,64 +124,45 @@ pub(crate) use imux_kernel::params::pane as pane_number;
 /// The host's method `method` as the control request it comes to, with
 /// `params`: none for a method the host does not have.
 pub(crate) fn control_of(method: &str, params: &Value) -> Result<Control, String> {
+    use imux_kernel::params;
     let pane = || pane_number(params.get("pane"));
-    let text = |key: &str| params[key].as_str().map(str::to_owned);
-    let words = |key: &str| -> Vec<String> {
-        params[key]
-            .as_array()
-            .map(|words| {
-                words
-                    .iter()
-                    .filter_map(|word| word.as_str().map(str::to_owned))
-                    .collect()
-            })
-            .unwrap_or_default()
-    };
-    let needs =
-        |what: Option<String>, key: &str| what.ok_or_else(|| format!("{method} needs \"{key}\""));
+    let text = |key: &str| params::text(params, key);
+    let words = |key: &str| params::words(params, key);
+    let flag = |key: &str| params::flag(params, key);
+    let needs = |key: &str| text(key)?.ok_or_else(|| format!("{method} needs \"{key}\""));
     let needs_pane = || pane()?.ok_or_else(|| format!("{method} needs \"pane\""));
     Ok(match method {
         "pane.list" => Control::Panes,
         "pane.read" => Control::Read {
             pane: pane()?,
-            scrollback: params["scrollback"]
-                .as_u64()
-                .and_then(|n| usize::try_from(n).ok())
-                .unwrap_or(0),
+            scrollback: params::count(params, "scrollback")?.map_or(Ok(0), |n| {
+                usize::try_from(n).map_err(|_| "\"scrollback\": too many".to_owned())
+            })?,
         },
         "pane.type" => Control::Type {
             pane: pane()?,
-            text: needs(text("text"), "text")?,
+            text: needs("text")?,
         },
         "pane.keys" => Control::Keys {
             pane: pane()?,
-            keys: words("keys"),
+            keys: words("keys")?,
         },
         "pane.open" => Control::Open {
-            command: words("command"),
-            cwd: text("cwd"),
-            env: params["env"]
-                .as_object()
-                .map(|env| {
-                    env.iter()
-                        .filter_map(|(key, value)| {
-                            value.as_str().map(|value| (key.clone(), value.to_owned()))
-                        })
-                        .collect()
-                })
-                .unwrap_or_default(),
-            hold: params["hold"].as_bool().unwrap_or(false),
+            command: words("command")?,
+            cwd: text("cwd")?,
+            env: params::names(params, "env")?.into_iter().collect(),
+            hold: flag("hold")?,
             beside: pane_number(params.get("beside"))?,
-            name: text("name"),
-            split: params["split"].as_bool().unwrap_or(false),
-            gate: params["gate"].as_bool().unwrap_or(false),
-            no_echo: params["no_echo"].as_bool().unwrap_or(false),
-            size: crate::term::size_of(params.get("size")),
-            kind: text("kind"),
+            name: text("name")?,
+            split: flag("split")?,
+            gate: flag("gate")?,
+            no_echo: flag("no_echo")?,
+            size: params::given(params, "size", crate::term::SIZE, crate::term::size_of)?,
+            kind: text("kind")?,
         },
         "pane.popup" => Control::Popup {
-            command: words("command"),
-            cwd: text("cwd"),
+            command: words("command")?,
+            cwd: text("cwd")?,
         },
         "pane.focus" => Control::Focus {
             pane: needs_pane()?,
@@ -170,11 +172,11 @@ pub(crate) fn control_of(method: &str, params: &Value) -> Result<Control, String
         },
         "pane.run" => Control::Pane {
             pane: pane()?,
-            line: needs(text("line"), "line")?,
+            line: needs("line")?,
         },
         "pane.streams" => Control::Streams { pane: pane()? },
-        "command.run" => Control::Command(needs(text("line"), "line")?),
-        "session.rename" => Control::Rename(needs(text("name"), "name")?),
+        "command.run" => Control::Command(needs("line")?),
+        "session.rename" => Control::Rename(needs("name")?),
         "session.reload" => Control::Reload,
         "kernel.services" => Control::Services,
         "session.metrics" => Control::Metrics,
@@ -241,21 +243,40 @@ mod tests {
         let mut kernel = Kernel::new("s");
         let mut seen = Seen::default();
         // No one listens: the panes are not even looked at.
-        seen.observe(&mut kernel, || unreachable!("not asked"), ("v", Some(1)));
+        seen.observe(
+            &mut kernel,
+            (|| vec![1], 0),
+            || unreachable!("not asked"),
+            ("v", Some(1)),
+        );
         let heard = Arc::new(Mutex::new(Vec::new()));
         let made = Arc::clone(&heard);
         kernel.add_local(Box::new(move || Box::new(Listener(Arc::clone(&made)))));
         seen.observe(
             &mut kernel,
+            (|| vec![1, 2], 0),
             || vec![pane(1, "sh"), pane(2, "vim")],
+            ("v", Some(1)),
+        );
+        // Nothing opened, closed or retitled: no title is read.
+        seen.observe(
+            &mut kernel,
+            (|| vec![1, 2], 0),
+            || unreachable!("not asked"),
             ("v", Some(1)),
         );
         seen.observe(
             &mut kernel,
+            (|| vec![1, 2], 1),
             || vec![pane(1, "make"), pane(2, "vim")],
             ("v", Some(2)),
         );
-        seen.observe(&mut kernel, || vec![pane(2, "vim")], ("v", Some(2)));
+        seen.observe(
+            &mut kernel,
+            (|| vec![2], 1),
+            || vec![pane(2, "vim")],
+            ("v", Some(2)),
+        );
         let heard = heard.lock().map(|heard| heard.clone()).unwrap_or_default();
         assert_eq!(
             heard,

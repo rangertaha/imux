@@ -1,5 +1,9 @@
 //! End to end: the store in a session, keeping its events and a pane's
 //! output (what it showed before the watch too), searched.
+#![allow(
+    clippy::disallowed_methods,
+    reason = "tests and examples write as they like"
+)]
 #![cfg(unix)]
 #![expect(clippy::unwrap_used, reason = "tests")]
 

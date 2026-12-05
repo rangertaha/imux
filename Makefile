@@ -21,11 +21,15 @@ PROGRAMS := imux imux-dag imux-agents imux-fleet imux-store imux-search imux-mes
 ##@ General
 
 help: ## Show this help
-	@awk 'BEGIN { FS = ":.*##"; printf "Usage: make \033[36m<target>\033[0m [VAR=value]\n" } \
+	@awk 'BEGIN { FS = ":.*##"; \
+		printf "Usage: make \033[36m<target>\033[0m [VAR=value]\n" } \
 		/^##@/ { printf "\n\033[1m%s\033[0m\n", substr($$0, 5) } \
-		/^[a-zA-Z0-9_-]+:.*?##/ { printf "  \033[36m%-12s\033[0m %s\n", $$1, $$2 }' $(MAKEFILE_LIST)
+		/^[a-zA-Z0-9_-]+:.*?##/ { \
+			printf "  \033[36m%-12s\033[0m %s\n", $$1, $$2 }' \
+		$(MAKEFILE_LIST)
 	@printf "\n\033[1mVariables\033[0m\n"
-	@printf "  PREFIX=%s  SESSION=%s  ARGS=%s\n" "$(PREFIX)" "$(SESSION)" "$(ARGS)"
+	@printf "  PREFIX=%s  SESSION=%s  ARGS=%s\n" \
+		"$(PREFIX)" "$(SESSION)" "$(ARGS)"
 
 ##@ Build
 
@@ -49,7 +53,7 @@ doc: ## Build the API docs and open them
 
 ##@ Run
 
-run: build ## Start session SESSION from a debug build (ARGS: extra flags, e.g. ARGS=--fresh)
+run: build ## Start session SESSION from a debug build (ARGS=--fresh, ...)
 	$(CARGO) run -q -p imux -- new -s $(SESSION) $(ARGS)
 
 attach: build ## Attach to the running session SESSION
@@ -60,8 +64,9 @@ ls: build ## List live and saved sessions
 
 ##@ Quality
 
-test: ## Run every workspace test
+test: ## Run every workspace test, and the vendored crates' own
 	$(CARGO) test --workspace
+	$(CARGO) test --manifest-path vendor/vt100/Cargo.toml --target-dir target/vendor
 
 test-imux: ## Run the imux crate's tests only
 	$(CARGO) test -p imux
@@ -78,7 +83,14 @@ fmt-check: ## Check formatting without changing files
 deny: ## Audit dependencies with cargo-deny (needs cargo-deny installed)
 	$(CARGO) deny check
 
-check: fmt-check clippy test ## Everything CI should run: fmt-check, clippy, test
+check: fmt-check help-check clippy test ## What CI runs: all four
+
+help-check: ## Fail on a help line over 80 (`make help` or its source)
+	@$(MAKE) --no-print-directory help | sed 's/\x1b\[[0-9;]*m//g' \
+		| awk 'length($$0) > 80 { print "make help: " $$0; bad = 1 } \
+			END { exit bad }'
+	@awk '/##/ && length($$0) > 80 { print FILENAME ":" FNR ": over 80"; \
+		bad = 1 } END { exit bad }' $(MAKEFILE_LIST)
 
 bench: release ## Throughput and load benchmarks (needs python3 and tmux)
 	python3 bench/throughput.py $(abspath $(BIN))
@@ -92,7 +104,7 @@ shots: ## Take the docs' screenshots again, docs/img/*.svg (needs tmux)
 	$(CARGO) build -p imux -p imux-dag
 	python3 docs/shots/shoot.py target/debug
 
-perf-gate: ## Performance gates CI runs: idle CPU, a flood, draw and key-to-frame times, memory
+perf-gate: ## CI's performance gates: idle CPU, flood, draw, key-to-frame, RSS
 	$(CARGO) build --release -p imux
 	python3 bench/gate.py $(abspath $(BIN))
 
@@ -100,7 +112,7 @@ perf-gate: ## Performance gates CI runs: idle CPU, a flood, draw and key-to-fram
 
 NODES ?= 3
 
-cluster: ## A cluster of NODES containers (default 3), each an imux mesh node joined over QUIC to session `cluster` here
+cluster: ## NODES containers (default 3), mesh nodes of session `cluster`
 	examples/cluster/cluster.sh up $(NODES)
 
 cluster-test: ## Channels both ways and commands across the running cluster
@@ -116,7 +128,7 @@ install: release ## Install every program to BINDIR (default ~/.local/bin)
 		install -Dm755 target/release/$$program $(BINDIR)/$$program && echo "installed $(BINDIR)/$$program"; \
 	done
 
-systemd: install ## Install the systemd user unit; then: systemctl --user enable --now imux@$(SESSION)
+systemd: install ## Install the systemd user unit (then enable imux@SESSION)
 	install -Dm644 contrib/systemd/imux@.service $(or $(XDG_CONFIG_HOME),$(HOME)/.config)/systemd/user/imux@.service
 	systemctl --user daemon-reload
 	@echo "systemctl --user enable --now imux@$(SESSION)   # then: imux attach -t $(SESSION)"
@@ -124,7 +136,7 @@ systemd: install ## Install the systemd user unit; then: systemctl --user enable
 uninstall: ## Remove every program from BINDIR
 	rm -f $(addprefix $(BINDIR)/,$(PROGRAMS))
 
-examples: ## Copy the example Rune scripts to ~/.config/imux (keeps existing files)
+examples: ## Copy the example Rune scripts to ~/.config/imux (no overwrite)
 	mkdir -p $(CONFIG)/plugins
 	cp -n examples/rune/init.rn $(CONFIG)/ || true
 	cp -n examples/rune/plugins/*.rn $(CONFIG)/plugins/ || true

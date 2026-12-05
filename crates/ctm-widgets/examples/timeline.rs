@@ -6,6 +6,10 @@
 //! `j` / `k` scroll, `Tab` / `Shift+Tab` go card to card, `Enter` into a
 //! card's rows and `Esc` out, `+` / `-` zoom, `q` quits. Until ctm-app's
 //! runner lands, it drives the terminal itself with ratatui.
+#![allow(
+    clippy::disallowed_methods,
+    reason = "tests and examples write as they like"
+)]
 
 use std::time::Duration;
 

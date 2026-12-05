@@ -5,6 +5,10 @@
 //! the container (its outline goes round all its panes). `:borders all`
 //! brings back every pane's lines, `:borders focus` the outline. `:q`
 //! quits.
+#![allow(
+    clippy::disallowed_methods,
+    reason = "tests and examples write as they like"
+)]
 
 #[path = "support/mod.rs"]
 mod support;

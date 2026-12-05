@@ -164,6 +164,10 @@ pub(crate) fn set_autostart(folder: &Path, name: &str, on: bool) -> Result<(), S
     let mut text = lines.join("\n");
     text.push('\n');
     Manifest::read(name, &text)?;
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the person's own config file, rewritten in place: its mode is theirs"
+    )]
     std::fs::write(&path, text).map_err(|err| format!("{}: {err}", path.display()))
 }
 

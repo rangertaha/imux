@@ -1,5 +1,9 @@
 //! End to end: a real session in a folder of its own, driven only through
 //! the `imux` command line, as a person's scripts or an extension would.
+#![allow(
+    clippy::disallowed_methods,
+    reason = "tests and examples write as they like"
+)]
 #![cfg(unix)]
 #![expect(clippy::unwrap_used, reason = "tests")]
 
@@ -481,6 +485,14 @@ fn views_a_hidden_pane_runs_on_and_comes_back() {
     let views = session.imux(&["views", "-t", "views"]);
     let views = String::from_utf8_lossy(&views.stdout);
     assert!(views.contains("0 attached"), "{views}");
+    // An answer to an ask no one made follows no one.
+    let answered = session.imux(&["cmd", "-t", "views", "view", "answer", "1", "yes"]);
+    let said = format!(
+        "{}{}",
+        String::from_utf8_lossy(&answered.stdout),
+        String::from_utf8_lossy(&answered.stderr)
+    );
+    assert!(said.contains("asks nothing"), "{said}");
 }
 
 #[test]
@@ -754,4 +766,60 @@ fn a_channel_carries_its_topics_both_ways_and_never_echoes() {
     );
     drop(input);
     let _ = channel.wait();
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_server_whose_binary_was_replaced_still_opens_wrapped_panes() {
+    // A session run from a copy of imux, the copy then taken away, as a
+    // rebuild or an upgrade does to a server running for days.
+    let dir = std::env::temp_dir().join(format!("imux-e2e-{}-replaced", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("config/imux")).unwrap();
+    std::fs::create_dir_all(dir.join("bin")).unwrap();
+    let copy = dir.join("bin/imux");
+    std::fs::copy(env!("CARGO_BIN_EXE_imux"), &copy).unwrap();
+    let session = Session {
+        name: "replaced".to_owned(),
+        dir,
+    };
+    // Started by the copy: the server runs the copy's binary. Just
+    // written, it may be "busy" a moment: another test's fork can hold
+    // its write handle until that child runs its own program.
+    let since = Instant::now();
+    let started = loop {
+        let tried = Command::new(&copy)
+            .args(["new", "-s", "replaced", "-d"])
+            .env("IMUX_DIR", session.dir.join("run"))
+            .env("XDG_STATE_HOME", session.dir.join("state"))
+            .env("XDG_CONFIG_HOME", session.dir.join("config"))
+            .env_remove("IMUX")
+            .env_remove("IMUX_SESSION")
+            .output();
+        match tried {
+            Err(err)
+                if err.kind() == std::io::ErrorKind::ExecutableFileBusy
+                    && since.elapsed() < Duration::from_secs(5) =>
+            {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            tried => break tried.unwrap(),
+        }
+    };
+    assert!(started.status.success(), "{started:?}");
+    std::fs::remove_file(&copy).unwrap();
+    // A split pane starts through imux's own wrapper (task-wrap): run by
+    // the server's own binary, gone from its path.
+    let opened = session.call(
+        "pane.open",
+        r#"{"command":["sh","-c","echo wrapped-$((6*7))"],"split":true,"hold":true}"#,
+    );
+    let pane = opened["pane"].as_u64().unwrap();
+    wait_for("the wrapped program's output", || {
+        let shown = session.call("pane.read", &format!(r#"{{"pane":{pane}}}"#));
+        shown["text"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("wrapped-42")
+    });
 }

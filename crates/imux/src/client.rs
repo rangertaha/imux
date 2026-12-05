@@ -409,37 +409,20 @@ pub(crate) fn channel(socket: &Path, topics: &[String]) -> Result<(), String> {
 /// Sends what stdin reads to `stream` as it arrives, until either ends.
 fn copy_in(stream: &mut impl Write) {
     let mut input = io::stdin().lock();
-    let mut buf = vec![0; 16 * 1024];
-    loop {
-        match io::Read::read(&mut input, &mut buf) {
-            Ok(0) | Err(_) => break,
-            Ok(n) => {
-                if stream
-                    .write_all(&buf[..n])
-                    .and_then(|()| stream.flush())
-                    .is_err()
-                {
-                    break;
-                }
-            }
-        }
-    }
+    let _ = imux_kernel::read::each_chunk(&mut input, 16 * 1024, |chunk| {
+        stream
+            .write_all(chunk)
+            .and_then(|()| stream.flush())
+            .is_ok()
+    });
 }
 
 /// Writes what `stream` sends to stdout as it arrives, until it ends.
 fn pass_through(stream: &mut impl io::Read) {
     let mut out = io::stdout().lock();
-    let mut buf = vec![0; 16 * 1024];
-    loop {
-        match stream.read(&mut buf) {
-            Ok(0) | Err(_) => break,
-            Ok(n) => {
-                if out.write_all(&buf[..n]).and_then(|()| out.flush()).is_err() {
-                    break;
-                }
-            }
-        }
-    }
+    let _ = imux_kernel::read::each_chunk(stream, 16 * 1024, |chunk| {
+        out.write_all(chunk).and_then(|()| out.flush()).is_ok()
+    });
 }
 
 /// Asks the session at `socket` to end.

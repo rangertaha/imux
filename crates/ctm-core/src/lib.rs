@@ -40,6 +40,10 @@
 //! ```
 //!
 //! [`Component`]: https://docs.rs/ctm
+#![cfg_attr(
+    test,
+    allow(clippy::disallowed_methods, reason = "tests write as they like")
+)]
 
 pub mod command;
 pub mod config;

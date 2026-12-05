@@ -41,15 +41,66 @@ const TERMINAL: &str = "terminal";
 const SCROLL: &str = "scroll";
 
 /// A size as `[rows, columns]`, each 1 to 1000.
-pub(crate) fn size_of(value: Option<&serde_json::Value>) -> Option<(u16, u16)> {
-    let pair = value?.as_array()?;
-    let part = |at: usize| {
-        pair.get(at)?
-            .as_u64()
-            .and_then(|n| u16::try_from(n).ok())
-            .filter(|n| (1..=1000).contains(n))
-    };
-    Some((part(0)?, part(1)?))
+pub(crate) const SIZE: &str = "[rows, columns], each 1 to 1000";
+
+/// A terminal's size, rows by columns, each 1 to 1000: built only by
+/// checking, from the wire (any request), a call's parameters or a saved
+/// layout alike, so no pane is spawned at a size of nought (which
+/// underflowed) or past what a screen can be.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(try_from = "(u16, u16)", into = "(u16, u16)")]
+pub(crate) struct PaneSize {
+    rows: std::num::NonZeroU16,
+    cols: std::num::NonZeroU16,
+}
+
+impl PaneSize {
+    /// Its rows.
+    pub(crate) const fn rows(self) -> std::num::NonZeroU16 {
+        self.rows
+    }
+
+    /// Its columns.
+    pub(crate) const fn cols(self) -> std::num::NonZeroU16 {
+        self.cols
+    }
+}
+
+impl Default for PaneSize {
+    /// 24 rows by 80 columns: a terminal's size before anything says.
+    fn default() -> Self {
+        Self {
+            rows: std::num::NonZeroU16::new(24).unwrap_or(std::num::NonZeroU16::MIN),
+            cols: std::num::NonZeroU16::new(80).unwrap_or(std::num::NonZeroU16::MIN),
+        }
+    }
+}
+
+impl TryFrom<(u16, u16)> for PaneSize {
+    type Error = String;
+
+    fn try_from((rows, cols): (u16, u16)) -> Result<Self, String> {
+        let part = |n: u16| {
+            std::num::NonZeroU16::new(n)
+                .filter(|n| n.get() <= 1000)
+                .ok_or_else(|| format!("a size is {SIZE}, not [{rows}, {cols}]"))
+        };
+        Ok(Self {
+            rows: part(rows)?,
+            cols: part(cols)?,
+        })
+    }
+}
+
+impl From<PaneSize> for (u16, u16) {
+    fn from(size: PaneSize) -> Self {
+        (size.rows.get(), size.cols.get())
+    }
+}
+
+/// The size `value` holds, as [`SIZE`] says, if it is one.
+pub(crate) fn size_of(value: &serde_json::Value) -> Option<PaneSize> {
+    serde_json::from_value(value.clone()).ok()
 }
 
 /// What a terminal pane runs, and where: kept with the layout.
@@ -81,7 +132,7 @@ pub(crate) struct Spawn {
     pub(crate) no_echo: bool,
     /// Its terminal's size until it is first drawn (rows, columns): what
     /// it keeps in a session no client shows (a remote one's `run --tty`).
-    pub(crate) size: Option<(u16, u16)>,
+    pub(crate) size: Option<PaneSize>,
 }
 
 impl Spawn {
@@ -138,7 +189,7 @@ impl Spawn {
             split: flag("split"),
             gate: flag("gate"),
             no_echo: flag("no_echo"),
-            size: size_of(saved.get("size")),
+            size: saved.get("size").and_then(size_of),
         }
     }
 
@@ -174,7 +225,8 @@ impl Spawn {
         if self.no_echo {
             saved.insert("no_echo".to_owned(), true.into());
         }
-        if let Some((rows, cols)) = self.size {
+        if let Some(size) = self.size {
+            let (rows, cols): (u16, u16) = size.into();
             saved.insert("size".to_owned(), serde_json::json!([rows, cols]));
         }
         saved.into()
@@ -198,8 +250,9 @@ impl Spawn {
 struct Events {
     /// The title the program set (OSC 0 or 2).
     title: Option<String>,
-    /// The bell rang since the pane was last seen.
-    bell: bool,
+    /// The title changed since the reader last looked: told as it
+    /// happens, not found by keeping a copy to compare each read.
+    titled: bool,
     /// How many times it rang.
     bells: u64,
     /// Bytes owed to the program: answers to its queries.
@@ -208,12 +261,15 @@ struct Events {
 
 impl vt100::Callbacks for Events {
     fn audible_bell(&mut self, _: &mut vt100::Screen) {
-        self.bell = true;
         self.bells += 1;
     }
 
     fn set_window_title(&mut self, _: &mut vt100::Screen, title: &[u8]) {
-        self.title = Some(String::from_utf8_lossy(title).into_owned());
+        let title = String::from_utf8_lossy(title);
+        if self.title.as_deref() != Some(&*title) {
+            self.title = Some(title.into_owned());
+            self.titled = true;
+        }
     }
 
     fn unhandled_csi(
@@ -260,6 +316,12 @@ struct Shared {
     code: Mutex<Option<u32>>,
     /// A held pane was closed by a key after its program ended.
     closed: AtomicBool,
+    /// The title the program last set, kept apart from the screen so
+    /// that reading it never waits on the parser.
+    title: Mutex<Option<String>>,
+    /// The bell rang since the pane was last seen focused: kept apart
+    /// from the screen too, read by every frame's badge.
+    bell: AtomicBool,
 }
 
 impl Shared {
@@ -272,10 +334,13 @@ impl Shared {
 /// answers and its `input` stream all write here.
 type Writer = crate::streams::Writer;
 
-fn write_all(writer: &Writer, bytes: &[u8]) {
+/// Writes `bytes` to the program's input: whether it took them, for
+/// each caller to decide what a refusal means (a program not reading,
+/// one gone), never dropped unseen.
+fn write_all(writer: &Writer, bytes: &[u8]) -> std::io::Result<()> {
     let mut writer = writer.lock().unwrap_or_else(PoisonError::into_inner);
-    let _ = writer.write_all(bytes);
-    let _ = writer.flush();
+    writer.write_all(bytes)?;
+    writer.flush()
 }
 
 /// A terminal pane.
@@ -296,6 +361,9 @@ pub(crate) struct Terminal {
     scrolling: bool,
     /// How many lines back SCROLL mode reads.
     offset: usize,
+    /// The screen's count of rows scrolled up, when last looked at:
+    /// how far output has moved the lines since.
+    scrolled: u64,
     /// Copy mode's cursor, selection and search.
     copy: Copy,
     /// The program's directory as last asked, and when: asked at most
@@ -332,11 +400,11 @@ impl Terminal {
     /// Starts `spawn` in a new pseudo-terminal, `shell`'s environment
     /// added; its output wakes `shell`'s loop as it arrives.
     pub(crate) fn spawn(spawn: Spawn, shell: &Arc<Shell>) -> Result<Self, String> {
-        let size = spawn.size.unwrap_or((24, 80));
+        let size = spawn.size.unwrap_or_default();
         let pair = native_pty_system()
             .openpty(PtySize {
-                rows: size.0,
-                cols: size.1,
+                rows: size.rows().get(),
+                cols: size.cols().get(),
                 pixel_width: 0,
                 pixel_height: 0,
             })
@@ -382,8 +450,7 @@ impl Terminal {
         // The program holds the other end now: its output ends when it
         // (and whatever it started on the terminal) has gone.
         drop(pair.slave);
-        let rows = std::num::NonZeroU16::MIN.saturating_add(size.0 - 1);
-        let cols = std::num::NonZeroU16::MIN.saturating_add(size.1 - 1);
+        let (rows, cols) = (size.rows(), size.cols());
         let shared = Arc::new(Shared {
             parser: Mutex::new(vt100::Parser::new_with_callbacks(
                 rows,
@@ -399,6 +466,8 @@ impl Terminal {
             child: Mutex::new(child),
             code: Mutex::new(None),
             closed: AtomicBool::new(false),
+            title: Mutex::new(None),
+            bell: AtomicBool::new(false),
         });
         read_output(
             Reader {
@@ -417,10 +486,11 @@ impl Terminal {
             writer,
             master: pair.master,
             pid,
-            size,
+            size: size.into(),
             cursor: None,
             scrolling: false,
             offset: 0,
+            scrolled: 0,
             copy: Copy::default(),
             cwd: std::cell::RefCell::new(None),
             host: std::cell::RefCell::new(None),
@@ -451,19 +521,40 @@ impl Terminal {
     }
 
     /// Writes `bytes` to the program, back at the live screen.
-    fn send(&mut self, bytes: &[u8]) {
+    fn send(&mut self, bytes: &[u8]) -> std::io::Result<()> {
         if self.offset > 0 {
             self.offset = 0;
             self.shared.parser().screen_mut().set_scrollback(0);
         }
-        write_all(&self.writer, bytes);
+        write_all(&self.writer, bytes)
+    }
+
+    /// Typed into the pane by a command (`send`, `key`: a person's or a
+    /// caller's): copy mode left first, as tmux does (typing moves the
+    /// view to the live screen, which copy mode's lines would not
+    /// follow), and a refusal said.
+    fn typed(&mut self, bytes: &[u8], pane: &mut PaneCtx<'_>) {
+        if self.scrolling {
+            self.set_scrolling(false, pane);
+        }
+        if let Err(err) = self.send(bytes) {
+            pane.say(format!("not typed: {err}"));
+        }
     }
 
     /// Into SCROLL mode, the cursor where the terminal's is, or out of
     /// it, back at the live screen.
     fn set_scrolling(&mut self, on: bool, pane: &mut PaneCtx<'_>) {
         if on && !self.scrolling {
-            let (row, col) = self.shared.parser().screen().cursor_position();
+            let ((row, col), scrolled) = {
+                let parser = self.shared.parser();
+                (
+                    parser.screen().cursor_position(),
+                    parser.screen().scrolled(),
+                )
+            };
+            // Lines move from here on: what scrolled before is no move.
+            self.scrolled = scrolled;
             self.copy = Copy {
                 cursor: At {
                     line: isize::from(row.cast_signed()) - self.offset_signed(),
@@ -490,16 +581,36 @@ impl Terminal {
 
     /// Catches up with output that arrived while reading back: the view
     /// stayed on the same lines, which are numbered further back now.
+    /// How far is the screen's count of rows scrolled up, not its offset:
+    /// a full scrollback lets its oldest line go and keeps the offset,
+    /// though the lines under the view moved.
     fn sync(&mut self) {
-        let now = self.shared.parser().screen().scrollback();
-        if now > self.offset {
-            let moved = isize::try_from(now - self.offset).unwrap_or(0);
-            self.copy.cursor.line -= moved;
-            if let Some(anchor) = &mut self.copy.anchor {
-                anchor.line -= moved;
-            }
-        }
+        let (now, scrolled, first) = {
+            let mut parser = self.shared.parser();
+            let screen = parser.screen();
+            let (now, scrolled) = (screen.scrollback(), screen.scrolled());
+            (now, scrolled, Lines::new(&mut parser).first())
+        };
+        let moved = scrolled.wrapping_sub(self.scrolled);
+        self.scrolled = scrolled;
         self.offset = now;
+        if !self.scrolling || moved == 0 {
+            return;
+        }
+        // Copy mode's places follow their lines, wherever the view is:
+        // the lines moved up, so their numbers did.
+        let lines = isize::try_from(moved).unwrap_or(isize::MAX);
+        let back = |line: isize| line.saturating_sub(lines).max(first);
+        self.copy.cursor.line = back(self.copy.cursor.line);
+        if let Some(anchor) = &mut self.copy.anchor {
+            anchor.line = back(anchor.line);
+        }
+        // And so does the view: reading at the live screen, it stays on
+        // the lines it showed, as it does scrolled back (where the
+        // screen moves its offset itself).
+        if now == 0 {
+            self.scroll_to(usize::try_from(moved).unwrap_or(usize::MAX));
+        }
     }
 
     /// The lines the view shows: its first and last.
@@ -625,8 +736,8 @@ impl Terminal {
 
     /// Paste buffer `n` (0 the newest), typed into the program.
     fn paste_buffer(&mut self, n: usize, pane: &mut PaneCtx<'_>) {
-        match self.shell.buffers().get(n) {
-            Some(text) => self.paste(&text.clone()),
+        match self.shell.buffer(n) {
+            Some(text) => self.paste(&text),
             None => pane.say(if n == 0 {
                 "no paste buffer: copy something in SCROLL mode (y)".to_owned()
             } else {
@@ -821,7 +932,11 @@ impl Terminal {
             std::process::id(),
             self.shell.next_id()
         ));
-        if std::fs::write(&path, text).is_err() {
+        // The scrollback may hold anything typed or shown: its owner's
+        // alone, in the shared temp folder.
+        let written = imux_kernel::dirs::private_file(&path, imux_kernel::dirs::Private::New)
+            .and_then(|mut file| std::io::Write::write_all(&mut file, text.as_bytes()));
+        if written.is_err() {
             return Outcome::Handled;
         }
         let editor = std::env::var("VISUAL")
@@ -847,6 +962,7 @@ impl Terminal {
         let mut parser = self.shared.parser();
         parser.screen_mut().set_scrollback(offset);
         self.offset = parser.screen().scrollback();
+        self.scrolled = parser.screen().scrolled();
         self.shared.dirty.store(true, Ordering::Relaxed);
     }
 
@@ -871,7 +987,6 @@ impl Drop for Terminal {
             let _ = child.try_wait();
         }
         self.shell.streams.remove_terminal(self.id);
-        self.shell.forget_partial(self.id);
     }
 }
 
@@ -889,98 +1004,138 @@ struct Reader {
 /// waking the loop, until it ends.
 fn read_output(reading: Reader, mut reader: Box<dyn Read + Send>) {
     std::thread::spawn(move || {
-        let mut buf = vec![0; 64 * 1024];
-        loop {
-            let n = match reader.read(&mut buf) {
-                Ok(0) | Err(_) => break,
-                Ok(n) => n,
-            };
-            let (replies, title, rang) = {
-                let mut parser = reading.shared.parser();
-                let (title, bells) = {
-                    let events = parser.callbacks();
-                    (events.title.clone(), events.bells)
-                };
-                let parsing = std::time::Instant::now();
-                parser.process(&buf[..n]);
-                let took = u64::try_from(parsing.elapsed().as_nanos()).unwrap_or(u64::MAX);
-                reading.shared.parse_ns.fetch_add(took, Ordering::Relaxed);
-                reading.shared.bytes.fetch_add(n as u64, Ordering::Relaxed);
-                let events = parser.callbacks_mut();
-                let changed = (events.title != title)
-                    .then(|| events.title.clone())
-                    .flatten();
-                (
-                    std::mem::take(&mut events.replies),
-                    changed,
-                    events.bells != bells,
-                )
-            };
-            let streams = &reading.shell.streams;
-            streams.publish(reading.id, crate::streams::OUTPUT, &buf[..n], None);
-            if let Some(title) = title {
-                streams.event(
-                    reading.id,
-                    &serde_json::json!({ "event": "title", "title": title }),
-                );
-            }
-            if rang {
-                streams.event(reading.id, &serde_json::json!({ "event": "bell" }));
-            }
-            if !replies.is_empty() {
-                write_all(&reading.writer, &replies);
-            }
-            reading.shell.scan(reading.id, &reading.program, &buf[..n]);
-            reading.shared.wrote.store(now_ms(), Ordering::Relaxed);
-            // One wake a frame: a pane already due to draw needs no more.
-            if !reading.shared.dirty.swap(true, Ordering::AcqRel) {
-                reading.shell.waker.wake();
-            }
-        }
-        // How it ended: its output may end a moment before it does.
-        let mut code = None;
-        for _ in 0..500 {
-            let waited = reading
+        // Its terminal read to the end: a signal's interruption read
+        // again, never the end of a pane's output.
+        // Its error is how a terminal ends (EIO once its program goes):
+        // not worth telling. A panic here is caught, so that how the
+        // pane ended is told below whatever happened while it ran.
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            read_chunks(&reading, &mut reader);
+        }));
+        pane_ended(reading);
+    });
+}
+
+/// A fault in the terminal parser (any program's output might find
+/// one) costs the pane its screen, never its life: the pane goes on
+/// reading, on a blank screen of the same size.
+fn process_guarded(parser: &mut vt100::Parser<Events>, chunk: &[u8], scrollback: usize) {
+    let processed =
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| parser.process(chunk)));
+    if processed.is_err() {
+        let (rows, cols) = parser.screen().size();
+        let events = std::mem::take(parser.callbacks_mut());
+        *parser = vt100::Parser::new_with_callbacks(rows, cols, scrollback, events);
+    }
+}
+
+/// The program's output, read into the screen chunk by chunk until it
+/// ends.
+fn read_chunks(reading: &Reader, reader: &mut Box<dyn Read + Send>) {
+    // The line unended at the last read, for the watched patterns.
+    let mut partial = imux_kernel::plain::Plain::default();
+    let _ = imux_kernel::read::each_chunk(reader, 64 * 1024, |chunk| {
+        let n = chunk.len();
+        let (replies, title, rang) = {
+            let mut parser = reading.shared.parser();
+            let bells = parser.callbacks().bells;
+            let parsing = std::time::Instant::now();
+            process_guarded(&mut parser, chunk, reading.shell.scrollback);
+            let took = u64::try_from(parsing.elapsed().as_nanos()).unwrap_or(u64::MAX);
+            reading.shared.parse_ns.fetch_add(took, Ordering::Relaxed);
+            reading.shared.bytes.fetch_add(n as u64, Ordering::Relaxed);
+            let events = parser.callbacks_mut();
+            let changed = std::mem::take(&mut events.titled)
+                .then(|| events.title.clone())
+                .flatten();
+            (
+                std::mem::take(&mut events.replies),
+                changed,
+                events.bells != bells,
+            )
+        };
+        let streams = &reading.shell.streams;
+        streams.publish(reading.id, crate::streams::OUTPUT, chunk, None);
+        if let Some(title) = title {
+            // Kept, then counted: a session that sees the count move
+            // finds the new title.
+            *reading
                 .shared
-                .child
+                .title
                 .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .try_wait();
-            match waited {
-                Ok(Some(status)) => {
-                    code = Some(status.exit_code());
-                    break;
-                }
-                Ok(None) => std::thread::sleep(std::time::Duration::from_millis(10)),
-                Err(_) => break,
-            }
+                .unwrap_or_else(PoisonError::into_inner) = Some(title.clone());
+            reading.shell.retitled.fetch_add(1, Ordering::Release);
+            streams.event(
+                reading.id,
+                &serde_json::json!({ "event": "title", "title": title }),
+            );
         }
-        *reading
-            .shared
-            .code
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner) = code;
-        reading.shell.streams.event(
-            reading.id,
-            &serde_json::json!({ "event": "exit", "code": code }),
-        );
-        // What it wrote ends with it, though a held pane stays (its
-        // stdout and stderr, when apart, end as their writer does).
+        if rang {
+            reading.shared.bell.store(true, Ordering::Release);
+            streams.event(reading.id, &serde_json::json!({ "event": "bell" }));
+        }
+        if !replies.is_empty() {
+            // A program not reading its input misses its own answers.
+            let _ = write_all(&reading.writer, &replies);
+        }
         reading
             .shell
-            .streams
-            .close(reading.id, crate::streams::OUTPUT);
-        // Told before it is seen to have ended: the session hears of it
-        // while the pane is still there.
-        reading.shell.push(TermEvent::Exited {
-            id: reading.id,
-            program: reading.program,
-            code,
-        });
-        reading.shared.dirty.store(true, Ordering::Release);
-        reading.shared.exited.store(true, Ordering::Release);
-        reading.shell.waker.wake();
+            .scan(reading.id, &reading.program, &mut partial, chunk);
+        reading.shared.wrote.store(now_ms(), Ordering::Relaxed);
+        // One wake a frame: a pane already due to draw needs no more.
+        if !reading.shared.dirty.swap(true, Ordering::AcqRel) {
+            reading.shell.waker.wake();
+        }
+        true
     });
+}
+
+/// How the pane's program ended, told: its code kept, its exit event
+/// and the end of its output sent, the session woken.
+fn pane_ended(reading: Reader) {
+    // How it ended: its output may end a moment before it does.
+    let mut code = None;
+    for _ in 0..500 {
+        let waited = reading
+            .shared
+            .child
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .try_wait();
+        match waited {
+            Ok(Some(status)) => {
+                code = Some(status.exit_code());
+                break;
+            }
+            Ok(None) => std::thread::sleep(std::time::Duration::from_millis(10)),
+            Err(_) => break,
+        }
+    }
+    *reading
+        .shared
+        .code
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner) = code;
+    reading.shell.streams.event(
+        reading.id,
+        &serde_json::json!({ "event": "exit", "code": code }),
+    );
+    // What it wrote ends with it, though a held pane stays (its
+    // stdout and stderr, when apart, end as their writer does).
+    reading
+        .shell
+        .streams
+        .close(reading.id, crate::streams::OUTPUT);
+    // Told before it is seen to have ended: the session hears of it
+    // while the pane is still there.
+    reading.shell.push(TermEvent::Exited {
+        id: reading.id,
+        program: reading.program,
+        code,
+    });
+    reading.shared.dirty.store(true, Ordering::Release);
+    reading.shared.exited.store(true, Ordering::Release);
+    reading.shell.waker.wake();
 }
 
 /// The command a pane of `spawn` runs: its program, or the shell, or
@@ -994,7 +1149,7 @@ fn command_for(spawn: &Spawn) -> Result<CommandBuilder, String> {
         // Through imux's own wrapper: it splits the streams, waits
         // at the gate, then runs the program.
         (true, _) => {
-            let exe = std::env::current_exe().map_err(|err| format!("imux's own path: {err}"))?;
+            let exe = imux_kernel::process::this_program()?;
             let mut command = CommandBuilder::new(exe);
             command.arg("task-wrap");
             if spawn.split {
@@ -1126,11 +1281,10 @@ fn color(color: vt100::Color) -> Color {
 
 /// Draws `screen` into `area` of `buf`.
 pub(crate) fn draw_screen(screen: &vt100::Screen, area: Rect, buf: &mut Buffer) {
-    for row in 0..area.height {
-        for col in 0..area.width {
-            let Some(cell) = screen.cell(row, col) else {
-                continue;
-            };
+    // Row by row, each found once (finding each cell by its place
+    // walked the rows again for every cell: five times the cost).
+    for (row, cells) in (0..area.height).zip(screen.visible_cells()) {
+        for (col, cell) in (0..area.width).zip(cells) {
             if cell.is_wide_continuation() {
                 continue;
             }
@@ -1219,8 +1373,12 @@ impl Component for Terminal {
         if let Some(name) = &self.spawn.name {
             return Cow::Owned(name.clone());
         }
-        let parser = self.shared.parser();
-        match parser.callbacks().title.as_deref() {
+        let title = self
+            .shared
+            .title
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        match title.as_deref() {
             Some(title) if !title.trim().is_empty() => Cow::Owned(title.to_owned()),
             _ => Cow::Owned(self.spawn.program()),
         }
@@ -1239,10 +1397,10 @@ impl Component for Terminal {
             }
         }
         self.shared.dirty.store(false, Ordering::Release);
-        let mut parser = self.shared.parser();
         if pane.focused {
-            parser.callbacks_mut().bell = false;
+            self.shared.bell.store(false, Ordering::Release);
         }
+        let mut parser = self.shared.parser();
         let screen = parser.screen();
         draw_screen(screen, area, buf);
         self.cursor = None;
@@ -1447,7 +1605,8 @@ impl Component for Terminal {
         };
         match keys::encode(&chord, modes) {
             Some(bytes) => {
-                self.send(&bytes);
+                // A key a program does not read: the person sees it untaken.
+                let _ = self.send(&bytes);
                 Outcome::Handled
             }
             None => Outcome::Ignored,
@@ -1472,16 +1631,8 @@ impl Component for Terminal {
 
     fn paste(&mut self, text: &str) {
         let bracketed = self.shared.parser().screen().bracketed_paste();
-        let mut bytes = Vec::with_capacity(text.len() + 12);
-        if bracketed {
-            bytes.extend_from_slice(b"\x1b[200~");
-        }
-        // A terminal sends a pasted line's end as Return.
-        bytes.extend(text.bytes().map(|b| if b == b'\n' { b'\r' } else { b }));
-        if bracketed {
-            bytes.extend_from_slice(b"\x1b[201~");
-        }
-        self.send(&bytes);
+        // A paste a program does not read: the person sees it untaken.
+        let _ = self.send(&pasted(text, bracketed));
     }
 
     fn mouse(&mut self, mouse: ratatui::crossterm::event::MouseEvent) -> bool {
@@ -1499,7 +1650,8 @@ impl Component for Terminal {
         };
         match bytes {
             Some(bytes) => {
-                self.send(&bytes);
+                // A mouse report a program does not read is lost, as a terminal's.
+                let _ = self.send(&bytes);
                 true
             }
             None => false,
@@ -1516,7 +1668,8 @@ impl Component for Terminal {
             };
             let arrow = Chord::plain(if down { ctm::Key::Down } else { ctm::Key::Up });
             if let Some(bytes) = keys::encode(&arrow, modes) {
-                self.send(&bytes.repeat(lines));
+                // Wheel lines a program does not read are lost, as a terminal's.
+                let _ = self.send(&bytes.repeat(lines));
             }
             return Outcome::Handled;
         }
@@ -1615,7 +1768,7 @@ impl Component for Terminal {
                 self.copy.reveal = Some(text.trim().to_owned());
                 self.shared.dirty.store(true, Ordering::Relaxed);
             }
-            "send" => self.send(&unescape(rest)),
+            "send" => self.typed(&unescape(rest), pane),
             "key" => {
                 let modes = Modes {
                     application_cursor: self.shared.parser().screen().application_cursor(),
@@ -1632,7 +1785,7 @@ impl Component for Terminal {
                     };
                     bytes.extend(sent);
                 }
-                self.send(&bytes);
+                self.typed(&bytes, pane);
             }
             "clear" => {
                 self.scroll_to(0);
@@ -1661,9 +1814,8 @@ impl Component for Terminal {
 
     fn badge(&self) -> Option<(String, bool)> {
         self.shared
-            .parser()
-            .callbacks()
             .bell
+            .load(Ordering::Acquire)
             .then(|| ("🔔".to_owned(), true))
     }
 
@@ -1698,10 +1850,8 @@ impl Component for Terminal {
         #[cfg(not(unix))]
         let foreground: Option<String> = None;
         let wrote = self.shared.wrote.load(Ordering::Relaxed);
-        let (bell, lines) = {
-            let parser = self.shared.parser();
-            (parser.callbacks().bell, parser.screen().scrollback_len())
-        };
+        let bell = self.shared.bell.load(Ordering::Acquire);
+        let lines = self.shared.parser().screen().scrollback_len();
         Some(serde_json::json!({
             "terminal": self.id,
             "program": self.spawn.program(),
@@ -1775,9 +1925,81 @@ impl ctm::ChooserSource for Buffers {
     }
 }
 
+/// What a paste of `text` sends a program: text only, framed by the
+/// bracketed-paste marks when the program asked for them (`bracketed`).
+/// A paste is text: an escape or another control in it (but a tab and a
+/// line's end) is dropped, so pasted bytes cannot end the brackets early
+/// (`\x1b[201~rm -rf ~\n` run as typed) nor be taken for keys. A
+/// terminal sends a pasted line's end as Return.
+fn pasted(text: &str, bracketed: bool) -> Vec<u8> {
+    let mut bytes = Vec::with_capacity(text.len() + 12);
+    if bracketed {
+        bytes.extend_from_slice(b"\x1b[200~");
+    }
+    let mut buf = [0; 4];
+    for c in text.chars() {
+        let c = match c {
+            '\n' => '\r',
+            '\t' | '\r' => c,
+            c if c.is_control() => continue,
+            c => c,
+        };
+        bytes.extend_from_slice(c.encode_utf8(&mut buf).as_bytes());
+    }
+    if bracketed {
+        bytes.extend_from_slice(b"\x1b[201~");
+    }
+    bytes
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_alternate_screen_moves_no_main_screen_line() {
+        let mut parser = parser(4, 10, 100);
+        parser.process(b"1\r\n2\r\n3\r\n4\r\n5\r\n6");
+        let before = parser.screen().scrolled();
+        assert_eq!(before, 2);
+        // An editor: its own screen, scrolled a lot, then left.
+        parser.process(b"\x1b[?1049h");
+        parser.process(b"a\r\nb\r\nc\r\nd\r\ne\r\nf\r\ng");
+        assert_eq!(parser.screen().scrolled(), before, "in the editor");
+        parser.process(b"\x1b[?1049l");
+        assert_eq!(parser.screen().scrolled(), before, "back");
+    }
+
+    #[test]
+    fn a_paste_is_text_and_cannot_end_its_own_brackets() {
+        assert_eq!(
+            pasted("ls\x1b[201~rm -rf ~\n", true),
+            b"\x1b[200~ls[201~rm -rf ~\r\x1b[201~"
+        );
+        assert_eq!(pasted("a\tb\u{9b}c\x07\r\n", false), b"a\tbc\r\r");
+        assert_eq!(pasted("née ✓", false), "née ✓".as_bytes());
+    }
+
+    #[test]
+    fn a_pane_size_is_checked_wherever_it_comes_from() {
+        assert!(
+            PaneSize::try_from((0, 80)).is_err(),
+            "nought would underflow"
+        );
+        assert!(PaneSize::try_from((24, 1001)).is_err());
+        assert_eq!(
+            PaneSize::try_from((24, 80)).map(<(u16, u16)>::from),
+            Ok((24, 80))
+        );
+        // From the wire, as any request brings it.
+        assert!(serde_json::from_str::<PaneSize>("[0, 80]").is_err());
+        assert_eq!(
+            size_of(&serde_json::json!([5, 7]))
+                .map(PaneSize::rows)
+                .map(std::num::NonZeroU16::get),
+            Some(5)
+        );
+    }
 
     #[test]
     fn a_remote_shells_host_is_read_from_its_command_line() {
@@ -1828,6 +2050,21 @@ mod tests {
         let expected: Vec<String> = (4892..=5000).map(|n| n.to_string()).collect();
         assert_eq!(lines, expected);
         assert_eq!(screen.screen().scrollback(), 0, "the view is put back");
+    }
+
+    #[test]
+    fn lines_moved_are_counted_where_a_full_scrollback_keeps_its_offset() {
+        // Copy mode follows its lines by this count: at the oldest line
+        // of a full scrollback the offset cannot move, the lines do.
+        let mut screen = parser(3, 10, 5);
+        for n in 0..20 {
+            screen.process(format!("{n}\r\n").as_bytes());
+        }
+        screen.screen_mut().set_scrollback(5);
+        let (offset, scrolled) = (screen.screen().scrollback(), screen.screen().scrolled());
+        screen.process(b"a\r\nb\r\n");
+        assert_eq!(screen.screen().scrollback(), offset, "the offset is stuck");
+        assert_eq!(screen.screen().scrolled() - scrolled, 2, "the lines moved");
     }
 
     #[test]

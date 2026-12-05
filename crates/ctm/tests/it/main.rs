@@ -11,6 +11,10 @@
 //! variable, changes the working directory, or installs something
 //! process-wide that the others must not see) stays a file of its own
 //! under `tests/`, and is listed here with why. There are none.
+#![allow(
+    clippy::disallowed_methods,
+    reason = "tests and examples write as they like"
+)]
 
 mod chrome;
 mod command_mode;

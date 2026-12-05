@@ -3,6 +3,10 @@
 //! `$mod+h` / `$mod+l` / `$mod+j` / `$mod+k` move the focus; `:q` quits.
 //!
 //! `docs/ui-tutorial.rst` walks through it, a step a file.
+#![allow(
+    clippy::disallowed_methods,
+    reason = "tests and examples write as they like"
+)]
 
 use std::borrow::Cow;
 use std::time::Instant;

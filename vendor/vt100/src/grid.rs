@@ -22,6 +22,9 @@ struct ScrollbackState {
     /// The number of rows of scrollback there *would* be if the scrollback
     /// capacity were unlimited.
     unbounded_len: usize,
+    /// Every row ever pushed into the scrollback (imux's patch): how far
+    /// lines have moved up, though the oldest fell off a full one.
+    pushed: u64,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -39,6 +42,7 @@ impl Grid {
                 capacity,
                 offset: 0,
                 unbounded_len: 0,
+                pushed: 0,
             }),
         };
         Self {
@@ -258,6 +262,11 @@ impl Grid {
 
     pub fn scrollback(&self) -> usize {
         self.scrollback.as_ref().map_or(0, |s| s.offset)
+    }
+
+    /// Rows ever pushed into the scrollback (imux's patch).
+    pub fn scrolled(&self) -> u64 {
+        self.scrollback.as_ref().map_or(0, |s| s.pushed)
     }
 
     /// Ensures every visible row of scrollback is at least the width of the
@@ -703,19 +712,6 @@ impl Grid {
             // Number of rows that will be pushed to the scrollback.
             let num_pushed = count.min(scrollback.capacity);
 
-            // Scrollback length is capped at `scrollback.capacity`. These rows
-            // will be lost, so just remove them now to avoid allocating.
-            let scrollback_overflow = (scrollback.rows.len() + num_pushed)
-                .saturating_sub(scrollback.capacity);
-            // Rows that fall off the scrollback's end come back as the
-            // screen's new blank rows: scrolling a line then neither
-            // allocates nor copies.
-            let mut spare: Vec<crate::row::Row> = Vec::new();
-            for row in scrollback.rows.drain(0..scrollback_overflow) {
-                on_row(&row);
-                spare.push(row);
-            }
-
             // Number of rows that will simply be reset rather than pushed to
             // the scrollback.
             let num_reset = num_removed - num_pushed;
@@ -725,19 +721,27 @@ impl Grid {
                 row.reset();
             }
 
-            // Kept untrimmed: a row trimmed here would be grown again when
-            // it is recycled or shown.
+            // Each row pushed to a full scrollback takes the place of its
+            // oldest, which comes back, reset, as the screen's new blank
+            // row: scrolling a line then neither allocates nor copies a
+            // row. Kept untrimmed: a row trimmed here would be grown again
+            // when it is recycled or shown.
             let cols = self.size.cols();
-            scrollback.rows.extend(
-                between[num_reset..num_removed].iter_mut().map(|row| {
-                    let blank = spare.pop().map_or_else(new_row, |mut blank| {
-                        blank.resize(cols, crate::Cell::new());
-                        blank.reset();
-                        blank
-                    });
-                    core::mem::replace(row, blank)
-                }),
-            );
+            for row in &mut between[num_reset..num_removed] {
+                let blank = if scrollback.rows.len() >= scrollback.capacity {
+                    scrollback.rows.pop_front().map(|mut oldest| {
+                        on_row(&oldest);
+                        oldest.resize(cols, crate::Cell::new());
+                        oldest.reset();
+                        oldest
+                    })
+                } else {
+                    None
+                };
+                let blank = blank.unwrap_or_else(new_row);
+                scrollback.rows.push_back(core::mem::replace(row, blank));
+                scrollback.pushed = scrollback.pushed.wrapping_add(1);
+            }
 
             if scrollback.offset > 0 {
                 scrollback.offset = scrollback

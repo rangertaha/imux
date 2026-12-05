@@ -41,7 +41,8 @@ pub(crate) enum Ca {
         /// The sessions it is an operator in
         #[arg(long, value_delimiter = ',')]
         sessions: Vec<String>,
-        /// The programs it may open panes with
+        /// The command lines it may open panes with (`make test`, or
+        /// `make *` for any arguments)
         #[arg(long, value_delimiter = ',')]
         open: Vec<String>,
         /// The mesh topics it may publish
@@ -189,7 +190,6 @@ pub(crate) fn ca(what: &Ca, dir: &Path, token: &TokenArgs) -> Result<String, Str
             };
             let body = cert::body(Kind::Ca, "fleet", &ca.public(), "admin", now(), 5 * 365);
             let ca_cert = Cert::sign(&body, root.as_ref())?;
-            std::fs::create_dir_all(dir).map_err(|err| format!("{}: {err}", dir.display()))?;
             write(&dir.join("ca.cert"), &(ca_cert.to_text() + "\n"))?;
             Ok(format!(
                 "# In every node's mesh.toml; keep the root ({}) offline.\n[ca]\nroot = \"{}\"\n",
@@ -214,6 +214,9 @@ pub(crate) fn ca(what: &Ca, dir: &Path, token: &TokenArgs) -> Result<String, Str
         } => {
             if role != "none" {
                 role.parse::<imux_kernel::Role>()?;
+            }
+            for line in open {
+                imux_mesh::guard::Allowance::parse(line).map_err(|err| format!("--open: {err}"))?;
             }
             let ca = signer(token, None, &dir.join("ca.key"))?;
             let ca_cert = std::fs::read_to_string(dir.join("ca.cert")).map_err(|err| {
@@ -263,13 +266,51 @@ fn revoke(dir: &Path, items: &[String], token: &TokenArgs) -> Result<String, Str
     })?;
     let ca_cert = Cert::from_text(&ca_cert)?;
     let listed = dir.join("revoked");
-    let mut revoked: Vec<String> = std::fs::read_to_string(&listed)
-        .unwrap_or_default()
+    let out = dir.join("revocations");
+    // What was revoked before stays revoked: the CA's record read
+    // strictly (none yet is an empty list; one unreadable, or a line in
+    // it neither a serial nor a peer ID, is an error, never taken for
+    // nothing and written over), and what the signed list says too.
+    let read = |path: &Path| match std::fs::read_to_string(path) {
+        Ok(text) => Ok(text),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(String::new()),
+        Err(err) => Err(format!("{}: {err}", path.display())),
+    };
+    let well_formed =
+        |item: &str| serial_of(item).is_some() || item.parse::<libp2p::PeerId>().is_ok();
+    let mut revoked: Vec<String> = Vec::new();
+    for line in read(&listed)?
         .lines()
-        .map(str::to_owned)
-        .collect();
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+    {
+        if !well_formed(line) {
+            return Err(format!(
+                "{}: {line:?} is neither a serial nor a peer ID: mend it first",
+                listed.display()
+            ));
+        }
+        revoked.push(line.to_owned());
+    }
+    let signed = read(&out)?;
+    if !signed.trim().is_empty() {
+        let before =
+            cert::listed_revocations(&signed).map_err(|err| format!("{}: {err}", out.display()))?;
+        let carried = before.serials.iter().map(|serial| cert::hex(serial)).chain(
+            before
+                .keys
+                .iter()
+                .filter_map(|key| libp2p::PeerId::from_bytes(key).ok())
+                .map(|peer| peer.to_string()),
+        );
+        for item in carried {
+            if !revoked.contains(&item) {
+                revoked.push(item);
+            }
+        }
+    }
     for item in items {
-        if serial_of(item).is_none() && item.parse::<libp2p::PeerId>().is_err() {
+        if !well_formed(item) {
             return Err(format!("{item}: a serial (32 hex digits) or a peer ID"));
         }
         if !revoked.contains(item) {
@@ -288,10 +329,15 @@ fn revoke(dir: &Path, items: &[String], token: &TokenArgs) -> Result<String, Str
         }
     }
     let text = cert::sign_revocations(&list, ca.as_ref(), &ca_cert)?;
-    std::fs::write(&listed, revoked.join("\n") + "\n")
-        .map_err(|err| format!("{}: {err}", listed.display()))?;
-    let out = dir.join("revocations");
-    std::fs::write(&out, &text).map_err(|err| format!("{}: {err}", out.display()))?;
+    // The list is the CA's own record: its owner's alone. The signed
+    // revocations are for every node, but kept as the CA's files are.
+    let replace = |path: &Path, text: &str| {
+        imux_kernel::dirs::private_file(path, imux_kernel::dirs::Private::Replace)
+            .and_then(|mut file| std::io::Write::write_all(&mut file, text.as_bytes()))
+            .map_err(|err| format!("{}: {err}", path.display()))
+    };
+    replace(&listed, &(revoked.join("\n") + "\n"))?;
+    replace(&out, &text)?;
     Ok(format!(
         "{} revoked; give every node {}: imux call mesh.revocations \"$(jq -Rs '{{text: .}}' {})\"",
         revoked.len(),
@@ -401,15 +447,7 @@ fn shown(body: &cert::Body) -> Value {
 /// Writes a new file only its owner may read.
 fn write(path: &Path, text: &str) -> Result<(), String> {
     use std::io::Write as _;
-    if let Some(dir) = path.parent() {
-        std::fs::create_dir_all(dir).map_err(|err| format!("{}: {err}", dir.display()))?;
-    }
-    let mut options = std::fs::OpenOptions::new();
-    options.write(true).create_new(true);
-    #[cfg(unix)]
-    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
-    options
-        .open(path)
+    imux_kernel::dirs::private_file(path, imux_kernel::dirs::Private::New)
         .and_then(|mut file| file.write_all(text.as_bytes()))
         .map_err(|err| format!("{}: {err}", path.display()))
 }

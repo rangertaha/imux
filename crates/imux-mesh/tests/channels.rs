@@ -2,6 +2,10 @@
 //! one node (`channels = ["crew.*"]`) and bridged to each session, so
 //! `imux pub crew.x` in one is heard by `imux sub 'crew.*'` in the other,
 //! both ways; what a peer may not publish here is dropped on the way in.
+#![allow(
+    clippy::disallowed_methods,
+    reason = "tests and examples write as they like"
+)]
 #![cfg(unix)]
 #![expect(clippy::unwrap_used, reason = "tests")]
 

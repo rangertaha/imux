@@ -170,7 +170,15 @@ fn on(event: &str, f: Function) {
 }
 
 fn on_output(pattern: &str, f: Function) {
-    with(|r| r.watches.push((pattern.to_owned(), Rc::new(f))));
+    with(|r| {
+        // Every line holds the empty text: it would tell of all output.
+        if pattern.trim().is_empty() {
+            r.errors
+                .push("imux::on_output(\"\"): a pattern is some text to find".to_owned());
+        } else {
+            r.watches.push((pattern.to_owned(), Rc::new(f)));
+        }
+    });
 }
 
 /// The field `key` of `object`, as `T`.
@@ -338,10 +346,19 @@ fn call<T: rune::FromValue>(
 }
 
 /// The patterns the scripts watch output for.
+#[cfg(test)]
 pub(crate) fn patterns() -> Vec<String> {
+    patterns_from(0)
+}
+
+/// The patterns the scripts watch output for, from the `from`th on:
+/// watches are only added, so a caller that has seen `from` of them
+/// asks only for the new ones (none, nearly always).
+pub(crate) fn patterns_from(from: usize) -> Vec<String> {
     with(|r| {
         r.watches
             .iter()
+            .skip(from)
             .map(|(pattern, _)| pattern.clone())
             .collect()
     })

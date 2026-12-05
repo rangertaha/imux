@@ -60,6 +60,62 @@ const EXEC: &str = "exec";
 /// Host commands a service's command line runs only as an admin.
 const ADMIN_ONLY: [&str; 6] = [KILL_SESSION, RELOAD, RENAME, NEW_SESSION, SWITCH, DETACH];
 
+/// Whether a caller of role `role` may run command line `line`: the one
+/// check, made when a call runs a line and when a call leaves one to run
+/// later (a key binding runs with no caller: what binds it is checked
+/// for it, as it binds). Each command of the line (`;` between them),
+/// `host` or not, is checked.
+fn may_run(role: imux_kernel::Role, line: &str) -> Result<(), String> {
+    if role >= imux_kernel::Role::Admin {
+        return Ok(());
+    }
+    for command in line.split(';') {
+        let mut words = command.split_whitespace();
+        let word = match words.next() {
+            Some("host") => words.next(),
+            word => word,
+        };
+        if let Some(word) = word.filter(|word| ADMIN_ONLY.contains(word)) {
+            return Err(format!("host {word} needs the admin role"));
+        }
+    }
+    Ok(())
+}
+
+/// Parameter `key` of `call`, read strictly (a value of the wrong type
+/// is an error), and one line: what is put in the config is never more
+/// than a line.
+fn line_param(call: &imux_kernel::HostCall, key: &str) -> Result<Option<String>, String> {
+    let text = imux_kernel::params::text(&call.params, key)?;
+    if text
+        .as_deref()
+        .is_some_and(|text| text.chars().any(char::is_control))
+    {
+        return Err(format!(
+            "\"{key}\": a control character (a line of its own?)"
+        ));
+    }
+    Ok(text)
+}
+
+/// [`line_param`], which `call` must give.
+fn needed_line(call: &imux_kernel::HostCall, key: &str) -> Result<String, String> {
+    line_param(call, key)?.ok_or_else(|| format!("{} needs \"{key}\"", call.method))
+}
+
+/// [`may_run`] for a command as parsed, the way it will run: each `host`
+/// line in it (its chain walked) checked, so what is checked is what
+/// runs, not the text it was made from.
+fn may_run_parsed(role: imux_kernel::Role, command: &ctm::Command) -> Result<(), String> {
+    match command {
+        ctm::Command::Host(said) => may_run(role, said),
+        ctm::Command::Chain(commands) => commands
+            .iter()
+            .try_for_each(|command| may_run_parsed(role, command)),
+        _ => Ok(()),
+    }
+}
+
 /// What a session starts with.
 pub(crate) struct Options {
     /// Its name.
@@ -282,6 +338,8 @@ enum Msg {
         view: Option<String>,
         caps: crate::caps::Caps,
         replies: mpsc::SyncSender<Reply>,
+        /// Its connection, to close it by: see [`Client::close`].
+        closer: crate::transport::Stream,
     },
     /// A client's terminal sent an event.
     Event { id: u64, event: Event },
@@ -320,6 +378,18 @@ impl Msg {
     /// Whether handling it may change what clients see: a question that
     /// only reads (the panes, a pane's text, the views, metrics) does
     /// not, so a program polling the session does not redraw it.
+    /// Its phase's name, for [`crate::metrics::Phases`].
+    const fn phase(&self) -> &'static str {
+        match self {
+            Self::Attach { .. } => "msg.attach",
+            Self::Event { .. } => "msg.input",
+            Self::Data => "msg.data",
+            Self::Control { .. } => "msg.control",
+            Self::Says { .. } => "msg.says",
+            _ => "msg.other",
+        }
+    }
+
     const fn changes_the_screen(&self) -> bool {
         !matches!(
             self,
@@ -420,6 +490,8 @@ struct Client {
     /// Its terminal's size, columns by rows.
     size: (u16, u16),
     replies: mpsc::SyncSender<Reply>,
+    /// Its connection: closed when it is let go, whatever its queue.
+    closer: crate::transport::Stream,
     sink: Sink,
     /// What draws for it, at its view's size.
     terminal: Terminal<CrosstermBackend<Sink>>,
@@ -462,6 +534,18 @@ impl Client {
     fn send(&self, reply: Reply) -> bool {
         self.replies.try_send(reply).is_ok()
     }
+
+    /// The client let go, `last` its last word: its connection closes
+    /// however it stands. With `last` queued, its writer closes it after
+    /// sending it; with no room for it (a client too far behind, its
+    /// writer stuck on a full socket) or none to send, it is closed here,
+    /// so a let-go client is never left connected, its keys unheard.
+    fn close(self, last: Option<Reply>) {
+        let queued = last.is_some_and(|last| self.send(last));
+        if !queued {
+            let _ = self.closer.shutdown(std::net::Shutdown::Both);
+        }
+    }
 }
 
 /// The session: its tree, its clients, and whether it is ending.
@@ -481,9 +565,9 @@ struct Session {
     /// The view each pane was last focused or typed in: the one its
     /// program's size follows.
     owners: HashMap<ctm::PaneId, String>,
-    /// Follow requests waiting for an answer: the client asking, and
-    /// whether it would type.
-    pending: HashMap<u64, bool>,
+    /// Follow requests waiting for an answer, by the client asking: the
+    /// one record of consent asked for, which an answer takes away.
+    pending: HashMap<u64, Follow>,
     /// Since when each pane no view shows has been so, and whether its
     /// closing was warned of.
     unshown: HashMap<ctm::PaneId, (Instant, bool)>,
@@ -517,6 +601,13 @@ struct Session {
     off: Vec<String>,
     /// The config lines the scripts added as the session started.
     script_config: Vec<String>,
+    /// The key bindings services made (`keys.bind`), by mode and keys:
+    /// one binding a chord, the last made, as the config keeps it, so
+    /// that what each reload replays is bounded by the bindings, not by
+    /// how often a service (one restarted, say) bound them.
+    bound: BTreeMap<(String, String), String>,
+    /// How many of the scripts' watched patterns the shell was given.
+    watched: usize,
     /// The config file watched, and when it last changed.
     watch: Option<(PathBuf, Option<SystemTime>)>,
     /// The kernel: the session's services and the messages between them.
@@ -527,6 +618,8 @@ struct Session {
     calls: std::collections::HashMap<u64, Pending>,
     /// Bar segments extensions set: by name, whose and what.
     segments: BTreeMap<String, (imux_kernel::ServiceId, String)>,
+    /// In debug mode, where the loop's time went, for the bar.
+    profile: Option<String>,
     /// The clock, as the bar shows it now.
     clock: String,
     next_call: u64,
@@ -565,25 +658,47 @@ impl Session {
         }
         // Each client draws at the size of the view it shows: a follower
         // at its followed view's, else its own size.
-        let areas = self.areas.clone();
-        self.clients.retain(|_, client| {
+        // One whose terminal cannot be made at its size is let go as any
+        // client goes (told, the scripts and services too): a client is
+        // taken away only by let_go.
+        let mut failed = Vec::new();
+        for (id, client) in &mut self.clients {
             let (cols, rows) = client.size;
-            let area = areas
+            let area = self
+                .areas
                 .get(client.shown())
                 .copied()
                 .unwrap_or_else(|| Rect::new(0, 0, cols.max(1), rows.max(1)));
             if area == client.area {
-                return true;
+                continue;
             }
             client.area = area;
             match Client::terminal(&client.sink, area) {
-                Ok(terminal) => {
-                    client.terminal = terminal;
-                    true
-                }
-                Err(_) => false,
+                Ok(terminal) => client.terminal = terminal,
+                Err(err) => failed.push((*id, err.to_string())),
             }
-        });
+        }
+        if !failed.is_empty() {
+            for (id, err) in failed {
+                self.let_go(id, Some(Reply::Exit(format!("the terminal: {err}"))));
+            }
+            // The views it shared are sized again without it.
+            self.fit();
+        }
+    }
+
+    /// The view a call names (`view`) entered, for it to act in: one
+    /// that is not there is an error, never the call acted out in
+    /// another.
+    fn enter_named(&mut self, params: &serde_json::Value) -> Result<(), String> {
+        match imux_kernel::params::text(params, VIEW)? {
+            None => Ok(()),
+            Some(view) if self.active == view || self.views.contains_key(&view) => {
+                self.enter(&view);
+                Ok(())
+            }
+            Some(view) => Err(format!("{view}: no such view")),
+        }
     }
 
     /// Puts view `name` in the manager (made, empty, if new), the one there
@@ -626,7 +741,13 @@ impl Session {
                 let asked = self.clients.values().any(|client| client.view == name);
                 if asked {
                     // The followed view's people are asked first.
-                    self.pending.insert(id, typing);
+                    self.pending.insert(
+                        id,
+                        Follow {
+                            view: name.clone(),
+                            typing,
+                        },
+                    );
                     self.enter(&name);
                     self.manager.choose(Box::new(FollowAsk {
                         asker: id,
@@ -647,19 +768,21 @@ impl Session {
             }
             "answer" => {
                 let asker: u64 = name.parse().map_err(|_| "view answer: which client?")?;
-                let yes = words.next() == Some("yes");
-                if yes {
-                    let followed = self.active.clone();
-                    self.follow(
-                        asker,
-                        Follow {
-                            view: followed,
-                            typing: self.pending_typing(asker),
-                        },
-                    );
+                // Only an ask still open is answered, and only by someone
+                // in the view it asked: the answer takes it away.
+                let open = self
+                    .pending
+                    .get(&asker)
+                    .filter(|open| own.as_deref() == Some(open.view.as_str()))
+                    .cloned()
+                    .ok_or_else(|| {
+                        format!("view answer: client {asker} asks nothing of your view")
+                    })?;
+                self.pending.remove(&asker);
+                if words.next() == Some("yes") {
+                    self.follow(asker, open);
                     Ok("they follow your view".to_owned())
                 } else {
-                    self.pending.remove(&asker);
                     Ok("refused".to_owned())
                 }
             }
@@ -701,11 +824,6 @@ impl Session {
         self.fit();
     }
 
-    /// Whether the follow client `id` asked for would type.
-    fn pending_typing(&self, id: u64) -> bool {
-        self.pending.get(&id).copied().unwrap_or(false)
-    }
-
     /// The panes the view in the manager sizes: those it shows that no
     /// other view showing them worked in last.
     fn sizing(&self) -> std::collections::HashSet<ctm::PaneId> {
@@ -744,7 +862,7 @@ impl Session {
         (cols, rows): (u16, u16),
         (read_only, view): (bool, Option<String>),
         caps: crate::caps::Caps,
-        replies: mpsc::SyncSender<Reply>,
+        (replies, closer): (mpsc::SyncSender<Reply>, crate::transport::Stream),
     ) {
         let view = view.unwrap_or_else(|| self.active.clone());
         // A view new to the session starts with a shell of its own; the
@@ -757,14 +875,20 @@ impl Session {
         }
         let sink = Sink::default();
         let area = Rect::new(0, 0, cols.max(1), rows.max(1));
-        let Ok(terminal) = Client::terminal(&sink, area) else {
-            return;
+        let terminal = match Client::terminal(&sink, area) {
+            Ok(terminal) => terminal,
+            Err(err) => {
+                // Never attached: told so, not left waiting.
+                let _ = replies.try_send(Reply::Exit(format!("the terminal: {err}")));
+                return;
+            }
         };
         self.clients.insert(
             id,
             Client {
                 size: (cols, rows),
                 replies,
+                closer,
                 sink,
                 terminal,
                 // Unset: its first frame is drawn whole.
@@ -798,9 +922,7 @@ impl Session {
         let Some(client) = self.clients.remove(&id) else {
             return false;
         };
-        if let Some(last) = last {
-            let _ = client.send(last);
-        }
+        client.close(last);
         script::emit("detach", &self.clients.len().to_string());
         if self.kernel.heard("client.detached") {
             let clients = self.clients.len();
@@ -893,13 +1015,10 @@ impl Session {
     fn host(&mut self, by: Option<u64>, line: &str) {
         // What only an admin's call does (`session.rename`, `.reload`),
         // a service below it does not do by a command line either.
-        let word = line.split_whitespace().next().unwrap_or_default();
-        if self
-            .caller
-            .is_some_and(|role| role < imux_kernel::Role::Admin)
-            && ADMIN_ONLY.contains(&word)
+        if let Some(role) = self.caller
+            && let Err(why) = may_run(role, line)
         {
-            self.refused = Some(format!("host {word} needs the admin role"));
+            self.refused = Some(why);
             return;
         }
         if script::host(line) || self.extension_command(line) {
@@ -1166,7 +1285,7 @@ impl Session {
     /// Starts session `name` (the first free number when empty), detached:
     /// its name.
     fn new_session(&self, name: &str) -> Result<String, String> {
-        let exe = std::env::current_exe().map_err(|err| format!("imux's own path: {err}"))?;
+        let exe = imux_kernel::process::this_program()?;
         let mut command = std::process::Command::new(exe);
         command.args(["new", "-d"]);
         if !name.is_empty() {
@@ -1212,7 +1331,7 @@ impl Session {
     fn reload(&mut self) -> Result<(), String> {
         let reloaded = (self.reload)()?;
         let mut config = reloaded.config;
-        for line in &self.script_config {
+        for line in self.script_config.iter().chain(self.bound.values()) {
             let _ = config.extend(line);
         }
         self.manager.set_config(config);
@@ -1356,17 +1475,26 @@ impl Session {
         if socket.exists() {
             return Err(format!("there is a session {to} already"));
         }
+        let moved = self
+            .saved
+            .as_ref()
+            .and_then(|saved| saved.parent().map(|state| crate::paths::saved(state, to)));
+        // A session saved, not running, under that name: its layout is
+        // not written over.
+        if moved.as_ref().is_some_and(|moved| moved.exists()) {
+            return Err(format!(
+                "there is a saved session {to} (imux new -s {to} restores it)"
+            ));
+        }
         std::fs::rename(&self.socket, &socket).map_err(|err| format!("rename: {err}"))?;
         let _ = std::fs::rename(
             crate::paths::log(&dir, &self.name),
             crate::paths::log(&dir, to),
         );
-        if let Some(saved) = &self.saved {
-            let moved = saved
-                .parent()
-                .map(|state| crate::paths::saved(state, to))
-                .unwrap_or_default();
-            let _ = std::fs::remove_file(saved);
+        // Moved whole, never deleted before its copy exists (a one-off:
+        // a kill between the two lost it); written again at the next save.
+        if let (Some(saved), Some(moved)) = (&self.saved, moved) {
+            let _ = std::fs::rename(saved, &moved);
             self.saved = Some(moved);
             self.last_saved.clear();
         }
@@ -1693,7 +1821,8 @@ impl Session {
                 view,
                 caps,
                 replies,
-            } => self.attach(id, (cols, rows), (read_only, view), caps, replies),
+                closer,
+            } => self.attach(id, (cols, rows), (read_only, view), caps, (replies, closer)),
             Msg::Event { id, event } => self.event(id, event),
             Msg::Gone { id } => {
                 self.let_go(id, None);
@@ -1752,8 +1881,20 @@ impl Session {
     fn kernel_turn(&mut self) {
         let manager = &self.manager;
         let focused = manager.tree().focused().map(ctm::PaneId::get);
+        // The count first: a title set after it is found next turn.
+        let retitled = self.shell.retitled.load(Ordering::Acquire);
+        let panes = || {
+            let mut panes: Vec<u32> = manager
+                .all_panes()
+                .into_iter()
+                .map(ctm::PaneId::get)
+                .collect();
+            panes.sort_unstable();
+            panes
+        };
         self.seen.observe(
             &mut self.kernel,
+            (panes, retitled),
             || {
                 manager
                     .all_panes()
@@ -1774,27 +1915,22 @@ impl Session {
                 break;
             }
             for call in calls {
-                // A call may name the view it acts in.
-                if let Some(view) = call.params["view"].as_str()
-                    && (self.active == view || self.views.contains_key(view))
-                {
-                    let view = view.to_owned();
-                    self.enter(&view);
-                }
-                let answer = crate::api::allowed(&call.method, call.role).and_then(|()| match self
-                    .extension_method(&call)
-                {
-                    Some(answer) => answer,
-                    None => {
-                        crate::host::control_of(&call.method, &call.params).and_then(|control| {
-                            // A command line it runs is held to its role.
-                            self.caller = Some(call.role);
-                            let answer = self.control(control);
-                            self.caller = None;
-                            self.refused.take().map_or(answer, Err)
-                        })
-                    }
-                });
+                let answer = crate::api::allowed(&call.method, call.role)
+                    .and_then(|()| self.enter_named(&call.params))
+                    .and_then(|()| match self.extension_method(&call) {
+                        Some(answer) => answer,
+                        None => {
+                            crate::host::control_of(&call.method, &call.params).and_then(
+                                |control| {
+                                    // A command line it runs is held to its role.
+                                    self.caller = Some(call.role);
+                                    let answer = self.control(control);
+                                    self.caller = None;
+                                    self.refused.take().map_or(answer, Err)
+                                },
+                            )
+                        }
+                    });
                 self.kernel.answer(&call, answer);
             }
         }
@@ -1824,6 +1960,68 @@ impl Session {
         }
     }
 
+    /// `keys.bind`: `keys` bound to `command` (in `mode`), typed and
+    /// checked before anything changes, kept only when the reload takes.
+    fn bind_keys(&mut self, call: &imux_kernel::HostCall) -> Result<serde_json::Value, String> {
+        let text = |key: &str| line_param(call, key);
+        let keys = needed_line(call, "keys")?;
+        let command = needed_line(call, "command")?;
+        // An extension's own command is run through the host.
+        let first = command.split_whitespace().next().unwrap_or_default();
+        let registered = self
+            .shell
+            .commands
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .iter()
+            .any(|registered| registered.name == first);
+        let command = if registered {
+            format!("host {command}")
+        } else {
+            command
+        };
+        // Typed before anything is made of them: one chord, one
+        // command as ctm parses it, checked as it will run (run
+        // later with no caller: held to the binder's role now),
+        // and the config line written from them, not the text.
+        let chord: ctm::Chord = keys
+            .parse()
+            .map_err(|_| format!("\"keys\": {keys}: not one chord ($mod+k)"))?;
+        let parsed: ctm::Command = command
+            .parse()
+            .map_err(|_| format!("\"command\": {command}: not a command"))?;
+        may_run_parsed(call.role, &parsed)?;
+        let (keys, command) = (chord.to_string(), parsed.to_string());
+        // In a mode of its own (made when there is none), or the
+        // default one.
+        let mode = text("mode")?;
+        if mode.as_deref().is_some_and(|mode| mode.contains('"')) {
+            return Err("\"mode\": a quote in a mode's name".to_owned());
+        }
+        let mode = mode.unwrap_or_else(|| "default".to_owned());
+        let line = if mode == "default" {
+            format!("bindsym {keys} {command}")
+        } else {
+            format!("mode \"{mode}\" {{\nbindsym {keys} {command}\n}}")
+        };
+        let mut config = self.manager.config().clone();
+        config
+            .extend(&line)
+            .map_err(|err| format!("{line}: {err:?}"))?;
+        // Kept only when it took: a reload that failed leaves it
+        // out, not applied at some later reload.
+        let chord = (mode, keys.clone());
+        let was = self.bound.insert(chord.clone(), line);
+        if let Err(err) = self.reload() {
+            match was {
+                Some(was) => self.bound.insert(chord, was),
+                None => self.bound.remove(&chord),
+            };
+            return Err(err);
+        }
+        Ok(serde_json::json!({ "keys": keys, "command": command }))
+    }
+
     /// The host's methods for extensions themselves: registering
     /// commands, binding keys, setting bar segments. None for another.
     fn extension_method(
@@ -1831,8 +2029,8 @@ impl Session {
         call: &imux_kernel::HostCall,
     ) -> Option<Result<serde_json::Value, String>> {
         use serde_json::json;
-        let text = |key: &str| call.params[key].as_str().map(str::to_owned);
-        let needs = |key: &str| text(key).ok_or_else(|| format!("{} needs \"{key}\"", call.method));
+        let text = |key: &str| line_param(call, key);
+        let needs = |key: &str| needed_line(call, key);
         Some(match call.method.as_str() {
             "command.register" => needs("name").and_then(|name| {
                 let valid = !name.is_empty()
@@ -1845,53 +2043,36 @@ impl Session {
                 if Parts::host_commands().contains(&name.as_str()) {
                     return Err(format!("{name} is imux's own command"));
                 }
-                let method = text("method").unwrap_or_else(|| format!("command.{name}"));
+                // Every parameter read before anything changes: a bad
+                // one leaves the commands as they were.
+                let method = text("method")?.unwrap_or_else(|| format!("command.{name}"));
+                let help = text("help")?.unwrap_or_default();
                 let mut commands = self
                     .shell
                     .commands
                     .write()
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
+                // Another service's command stays its own (the kernel's
+                // rule for methods, the same one).
+                let holder = commands
+                    .iter()
+                    .find(|registered| registered.name == name)
+                    .map(|registered| registered.service);
+                if !imux_kernel::may_claim(holder, call.from, call.role) {
+                    return Err(format!("{name} is another service's command"));
+                }
                 commands.retain(|registered| registered.name != name);
                 commands.push(shell::Registered {
                     name: name.clone(),
                     service: call.from,
                     method: method.clone(),
-                    help: text("help").unwrap_or_default(),
+                    help,
                 });
                 Ok(json!({ "command": name, "method": method }))
             }),
-            "keys.bind" => needs("keys").and_then(|keys| {
-                let command = needs("command")?;
-                // An extension's own command is run through the host.
-                let first = command.split_whitespace().next().unwrap_or_default();
-                let registered = self
-                    .shell
-                    .commands
-                    .read()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .iter()
-                    .any(|registered| registered.name == first);
-                let command = if registered {
-                    format!("host {command}")
-                } else {
-                    command
-                };
-                // In a mode of its own (made when there is none), or the
-                // default one.
-                let line = match text("mode").filter(|mode| mode != "default") {
-                    Some(mode) => format!("mode \"{mode}\" {{\nbindsym {keys} {command}\n}}"),
-                    None => format!("bindsym {keys} {command}"),
-                };
-                let mut config = self.manager.config().clone();
-                config
-                    .extend(&line)
-                    .map_err(|err| format!("{line}: {err:?}"))?;
-                self.script_config.push(line);
-                self.reload()?;
-                Ok(json!({ "keys": keys, "command": command }))
-            }),
-            "bar.set" => needs("segment").map(|segment| {
-                match text("text").filter(|text| !text.is_empty()) {
+            "keys.bind" => self.bind_keys(call),
+            "bar.set" => needs("segment").and_then(|segment| {
+                match text("text")?.filter(|text| !text.is_empty()) {
                     Some(text) => {
                         self.segments.insert(segment.clone(), (call.from, text));
                     }
@@ -1900,7 +2081,7 @@ impl Session {
                     }
                 }
                 self.show_status();
-                json!({ "segment": segment })
+                Ok(json!({ "segment": segment }))
             }),
             _ => return None,
         })
@@ -1921,6 +2102,16 @@ impl Session {
         let Some(registered) = found else {
             return false;
         };
+        // A command runs into its own service's method only: the host
+        // calls it, so one naming another's method would call that with
+        // the host's role.
+        if self.kernel.provider(&registered.method) != Some(registered.service) {
+            self.manager.say(format!(
+                "{word}: {} is not its extension's",
+                registered.method
+            ));
+            return true;
+        }
         self.next_call += 1;
         let id = self.next_call;
         let params = serde_json::json!({ "args": rest.trim() });
@@ -1953,7 +2144,13 @@ impl Session {
             .values()
             .map(|(_, text)| text.as_str())
             .collect();
-        let status = status.join(" · ");
+        let mut status = status.join(" · ");
+        if let Some(profile) = &self.profile {
+            if !status.is_empty() {
+                status.push_str(" · ");
+            }
+            status.push_str(profile);
+        }
         self.manager.set_status(status);
         self.manager.set_clock(self.clock.clone());
     }
@@ -2001,7 +2198,10 @@ impl Session {
                 self.act(action);
             }
         }
-        for pattern in script::patterns() {
+        // Only the patterns new since the last turn: the shell's list is
+        // written (a lock the pane readers wait on) only when it grows.
+        for pattern in script::patterns_from(self.watched) {
+            self.watched += 1;
             shell.watch(pattern);
         }
         let errors = script::take_errors();
@@ -2098,6 +2298,64 @@ impl Session {
         }
     }
 
+    /// The work after a turn's messages: the scripts, the kernel, the
+    /// terminals' ticks, panes ended taken away; in debug mode, each
+    /// timed, and where the time went put on the bar each second.
+    /// Whether the screen changed.
+    fn turn_end(&mut self, shell: &Shell, profiled_at: &mut Instant) -> bool {
+        let began = self.metrics.phases.start();
+        self.scripts(shell);
+        self.metrics.phases.add("scripts", began);
+        self.sample_due();
+        let began = self.metrics.phases.start();
+        self.kernel_turn();
+        self.metrics.phases.add("kernel", began);
+        // A program's end is told before its pane is seen to end: what
+        // came since is heard now, while its pane is still there.
+        let began = self.metrics.phases.start();
+        self.scripts(shell);
+        self.metrics.phases.add("scripts", began);
+        let began = self.metrics.phases.start();
+        let mut dirty = self.tick();
+        self.metrics.phases.add("tick", began);
+        let began = self.metrics.phases.start();
+        let reaped = self.manager.reap();
+        self.metrics.phases.add("reap", began);
+        if reaped {
+            dirty = true;
+            if self.manager.all_panes().is_empty() {
+                self.ending = Some("the last pane closed".to_owned());
+            }
+        }
+        // In debug mode, where the time went, on the bar each second.
+        if self.metrics.phases.on() && profiled_at.elapsed() >= Duration::from_secs(1) {
+            let line = self.metrics.phases.line(profiled_at.elapsed());
+            *profiled_at = Instant::now();
+            self.profile = Some(line);
+            self.show_status();
+            dirty = true;
+        }
+        dirty
+    }
+
+    /// The bar's clock, read when its minute has turned (`next`, then
+    /// moved to the next one): whether it changed.
+    fn clock_turn(&mut self, next: &mut Instant) -> bool {
+        if Instant::now() < *next {
+            return false;
+        }
+        let now = chrono::Local::now();
+        let left = 60 - u64::from(chrono::Timelike::second(&now).min(59));
+        *next = Instant::now() + Duration::from_secs(left);
+        let clock = now.format("%H:%M").to_string();
+        if clock == self.clock {
+            return false;
+        }
+        self.clock = clock;
+        self.show_status();
+        true
+    }
+
     /// Draws the screen for every client; one too far behind is let go.
     fn draw(&mut self) {
         let began = Instant::now();
@@ -2109,9 +2367,13 @@ impl Session {
             .collect();
         views.sort();
         views.dedup();
-        // The view in the manager first: one swap fewer.
-        if let Some(at) = views.iter().position(|view| *view == self.active) {
-            views.swap(0, at);
+        // Drawing is no use of a view: the view used last stays the one
+        // a call without a view acts in. Drawn last, it is back in the
+        // manager with no swap more.
+        let was = self.active.clone();
+        if let Some(at) = views.iter().position(|view| *view == was) {
+            let last = views.len() - 1;
+            views.swap(last, at);
         }
         let mut behind = Vec::new();
         for view in views {
@@ -2119,16 +2381,19 @@ impl Session {
             let sizing = self.sizing();
             self.manager.set_sizing(Some(sizing));
             let manager = &mut self.manager;
+            let phases = &mut self.metrics.phases;
             for (id, client) in self
                 .clients
                 .iter_mut()
                 .filter(|(_, client)| client.shown() == view)
             {
                 let caps = client.caps;
+                let began = phases.start();
                 let drawn = client.terminal.draw(|frame| {
                     manager.view(frame);
                     caps.fit(frame.buffer_mut());
                 });
+                phases.add("draw.render", began);
                 if drawn.is_err() {
                     behind.push(*id);
                     continue;
@@ -2139,6 +2404,9 @@ impl Session {
                     behind.push(*id);
                 }
             }
+        }
+        if self.active != was {
+            self.enter(&was);
         }
         self.metrics.drawn(began, sent);
         for id in behind {
@@ -2200,8 +2468,12 @@ fn serve(id: u64, stream: Stream, msgs: &mpsc::SyncSender<Msg>, shell: &Shared) 
                 caps,
                 view,
             })) if !attached => {
+                let Ok(closer) = reader.try_clone() else {
+                    break;
+                };
                 attached = true;
                 Msg::Attach {
+                    closer,
                     id,
                     cols,
                     rows,
@@ -2245,7 +2517,6 @@ fn connect_stream(
     msgs: &mpsc::SyncSender<Msg>,
     shell: &Shared,
 ) {
-    use std::io::Read as _;
     let found = if let Some(terminal) = terminal {
         // Named by its terminal: no pane to look up.
         if shell.get().is_some_and(|shell| shell.streams.has(terminal)) {
@@ -2309,27 +2580,20 @@ fn connect_stream(
         conn
     });
     let mut reader = stream;
-    let mut buf = vec![0; 16 * 1024];
-    loop {
-        let n = match reader.read(&mut buf) {
-            Ok(0) | Err(_) => break,
-            Ok(n) => n,
-        };
+    let _ = imux_kernel::read::each_chunk(&mut reader, 16 * 1024, |chunk| {
         match name {
             // A feed pane's screen is what its input draws.
             crate::streams::INPUT | "feed" => {
-                if !streams.input(terminal, &buf[..n]) {
-                    break;
+                if !streams.input(terminal, chunk) {
+                    return false;
                 }
             }
             // What the program writes, and what happens: not written to.
             crate::streams::OUTPUT | crate::streams::EVENTS => {}
-            _ => streams.publish(terminal, name, &buf[..n], reading),
+            _ => streams.publish(terminal, name, chunk, reading),
         }
-        if !streams.has(terminal) {
-            break;
-        }
-    }
+        streams.has(terminal)
+    });
     // Writing ended, reading goes on: until the pane goes or the reader.
     if let Some(sender) = sender
         && streams.has(terminal)
@@ -2376,8 +2640,17 @@ fn connect_service(
     };
     std::thread::spawn(move || {
         let mut writer = io::BufWriter::new(writer);
-        for message in outbox {
-            if imux_kernel::wire::write(&mut writer, &*message).is_err() {
+        // What waits goes out together: one write a burst, not a
+        // message.
+        'writing: for message in &outbox {
+            let mut message = Some(message);
+            while let Some(next) = message {
+                if imux_kernel::wire::put(&mut writer, &*next).is_err() {
+                    break 'writing;
+                }
+                message = outbox.try_recv().ok();
+            }
+            if writer.flush().is_err() {
                 break;
             }
         }
@@ -2555,6 +2828,8 @@ fn start(options: Options, waker: Waker) -> io::Result<(Session, Arc<Shell>)> {
         shell: Arc::clone(&shell),
         reload: options.reload,
         script_config,
+        bound: BTreeMap::new(),
+        watched: 0,
         watch,
         extensions: Vec::new(),
         off: options.off,
@@ -2562,6 +2837,7 @@ fn start(options: Options, waker: Waker) -> io::Result<(Session, Arc<Shell>)> {
         seen: crate::host::Seen::default(),
         calls: std::collections::HashMap::new(),
         segments: BTreeMap::new(),
+        profile: None,
         clock: String::new(),
         next_call: 0,
         supervisor: imux_kernel::Supervisor::new(
@@ -2642,8 +2918,10 @@ pub(crate) fn run(options: Options, listener: Listener) -> io::Result<()> {
 
     let mut dirty = true;
     let mut drawn_at: Option<Instant> = None;
-    let mut minute = String::new();
+    // The clock read when its minute turns, not each turn of the loop.
+    let mut next_minute = Instant::now();
     let mut saved_at = Instant::now();
+    let mut profiled_at = Instant::now();
     while session.ending.is_none() {
         if stop.load(Ordering::Relaxed) {
             session.ending = Some("the server was stopped".to_owned());
@@ -2652,17 +2930,13 @@ pub(crate) fn run(options: Options, listener: Listener) -> io::Result<()> {
         }
         if saved_at.elapsed() >= SAVE {
             saved_at = Instant::now();
+            let began = session.metrics.phases.start();
             session.persist();
             session.watch();
             session.sweep();
+            session.metrics.phases.add("save", began);
         }
-        let clock = chrono::Local::now().format("%H:%M").to_string();
-        if clock != minute {
-            session.clock.clone_from(&clock);
-            session.show_status();
-            minute = clock;
-            dirty = true;
-        }
+        dirty |= session.clock_turn(&mut next_minute);
         // At most a frame a FRAME: output pouring in is drawn as it stands
         // each frame, not once for each read of it.
         let due = drawn_at.map_or(Duration::ZERO, |at| FRAME.saturating_sub(at.elapsed()));
@@ -2671,7 +2945,9 @@ pub(crate) fn run(options: Options, listener: Listener) -> io::Result<()> {
         if wants && due.is_zero() {
             dirty = false;
             drawn_at = Some(Instant::now());
+            let began = session.metrics.phases.start();
             session.draw();
+            session.metrics.phases.add("draw", began);
         }
         let wait = if wants && !due.is_zero() {
             due
@@ -2700,25 +2976,15 @@ pub(crate) fn run(options: Options, listener: Listener) -> io::Result<()> {
                 data_waiting.store(false, Ordering::Release);
             }
             dirty |= msg.changes_the_screen();
+            let (phase, began) = (msg.phase(), session.metrics.phases.start());
             session.handle(msg);
+            session.metrics.phases.add(phase, began);
         }
         // Output whose wake did not fit in a full queue.
         if data_waiting.swap(false, Ordering::AcqRel) {
             dirty = true;
         }
-        session.scripts(&shell);
-        session.sample_due();
-        session.kernel_turn();
-        // A program's end is told before its pane is seen to end: what
-        // came since is heard now, while its pane is still there.
-        session.scripts(&shell);
-        dirty |= session.tick();
-        if session.manager.reap() {
-            dirty = true;
-            if session.manager.all_panes().is_empty() {
-                session.ending = Some("the last pane closed".to_owned());
-            }
-        }
+        dirty |= session.turn_end(&shell, &mut profiled_at);
     }
     session.finish();
     // Renamed, its socket moved: that is the one to take away.
@@ -2738,6 +3004,37 @@ pub(crate) fn run(options: Options, listener: Listener) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_line_left_to_run_later_is_held_to_its_makers_role() {
+        use imux_kernel::Role;
+        assert!(may_run(Role::Operator, "split v; layout cards").is_ok());
+        for line in [
+            "host kill-session",
+            "kill-session",
+            "split v; host reload",
+            "  detach",
+        ] {
+            assert!(may_run(Role::Operator, line).is_err(), "{line}");
+        }
+        assert!(may_run(Role::Admin, "host kill-session").is_ok());
+        // As parsed: what a line turns into is what is checked.
+        assert!("kill-session".parse::<ctm::Command>().is_err());
+        let checked = |line: &str| {
+            line.parse::<ctm::Command>()
+                .map_err(|_| format!("{line}: not a command"))
+                .and_then(|parsed| may_run_parsed(Role::Operator, &parsed))
+        };
+        for line in ["host kill-session", "split v; host reload", "host detach"] {
+            assert!(
+                checked(line).is_err_and(|why| why.contains("admin")),
+                "{line}"
+            );
+        }
+        assert_eq!(checked("split v; layout cards"), Ok(()));
+        // An admin word smuggled in the keys is no chord.
+        assert!("$mod+k host kill-session".parse::<ctm::Chord>().is_err());
+    }
 
     #[test]
     fn output_wakes_the_loop_once_until_it_looks() {

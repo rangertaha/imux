@@ -53,6 +53,17 @@ impl Cell {
         self.attrs = a;
     }
 
+    /// `b`, a printable ASCII character, as the cell's whole contents:
+    /// one byte, narrow (imux's patch: [`Self::set`] without its width
+    /// lookups).
+    pub(crate) fn set_ascii(&mut self, b: u8, a: crate::attrs::Attrs) {
+        debug_assert!(b.is_ascii_graphic() || b == b' ');
+        self.contents[0] = b;
+        // The length byte holds the wide flags too: both cleared.
+        self.len = 1;
+        self.attrs = a;
+    }
+
     pub(crate) fn append(&mut self, c: char) {
         let len = self.len();
         if len >= CONTENT_BYTES - 4 {

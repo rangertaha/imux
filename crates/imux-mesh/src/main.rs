@@ -7,6 +7,10 @@
 //! peers) and `mesh.call {node, method, params}` (a method of another
 //! node, with at most the caller's role). `imux-mesh id` prints this
 //! machine's peer ID, the key made when there is none.
+#![cfg_attr(
+    test,
+    allow(clippy::disallowed_methods, reason = "tests write as they like")
+)]
 
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -279,7 +283,9 @@ impl Extension {
                 }
             }
             tree::Action::Watch(node, pane) => {
-                let me = std::env::current_exe().map_err(|err| err.to_string())?;
+                // Handed to the session to run: a path, not this
+                // process's /proc/self/exe.
+                let me = imux_kernel::process::program_path()?;
                 self.session.call(
                     "pane.open",
                     json!({
@@ -337,45 +343,42 @@ impl Extension {
                 result: refused,
             });
         }
-        let text = |key: &str| params.get(key).and_then(Value::as_str).map(str::to_owned);
+        // Text at `key`, which the method needs: `usage` when not given.
+        let need = |key: &str, usage: &str| {
+            imux_kernel::params::text(params, key)?.ok_or_else(|| usage.to_owned())
+        };
         let answer = match method {
-            "mesh.publish" => match text("topic") {
-                Some(topic) => self
-                    .ask(|reply| Ask::Publish {
+            "mesh.publish" => need("topic", "mesh.publish takes {topic, data}")
+                .and_then(|topic| {
+                    self.ask(|reply| Ask::Publish {
                         topic,
                         data: params.get("data").cloned().unwrap_or(Value::Null),
                         reply,
                     })
-                    .and_then(|published| published.map(|()| json!({}))),
-                None => Err("mesh.publish takes {topic, data}".to_owned()),
-            },
-            "mesh.say" => match text("text") {
-                Some(said) => self
-                    .ask(|reply| Ask::Publish {
+                })
+                .and_then(|published| published.map(|()| json!({}))),
+            "mesh.say" => need("text", "mesh.say takes {text}")
+                .and_then(|said| {
+                    self.ask(|reply| Ask::Publish {
                         topic: "message".to_owned(),
                         data: json!({ "text": said }),
                         reply,
                     })
-                    .and_then(|published| published.map(|()| json!({}))),
-                None => Err("mesh.say takes {text}".to_owned()),
-            },
-            "mesh.revoke" => match text("peer") {
-                Some(peer) => self
-                    .ask(|reply| Ask::Revoke {
-                        peer,
-                        why: text("why").unwrap_or_default(),
-                        reply,
-                    })
-                    .and_then(|revoked| revoked),
-                None => Err("mesh.revoke takes {peer, why?}".to_owned()),
-            },
+                })
+                .and_then(|published| published.map(|()| json!({}))),
+            "mesh.revoke" => need("peer", "mesh.revoke takes {peer, why?}")
+                .and_then(|peer| {
+                    let why = imux_kernel::params::text(params, "why")?.unwrap_or_default();
+                    self.ask(|reply| Ask::Revoke { peer, why, reply })
+                })
+                .and_then(|revoked| revoked),
             "mesh.reload" => self.reload(),
-            "mesh.revocations" => match text("text") {
-                Some(text) => self
-                    .ask(|reply| Ask::Revocations { text, reply })
-                    .and_then(|taken| taken),
-                None => Err("mesh.revocations takes {text}: imux-mesh ca revoke's list".to_owned()),
-            },
+            "mesh.revocations" => need(
+                "text",
+                "mesh.revocations takes {text}: imux-mesh ca revoke's list",
+            )
+            .and_then(|text| self.ask(|reply| Ask::Revocations { text, reply }))
+            .and_then(|taken| taken),
             "command.mesh" => self.show_tree().map(|()| json!({})),
             "mesh.peers" => match &self.node {
                 Some(node) => {
@@ -402,20 +405,25 @@ impl Extension {
             let off = Err(format!("the mesh is off: {}", self.off));
             return self.session.send(&ToKernel::Reply { id, result: off });
         };
-        let text = |key: &str| params.get(key).and_then(Value::as_str).map(str::to_owned);
-        let (Some(to), Some(method)) = (text("node"), text("method")) else {
-            let bad = Err("mesh.call takes {node, method, params?, role?}".to_owned());
-            return self.session.send(&ToKernel::Reply { id, result: bad });
-        };
-        let asked = match text("role").map(|role| role.parse::<Role>()) {
-            Some(Err(err)) => {
+        let text = |key: &str| imux_kernel::params::text(params, key);
+        let asked = (|| {
+            let (Some(to), Some(method)) = (text("node")?, text("method")?) else {
+                return Err("mesh.call takes {node, method, params?, role?}".to_owned());
+            };
+            let asked = match text("role")? {
+                Some(asked) => asked.parse::<Role>()?.min(role),
+                None => role,
+            };
+            Ok((to, method, asked))
+        })();
+        let (to, method, asked) = match asked {
+            Ok(asked) => asked,
+            Err(err) => {
                 return self.session.send(&ToKernel::Reply {
                     id,
                     result: Err(err),
                 });
             }
-            Some(Ok(asked)) => asked.min(role),
-            None => role,
         };
         let (reply, answer) = oneshot::channel();
         let ask = Ask::Call {
@@ -750,6 +758,8 @@ fn run_there(cli: &Cli) -> Result<i32, String> {
 }
 
 fn main() -> ExitCode {
+    // Found now, before a rebuild can replace the binary.
+    let _ = imux_kernel::process::program_path();
     let cli = Cli::parse();
     if matches!(cli.command, Some(Command::Run { .. })) {
         return match run_there(&cli) {

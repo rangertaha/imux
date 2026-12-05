@@ -1,12 +1,13 @@
-//! A watched pane's output on its way to the archive: the bytes it wrote
-//! read as a terminal reads them (the `vte` state machine: every escape
-//! sequence, string and UTF-8 character, however a read cuts it), the
-//! text kept, and when it is written.
+//! A watched pane's output on its way to the archive: its text, as
+//! [`imux_kernel::plain::Plain`] reads it (escapes let go however a read
+//! cuts them, a line kept as it last looked), and when it is written.
 //!
 //! Nothing here reads a clock: each call is given `now`, so that when a
 //! line is written can be tested as it is.
 
 use std::time::{Duration, Instant};
+
+use imux_kernel::plain::Plain;
 
 /// How much archived text one row holds at most, and how often what a
 /// pane wrote is written.
@@ -33,8 +34,7 @@ pub(crate) enum Flush {
 /// A pane being archived.
 pub(crate) struct Pane {
     pub(crate) title: String,
-    parser: vte::Parser,
-    text: Text,
+    text: Plain,
     /// When it was last written (or began to be watched).
     written: Instant,
     /// When the pane closed: what it wrote is written as it comes, all of
@@ -46,8 +46,7 @@ impl Pane {
     pub(crate) fn new(title: &str, now: Instant) -> Self {
         Self {
             title: title.to_owned(),
-            parser: vte::Parser::new(),
-            text: Text::default(),
+            text: Plain::default(),
             written: now,
             closed: None,
         }
@@ -55,8 +54,7 @@ impl Pane {
 
     /// Takes what the pane wrote: its text kept, its escapes not.
     pub(crate) fn feed(&mut self, bytes: &[u8], now: Instant) {
-        self.text.now = Some(now);
-        self.parser.advance(&mut self.text, bytes);
+        self.text.feed_at(bytes, now);
     }
 
     /// The pane closed at `now`.
@@ -66,7 +64,8 @@ impl Pane {
 
     /// Whether it can be forgotten: closed a while, all it wrote taken.
     pub(crate) fn done(&self, now: Instant) -> bool {
-        self.text.pending.is_empty()
+        self.text.ended().is_empty()
+            && self.text.unended() == 0
             && self
                 .closed
                 .is_some_and(|closed| now.saturating_duration_since(closed) >= CLOSED_LINGER)
@@ -76,88 +75,51 @@ impl Pane {
     /// end, so that a line is never cut between two rows, unless it has
     /// waited [`UNFINISHED`], grown past four chunks, the pane closed or
     /// it is [`Flush::All`].
-    pub(crate) fn take(&mut self, flush: Flush, now: Instant) -> Option<String> {
-        let pending = &self.text.pending;
-        if pending.is_empty() {
+    ///
+    /// Nothing is taken away here: what is due stays until
+    /// [`Pane::written`] says it is in the archive, so a write that
+    /// fails loses nothing.
+    ///
+    /// The line being written is kept apart, as cells, till it ends: when
+    /// it is to be written unended, it is ended here, as it looks now,
+    /// and what comes after it begins a line of its own.
+    pub(crate) fn due(&mut self, flush: Flush, now: Instant) -> Option<&str> {
+        let text = &mut self.text;
+        let line = text.unended();
+        if text.ended().is_empty() && line == 0 {
             return None;
         }
         let all = flush == Flush::All || self.closed.is_some();
         let due = flush != Flush::Due
             || all
-            || pending.len() >= CHUNK
+            || text.ended().len() + line >= CHUNK
             || now.saturating_duration_since(self.written) >= FLUSH;
         if !due {
             return None;
         }
-        let stale = self
-            .text
-            .line_since
+        let stale = text
+            .unended_since()
             .is_some_and(|since| now.saturating_duration_since(since) >= UNFINISHED);
-        let upto = match pending.rfind('\n') {
-            _ if all || stale => pending.len(),
-            Some(at) => at + 1,
-            None if pending.len() >= 4 * CHUNK => pending.len(),
-            None => return None,
-        };
+        if line > 0 && (all || stale || line >= 4 * CHUNK) {
+            text.end_line();
+        }
+        (!text.ended().is_empty()).then_some(text.ended())
+    }
+
+    /// The first `len` bytes of what was due are in the archive: taken
+    /// away (none when the write failed, to be tried again a
+    /// [`FLUSH`] later).
+    pub(crate) fn written(&mut self, len: usize, now: Instant) {
         self.written = now;
-        if upto == pending.len() {
-            self.text.line_since = None;
-        }
-        let rest = self.text.pending.split_off(upto);
-        Some(std::mem::replace(&mut self.text.pending, rest))
-    }
-}
-
-/// What the terminal state machine leaves of a pane's output: the
-/// characters it prints, its line and tab ends; carriage returns, bells,
-/// backspaces and every sequence let go.
-#[derive(Default)]
-struct Text {
-    pending: String,
-    /// When the line `pending` ends inside of began; none when it ends
-    /// a line.
-    line_since: Option<Instant>,
-    /// The time of the bytes being read.
-    now: Option<Instant>,
-    /// SS2 or SS3 (`ESC O A`, a key as some programs echo it): the next
-    /// character is the sequence's, not text.
-    shifted: bool,
-}
-
-impl Text {
-    fn push(&mut self, c: char) {
-        if c == '\n' {
-            self.line_since = None;
-        } else if self.line_since.is_none() {
-            self.line_since = self.now;
-        }
-        self.pending.push(c);
-    }
-}
-
-impl vte::Perform for Text {
-    fn print(&mut self, c: char) {
-        if std::mem::take(&mut self.shifted) {
-            return;
-        }
-        self.push(c);
+        self.text.take(len);
     }
 
-    fn execute(&mut self, byte: u8) {
-        self.shifted = false;
-        match byte {
-            b'\n' => self.push('\n'),
-            b'\t' => self.push('\t'),
-            _ => {}
-        }
-    }
-
-    fn esc_dispatch(&mut self, intermediates: &[u8], _ignore: bool, byte: u8) {
-        self.shifted = intermediates.is_empty() && matches!(byte, b'N' | b'O');
-    }
-
-    fn csi_dispatch(&mut self, _: &vte::Params, _: &[u8], _: bool, _: char) {
-        self.shifted = false;
+    /// What is due, taken away as written.
+    #[cfg(test)]
+    fn take(&mut self, flush: Flush, now: Instant) -> Option<String> {
+        let text = self.due(flush, now)?.to_owned();
+        self.written(text.len(), now);
+        Some(text)
     }
 }
 
@@ -187,67 +149,6 @@ pub(crate) fn pieces(text: &str) -> Vec<&str> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    /// What `bytes` leave as text, fed whole and fed cut at every place:
-    /// the same each way, or the test fails.
-    fn plain(bytes: &[u8]) -> String {
-        let now = Instant::now();
-        let whole = {
-            let mut pane = Pane::new("t", now);
-            pane.feed(bytes, now);
-            pane.take(Flush::All, now).unwrap_or_default()
-        };
-        for cut in 1..bytes.len() {
-            let mut pane = Pane::new("t", now);
-            pane.feed(&bytes[..cut], now);
-            pane.feed(&bytes[cut..], now);
-            let text = pane.take(Flush::All, now).unwrap_or_default();
-            assert_eq!(text, whole, "cut at {cut} of {bytes:?}");
-        }
-        whole
-    }
-
-    #[test]
-    fn escapes_are_let_go_however_a_read_cuts_them() {
-        assert_eq!(plain(b"\x1b[1;31mFAIL\x1b[0m test\r\n"), "FAIL test\n");
-        assert_eq!(plain(b"\x1b]0;title\x07after"), "after");
-        assert_eq!(plain(b"\x1b]8;;https://x\x1b\\link"), "link");
-        assert_eq!(plain(b"\x1b(B\x1b[mhello\n"), "hello\n");
-        assert_eq!(plain(b"\x1b#8x"), "x");
-        assert_eq!(plain(b"a\tb\x08\x07c"), "a\tbc");
-    }
-
-    #[test]
-    fn strings_are_let_go_to_their_end_or_the_next_escape() {
-        // APC (kitty's graphics), DCS (sixel).
-        assert_eq!(plain(b"\x1b_Ga=T;AAAA\x1b\\ok"), "ok");
-        assert_eq!(plain(b"\x1bPq#0;2;0;0;0\x1b\\ok"), "ok");
-        // Never ended: up to the next sequence, or CAN.
-        assert_eq!(plain(b"a\x1b]0;broken\x1b[1mb\x1b[0m"), "ab");
-        assert_eq!(plain(b"a\x1b]0;t\x18b"), "ab");
-        // An inline image, long: none of it text.
-        let mut image = b"text \x1b]1337;File=:".to_vec();
-        image.extend(std::iter::repeat_n(b'A', 20_000));
-        image.extend(b"\x07after");
-        let now = Instant::now();
-        let mut pane = Pane::new("t", now);
-        for part in image.chunks(4096) {
-            pane.feed(part, now);
-        }
-        assert_eq!(pane.take(Flush::All, now).as_deref(), Some("text after"));
-    }
-
-    #[test]
-    fn single_shifts_and_doubled_escapes_leave_no_text() {
-        assert_eq!(plain(b"key \x1bOA up \x1bNx"), "key  up ");
-        assert_eq!(plain(b"a\x1b\x1b[31mb"), "ab");
-    }
-
-    #[test]
-    fn utf8_is_whole_however_a_read_cuts_it_and_bad_bytes_are_marked() {
-        assert_eq!(plain("née ✓".as_bytes()), "née ✓");
-        assert_eq!(plain(b"\xffa"), "\u{FFFD}a");
-    }
 
     #[test]
     fn a_line_is_written_whole_when_it_ends() {
@@ -281,6 +182,21 @@ mod tests {
         // The rest of it begins a line of its own, timed from now.
         pane.feed(b"rgo", then);
         assert_eq!(pane.take(Flush::Due, then + FLUSH), None);
+    }
+
+    #[test]
+    fn what_a_failed_write_was_to_hold_stays_to_be_written_again() {
+        let now = Instant::now();
+        let mut pane = Pane::new("t", now);
+        pane.feed(b"one\ntwo\n", now);
+        assert_eq!(pane.due(Flush::Lines, now), Some("one\ntwo\n"));
+        // The write failed: nothing taken, tried again a FLUSH later.
+        pane.written(0, now);
+        assert_eq!(pane.due(Flush::Due, now), None);
+        assert_eq!(pane.due(Flush::Due, now + FLUSH), Some("one\ntwo\n"));
+        // Half of it written (its first row): the rest stays.
+        pane.written(4, now + FLUSH);
+        assert_eq!(pane.due(Flush::Lines, now + FLUSH), Some("two\n"));
     }
 
     #[test]

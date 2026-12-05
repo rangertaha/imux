@@ -33,7 +33,8 @@ const QUEUED_MOST: usize = 4 * 1024 * 1024;
 /// A program's input, written by a thread of its own: a program that
 /// stops reading its terminal (a raw-mode TUI busy elsewhere) fills its
 /// queue, never the session's loop. Past [`QUEUED_MOST`] waiting, more
-/// is refused (`WouldBlock`), not waited for.
+/// is refused (`WouldBlock`), not waited for: the bound is on what
+/// waits, so one write larger than it into an empty queue is taken.
 pub(crate) struct Queued {
     send: std::sync::mpsc::Sender<Vec<u8>>,
     waiting: Arc<std::sync::atomic::AtomicUsize>,
@@ -62,7 +63,8 @@ impl Queued {
 impl Write for Queued {
     fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
         let ordering = std::sync::atomic::Ordering::Relaxed;
-        if self.waiting.load(ordering) + bytes.len() > QUEUED_MOST {
+        let waiting = self.waiting.load(ordering);
+        if waiting > 0 && waiting + bytes.len() > QUEUED_MOST {
             return Err(std::io::Error::new(
                 std::io::ErrorKind::WouldBlock,
                 "the program is not reading its input",
@@ -98,7 +100,10 @@ pub(crate) struct Hub {
     /// Whether anyone reads any stream: output pours past unlooked at
     /// while no one does.
     any: AtomicBool,
-    readers: Mutex<HashMap<(u64, String), Vec<Reader>>>,
+    /// Each terminal's streams' readers, by the terminal, then the
+    /// stream's name: a chunk published finds its readers by a borrowed
+    /// name, nothing allocated.
+    readers: Mutex<HashMap<u64, HashMap<String, Vec<Reader>>>>,
     inputs: Mutex<HashMap<u64, Writer>>,
     next: AtomicU64,
 }
@@ -114,12 +119,14 @@ impl Hub {
 
     /// Terminal `term` is gone: its streams end, every reader let go.
     pub(crate) fn remove_terminal(&self, term: u64) {
-        self.inputs
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .remove(&term);
+        // Its input and its readers taken in one step, under the locks
+        // in the one order (inputs, then readers): a reader joins a
+        // terminal that is there, or one already ended, never one half
+        // gone that nothing will end again.
+        let mut inputs = self.inputs.lock().unwrap_or_else(PoisonError::into_inner);
+        inputs.remove(&term);
         let mut readers = self.readers.lock().unwrap_or_else(PoisonError::into_inner);
-        readers.retain(|(of, _), _| *of != term);
+        readers.remove(&term);
         self.any.store(!readers.is_empty(), Ordering::Relaxed);
     }
 
@@ -127,7 +134,12 @@ impl Hub {
     /// connections close, as at the end of a file.
     pub(crate) fn close(&self, term: u64, name: &str) {
         let mut readers = self.readers.lock().unwrap_or_else(PoisonError::into_inner);
-        readers.remove(&(term, name.to_owned()));
+        if let Some(names) = readers.get_mut(&term) {
+            names.remove(name);
+            if names.is_empty() {
+                readers.remove(&term);
+            }
+        }
         self.any.store(!readers.is_empty(), Ordering::Relaxed);
     }
 
@@ -141,13 +153,21 @@ impl Hub {
 
     /// A new reader of terminal `term`'s stream `name`: its connection
     /// and what it is sent.
+    /// A terminal gone (closed since its reader found it) gives one that
+    /// has ended already: its reader sees the end at once.
     pub(crate) fn subscribe(&self, term: u64, name: &str) -> (u64, mpsc::Receiver<Arc<[u8]>>) {
         let conn = self.next.fetch_add(1, Ordering::Relaxed) + 1;
         let (tx, rx) = mpsc::sync_channel(BACKLOG);
+        let inputs = self.inputs.lock().unwrap_or_else(PoisonError::into_inner);
+        if !inputs.contains_key(&term) {
+            return (conn, rx);
+        }
         self.readers
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .entry((term, name.to_owned()))
+            .entry(term)
+            .or_default()
+            .entry(name.to_owned())
             .or_default()
             .push(Reader { conn, tx });
         self.any.store(true, Ordering::Relaxed);
@@ -157,11 +177,15 @@ impl Hub {
     /// Reader `conn` of terminal `term`'s stream `name` is gone.
     pub(crate) fn unsubscribe(&self, term: u64, name: &str, conn: u64) {
         let mut readers = self.readers.lock().unwrap_or_else(PoisonError::into_inner);
-        let key = (term, name.to_owned());
-        if let Some(list) = readers.get_mut(&key) {
-            list.retain(|reader| reader.conn != conn);
-            if list.is_empty() {
-                readers.remove(&key);
+        if let Some(names) = readers.get_mut(&term) {
+            if let Some(list) = names.get_mut(name) {
+                list.retain(|reader| reader.conn != conn);
+                if list.is_empty() {
+                    names.remove(name);
+                }
+            }
+            if names.is_empty() {
+                readers.remove(&term);
             }
         }
         self.any.store(!readers.is_empty(), Ordering::Relaxed);
@@ -175,7 +199,7 @@ impl Hub {
             return;
         }
         let mut readers = self.readers.lock().unwrap_or_else(PoisonError::into_inner);
-        let Some(list) = readers.get_mut(&(term, name.to_owned())) else {
+        let Some(list) = readers.get_mut(&term).and_then(|names| names.get_mut(name)) else {
             return;
         };
         let chunk: Arc<[u8]> = Arc::from(bytes);
@@ -222,9 +246,10 @@ impl Hub {
     pub(crate) fn names(&self, term: u64) -> Vec<(String, usize)> {
         let readers = self.readers.lock().unwrap_or_else(PoisonError::into_inner);
         let mut names: Vec<(String, usize)> = readers
-            .iter()
-            .filter(|((of, _), _)| *of == term)
-            .map(|((_, name), list)| (name.clone(), list.len()))
+            .get(&term)
+            .into_iter()
+            .flatten()
+            .map(|(name, list)| (name.clone(), list.len()))
             .collect();
         names.sort();
         names
@@ -265,11 +290,21 @@ mod tests {
             "{taken}"
         );
         drop(unstick);
+        // The bound is on what waits: one write past it into an empty
+        // queue is taken (a large paste), the next refused while it waits.
+        let (unstick, stuck) = std::sync::mpsc::channel();
+        let mut queued = Queued::new(Box::new(Stuck(stuck)), "test input".to_owned());
+        assert!(queued.write_all(&vec![b'x'; QUEUED_MOST + 1]).is_ok());
+        assert!(queued.write_all(b"more").is_err());
+        drop(unstick);
     }
 
     #[test]
     fn a_channel_reaches_every_reader_but_the_writer() {
         let hub = Hub::default();
+        for term in [1, 2] {
+            hub.add_terminal(term, Arc::new(Mutex::new(Box::new(Vec::new()))));
+        }
         let (a, from_a) = hub.subscribe(1, "chat");
         let (_, from_b) = hub.subscribe(1, "chat");
         let (_, other) = hub.subscribe(2, "chat");
@@ -296,5 +331,10 @@ mod tests {
         assert!(rx.recv().is_err(), "the reader is let go");
         assert!(!hub.input(3, b"ls\r"));
         assert!(!hub.has(3));
+        // A reader that found it before it went, joining after: ended
+        // at once, not left waiting for ever.
+        let (_, late) = hub.subscribe(3, OUTPUT);
+        assert!(late.recv().is_err());
+        assert_eq!(hub.names(3), []);
     }
 }

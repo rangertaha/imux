@@ -5,6 +5,10 @@
 //! `j` / `k` choose a feed or an article (the panes beside follow); in
 //! the article, `zv` its layout; in the timeline, `Tab` card to card,
 //! `+` / `-` zoom. `$mod+hjkl` between panes. `:q` quits.
+#![allow(
+    clippy::disallowed_methods,
+    reason = "tests and examples write as they like"
+)]
 
 #[path = "../support/mod.rs"]
 mod support;

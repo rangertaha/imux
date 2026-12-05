@@ -5,11 +5,15 @@
 //! service (through `imux service`), opens the tasks' panes, hears their
 //! programs end (`pane.exited`), and publishes each task's state as
 //! `dag.task` for other services to follow.
+#![cfg_attr(
+    test,
+    allow(clippy::disallowed_methods, reason = "tests write as they like")
+)]
 
 use std::collections::{BTreeMap, HashMap};
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::process::{Command, ExitCode, Stdio};
+use std::process::ExitCode;
 use std::time::{Duration, Instant};
 
 mod plumbing;
@@ -66,11 +70,10 @@ fn publish(session: &mut Session, run: &str, name: &str, state: &str, extra: &Va
 
 use imux_kernel::client::imux_program;
 
-/// A directory as the plan writes it, `~` its owner's home.
-fn expand(path: &str) -> String {
-    imux_kernel::dirs::expand_home(path)
-        .to_string_lossy()
-        .into_owned()
+/// A path as the plan's caller writes it, `~` its owner's home: an
+/// error when there is none.
+fn expand(path: &str) -> Result<PathBuf, String> {
+    imux_kernel::dirs::expand_home(path).ok_or_else(|| format!("{path}: no home folder"))
 }
 
 /// The command a task's pane runs: its `run` by the system's shell.
@@ -109,14 +112,22 @@ struct Run {
     target: Option<String>,
     /// The groups' pipes, connected.
     plumbing: Vec<plumbing::Plumbing>,
-    /// The panes asking a person to approve a task, and the task.
-    approvals: HashMap<u32, String>,
 }
 
 impl Run {
-    /// Opens task `name`'s pane and starts it (at a gate, when `gated`):
-    /// its pane.
-    fn start(&mut self, name: &str, gated: bool) -> Result<u32, String> {
+    /// Opens task `name`'s pane and starts it, the scheduler told: its
+    /// pane.
+    fn start(&mut self, name: &str) -> Result<u32, String> {
+        let pane = self.open(name, false)?;
+        self.started(name, pane);
+        Ok(pane)
+    }
+
+    /// Opens task `name`'s pane (its program waiting at a gate, when
+    /// `gated`), the scheduler not yet told: a group's members are all
+    /// opened, then all told, so a member that cannot open leaves none
+    /// recorded as running.
+    fn open(&mut self, name: &str, gated: bool) -> Result<u32, String> {
         let split = self.scheduler.plan().splits(name);
         let task = self.scheduler.plan().tasks[name].clone();
         let keep = self.scheduler.plan().settings.keep;
@@ -132,7 +143,7 @@ impl Run {
             .plan()
             .pipes
             .iter()
-            .any(|pipe| pipe.to == format!("{name}.input"));
+            .any(|pipe| pipe.to.is(name, "input"));
         let run = task.run.clone();
         // On a fleet node: over ssh, in its folder there.
         let command = match &task.node {
@@ -143,11 +154,19 @@ impl Run {
             )?,
             None => shell(&run),
         };
+        // Here, the folder found before the call: a missing home fails
+        // the task, never sent on as something the session cannot read.
+        let cwd = match task.cwd.as_deref() {
+            Some(cwd) if task.node.is_none() => {
+                Some(expand(cwd).map_err(|err| format!("task {name}: {err}"))?)
+            }
+            _ => None,
+        };
         let opened = self.session.call(
             "pane.open",
             json!({
                 "command": command,
-                "cwd": task.cwd.as_deref().filter(|_| task.node.is_none()).map(expand),
+                "cwd": cwd,
                 "env": env,
                 "hold": keep,
                 "beside": self.first,
@@ -172,6 +191,13 @@ impl Run {
                 .session
                 .call("command.run", json!({ "line": format!("layout {layout}") }));
         }
+        Ok(pane)
+    }
+
+    /// Task `name` runs in pane `pane`: the scheduler told, and whoever
+    /// listens.
+    fn started(&mut self, name: &str, pane: u32) {
+        let run = self.scheduler.plan().tasks[name].run.clone();
         self.scheduler.started(name, pane);
         self.clocks.insert(name.to_owned(), (Instant::now(), None));
         let attempt = match self.scheduler.states().get(name) {
@@ -183,7 +209,7 @@ impl Run {
         } else {
             String::new()
         };
-        say(&format!("start {name} in pane {pane}{again}: {}", task.run));
+        say(&format!("start {name} in pane {pane}{again}: {run}"));
         publish(
             &mut self.session,
             &self.id,
@@ -191,16 +217,58 @@ impl Run {
             "running",
             &json!({ "pane": pane, "attempt": attempt }),
         );
-        Ok(pane)
     }
 
     /// Starts `group` (tasks joined by pipes) together: each opened at a
     /// gate, the pipes connected, then every gate opened once its readers
     /// listen, so no output is lost.
+    /// Nothing is recorded until every pane is open and every pipe
+    /// connected: one that fails closes the panes opened, and the group
+    /// is left as it was, to fail as a group not started (no gated pane
+    /// left waiting for ever, the run with it).
     fn start_group(&mut self, group: &[String]) -> Result<(), String> {
         let mut panes = HashMap::new();
+        let prepared = self.prepare_group(group, &mut panes);
+        if let Err(err) = prepared {
+            for pane in panes.values() {
+                let _ = self.session.call("pane.close", json!({ "pane": pane }));
+            }
+            return Err(err);
+        }
+        for (name, &pane) in &panes {
+            self.started(name, pane);
+        }
+        // The one step that cannot fail: the gates opened.
+        let streams = imux_kernel::stream::Streams::new(&self.imux, self.target.as_deref());
+        for &pane in panes.values() {
+            // Its pane closed: the task ends, as one that failed.
+            if let Err(err) = streams.open_gate(pane) {
+                say(&format!("FAIL  {err}"));
+                let _ = self.session.call("pane.close", json!({ "pane": pane }));
+            }
+        }
+        Ok(())
+    }
+
+    /// Opens `group`'s panes at their gates (into `panes`, as each
+    /// opens) and connects its pipes, every source and gate read before
+    /// it returns: nothing told to the scheduler.
+    fn prepare_group(
+        &mut self,
+        group: &[String],
+        panes: &mut HashMap<String, u32>,
+    ) -> Result<(), String> {
         for name in group {
-            panes.insert(name.clone(), self.start(name, true)?);
+            let pane = self.open(name, true)?;
+            panes.insert(name.clone(), pane);
+        }
+        // The pipes join them to the tasks running already too (the rest
+        // of a group one of which is tried again).
+        let mut ends = panes.clone();
+        for (name, state) in self.scheduler.states() {
+            if let State::Running { pane, .. } = state {
+                ends.entry(name.clone()).or_insert(*pane);
+            }
         }
         let pipes: Vec<imux_dag::Pipe> = self
             .scheduler
@@ -208,78 +276,45 @@ impl Run {
             .pipes
             .iter()
             .filter(|pipe| {
-                let task_of = |end: &str| end.split_once('.').map(|(task, _)| task.to_owned());
-                [task_of(&pipe.from), task_of(&pipe.to)]
-                    .iter()
+                [pipe.from.task(), pipe.to.task()]
+                    .into_iter()
                     .flatten()
-                    .any(|task| group.contains(task))
+                    .any(|task| group.iter().any(|name| name == task))
             })
             .cloned()
             .collect();
         let mut plumbing = plumbing::Plumbing::default();
-        plumbing.connect(&self.imux, self.target.as_deref(), &pipes, &panes)?;
+        plumbing.connect(&self.imux, self.target.as_deref(), &pipes, &ends)?;
         self.plumbing.push(plumbing);
         // Every gate waited at, every source read, before any opens.
         let mut sources: HashMap<u32, Vec<String>> = HashMap::new();
         for pipe in &pipes {
-            if let Some((task, stream)) = pipe.from.split_once('.')
+            if let imux_dag::End::Task { task, stream } = &pipe.from
                 && let Some(&pane) = panes.get(task)
             {
-                sources.entry(pane).or_default().push(stream.to_owned());
-            }
-        }
-        let since = Instant::now();
-        for &pane in panes.values() {
-            let mut wanted = sources.get(&pane).cloned().unwrap_or_default();
-            wanted.push("gate".to_owned());
-            loop {
-                let open = self.session.call("pane.streams", json!({ "pane": pane }))?;
-                let reading: Vec<&str> = open["open"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .filter_map(|stream| stream["stream"].as_str())
-                    .collect();
-                if wanted
-                    .iter()
-                    .all(|stream| reading.contains(&stream.as_str()))
-                {
-                    break;
-                }
-                if since.elapsed() > CALL {
-                    return Err(format!("pane {pane}'s streams were not connected in time"));
-                }
-                std::thread::sleep(Duration::from_millis(20));
+                sources.entry(pane).or_default().push(stream.clone());
             }
         }
         for &pane in panes.values() {
-            let mut gate = Command::new(&self.imux);
-            gate.arg("stream").arg("--send");
-            if let Some(target) = &self.target {
-                gate.args(["-t", target]);
-            }
-            let mut gate = gate
-                .args(["-p", &pane.to_string(), "gate"])
-                .stdin(Stdio::piped())
-                .stdout(Stdio::null())
-                .spawn()
-                .map_err(|err| format!("{}: {err}", self.imux.display()))?;
-            if let Some(mut stdin) = gate.stdin.take() {
-                let _ = stdin.write_all(b"go\n");
-            }
-            let _ = gate.wait();
+            let mut wanted: Vec<&str> = sources
+                .get(&pane)
+                .into_iter()
+                .flatten()
+                .map(String::as_str)
+                .collect();
+            wanted.push("gate");
+            imux_kernel::stream::Streams::wait_for(&mut self.session, pane, &wanted, CALL)?;
         }
         Ok(())
     }
 
     /// Whether task `name` has pipes into or out of it.
     fn piped(&self, name: &str) -> bool {
-        let prefix = format!("{name}.");
         self.scheduler
             .plan()
             .pipes
             .iter()
-            .any(|pipe| pipe.from.starts_with(&prefix) || pipe.to.starts_with(&prefix))
+            .any(|pipe| pipe.from.task() == Some(name) || pipe.to.task() == Some(name))
     }
 
     /// Asks a person whether task `name` may start, in a pane of its own.
@@ -296,27 +331,24 @@ impl Run {
             .as_u64()
             .and_then(|pane| u32::try_from(pane).ok())
             .ok_or("pane.open gave no pane")?;
-        let mut feed = Command::new(&self.imux);
-        feed.arg("stream").arg("--send");
-        if let Some(target) = &self.target {
-            feed.args(["-t", target]);
+        let text = format!(
+            "\x1b[1mApprove task {name}?\x1b[0m\r\n\r\n  {question}\r\n\r\n  \x1b[7m y \x1b[0m yes, start it   \x1b[7m n \x1b[0m no, fail it\r\n"
+        );
+        // A question no one can read is not asked: its pane goes.
+        let fed = imux_kernel::stream::Streams::new(&self.imux, self.target.as_deref()).send(
+            pane,
+            "feed",
+            text.as_bytes(),
+        );
+        if let Err(err) = fed {
+            let _ = self.session.call("pane.close", json!({ "pane": pane }));
+            return Err(err);
         }
-        let mut feed = feed
-            .args(["-p", &pane.to_string(), "feed"])
-            .stdin(Stdio::piped())
-            .stdout(Stdio::null())
-            .spawn()
-            .map_err(|err| format!("{}: {err}", self.imux.display()))?;
-        if let Some(mut stdin) = feed.stdin.take() {
-            let text = format!(
-                "\x1b[1mApprove task {name}?\x1b[0m\r\n\r\n  {question}\r\n\r\n  \x1b[7m y \x1b[0m yes, start it   \x1b[7m n \x1b[0m no, fail it\r\n"
-            );
-            let _ = stdin.write_all(text.as_bytes());
-        }
-        let _ = feed.wait();
         let _ = self.session.call("pane.focus", json!({ "pane": pane }));
-        self.scheduler.approving(name);
-        self.approvals.insert(pane, name.to_owned());
+        if !self.scheduler.approving(name, pane) {
+            let _ = self.session.call("pane.close", json!({ "pane": pane }));
+            return Err(format!("task {name} is no longer waiting"));
+        }
         say(&format!("ask   {name}: {question} (y/n in pane {pane})"));
         publish(
             &mut self.session,
@@ -330,23 +362,31 @@ impl Run {
 
     /// A key in pane `pane`: an approval's answer, if it asks one.
     fn answer(&mut self, pane: u32, key: &str) {
-        let Some(name) = self.approvals.get(&pane).cloned() else {
-            return;
-        };
         let yes = match key {
             "y" | "Y" => true,
             "n" | "N" => false,
             _ => return,
         };
-        self.approvals.remove(&pane);
-        let _ = self.session.call("pane.close", json!({ "pane": pane }));
+        if self.scheduler.asked_in(pane).is_some() {
+            let _ = self.session.call("pane.close", json!({ "pane": pane }));
+            self.decided(pane, yes);
+        }
+    }
+
+    /// The person answered the task asked about in pane `pane` (`yes`, or
+    /// no: a pane closed unanswered is a no, never a run left waiting).
+    fn decided(&mut self, pane: u32, yes: bool) {
+        let Some(name) = self.scheduler.asked_in(pane) else {
+            return;
+        };
         if yes {
-            say(&format!("ok    {name}: approved"));
-            self.scheduler.approved(&name);
-        } else {
+            if self.scheduler.approved(&name) {
+                say(&format!("ok    {name}: approved"));
+            }
+        } else if let Some(skipped) = self.scheduler.refused(&name) {
             say(&format!("FAIL  {name}: refused"));
             publish(&mut self.session, &self.id, &name, "refused", &json!({}));
-            for skip in self.scheduler.refused(&name) {
+            for skip in skipped {
                 say(&format!("skip  {skip}: needs {name}"));
                 publish(&mut self.session, &self.id, &skip, "skipped", &json!({}));
             }
@@ -354,9 +394,9 @@ impl Run {
     }
 
     /// Task in pane `pane` ended with `code`.
-    fn ended(&mut self, pane: u32, code: Option<u32>) -> Result<(), String> {
+    fn ended(&mut self, pane: u32, code: Option<u32>) {
         let Some((name, ended)) = self.scheduler.ended(pane, code) else {
-            return Ok(());
+            return;
         };
         let (started, interrupted) = self.clocks.remove(&name).unwrap_or((Instant::now(), None));
         let took = started.elapsed();
@@ -383,7 +423,8 @@ impl Run {
                     code.map_or_else(|| "?".to_owned(), |code| code.to_string())
                 ));
                 let _ = self.session.call("pane.close", json!({ "pane": pane }));
-                self.start(&name, false)?;
+                // Started again by the loop, as any task ready is: its
+                // pipes connected again.
             }
             Ended::Failed(skipped) => {
                 say(&format!(
@@ -403,7 +444,6 @@ impl Run {
                 }
             }
         }
-        Ok(())
     }
 
     /// Interrupts tasks past their timeout, and closes the panes of
@@ -440,7 +480,7 @@ impl Run {
         }
         for pane in close {
             let _ = self.session.call("pane.close", json!({ "pane": pane }));
-            let _ = self.ended(pane, None);
+            self.ended(pane, None);
         }
     }
 
@@ -457,7 +497,13 @@ impl Run {
         let pipes: Vec<Value> = plan
             .pipes
             .iter()
-            .map(|pipe| json!({ "from": pipe.from, "to": pipe.to }))
+            .map(|pipe| {
+                // Each end as read: the store takes the task from here,
+                // never by reading the text again.
+                let end =
+                    |end: &imux_dag::End| json!({ "task": end.task(), "text": end.to_string() });
+                json!({ "from": end(&pipe.from), "to": end(&pipe.to) })
+            })
             .collect();
         let _ = self.session.publish(
             "dag.run",
@@ -465,41 +511,75 @@ impl Run {
         );
     }
 
+    /// Runs the plan, its end told whatever it comes to: done, failed,
+    /// or the session gone; never left `running`.
     fn run(&mut self) -> Result<bool, String> {
+        let result = self.run_tasks();
+        let succeeded = matches!(result, Ok(true));
+        let _ = self.session.publish(
+            "dag.run",
+            json!({
+                "run": self.id,
+                "plan": self.title,
+                "state": if succeeded { "done" } else { "failed" },
+            }),
+        );
+        result
+    }
+
+    /// Starts `group` (one task or tasks joined by pipes), or asks for
+    /// its approvals: a task that cannot start fails, its dependents
+    /// skipped, and the plan runs on; only the session gone ends it.
+    fn launch(&mut self, name: &str, group: &[String]) -> Result<(), String> {
+        let asking: Vec<String> = group
+            .iter()
+            .filter(|member| self.scheduler.needs_approval(member))
+            .cloned()
+            .collect();
+        let started = if !asking.is_empty() {
+            asking.iter().try_for_each(|member| self.ask(member))
+        } else if group.len() == 1 && !self.piped(name) {
+            self.start(name).map(drop)
+        } else {
+            self.start_group(group)
+        };
+        let Err(err) = started else {
+            return Ok(());
+        };
+        if self.session.gone() {
+            return Err(err);
+        }
+        for member in group {
+            // A member asked about already: its question is withdrawn,
+            // so no answer comes for a task that failed.
+            if let Some(State::Approving { pane }) = self.scheduler.states().get(member) {
+                let _ = self.session.call("pane.close", json!({ "pane": pane }));
+            }
+            say(&format!("FAIL  {member}: not started: {err}"));
+            let skipped = self.scheduler.not_started(member);
+            publish(
+                &mut self.session,
+                &self.id,
+                member,
+                "failed",
+                &json!({ "why": err, "skipped": skipped }),
+            );
+        }
+        Ok(())
+    }
+
+    fn run_tasks(&mut self) -> Result<bool, String> {
         self.announce();
         if let Some(n) = self.scheduler.plan().settings.workspace {
             self.session
                 .call("command.run", json!({ "line": format!("workspace {n}") }))?;
         }
         loop {
-            let ready = self.scheduler.ready();
-            let mut handled: Vec<String> = Vec::new();
-            for name in &ready {
-                if handled.contains(name) {
+            for group in self.scheduler.ready() {
+                let Some(name) = group.first() else {
                     continue;
-                }
-                let group: Vec<String> = self
-                    .scheduler
-                    .plan()
-                    .group(name)
-                    .into_iter()
-                    .filter(|member| ready.contains(member))
-                    .collect();
-                handled.extend(group.iter().cloned());
-                let asking: Vec<String> = group
-                    .iter()
-                    .filter(|member| self.scheduler.needs_approval(member))
-                    .cloned()
-                    .collect();
-                if !asking.is_empty() {
-                    for member in asking {
-                        self.ask(&member)?;
-                    }
-                } else if group.len() == 1 && !self.piped(name) {
-                    self.start(name, false)?;
-                } else {
-                    self.start_group(&group)?;
-                }
+                };
+                self.launch(&name.clone(), &group)?;
             }
             if self.scheduler.over() {
                 break;
@@ -513,17 +593,22 @@ impl Run {
                         .as_u64()
                         .and_then(|code| u32::try_from(code).ok());
                     if let Some(pane) = pane {
-                        self.ended(pane, code)?;
+                        self.ended(pane, code);
                     }
                 }
                 // A task's pane closed before its program was heard to end.
                 Some((topic, data)) if topic == "pane.closed" => {
+                    // Whatever task owns the pane: a running one ended, one
+                    // asked about refused.
                     if let Some(pane) = data["pane"]
                         .as_u64()
                         .and_then(|pane| u32::try_from(pane).ok())
-                        && self.scheduler.task_in(pane).is_some()
                     {
-                        self.ended(pane, None)?;
+                        if self.scheduler.task_in(pane).is_some() {
+                            self.ended(pane, None);
+                        } else {
+                            self.decided(pane, false);
+                        }
                     }
                 }
                 Some((topic, data)) if topic == "pane.key" => {
@@ -544,21 +629,17 @@ impl Run {
                 }
             }
             self.clocks();
+            // Pipes drained close as their sources' runs end: a source
+            // tried again leaves its target to its next run's pipes.
+            for plumbing in &self.plumbing {
+                plumbing.settle(self.scheduler.states());
+            }
         }
         // What the pipes carry arrives before the run is over.
         for plumbing in &mut self.plumbing {
-            plumbing.finish(GRACE);
+            plumbing.finish(GRACE, self.scheduler.states());
         }
-        let succeeded = self.scheduler.succeeded();
-        let _ = self.session.publish(
-            "dag.run",
-            json!({
-                "run": self.id,
-                "plan": self.title,
-                "state": if succeeded { "done" } else { "failed" },
-            }),
-        );
-        Ok(succeeded)
+        Ok(self.scheduler.succeeded())
     }
 
     /// The run's end, a line a task.
@@ -578,8 +659,9 @@ impl Run {
                 ),
                 State::Skipped => "skipped".to_owned(),
                 State::Waiting => "never started".to_owned(),
-                State::Approving => "never approved".to_owned(),
+                State::Approving { .. } => "never approved".to_owned(),
                 State::Running { .. } => "still running".to_owned(),
+                State::Retrying { .. } => "never tried again".to_owned(),
             };
             say(&format!("{name:<20} {state}{took}"));
         }
@@ -603,7 +685,6 @@ fn run_plan(plan: Plan, title: &str, imux: &Path, target: Option<&str>) -> Resul
         imux: imux.to_path_buf(),
         target: target.map(str::to_owned),
         plumbing: Vec::new(),
-        approvals: HashMap::new(),
     };
     let result = run.run();
     run.summary();
@@ -632,13 +713,18 @@ fn serve(imux: &Path, target: Option<&str>) -> Result<(), String> {
         let FromKernel::Call { id, params, .. } = message else {
             continue;
         };
-        let path = params["args"]
-            .as_str()
+        let given = imux_kernel::params::text(&params, "args");
+        let path = given
+            .as_ref()
+            .ok()
+            .and_then(|args| args.as_deref())
             .unwrap_or_default()
             .trim()
             .to_owned();
-        let answer = match std::fs::read_to_string(expand(&path))
-            .map_err(|err| format!("{path}: {err}"))
+        let answer = match given
+            .map(drop)
+            .and_then(|()| expand(&path))
+            .and_then(|file| std::fs::read_to_string(file).map_err(|err| format!("{path}: {err}")))
             .and_then(|text| Plan::load(&text).map_err(|err| format!("{path}: {err}")))
         {
             Ok(plan) => {

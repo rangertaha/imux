@@ -3,6 +3,10 @@
 //! node's shell in a pane, a command across tagged nodes (a held pane a
 //! node, as cards, their exit codes summed up), and a node's own imux
 //! session attached in a pane.
+#![cfg_attr(
+    test,
+    allow(clippy::disallowed_methods, reason = "tests write as they like")
+)]
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -59,12 +63,28 @@ struct Run {
     told: bool,
 }
 
+/// The most runs kept for `fleet.result`.
+const MOST_RUNS: usize = 100;
+
+/// Run `number`'s name.
+fn run_name(number: u32) -> String {
+    format!("run{number}")
+}
+
+/// The number of the run named `name`.
+fn run_number(name: &str) -> Option<u32> {
+    name.strip_prefix("run")?.parse().ok()
+}
+
 /// The extension.
 struct Extension {
     session: Session,
     fleet: Fleet,
     inventory: Option<PathBuf>,
-    runs: BTreeMap<String, Run>,
+    /// The runs by number (`run7` is 7): in the order they began, so the
+    /// last is the newest, as a name's order (`run10` before `run9`)
+    /// would not keep them. At most [`MOST_RUNS`], the oldest let go.
+    runs: BTreeMap<u32, Run>,
     next: u32,
 }
 
@@ -88,12 +108,27 @@ impl Extension {
             return Err("fleet.run: what command?".to_owned());
         }
         let names = self.fleet.select(nodes)?;
+        // Every node's command found before any pane opens: a node that
+        // cannot be reached leaves nothing running untracked.
+        let commands = names
+            .iter()
+            .map(|name| Ok((name, self.fleet.reach(name, Some(command), true)?)))
+            .collect::<Result<Vec<_>, String>>()?;
         self.next += 1;
-        let run = format!("run{}", self.next);
+        let number = self.next;
+        let run = run_name(number);
         let mut panes = BTreeMap::new();
-        for (at, name) in names.iter().enumerate() {
-            let ssh = self.fleet.reach(name, Some(command), true)?;
-            let pane = self.pane(&ssh, &format!("{name}: {command}"), true)?;
+        for (at, (name, ssh)) in commands.into_iter().enumerate() {
+            let pane = match self.pane(&ssh, &format!("{name}: {command}"), true) {
+                Ok(pane) => pane,
+                Err(err) => {
+                    // The run does not start: what it opened is closed.
+                    for (pane, _) in panes.values() {
+                        let _ = self.session.call("pane.close", json!({ "pane": pane }));
+                    }
+                    return Err(err);
+                }
+            };
             if at == 0 {
                 // The run's panes in a deck of their own.
                 let _ = self
@@ -110,8 +145,11 @@ impl Extension {
             .map(|(name, (pane, _))| (name, *pane))
             .collect();
         let answer = json!({ "run": run, "panes": shown });
+        while self.runs.len() >= MOST_RUNS {
+            self.runs.pop_first();
+        }
         self.runs.insert(
-            run,
+            number,
             Run {
                 command: command.to_owned(),
                 nodes: panes,
@@ -150,7 +188,8 @@ impl Extension {
 
     /// Answers call `method` with `params`.
     fn call(&mut self, method: &str, params: &Value) -> Result<Value, String> {
-        let text = |key: &str| params[key].as_str().unwrap_or_default().to_owned();
+        use imux_kernel::params::text as given;
+        let text = |key: &str| given(params, key).map(Option::unwrap_or_default);
         match method {
             "fleet.nodes" => Ok(Value::Array(
                 self.fleet
@@ -163,16 +202,16 @@ impl Extension {
                     .collect(),
             )),
             "fleet.open" => {
-                let node = text("node");
-                let command = params["command"].as_str();
-                let ssh = self.fleet.reach(&node, command, true)?;
+                let node = text("node")?;
+                let command = given(params, "command")?;
+                let ssh = self.fleet.reach(&node, command.as_deref(), true)?;
                 let pane = self.pane(&ssh, &node, false)?;
                 Ok(json!({ "node": node, "pane": pane }))
             }
             "fleet.attach" => {
-                let node = text("node");
-                let remote = match params["session"].as_str() {
-                    Some(session) => format!("imux attach -t {}", quote(session)),
+                let node = text("node")?;
+                let remote = match given(params, "session")? {
+                    Some(session) => format!("imux attach -t {}", quote(&session)),
                     None => "imux".to_owned(),
                 };
                 let ssh = self.fleet.reach(&node, Some(&remote), true)?;
@@ -180,14 +219,13 @@ impl Extension {
                 Ok(json!({ "node": node, "pane": pane }))
             }
             "fleet.run" => {
-                let nodes = params["nodes"].as_str().unwrap_or("all").to_owned();
-                self.run(&nodes, &text("command"))
+                let nodes = given(params, "nodes")?.unwrap_or_else(|| "all".to_owned());
+                self.run(&nodes, &text("command")?)
             }
             "fleet.result" => {
-                let name = text("run");
-                let run = self
-                    .runs
-                    .get(&name)
+                let name = text("run")?;
+                let run = run_number(&name)
+                    .and_then(|number| self.runs.get(&number))
                     .ok_or_else(|| format!("no run {name}"))?;
                 Ok(Self::result(&name, run))
             }
@@ -196,7 +234,7 @@ impl Extension {
                 self.fleet = fleet;
                 Ok(json!({ "nodes": self.fleet.nodes.len(), "said": said }))
             }
-            "command.fleet" => self.command(&text("args")),
+            "command.fleet" => self.command(&text("args")?),
             _ => Err(format!("no method {method}")),
         }
     }
@@ -204,17 +242,24 @@ impl Extension {
     /// `:fleet run SELECTOR COMMAND…`, `:fleet open NODE`, `:fleet attach
     /// NODE [SESSION]`, `:fleet nodes`.
     fn command(&mut self, line: &str) -> Result<Value, String> {
-        let mut words = line.split_whitespace();
-        let verb = words.next().unwrap_or_default();
-        let first = words.next().unwrap_or_default().to_owned();
-        let rest: Vec<&str> = words.collect();
-        match verb {
+        // The verb and the selector are words; the rest is the command
+        // as typed, its spacing its own (a one-off: it was split and
+        // joined again, `printf 'a  b'` reaching the node as `'a b'`).
+        let word = |text: &str| -> (String, String) {
+            let text = text.trim_start();
+            let end = text.find(char::is_whitespace).unwrap_or(text.len());
+            (text[..end].to_owned(), text[end..].trim_start().to_owned())
+        };
+        let (verb, after) = word(line);
+        let (first, rest) = word(&after);
+        let rest = rest.trim_end();
+        match verb.as_str() {
             "run" => {
-                let started = self.run(&first, &rest.join(" "))?;
+                let started = self.run(&first, rest)?;
                 Ok(Value::from(format!(
                     "{}: {} on {} nodes",
                     started["run"].as_str().unwrap_or_default(),
-                    rest.join(" "),
+                    rest,
                     started["panes"].as_object().map_or(0, serde_json::Map::len)
                 )))
             }
@@ -224,7 +269,7 @@ impl Extension {
             "attach" => self
                 .call(
                     "fleet.attach",
-                    &json!({ "node": first, "session": rest.first() }),
+                    &json!({ "node": first, "session": rest.split_whitespace().next() }),
                 )
                 .map(|_| Value::Null),
             "nodes" => Ok(Value::from(
@@ -245,7 +290,7 @@ impl Extension {
     /// whose nodes ended is told of.
     fn exited(&mut self, pane: u32, code: Option<u32>) {
         let mut finished = Vec::new();
-        for (name, run) in &mut self.runs {
+        for (number, run) in &mut self.runs {
             for (node_pane, part) in run.nodes.values_mut() {
                 if *node_pane == pane && *part == Part::Running {
                     *part = Part::Ended(code);
@@ -253,12 +298,12 @@ impl Extension {
             }
             if !run.told && run.nodes.values().all(|(_, part)| *part != Part::Running) {
                 run.told = true;
-                finished.push(name.clone());
+                finished.push(*number);
             }
         }
-        for name in finished {
-            if let Some(run) = self.runs.get(&name) {
-                let result = Self::result(&name, run);
+        for number in finished {
+            if let Some(run) = self.runs.get(&number) {
+                let result = Self::result(&run_name(number), run);
                 let _ = self.session.publish("fleet.run.done", result);
             }
         }
@@ -267,7 +312,7 @@ impl Extension {
 
     /// The bar's segment: the last run, how its nodes did.
     fn bar(&mut self) {
-        let Some((name, run)) = self.runs.iter().next_back() else {
+        let Some((&number, run)) = self.runs.iter().next_back() else {
             return;
         };
         let ok = run
@@ -283,7 +328,7 @@ impl Extension {
         let total = run.nodes.len();
         let text = if ok + failed == total {
             format!(
-                "fleet {name}: {ok}/{total} ok{}",
+                "fleet run{number}: {ok}/{total} ok{}",
                 if failed > 0 {
                     format!(", {failed} FAILED")
                 } else {
@@ -291,7 +336,7 @@ impl Extension {
                 }
             )
         } else {
-            format!("fleet {name}: {}/{total} done", ok + failed)
+            format!("fleet run{number}: {}/{total} done", ok + failed)
         };
         let _ = self
             .session

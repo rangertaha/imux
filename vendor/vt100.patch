@@ -1,44 +1,261 @@
-diff --color -ru '--color=never' a/vt100/src/grid.rs vt100/src/grid.rs
---- a/vt100/src/grid.rs	2006-07-23 21:21:28.000000000 -0400
-+++ vt100/src/grid.rs	2026-12-03 17:17:49.075864120 -0500
-@@ -707,8 +707,13 @@
-             // will be lost, so just remove them now to avoid allocating.
-             let scrollback_overflow = (scrollback.rows.len() + num_pushed)
-                 .saturating_sub(scrollback.capacity);
-+            // Rows that fall off the scrollback's end come back as the
-+            // screen's new blank rows: scrolling a line then neither
-+            // allocates nor copies.
-+            let mut spare: Vec<crate::row::Row> = Vec::new();
-             for row in scrollback.rows.drain(0..scrollback_overflow) {
-                 on_row(&row);
-+                spare.push(row);
-             }
+diff --color --color -ru '--color=never' -x Cargo.lock -x Cargo.toml.orig -x .cargo-ok -x .cargo_vcs_info.json a/vt100/src/cell.rs vt100/src/cell.rs
+--- a/vt100/src/cell.rs	2026-12-05 02:02:26.358721132 -0500
++++ vt100/src/cell.rs	2026-12-05 10:20:40.539292916 -0500
+@@ -53,6 +53,17 @@
+         self.attrs = a;
+     }
  
++    /// `b`, a printable ASCII character, as the cell's whole contents:
++    /// one byte, narrow (imux's patch: [`Self::set`] without its width
++    /// lookups).
++    pub(crate) fn set_ascii(&mut self, b: u8, a: crate::attrs::Attrs) {
++        debug_assert!(b.is_ascii_graphic() || b == b' ');
++        self.contents[0] = b;
++        // The length byte holds the wide flags too: both cleared.
++        self.len = 1;
++        self.attrs = a;
++    }
++
+     pub(crate) fn append(&mut self, c: char) {
+         let len = self.len();
+         if len >= CONTENT_BYTES - 4 {
+diff --color --color -ru '--color=never' -x Cargo.lock -x Cargo.toml.orig -x .cargo-ok -x .cargo_vcs_info.json a/vt100/src/grid.rs vt100/src/grid.rs
+--- a/vt100/src/grid.rs	2026-12-05 02:02:26.359058440 -0500
++++ vt100/src/grid.rs	2026-12-05 10:20:40.539333246 -0500
+@@ -22,6 +22,9 @@
+     /// The number of rows of scrollback there *would* be if the scrollback
+     /// capacity were unlimited.
+     unbounded_len: usize,
++    /// Every row ever pushed into the scrollback (imux's patch): how far
++    /// lines have moved up, though the oldest fell off a full one.
++    pushed: u64,
+ }
+ 
+ #[derive(Clone, Copy, Debug)]
+@@ -39,6 +42,7 @@
+                 capacity,
+                 offset: 0,
+                 unbounded_len: 0,
++                pushed: 0,
+             }),
+         };
+         Self {
+@@ -260,6 +264,11 @@
+         self.scrollback.as_ref().map_or(0, |s| s.offset)
+     }
+ 
++    /// Rows ever pushed into the scrollback (imux's patch).
++    pub fn scrolled(&self) -> u64 {
++        self.scrollback.as_ref().map_or(0, |s| s.pushed)
++    }
++
+     /// Ensures every visible row of scrollback is at least the width of the
+     /// screen.
+     fn grow_visible_scrollback(scrollback: &mut ScrollbackState, size: Size) {
+@@ -703,14 +712,6 @@
+             // Number of rows that will be pushed to the scrollback.
+             let num_pushed = count.min(scrollback.capacity);
+ 
+-            // Scrollback length is capped at `scrollback.capacity`. These rows
+-            // will be lost, so just remove them now to avoid allocating.
+-            let scrollback_overflow = (scrollback.rows.len() + num_pushed)
+-                .saturating_sub(scrollback.capacity);
+-            for row in scrollback.rows.drain(0..scrollback_overflow) {
+-                on_row(&row);
+-            }
+-
              // Number of rows that will simply be reset rather than pushed to
-@@ -720,10 +725,17 @@
+             // the scrollback.
+             let num_reset = num_removed - num_pushed;
+@@ -720,12 +721,27 @@
                  row.reset();
              }
  
-+            // Kept untrimmed: a row trimmed here would be grown again when
-+            // it is recycled or shown.
-+            let cols = self.size.cols();
-             scrollback.rows.extend(
-                 between[num_reset..num_removed].iter_mut().map(|row| {
+-            scrollback.rows.extend(
+-                between[num_reset..num_removed].iter_mut().map(|row| {
 -                    row.trim();
 -                    core::mem::replace(row, new_row())
-+                    let blank = spare.pop().map_or_else(new_row, |mut blank| {
-+                        blank.resize(cols, crate::Cell::new());
-+                        blank.reset();
-+                        blank
-+                    });
-+                    core::mem::replace(row, blank)
-                 }),
-             );
+-                }),
+-            );
++            // Each row pushed to a full scrollback takes the place of its
++            // oldest, which comes back, reset, as the screen's new blank
++            // row: scrolling a line then neither allocates nor copies a
++            // row. Kept untrimmed: a row trimmed here would be grown again
++            // when it is recycled or shown.
++            let cols = self.size.cols();
++            for row in &mut between[num_reset..num_removed] {
++                let blank = if scrollback.rows.len() >= scrollback.capacity {
++                    scrollback.rows.pop_front().map(|mut oldest| {
++                        on_row(&oldest);
++                        oldest.resize(cols, crate::Cell::new());
++                        oldest.reset();
++                        oldest
++                    })
++                } else {
++                    None
++                };
++                let blank = blank.unwrap_or_else(new_row);
++                scrollback.rows.push_back(core::mem::replace(row, blank));
++                scrollback.pushed = scrollback.pushed.wrapping_add(1);
++            }
  
-diff --color -ru '--color=never' a/vt100/src/row.rs vt100/src/row.rs
---- a/vt100/src/row.rs	2006-07-23 21:21:28.000000000 -0400
-+++ vt100/src/row.rs	2026-12-03 17:18:07.047592357 -0500
-@@ -151,18 +151,6 @@
+             if scrollback.offset > 0 {
+                 scrollback.offset = scrollback
+diff --color --color -ru '--color=never' -x Cargo.lock -x Cargo.toml.orig -x .cargo-ok -x .cargo_vcs_info.json a/vt100/src/lib.rs vt100/src/lib.rs
+--- a/vt100/src/lib.rs	2026-12-05 02:02:26.359498994 -0500
++++ vt100/src/lib.rs	2026-12-05 10:20:40.539376073 -0500
+@@ -69,3 +69,34 @@
+ pub use screen::{
+     CursorStyle, MouseProtocolEncoding, MouseProtocolMode, Screen,
+ };
++
++#[cfg(test)]
++mod imux_tests {
++    use core::num::NonZeroU16;
++
++    /// A character made wide in the last column (U+FE0F) has no cell
++    /// after it: writing next to it goes on, as no panic (vt100 0.18.1's
++    /// own `text_cleanup` panicked here; found by fuzzing against it).
++    #[test]
++    fn a_character_made_wide_in_the_last_column_is_no_panic() {
++        let (rows, cols) = (NonZeroU16::new(7).unwrap(), NonZeroU16::new(3).unwrap());
++        let mut parser = crate::Parser::new(rows, cols, 50);
++        parser.process("\x1b[6;3HnrR❤\u{fe0f}❤\u{fe0f}\r\n\x1b8f*yRmu?l|yO88{".as_bytes());
++        assert!(!parser.screen().contents().is_empty());
++    }
++
++    /// Short lines scrolled through a full scrollback: every row the
++    /// screen shows is what was written, none left over from a row reused.
++    #[test]
++    fn rows_reused_through_the_scrollback_come_back_blank() {
++        let (rows, cols) = (NonZeroU16::new(3).unwrap(), NonZeroU16::new(10).unwrap());
++        let mut parser = crate::Parser::new(rows, cols, 2);
++        parser.process(b"0123456789\r\nabcdefghij\r\n");
++        for n in 0..10 {
++            parser.process(format!("{n}\r\n").as_bytes());
++        }
++        assert_eq!(parser.screen().contents(), "8\n9");
++        parser.screen_mut().set_scrollback(2);
++        assert_eq!(parser.screen().contents(), "6\n7\n8");
++    }
++}
+diff --color --color -ru '--color=never' -x Cargo.lock -x Cargo.toml.orig -x .cargo-ok -x .cargo_vcs_info.json a/vt100/src/row.rs vt100/src/row.rs
+--- a/vt100/src/row.rs	2026-12-05 02:02:26.360514083 -0500
++++ vt100/src/row.rs	2026-12-05 10:20:40.539472092 -0500
+@@ -5,6 +5,10 @@
+ pub struct Row {
+     cells: Vec<crate::Cell>,
+     wrapped: bool,
++    /// Every cell from here on is blank (`Cell::new()`): what a reset has
++    /// to clear, so that scrolling a short line clears its few cells, not
++    /// the row's whole width (imux's patch).
++    used: usize,
+ }
+ 
+ impl Row {
+@@ -12,6 +16,7 @@
+         Self {
+             cells: vec![crate::Cell::new(); usize::from(cols)],
+             wrapped: false,
++            used: 0,
+         }
+     }
+ 
+@@ -27,11 +32,14 @@
+         for cell in &mut self.cells {
+             cell.clear(attrs);
+         }
++        self.used = self.cells.len();
+         self.wrapped = false;
+     }
+ 
+     pub fn reset(&mut self) {
+-        self.cells.fill(crate::Cell::new());
++        let used = self.used.min(self.cells.len());
++        self.cells[..used].fill(crate::Cell::new());
++        self.used = 0;
+         self.wrapped = false;
+     }
+ 
+@@ -39,12 +47,41 @@
+         self.cells.iter()
+     }
+ 
++    /// Its cells, left to right, as a slice (imux's patch).
++    pub fn cell_slice(&self) -> &[crate::Cell] {
++        &self.cells
++    }
++
+     pub fn get(&self, col: u16) -> Option<&crate::Cell> {
+         self.cells.get(usize::from(col))
+     }
+ 
+     pub fn get_mut(&mut self, col: u16) -> Option<&mut crate::Cell> {
+-        self.cells.get_mut(usize::from(col))
++        let col = usize::from(col);
++        if col < self.cells.len() {
++            self.used = self.used.max(col + 1);
++        }
++        self.cells.get_mut(col)
++    }
++
++    /// Writes `b`, a printable ASCII character, at `col` when nothing about
++    /// wide characters is in the way (the cell and the one before it are
++    /// neither wide nor half of one): whether it was written. imux's
++    /// patch: the common character in one row lookup.
++    pub fn set_ascii(&mut self, col: u16, b: u8, attrs: crate::attrs::Attrs) -> bool {
++        let col = usize::from(col);
++        let Some(cell) = self.cells.get(col) else {
++            return false;
++        };
++        if cell.is_wide() || cell.is_wide_continuation() {
++            return false;
++        }
++        if col > 0 && self.cells[col - 1].is_wide() {
++            return false;
++        }
++        self.used = self.used.max(col + 1);
++        self.cells[col].set_ascii(b, attrs);
++        true
+     }
+ 
+     /// Inserts empty cells without changing the size of the row.
+@@ -69,6 +106,8 @@
+             is_wc
+         });
+ 
++        // What was written moves right by `count`.
++        self.used = (self.used + count).min(self.cells.len());
+         let slice = &mut self.cells[usize::from(i)..];
+         slice.rotate_right(count);
+         slice[..count].fill(crate::Cell::new());
+@@ -102,6 +141,7 @@
+     pub fn erase(&mut self, i: u16, attrs: crate::attrs::Attrs) {
+         let wide = self.cells[usize::from(i)].is_wide();
+         self.clear_wide(i);
++        self.used = self.used.max(usize::from(i) + 1);
+         self.cells[usize::from(i)].clear(attrs);
+         // `wide` is captured pre-erase on purpose: a 2-wide char occupies the
+         // logical last column at cols() - 2. saturating_sub guards the
+@@ -114,6 +154,7 @@
+ 
+     pub fn truncate(&mut self, len: u16) {
+         self.cells.truncate(usize::from(len));
++        self.used = self.used.min(self.cells.len());
+         self.set_truncated();
+     }
+ 
+@@ -128,6 +169,9 @@
+ 
+     fn grow_unchecked(&mut self, len: u16, cell: crate::Cell) {
+         debug_assert!(self.cells.len() < usize::from(len));
++        if cell != crate::Cell::new() {
++            self.used = usize::from(len);
++        }
+         self.cells.resize(len.into(), cell);
+         self.wrapped = false;
+     }
+@@ -151,18 +195,6 @@
          }
      }
  
@@ -57,3 +274,163 @@ diff --color -ru '--color=never' a/vt100/src/row.rs vt100/src/row.rs
      pub fn wrap(&mut self, wrap: bool) {
          self.wrapped = wrap;
      }
+@@ -610,6 +642,23 @@
+     // the clear_wide OOB fix: clear_wide itself was hardened, but its caller
+     // erase computed cols() - 2 == 1 - 2 from the captured `wide` value.
+     #[test]
++    fn a_reset_clears_every_cell_written_and_no_more_need_be() {
++        let mut row = Row::new(10);
++        row.get_mut(3).unwrap().set('x', crate::attrs::Attrs::default());
++        row.insert(0, 2);
++        assert_eq!(row.used, 6);
++        row.erase(8, crate::attrs::Attrs::default());
++        assert_eq!(row.used, 9);
++        row.reset();
++        assert_eq!(row.used, 0);
++        assert!(row.cells.iter().all(|cell| *cell == crate::Cell::new()));
++        row.clear(crate::attrs::Attrs::default());
++        assert_eq!(row.used, 10);
++        row.truncate(4);
++        assert_eq!(row.used, 4);
++    }
++
++    #[test]
+     fn erase_wide_cell_in_one_column_row_does_not_underflow() {
+         let attrs = crate::attrs::Attrs::default();
+         let mut row = Row::new(1);
+diff --color --color -ru '--color=never' -x Cargo.lock -x Cargo.toml.orig -x .cargo-ok -x .cargo_vcs_info.json a/vt100/src/screen.rs vt100/src/screen.rs
+--- a/vt100/src/screen.rs	2026-12-05 02:02:26.360942082 -0500
++++ vt100/src/screen.rs	2026-12-05 10:20:40.539530862 -0500
+@@ -197,6 +197,18 @@
+         self.grid().scrollback()
+     }
+ 
++    /// How many rows have ever scrolled up into the scrollback, wrapping:
++    /// the difference between two readings is how far every line moved
++    /// up between them, even when a full scrollback let its oldest go and
++    /// kept the view's offset where it was (imux's patch). The main
++    /// screen's count, whichever screen is shown: the alternate screen
++    /// (an editor, a pager) has no scrollback and never moves the main
++    /// screen's lines, so its rows are not counted.
++    #[must_use]
++    pub fn scrolled(&self) -> u64 {
++        self.grid.scrolled()
++    }
++
+     /// Returns the text contents of the terminal.
+     ///
+     /// This will not include any formatting information, and will be in plain
+@@ -670,6 +682,13 @@
+         self.grid().visible_cell(crate::grid::Pos { row, col })
+     }
+ 
++    /// The visible rows' cells, top to bottom, each row left to right:
++    /// a whole screen walked once, not found again for each cell as
++    /// `cell` does (imux's patch).
++    pub fn visible_cells(&self) -> impl Iterator<Item = &[crate::Cell]> {
++        self.grid().visible_rows().map(crate::row::Row::cell_slice)
++    }
++
+     /// Returns whether the text in row `row` should wrap to the next line.
+     #[must_use]
+     pub fn row_wrapped(&self, row: u16) -> bool {
+@@ -972,51 +991,47 @@
+             }
+         }
+ 
++        // imux's patch: a wide cell need not have a cell after it (one
++        // made wide in the last column, by U+FE0F): then there is none to
++        // clean up, not a panic.
+         if cell_was_wide && !cell_is_wide {
+-            let next_cell = self
+-                .grid_mut()
+-                .drawing_cell_mut(crate::grid::Pos {
++            if let Some(next_cell) =
++                self.grid_mut().drawing_cell_mut(crate::grid::Pos {
+                     row: base_pos.row,
+                     col: base_pos.col + 1,
+                 })
+-                // base_pos.row is assumed valid, and this cell previously
+-                // was wide, so there must have been a continuation cell
+-                // after it.
+-                .unwrap();
+-            next_cell.set(' ', attrs);
++            {
++                next_cell.set(' ', attrs);
++            }
+         }
+ 
+         if !cell_was_wide && cell_is_wide {
+-            let next_cell = self
+-                .grid_mut()
+-                .drawing_cell_mut(crate::grid::Pos {
++            let Some(next_cell) =
++                self.grid_mut().drawing_cell_mut(crate::grid::Pos {
+                     row: base_pos.row,
+                     col: base_pos.col + 1,
+                 })
+-                // base_pos.row is assumed valid, and the cell at base_pos
+-                // has become wide, so it must have a cell after it (if it
+-                // didn't, we would have wrapped earlier when widening the
+-                // cell).
+-                .unwrap();
++            else {
++                return;
++            };
+             let next_cell_was_wide = next_cell.is_wide();
+             next_cell.clear(crate::attrs::Attrs::default());
+             next_cell.set_wide_continuation(true);
+             if next_cell_was_wide {
+-                let next_next_cell = self
+-                    .grid_mut()
+-                    .drawing_cell_mut(crate::grid::Pos {
++                if let Some(next_next_cell) =
++                    self.grid_mut().drawing_cell_mut(crate::grid::Pos {
+                         row: base_pos.row,
+                         col: base_pos.col + 2,
+                     })
+-                    // the cell at base_pos.col + 1 was previously wide, so
+-                    // it must have had a continuation cell after it.
+-                    .unwrap();
+-                next_next_cell.clear(attrs);
++                {
++                    next_next_cell.clear(attrs);
++                }
+                 if base_pos.col + 2 == size.cols() - 1 {
+-                    self.grid_mut()
+-                        .drawing_row_mut(base_pos.row)
+-                        .unwrap()
+-                        .wrap(false);
++                    if let Some(row) =
++                        self.grid_mut().drawing_row_mut(base_pos.row)
++                    {
++                        row.wrap(false);
++                    }
+                 }
+             }
+         }
+@@ -1070,6 +1085,24 @@
+         let pos = screen.grid().pos();
+         let attrs = screen.attrs;
+ 
++        // imux's patch: printable ASCII short of the last column, nothing
++        // wide in the way, is written in one row lookup; the rest (a wrap,
++        // a wide or combining character) as below.
++        if (c.is_ascii_graphic() || c == ' ')
++            && pos.col + 1 < screen.grid().size().cols()
++        {
++            let byte = u8::try_from(c).unwrap_or(b' ');
++            let written = screen
++                .grid_mut()
++                .drawing_row_mut(pos.row)
++                .is_some_and(|row| row.set_ascii(pos.col, byte, attrs));
++            if written {
++                screen.last_char = Some(c);
++                screen.grid_mut().col_inc(1);
++                return;
++            }
++        }
++
+         let Some(width) = screen.calculate_width(c) else {
+             return;
+         };

@@ -1,6 +1,7 @@
 //! A method's parameters read one way by the session and every
 //! extension: a value given as the wrong type is an error, never taken
-//! for one not given.
+//! for one not given (a `cwd` sent as an object is not "no folder", a
+//! word that is not text not dropped from a command).
 
 use serde_json::Value;
 
@@ -18,10 +19,122 @@ pub fn pane(value: Option<&Value>) -> Result<Option<u32>, String> {
     }
 }
 
+/// What `params[key]` holds, read by `read`: none when it is not given
+/// (or null); an error naming the key when it is the wrong type, said
+/// to be `what`. The one way a parameter of a type of its own (a size,
+/// say) is read: never a value of the wrong type taken as none.
+pub fn given<T>(
+    params: &Value,
+    key: &str,
+    what: &str,
+    read: impl FnOnce(&Value) -> Option<T>,
+) -> Result<Option<T>, String> {
+    match params.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(value) => read(value)
+            .map(Some)
+            .ok_or_else(|| format!("\"{key}\" is {what}, not {value}")),
+    }
+}
+
+/// Text at `key`.
+pub fn text(params: &Value, key: &str) -> Result<Option<String>, String> {
+    given(params, key, "text", |value| {
+        value.as_str().map(str::to_owned)
+    })
+}
+
+/// A yes or no at `key`, no when not given.
+pub fn flag(params: &Value, key: &str) -> Result<bool, String> {
+    flag_or(params, key, false)
+}
+
+/// A yes or no at `key`, `default` when not given.
+pub fn flag_or(params: &Value, key: &str, default: bool) -> Result<bool, String> {
+    Ok(given(params, key, "true or false", Value::as_bool)?.unwrap_or(default))
+}
+
+/// A yes or no at `key`, none when not given (the settings decide).
+pub fn maybe(params: &Value, key: &str) -> Result<Option<bool>, String> {
+    given(params, key, "true or false", Value::as_bool)
+}
+
+/// A whole number at `key`.
+pub fn count(params: &Value, key: &str) -> Result<Option<u64>, String> {
+    given(params, key, "a whole number", Value::as_u64)
+}
+
+/// How many results at `key` a reply holds: `default` when not given,
+/// an error past `most` (each result is read into memory: a caller's
+/// number never decides how much). The one way a method reads a limit.
+pub fn limit(params: &Value, key: &str, default: usize, most: usize) -> Result<usize, String> {
+    match count(params, key)? {
+        None => Ok(default),
+        Some(n) => usize::try_from(n)
+            .ok()
+            .filter(|n| *n <= most)
+            .ok_or_else(|| format!("\"{key}\" is at most {most}, not {n}")),
+    }
+}
+
+/// A list of words at `key`, none when not given: every one text.
+pub fn words(params: &Value, key: &str) -> Result<Vec<String>, String> {
+    Ok(given(params, key, "a list of text", |value| {
+        value
+            .as_array()?
+            .iter()
+            .map(|word| word.as_str().map(str::to_owned))
+            .collect()
+    })?
+    .unwrap_or_default())
+}
+
+/// Names to text at `key` (an environment), none when not given: every
+/// value text.
+pub fn names(params: &Value, key: &str) -> Result<Vec<(String, String)>, String> {
+    Ok(given(params, key, "an object of text", |value| {
+        value
+            .as_object()?
+            .iter()
+            .map(|(name, value)| Some((name.clone(), value.as_str()?.to_owned())))
+            .collect()
+    })?
+    .unwrap_or_default())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn a_value_of_the_wrong_type_is_an_error_not_one_not_given() {
+        let params = json!({
+            "cwd": {"Ok": "/tmp"}, "name": "web", "hold": "yes", "split": true,
+            "command": ["ls", 3], "words": ["ls", "-l"], "env": {"A": 1}, "vars": {"A": "1"},
+        });
+        assert!(
+            text(&params, "cwd")
+                .err()
+                .is_some_and(|err| err.contains("\"cwd\" is text"))
+        );
+        assert_eq!(text(&params, "name"), Ok(Some("web".to_owned())));
+        assert_eq!(text(&params, "missing"), Ok(None));
+        assert!(flag(&params, "hold").is_err());
+        assert_eq!(flag(&params, "split"), Ok(true));
+        assert_eq!(flag(&params, "missing"), Ok(false));
+        assert!(words(&params, "command").is_err());
+        assert_eq!(
+            words(&params, "words"),
+            Ok(vec!["ls".to_owned(), "-l".to_owned()])
+        );
+        assert!(names(&params, "env").is_err());
+        assert_eq!(
+            names(&params, "vars"),
+            Ok(vec![("A".to_owned(), "1".to_owned())])
+        );
+        assert!(count(&params, "name").is_err());
+    }
 
     #[test]
     fn a_pane_not_given_as_a_number_is_an_error() {

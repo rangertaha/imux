@@ -81,7 +81,10 @@ fn duration(text: &str) -> Result<std::time::Duration, String> {
     match unit {
         "" | "s" => Ok(std::time::Duration::from_secs(number)),
         "ms" => Ok(std::time::Duration::from_millis(number)),
-        "m" => Ok(std::time::Duration::from_secs(number * 60)),
+        "m" => number
+            .checked_mul(60)
+            .map(std::time::Duration::from_secs)
+            .ok_or_else(bad),
         _ => Err(bad()),
     }
 }

@@ -1,4 +1,8 @@
 //! End to end: plans run by `imux-dag` in a real session (use case U1).
+#![allow(
+    clippy::disallowed_methods,
+    reason = "tests and examples write as they like"
+)]
 #![cfg(unix)]
 #![expect(clippy::unwrap_used, reason = "tests")]
 
@@ -167,6 +171,39 @@ fn a_pipeline_streams_stdout_through_a_filter_and_stderr_apart() {
         std::fs::read_to_string(&warnings).unwrap_or_default(),
         "careful\n"
     );
+}
+
+#[test]
+fn a_source_tried_again_keeps_its_readers_input_open() {
+    let session = Session::start("dag-retry-pipe");
+    let marker = session.dir.join("tried");
+    let out = session.plan(&format!(
+        r#"
+        [task.produce]
+        run = "if [ -e {marker} ]; then echo line-again; else touch {marker}; echo line-first; exit 1; fi"
+        retry = 1
+        [task.filter]
+        run = "grep line-"
+        [[pipe]]
+        from = "produce.stdout"
+        to = "filter.input"
+        eof = true
+        [[pipe]]
+        from = "filter.output"
+        to = "-"
+        match = "line-"
+        "#,
+        marker = marker.display()
+    ));
+    let said = String::from_utf8_lossy(&out.stdout);
+    assert!(out.status.success(), "{said}");
+    // The first run's failure did not end the filter's input: what the
+    // second run wrote reached it, and its end ended the filter.
+    let piped: Vec<&str> = said
+        .lines()
+        .filter(|line| line.starts_with("line-"))
+        .collect();
+    assert_eq!(piped, ["line-first", "line-again"], "{said}");
 }
 
 #[test]
