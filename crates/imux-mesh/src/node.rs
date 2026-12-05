@@ -528,6 +528,10 @@ pub struct Node {
     unproven: HashMap<PeerId, Instant>,
     /// The session sides of channels peers opened here.
     channels: Channels,
+    /// Messages for the session its full queue dropped, since last said.
+    dropped: u64,
+    /// When the drops were last said.
+    dropped_said: Option<Instant>,
     /// Its own listeners (mesh.toml's `listen`, not a relay's circuit).
     listeners: HashSet<libp2p::core::transport::ListenerId>,
     /// The CA's revocation list held: the newest that checked out.
@@ -616,6 +620,8 @@ impl Node {
             unproven: HashMap::new(),
             listeners,
             channels: Channels::default(),
+            dropped: 0,
+            dropped_said: None,
             crl: crate::cert::Revocations::default(),
             chains: HashMap::new(),
             queued: HashMap::new(),
@@ -710,7 +716,7 @@ impl Node {
                     self.guard.opened(&asked.peer, pane);
                 }
                 if asked.typed {
-                    let _ = self.local.try_send(Local::Typed {
+                    self.tell(Local::Typed {
                         peer: asked.name,
                         pane,
                     });
@@ -739,7 +745,30 @@ impl Node {
 
     fn audited(&mut self, entry: Value) {
         self.audit.write(&entry);
-        let _ = self.local.try_send(Local::Audited(entry));
+        self.tell(Local::Audited(entry));
+    }
+
+    /// Tells the session `message`, never waiting (the swarm's loop runs
+    /// on): whether it was taken. The one way the node tells it: what a
+    /// full queue drops is counted and said, at most every ten seconds,
+    /// never dropped unsaid.
+    fn tell(&mut self, message: Local) -> bool {
+        if self.local.try_send(message).is_ok() {
+            return true;
+        }
+        self.dropped += 1;
+        if self
+            .dropped_said
+            .is_none_or(|at| at.elapsed() >= Duration::from_secs(10))
+        {
+            eprintln!(
+                "imux-mesh: {} messages for the session dropped: it is not keeping up",
+                self.dropped
+            );
+            self.dropped = 0;
+            self.dropped_said = Some(Instant::now());
+        }
+        false
     }
 
     fn ask(&mut self, ask: Ask) {
@@ -1247,12 +1276,16 @@ impl Node {
                 let list = crate::cert::check_revocations(text, &ca.root, now_ms() / 1000)?;
                 return Ok((author, Some(list)));
             }
+            // A topic, not a pattern nor nothing: what the session takes.
+            if topic.is_empty() || topic.contains('*') {
+                return Err(format!("{topic:?} is no topic"));
+            }
             if !peer.may_publish(&topic) {
                 return Err(format!("its author may not publish {topic} here"));
             }
             Ok((author, None))
         })();
-        let entry = json!({
+        let mut entry = json!({
             "at_ms": now_ms(),
             "peer": name,
             "id": author.map(|author| author.to_string()),
@@ -1260,7 +1293,6 @@ impl Node {
             "pane": null,
             "status": judged.as_ref().map_or_else(|why| format!("refused: {why}"), |_| "ok".to_owned()),
         });
-        self.audited(entry);
         let acceptance = if judged.is_ok() {
             gossipsub::MessageAcceptance::Accept
         } else {
@@ -1271,14 +1303,17 @@ impl Node {
             .events
             .report_message_validation_result(id, from, acceptance);
         let Ok((author, revocations)) = judged else {
+            self.audited(entry);
             return;
         };
         if let Some(list) = revocations {
+            self.audited(entry);
             let text = payload["data"].as_str().unwrap_or_default().to_owned();
             self.take_checked_revocations(list, &text, Keep::Yes);
             return;
         }
         if topic == "revoke" {
+            self.audited(entry);
             if let Some(revoked) = payload["data"]["id"]
                 .as_str()
                 .and_then(|id| id.parse::<PeerId>().ok())
@@ -1289,10 +1324,14 @@ impl Node {
             }
             return;
         }
-        let _ = self.local.try_send(Local::Event {
+        // Audited as it came to be: delivered, or dropped.
+        if !self.tell(Local::Event {
             topic,
             data: json!({ "from": name, "id": author.to_string(), "data": payload["data"] }),
-        });
+        }) {
+            entry["status"] = "dropped: the session is not keeping up".into();
+        }
+        self.audited(entry);
     }
 
     /// The CA's revocation list `text`: taken when it checks out and is
@@ -1342,13 +1381,7 @@ impl Node {
         self.crl.serials.extend(list.serials);
         self.crl.keys.extend(list.keys);
         if let (Keep::Yes, Some(dir)) = (keep, &self.here.state) {
-            let path = dir.join("revocations");
-            let mut all = imux_kernel::dirs::read_kept(&path).unwrap_or_default();
-            if !all.is_empty() && !all.ends_with('\n') {
-                all.push('\n');
-            }
-            all.push_str(text);
-            let kept = imux_kernel::dirs::write_whole(&path, all.as_bytes());
+            let kept = imux_kernel::dirs::append_whole(&dir.join("revocations"), text.as_bytes());
             if let Err(err) = kept {
                 eprintln!("imux-mesh: keeping the revocation list: {err}");
             }
@@ -1557,11 +1590,25 @@ impl Node {
         for topic in &config.subscribe {
             let _ = events.subscribe(&gossip_topic(topic));
         }
-        let restart = self.config.listen != config.listen
-            || self.config.relays != config.relays
-            || self.config.mdns != config.mdns
-            || self.config.relay != config.relay
-            || self.config.pnet != config.pnet;
+        // What the swarm is made with, at the start only: each named, so
+        // a change to one is said to wait for a restart, never dropped
+        // unsaid (a `[ca]` added: the allow list and the revocations
+        // topic are the swarm's from its start).
+        let (was, now) = (&self.config, &config);
+        let restart: Vec<&str> = [
+            ("listen", was.listen != now.listen),
+            ("relays", was.relays != now.relays),
+            ("mdns", was.mdns != now.mdns),
+            ("relay", was.relay != now.relay),
+            ("pnet", was.pnet != now.pnet),
+            (
+                "ca (added or taken away)",
+                was.ca.is_some() != now.ca.is_some(),
+            ),
+        ]
+        .into_iter()
+        .filter_map(|(name, changed)| changed.then_some(name))
+        .collect();
         let chain_of = |config: &Config| config.ca.as_ref().map(|ca| ca.chain.clone());
         if chain_of(&self.config) != chain_of(&config) {
             // A new chain (a session renewed): presented afresh.
@@ -1572,7 +1619,8 @@ impl Node {
         json!({
             "peers": self.config.peers.len(),
             "gone": gone,
-            "restart": restart.then_some("listen, relays, relay, mdns and pnet take effect at a restart"),
+            "restart": (!restart.is_empty())
+                .then(|| format!("{} take effect at a restart", restart.join(", "))),
         })
     }
 
@@ -1683,7 +1731,7 @@ impl Node {
                 entry["role"] = lets.role.name().into();
                 self.audited(entry);
                 if lets.typed {
-                    let _ = self.local.try_send(Local::Typed {
+                    self.tell(Local::Typed {
                         peer: lets.peer,
                         pane: pane.map_or(Value::Null, Value::from),
                     });
