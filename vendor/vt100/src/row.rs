@@ -5,6 +5,10 @@ use alloc::{string::String, vec::Vec};
 pub struct Row {
     cells: Vec<crate::Cell>,
     wrapped: bool,
+    /// Every cell from here on is blank (`Cell::new()`): what a reset has
+    /// to clear, so that scrolling a short line clears its few cells, not
+    /// the row's whole width (imux's patch).
+    used: usize,
 }
 
 impl Row {
@@ -12,6 +16,7 @@ impl Row {
         Self {
             cells: vec![crate::Cell::new(); usize::from(cols)],
             wrapped: false,
+            used: 0,
         }
     }
 
@@ -27,11 +32,14 @@ impl Row {
         for cell in &mut self.cells {
             cell.clear(attrs);
         }
+        self.used = self.cells.len();
         self.wrapped = false;
     }
 
     pub fn reset(&mut self) {
-        self.cells.fill(crate::Cell::new());
+        let used = self.used.min(self.cells.len());
+        self.cells[..used].fill(crate::Cell::new());
+        self.used = 0;
         self.wrapped = false;
     }
 
@@ -44,7 +52,31 @@ impl Row {
     }
 
     pub fn get_mut(&mut self, col: u16) -> Option<&mut crate::Cell> {
-        self.cells.get_mut(usize::from(col))
+        let col = usize::from(col);
+        if col < self.cells.len() {
+            self.used = self.used.max(col + 1);
+        }
+        self.cells.get_mut(col)
+    }
+
+    /// Writes `b`, a printable ASCII character, at `col` when nothing about
+    /// wide characters is in the way (the cell and the one before it are
+    /// neither wide nor half of one): whether it was written. imux's
+    /// patch: the common character in one row lookup.
+    pub fn set_ascii(&mut self, col: u16, b: u8, attrs: crate::attrs::Attrs) -> bool {
+        let col = usize::from(col);
+        let Some(cell) = self.cells.get(col) else {
+            return false;
+        };
+        if cell.is_wide() || cell.is_wide_continuation() {
+            return false;
+        }
+        if col > 0 && self.cells[col - 1].is_wide() {
+            return false;
+        }
+        self.used = self.used.max(col + 1);
+        self.cells[col].set_ascii(b, attrs);
+        true
     }
 
     /// Inserts empty cells without changing the size of the row.
@@ -69,6 +101,8 @@ impl Row {
             is_wc
         });
 
+        // What was written moves right by `count`.
+        self.used = (self.used + count).min(self.cells.len());
         let slice = &mut self.cells[usize::from(i)..];
         slice.rotate_right(count);
         slice[..count].fill(crate::Cell::new());
@@ -102,6 +136,7 @@ impl Row {
     pub fn erase(&mut self, i: u16, attrs: crate::attrs::Attrs) {
         let wide = self.cells[usize::from(i)].is_wide();
         self.clear_wide(i);
+        self.used = self.used.max(usize::from(i) + 1);
         self.cells[usize::from(i)].clear(attrs);
         // `wide` is captured pre-erase on purpose: a 2-wide char occupies the
         // logical last column at cols() - 2. saturating_sub guards the
@@ -114,6 +149,7 @@ impl Row {
 
     pub fn truncate(&mut self, len: u16) {
         self.cells.truncate(usize::from(len));
+        self.used = self.used.min(self.cells.len());
         self.set_truncated();
     }
 
@@ -128,6 +164,9 @@ impl Row {
 
     fn grow_unchecked(&mut self, len: u16, cell: crate::Cell) {
         debug_assert!(self.cells.len() < usize::from(len));
+        if cell != crate::Cell::new() {
+            self.used = usize::from(len);
+        }
         self.cells.resize(len.into(), cell);
         self.wrapped = false;
     }
@@ -597,6 +636,23 @@ mod tests {
     // logical last column as cols() - 2. Covers the Copilot review note on
     // the clear_wide OOB fix: clear_wide itself was hardened, but its caller
     // erase computed cols() - 2 == 1 - 2 from the captured `wide` value.
+    #[test]
+    fn a_reset_clears_every_cell_written_and_no_more_need_be() {
+        let mut row = Row::new(10);
+        row.get_mut(3).unwrap().set('x', crate::attrs::Attrs::default());
+        row.insert(0, 2);
+        assert_eq!(row.used, 6);
+        row.erase(8, crate::attrs::Attrs::default());
+        assert_eq!(row.used, 9);
+        row.reset();
+        assert_eq!(row.used, 0);
+        assert!(row.cells.iter().all(|cell| *cell == crate::Cell::new()));
+        row.clear(crate::attrs::Attrs::default());
+        assert_eq!(row.used, 10);
+        row.truncate(4);
+        assert_eq!(row.used, 4);
+    }
+
     #[test]
     fn erase_wide_cell_in_one_column_row_does_not_underflow() {
         let attrs = crate::attrs::Attrs::default();

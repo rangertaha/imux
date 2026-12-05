@@ -198,6 +198,9 @@ impl Spawn {
 struct Events {
     /// The title the program set (OSC 0 or 2).
     title: Option<String>,
+    /// The title changed since the reader last looked: told as it
+    /// happens, not found by keeping a copy to compare each read.
+    titled: bool,
     /// The bell rang since the pane was last seen.
     bell: bool,
     /// How many times it rang.
@@ -213,7 +216,11 @@ impl vt100::Callbacks for Events {
     }
 
     fn set_window_title(&mut self, _: &mut vt100::Screen, title: &[u8]) {
-        self.title = Some(String::from_utf8_lossy(title).into_owned());
+        let title = String::from_utf8_lossy(title);
+        if self.title.as_deref() != Some(&*title) {
+            self.title = Some(title.into_owned());
+            self.titled = true;
+        }
     }
 
     fn unhandled_csi(
@@ -901,17 +908,14 @@ fn read_output(reading: Reader, mut reader: Box<dyn Read + Send>) {
             let n = chunk.len();
             let (replies, title, rang) = {
                 let mut parser = reading.shared.parser();
-                let (title, bells) = {
-                    let events = parser.callbacks();
-                    (events.title.clone(), events.bells)
-                };
+                let bells = parser.callbacks().bells;
                 let parsing = std::time::Instant::now();
                 parser.process(chunk);
                 let took = u64::try_from(parsing.elapsed().as_nanos()).unwrap_or(u64::MAX);
                 reading.shared.parse_ns.fetch_add(took, Ordering::Relaxed);
                 reading.shared.bytes.fetch_add(n as u64, Ordering::Relaxed);
                 let events = parser.callbacks_mut();
-                let changed = (events.title != title)
+                let changed = std::mem::take(&mut events.titled)
                     .then(|| events.title.clone())
                     .flatten();
                 (

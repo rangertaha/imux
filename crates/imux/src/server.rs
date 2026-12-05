@@ -2176,6 +2176,24 @@ impl Session {
         dirty
     }
 
+    /// The bar's clock, read when its minute has turned (`next`, then
+    /// moved to the next one): whether it changed.
+    fn clock_turn(&mut self, next: &mut Instant) -> bool {
+        if Instant::now() < *next {
+            return false;
+        }
+        let now = chrono::Local::now();
+        let left = 60 - u64::from(chrono::Timelike::second(&now).min(59));
+        *next = Instant::now() + Duration::from_secs(left);
+        let clock = now.format("%H:%M").to_string();
+        if clock == self.clock {
+            return false;
+        }
+        self.clock = clock;
+        self.show_status();
+        true
+    }
+
     /// Draws the screen for every client; one too far behind is let go.
     fn draw(&mut self) {
         let began = Instant::now();
@@ -2716,7 +2734,8 @@ pub(crate) fn run(options: Options, listener: Listener) -> io::Result<()> {
 
     let mut dirty = true;
     let mut drawn_at: Option<Instant> = None;
-    let mut minute = String::new();
+    // The clock read when its minute turns, not each turn of the loop.
+    let mut next_minute = Instant::now();
     let mut saved_at = Instant::now();
     let mut profiled_at = Instant::now();
     while session.ending.is_none() {
@@ -2733,13 +2752,7 @@ pub(crate) fn run(options: Options, listener: Listener) -> io::Result<()> {
             session.sweep();
             session.metrics.phases.add("save", began);
         }
-        let clock = chrono::Local::now().format("%H:%M").to_string();
-        if clock != minute {
-            session.clock.clone_from(&clock);
-            session.show_status();
-            minute = clock;
-            dirty = true;
-        }
+        dirty |= session.clock_turn(&mut next_minute);
         // At most a frame a FRAME: output pouring in is drawn as it stands
         // each frame, not once for each read of it.
         let due = drawn_at.map_or(Duration::ZERO, |at| FRAME.saturating_sub(at.elapsed()));

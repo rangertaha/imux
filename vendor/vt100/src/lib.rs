@@ -69,3 +69,34 @@ pub use parser::Parser;
 pub use screen::{
     CursorStyle, MouseProtocolEncoding, MouseProtocolMode, Screen,
 };
+
+#[cfg(test)]
+mod imux_tests {
+    use core::num::NonZeroU16;
+
+    /// A character made wide in the last column (U+FE0F) has no cell
+    /// after it: writing next to it goes on, as no panic (vt100 0.18.1's
+    /// own `text_cleanup` panicked here; found by fuzzing against it).
+    #[test]
+    fn a_character_made_wide_in_the_last_column_is_no_panic() {
+        let (rows, cols) = (NonZeroU16::new(7).unwrap(), NonZeroU16::new(3).unwrap());
+        let mut parser = crate::Parser::new(rows, cols, 50);
+        parser.process("\x1b[6;3HnrR❤\u{fe0f}❤\u{fe0f}\r\n\x1b8f*yRmu?l|yO88{".as_bytes());
+        assert!(!parser.screen().contents().is_empty());
+    }
+
+    /// Short lines scrolled through a full scrollback: every row the
+    /// screen shows is what was written, none left over from a row reused.
+    #[test]
+    fn rows_reused_through_the_scrollback_come_back_blank() {
+        let (rows, cols) = (NonZeroU16::new(3).unwrap(), NonZeroU16::new(10).unwrap());
+        let mut parser = crate::Parser::new(rows, cols, 2);
+        parser.process(b"0123456789\r\nabcdefghij\r\n");
+        for n in 0..10 {
+            parser.process(format!("{n}\r\n").as_bytes());
+        }
+        assert_eq!(parser.screen().contents(), "8\n9");
+        parser.screen_mut().set_scrollback(2);
+        assert_eq!(parser.screen().contents(), "6\n7\n8");
+    }
+}

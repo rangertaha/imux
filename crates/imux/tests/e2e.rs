@@ -775,16 +775,29 @@ fn a_server_whose_binary_was_replaced_still_opens_wrapped_panes() {
         name: "replaced".to_owned(),
         dir,
     };
-    // Started by the copy: the server runs the copy's binary.
-    let started = Command::new(&copy)
-        .args(["new", "-s", "replaced", "-d"])
-        .env("IMUX_DIR", session.dir.join("run"))
-        .env("XDG_STATE_HOME", session.dir.join("state"))
-        .env("XDG_CONFIG_HOME", session.dir.join("config"))
-        .env_remove("IMUX")
-        .env_remove("IMUX_SESSION")
-        .output()
-        .unwrap();
+    // Started by the copy: the server runs the copy's binary. Just
+    // written, it may be "busy" a moment: another test's fork can hold
+    // its write handle until that child runs its own program.
+    let since = Instant::now();
+    let started = loop {
+        let tried = Command::new(&copy)
+            .args(["new", "-s", "replaced", "-d"])
+            .env("IMUX_DIR", session.dir.join("run"))
+            .env("XDG_STATE_HOME", session.dir.join("state"))
+            .env("XDG_CONFIG_HOME", session.dir.join("config"))
+            .env_remove("IMUX")
+            .env_remove("IMUX_SESSION")
+            .output();
+        match tried {
+            Err(err)
+                if err.kind() == std::io::ErrorKind::ExecutableFileBusy
+                    && since.elapsed() < Duration::from_secs(5) =>
+            {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            tried => break tried.unwrap(),
+        }
+    };
     assert!(started.status.success(), "{started:?}");
     std::fs::remove_file(&copy).unwrap();
     // A split pane starts through imux's own wrapper (task-wrap): run by

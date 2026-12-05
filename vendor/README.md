@@ -3,12 +3,38 @@
 ## vt100 0.18.1
 
 [vt100](https://crates.io/crates/vt100) (MIT, `vt100/LICENSE`), patched in
-through `[patch.crates-io]` in the workspace's `Cargo.toml`. The one change
-is in `Grid::scroll_up` (`vt100.patch`): a row that falls off the end of a
-full scrollback is reset and reused as the screen's new blank row, rather
-than every scrolled line allocating a fresh full-width row and trimming the
-old one. With scrollback on, parsing output that scrolls takes about half
-the time (16 MB of `seq` at 200 columns: 4.0 s before, 2.0 s after).
+through `[patch.crates-io]` in the workspace's `Cargo.toml`. Each change is
+marked "imux's patch" in the code, and all are in `vt100.patch`:
+
+- **A scrolled row is reused, not allocated** (`Grid::scroll_up`): a row
+  that falls off a full scrollback is reset and comes back as the screen's
+  new blank row.
+- **A reset clears only what was written** (`Row::used`): every cell from
+  `used` on is blank, so scrolling a short line clears its few cells, not
+  the row's whole width. Every write to a cell goes through `Row`, which
+  keeps the mark.
+- **Printable ASCII is written in one row lookup** (`Screen::text`,
+  `Row::set_ascii`): short of the last column, with nothing wide in the
+  way; the rest (a wrap, a wide or combining character) as before.
+- **No panic next to a character made wide in the last column**
+  (`Screen::text_cleanup`): U+FE0F can widen a narrow character after it
+  was placed in the last column, leaving no cell after it; 0.18.1 unwrapped
+  that cell and panicked (on a pane's reader thread, with any program's
+  output). Found by fuzzing the patched crate against 0.18.1.
+
+Measured on 30 MB at 120×40, scrollback 2000 (scrollback 0 in brackets),
+in ns a byte, 0.18.1 → patched: line feeds alone 405 → 61 (161 → 47);
+printable characters alone 22 → 10; `seq` 72 → 47 (43 → 23); 55-byte lines
+33 → 17 (26 → 14); coloured lines 27 → 17 (22 → 12). In a session (a
+release build, `IMUX_PROFILE=1`), a pane flooded by `seq` parses 57 MB/s
+where it parsed 28.
+
+The changes were checked against 0.18.1 on 30,000 random inputs (text,
+wide and combining characters, cursor moves, inserts and deletes, erases,
+scroll regions, the alternate screen; screens 2×2 to 11×31, scrollback 0,
+3 and 50): the same screen, cursor and scrollback wherever 0.18.1 runs,
+and no panic in the 132 inputs where it panics. `make test` runs the
+crate's own tests too.
 
 Rows in the scrollback are kept at the screen's width, so a pane's
 scrollback costs up to 32 bytes × columns × lines; imux keeps 2000 lines by
