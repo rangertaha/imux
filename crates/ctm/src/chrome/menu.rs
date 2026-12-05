@@ -522,7 +522,20 @@ impl Menu {
         let run = |label: &str, text: &str| -> Option<Item> {
             let command: Command = text.parse().ok()?;
             let key = if command == Command::StatusBar {
-                "zS".to_owned()
+                // A pane key, not a chord: `zS` unless the component
+                // took `g` or a `map` line moved it.
+                manager
+                    .focused_keymaps()
+                    .and_then(|(_, _, keymaps)| {
+                        keymaps.modes.first().and_then(|first| {
+                            first
+                                .binds
+                                .iter()
+                                .find(|bind| bind.action == "status-bar")
+                                .map(crate::keymap::Bind::keys_text)
+                        })
+                    })
+                    .unwrap_or_default()
             } else {
                 manager.key_of(&command).unwrap_or_default()
             };

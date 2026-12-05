@@ -613,12 +613,6 @@ impl<A: App> Manager<A> {
             } else {
                 format!(" {name} ")
             };
-            // A carousel's side: the way it turns to this one.
-            let label = match tabs.arrow {
-                Some('‹') => format!(" ‹{label}"),
-                Some(arrow) => format!("{label}{arrow} "),
-                None => label,
-            };
             let area = match tabs.axis {
                 Axis::Horizontal => {
                     if x >= end {
