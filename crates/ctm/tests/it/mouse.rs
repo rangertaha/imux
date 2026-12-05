@@ -467,3 +467,41 @@ fn the_menu_is_searched_with_a_slash_and_enter_runs_the_one_found() {
     press(&mut m, "Escape");
     assert!(m.overlay_open(), "back at the menu");
 }
+
+#[test]
+fn the_menu_s_keys_list_every_key_by_mode_and_task() {
+    let mut m = crate::support::plain_manager();
+    assert!(m.command("open").is_ok());
+    let _ = crate::support::screen(&mut m, 100, 40);
+    click(&mut m, 1, 0);
+    let mut shown = crate::support::screen(&mut m, 100, 40);
+    // KEYS on the bar, then COMMAND, then its Focus: i3's keys, a
+    // command's keys together.
+    for step in ["KEYS", "COMMAND", "Focus"] {
+        let (x, y) = find(&shown, step);
+        click(&mut m, x + 1, y);
+        shown = crate::support::screen(&mut m, 100, 40);
+    }
+    let line = shown
+        .lines()
+        .find(|line| line.contains("Focus left"))
+        .unwrap_or_else(|| panic!("focus left: {shown}"));
+    assert!(line.contains("j, Left"), "{shown}");
+    // Every mode is there, and the leader's and the pane's own.
+    click(&mut m, 1, 0);
+    click(&mut m, 1, 0);
+    shown = crate::support::screen(&mut m, 100, 40);
+    let (x, y) = find(&shown, "KEYS");
+    click(&mut m, x + 1, y);
+    shown = crate::support::screen(&mut m, 100, 40);
+    for mode in [
+        "COMMAND",
+        "TERM (Alt)",
+        "MOVE",
+        "RESIZE",
+        "TREE",
+        "LEADER (Space)",
+    ] {
+        assert!(shown.contains(mode), "{mode}: {shown}");
+    }
+}

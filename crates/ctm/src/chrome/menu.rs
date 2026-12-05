@@ -23,6 +23,8 @@ use ratatui::buffer::Buffer;
 use ratatui::layout::{Position, Rect};
 use ratatui::style::{Modifier, Style};
 
+mod keys;
+
 use super::{Flow, Overlay};
 use crate::app::App;
 use crate::command::Command;
@@ -134,7 +136,8 @@ impl Menu {
     /// pane's (its keys, what its component adds, rename, split, layout,
     /// send to, close); WORKSPACES, each to go to, New, Rename, Close,
     /// Save and Load layout, Map, Explorer, Timer; MODES, each with the
-    /// key into it; the host's own (SESSION); HELP. Opened on PANE.
+    /// key into it; KEYS, every key by mode and task ([`keys`]); the
+    /// host's own (SESSION); HELP. Opened on PANE.
     pub(crate) fn main<A: App>(manager: &Manager<A>) -> Self {
         use crate::command::WorkspaceArg;
         let tree = manager.tree();
@@ -218,6 +221,12 @@ impl Menu {
         }
         items.push(Item::new("WORKSPACES", String::new(), Does::Open(list)));
         items.push(Item::new("MODES", String::new(), Does::Open(modes)));
+        // Every key there is, by mode and by task.
+        items.push(Item::new(
+            "KEYS",
+            String::new(),
+            Does::Open(keys::items(manager)),
+        ));
         // The host's own (SESSION), after them.
         items.extend(groups(manager, manager.host_menu()));
         items.push(Item::new(
