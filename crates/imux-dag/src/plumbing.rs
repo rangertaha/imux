@@ -257,19 +257,50 @@ impl Plumbing {
     }
 }
 
+/// Which of a pipe's lines to pass: those holding a filter, each whole
+/// or not at all. A line too long to hold is read in pieces and decided
+/// by its first (its first [`imux_kernel::read::MOST_LINE`] bytes): then
+/// passed or dropped whole, its rest with it, never a fragment.
+struct Matcher<'a> {
+    filter: &'a [u8],
+    /// The decision for the line under way, made on its first piece.
+    passing: Option<bool>,
+}
+
+impl<'a> Matcher<'a> {
+    const fn new(filter: &'a str) -> Self {
+        Self {
+            filter: filter.as_bytes(),
+            passing: None,
+        }
+    }
+
+    /// Whether to write `piece`, a whole line (`ended`) or its piece.
+    fn pass(&mut self, piece: &[u8], ended: bool) -> bool {
+        let filter = self.filter;
+        let passing = *self.passing.get_or_insert_with(|| {
+            filter.is_empty() || piece.windows(filter.len()).any(|window| window == filter)
+        });
+        if ended {
+            self.passing = None;
+        }
+        passing
+    }
+}
+
 /// Copies `from` to `to`, only lines holding `filter` when set.
 fn copy(from: impl Read, to: &Target, filter: Option<&str>) {
     if let Some(filter) = filter {
         let mut lines = BufReader::new(from);
         let mut line = Vec::new();
+        let mut matcher = Matcher::new(filter);
         loop {
-            // A line past its most is matched in pieces: never all of
+            // A line past its most is decided by its first piece: never all of
             // a line with no end held.
             match imux_kernel::read::line(&mut lines, &mut line, imux_kernel::read::MOST_LINE) {
                 Ok(None) | Err(_) => break,
-                Ok(Some(_)) => {
-                    let text = String::from_utf8_lossy(&line);
-                    if text.contains(filter) && !to.write(&line) {
+                Ok(Some(ended)) => {
+                    if matcher.pass(&line, ended) && !to.write(&line) {
                         break;
                     }
                 }
@@ -282,5 +313,21 @@ fn copy(from: impl Read, to: &Target, filter: Option<&str>) {
         {
             eprintln!("imux-dag: a pipe's reading: {err}");
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Matcher;
+
+    #[test]
+    fn a_line_in_pieces_is_decided_by_its_first_and_passed_or_dropped_whole() {
+        let mut matcher = Matcher::new("77");
+        assert!(matcher.pass(b"a77", false), "its first piece holds it");
+        assert!(matcher.pass(b"b", false), "its rest passes with it");
+        assert!(matcher.pass(b"c\n", true));
+        assert!(!matcher.pass(b"x7", false), "decided on its first piece");
+        assert!(!matcher.pass(b"7\n", true), "dropped whole, no fragment");
+        assert!(matcher.pass(b"77\n", true), "a new line, afresh");
     }
 }

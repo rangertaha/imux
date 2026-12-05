@@ -9,6 +9,12 @@ use imux_mesh::cert::{self, Cert, Kind, Signer};
 use imux_mesh::config;
 use serde_json::{Value, json};
 
+/// The longest a certificate the CA signs may last, in days (a century):
+/// durations are bounded where they are read, never left to wrap.
+const MOST_DAYS: u64 = 36_500;
+/// The longest a person's session certificate may last, in hours.
+const MOST_HOURS: u64 = 8_760;
+
 /// `imux-mesh ca …`
 #[derive(Debug, Subcommand)]
 pub(crate) enum Ca {
@@ -48,8 +54,9 @@ pub(crate) enum Ca {
         /// The mesh topics it may publish
         #[arg(long, value_delimiter = ',')]
         publish: Vec<String>,
-        /// How long it lasts [default: 90 for a node, 365 for a person]
-        #[arg(long)]
+        /// How long it lasts, 1 to 36500 days [default: 90 for a node,
+        /// 365 for a person]
+        #[arg(long, value_parser = clap::value_parser!(u64).range(1..=MOST_DAYS))]
         days: Option<u64>,
     },
     /// Revoke certificates (by serial) or keys (by peer ID): the CA's
@@ -133,8 +140,8 @@ pub(crate) struct LoginHow {
     /// The person's chain (`imux-mesh ca sign user`)
     #[arg(long)]
     pub(crate) user_chain: PathBuf,
-    /// How long it lasts
-    #[arg(long, default_value_t = 8)]
+    /// How long it lasts, 1 to 8760 hours (a year)
+    #[arg(long, default_value_t = 8, value_parser = clap::value_parser!(u64).range(1..=MOST_HOURS))]
     pub(crate) hours: u64,
     /// The role it asks for: never more than the person's
     #[arg(long, default_value = "admin")]
@@ -271,14 +278,16 @@ fn revoke(dir: &Path, items: &[String], token: &TokenArgs) -> Result<String, Str
     // strictly (none yet is an empty list; one unreadable, or a line in
     // it neither a serial nor a peer ID, is an error, never taken for
     // nothing and written over), and what the signed list says too.
-    let read = |path: &Path| match std::fs::read_to_string(path) {
-        Ok(text) => Ok(text),
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(String::new()),
-        Err(err) => Err(format!("{}: {err}", path.display())),
+    let read = |path: &Path| {
+        imux_kernel::dirs::read_kept(path).map_err(|err| format!("{}: {err}", path.display()))
     };
     let well_formed =
         |item: &str| serial_of(item).is_some() || item.parse::<libp2p::PeerId>().is_ok();
     let mut revoked: Vec<String> = Vec::new();
+    // The list's version: after the one before it always, a clock read
+    // in whole seconds or set back notwithstanding (two lists in one
+    // second: the second was refused as not newer, everywhere).
+    let mut after = 0;
     for line in read(&listed)?
         .lines()
         .map(str::trim)
@@ -296,6 +305,7 @@ fn revoke(dir: &Path, items: &[String], token: &TokenArgs) -> Result<String, Str
     if !signed.trim().is_empty() {
         let before =
             cert::listed_revocations(&signed).map_err(|err| format!("{}: {err}", out.display()))?;
+        after = before.issued;
         let carried = before.serials.iter().map(|serial| cert::hex(serial)).chain(
             before
                 .keys
@@ -318,7 +328,7 @@ fn revoke(dir: &Path, items: &[String], token: &TokenArgs) -> Result<String, Str
         }
     }
     let mut list = cert::RevocationList {
-        issued: now(),
+        issued: now().max(after.saturating_add(1)),
         ..cert::RevocationList::default()
     };
     for item in &revoked {
@@ -332,8 +342,7 @@ fn revoke(dir: &Path, items: &[String], token: &TokenArgs) -> Result<String, Str
     // The list is the CA's own record: its owner's alone. The signed
     // revocations are for every node, but kept as the CA's files are.
     let replace = |path: &Path, text: &str| {
-        imux_kernel::dirs::private_file(path, imux_kernel::dirs::Private::Replace)
-            .and_then(|mut file| std::io::Write::write_all(&mut file, text.as_bytes()))
+        imux_kernel::dirs::write_whole(path, text.as_bytes())
             .map_err(|err| format!("{}: {err}", path.display()))
     };
     replace(&listed, &(revoked.join("\n") + "\n"))?;
@@ -391,7 +400,7 @@ pub(crate) fn login(
         now(),
         0,
     );
-    body.not_after = now() + how.hours * 3600;
+    body.not_after = now().saturating_add(how.hours.saturating_mul(3600));
     let session = Cert::sign(&body, person.as_ref())?;
     let out = how
         .out

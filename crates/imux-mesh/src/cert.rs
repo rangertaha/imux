@@ -410,7 +410,7 @@ pub fn body(kind: Kind, name: &str, key: &PublicKey, role: &str, now: u64, days:
         key: key.encode_protobuf(),
         role: role.to_owned(),
         not_before: now.saturating_sub(60),
-        not_after: now + days * 24 * 60 * 60,
+        not_after: now.saturating_add(days.saturating_mul(24 * 60 * 60)),
         ..Body::default()
     }
 }

@@ -14,12 +14,19 @@
 use std::collections::HashMap;
 use std::io::Write;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, PoisonError, mpsc};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError, mpsc};
 
 /// The streams every terminal has.
 pub(crate) const OUTPUT: &str = "output";
 pub(crate) const INPUT: &str = "input";
 pub(crate) const EVENTS: &str = "events";
+
+/// Whether stream `name` is written by the pane alone: its reader sends
+/// nothing and never closes its side while it reads, so its connection
+/// ending is its reader gone.
+pub(crate) fn read_only(name: &str) -> bool {
+    matches!(name, OUTPUT | EVENTS | "stdout" | "stderr")
+}
 
 /// How many chunks a reader may fall behind before it misses some.
 const BACKLOG: usize = 4096;
@@ -86,11 +93,77 @@ impl Write for Queued {
     }
 }
 
+/// What an ended stream says to a reader joining late, if anything.
+type LastWords = Option<Arc<[u8]>>;
+
 /// One reader of a stream.
 struct Reader {
     /// Its connection.
     conn: u64,
     tx: mpsc::SyncSender<Arc<[u8]>>,
+    /// The stream's last words, put here, never in the queue (which
+    /// drops what a slow reader has no room for): read after the queue
+    /// ends.
+    last: Arc<OnceLock<Arc<[u8]>>>,
+}
+
+/// What a reader of a stream is sent: its chunks as they come (some
+/// missed by a reader too far behind), then the stream's last words
+/// (the exit event), never missed, then the end.
+pub(crate) struct Feed {
+    rx: mpsc::Receiver<Arc<[u8]>>,
+    last: Arc<OnceLock<Arc<[u8]>>>,
+    told: bool,
+}
+
+impl Feed {
+    /// The next chunk, waiting for it: none once the stream ended.
+    pub(crate) fn recv(&mut self) -> Option<Arc<[u8]>> {
+        match self.rx.recv() {
+            Ok(chunk) => Some(chunk),
+            Err(_) if !self.told => {
+                self.told = true;
+                self.last.get().cloned()
+            }
+            Err(_) => None,
+        }
+    }
+
+    /// The next chunk if one is waiting.
+    #[cfg(test)]
+    fn try_recv(&self) -> Option<Arc<[u8]>> {
+        self.rx.try_recv().ok()
+    }
+}
+
+impl Iterator for Feed {
+    type Item = Arc<[u8]>;
+
+    fn next(&mut self) -> Option<Arc<[u8]>> {
+        self.recv()
+    }
+}
+
+/// A reader of a terminal's stream, subscribed ([`Hub::subscribe`]):
+/// dropped, it is let go, its [`Feed`] ended, whatever the pane does.
+pub(crate) struct Reading<'a> {
+    hub: &'a Hub,
+    term: u64,
+    name: String,
+    conn: u64,
+}
+
+impl Reading<'_> {
+    /// Its connection.
+    pub(crate) const fn conn(&self) -> u64 {
+        self.conn
+    }
+}
+
+impl Drop for Reading<'_> {
+    fn drop(&mut self) {
+        self.hub.unsubscribe(self.term, &self.name, self.conn);
+    }
 }
 
 /// The session's streams: who reads each, and where each terminal's
@@ -110,12 +183,19 @@ pub(crate) struct Hub {
     /// streams' readers until the last writer ends, so what it sent
     /// before its program ended is heard. Locked after `readers`.
     writing: Mutex<HashMap<(u64, String), usize>>,
+    /// The streams ended while their terminal stays (a held pane's
+    /// program gone: its `output`, its `events` after `exit`), with the
+    /// last words a reader joining late is sent (the exit event) before
+    /// it sees the end: an end is a stream's state, kept, never inferred
+    /// from the terminal being gone. Locked after `writing`.
+    ended: Mutex<HashMap<(u64, String), LastWords>>,
     next: AtomicU64,
 }
 
 /// A writer of a terminal's split stream, connected ([`Hub::writer`]):
 /// the stream outlives its terminal while one is; the last one dropped
-/// after its terminal is gone ends it.
+/// ends it, its terminal there or gone (the one place a split stream
+/// ends).
 pub(crate) struct Writing<'a> {
     hub: &'a Hub,
     term: u64,
@@ -149,15 +229,8 @@ impl Drop for Writing<'_> {
             return;
         }
         writing.remove(&key);
-        if !inputs.contains_key(&self.term)
-            && let Some(names) = readers.get_mut(&self.term)
-        {
-            names.remove(&self.name);
-            if names.is_empty() {
-                readers.remove(&self.term);
-            }
-        }
-        self.hub.any.store(!readers.is_empty(), Ordering::Relaxed);
+        self.hub
+            .end_locked(&inputs, &mut readers, self.term, &self.name, None);
     }
 }
 
@@ -182,6 +255,10 @@ impl Hub {
         inputs.remove(&term);
         let mut readers = self.readers.lock().unwrap_or_else(PoisonError::into_inner);
         let writing = self.writing.lock().unwrap_or_else(PoisonError::into_inner);
+        self.ended
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .retain(|(of, _), _| *of != term);
         if let Some(names) = readers.get_mut(&term) {
             names.retain(|name, _| writing.contains_key(&(term, name.clone())));
             if names.is_empty() {
@@ -200,12 +277,20 @@ impl Hub {
         if !inputs.contains_key(&term) {
             return None;
         }
-        *self
-            .writing
+        let mut writing = self.writing.lock().unwrap_or_else(PoisonError::into_inner);
+        // An end is for good: a stream ended takes no writer again (what
+        // it sent would reach no reader, and a reader joining sees the
+        // end).
+        if self
+            .ended
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .entry((term, name.to_owned()))
-            .or_insert(0) += 1;
+            .contains_key(&(term, name.to_owned()))
+        {
+            return None;
+        }
+        *writing.entry((term, name.to_owned())).or_insert(0) += 1;
+        drop(writing);
         Some(Writing {
             hub: self,
             term,
@@ -216,12 +301,47 @@ impl Hub {
     /// Ends terminal `term`'s stream `name` for its readers: their
     /// connections close, as at the end of a file.
     pub(crate) fn close(&self, term: u64, name: &str) {
+        self.end(term, name, None);
+    }
+
+    /// Ends terminal `term`'s stream `name`: `last` (its last words: the
+    /// exit event) sent to its readers, who are then let go, and the end
+    /// kept while the terminal stays, so a reader joining later is sent
+    /// `last` and sees the end at once, never left waiting.
+    pub(crate) fn end(&self, term: u64, name: &str, last: Option<&[u8]>) {
+        let inputs = self.inputs.lock().unwrap_or_else(PoisonError::into_inner);
         let mut readers = self.readers.lock().unwrap_or_else(PoisonError::into_inner);
+        self.end_locked(&inputs, &mut readers, term, name, last);
+    }
+
+    /// [`Hub::end`], `inputs` and `readers` locked by the caller.
+    fn end_locked(
+        &self,
+        inputs: &HashMap<u64, Writer>,
+        readers: &mut HashMap<u64, HashMap<String, Vec<Reader>>>,
+        term: u64,
+        name: &str,
+        last: Option<&[u8]>,
+    ) {
+        let last: Option<Arc<[u8]>> = last.map(Arc::from);
         if let Some(names) = readers.get_mut(&term) {
+            if let (Some(list), Some(last)) = (names.get(name), &last) {
+                for reader in list {
+                    let _ = reader.last.set(Arc::clone(last));
+                }
+            }
             names.remove(name);
             if names.is_empty() {
                 readers.remove(&term);
             }
+        }
+        if inputs.contains_key(&term) {
+            // Ended once: a later end keeps the first one's last words.
+            self.ended
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .entry((term, name.to_owned()))
+                .or_insert(last);
         }
         self.any.store(!readers.is_empty(), Ordering::Relaxed);
     }
@@ -234,16 +354,40 @@ impl Hub {
             .contains_key(&term)
     }
 
-    /// A new reader of terminal `term`'s stream `name`: its connection
-    /// and what it is sent.
+    /// A new reader of terminal `term`'s stream `name`: the reader, let
+    /// go when dropped, and what it is sent.
     /// A terminal gone (closed since its reader found it) gives one that
     /// has ended already: its reader sees the end at once.
-    pub(crate) fn subscribe(&self, term: u64, name: &str) -> (u64, mpsc::Receiver<Arc<[u8]>>) {
+    pub(crate) fn subscribe(&self, term: u64, name: &str) -> (Reading<'_>, Feed) {
         let conn = self.next.fetch_add(1, Ordering::Relaxed) + 1;
         let (tx, rx) = mpsc::sync_channel(BACKLOG);
+        let last = Arc::new(OnceLock::new());
+        let reading = Reading {
+            hub: self,
+            term,
+            name: name.to_owned(),
+            conn,
+        };
+        let feed = Feed {
+            rx,
+            last: Arc::clone(&last),
+            told: false,
+        };
         let inputs = self.inputs.lock().unwrap_or_else(PoisonError::into_inner);
         if !inputs.contains_key(&term) {
-            return (conn, rx);
+            return (reading, feed);
+        }
+        // Ended while its terminal stays: its last words, then the end.
+        if let Some(words) = self
+            .ended
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(&(term, name.to_owned()))
+        {
+            if let Some(words) = words {
+                let _ = last.set(Arc::clone(words));
+            }
+            return (reading, feed);
         }
         self.readers
             .lock()
@@ -252,13 +396,14 @@ impl Hub {
             .or_default()
             .entry(name.to_owned())
             .or_default()
-            .push(Reader { conn, tx });
+            .push(Reader { conn, tx, last });
         self.any.store(true, Ordering::Relaxed);
-        (conn, rx)
+        drop(inputs);
+        (reading, feed)
     }
 
     /// Reader `conn` of terminal `term`'s stream `name` is gone.
-    pub(crate) fn unsubscribe(&self, term: u64, name: &str, conn: u64) {
+    fn unsubscribe(&self, term: u64, name: &str, conn: u64) {
         let mut readers = self.readers.lock().unwrap_or_else(PoisonError::into_inner);
         if let Some(names) = readers.get_mut(&term) {
             if let Some(list) = names.get_mut(name) {
@@ -295,6 +440,14 @@ impl Hub {
                 Err(mpsc::TrySendError::Disconnected(_))
             )
         });
+    }
+
+    /// Ends terminal `term`'s `events` with `event` (a JSON object, the
+    /// exit), which a reader joining later is sent too.
+    pub(crate) fn last_event(&self, term: u64, event: &serde_json::Value) {
+        let mut line = event.to_string();
+        line.push('\n');
+        self.end(term, EVENTS, Some(line.as_bytes()));
     }
 
     /// Sends event `event` (a JSON object) to terminal `term`'s `events`.
@@ -389,17 +542,14 @@ mod tests {
             hub.add_terminal(term, Arc::new(Mutex::new(Box::new(Vec::new()))));
         }
         let (a, from_a) = hub.subscribe(1, "chat");
-        let (_, from_b) = hub.subscribe(1, "chat");
-        let (_, other) = hub.subscribe(2, "chat");
-        hub.publish(1, "chat", b"hi", Some(a));
-        assert_eq!(
-            &*from_b.try_recv().unwrap_or_else(|_| Arc::from(&b""[..])),
-            b"hi"
-        );
-        assert!(from_a.try_recv().is_err(), "not back to who wrote it");
-        assert!(other.try_recv().is_err(), "another pane's channel");
+        let (_b, from_b) = hub.subscribe(1, "chat");
+        let (_other, other) = hub.subscribe(2, "chat");
+        hub.publish(1, "chat", b"hi", Some(a.conn()));
+        assert_eq!(from_b.try_recv().as_deref(), Some(&b"hi"[..]));
+        assert!(from_a.try_recv().is_none(), "not back to who wrote it");
+        assert!(other.try_recv().is_none(), "another pane's channel");
         assert_eq!(hub.names(1), [("chat".to_owned(), 2)]);
-        hub.unsubscribe(1, "chat", a);
+        drop(a);
         assert_eq!(hub.names(1), [("chat".to_owned(), 1)]);
     }
 
@@ -409,15 +559,15 @@ mod tests {
         let sink: Writer = Arc::new(Mutex::new(Box::new(Vec::new())));
         hub.add_terminal(3, sink);
         assert!(hub.input(3, b"ls\r"));
-        let (_, rx) = hub.subscribe(3, OUTPUT);
+        let (_r_rx, mut rx) = hub.subscribe(3, OUTPUT);
         hub.remove_terminal(3);
-        assert!(rx.recv().is_err(), "the reader is let go");
+        assert!(rx.recv().is_none(), "the reader is let go");
         assert!(!hub.input(3, b"ls\r"));
         assert!(!hub.has(3));
         // A reader that found it before it went, joining after: ended
         // at once, not left waiting for ever.
-        let (_, late) = hub.subscribe(3, OUTPUT);
-        assert!(late.recv().is_err());
+        let (_r_late, mut late) = hub.subscribe(3, OUTPUT);
+        assert!(late.recv().is_none());
         assert_eq!(hub.names(3), []);
     }
 
@@ -428,19 +578,76 @@ mod tests {
         let hub = Hub::default();
         let sink: Writer = Arc::new(Mutex::new(Box::new(Vec::new())));
         hub.add_terminal(3, sink);
-        let (_, stdout) = hub.subscribe(3, "stdout");
-        let (_, output) = hub.subscribe(3, OUTPUT);
+        let (_r_stdout, mut stdout) = hub.subscribe(3, "stdout");
+        let (_r_output, mut output) = hub.subscribe(3, OUTPUT);
         let writing = hub.writer(3, "stdout");
         assert!(writing.is_some());
         hub.remove_terminal(3);
-        assert!(output.recv().is_err(), "the rest end with it");
+        assert!(output.recv().is_none(), "the rest end with it");
         hub.publish(3, "stdout", b"line-first\n", None);
-        assert_eq!(stdout.recv().as_deref(), Ok(&b"line-first\n"[..]));
+        assert_eq!(stdout.recv().as_deref(), Some(&b"line-first\n"[..]));
         drop(writing);
-        assert!(stdout.recv().is_err(), "its writer gone, it ends");
+        assert!(stdout.recv().is_none(), "its writer gone, it ends");
         assert!(
             hub.writer(3, "stdout").is_none(),
             "none joins a terminal gone"
         );
+    }
+
+    #[test]
+    fn a_reader_joining_a_held_pane_after_its_exit_hears_it_and_the_end() {
+        let hub = Hub::default();
+        let sink: Writer = Arc::new(Mutex::new(Box::new(Vec::new())));
+        hub.add_terminal(3, sink);
+        let (_r_early, mut early) = hub.subscribe(3, EVENTS);
+        hub.any.store(true, Ordering::Relaxed);
+        hub.last_event(3, &serde_json::json!({ "event": "exit", "code": 0 }));
+        hub.close(3, OUTPUT);
+        let exit = b"{\"event\":\"exit\",\"code\":0}\n";
+        assert_eq!(early.recv().as_deref(), Some(&exit[..]));
+        assert!(early.recv().is_none(), "then the end");
+        // The pane is held: still there, its streams ended.
+        assert!(hub.has(3));
+        let (_r_late, mut late) = hub.subscribe(3, EVENTS);
+        assert_eq!(late.recv().as_deref(), Some(&exit[..]), "told late");
+        assert!(late.recv().is_none());
+        let (_r_output, mut output) = hub.subscribe(3, OUTPUT);
+        assert!(output.recv().is_none(), "its output ended, not waited on");
+    }
+
+    #[test]
+    fn the_exit_reaches_a_reader_too_far_behind_and_a_reader_let_go_ends() {
+        let hub = Hub::default();
+        let sink: Writer = Arc::new(Mutex::new(Box::new(Vec::new())));
+        hub.add_terminal(3, sink);
+        let (_slow, slow) = hub.subscribe(3, EVENTS);
+        for _ in 0..=BACKLOG {
+            hub.event(3, &serde_json::json!({ "event": "title" }));
+        }
+        hub.last_event(3, &serde_json::json!({ "event": "exit", "code": 0 }));
+        let heard: Vec<Arc<[u8]>> = slow.collect();
+        assert_eq!(heard.len(), BACKLOG + 1, "the queue full, then the exit");
+        assert_eq!(
+            heard.last().map(|line| &line[..]),
+            Some(&b"{\"event\":\"exit\",\"code\":0}\n"[..])
+        );
+        // A reader dropped: its feed ends, the pane quiet and still there.
+        let (reading, mut chat) = hub.subscribe(3, "chat");
+        drop(reading);
+        assert!(chat.recv().is_none());
+        assert!(hub.has(3));
+    }
+
+    #[test]
+    fn a_split_stream_ends_with_its_writer_its_terminal_still_there() {
+        let hub = Hub::default();
+        let sink: Writer = Arc::new(Mutex::new(Box::new(Vec::new())));
+        hub.add_terminal(3, sink);
+        let (_early, mut early) = hub.subscribe(3, "stdout");
+        drop(hub.writer(3, "stdout"));
+        assert!(early.recv().is_none(), "ended with its writer");
+        let (_late, mut late) = hub.subscribe(3, "stdout");
+        assert!(late.recv().is_none(), "a reader joining late too");
+        assert!(hub.writer(3, "stdout").is_none(), "ended for good");
     }
 }

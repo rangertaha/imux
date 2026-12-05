@@ -133,6 +133,10 @@ pub(crate) struct Spawn {
     /// Its terminal's size until it is first drawn (rows, columns): what
     /// it keeps in a session no client shows (a remote one's `run --tty`).
     pub(crate) size: Option<PaneSize>,
+    /// The token of a file the session made for this pane
+    /// ([`crate::shell::Shell::hold_scratch`]): the pane takes it and
+    /// removes it when it goes. Never saved.
+    pub(crate) owns: Option<u64>,
 }
 
 impl Spawn {
@@ -190,6 +194,7 @@ impl Spawn {
             gate: flag("gate"),
             no_echo: flag("no_echo"),
             size: saved.get("size").and_then(size_of),
+            owns: saved.get("owns").and_then(serde_json::Value::as_u64),
         }
     }
 
@@ -257,6 +262,9 @@ struct Events {
     bells: u64,
     /// Bytes owed to the program: answers to its queries.
     replies: Vec<u8>,
+    /// How many times the screen was made anew (a chunk it could not
+    /// take): its lines' numbering starts again each time.
+    resets: u64,
 }
 
 impl vt100::Callbacks for Events {
@@ -351,6 +359,9 @@ pub(crate) struct Terminal {
     shared: Arc<Shared>,
     writer: Writer,
     master: Box<dyn MasterPty + Send>,
+    /// A file it owns (copy mode's scrollback, in `$EDITOR` here):
+    /// removed when the pane goes, dropped after its program is killed.
+    _scratch: Option<crate::shell::Scratch>,
     /// The program's process number.
     pid: Option<u32>,
     /// The screen's size, rows by columns, as last drawn.
@@ -364,6 +375,8 @@ pub(crate) struct Terminal {
     /// The screen's count of rows scrolled up, when last looked at:
     /// how far output has moved the lines since.
     scrolled: u64,
+    /// The screen's resets, when last looked at ([`Events::resets`]).
+    resets: u64,
     /// Copy mode's cursor, selection and search.
     copy: Copy,
     /// The program's directory as last asked, and when: asked at most
@@ -400,6 +413,8 @@ impl Terminal {
     /// Starts `spawn` in a new pseudo-terminal, `shell`'s environment
     /// added; its output wakes `shell`'s loop as it arrives.
     pub(crate) fn spawn(spawn: Spawn, shell: &Arc<Shell>) -> Result<Self, String> {
+        // Its file is its own from here: removed if it fails to start.
+        let scratch = spawn.owns.and_then(|token| shell.take_scratch(token));
         let size = spawn.size.unwrap_or_default();
         let pair = native_pty_system()
             .openpty(PtySize {
@@ -491,10 +506,12 @@ impl Terminal {
             scrolling: false,
             offset: 0,
             scrolled: 0,
+            resets: 0,
             copy: Copy::default(),
             cwd: std::cell::RefCell::new(None),
             host: std::cell::RefCell::new(None),
             shell: Arc::clone(shell),
+            _scratch: scratch,
         })
     }
 
@@ -585,12 +602,25 @@ impl Terminal {
     /// a full scrollback lets its oldest line go and keeps the offset,
     /// though the lines under the view moved.
     fn sync(&mut self) {
-        let (now, scrolled, first) = {
+        let (now, scrolled, first, resets) = {
             let mut parser = self.shared.parser();
+            let resets = parser.callbacks().resets;
             let screen = parser.screen();
             let (now, scrolled) = (screen.scrollback(), screen.scrolled());
-            (now, scrolled, Lines::new(&mut parser).first())
+            (now, scrolled, Lines::new(&mut parser).first(), resets)
         };
+        // The screen made anew: its numbering started again, so places
+        // kept in the old one mean nothing in it. The selection is
+        // dropped and the cursor put on the screen, never moved by a
+        // count compared across the two numberings.
+        if resets != self.resets {
+            self.resets = resets;
+            self.scrolled = scrolled;
+            self.offset = now;
+            self.copy.anchor = None;
+            self.copy.cursor.line = self.copy.cursor.line.max(first);
+            return;
+        }
         let moved = scrolled.wrapping_sub(self.scrolled);
         self.scrolled = scrolled;
         self.offset = now;
@@ -628,7 +658,11 @@ impl Terminal {
             (lines.first(), lines.last())
         };
         let line = at.line.clamp(first, last);
-        let col = at.col.min(self.size.1.saturating_sub(1));
+        // Never on a wide character's right half, whichever motion led
+        // here: one rule, here, for every move.
+        let col = self
+            .line(line)
+            .char_start(at.col.min(self.size.1.saturating_sub(1)));
         self.copy.cursor = At { line, col };
         let (top, bottom) = self.view();
         if line < top {
@@ -933,27 +967,34 @@ impl Terminal {
             self.shell.next_id()
         ));
         // The scrollback may hold anything typed or shown: its owner's
-        // alone, in the shared temp folder.
-        let written = imux_kernel::dirs::private_file(&path, imux_kernel::dirs::Private::New)
-            .and_then(|mut file| std::io::Write::write_all(&mut file, text.as_bytes()));
-        if written.is_err() {
+        // alone, in the shared temp folder, and owned (removed when
+        // dropped) from the moment it is made, so no way out leaves it.
+        let Ok(mut file) = imux_kernel::dirs::private_file(&path, imux_kernel::dirs::Private::New)
+        else {
+            return Outcome::Handled;
+        };
+        let scratch = crate::shell::Scratch::made(path.clone());
+        if std::io::Write::write_all(&mut file, text.as_bytes()).is_err() {
             return Outcome::Handled;
         }
         let editor = std::env::var("VISUAL")
             .or_else(|_| std::env::var("EDITOR"))
             .unwrap_or_else(|_| if cfg!(windows) { "notepad" } else { "vi" }.to_owned());
-        // The file goes when the editor ends.
-        let path = path.display().to_string();
+        // The file is the editor's pane's: removed when that pane goes,
+        // however it goes (its editor quit, the pane closed, the session
+        // ended), never left to a line its program may not reach.
+        let shown = path.display().to_string();
+        let owns = self.shell.hold_scratch(scratch);
         let command = if cfg!(windows) {
-            crate::shell::script(&format!("{editor} \"{path}\" & del \"{path}\""))
+            crate::shell::script(&format!("{editor} \"{shown}\""))
         } else {
-            let mut command = crate::shell::script(&format!("{editor} \"$1\"; rm -f \"$1\""));
-            command.extend(["sh".to_owned(), path]);
+            let mut command = crate::shell::script(&format!("{editor} \"$1\""));
+            command.extend(["sh".to_owned(), shown]);
             command
         };
         Outcome::Open {
             component: NAME.to_owned(),
-            saved: serde_json::json!({ "command": command }),
+            saved: serde_json::json!({ "command": command, "owns": owns }),
         }
     }
 
@@ -981,10 +1022,18 @@ impl Drop for Terminal {
                 .child
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner);
-            if !self.shared.exited.load(Ordering::Relaxed) {
-                let _ = child.kill();
+            // Its own status says whether it is gone: its output ending
+            // (`exited`) is not its end (a program may close its output
+            // and run on).
+            // Its group hung up, as a terminal closing does: what it
+            // started in the background ends too, not only its own pid.
+            if let Some(leader) = self.pid {
+                imux_kernel::process::hang_up_group(leader);
             }
-            let _ = child.try_wait();
+            if !matches!(child.try_wait(), Ok(Some(_))) {
+                let _ = child.kill();
+                let _ = child.try_wait();
+            }
         }
         self.shell.streams.remove_terminal(self.id);
     }
@@ -1024,7 +1073,8 @@ fn process_guarded(parser: &mut vt100::Parser<Events>, chunk: &[u8], scrollback:
         std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| parser.process(chunk)));
     if processed.is_err() {
         let (rows, cols) = parser.screen().size();
-        let events = std::mem::take(parser.callbacks_mut());
+        let mut events = std::mem::take(parser.callbacks_mut());
+        events.resets += 1;
         *parser = vt100::Parser::new_with_callbacks(rows, cols, scrollback, events);
     }
 }
@@ -1116,7 +1166,8 @@ fn pane_ended(reading: Reader) {
         .code
         .lock()
         .unwrap_or_else(PoisonError::into_inner) = code;
-    reading.shell.streams.event(
+    // The exit is the events' last: a reader joining later hears it.
+    reading.shell.streams.last_event(
         reading.id,
         &serde_json::json!({ "event": "exit", "code": code }),
     );
@@ -1355,10 +1406,8 @@ fn text_of<C: vt100::Callbacks>(parser: &mut vt100::Parser<C>, scrollback: usize
     }
     let mut text = String::new();
     for (line, wrapped) in &lines {
-        if *wrapped {
-            text.push_str(line);
-        } else {
-            text.push_str(line.trim_end());
+        text.push_str(crate::copy::row_end(line, *wrapped));
+        if !*wrapped {
             text.push('\n');
         }
     }
@@ -1728,6 +1777,11 @@ impl Component for Terminal {
     }
 
     fn run(&mut self, line: &str, pane: &mut PaneCtx<'_>) -> Outcome {
+        // Every way in (a key, an act, a command, a frame) catches copy
+        // mode's places up with the output first.
+        if self.scrolling {
+            self.sync();
+        }
         let (word, rest) = line.trim().split_once(' ').unwrap_or((line.trim(), ""));
         match word {
             "scroll" => self.set_scrolling(true, pane),

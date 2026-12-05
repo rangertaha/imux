@@ -2,6 +2,9 @@
 //! programs' environment, the patterns the scripts watch output for, and
 //! what the terminals tell the scripts.
 
+use std::collections::HashMap;
+use std::fmt::Write as _;
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, PoisonError, RwLock};
 
@@ -69,6 +72,30 @@ pub(crate) struct Shell {
     /// The commands extensions registered: name, the service, the
     /// method its calls go to, and its help.
     pub(crate) commands: RwLock<Vec<Registered>>,
+    /// Files the session made for a pane to come (copy mode's `E`: the
+    /// scrollback for `$EDITOR`), by a token the pane is opened with: it
+    /// takes its file and owns it, removed when it goes. A token comes
+    /// only from here, never from what a pane saved, so nothing else can
+    /// name a file to be removed; one never taken goes with the session.
+    scratch: Mutex<HashMap<u64, Scratch>>,
+}
+
+/// A file a pane owns: removed when it is dropped, however its pane
+/// went (its program killed, its spawn failed).
+#[derive(Debug)]
+pub(crate) struct Scratch(PathBuf);
+
+impl Scratch {
+    /// File `path`, just made by its owner: removed when this is dropped.
+    pub(crate) const fn made(path: PathBuf) -> Self {
+        Self(path)
+    }
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
 }
 
 /// A command an extension registered for the command line.
@@ -133,6 +160,33 @@ impl Shell {
     /// A number for a new pane.
     pub(crate) fn next_id(&self) -> u64 {
         self.next.fetch_add(1, Ordering::Relaxed) + 1
+    }
+
+    /// Holds file `path`, made for a pane to come: the token that pane
+    /// takes it by ([`Self::take_scratch`]).
+    pub(crate) fn hold_scratch(&self, scratch: Scratch) -> u64 {
+        // A token no one guesses: it travels in the pane's spawn, where
+        // a request or a layout could name one, so only the one handed
+        // out takes the file (never another pane's, by its number).
+        let token = {
+            use std::hash::{BuildHasher as _, Hasher as _};
+            let mut hasher = std::collections::hash_map::RandomState::new().build_hasher();
+            hasher.write_u64(self.next_id());
+            hasher.finish()
+        };
+        self.scratch
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(token, scratch);
+        token
+    }
+
+    /// The file held by `token`, once: its owner's from now on.
+    pub(crate) fn take_scratch(&self, token: u64) -> Option<Scratch> {
+        self.scratch
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(&token)
     }
 
     /// Keeps `text` as the newest paste buffer.
@@ -280,6 +334,24 @@ pub(crate) fn unescape(text: &str) -> Vec<u8> {
                 Some('t') => '\t',
                 Some('e') => '\x1b',
                 Some('s') => ' ',
+                // `\u{3000}`: a character the command line would split on
+                // or a terminal act on, by its code.
+                Some('u') => {
+                    let rest = chars.as_str();
+                    match rest
+                        .strip_prefix('{')
+                        .and_then(|inner| inner.split_once('}'))
+                        .and_then(|(hex, after)| {
+                            let c = u32::from_str_radix(hex, 16).ok().and_then(char::from_u32)?;
+                            Some((c, after))
+                        }) {
+                        Some((c, after)) => {
+                            chars = after.chars();
+                            c
+                        }
+                        None => 'u',
+                    }
+                }
                 Some(other) => other,
                 None => '\\',
             }
@@ -292,8 +364,16 @@ pub(crate) fn unescape(text: &str) -> Vec<u8> {
     out
 }
 
+/// Whether the command line would take `c` apart from its word, or a
+/// terminal act on it: the one test [`escape`] writes by, the same
+/// Unicode whitespace the command line splits its words on.
+fn separates(c: char) -> bool {
+    c.is_whitespace() || c.is_control()
+}
+
 /// `text` as one word that `send` types back ([`unescape`]): a newline
-/// as Return.
+/// as Return, and every character [`separates`] says the command line
+/// would split on or a terminal act on written by its code (`\u{3000}`).
 pub(crate) fn escape(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     for c in text.chars() {
@@ -303,6 +383,9 @@ pub(crate) fn escape(text: &str) -> String {
             '\t' => out.push_str("\\t"),
             '\x1b' => out.push_str("\\e"),
             ' ' => out.push_str("\\s"),
+            c if separates(c) => {
+                let _ = write!(out, "\\u{{{:x}}}", u32::from(c));
+            }
             c => out.push(c),
         }
     }
@@ -312,6 +395,26 @@ pub(crate) fn escape(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn every_character_escaped_survives_the_command_line_s_words() {
+        // Each character, alone and between letters, through the words
+        // the command line splits and joins, and back.
+        for code in 0..=0x10_ffff_u32 {
+            let Some(c) = char::from_u32(code) else {
+                continue;
+            };
+            if c == '\r' {
+                continue; // read back as Return, as \n is
+            }
+            let text = format!("a{c}b");
+            let escaped = escape(&text);
+            let words: Vec<&str> = escaped.split_whitespace().collect();
+            assert_eq!(words.len(), 1, "U+{code:04X} split the word");
+            let want = if c == '\n' { "a\rb".to_owned() } else { text };
+            assert_eq!(unescape(&words.join(" ")), want.as_bytes(), "U+{code:04X}");
+        }
+    }
 
     #[test]
     fn escapes_survive_the_command_line() {

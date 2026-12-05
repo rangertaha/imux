@@ -1,6 +1,7 @@
 //! Starts services' programs and starts them again when they end: the
 //! wait before each start doubles with each end in a row, and a program
-//! that ran steadily starts its count afresh.
+//! that ran steadily starts its count afresh. Each runs in a process
+//! group of its own, stopped whole: what it started ends with it.
 
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
@@ -25,24 +26,16 @@ struct Kept {
     next: Instant,
 }
 
-/// The programs a session keeps running.
+/// The programs a session keeps running. The environment every program
+/// is given is the session's, as it is when the program starts (passed
+/// to each [`Supervisor::poll`]), never a copy kept here to go stale (a
+/// session renamed).
 #[derive(Default)]
 pub struct Supervisor {
     kept: Vec<Kept>,
-    /// Added to every program's environment.
-    env: Vec<(String, String)>,
 }
 
 impl Supervisor {
-    /// A supervisor giving its programs `env`.
-    #[must_use]
-    pub fn new(env: Vec<(String, String)>) -> Self {
-        Self {
-            kept: Vec::new(),
-            env,
-        }
-    }
-
     /// Keeps program `command` running as service `name`, from the next
     /// [`Supervisor::poll`]: with `env` added to its environment, its
     /// output (stdout and stderr) appended to `log`.
@@ -87,20 +80,24 @@ impl Supervisor {
                 return true;
             }
             if let Some(child) = &mut kept.child {
-                let _ = child.kill();
-                let _ = child.wait();
+                let _ = crate::process::stop_group(child);
             }
             false
         });
     }
 
-    /// Starts what is due and notes what ended: what happened, said.
-    pub fn poll(&mut self, now: Instant) -> Vec<String> {
+    /// Starts what is due, with `env` (the session's, as it is now) added
+    /// to each one's environment, and notes what ended: what happened,
+    /// said.
+    pub fn poll(&mut self, now: Instant, env: &[(String, String)]) -> Vec<String> {
         let mut said = Vec::new();
         for kept in &mut self.kept {
             if let Some(child) = &mut kept.child
                 && let Ok(Some(status)) = child.try_wait()
             {
+                // What it left running in its group ended with it: a
+                // program started again never leaves another behind.
+                let _ = crate::process::stop_group(child);
                 kept.child = None;
                 if kept.started.elapsed() >= STEADY {
                     kept.ends = 0;
@@ -120,17 +117,30 @@ impl Supervisor {
                 let Some((program, args)) = kept.command.split_first() else {
                     continue;
                 };
-                let (out, err) = match kept.log.as_ref().and_then(|log| {
-                    // What an extension says may be anything: its owner's alone.
-                    let file = crate::dirs::private_file(log, crate::dirs::Private::Append).ok()?;
-                    Some((Stdio::from(file.try_clone().ok()?), Stdio::from(file)))
-                }) {
-                    Some(files) => files,
+                // What an extension says may be anything: its owner's alone.
+                // A log it cannot have is said, never output lost unsaid.
+                let logged = kept.log.as_ref().map(|log| {
+                    crate::dirs::private_file(log, crate::dirs::Private::Append)
+                        .and_then(|file| Ok((Stdio::from(file.try_clone()?), Stdio::from(file))))
+                        .map_err(|err| format!("{}: {err}", log.display()))
+                });
+                let (out, err) = match logged {
+                    Some(Ok(files)) => files,
+                    Some(Err(why)) => {
+                        said.push(format!(
+                            "service {}: its log is refused ({why}); its output goes nowhere",
+                            kept.name
+                        ));
+                        (Stdio::null(), Stdio::null())
+                    }
                     None => (Stdio::null(), Stdio::null()),
                 };
-                let started = Command::new(program)
+                // In a group of its own: stopping it stops all it started.
+                let mut command = Command::new(program);
+                crate::process::own_group(&mut command);
+                let started = command
                     .args(args)
-                    .envs(self.env.iter().map(|(key, value)| (key, value)))
+                    .envs(env.iter().map(|(key, value)| (key, value)))
                     .envs(kept.env.iter().map(|(key, value)| (key, value)))
                     .stdin(Stdio::null())
                     .stdout(out)
@@ -157,8 +167,7 @@ impl Drop for Supervisor {
     fn drop(&mut self) {
         for kept in &mut self.kept {
             if let Some(child) = &mut kept.child {
-                let _ = child.kill();
-                let _ = child.wait();
+                let _ = crate::process::stop_group(child);
             }
         }
     }
@@ -170,14 +179,14 @@ mod tests {
 
     #[test]
     fn a_program_that_ends_is_started_again_later() {
-        let mut supervisor = Supervisor::new(Vec::new());
+        let mut supervisor = Supervisor::default();
         supervisor.add("quick", vec!["true".to_owned()], Vec::new(), None);
         let now = Instant::now();
-        assert!(supervisor.poll(now).is_empty(), "started");
+        assert!(supervisor.poll(now, &[]).is_empty(), "started");
         std::thread::sleep(Duration::from_millis(100));
-        let said = supervisor.poll(Instant::now());
+        let said = supervisor.poll(Instant::now(), &[]);
         assert!(said[0].contains("service quick ended"), "{said:?}");
-        assert!(supervisor.poll(Instant::now()).is_empty(), "waiting");
+        assert!(supervisor.poll(Instant::now(), &[]).is_empty(), "waiting");
         assert_eq!(supervisor.names(), ["quick"]);
     }
 }

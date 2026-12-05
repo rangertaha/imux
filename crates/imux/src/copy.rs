@@ -6,6 +6,12 @@
 
 use std::ops::RangeInclusive;
 
+/// A row's text as its line has it: whole where the line wraps on to
+/// the next row (`wrapped`), its trailing blanks taken off where the
+/// line ends. The one rule every copy of the screen's text keeps.
+pub(crate) fn row_end(text: &str, wrapped: bool) -> &str {
+    if wrapped { text } else { text.trim_end() }
+}
 /// A place in the screen and its scrollback: a line and a column.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) struct At {
@@ -76,14 +82,19 @@ impl Line {
 
     /// The text of columns `cols`, its trailing blanks taken off.
     pub(crate) fn slice(&self, cols: RangeInclusive<u16>) -> String {
+        self.slice_raw(cols).trim_end().to_owned()
+    }
+
+    /// The text of columns `cols`, as it is.
+    fn slice_raw(&self, cols: RangeInclusive<u16>) -> &str {
         let (start, end) = (usize::from(*cols.start()), usize::from(*cols.end()));
         let width = self.width();
         if start >= width {
-            return String::new();
+            return "";
         }
         let from = self.starts[start];
         let to = self.starts.get(end + 1).copied().unwrap_or(self.text.len());
-        self.text[from..to.max(from)].trim_end().to_owned()
+        &self.text[from..to.max(from)]
     }
 
     /// The last column with something in it.
@@ -98,16 +109,22 @@ impl Line {
         u16::try_from(first.unwrap_or(0)).unwrap_or(u16::MAX)
     }
 
-    /// What kind of character is at `col`: 0 a blank, 1 a word's, 2 any
-    /// other.
-    fn class(&self, col: u16) -> u8 {
-        // A wide character's right half is that character: its class
-        // is the one to its left, so no motion stops on half of it.
+    /// The first column of the character at `col`: `col`, or the one a
+    /// wide character on its left starts at (its right half is that
+    /// character). Every place copy mode moves to is put here.
+    pub(crate) fn char_start(&self, col: u16) -> u16 {
         let mut col = usize::from(col);
         while col > 0 && self.cell(col).is_empty() {
             col -= 1;
         }
-        match self.cell(col).chars().next() {
+        u16::try_from(col).unwrap_or(u16::MAX)
+    }
+
+    /// What kind of character is at `col`: 0 a blank, 1 a word's, 2 any
+    /// other.
+    fn class(&self, col: u16) -> u8 {
+        // A wide character's right half is that character.
+        match self.cell(usize::from(self.char_start(col))).chars().next() {
             None => 1,
             Some(c) if c.is_whitespace() => 0,
             Some(c) if c.is_alphanumeric() || c == '_' => 1,
@@ -124,7 +141,12 @@ impl Line {
         let (text, starts) = self.text();
         let at = |byte: usize, len: usize| {
             let col = Self::col_of(starts, byte);
-            let end = Self::col_of(starts, byte + len.saturating_sub(1));
+            let mut end = Self::col_of(starts, byte + len.saturating_sub(1));
+            // A wide character's right half (the cell after it) is the
+            // match's too.
+            if ctm::text::width(self.cell(usize::from(end))) > 1 {
+                end += 1;
+            }
             (col, end - col + 1)
         };
         if !fold {
@@ -239,8 +261,11 @@ impl<'a, C: vt100::Callbacks> Lines<'a, C> {
             } else {
                 end.col
             };
-            text.push_str(&line.slice(first..=last));
-            if n != end.line && (lines || !line.wrapped) {
+            // A row's blanks are its line's only where it wraps on:
+            // taken off at a line's end, or the selection's.
+            let joined = n != end.line && !lines && line.wrapped;
+            text.push_str(row_end(line.slice_raw(first..=last), joined));
+            if n != end.line && !joined {
                 text.push('\n');
             }
         }
@@ -422,6 +447,14 @@ mod tests {
     }
 
     #[test]
+    fn a_match_ending_in_a_wide_character_takes_both_its_columns() {
+        let line = Line::new(["😀", "", "a", "中", "", "b"], false);
+        assert_eq!(line.matches("😀", false), [(0, 2)]);
+        assert_eq!(line.matches("a中", false), [(2, 3)]);
+        assert_eq!(line.matches("b", false), [(5, 1)], "a narrow one, one");
+    }
+
+    #[test]
     fn a_search_finds_the_next_match_and_wraps_round() {
         let mut parser = parser(3, 20, "an apple\r\nno fruit\r\nApple pie");
         let mut lines = Lines::new(&mut parser);
@@ -473,6 +506,25 @@ mod tests {
         assert_eq!(
             lines.between(At { line: 0, col: 0 }, At { line: 2, col: 4 }, false),
             "abcdefgh\nij"
+        );
+    }
+
+    #[test]
+    fn no_place_is_a_wide_characters_right_half() {
+        let line = Line::new(["a", "😀", "", "b"], false);
+        assert_eq!(line.char_start(2), 1, "its right half is the character");
+        assert_eq!(line.char_start(1), 1);
+        assert_eq!(line.char_start(3), 3);
+    }
+
+    #[test]
+    fn a_row_wrapped_after_a_space_keeps_it() {
+        // The space is the line's, not the row's end.
+        let mut spaced = parser(3, 5, "abcd efg");
+        let mut lines = Lines::new(&mut spaced);
+        assert_eq!(
+            lines.between(At { line: 0, col: 0 }, At { line: 1, col: 4 }, false),
+            "abcd efg"
         );
     }
 }

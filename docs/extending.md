@@ -276,7 +276,7 @@ to what their manifests say; they are guardrails, not a wall between
 programs of the same user, any of which can reach the socket. Only the
 provider a call went to can answer it, and a method one service
 provides is not taken over by another (an admin's excepted). Its stdout and
-stderr go to `NAME.EXTENSION.log` beside the session's socket. One that
+stderr go to `NAME+EXTENSION.log` beside the session's socket. One that
 ends is started again after a wait that doubles each time (from half a
 second to a minute), counting afresh once it has run steadily.
 

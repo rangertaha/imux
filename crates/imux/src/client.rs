@@ -116,7 +116,7 @@ pub(crate) fn stream(
         _ => return Err("the session gave no answer".to_owned()),
     }
     // Written only by the pane: nothing of this program's is sent.
-    let read_only = matches!(name, "output" | "events" | "stdout" | "stderr");
+    let read_only = crate::streams::read_only(name);
     if send || name == crate::streams::INPUT {
         copy_in(&mut stream);
         let _ = stream.shutdown(std::net::Shutdown::Both);

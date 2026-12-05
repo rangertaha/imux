@@ -8,6 +8,7 @@ use std::fs::File;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
+use std::sync::{Arc, PoisonError};
 use std::time::{Duration, Instant};
 
 use futures::StreamExt as _;
@@ -328,7 +329,10 @@ fn swarm(config: &Config, key: Keypair) -> Result<Swarm<Behaviour>, String> {
 /// `swarm` set up for `config`: its peers allowed and where they are,
 /// its bootstrap nodes and relays, where it listens, what it subscribes
 /// to.
-fn prepare(swarm: &mut Swarm<Behaviour>, config: &Config) -> Result<(), String> {
+fn prepare(
+    swarm: &mut Swarm<Behaviour>,
+    config: &Config,
+) -> Result<HashSet<libp2p::core::transport::ListenerId>, String> {
     for peer in config.peers.values() {
         allow(swarm, peer.id);
         for addr in &peer.addrs {
@@ -342,10 +346,13 @@ fn prepare(swarm: &mut Swarm<Behaviour>, config: &Config) -> Result<(), String> 
         swarm.behaviour_mut().kad.add_address(id, addr.clone());
         swarm.add_peer_address(*id, addr.clone());
     }
+    let mut listeners = HashSet::new();
     for addr in &config.listen {
-        swarm
-            .listen_on(addr.clone())
-            .map_err(|err| format!("listen {addr}: {err}"))?;
+        listeners.insert(
+            swarm
+                .listen_on(addr.clone())
+                .map_err(|err| format!("listen {addr}: {err}"))?,
+        );
     }
     for (id, addr) in &config.relays {
         // Reachable through it: a reservation, kept up.
@@ -377,7 +384,7 @@ fn prepare(swarm: &mut Swarm<Behaviour>, config: &Config) -> Result<(), String> 
         // Known to the bootstrap nodes, so others find it.
         let _ = swarm.behaviour_mut().kad.bootstrap();
     }
-    Ok(())
+    Ok(listeners)
 }
 
 /// Allows `peer` through the allow list, when there is one.
@@ -434,7 +441,7 @@ fn behaviour(
             Codec,
             [(wire::PROTOCOL, ProtocolSupport::Full)],
             request_response::Config::default()
-                .with_request_timeout(Duration::from_secs(30))
+                .with_request_timeout(PEER_WAIT)
                 .with_max_concurrent_streams(64),
         ),
         streams: libp2p_stream::Behaviour::new(),
@@ -519,6 +526,14 @@ pub struct Node {
     presenting: HashMap<OutboundRequestId, PeerId>,
     /// Peers connected that are not allowed yet: when they connected.
     unproven: HashMap<PeerId, Instant>,
+    /// The session sides of channels peers opened here.
+    channels: Channels,
+    /// Messages for the session its full queue dropped, since last said.
+    dropped: u64,
+    /// When the drops were last said.
+    dropped_said: Option<Instant>,
+    /// Its own listeners (mesh.toml's `listen`, not a relay's circuit).
+    listeners: HashSet<libp2p::core::transport::ListenerId>,
     /// The CA's revocation list held: the newest that checked out.
     crl: crate::cert::Revocations,
     /// The serials of each admitted peer's chain: revoking any ends it.
@@ -547,17 +562,26 @@ impl Node {
         local: mpsc::Sender<Local>,
         audit: Audit,
     ) -> Result<Started, String> {
-        let revoked = load_revoked(here.state.as_deref());
-        let config = without(config, &revoked);
+        let revoked = load_revoked(here.state.as_deref())?;
+        let config = without(config, |id| revoked.contains(id));
         let mut swarm = swarm(&config, key)?;
-        prepare(&mut swarm, &config)?;
+        let listeners = prepare(&mut swarm, &config)?;
         // Where it listens (a port of 0 is chosen now): known before
-        // anyone is told.
+        // anyone is told, each listener up (by its id: a wildcard gives
+        // an address an interface, a relay's circuit is not its own).
+        // Its addresses after these are taken as they come (the swarm's `NewListenAddr`).
         let mut listening = Vec::new();
+        let mut up = HashSet::new();
         let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
-        while listening.len() < config.listen.len() {
+        while up.len() < listeners.len() {
             match tokio::time::timeout_at(deadline, swarm.select_next_some()).await {
-                Ok(SwarmEvent::NewListenAddr { address, .. }) => listening.push(address),
+                Ok(SwarmEvent::NewListenAddr {
+                    listener_id,
+                    address,
+                }) if listeners.contains(&listener_id) => {
+                    up.insert(listener_id);
+                    listening.push(address);
+                }
                 Ok(SwarmEvent::ListenerError { error, .. }) => return Err(error.to_string()),
                 Ok(_) => {}
                 Err(_) => return Err("no address to listen on came up".to_owned()),
@@ -594,6 +618,10 @@ impl Node {
             presented: HashMap::new(),
             presenting: HashMap::new(),
             unproven: HashMap::new(),
+            listeners,
+            channels: Channels::default(),
+            dropped: 0,
+            dropped_said: None,
             crl: crate::cert::Revocations::default(),
             chains: HashMap::new(),
             queued: HashMap::new(),
@@ -606,22 +634,19 @@ impl Node {
             answering: FuturesUnordered::new(),
         };
         let mut node = node;
-        // The newest list held: the one mesh.toml names, or the last one
-        // taken (kept in the state folder).
-        let kept = node
-            .here
-            .state
-            .as_ref()
-            .and_then(|dir| std::fs::read_to_string(dir.join("revocations")).ok());
+        // The lists held: the one mesh.toml names, and those taken before
+        // (kept in the state folder), read again, not kept again.
+        let kept = kept_revocations(node.here.state.as_deref())?;
         let named = node
             .config
             .ca
             .as_ref()
             .and_then(|ca| ca.revocations.clone());
-        for (text, whose) in [(named, "the CA's"), (kept, "the one kept")] {
-            if let Some(text) = text {
-                node.take_revocations_told(&text, whose);
-            }
+        if let Some(text) = named {
+            node.take_revocations_told(&text, "the CA's", Keep::No);
+        }
+        for text in kept {
+            node.take_revocations_told(&text, "one kept", Keep::No);
         }
         tokio::spawn(node.run(asked, incoming));
         Ok(Started {
@@ -635,14 +660,18 @@ impl Node {
         let mut tick = tokio::time::interval(Duration::from_secs(1));
         loop {
             tokio::select! {
-                _ = tick.tick(), if !self.unproven.is_empty() => self.drop_unproven(),
+                _ = tick.tick() => {
+                    self.drop_unproven();
+                    self.expire();
+                }
                 Some((protocol, peer, mut stream)) = incoming.next() => {
                     // Its header, read aside: a peer slow to say it
                     // holds up nothing else, and is dropped.
                     let headers = self.headers.0.clone();
                     tokio::spawn(async move {
-                        let header = tokio::time::timeout(
-                            Duration::from_secs(10),
+                        let header = within(
+                            HEADER_WAIT,
+                            "a peer's header",
                             wire::receive::<_, Request>(&mut stream, wire::MOST_REQUEST),
                         );
                         if let Ok(Ok(request)) = header.await {
@@ -687,7 +716,7 @@ impl Node {
                     self.guard.opened(&asked.peer, pane);
                 }
                 if asked.typed {
-                    let _ = self.local.try_send(Local::Typed {
+                    self.tell(Local::Typed {
                         peer: asked.name,
                         pane,
                     });
@@ -716,7 +745,30 @@ impl Node {
 
     fn audited(&mut self, entry: Value) {
         self.audit.write(&entry);
-        let _ = self.local.try_send(Local::Audited(entry));
+        self.tell(Local::Audited(entry));
+    }
+
+    /// Tells the session `message`, never waiting (the swarm's loop runs
+    /// on): whether it was taken. The one way the node tells it: what a
+    /// full queue drops is counted and said, at most every ten seconds,
+    /// never dropped unsaid.
+    fn tell(&mut self, message: Local) -> bool {
+        if self.local.try_send(message).is_ok() {
+            return true;
+        }
+        self.dropped += 1;
+        if self
+            .dropped_said
+            .is_none_or(|at| at.elapsed() >= Duration::from_secs(10))
+        {
+            eprintln!(
+                "imux-mesh: {} messages for the session dropped: it is not keeping up",
+                self.dropped
+            );
+            self.dropped = 0;
+            self.dropped_said = Some(Instant::now());
+        }
+        false
     }
 
     fn ask(&mut self, ask: Ask) {
@@ -776,7 +828,7 @@ impl Node {
                 })));
             }
             Ask::Revocations { text, reply } => {
-                let taken = self.take_revocations(&text);
+                let taken = self.take_revocations(&text, Keep::Yes);
                 if taken.as_ref().is_ok_and(|taken| taken["taken"] == true) {
                     let _ = self.publish("revocations", &Value::String(text));
                 }
@@ -846,7 +898,11 @@ impl Node {
                             Err(answer.result)
                         }
                     };
-                    let _ = reply.send(opened.await);
+                    let _ = reply.send(
+                        within(PEER_WAIT, &node, opened)
+                            .await
+                            .and_then(|opened| opened),
+                    );
                 });
             }),
         );
@@ -979,7 +1035,7 @@ impl Node {
         };
         self.admitted.insert(peer, (grant.name.clone(), admitted));
         self.chains.insert(peer, serials);
-        self.rebuild();
+        let _ = self.rebuild();
         let name = self.config.name_of(&peer).unwrap_or("?").to_owned();
         allow(&mut self.swarm, peer);
         self.unproven.remove(&peer);
@@ -1094,6 +1150,17 @@ impl Node {
                 self.connected(peer_id, true);
                 return;
             }
+            SwarmEvent::NewListenAddr {
+                listener_id,
+                address,
+            } => {
+                // An address of its own come up since it started (another
+                // interface of a wildcard): a relay tells its clients.
+                if self.config.relay && self.listeners.contains(&listener_id) {
+                    self.swarm.add_external_address(address);
+                }
+                return;
+            }
             SwarmEvent::ConnectionClosed {
                 peer_id,
                 num_established: 0,
@@ -1185,7 +1252,7 @@ impl Node {
         let topic = payload["topic"].as_str().unwrap_or_default().to_owned();
         let judged = (|| {
             let author = author.ok_or("unsigned")?;
-            if self.revoked.contains(&author) {
+            if self.barred(&author) {
                 return Err("its author is revoked".to_owned());
             }
             if gossip_topic(&topic).hash() != message.topic {
@@ -1209,12 +1276,16 @@ impl Node {
                 let list = crate::cert::check_revocations(text, &ca.root, now_ms() / 1000)?;
                 return Ok((author, Some(list)));
             }
+            // A topic, not a pattern nor nothing: what the session takes.
+            if topic.is_empty() || topic.contains('*') {
+                return Err(format!("{topic:?} is no topic"));
+            }
             if !peer.may_publish(&topic) {
                 return Err(format!("its author may not publish {topic} here"));
             }
             Ok((author, None))
         })();
-        let entry = json!({
+        let mut entry = json!({
             "at_ms": now_ms(),
             "peer": name,
             "id": author.map(|author| author.to_string()),
@@ -1222,7 +1293,6 @@ impl Node {
             "pane": null,
             "status": judged.as_ref().map_or_else(|why| format!("refused: {why}"), |_| "ok".to_owned()),
         });
-        self.audited(entry);
         let acceptance = if judged.is_ok() {
             gossipsub::MessageAcceptance::Accept
         } else {
@@ -1233,14 +1303,17 @@ impl Node {
             .events
             .report_message_validation_result(id, from, acceptance);
         let Ok((author, revocations)) = judged else {
+            self.audited(entry);
             return;
         };
         if let Some(list) = revocations {
+            self.audited(entry);
             let text = payload["data"].as_str().unwrap_or_default().to_owned();
-            self.take_checked_revocations(list, &text);
+            self.take_checked_revocations(list, &text, Keep::Yes);
             return;
         }
         if topic == "revoke" {
+            self.audited(entry);
             if let Some(revoked) = payload["data"]["id"]
                 .as_str()
                 .and_then(|id| id.parse::<PeerId>().ok())
@@ -1251,10 +1324,14 @@ impl Node {
             }
             return;
         }
-        let _ = self.local.try_send(Local::Event {
+        // Audited as it came to be: delivered, or dropped.
+        if !self.tell(Local::Event {
             topic,
             data: json!({ "from": name, "id": author.to_string(), "data": payload["data"] }),
-        });
+        }) {
+            entry["status"] = "dropped: the session is not keeping up".into();
+        }
+        self.audited(entry);
     }
 
     /// The CA's revocation list `text`: taken when it checks out and is
@@ -1263,61 +1340,59 @@ impl Node {
     /// [`Self::take_revocations`] where nobody waits on the answer: a
     /// list refused (its signature, its time) is told on stderr, never
     /// dropped unseen, since a node holding no list lets revoked peers in.
-    fn take_revocations_told(&mut self, text: &str, whose: &str) {
-        if let Err(err) = self.take_revocations(text) {
+    fn take_revocations_told(&mut self, text: &str, whose: &str, keep: Keep) {
+        if let Err(err) = self.take_revocations(text, keep) {
             eprintln!("imux-mesh: revocation list ({whose}) refused: {err}");
         }
     }
 
-    fn take_revocations(&mut self, text: &str) -> Result<Value, String> {
+    fn take_revocations(&mut self, text: &str, keep: Keep) -> Result<Value, String> {
         let ca = self
             .config
             .ca
             .as_ref()
             .ok_or("this node takes no certificates")?;
         let list = crate::cert::check_revocations(text, &ca.root, now_ms() / 1000)?;
-        Ok(self.take_checked_revocations(list, text))
+        Ok(self.take_checked_revocations(list, text, keep))
     }
 
     /// Revocation list `list`, checked already (its signature, its time),
-    /// read from `text`: taken when it is newer than the one held.
-    fn take_checked_revocations(&mut self, list: crate::cert::Revocations, text: &str) -> Value {
-        if list.issued <= self.crl.issued {
-            return json!({ "taken": false, "why": "not newer than the list held" });
+    /// read from `text`: what it revokes added to what is held. Lists
+    /// only add: a later one leaving out an entry lets no one in again
+    /// (the CA carries its entries forward; a node never takes its word
+    /// that an entry is gone). Taken when it adds something; each list
+    /// taken kept, after those before it, so the whole is read again at
+    /// the next start.
+    fn take_checked_revocations(
+        &mut self,
+        list: crate::cert::Revocations,
+        text: &str,
+        keep: Keep,
+    ) -> Value {
+        let adds = list
+            .serials
+            .iter()
+            .any(|serial| !self.crl.serials.contains(serial))
+            || list.keys.iter().any(|key| !self.crl.keys.contains(key));
+        if !adds {
+            return json!({ "taken": false, "why": "it revokes nothing more than the lists held" });
         }
-        self.crl = list;
-        if let Some(dir) = &self.here.state {
-            let kept = imux_kernel::dirs::private_file(
-                &dir.join("revocations"),
-                imux_kernel::dirs::Private::Replace,
-            )
-            .and_then(|mut file| std::io::Write::write_all(&mut file, text.as_bytes()));
+        self.crl.issued = self.crl.issued.max(list.issued);
+        self.crl.serials.extend(list.serials);
+        self.crl.keys.extend(list.keys);
+        if let (Keep::Yes, Some(dir)) = (keep, &self.here.state) {
+            let kept = imux_kernel::dirs::append_whole(&dir.join("revocations"), text.as_bytes());
             if let Err(err) = kept {
                 eprintln!("imux-mesh: keeping the revocation list: {err}");
             }
         }
-        let gone: Vec<(String, PeerId)> = self
-            .config
-            .peers
-            .iter()
-            .filter(|(_, peer)| peer.until.is_some())
-            .filter(|(_, peer)| {
-                self.crl.keys.contains(&peer.id)
-                    || self.chains.get(&peer.id).is_some_and(|serials| {
-                        serials
-                            .iter()
-                            .any(|serial| self.crl.serials.contains(serial))
-                    })
-            })
-            .map(|(name, peer)| (name.clone(), peer.id))
-            .collect();
+        // Every peer the list bars let go, the file's as the
+        // certificates' (one test, Bars, for every way in).
+        let gone = self.rebuild();
         for (name, peer) in &gone {
-            // Its certificate's grant gone; what mesh.toml grants it, if
-            // anything, stands (it reconnects to that).
             self.admitted.remove(peer);
             self.chains.remove(peer);
             self.presented.remove(peer);
-            let _ = self.swarm.disconnect_peer_id(*peer);
             self.audited(json!({
                 "at_ms": now_ms(),
                 "peer": name,
@@ -1327,7 +1402,6 @@ impl Node {
                 "status": "revoked by the CA",
             }));
         }
-        self.rebuild();
         json!({
             "taken": true,
             "issued": self.crl.issued,
@@ -1341,18 +1415,21 @@ impl Node {
         if self.revoked.insert(peer)
             && let Some(dir) = &self.here.state
         {
-            let kept = imux_kernel::dirs::private_file(
+            // Written whole, every revocation: a write cut short leaves
+            // the record as it was, never a line run into the next.
+            let mut all: Vec<String> = self.revoked.iter().map(ToString::to_string).collect();
+            all.sort();
+            let kept = imux_kernel::dirs::write_whole(
                 &dir.join("revoked"),
-                imux_kernel::dirs::Private::Append,
-            )
-            .and_then(|mut file| writeln!(file, "{peer}"));
+                (all.join("\n") + "\n").as_bytes(),
+            );
             if let Err(err) = kept {
                 eprintln!("imux-mesh: keeping a revocation: {err}");
             }
         }
         let name = self.config.name_of(&peer).unwrap_or("?").to_owned();
         self.admitted.remove(&peer);
-        self.rebuild();
+        let _ = self.rebuild();
         disallow(&mut self.swarm, peer);
         let _ = self.swarm.disconnect_peer_id(peer);
         self.audited(json!({
@@ -1365,28 +1442,116 @@ impl Node {
         }));
     }
 
+    /// Whether `peer` is barred here: revoked here or by the CA's list.
+    fn barred(&self, peer: &PeerId) -> bool {
+        Bars {
+            revoked: &self.revoked,
+            crl: &self.crl,
+            chains: &self.chains,
+        }
+        .bars(peer)
+    }
+
     /// `peer` connected (`up`), or its last connection closed.
     fn connected(&mut self, peer: PeerId, up: bool) {
         if up {
             // A revoked peer, or one not allowed, with no allow list to
             // stop it: closed, or given its time to prove itself.
-            if self.revoked.contains(&peer) {
+            if self.barred(&peer) {
                 let _ = self.swarm.disconnect_peer_id(peer);
             } else if self.config.ca.is_some() && !self.known(&peer) {
                 self.unproven.entry(peer).or_insert_with(Instant::now);
             }
-        } else if matches!(self.presented.get(&peer), Some(None)) {
-            // Presented to a connection now gone: presented again to the
-            // next (what is under way finishes or fails itself).
-            self.presented.remove(&peer);
+        } else {
+            // What belongs to the peer's connections goes with the last
+            // of them, all of it here: its time to prove itself (the
+            // next connection's own, from when it comes), and a
+            // presentation made to it (made again to the next; what is
+            // under way finishes or fails itself).
+            self.unproven.remove(&peer);
+            if matches!(self.presented.get(&peer), Some(None)) {
+                self.presented.remove(&peer);
+            }
         }
     }
 
     /// The peers as they are made again from the file and the
     /// admissions: the one way they change, the guard told.
-    fn rebuild(&mut self) {
-        self.config = effective(&self.file, &self.admitted, &self.revoked);
+    /// Every peer no longer in them (barred, or its certificate expired)
+    /// let go and disconnected: what it was named, and its key.
+    fn rebuild(&mut self) -> Vec<(String, PeerId)> {
+        let config = self.effective(&self.file);
+        let gone: Vec<(String, PeerId)> = self
+            .config
+            .peers
+            .iter()
+            .filter(|(_, peer)| !config.peers.values().any(|now| now.id == peer.id))
+            .map(|(name, peer)| (name.clone(), peer.id))
+            .collect();
+        // A peer whose grant changed is disconnected too: what it opened
+        // (a stream into a pane, a channel) was let in by the old grant,
+        // checked once, at its opening; it opens again under the new.
+        let changed: Vec<PeerId> = self
+            .config
+            .peers
+            .values()
+            .filter(|was| {
+                config
+                    .peers
+                    .values()
+                    .any(|now| now.id == was.id && !now.same_grant(was))
+            })
+            .map(|was| was.id)
+            .collect();
+        self.config = config;
         self.guard.reload(&self.config);
+        for (_, peer) in &gone {
+            disallow(&mut self.swarm, *peer);
+            let _ = self.swarm.disconnect_peer_id(*peer);
+        }
+        for peer in changed {
+            let _ = self.swarm.disconnect_peer_id(peer);
+        }
+        gone
+    }
+
+    /// The peers `file` and the admissions make now: [`effective`], with
+    /// what bars a peer here and the time.
+    fn effective(&self, file: &Config) -> Config {
+        let bars = Bars {
+            revoked: &self.revoked,
+            crl: &self.crl,
+            chains: &self.chains,
+        };
+        effective(file, &self.admitted, &bars, now_ms() / 1000)
+    }
+
+    /// A certificate's time up: the peers made again, those it admitted
+    /// let go (a call was refused at its end, but its gossip and its
+    /// streams went on).
+    fn expire(&mut self) {
+        let now_s = now_ms() / 1000;
+        let ended = self
+            .admitted
+            .values()
+            .any(|(_, granted)| granted.until.is_some_and(|until| now_s > until));
+        if !ended {
+            return;
+        }
+        self.admitted
+            .retain(|_, (_, granted)| granted.until.is_none_or(|until| now_s <= until));
+        for (name, peer) in self.rebuild() {
+            self.chains.remove(&peer);
+            self.presented.remove(&peer);
+            self.audited(json!({
+                "at_ms": now_ms(),
+                "peer": name,
+                "id": peer.to_string(),
+                "method": "expire",
+                "pane": null,
+                "status": "its certificate expired",
+            }));
+        }
     }
 
     /// Takes `config` from now: peers no longer allowed disconnected, new
@@ -1394,7 +1559,7 @@ impl Node {
     fn reload(&mut self, file: Config) -> Value {
         // The file replaced; the certificates' admissions kept (they are
         // not the file's to drop), each narrowed by the file anew.
-        let config = effective(&file, &self.admitted, &self.revoked);
+        let config = self.effective(&file);
         let kept: HashSet<PeerId> = config
             .peers
             .values()
@@ -1425,11 +1590,25 @@ impl Node {
         for topic in &config.subscribe {
             let _ = events.subscribe(&gossip_topic(topic));
         }
-        let restart = self.config.listen != config.listen
-            || self.config.relays != config.relays
-            || self.config.mdns != config.mdns
-            || self.config.relay != config.relay
-            || self.config.pnet != config.pnet;
+        // What the swarm is made with, at the start only: each named, so
+        // a change to one is said to wait for a restart, never dropped
+        // unsaid (a `[ca]` added: the allow list and the revocations
+        // topic are the swarm's from its start).
+        let (was, now) = (&self.config, &config);
+        let restart: Vec<&str> = [
+            ("listen", was.listen != now.listen),
+            ("relays", was.relays != now.relays),
+            ("mdns", was.mdns != now.mdns),
+            ("relay", was.relay != now.relay),
+            ("pnet", was.pnet != now.pnet),
+            (
+                "ca (added or taken away)",
+                was.ca.is_some() != now.ca.is_some(),
+            ),
+        ]
+        .into_iter()
+        .filter_map(|(name, changed)| changed.then_some(name))
+        .collect();
         let chain_of = |config: &Config| config.ca.as_ref().map(|ca| ca.chain.clone());
         if chain_of(&self.config) != chain_of(&config) {
             // A new chain (a session renewed): presented afresh.
@@ -1440,7 +1619,8 @@ impl Node {
         json!({
             "peers": self.config.peers.len(),
             "gone": gone,
-            "restart": restart.then_some("listen, relays, relay, mdns and pnet take effect at a restart"),
+            "restart": (!restart.is_empty())
+                .then(|| format!("{} take effect at a restart", restart.join(", "))),
         })
     }
 
@@ -1551,7 +1731,7 @@ impl Node {
                 entry["role"] = lets.role.name().into();
                 self.audited(entry);
                 if lets.typed {
-                    let _ = self.local.try_send(Local::Typed {
+                    self.tell(Local::Typed {
                         peer: lets.peer,
                         pane: pane.map_or(Value::Null, Value::from),
                     });
@@ -1631,10 +1811,20 @@ impl Node {
                     .map(|known| known.publish.clone())
                     .unwrap_or_default();
                 let session = self.here.session.clone();
+                let channels = self.channels.clone();
                 tokio::spawn(async move {
+                    let key = (peer, topics);
+                    // This link takes the channel's session side over:
+                    // the link before it (gone, or not yet seen to be)
+                    // stopped, what waited for a link sent on this one.
+                    let (side, link, stop) = channels.link(&key);
                     let served = async {
                         let mut stream = stream;
-                        let child = channel_child(&imux, &session, &topics)?;
+                        let mut side = side.lock_owned().await;
+                        if side.as_ref().is_none_or(Held::ended) {
+                            *side = Some(Held::start(&imux, &session, &key.1)?);
+                        }
+                        let held = side.as_mut().ok_or("no session side")?;
                         wire::send(
                             &mut stream,
                             &Response {
@@ -1644,11 +1834,15 @@ impl Node {
                         )
                         .await
                         .map_err(|err| err.to_string())?;
-                        bridge(child, stream, &publish).await
+                        tokio::select! {
+                            bridged = bridge(held, stream, &publish) => bridged,
+                            _ = stop => Ok(()),
+                        }
                     };
                     if let Err(err) = served.await {
                         eprintln!("imux-mesh: a peer's channel: {err}");
                     }
+                    channels.ended(key, link);
                 });
             }
         }
@@ -1723,24 +1917,128 @@ impl Node {
 /// The most topics one channel names.
 const MOST_TOPICS: usize = 16;
 
-/// `imux channel` on `topics` in session `session`: its stdin and stdout
-/// the channel's two ways.
-///
-/// # Errors
-/// When `imux` does not start.
-pub fn channel_child(
-    imux: &Path,
-    session: &str,
-    topics: &[String],
-) -> Result<tokio::process::Child, String> {
-    tokio::process::Command::new(imux)
-        .args(["channel", "-t", session])
-        .args(topics)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .kill_on_drop(true)
-        .spawn()
-        .map_err(|err| format!("{}: {err}", imux.display()))
+/// How long a channel's session side a peer opened waits for the peer's
+/// next link once its link ends: then let go (its `imux channel` ended),
+/// so a peer cannot leave sides piling up.
+const HELD_GRACE: Duration = Duration::from_secs(60);
+
+/// A channel a peer opened here: its peer and topics.
+type ChannelKey = (PeerId, Vec<String>);
+
+/// The session sides of the channels peers opened here, kept across
+/// their links ([`Held`]), each for [`HELD_GRACE`] past its last.
+#[derive(Clone, Default)]
+struct Channels(Arc<std::sync::Mutex<HashMap<ChannelKey, ChannelSlot>>>);
+
+/// One channel's session side, and its link now.
+#[derive(Default)]
+struct ChannelSlot {
+    side: Arc<tokio::sync::Mutex<Option<Held>>>,
+    /// The number of its link now: links count up.
+    link: u64,
+    /// Stops its link now, for the next to take over.
+    stop: Option<tokio::sync::oneshot::Sender<()>>,
+}
+
+impl Channels {
+    /// A new link for channel `key`: the one before it stopped; the
+    /// channel's session side, this link's number, and what stops it.
+    fn link(
+        &self,
+        key: &ChannelKey,
+    ) -> (
+        Arc<tokio::sync::Mutex<Option<Held>>>,
+        u64,
+        tokio::sync::oneshot::Receiver<()>,
+    ) {
+        let mut slots = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let slot = slots.entry(key.clone()).or_default();
+        if let Some(stop) = slot.stop.take() {
+            let _ = stop.send(());
+        }
+        slot.link += 1;
+        let (stop, stopped) = tokio::sync::oneshot::channel();
+        slot.stop = Some(stop);
+        (Arc::clone(&slot.side), slot.link, stopped)
+    }
+
+    /// Link `link` of channel `key` ended: its session side let go after
+    /// [`HELD_GRACE`], unless a link came since.
+    fn ended(&self, key: ChannelKey, link: u64) {
+        let channels = self.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(HELD_GRACE).await;
+            let mut slots = channels.0.lock().unwrap_or_else(PoisonError::into_inner);
+            if slots.get(&key).is_some_and(|slot| slot.link == link) {
+                slots.remove(&key);
+            }
+        });
+    }
+}
+
+/// The most lines a channel's session side keeps for a link that is
+/// down: past it, `imux channel` waits (the session's own backlog then
+/// drops what a slow reader misses).
+const HELD_LINES: usize = 4096;
+
+/// A channel's side in this session (`imux channel`), outliving its
+/// links: what the session publishes while no link is up waits, up to
+/// [`HELD_LINES`], and the line being sent when a link ended is sent
+/// first on the next. A channel opened again loses nothing in between.
+pub struct Held {
+    _child: tokio::process::Child,
+    to: tokio::process::ChildStdin,
+    lines: tokio::sync::mpsc::Receiver<Vec<u8>>,
+    unsent: Option<Vec<u8>>,
+}
+
+impl Held {
+    /// `imux channel` of `topics` in session `session`, started.
+    ///
+    /// # Errors
+    /// When it does not start.
+    pub fn start(imux: &Path, session: &str, topics: &[String]) -> Result<Self, String> {
+        use tokio::io::AsyncBufReadExt as _;
+        let mut child = tokio::process::Command::new(imux)
+            .args(["channel", "-t", session])
+            .args(topics)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .kill_on_drop(true)
+            .spawn()
+            .map_err(|err| format!("{}: {err}", imux.display()))?;
+        let to = child.stdin.take().ok_or("no way into the channel")?;
+        let from = child.stdout.take().ok_or("no way out of the channel")?;
+        let (send, lines) = tokio::sync::mpsc::channel(HELD_LINES);
+        tokio::spawn(async move {
+            let mut from = tokio::io::BufReader::new(from);
+            loop {
+                let mut line = Vec::new();
+                match from.read_until(b'\n', &mut line).await {
+                    Ok(0) | Err(_) => return,
+                    Ok(_) if line.len() > wire::MOST_LINE => return,
+                    Ok(_) => {
+                        if send.send(line).await.is_err() {
+                            return;
+                        }
+                    }
+                }
+            }
+        });
+        Ok(Self {
+            _child: child,
+            to,
+            lines,
+            unsent: None,
+        })
+    }
+
+    /// Whether its `imux channel` ended (the session gone): one to start
+    /// again.
+    #[must_use]
+    pub fn ended(&self) -> bool {
+        self.unsent.is_none() && self.lines.is_closed() && self.lines.is_empty()
+    }
 }
 
 /// A channel line's topic, borrowed from the line where it can be.
@@ -1748,6 +2046,26 @@ pub fn channel_child(
 struct Topic<'a> {
     #[serde(borrow)]
     topic: std::borrow::Cow<'a, str>,
+}
+
+/// How long a stream opened on a peer waits for it: to open, to take
+/// the header, to answer. A call's own request has as long.
+const PEER_WAIT: Duration = Duration::from_secs(30);
+
+/// How long a peer has to say what a stream it opened is for.
+const HEADER_WAIT: Duration = Duration::from_secs(10);
+
+/// `work` (a wait on a peer, `what`), given up at `deadline`: every wait
+/// on a peer has a deadline of its own, never none (a peer that never
+/// answers held a stream open, and its asker, for ever).
+async fn within<T>(
+    deadline: Duration,
+    what: &str,
+    work: impl std::future::Future<Output = T>,
+) -> Result<T, String> {
+    tokio::time::timeout(deadline, work)
+        .await
+        .map_err(|_| format!("{what}: no answer in {}s", deadline.as_secs()))
 }
 
 /// Bridges a channel's `stream` and `child` (`imux channel`) until either
@@ -1759,15 +2077,16 @@ struct Topic<'a> {
 /// # Errors
 /// When either side fails.
 pub async fn bridge(
-    mut child: tokio::process::Child,
+    held: &mut Held,
     stream: libp2p::Stream,
     publish: &[String],
 ) -> Result<(), String> {
     use futures::{AsyncReadExt as _, AsyncWriteExt as _};
-    use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+    use tokio::io::AsyncWriteExt as _;
     let (reader, mut writer) = stream.split();
-    let mut to = child.stdin.take().ok_or("no way into the channel")?;
-    let mut from = child.stdout.take().ok_or("no way out of the channel")?;
+    let Held {
+        to, lines, unsent, ..
+    } = held;
     let inbound = async {
         let mut reader = futures::io::BufReader::new(reader);
         let mut line = Vec::new();
@@ -1795,24 +2114,25 @@ pub async fn bridge(
         }
     };
     let outbound = async {
-        let mut buffer = vec![0; 16 * 1024];
         loop {
-            let read = from
-                .read(&mut buffer)
-                .await
-                .map_err(|err| err.to_string())?;
-            if read == 0 {
-                return Ok::<(), String>(());
+            // The line a link that ended was sending, first: kept until
+            // it is written whole.
+            if unsent.is_none() {
+                *unsent = lines.recv().await;
             }
+            let Some(line) = unsent.as_deref() else {
+                return Ok::<(), String>(());
+            };
             writer
-                .write_all(&buffer[..read])
+                .write_all(line)
                 .await
                 .map_err(|err| err.to_string())?;
             writer.flush().await.map_err(|err| err.to_string())?;
+            *unsent = None;
         }
     };
-    // Either way ending ends the channel: `imux channel` is killed as
-    // it is dropped.
+    // Either way ending ends this link; the session's side is the
+    // caller's, kept for the next.
     let ended = tokio::select! {
         ended = inbound => ended,
         ended = outbound => ended,
@@ -1919,30 +2239,88 @@ async fn pipe(
 }
 
 /// The peers revoked, kept in `dir`'s `revoked`.
-fn load_revoked(dir: Option<&Path>) -> HashSet<PeerId> {
-    dir.and_then(|dir| std::fs::read_to_string(dir.join("revoked")).ok())
-        .map(|text| {
-            text.lines()
-                .filter_map(|line| line.trim().parse().ok())
-                .collect()
+/// The peers revoked here, kept in the state folder: read strictly (one
+/// unreadable, or a line no peer ID, refuses the node's start, never
+/// taken for fewer revocations: revoked peers let in again).
+fn load_revoked(dir: Option<&Path>) -> Result<HashSet<PeerId>, String> {
+    let Some(path) = dir.map(|dir| dir.join("revoked")) else {
+        return Ok(HashSet::new());
+    };
+    let text =
+        imux_kernel::dirs::read_kept(&path).map_err(|err| format!("{}: {err}", path.display()))?;
+    text.lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .map(|line| {
+            line.parse()
+                .map_err(|_| format!("{}: {line:?} is no peer ID: mend it first", path.display()))
         })
-        .unwrap_or_default()
+        .collect()
+}
+
+/// The revocation lists kept in state folder `dir`, each two lines (the
+/// list, the CA's certificate): all of them, for what they revoke adds
+/// up. One unreadable refuses the start, never taken for none.
+fn kept_revocations(dir: Option<&Path>) -> Result<Vec<String>, String> {
+    let Some(path) = dir.map(|dir| dir.join("revocations")) else {
+        return Ok(Vec::new());
+    };
+    let text =
+        imux_kernel::dirs::read_kept(&path).map_err(|err| format!("{}: {err}", path.display()))?;
+    let lines: Vec<&str> = text
+        .lines()
+        .filter(|line| !line.trim().is_empty())
+        .collect();
+    Ok(lines.chunks(2).map(|pair| pair.join("\n") + "\n").collect())
+}
+
+/// Whether a revocation list taken is kept in the state folder: one
+/// told (by a person, a peer), yes; one read again at the start (from
+/// mesh.toml, or kept before), no.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Keep {
+    Yes,
+    No,
+}
+
+/// What bars a peer from this node: revoked here, or by the CA's list
+/// (its key, or a certificate of the chain it presented). The one test
+/// every way in reads, through the peers [`effective`] makes.
+struct Bars<'a> {
+    revoked: &'a HashSet<PeerId>,
+    crl: &'a crate::cert::Revocations,
+    chains: &'a HashMap<PeerId, Vec<Vec<u8>>>,
+}
+
+impl Bars<'_> {
+    fn bars(&self, id: &PeerId) -> bool {
+        self.revoked.contains(id)
+            || self.crl.keys.contains(id)
+            || self.chains.get(id).is_some_and(|serials| {
+                serials
+                    .iter()
+                    .any(|serial| self.crl.serials.contains(serial))
+            })
+    }
 }
 
 /// The peers as they are: `file`'s, and those `admitted` by a
-/// certificate, none `revoked`; one entry a key. A key both name has the
-/// narrower of the two (the lower role; `open`, `sessions` and `publish`
-/// as both allow; the sooner end), under the file's name: a certificate
-/// adds a peer, never widens one the file holds. One admitted under a
-/// name the file gives another key is named apart (`alice@x1y2z3`).
+/// certificate still good at `now_s` (seconds), none barred (`bars`:
+/// revoked here or by the CA, the file's peers too); one entry a key. A
+/// key both name has the narrower of the two (the lower role; `open`,
+/// `sessions` and `publish` as both allow; the sooner end), under the
+/// file's name: a certificate adds a peer, never widens one the file
+/// holds. One admitted under a name the file gives another key is named
+/// apart (`alice@x1y2z3`).
 fn effective(
     file: &Config,
     admitted: &BTreeMap<PeerId, (String, crate::config::Peer)>,
-    revoked: &HashSet<PeerId>,
+    bars: &Bars<'_>,
+    now_s: u64,
 ) -> Config {
-    let mut config = without(file.clone(), revoked);
+    let mut config = without(file.clone(), |id| bars.bars(id));
     for (id, (name, granted)) in admitted {
-        if revoked.contains(id) {
+        if bars.bars(id) || granted.until.is_some_and(|until| now_s > until) {
             continue;
         }
         if let Some(known) = config.peers.values_mut().find(|known| known.id == *id) {
@@ -1982,10 +2360,10 @@ fn narrow(known: &mut crate::config::Peer, granted: &crate::config::Peer) {
 
 /// `config` without the peers `revoked`, as peers, bootstrap nodes or
 /// relays.
-fn without(mut config: Config, revoked: &HashSet<PeerId>) -> Config {
-    config.peers.retain(|_, peer| !revoked.contains(&peer.id));
-    config.bootstrap.retain(|(id, _)| !revoked.contains(id));
-    config.relays.retain(|(id, _)| !revoked.contains(id));
+fn without(mut config: Config, barred: impl Fn(&PeerId) -> bool) -> Config {
+    config.peers.retain(|_, peer| !barred(&peer.id));
+    config.bootstrap.retain(|(id, _)| !barred(id));
+    config.relays.retain(|(id, _)| !barred(id));
     config
 }
 
@@ -2017,6 +2395,23 @@ mod tests {
     }
 
     #[test]
+    #[expect(clippy::unwrap_used, reason = "tests")]
+    fn the_revoked_record_is_read_strictly_and_written_whole() {
+        let dir = std::env::temp_dir().join(format!("imux-mesh-revoked-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(load_revoked(Some(&dir)).unwrap().is_empty(), "none yet");
+        let (one, two) = (PeerId::random(), PeerId::random());
+        imux_kernel::dirs::write_whole(&dir.join("revoked"), format!("{one}\n{two}\n").as_bytes())
+            .unwrap();
+        assert_eq!(load_revoked(Some(&dir)).unwrap(), HashSet::from([one, two]));
+        // A line run into the next (an append cut short): refused, never
+        // read as fewer revocations.
+        std::fs::write(dir.join("revoked"), format!("{one}{two}\n")).unwrap();
+        assert!(load_revoked(Some(&dir)).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn a_certificate_adds_a_peer_and_never_widens_one_the_file_holds() {
         let alice = Keypair::generate_ed25519().public().to_peer_id();
         let other = Keypair::generate_ed25519().public().to_peer_id();
@@ -2035,7 +2430,17 @@ mod tests {
             other,
             ("alice".to_owned(), granted(other, Some(Role::Viewer), None)),
         );
-        let config = effective(&file, &admitted, &HashSet::new());
+        let (none, crl, chains) = (
+            HashSet::new(),
+            crate::cert::Revocations::default(),
+            HashMap::new(),
+        );
+        let bars = Bars {
+            revoked: &none,
+            crl: &crl,
+            chains: &chains,
+        };
+        let config = effective(&file, &admitted, &bars, 50);
         assert_eq!(config.peers.len(), 2, "one entry a key");
         let held = &config.peers["alice"];
         assert_eq!(held.role, Some(Role::Operator));
@@ -2044,14 +2449,36 @@ mod tests {
         let apart = config.peers.keys().find(|name| name.starts_with("alice@"));
         assert!(apart.is_some(), "{:?}", config.peers.keys());
         // A reload (the file without her) keeps her certificate's grant.
-        let config = effective(
+        let config = effective(&Config::parse("").unwrap_or_default(), &admitted, &bars, 50);
+        assert_eq!(config.name_of(&alice), Some("zed"));
+        // Revoked here: gone, whatever grants it.
+        let revoked = HashSet::from([alice]);
+        let here = Bars {
+            revoked: &revoked,
+            ..bars
+        };
+        assert_eq!(effective(&file, &admitted, &here, 50).name_of(&alice), None);
+        // Revoked by the CA, by key: the file's peer too (a list the CA
+        // pushed left a peer of mesh.toml in).
+        let listed = crate::cert::Revocations {
+            keys: HashSet::from([alice]),
+            ..crate::cert::Revocations::default()
+        };
+        let by_ca = Bars {
+            crl: &listed,
+            ..bars
+        };
+        assert_eq!(
+            effective(&file, &admitted, &by_ca, 50).name_of(&alice),
+            None
+        );
+        // Its certificate's time up: the grant gone, the file's stands.
+        let late = effective(
             &Config::parse("").unwrap_or_default(),
             &admitted,
-            &HashSet::new(),
+            &bars,
+            101,
         );
-        assert_eq!(config.name_of(&alice), Some("zed"));
-        // Revoked: gone, whatever grants it.
-        let config = effective(&file, &admitted, &HashSet::from([alice]));
-        assert_eq!(config.name_of(&alice), None);
+        assert!(late.peers.is_empty(), "expired: {:?}", late.peers.keys());
     }
 }
