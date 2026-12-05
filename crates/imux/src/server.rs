@@ -36,6 +36,9 @@ const FRAME: Duration = Duration::from_millis(16);
 const SAVE: Duration = Duration::from_secs(2);
 /// How many frames a client may fall behind before it is let go.
 const BACKLOG: usize = 512;
+/// The most messages waiting for the loop; a thread sending one more
+/// waits for room.
+const QUEUE: usize = 1024;
 
 /// The host commands imux answers: words the command line hands over.
 const DETACH: &str = "detach";
@@ -299,7 +302,7 @@ enum Msg {
         name: String,
         /// An extension's token: its manifest's role.
         token: Option<String>,
-        link: mpsc::SyncSender<imux_kernel::FromKernel>,
+        link: mpsc::SyncSender<Arc<imux_kernel::FromKernel>>,
         id: mpsc::SyncSender<imux_kernel::ServiceId>,
     },
     /// Service `id` says `message`.
@@ -2114,7 +2117,7 @@ impl Session {
 
 /// Serves connection `stream` as client `id`: its replies written on a
 /// thread of their own, its requests read here and handed to the loop.
-fn serve(id: u64, stream: Stream, msgs: &mpsc::Sender<Msg>, shell: &Shared) {
+fn serve(id: u64, stream: Stream, msgs: &mpsc::SyncSender<Msg>, shell: &Shared) {
     let mut reader = stream;
     // A stream's connection is the stream's from its first request on.
     let first = match proto::read_request(&mut reader) {
@@ -2207,7 +2210,7 @@ fn connect_stream(
     stream: Stream,
     (pane, terminal, send): (Option<u32>, Option<u64>, bool),
     name: &str,
-    msgs: &mpsc::Sender<Msg>,
+    msgs: &mpsc::SyncSender<Msg>,
     shell: &Shared,
 ) {
     use std::io::Read as _;
@@ -2314,7 +2317,12 @@ fn connect_stream(
 
 /// Serves a service in another process: it joins the kernel, then its
 /// messages are a JSON object a line each way until either side ends.
-fn connect_service(stream: Stream, name: String, token: Option<String>, msgs: &mpsc::Sender<Msg>) {
+fn connect_service(
+    stream: Stream,
+    name: String,
+    token: Option<String>,
+    msgs: &mpsc::SyncSender<Msg>,
+) {
     let Ok(writer) = stream.try_clone() else {
         return;
     };
@@ -2337,7 +2345,7 @@ fn connect_service(stream: Stream, name: String, token: Option<String>, msgs: &m
     std::thread::spawn(move || {
         let mut writer = io::BufWriter::new(writer);
         for message in outbox {
-            if imux_kernel::wire::write(&mut writer, &message).is_err() {
+            if imux_kernel::wire::write(&mut writer, &*message).is_err() {
                 break;
             }
         }
@@ -2354,26 +2362,26 @@ fn connect_service(stream: Stream, name: String, token: Option<String>, msgs: &m
 }
 
 /// Takes connections on `listener`, each served on a thread of its own.
-fn accept(listener: Listener, msgs: mpsc::Sender<Msg>, shell: Shared) {
+fn accept(listener: Listener, msgs: mpsc::SyncSender<Msg>, shell: Shared) {
     std::thread::spawn(move || {
         let mut next = 0;
         loop {
-            let stream = match listener.accept() {
-                Ok(stream) => stream,
-                Err(err) => {
-                    // A connection that failed, or a wrong secret: the
-                    // next, after a breath should listening itself fail.
-                    if err.kind() != io::ErrorKind::Other {
-                        std::thread::sleep(Duration::from_millis(10));
-                    }
-                    continue;
-                }
+            let Ok(incoming) = listener.accept() else {
+                // A connection that failed: the next, after a breath
+                // should listening itself fail.
+                std::thread::sleep(Duration::from_millis(10));
+                continue;
             };
             next += 1;
             let id = next;
             let msgs = msgs.clone();
             let shell = Arc::clone(&shell);
-            std::thread::spawn(move || serve(id, stream, &msgs, &shell));
+            // Let in (on Windows, its secret read) on its own thread.
+            std::thread::spawn(move || {
+                if let Ok(stream) = incoming.admit() {
+                    serve(id, stream, &msgs, &shell);
+                }
+            });
         }
     });
 }
@@ -2558,14 +2566,18 @@ fn open_first(session: &mut Session, first: &Spawn) -> io::Result<()> {
 /// kill`, or a signal to end.
 /// What programs' output wakes the loop with, and whether a wake waits:
 /// one [`Msg::Data`] at most however often they write before the loop
-/// looks, not one a read. The loop clears the flag as it takes it.
-fn data_waker(msgs: mpsc::Sender<Msg>) -> (Waker, Arc<AtomicBool>) {
+/// looks, not one a read. The loop clears the flag as it takes it, and
+/// takes it set as output come.
+fn data_waker(msgs: mpsc::SyncSender<Msg>) -> (Waker, Arc<AtomicBool>) {
     let waker = Waker::default();
     let data_waiting = Arc::new(AtomicBool::new(false));
     let waiting = Arc::clone(&data_waiting);
     waker.set(move || {
+        // Never waits: it may be the loop's own thread that wakes it. A
+        // full queue wakes the loop anyway, and the flag it finds set
+        // stands for the message that did not fit.
         if !waiting.swap(true, Ordering::AcqRel) {
-            let _ = msgs.send(Msg::Data);
+            let _ = msgs.try_send(Msg::Data);
         }
     });
     (waker, data_waiting)
@@ -2584,7 +2596,9 @@ pub(crate) fn run(options: Options, listener: Listener) -> io::Result<()> {
         Arc::new(AtomicBool::new(false)),
     )?;
 
-    let (msgs, inbox) = mpsc::channel();
+    // Bounded: a client that sends faster than the loop takes waits on
+    // its own thread, not the server's memory.
+    let (msgs, inbox) = mpsc::sync_channel(QUEUE);
     let (waker, data_waiting) = data_waker(msgs.clone());
     let shared: Shared = Arc::default();
     accept(listener, msgs, Arc::clone(&shared));
@@ -2654,6 +2668,10 @@ pub(crate) fn run(options: Options, listener: Listener) -> io::Result<()> {
             dirty |= msg.changes_the_screen();
             session.handle(msg);
         }
+        // Output whose wake did not fit in a full queue.
+        if data_waiting.swap(false, Ordering::AcqRel) {
+            dirty = true;
+        }
         session.scripts(&shell);
         session.sample_due();
         session.kernel_turn();
@@ -2689,7 +2707,7 @@ mod tests {
 
     #[test]
     fn output_wakes_the_loop_once_until_it_looks() {
-        let (msgs, inbox) = mpsc::channel();
+        let (msgs, inbox) = mpsc::sync_channel(QUEUE);
         let (waker, waiting) = data_waker(msgs);
         for _ in 0..1000 {
             waker.wake();
@@ -2714,5 +2732,15 @@ mod tests {
         };
         assert!(split.changes_the_screen());
         assert!(Msg::Data.changes_the_screen());
+    }
+
+    #[test]
+    fn a_wake_never_waits_on_a_full_queue() {
+        let (msgs, inbox) = mpsc::sync_channel(1);
+        assert!(msgs.try_send(Msg::Kill).is_ok());
+        let (waker, waiting) = data_waker(msgs);
+        waker.wake();
+        assert!(waiting.load(Ordering::Acquire), "the flag stands for it");
+        assert_eq!(inbox.try_iter().count(), 1, "only what was there");
     }
 }

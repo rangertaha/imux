@@ -7,7 +7,7 @@
 //! [`crate::api`].
 
 use std::collections::BTreeMap;
-use std::sync::mpsc;
+use std::sync::{Arc, mpsc};
 
 use imux_kernel::{FromKernel, Kernel, Link};
 use serde_json::{Value, json};
@@ -20,11 +20,15 @@ pub(crate) const BACKLOG: usize = 1024;
 
 /// A service in another process: its messages go to the thread writing
 /// its connection.
-pub(crate) struct Remote(pub(crate) mpsc::SyncSender<FromKernel>);
+pub(crate) struct Remote(pub(crate) mpsc::SyncSender<Arc<FromKernel>>);
 
 impl Link for Remote {
     fn send(&mut self, message: &FromKernel) -> bool {
-        self.0.try_send(message.clone()).is_ok()
+        self.0.try_send(Arc::new(message.clone())).is_ok()
+    }
+
+    fn send_shared(&mut self, message: &Arc<FromKernel>) -> bool {
+        self.0.try_send(Arc::clone(message)).is_ok()
     }
 }
 

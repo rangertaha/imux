@@ -28,6 +28,7 @@ pub mod wire;
 
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
@@ -224,6 +225,12 @@ pub trait Service {
 pub trait Link {
     /// Sends it `message`: false when it is gone.
     fn send(&mut self, message: &FromKernel) -> bool;
+
+    /// Sends it an event every subscriber shares: a link that queues
+    /// messages keeps the one [`Arc`], not a copy each.
+    fn send_shared(&mut self, message: &Arc<FromKernel>) -> bool {
+        self.send(message)
+    }
 }
 
 /// A call of a method the host answers.
@@ -740,14 +747,10 @@ impl Kernel {
                     .collect::<std::collections::BTreeSet<_>>()
                     .into_iter()
                     .collect();
+                // Made once: services in other processes share it.
+                let event = Arc::new(FromKernel::Event { topic, data });
                 for id in to {
-                    self.deliver(
-                        id,
-                        FromKernel::Event {
-                            topic: topic.clone(),
-                            data: data.clone(),
-                        },
-                    );
+                    self.deliver_shared(id, &event);
                 }
             }
             ToKernel::Call {
@@ -842,6 +845,21 @@ impl Kernel {
 
     /// Sends `message` to service `id`: a local one's answer queued, a
     /// remote one gone removed.
+    /// Delivers `event`, shared: a remote service's link is lent it, a
+    /// local one, which takes its messages whole, a copy.
+    fn deliver_shared(&mut self, id: ServiceId, event: &Arc<FromKernel>) {
+        let Some(known) = self.services.get_mut(&id) else {
+            return;
+        };
+        if let End::Remote(link) = &mut known.end {
+            if !link.send_shared(event) {
+                self.remove(id);
+            }
+            return;
+        }
+        self.deliver(id, FromKernel::clone(event));
+    }
+
     fn deliver(&mut self, id: ServiceId, message: FromKernel) {
         let Some(known) = self.services.get_mut(&id) else {
             return;
@@ -881,7 +899,7 @@ impl Kernel {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::{Arc, Mutex};
+    use std::sync::Mutex;
 
     /// A service that subscribes to `pane.*`, provides `echo`, and keeps
     /// what it is sent.
@@ -1300,5 +1318,49 @@ mod tests {
                 .iter()
                 .all(|about| about.methods.is_empty())
         );
+    }
+
+    /// A link that keeps what it is sent shared.
+    struct Keeps(Arc<Mutex<Vec<Arc<FromKernel>>>>);
+
+    impl Link for Keeps {
+        fn send(&mut self, message: &FromKernel) -> bool {
+            self.send_shared(&Arc::new(message.clone()))
+        }
+
+        fn send_shared(&mut self, message: &Arc<FromKernel>) -> bool {
+            self.0
+                .lock()
+                .map(|mut kept| kept.push(Arc::clone(message)))
+                .is_ok()
+        }
+    }
+
+    #[test]
+    fn an_event_is_made_once_for_every_remote_subscriber() {
+        let mut kernel = Kernel::new("s");
+        let kept = Arc::new(Mutex::new(Vec::new()));
+        for name in ["a", "b"] {
+            let id = kernel.add_remote(name, Box::new(Keeps(Arc::clone(&kept))), Role::Viewer);
+            kernel.take(
+                id,
+                ToKernel::Subscribe {
+                    topics: vec!["pane.*".to_owned()],
+                },
+            );
+        }
+        kept.lock().map(|mut kept| kept.clear()).unwrap_or_default();
+        kernel.publish("pane.opened", serde_json::json!({"pane": 1}));
+        let events: Vec<Arc<FromKernel>> = kept
+            .lock()
+            .map(|kept| {
+                kept.iter()
+                    .filter(|m| matches!(***m, FromKernel::Event { .. }))
+                    .cloned()
+                    .collect()
+            })
+            .unwrap_or_default();
+        assert_eq!(events.len(), 2, "both hear it");
+        assert!(Arc::ptr_eq(&events[0], &events[1]), "one event, shared");
     }
 }

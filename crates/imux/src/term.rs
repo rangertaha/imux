@@ -1096,6 +1096,7 @@ fn host_of(dest: &str) -> String {
 }
 
 /// The name of process `pid`'s program, where the system tells.
+#[cfg_attr(not(unix), expect(dead_code, reason = "asked only on unix"))]
 fn program_of(pid: u32) -> Option<String> {
     if let Ok(name) = std::fs::read_to_string(format!("/proc/{pid}/comm")) {
         return Some(name.trim().to_owned());

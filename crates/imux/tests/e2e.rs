@@ -573,3 +573,48 @@ fn a_pane_opened_with_a_size_has_it_until_it_is_drawn() {
         String::from_utf8_lossy(&shown.stdout).contains("40 132")
     });
 }
+
+#[test]
+fn a_client_that_never_reads_is_let_go_and_the_session_runs_on() {
+    use std::io::Write as _;
+    let session = Session::start("slow");
+    // A client that attaches and then reads nothing: its frames pile up.
+    let mut client =
+        std::os::unix::net::UnixStream::connect(session.dir.join("run/slow.sock")).unwrap();
+    let attach = br#"{"Attach":{"cols":120,"rows":40}}"#;
+    let mut frame = vec![1];
+    frame.extend_from_slice(&u32::try_from(attach.len()).unwrap().to_be_bytes());
+    frame.extend_from_slice(attach);
+    client.write_all(&frame).unwrap();
+    let attached = |count: &str| {
+        let views = session.imux(&["views", "-t", "slow"]);
+        String::from_utf8_lossy(&views.stdout).contains(&format!("{count} attached"))
+    };
+    wait_for("the client attached", || attached("1"));
+    // A screen that changes every frame.
+    session.call("pane.open", r#"{"command":["seq","1","1000000000"]}"#);
+    let since = Instant::now();
+    while !attached("0") {
+        assert!(
+            since.elapsed() < Duration::from_secs(60),
+            "a client that never reads is let go"
+        );
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    // The session answers still.
+    let out = session.imux(&[
+        "send-keys",
+        "-t",
+        "slow",
+        "-p",
+        "1",
+        "echo still-$((6*7))",
+        "Enter",
+    ]);
+    assert!(out.status.success(), "{out:?}");
+    wait_for("the session answering", || {
+        let shown = session.imux(&["capture", "-t", "slow", "-p", "1"]);
+        String::from_utf8_lossy(&shown.stdout).contains("still-42")
+    });
+    drop(client);
+}
