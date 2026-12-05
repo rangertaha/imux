@@ -118,7 +118,7 @@ with elsewhere: [docs/keys.md](keys.md).
 | `j k l ;`, arrows       | focus left/down/up/right                    |
 | `J K L`, Shift+arrows   | move the pane (right is Shift+Right: a terminal sends Shift+`;` as `:`); a floating one a step across the screen (or drag it by its top border) |
 | `1`…`0`                 | workspace 1…10; with Shift, send the pane there |
-| `1 1 2`                 | down the tree: workspace 1, its first child, that one's second (each digit within a second of the last) |
+| `1 2 3 4`               | down the tree to the node whose id is `1234`: workspace 1, its child 2, that one's 3, that one's 4 (each digit within a second of the last). A node's label, on a pane's title or at the right end of a container's top line, is its last step (`4`); the focus keys are the usual way, this one a jump |
 | `a`, `A`                | focus parent, child                         |
 | `h`, `b`, `\|` / `v`, `-` | the next pane opens to the right / below  |
 | `f`, `z`                | fullscreen (zoom) and back                  |

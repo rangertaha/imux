@@ -127,3 +127,29 @@ fn every_i3_key_is_off_term_and_on_command() {
         );
     }
 }
+
+#[test]
+fn a_node_s_path_typed_in_command_mode_goes_to_it_and_its_label_is_its_last_step() {
+    let mut m = crate::support::manager();
+    // h[1 v[2 3]]: pane 3 is the v container's second, its path 122.
+    press(&mut m, "$mod+Return $mod+Return $mod+v $mod+Return");
+    let panes = m.tree().panes();
+    let (Some(first), Some(third)) = (panes.first().copied(), panes.get(2).copied()) else {
+        panic!("three panes: {panes:?}");
+    };
+    press(&mut m, "$mod+h $mod+semicolon");
+    assert_eq!(m.tree().focused(), Some(first));
+    press(&mut m, "1 2 2");
+    assert_eq!(m.tree().focused(), Some(third), "1 2 2 is pane 3");
+    // Its title says 2, its place in the v container, which says 2 too.
+    let shown = crate::support::screen(&mut m, 80, 24);
+    let lines: Vec<&str> = shown.lines().collect();
+    assert!(lines[1].trim_end().ends_with(" 2 ┐"), "v's label: {shown}");
+    assert!(lines[13].contains("│ 2 ─"), "pane 3's label: {shown}");
+    // 1 2 alone: the v container focused.
+    press(&mut m, "1 2");
+    assert!(
+        m.tree().scoped_container().is_some(),
+        "the container: {shown}"
+    );
+}
