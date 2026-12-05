@@ -473,7 +473,12 @@ impl Search {
                         "pane.read",
                         json!({ "pane": pane, "scrollback": SCROLLBACK }),
                     ) {
-                        Ok(read) => read["text"].as_str().unwrap_or_default().to_owned(),
+                        // Its hits cannot be shown without the text (the
+                        // index keeps none): an error, not hits gone.
+                        Ok(read) => read["text"]
+                            .as_str()
+                            .ok_or_else(|| format!("pane {pane}: read with no text"))?
+                            .to_owned(),
                         Err(err) if self.still_open(pane) => {
                             return Err(format!("pane {pane}: {err}"));
                         }

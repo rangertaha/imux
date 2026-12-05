@@ -90,12 +90,18 @@ impl Node {
         // Each way's word (the host, pod, container, peer): set and not
         // empty, never one read as an option (`-oProxyCommand=...`).
         let given = |word: Option<&String>| -> Result<bool, String> {
-            match word.map(|word| word.trim()) {
-                None | Some("") => Ok(false),
-                Some(word) if word.starts_with('-') => Err(format!(
+            let Some(word) = word.filter(|word| !word.trim().is_empty()) else {
+                return Ok(false);
+            };
+            if word.trim().len() != word.len() {
+                // Passed on as written: not trimmed there, so not here.
+                Err(format!("node {name}: {word:?}: spaces around a name"))
+            } else if word.starts_with('-') {
+                Err(format!(
                     "node {name}: {word}: not a name (it starts with -)"
-                )),
-                Some(_) => Ok(true),
+                ))
+            } else {
+                Ok(true)
             }
         };
         let ways = [
@@ -526,8 +532,8 @@ pub fn ssh_hosts(config: &str) -> Vec<String> {
 pub fn run_program(words: &[String]) -> Result<String, String> {
     let (program, args) = words.split_first().ok_or("nothing to run")?;
     // `~/bin/inventory`: in the home folder.
-    let path = match (program.strip_prefix("~/"), std::env::var_os("HOME")) {
-        (Some(rest), Some(home)) => std::path::PathBuf::from(home).join(rest),
+    let path = match (program.strip_prefix("~/"), folder_of("HOME")) {
+        (Some(rest), Some(home)) => home.join(rest),
         _ => std::path::PathBuf::from(program),
     };
     let mut child = std::process::Command::new(path)
@@ -537,15 +543,25 @@ pub fn run_program(words: &[String]) -> Result<String, String> {
         .stderr(std::process::Stdio::piped())
         .spawn()
         .map_err(|err| format!("{program}: {err}"))?;
-    // Read as it is written (a full pipe would stop it), on threads.
+    // Read as it is written (a full pipe would stop it), on threads,
+    // into what is kept here: what was read can be had though a program
+    // it left running (`sleep 999 &`) holds the pipe open.
     let drain = |pipe: Option<Box<dyn std::io::Read + Send>>| {
+        let read = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let (done, ended) = std::sync::mpsc::channel::<()>();
+        let into = std::sync::Arc::clone(&read);
         std::thread::spawn(move || {
-            let mut bytes = Vec::new();
             if let Some(mut pipe) = pipe {
-                let _ = pipe.read_to_end(&mut bytes);
+                let mut buffer = [0; 8192];
+                while let Ok(n @ 1..) = pipe.read(&mut buffer) {
+                    if let Ok(mut read) = into.lock() {
+                        read.extend_from_slice(&buffer[..n]);
+                    }
+                }
             }
-            String::from_utf8_lossy(&bytes).into_owned()
-        })
+            let _ = done.send(());
+        });
+        (read, ended)
     };
     let stdout = drain(child.stdout.take().map(|pipe| Box::new(pipe) as _));
     let stderr = drain(child.stderr.take().map(|pipe| Box::new(pipe) as _));
@@ -568,13 +584,35 @@ pub fn run_program(words: &[String]) -> Result<String, String> {
             Err(err) => return Err(format!("{program}: {err}")),
         }
     };
-    let stdout = stdout.join().unwrap_or_default();
-    let stderr = stderr.join().unwrap_or_default();
+    // Its pipes' ends, a little while at most once it has ended.
+    let deadline = std::time::Instant::now() + PIPES_WAIT;
+    let text = |(read, ended): (
+        std::sync::Arc<std::sync::Mutex<Vec<u8>>>,
+        std::sync::mpsc::Receiver<()>,
+    )| {
+        let _ = ended.recv_timeout(deadline.saturating_duration_since(std::time::Instant::now()));
+        let bytes = read.lock().map(|read| read.clone()).unwrap_or_default();
+        String::from_utf8_lossy(&bytes).into_owned()
+    };
+    let stdout = text(stdout);
+    let stderr = text(stderr);
     if status.success() {
         Ok(stdout)
     } else {
         Err(format!("{program}: {}", stderr.trim()))
     }
+}
+
+/// How long a program's pipes are waited on once it has ended.
+const PIPES_WAIT: std::time::Duration = std::time::Duration::from_secs(1);
+
+/// The folder an environment variable names: none when it is unset,
+/// empty or relative (XDG's rule), so that nothing is read from the
+/// folder it happens to run in.
+fn folder_of(name: &str) -> Option<std::path::PathBuf> {
+    std::env::var_os(name)
+        .map(std::path::PathBuf::from)
+        .filter(|folder| folder.is_absolute())
 }
 
 /// How long a source's program (`kubectl`, `docker`, an inventory) has.
@@ -585,10 +623,10 @@ fn ssh_config(fleet: &Fleet) -> Option<String> {
     let source = fleet.sources.ssh.as_ref()?;
     let path = match &source.config {
         Some(path) => match path.strip_prefix("~/") {
-            Some(rest) => std::path::PathBuf::from(std::env::var_os("HOME")?).join(rest),
+            Some(rest) => folder_of("HOME")?.join(rest),
             None => std::path::PathBuf::from(path),
         },
-        None => std::path::PathBuf::from(std::env::var_os("HOME")?).join(".ssh/config"),
+        None => folder_of("HOME")?.join(".ssh/config"),
     };
     std::fs::read_to_string(path).ok()
 }
@@ -610,11 +648,8 @@ pub fn load(path: Option<&std::path::Path>) -> Result<(Fleet, Vec<String>), Stri
 /// The inventory's usual place: `$XDG_CONFIG_HOME/imux/fleet.toml`.
 #[must_use]
 pub fn default_path() -> Option<std::path::PathBuf> {
-    std::env::var_os("XDG_CONFIG_HOME")
-        .map(std::path::PathBuf::from)
-        .or_else(|| {
-            std::env::var_os("HOME").map(|home| std::path::PathBuf::from(home).join(".config"))
-        })
+    folder_of("XDG_CONFIG_HOME")
+        .or_else(|| folder_of("HOME").map(|home| home.join(".config")))
         .map(|config| config.join("imux/fleet.toml"))
 }
 
@@ -877,10 +912,19 @@ mod tests {
         assert!(read("[node.x]\ndocker = \"-v\"").contains("starts with -"));
         assert!(read("[node.x]\ndocker = \"\"").contains("no ssh"));
         assert!(read("[node.x]\nkube = { pod = \" \" }").contains("no ssh"));
+        assert!(read("[node.x]\nssh = \" web1\"").contains("spaces"));
         assert!(!ssh_hosts("Host -oProxyCommand=x ok\n").contains(&"-oProxyCommand=x".to_owned()));
         let fleet = Fleet::read(FLEET).unwrap_or_default();
         let words = fleet.reach("web1", None, false).unwrap_or_default();
         assert_eq!(words[words.len() - 2..], ["--", "deploy@web1"]);
+    }
+
+    #[test]
+    fn a_program_left_running_holds_up_no_source() {
+        let words = ["sh", "-c", "echo hi; sleep 30 &"].map(str::to_owned);
+        let started = std::time::Instant::now();
+        assert_eq!(run_program(&words), Ok("hi\n".to_owned()));
+        assert!(started.elapsed() < std::time::Duration::from_secs(5));
     }
 
     #[test]

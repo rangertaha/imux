@@ -94,9 +94,10 @@ fn default_db() -> PathBuf {
 /// `text` with an escape sequence it ends inside of cut off: what is
 /// whole now, and the start of the sequence, to go before what comes
 /// next (a read may end in the middle of one).
-/// What follows ESC in a sequence of three characters (`ESC ( B`, a
-/// character set; `ESC # 8`), not two.
-const CHARSET: [char; 8] = ['(', ')', '*', '+', '-', '.', '/', '#'];
+/// What follows ESC in a sequence of three characters, not two: a
+/// character set's (`ESC ( B`), `ESC # 8`, and SS2 and SS3 (`ESC O A`,
+/// a key as some programs echo it).
+const CHARSET: [char; 10] = ['(', ')', '*', '+', '-', '.', '/', '#', 'N', 'O'];
 
 fn split_unfinished(text: &str) -> (&str, &str) {
     let Some(at) = text.rfind('\x1b') else {
@@ -171,14 +172,30 @@ fn plain(text: &str) -> String {
                     }
                 }
                 // OSC, DCS, SOS, PM, APC: to BEL or ST.
-                Some(c) if STRING.contains(&c) => {
-                    while let Some(c) = chars.next() {
-                        if c == '\x07' || (c == '\x1b' && chars.peek() == Some(&'\\')) {
-                            chars.next_if_eq(&'\\');
+                // Ended as a terminal ends it: by any other ESC too (the
+                // next sequence, then read as one), or by CAN or SUB, so
+                // one never ended swallows no more than that.
+                Some(c) if STRING.contains(&c) => loop {
+                    match chars.peek() {
+                        None => break,
+                        Some('\x07' | '\x18' | '\x1a') => {
+                            chars.next();
                             break;
                         }
+                        Some('\x1b') => {
+                            let mut ahead = chars.clone();
+                            ahead.next();
+                            if ahead.next() == Some('\\') {
+                                chars.next();
+                                chars.next();
+                            }
+                            break;
+                        }
+                        Some(_) => {
+                            chars.next();
+                        }
                     }
-                }
+                },
                 // A character set's: its one character more.
                 Some(c) if CHARSET.contains(&c) => {
                     chars.next();
@@ -244,6 +261,9 @@ struct Watched {
     /// When the line `pending` ends inside of began; none when it ends
     /// a line.
     line_since: Option<Instant>,
+    /// The pane closed: what it wrote is written, all of it, and the
+    /// pane forgotten.
+    closed: bool,
 }
 
 /// `text` in rows of a chunk at most: each cut after its last line's end
@@ -426,6 +446,17 @@ impl Store {
                     );
                 }
             }
+            "pane.closed" => {
+                // What it wrote, all of it, then forgotten.
+                if let Some(watched) = data["pane"]
+                    .as_u64()
+                    .and_then(|pane| u32::try_from(pane).ok())
+                    .and_then(|pane| self.watched.get_mut(&pane))
+                {
+                    watched.closed = true;
+                    self.archive(Flush::Due);
+                }
+            }
             _ => {}
         }
     }
@@ -532,6 +563,7 @@ impl Store {
                 unfinished: String::new(),
                 since: Instant::now(),
                 line_since: None,
+                closed: false,
             },
         );
     }
@@ -561,11 +593,15 @@ impl Store {
             .filter(|(_, watched)| {
                 !watched.pending.is_empty()
                     && (flush != Flush::Due
+                        || watched.closed
                         || watched.pending.len() >= CHUNK
                         || watched.since.elapsed() >= FLUSH)
             })
             .filter_map(|(pane, watched)| {
-                let mut upto = to_write(&watched.pending, flush);
+                let mut upto = to_write(
+                    &watched.pending,
+                    if watched.closed { Flush::All } else { flush },
+                );
                 // A line left unfinished that long (a prompt, a bar) is
                 // not going to be finished: written as it is.
                 if upto == 0
@@ -587,6 +623,8 @@ impl Store {
                 Some((*pane, watched.title.clone(), text))
             })
             .collect();
+        // A pane closed, all it wrote taken: forgotten.
+        self.watched.retain(|_, watched| !watched.closed);
         if due.is_empty() {
             return;
         }
@@ -885,6 +923,15 @@ mod tests {
         assert_eq!(plain("\x1b#8x"), "x");
         assert_eq!(split_unfinished("ok\x1b("), ("ok", "\x1b("));
         assert_eq!(split_unfinished("ok\x1b(B"), ("ok\x1b(B", ""));
+    }
+
+    #[test]
+    fn a_string_never_ended_stops_at_the_next_escape() {
+        assert_eq!(plain("a\x1b]0;broken\x1b[1mb\x1b[0m"), "ab");
+        assert_eq!(plain("a\x1b]0;t\x18b"), "ab");
+        assert_eq!(plain("a\x1b]0;t\x1b\\b"), "ab");
+        assert_eq!(plain("key \x1bOA up \x1bNx"), "key  up ");
+        assert_eq!(split_unfinished("ok\x1bO"), ("ok", "\x1bO"));
     }
 
     #[test]
