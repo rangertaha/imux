@@ -279,6 +279,10 @@ fn revoke(dir: &Path, items: &[String], token: &TokenArgs) -> Result<String, Str
     let well_formed =
         |item: &str| serial_of(item).is_some() || item.parse::<libp2p::PeerId>().is_ok();
     let mut revoked: Vec<String> = Vec::new();
+    // The list's version: after the one before it always, a clock read
+    // in whole seconds or set back notwithstanding (two lists in one
+    // second: the second was refused as not newer, everywhere).
+    let mut after = 0;
     for line in read(&listed)?
         .lines()
         .map(str::trim)
@@ -296,6 +300,7 @@ fn revoke(dir: &Path, items: &[String], token: &TokenArgs) -> Result<String, Str
     if !signed.trim().is_empty() {
         let before =
             cert::listed_revocations(&signed).map_err(|err| format!("{}: {err}", out.display()))?;
+        after = before.issued;
         let carried = before.serials.iter().map(|serial| cert::hex(serial)).chain(
             before
                 .keys
@@ -318,7 +323,7 @@ fn revoke(dir: &Path, items: &[String], token: &TokenArgs) -> Result<String, Str
         }
     }
     let mut list = cert::RevocationList {
-        issued: now(),
+        issued: now().max(after.saturating_add(1)),
         ..cert::RevocationList::default()
     };
     for item in &revoked {

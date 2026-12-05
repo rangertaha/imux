@@ -101,9 +101,13 @@ fn a_ca_signs_a_node_whose_chain_checks_out() {
     assert!(!out.status.success(), "{out:?}");
     // The record lost: what the signed list held is carried over.
     std::fs::remove_file(&record).unwrap();
+    let first = revocations.issued;
     mesh(&["ca", "revoke", "--dir", ca, other.trim()], &dir);
     let text = std::fs::read_to_string(dir.join("ca/revocations")).unwrap();
     let revocations = imux_mesh::cert::check_revocations(&text, &root, now).unwrap();
+    // Later than the list it replaces, in the same second too: a node
+    // holding the first takes the second.
+    assert!(revocations.issued > first, "issued goes up");
     assert!(
         revocations.revokes(&bytes, &peer.trim().parse().unwrap()),
         "kept"
