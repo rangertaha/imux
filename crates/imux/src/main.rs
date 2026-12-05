@@ -499,15 +499,7 @@ fn send_keys(
 
 /// imux's config folder: `$XDG_CONFIG_HOME/imux`, else `~/.config/imux`.
 fn config_dir() -> Option<PathBuf> {
-    let base = std::env::var_os("XDG_CONFIG_HOME")
-        .map(PathBuf::from)
-        .or_else(|| {
-            std::env::var_os("APPDATA")
-                .map(PathBuf::from)
-                .filter(|_| cfg!(windows))
-        })
-        .or_else(|| paths::home().map(|home| home.join(".config")))?;
-    Some(base.join("imux"))
+    Some(imux_kernel::dirs::config_home()?.join("imux"))
 }
 
 /// The config file read when none is named, if it is there.

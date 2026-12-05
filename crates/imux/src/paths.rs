@@ -39,14 +39,7 @@ pub(crate) fn socket_dir() -> io::Result<PathBuf> {
 /// The folder of saved layouts: `$XDG_STATE_HOME/imux`, else
 /// `~/.local/state/imux`; made, its owner's alone, when missing.
 pub(crate) fn state_dir() -> io::Result<PathBuf> {
-    let base = std::env::var_os("XDG_STATE_HOME")
-        .map(PathBuf::from)
-        .or_else(|| {
-            std::env::var_os("LOCALAPPDATA")
-                .map(PathBuf::from)
-                .filter(|_| cfg!(windows))
-        })
-        .or_else(|| home().map(|home| home.join(".local").join("state")))
+    let base = imux_kernel::dirs::state_home()
         .ok_or_else(|| io::Error::other("neither XDG_STATE_HOME nor HOME is set"))?;
     let dir = base.join("imux");
     private_dir(&dir)?;
@@ -68,9 +61,7 @@ fn private_dir(dir: &Path) -> io::Result<()> {
 
 /// The person's home folder: `$HOME`, else (Windows) `%USERPROFILE%`.
 pub(crate) fn home() -> Option<PathBuf> {
-    std::env::var_os("HOME")
-        .or_else(|| std::env::var_os("USERPROFILE"))
-        .map(PathBuf::from)
+    imux_kernel::dirs::home()
 }
 
 /// Session `name`'s saved layout.

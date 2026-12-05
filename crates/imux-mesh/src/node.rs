@@ -1463,35 +1463,36 @@ impl Node {
             "pane": pane,
         });
         let kind = request.method.clone();
-        let checked = match kind.as_str() {
-            "output" | "events" => Ok("pane.read"),
-            // Starting a gated pane's program is typing into it.
-            "input" | "gate" => Ok("pane.type"),
-            other => Err(format!(
-                "{other}: not a stream (output, events, input, gate)"
-            )),
-        }
-        .and_then(|method| {
-            let checked = Request {
-                method: method.to_owned(),
-                ..request.clone()
-            };
-            self.guard.check(&peer, &checked, &params, now_ms())
-        })
-        .and_then(|lets| {
-            if matches!(kind.as_str(), "input" | "gate") && lets.role < Role::Operator {
-                Err(format!("{kind} needs the operator role"))
-            } else {
-                Ok(lets)
-            }
-        })
-        .and_then(|lets| {
-            self.here
-                .imux
-                .clone()
-                .map(|imux| (lets, imux))
-                .ok_or_else(|| "streams are off on this node".to_owned())
-        });
+        let checked = imux_kernel::params::pane(params.get("pane"))
+            .and_then(|_| match kind.as_str() {
+                "output" | "events" => Ok("pane.read"),
+                // Starting a gated pane's program is typing into it.
+                "input" | "gate" => Ok("pane.type"),
+                other => Err(format!(
+                    "{other}: not a stream (output, events, input, gate)"
+                )),
+            })
+            .and_then(|method| {
+                let checked = Request {
+                    method: method.to_owned(),
+                    ..request.clone()
+                };
+                self.guard.check(&peer, &checked, &params, now_ms())
+            })
+            .and_then(|lets| {
+                if matches!(kind.as_str(), "input" | "gate") && lets.role < Role::Operator {
+                    Err(format!("{kind} needs the operator role"))
+                } else {
+                    Ok(lets)
+                }
+            })
+            .and_then(|lets| {
+                self.here
+                    .imux
+                    .clone()
+                    .map(|imux| (lets, imux))
+                    .ok_or_else(|| "streams are off on this node".to_owned())
+            });
         match checked {
             Err(why) => {
                 entry["status"] = format!("refused: {why}").into();

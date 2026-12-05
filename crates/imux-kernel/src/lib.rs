@@ -23,6 +23,8 @@
 //! they end, waiting longer each time.
 
 pub mod client;
+pub mod dirs;
+pub mod params;
 pub mod supervisor;
 pub mod wire;
 

@@ -16,6 +16,8 @@
 //! Methods: `store.search`, `store.events`, `store.runs`, `store.run`,
 //! `store.watch`, `store.query` (SurrealQL, for an admin); `:history TEXT`.
 
+mod pane;
+
 use std::io::Read;
 use std::path::PathBuf;
 use std::process::{Command, ExitCode, Stdio};
@@ -28,6 +30,8 @@ use imux_kernel::{FromKernel, Role, ToKernel};
 use serde_json::{Value, json};
 use surrealdb::Surreal;
 use surrealdb::engine::local::{Db, SurrealKv};
+
+use pane::{CHUNK, Flush, Pane, pieces};
 
 /// The topics kept.
 const TOPICS: [&str; 10] = [
@@ -42,10 +46,6 @@ const TOPICS: [&str; 10] = [
     "pane.exited",
     "client.*",
 ];
-
-/// How much archived text is written at once, and how often.
-const CHUNK: usize = 8 * 1024;
-const FLUSH: Duration = Duration::from_secs(2);
 
 /// imux's history, in an embedded SurrealDB: an extension serving the
 /// store.* methods.
@@ -64,6 +64,9 @@ struct Cli {
     /// How many days of metrics samples are kept
     #[arg(long, default_value_t = 7)]
     metrics_days: u32,
+    /// How many days of events are kept
+    #[arg(long, default_value_t = 30)]
+    event_days: u32,
     /// The imux program [default: beside this one, else imux on PATH]
     #[arg(long, env = "IMUX_BIN")]
     imux: Option<PathBuf>,
@@ -71,103 +74,9 @@ struct Cli {
 
 /// The database's folder by default.
 fn default_db() -> PathBuf {
-    std::env::var_os("XDG_STATE_HOME")
-        .map(PathBuf::from)
-        .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".local/state")))
+    imux_kernel::dirs::state_home()
         .unwrap_or_else(std::env::temp_dir)
         .join("imux/db")
-}
-
-/// `text` without its terminal escapes, its carriage returns and bells.
-/// `text` with an escape sequence it ends inside of cut off: what is
-/// whole now, and the start of the sequence, to go before what comes
-/// next (a read may end in the middle of one).
-/// What follows ESC in a sequence of three characters (`ESC ( B`, a
-/// character set; `ESC # 8`), not two.
-const CHARSET: [char; 8] = ['(', ')', '*', '+', '-', '.', '/', '#'];
-
-fn split_unfinished(text: &str) -> (&str, &str) {
-    let Some(at) = text.rfind('\x1b') else {
-        return (text, "");
-    };
-    let after = &text[at + 1..];
-    let finished = match after.chars().next() {
-        None => false,
-        Some('[') => after[1..].chars().any(|c| ('@'..='~').contains(&c)),
-        Some(']') => after.contains('\x07') || after.contains("\x1b\\"),
-        // A character set's (`ESC ( B`): one character more.
-        Some(c) if CHARSET.contains(&c) => after.chars().nth(1).is_some(),
-        Some(_) => true,
-    };
-    // Past a screenful, it was never going to finish: let it go.
-    if finished || after.len() > 4096 {
-        (text, "")
-    } else {
-        text.split_at(at)
-    }
-}
-
-/// The longest whole UTF-8 of `bytes`, taken out of it; a character cut
-/// at its end stays, for the next read to finish.
-fn take_utf8(bytes: &mut Vec<u8>) -> String {
-    // Past each byte that is not UTF-8 (kept, lossily), to a character
-    // cut at the end: up to it.
-    let mut whole = 0;
-    loop {
-        match std::str::from_utf8(&bytes[whole..]) {
-            Ok(_) => {
-                whole = bytes.len();
-                break;
-            }
-            Err(err) => {
-                whole += err.valid_up_to();
-                let Some(bad) = err.error_len() else {
-                    break;
-                };
-                whole += bad;
-            }
-        }
-    }
-    let rest = bytes.split_off(whole);
-    let text = String::from_utf8_lossy(bytes).into_owned();
-    *bytes = rest;
-    text
-}
-
-fn plain(text: &str) -> String {
-    let mut out = String::with_capacity(text.len());
-    let mut chars = text.chars().peekable();
-    while let Some(c) = chars.next() {
-        match c {
-            '\x1b' => match chars.next() {
-                // CSI: to its final byte.
-                Some('[') => {
-                    for c in chars.by_ref() {
-                        if ('@'..='~').contains(&c) {
-                            break;
-                        }
-                    }
-                }
-                // OSC: to BEL or ST.
-                Some(']') => {
-                    while let Some(c) = chars.next() {
-                        if c == '\x07' || (c == '\x1b' && chars.peek() == Some(&'\\')) {
-                            chars.next_if_eq(&'\\');
-                            break;
-                        }
-                    }
-                }
-                // A character set's: its one character more.
-                Some(c) if CHARSET.contains(&c) => {
-                    chars.next();
-                }
-                _ => {}
-            },
-            '\r' | '\x07' | '\x08' => {}
-            c => out.push(c),
-        }
-    }
-    out
 }
 
 /// The SurrealQL that finds the newest chunks holding each of `words`,
@@ -212,28 +121,8 @@ fn matching_lines<'a>(chunk: &'a str, text: &str, words: &[&str]) -> Vec<&'a str
     scored.into_iter().map(|(_, _, line)| line).collect()
 }
 
-/// A pane being archived: its text so far, waiting to be written.
-struct Watched {
-    title: String,
-    pending: String,
-    /// An escape sequence the last read ended inside of.
-    unfinished: String,
-    since: Instant,
-}
-
-/// How much of `pending` to write now: up to its last line's end, so a
-/// line is never cut between two chunks; all of it when `all`, or when
-/// it has grown past four chunks with no line ending.
-fn to_write(pending: &str, all: bool) -> usize {
-    if all {
-        return pending.len();
-    }
-    match pending.rfind('\n') {
-        Some(at) => at + 1,
-        None if pending.len() >= 4 * CHUNK => pending.len(),
-        None => 0,
-    }
-}
+/// How many events are kept between takings away of the old ones.
+const PRUNE_EVERY: u32 = 500;
 
 /// The extension.
 struct Store {
@@ -241,9 +130,9 @@ struct Store {
     db: Surreal<Db>,
     runtime: tokio::runtime::Runtime,
     /// Text read from panes' output streams, by pane.
-    text: mpsc::Receiver<(u32, String)>,
-    feed: mpsc::Sender<(u32, String)>,
-    watched: std::collections::BTreeMap<u32, Watched>,
+    text: mpsc::Receiver<(u32, Vec<u8>)>,
+    feed: mpsc::Sender<(u32, Vec<u8>)>,
+    watched: std::collections::BTreeMap<u32, Pane>,
     imux: PathBuf,
     target: Option<String>,
     /// The archive's cap, in chunks.
@@ -253,6 +142,10 @@ struct Store {
     archived: Option<usize>,
     /// How long metrics samples are kept, as SurrealQL takes it (`7d`).
     metrics_kept: String,
+    /// How long events are kept (`30d`), and how many were kept since
+    /// the old ones were last taken away.
+    events_kept: String,
+    events_since_pruned: u32,
 }
 
 impl Store {
@@ -310,6 +203,15 @@ impl Store {
             "CREATE event CONTENT { topic: $topic, data: $data, at: time::now() }",
             json!({ "topic": topic, "data": data }),
         );
+        // Older than `event_days`: taken away, once every so many.
+        self.events_since_pruned += 1;
+        if self.events_since_pruned >= PRUNE_EVERY {
+            self.events_since_pruned = 0;
+            let _ = self.query(
+                "DELETE event WHERE at < time::now() - <duration>$kept;",
+                json!({ "kept": self.events_kept }),
+            );
+        }
         match topic {
             "dag.run" if data["tasks"].is_array() => self.run_graph(data),
             "dag.run" => {
@@ -348,6 +250,17 @@ impl Store {
                         pane,
                         &format!("agent {}", data["agent"].as_str().unwrap_or_default()),
                     );
+                }
+            }
+            "pane.closed" => {
+                // What it wrote, all of it, then forgotten.
+                if let Some(watched) = data["pane"]
+                    .as_u64()
+                    .and_then(|pane| u32::try_from(pane).ok())
+                    .and_then(|pane| self.watched.get_mut(&pane))
+                {
+                    watched.close(Instant::now());
+                    self.archive(Flush::Due);
                 }
             }
             _ => {}
@@ -427,67 +340,43 @@ impl Store {
                 && shown.status.success()
                 && !shown.stdout.is_empty()
             {
-                let mut text = String::from_utf8_lossy(&shown.stdout).into_owned();
-                text.truncate(text.trim_end().len());
-                text.push('\n');
-                if feed.send((pane, text)).is_err() {
+                let mut shown = shown.stdout;
+                shown.truncate(shown.trim_ascii_end().len());
+                shown.push(b'\n');
+                if feed.send((pane, shown)).is_err() {
                     return;
                 }
             }
+            // The bytes as they come: the pane's parser makes them text.
             let mut buf = vec![0; 16 * 1024];
-            let mut carried = Vec::new();
-            while let Ok(n) = out.read(&mut buf) {
-                if n == 0 {
-                    break;
-                }
-                carried.extend_from_slice(&buf[..n]);
-                let text = take_utf8(&mut carried);
-                if !text.is_empty() && feed.send((pane, text)).is_err() {
+            while let Ok(n @ 1..) = out.read(&mut buf) {
+                if feed.send((pane, buf[..n].to_vec())).is_err() {
                     break;
                 }
             }
             let _ = child.wait();
         });
-        self.watched.insert(
-            pane,
-            Watched {
-                title: title.to_owned(),
-                pending: String::new(),
-                unfinished: String::new(),
-                since: Instant::now(),
-            },
-        );
+        self.watched.insert(pane, Pane::new(title, Instant::now()));
     }
 
     /// Writes what the watched panes wrote, a chunk at a time, and drops
     /// the oldest chunks past the cap.
-    fn archive(&mut self, all: bool) {
-        while let Ok((pane, text)) = self.text.try_recv() {
+    fn archive(&mut self, flush: Flush) {
+        let now = Instant::now();
+        while let Ok((pane, bytes)) = self.text.try_recv() {
             if let Some(watched) = self.watched.get_mut(&pane) {
-                let joined = std::mem::take(&mut watched.unfinished) + &text;
-                let (whole, unfinished) = split_unfinished(&joined);
-                watched.pending.push_str(&plain(whole));
-                unfinished.clone_into(&mut watched.unfinished);
+                watched.feed(&bytes, now);
             }
         }
         let due: Vec<(u32, String, String)> = self
             .watched
             .iter_mut()
-            .filter(|(_, watched)| {
-                !watched.pending.is_empty()
-                    && (all || watched.pending.len() >= CHUNK || watched.since.elapsed() >= FLUSH)
-            })
             .filter_map(|(pane, watched)| {
-                let upto = to_write(&watched.pending, all);
-                if upto == 0 {
-                    return None;
-                }
-                watched.since = Instant::now();
-                let rest = watched.pending.split_off(upto);
-                let text = std::mem::replace(&mut watched.pending, rest);
+                let text = watched.take(flush, now)?;
                 Some((*pane, watched.title.clone(), text))
             })
             .collect();
+        self.watched.retain(|_, watched| !watched.done(now));
         if due.is_empty() {
             return;
         }
@@ -501,6 +390,14 @@ impl Store {
                 .and_then(|count| usize::try_from(count).ok())
                 .unwrap_or(0),
         };
+        // No row over a chunk, so that the cap, in chunks, holds the
+        // archive to its megabytes.
+        let due = due.into_iter().flat_map(|(pane, title, text)| {
+            pieces(&text)
+                .into_iter()
+                .map(move |piece| (pane, title.clone(), piece.to_owned()))
+                .collect::<Vec<_>>()
+        });
         for (pane, title, text) in due {
             if self
                 .query(
@@ -528,7 +425,7 @@ impl Store {
         let first = |results: Vec<Value>| results.into_iter().next().unwrap_or(Value::Null);
         match method {
             "store.search" => {
-                self.archive(true);
+                self.archive(Flush::Lines);
                 let text = params["text"].as_str().unwrap_or_default().to_lowercase();
                 let words: Vec<&str> = text.split_whitespace().collect();
                 if words.is_empty() {
@@ -568,9 +465,7 @@ impl Store {
                 )?))
             }
             "store.watch" => {
-                let pane = params["pane"]
-                    .as_u64()
-                    .and_then(|pane| u32::try_from(pane).ok())
+                let pane = imux_kernel::params::pane(params.get("pane"))?
                     .ok_or("store.watch: which pane?")?;
                 let title = params["title"].as_str().map_or_else(|| format!("pane {pane}"), str::to_owned);
                 self.watch(pane, &title);
@@ -645,12 +540,12 @@ impl Store {
                 Some(_) => {}
                 None => {
                     if self.session.gone() {
-                        self.archive(true);
+                        self.archive(Flush::All);
                         return Err("the session ended".to_owned());
                     }
                 }
             }
-            self.archive(false);
+            self.archive(Flush::Due);
         }
     }
 }
@@ -694,6 +589,8 @@ fn main() -> ExitCode {
             cap: cli.archive_mb * 1024 * 1024 / CHUNK,
             archived: None,
             metrics_kept: format!("{}d", cli.metrics_days),
+            events_kept: format!("{}d", cli.event_days),
+            events_since_pruned: 0,
         };
         store.define()?;
         store.serve()
@@ -712,43 +609,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn escapes_are_taken_out_of_archived_text() {
-        assert_eq!(plain("\x1b[1;31mFAIL\x1b[0m test\r\n"), "FAIL test\n");
-        assert_eq!(plain("\x1b]0;title\x07after"), "after");
-        assert_eq!(plain("\x1b]8;;https://x\x1b\\link"), "link");
-    }
-
-    #[test]
-    fn an_escape_cut_between_reads_is_finished_by_the_next() {
-        let (whole, rest) = split_unfinished("ok \x1b[1;3");
-        assert_eq!((whole, rest), ("ok ", "\x1b[1;3"));
-        let joined = rest.to_owned() + "1mFAIL\x1b[0m";
-        let (whole, rest) = split_unfinished(&joined);
-        assert_eq!((plain(whole).as_str(), rest), ("FAIL", ""));
-        assert_eq!(split_unfinished("title \x1b]0;x"), ("title ", "\x1b]0;x"));
-        assert_eq!(split_unfinished("done\x1b[0m"), ("done\x1b[0m", ""));
-    }
-
-    #[test]
-    fn a_character_cut_between_reads_is_finished_by_the_next() {
-        let bytes = "née".as_bytes();
-        let mut carried = bytes[..2].to_vec();
-        assert_eq!(take_utf8(&mut carried), "n");
-        carried.extend_from_slice(&bytes[2..]);
-        assert_eq!(take_utf8(&mut carried), "ée");
-        assert_eq!(carried, Vec::<u8>::new());
-    }
-
-    #[test]
-    fn a_line_is_never_cut_between_chunks() {
-        assert_eq!(to_write("one\ntwo\nthr", false), "one\ntwo\n".len());
-        assert_eq!(to_write("no end yet", false), 0);
-        assert_eq!(to_write("no end yet", true), "no end yet".len());
-        let long = "x".repeat(4 * CHUNK);
-        assert_eq!(to_write(&long, false), long.len());
-    }
-
-    #[test]
     fn a_search_finds_every_word_in_any_order_each_bound() {
         let (query, bound) = search_query(&["cargo", "error"], 5);
         assert!(
@@ -762,23 +622,5 @@ mod tests {
             matching_lines(chunk, "cargo error", &["cargo", "error"]),
             ["error: cargo failed", "cargo build", "error[E0308]"]
         );
-    }
-
-    #[test]
-    fn a_character_set_sequence_leaves_nothing_behind() {
-        assert_eq!(plain("\x1b(B\x1b[mhello\n"), "hello\n");
-        assert_eq!(plain("\x1b#8x"), "x");
-        assert_eq!(split_unfinished("ok\x1b("), ("ok", "\x1b("));
-        assert_eq!(split_unfinished("ok\x1b(B"), ("ok\x1b(B", ""));
-    }
-
-    #[test]
-    fn a_bad_byte_does_not_lose_a_character_cut_at_the_end() {
-        let mut bytes = vec![0xff, b'a', 0xc3];
-        assert_eq!(take_utf8(&mut bytes), "\u{FFFD}a");
-        assert_eq!(bytes, vec![0xc3], "the cut character kept");
-        bytes.push(0xa9);
-        assert_eq!(take_utf8(&mut bytes), "é");
-        assert_eq!(bytes, Vec::<u8>::new());
     }
 }

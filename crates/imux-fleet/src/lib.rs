@@ -81,6 +81,51 @@ pub struct Node {
 }
 
 impl Node {
+    /// The one door every node comes in by, from the inventory and from
+    /// each source alike: a name a selector can give, and one way only
+    /// to reach it (ssh, kube, docker or mesh), by a word never taken
+    /// for an option.
+    fn check(&self, name: &str) -> Result<(), String> {
+        if name.trim().is_empty() {
+            return Err("a node with no name".to_owned());
+        }
+        // A name a selector can give: `select` splits on commas and
+        // trims, and takes `all` and `tag:` for itself.
+        if name.contains(',') || name.trim() != name || name == "all" || name.starts_with("tag:") {
+            return Err(format!(
+                "node {name:?}: not a name a selector can give (a comma, spaces around it, all or tag:)"
+            ));
+        }
+        // Each way's word (the host, pod, container, peer): set and not
+        // empty, never one read as an option (`-oProxyCommand=...`).
+        let given = |word: Option<&String>| -> Result<bool, String> {
+            let Some(word) = word.filter(|word| !word.trim().is_empty()) else {
+                return Ok(false);
+            };
+            if word.trim().len() != word.len() {
+                // Passed on as written: not trimmed there, so not here.
+                Err(format!("node {name}: {word:?}: spaces around a name"))
+            } else if word.starts_with('-') {
+                Err(format!(
+                    "node {name}: {word}: not a name (it starts with -)"
+                ))
+            } else {
+                Ok(true)
+            }
+        };
+        let ways = [
+            given(self.ssh.as_ref())?,
+            given(self.kube.as_ref().map(|kube| &kube.pod))?,
+            given(self.docker.as_ref())?,
+            given(self.mesh.as_ref())?,
+        ];
+        match ways.iter().filter(|&&way| way).count() {
+            0 => Err(format!("node {name}: no ssh, kube, docker or mesh")),
+            1 => Ok(()),
+            _ => Err(format!("node {name}: one of ssh, kube, docker, mesh")),
+        }
+    }
+
     /// How it is reached: `ssh`, `kube` or `docker`, and where.
     #[must_use]
     pub fn via(&self) -> (&'static str, String) {
@@ -207,19 +252,7 @@ impl Fleet {
     pub fn read(text: &str) -> Result<Self, String> {
         let fleet: Self = toml::from_str(text).map_err(|err| err.to_string())?;
         for (name, node) in &fleet.nodes {
-            let ways = [
-                node.ssh.as_ref().is_some_and(|ssh| !ssh.trim().is_empty()),
-                node.kube.is_some(),
-                node.docker.is_some(),
-                node.mesh
-                    .as_ref()
-                    .is_some_and(|peer| !peer.trim().is_empty()),
-            ];
-            match ways.iter().filter(|&&way| way).count() {
-                0 => return Err(format!("node {name}: no ssh, kube, docker or mesh")),
-                1 => {}
-                _ => return Err(format!("node {name}: one of ssh, kube, docker, mesh")),
-            }
+            node.check(name)?;
         }
         Ok(fleet)
     }
@@ -229,7 +262,9 @@ impl Fleet {
     /// node of the same name already there is kept. What a source could
     /// not do is told, not failed on.
     pub fn find(&mut self, ssh_config: Option<&str>, run: Runner<'_>) -> Vec<String> {
-        let mut found: Vec<(String, Node)> = Vec::new();
+        // What each source found, by the source: every one let in by the
+        // one door below, as the inventory's nodes are.
+        let mut found: Vec<(String, String, Node)> = Vec::new();
         let mut said = Vec::new();
         if let (Some(source), Some(config)) = (&self.sources.ssh, ssh_config) {
             let tags = source
@@ -238,6 +273,7 @@ impl Fleet {
                 .unwrap_or_else(|| vec!["ssh".to_owned()]);
             for host in ssh_hosts(config) {
                 found.push((
+                    "ssh".to_owned(),
                     host.clone(),
                     Node {
                         ssh: Some(host),
@@ -248,36 +284,11 @@ impl Fleet {
             }
         }
         for (name, source) in &self.sources.kube {
-            let mut words = vec!["kubectl".to_owned()];
-            push_flag(&mut words, "--context", source.context.as_ref());
-            push_flag(&mut words, "-n", source.namespace.as_ref());
-            words.extend(["get".into(), "pods".into()]);
-            push_flag(&mut words, "-l", source.selector.as_ref());
-            words.extend([
-                "--field-selector=status.phase=Running".into(),
-                "-o".into(),
-                "jsonpath={range .items[*]}{.metadata.name}{\"\\n\"}{end}".into(),
-            ]);
-            match run(&words) {
-                Ok(pods) => {
-                    for pod in pods.lines().map(str::trim).filter(|pod| !pod.is_empty()) {
-                        let mut tags = vec!["kube".to_owned(), name.clone()];
-                        tags.extend(source.tags.iter().cloned());
-                        found.push((
-                            format!("{name}/{pod}"),
-                            Node {
-                                kube: Some(Kube {
-                                    pod: pod.to_owned(),
-                                    context: source.context.clone(),
-                                    namespace: source.namespace.clone(),
-                                    container: source.container.clone(),
-                                }),
-                                tags,
-                                ..Node::default()
-                            },
-                        ));
-                    }
-                }
+            match kube_pods(name, source, run) {
+                Ok(pods) => found.extend(
+                    pods.into_iter()
+                        .map(|(pod, node)| (format!("kube.{name}"), pod, node)),
+                ),
                 Err(err) => said.push(format!("source kube.{name}: {err}")),
             }
         }
@@ -292,6 +303,7 @@ impl Fleet {
                         let mut tags = vec!["docker".to_owned()];
                         tags.extend(source.tags.iter().cloned());
                         found.push((
+                            "docker".to_owned(),
                             format!("docker/{container}"),
                             Node {
                                 docker: Some(container.to_owned()),
@@ -312,7 +324,7 @@ impl Fleet {
                             Ok(Printed { node: id, mut rest }) => {
                                 rest.tags.push(name.clone());
                                 rest.tags.extend(source.tags.iter().cloned());
-                                found.push((id, rest));
+                                found.push((format!("command.{name}"), id, rest));
                             }
                             Err(err) => said.push(format!("source command.{name}: {err}: {line}")),
                         }
@@ -321,8 +333,13 @@ impl Fleet {
                 Err(err) => said.push(format!("source command.{name}: {err}")),
             }
         }
-        for (name, node) in found {
-            self.nodes.entry(name).or_insert(node);
+        for (source, name, node) in found {
+            match node.check(&name) {
+                Ok(()) => {
+                    self.nodes.entry(name).or_insert(node);
+                }
+                Err(err) => said.push(format!("source {source}: {err}")),
+            }
         }
         said
     }
@@ -332,6 +349,9 @@ impl Fleet {
     pub fn select(&self, selector: &str) -> Result<Vec<String>, String> {
         let selector = selector.trim();
         if selector == "all" {
+            if self.nodes.is_empty() {
+                return Err("no node: the inventory and its sources have none".to_owned());
+            }
             return Ok(self.nodes.keys().cloned().collect());
         }
         if let Some(tags) = selector.strip_prefix("tag:") {
@@ -350,7 +370,7 @@ impl Fleet {
             }
             return Ok(found);
         }
-        selector
+        let named: Vec<String> = selector
             .split(',')
             .map(str::trim)
             .filter(|name| !name.is_empty())
@@ -361,7 +381,11 @@ impl Fleet {
                     Err(format!("no node {name}"))
                 }
             })
-            .collect()
+            .collect::<Result<_, _>>()?;
+        if named.is_empty() {
+            return Err("no node named: give names, tag:TAG or all".to_owned());
+        }
+        Ok(named)
     }
 
     /// The command reaching node `name`: with a terminal (`tty`) for a
@@ -424,6 +448,8 @@ impl Fleet {
             ssh.push("-t".to_owned());
         }
         ssh.extend(node.options.iter().cloned());
+        // The destination after `--`: never taken for an option.
+        ssh.push("--".to_owned());
         ssh.push(node.ssh.clone().unwrap_or_default());
         if let Some(command) = command {
             ssh.push(command.to_owned());
@@ -464,19 +490,21 @@ fn push_flag(words: &mut Vec<String>, flag: &str, value: Option<&String>) {
 pub fn ssh_hosts(config: &str) -> Vec<String> {
     let mut hosts = Vec::new();
     for line in config.lines() {
+        // The keyword, then its words after spaces, an `=` or both
+        // (`Host web1`, `Host=web1`, `Host = web1`).
         let line = line.trim();
-        let mut words = line.split_whitespace();
-        let Some(key) = words.next() else { continue };
-        let words: Vec<&str> = if let Some(rest) = key.strip_prefix("Host=") {
-            std::iter::once(rest).chain(words).collect()
-        } else if key.eq_ignore_ascii_case("host") {
-            words.collect()
-        } else {
+        let end = line
+            .find(|c: char| c.is_whitespace() || c == '=')
+            .unwrap_or(line.len());
+        if !line[..end].eq_ignore_ascii_case("host") {
             continue;
-        };
-        for host in words {
+        }
+        let rest = line[end..].trim_start();
+        let rest = rest.strip_prefix('=').unwrap_or(rest);
+        for host in rest.split_whitespace() {
             let host = host.trim_matches('"');
             if !host.is_empty()
+                && !host.starts_with('-')
                 && !host.contains(['*', '?', '!'])
                 && !hosts.iter().any(|known| known == host)
             {
@@ -487,41 +515,155 @@ pub fn ssh_hosts(config: &str) -> Vec<String> {
     hosts
 }
 
+/// The running pods kube source `name` finds, as nodes.
+fn kube_pods(
+    name: &str,
+    source: &KubeSource,
+    run: Runner<'_>,
+) -> Result<Vec<(String, Node)>, String> {
+    let mut words = vec!["kubectl".to_owned()];
+    push_flag(&mut words, "--context", source.context.as_ref());
+    push_flag(&mut words, "-n", source.namespace.as_ref());
+    words.extend(["get".into(), "pods".into()]);
+    push_flag(&mut words, "-l", source.selector.as_ref());
+    words.extend([
+        "--field-selector=status.phase=Running".into(),
+        "-o".into(),
+        "jsonpath={range .items[*]}{.metadata.name}{\"\\n\"}{end}".into(),
+    ]);
+    let pods = run(&words)?;
+    Ok(pods
+        .lines()
+        .map(str::trim)
+        .filter(|pod| !pod.is_empty())
+        .map(|pod| {
+            let mut tags = vec!["kube".to_owned(), name.to_owned()];
+            tags.extend(source.tags.iter().cloned());
+            (
+                format!("{name}/{pod}"),
+                Node {
+                    kube: Some(Kube {
+                        pod: pod.to_owned(),
+                        context: source.context.clone(),
+                        namespace: source.namespace.clone(),
+                        container: source.container.clone(),
+                    }),
+                    tags,
+                    ..Node::default()
+                },
+            )
+        })
+        .collect())
+}
+
 /// Runs `words` and gives what they printed: an error with what they
 /// said on stderr when they failed.
 pub fn run_program(words: &[String]) -> Result<String, String> {
     let (program, args) = words.split_first().ok_or("nothing to run")?;
     // `~/bin/inventory`: in the home folder.
-    let path = match (program.strip_prefix("~/"), std::env::var_os("HOME")) {
-        (Some(rest), Some(home)) => std::path::PathBuf::from(home).join(rest),
-        _ => std::path::PathBuf::from(program),
-    };
-    let out = std::process::Command::new(path)
+    let path = imux_kernel::dirs::expand_home(program);
+    let mut child = std::process::Command::new(path)
         .args(args)
         .stdin(std::process::Stdio::null())
-        .output()
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
         .map_err(|err| format!("{program}: {err}"))?;
-    if out.status.success() {
-        Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+    // Read as it is written (a full pipe would stop it), on threads,
+    // into what is kept here: what was read can be had though a program
+    // it left running (`sleep 999 &`) holds the pipe open.
+    let drain = |pipe: Option<Box<dyn std::io::Read + Send>>| {
+        let read = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let (done, ended) = std::sync::mpsc::channel::<()>();
+        let into = std::sync::Arc::clone(&read);
+        std::thread::spawn(move || {
+            if let Some(mut pipe) = pipe {
+                let mut buffer = [0; 8192];
+                loop {
+                    match pipe.read(&mut buffer) {
+                        Ok(0) => break,
+                        Ok(n) => {
+                            if let Ok(mut read) = into.lock() {
+                                read.extend_from_slice(&buffer[..n]);
+                            }
+                        }
+                        // A signal came: read again, not an end.
+                        Err(err) if err.kind() == std::io::ErrorKind::Interrupted => {}
+                        Err(_) => break,
+                    }
+                }
+            }
+            let _ = done.send(());
+        });
+        (read, ended)
+    };
+    let stdout = drain(child.stdout.take().map(|pipe| Box::new(pipe) as _));
+    let stderr = drain(child.stderr.take().map(|pipe| Box::new(pipe) as _));
+    // A cluster that does not answer holds nothing up past SOURCE_WAIT.
+    let started = std::time::Instant::now();
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) if started.elapsed() < SOURCE_WAIT => {
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            Ok(None) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(format!(
+                    "{program}: no answer in {}s",
+                    SOURCE_WAIT.as_secs()
+                ));
+            }
+            Err(err) => return Err(format!("{program}: {err}")),
+        }
+    };
+    // Its pipes' ends, a little while at most once it has ended.
+    let deadline = std::time::Instant::now() + PIPES_WAIT;
+    let text = |(read, ended): (
+        std::sync::Arc<std::sync::Mutex<Vec<u8>>>,
+        std::sync::mpsc::Receiver<()>,
+    )| {
+        let _ = ended.recv_timeout(deadline.saturating_duration_since(std::time::Instant::now()));
+        let bytes = read.lock().map(|read| read.clone()).unwrap_or_default();
+        String::from_utf8_lossy(&bytes).into_owned()
+    };
+    let stdout = text(stdout);
+    let stderr = text(stderr);
+    if status.success() {
+        Ok(stdout)
     } else {
-        Err(format!(
-            "{program}: {}",
-            String::from_utf8_lossy(&out.stderr).trim()
-        ))
+        Err(format!("{program}: {}", stderr.trim()))
     }
 }
 
-/// The SSH config's text, where the source says or `~/.ssh/config`.
-fn ssh_config(fleet: &Fleet) -> Option<String> {
-    let source = fleet.sources.ssh.as_ref()?;
-    let path = match &source.config {
-        Some(path) => match path.strip_prefix("~/") {
-            Some(rest) => std::path::PathBuf::from(std::env::var_os("HOME")?).join(rest),
-            None => std::path::PathBuf::from(path),
-        },
-        None => std::path::PathBuf::from(std::env::var_os("HOME")?).join(".ssh/config"),
+/// How long a program's pipes are waited on once it has ended.
+const PIPES_WAIT: std::time::Duration = std::time::Duration::from_secs(1);
+
+/// How long a source's program (`kubectl`, `docker`, an inventory) has.
+const SOURCE_WAIT: std::time::Duration = std::time::Duration::from_secs(20);
+
+/// The SSH config's text, where the source says or `~/.ssh/config`:
+/// none with no ssh source, or no `~/.ssh/config`; an error when a
+/// config there is cannot be read.
+fn ssh_config(fleet: &Fleet) -> Result<Option<String>, String> {
+    let Some(source) = fleet.sources.ssh.as_ref() else {
+        return Ok(None);
     };
-    std::fs::read_to_string(path).ok()
+    let (path, given) = match &source.config {
+        Some(path) => (imux_kernel::dirs::expand_home(path), true),
+        None => (
+            imux_kernel::dirs::home()
+                .ok_or("source ssh: no home folder")?
+                .join(".ssh/config"),
+            false,
+        ),
+    };
+    match std::fs::read_to_string(&path) {
+        Ok(text) => Ok(Some(text)),
+        Err(err) if !given && err.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(err) => Err(format!("source ssh: {}: {err}", path.display())),
+    }
 }
 
 /// The inventory at `path`, its sources' nodes found, and what they could
@@ -533,20 +675,18 @@ pub fn load(path: Option<&std::path::Path>) -> Result<(Fleet, Vec<String>), Stri
     let mut fleet = std::fs::read_to_string(path)
         .map_err(|err| format!("{}: {err}", path.display()))
         .and_then(|text| Fleet::read(&text).map_err(|err| format!("{}: {err}", path.display())))?;
-    let config = ssh_config(&fleet);
-    let said = fleet.find(config.as_deref(), &run_program);
+    let (config, mut said) = match ssh_config(&fleet) {
+        Ok(config) => (config, Vec::new()),
+        Err(err) => (None, vec![err]),
+    };
+    said.extend(fleet.find(config.as_deref(), &run_program));
     Ok((fleet, said))
 }
 
 /// The inventory's usual place: `$XDG_CONFIG_HOME/imux/fleet.toml`.
 #[must_use]
 pub fn default_path() -> Option<std::path::PathBuf> {
-    std::env::var_os("XDG_CONFIG_HOME")
-        .map(std::path::PathBuf::from)
-        .or_else(|| {
-            std::env::var_os("HOME").map(|home| std::path::PathBuf::from(home).join(".config"))
-        })
-        .map(|config| config.join("imux/fleet.toml"))
+    imux_kernel::dirs::config_home().map(|config| config.join("imux/fleet.toml"))
 }
 
 /// The fleet's inventory at its usual place, its sources' nodes found: an
@@ -565,13 +705,15 @@ fn quote_dir(dir: &str) -> String {
     }
 }
 
-/// Quotes `word` for a POSIX shell: as it is when it needs nothing.
+/// Quotes `word` for a POSIX shell: as it is when it needs nothing. A
+/// word with `=` is quoted: first on a line it would be an assignment
+/// (`FOO=1`), not a program.
 #[must_use]
 pub fn quote(word: &str) -> String {
     if !word.is_empty()
         && word
             .chars()
-            .all(|c| c.is_ascii_alphanumeric() || "-_./=:,@%+".contains(c))
+            .all(|c| c.is_ascii_alphanumeric() || "-_./:,@%+".contains(c))
     {
         return word.to_owned();
     }
@@ -639,11 +781,11 @@ mod tests {
         let fleet = fleet();
         assert_eq!(
             fleet.reach("web2", Some("uptime"), false),
-            Ok(words(&["ssh", "-p", "2222", "web2", "uptime"]))
+            Ok(words(&["ssh", "-p", "2222", "--", "web2", "uptime"]))
         );
         assert_eq!(
             fleet.reach("web1", None, true),
-            Ok(words(&["ssh", "-t", "deploy@web1"]))
+            Ok(words(&["ssh", "-t", "--", "deploy@web1"]))
         );
         assert_eq!(
             fleet.reach("api", Some("uptime"), true),
@@ -725,8 +867,7 @@ mod tests {
             "#,
         )
         .unwrap_or_default();
-        let config =
-            "Host bastion\n  User x\nHost build1 build2\nHost *.internal\nHost !no\nhost lower\n";
+        let config = "Host bastion\n  User x\nHost build1 build2\nHost *.internal\nHost !no\nhost lower\nHost = spaced\nHostname = notahost\n";
         let run = |words: &[String]| -> Result<String, String> {
             match words[0].as_str() {
                 "kubectl" => {
@@ -736,15 +877,24 @@ mod tests {
                 "inventory" => Ok(concat!(
                     r#"{"node": "ec2-a", "ssh": "ec2-user@10.0.0.5", "tags": ["eu"]}"#,
                     "\nnot json\n",
+                    r#"{"node": "both", "ssh": "x", "docker": "y"}"#,
+                    "\n",
+                    r#"{"node": " ", "ssh": "x"}"#,
+                    "\n",
                 )
                 .to_owned()),
                 _ => Err("docker: not running".to_owned()),
             }
         };
         let said = fleet.find(Some(config), &run);
-        assert_eq!(said.len(), 2, "{said:?}");
+        assert_eq!(said.len(), 4, "{said:?}");
+        assert_eq!(said[3], "source command.aws: a node with no name");
         assert_eq!(said[0], "source docker: docker: not running");
         assert!(said[1].starts_with("source command.aws: "), "{said:?}");
+        assert_eq!(
+            said[2],
+            "source command.aws: node both: one of ssh, kube, docker, mesh"
+        );
         assert_eq!(
             fleet.nodes.keys().collect::<Vec<_>>(),
             [
@@ -754,13 +904,14 @@ mod tests {
                 "ec2-a",
                 "lower",
                 "prod/api-0",
-                "prod/api-1"
+                "prod/api-1",
+                "spaced"
             ]
         );
         assert_eq!(fleet.nodes["ec2-a"].tags, ["eu", "aws", "cloud"]);
         assert_eq!(
             fleet.reach("ec2-a", Some("uptime"), false),
-            Ok(words(&["ssh", "ec2-user@10.0.0.5", "uptime"]))
+            Ok(words(&["ssh", "--", "ec2-user@10.0.0.5", "uptime"]))
         );
         assert_eq!(fleet.nodes["bastion"].tags, ["mine"], "written wins");
         assert_eq!(fleet.nodes["build1"].tags, ["ssh"]);
@@ -773,5 +924,98 @@ mod tests {
         assert_eq!(quote("work"), "work");
         assert_eq!(quote("it's here"), "'it'\\''s here'");
         assert_eq!(quote(""), "''");
+    }
+
+    #[test]
+    fn an_empty_selector_names_no_node_and_is_an_error() {
+        let fleet = Fleet::read(FLEET).unwrap_or_default();
+        assert!(fleet.select("").is_err());
+        assert!(fleet.select(" , ").is_err());
+        assert!(Fleet::default().select("all").is_err());
+        assert_eq!(fleet.select("web1"), Ok(vec!["web1".to_owned()]));
+    }
+
+    #[test]
+    fn a_word_with_an_equals_sign_is_quoted_so_it_runs_as_a_program() {
+        assert_eq!(quote("FOO=1"), "'FOO=1'");
+        assert_eq!(quote("--x"), "--x");
+    }
+
+    #[test]
+    fn a_node_named_like_an_option_or_reached_by_nothing_is_refused() {
+        let read = |text: &str| Fleet::read(text).err().unwrap_or_default();
+        assert!(read("[node.x]\nssh = \"-oProxyCommand=touch /tmp/x\"").contains("starts with -"));
+        assert!(read("[node.x]\ndocker = \"-v\"").contains("starts with -"));
+        assert!(read("[node.x]\ndocker = \"\"").contains("no ssh"));
+        assert!(read("[node.x]\nkube = { pod = \" \" }").contains("no ssh"));
+        assert!(read("[node.x]\nssh = \" web1\"").contains("spaces"));
+        assert!(!ssh_hosts("Host -oProxyCommand=x ok\n").contains(&"-oProxyCommand=x".to_owned()));
+        let fleet = Fleet::read(FLEET).unwrap_or_default();
+        let words = fleet.reach("web1", None, false).unwrap_or_default();
+        assert_eq!(words[words.len() - 2..], ["--", "deploy@web1"]);
+    }
+
+    #[test]
+    fn every_source_comes_in_by_the_one_door() {
+        let mut fleet = Fleet::read("[source.docker]\n").unwrap_or_default();
+        let run = |_: &[String]| -> Result<String, String> { Ok("web\n-v\n".to_owned()) };
+        let said = fleet.find(None, &run);
+        assert_eq!(fleet.nodes.keys().collect::<Vec<_>>(), ["docker/web"]);
+        assert_eq!(said.len(), 1, "{said:?}");
+        assert!(
+            said[0].starts_with("source docker: node docker/-v: "),
+            "{said:?}"
+        );
+    }
+
+    #[test]
+    fn a_name_no_selector_can_give_is_refused() {
+        let named = |name: &str| {
+            Node {
+                ssh: Some("h".to_owned()),
+                ..Node::default()
+            }
+            .check(name)
+        };
+        assert!(named("web1").is_ok());
+        assert!(named("prod/api-0").is_ok());
+        for bad in ["a,b", " web", "all", "tag:web"] {
+            assert!(named(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn an_ssh_config_that_cannot_be_read_is_told() {
+        let dir = std::env::temp_dir().join(format!("imux-fleet-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap_or_default();
+        let inventory = dir.join("fleet.toml");
+        std::fs::write(
+            &inventory,
+            "[source.ssh]\nconfig = \"/nonexistent/ssh_config\"\n",
+        )
+        .unwrap_or_default();
+        let (_, said) = load(Some(&inventory)).unwrap_or_default();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(said.len(), 1, "{said:?}");
+        assert!(
+            said[0].starts_with("source ssh: /nonexistent/ssh_config: "),
+            "{said:?}"
+        );
+    }
+
+    #[test]
+    fn a_program_left_running_holds_up_no_source() {
+        let words = ["sh", "-c", "echo hi; sleep 30 &"].map(str::to_owned);
+        let started = std::time::Instant::now();
+        assert_eq!(run_program(&words), Ok("hi\n".to_owned()));
+        assert!(started.elapsed() < std::time::Duration::from_secs(5));
+    }
+
+    #[test]
+    fn a_source_that_does_not_answer_is_stopped() {
+        let words = ["sh", "-c", "echo hi"].map(str::to_owned);
+        assert_eq!(run_program(&words), Ok("hi\n".to_owned()));
+        let words = ["sh", "-c", "echo no >&2; exit 3"].map(str::to_owned);
+        assert_eq!(run_program(&words), Err("sh: no".to_owned()));
     }
 }

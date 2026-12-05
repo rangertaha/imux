@@ -97,19 +97,8 @@ impl Seen {
     }
 }
 
-/// A pane's number given as `value`: none when it is not given (the
-/// focused pane, mostly); an error, not the focused pane, when it is not
-/// a pane's number (`"2"`, `-1`, `2.5`).
-pub(crate) fn pane_number(value: Option<&Value>) -> Result<Option<u32>, String> {
-    match value {
-        None | Some(Value::Null) => Ok(None),
-        Some(given) => given
-            .as_u64()
-            .and_then(|n| u32::try_from(n).ok())
-            .map(Some)
-            .ok_or_else(|| format!("a pane is a number, not {given}")),
-    }
-}
+/// A pane's number given as `value`: as every extension reads it.
+pub(crate) use imux_kernel::params::pane as pane_number;
 
 /// The host's method `method` as the control request it comes to, with
 /// `params`: none for a method the host does not have.

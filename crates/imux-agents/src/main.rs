@@ -104,9 +104,7 @@ fn git(dir: &Path, args: &[&str]) -> Result<String, String> {
 
 /// Where agents' worktrees are kept: beside imux's saved layouts.
 fn worktrees_dir() -> PathBuf {
-    std::env::var_os("XDG_STATE_HOME")
-        .map(PathBuf::from)
-        .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".local/state")))
+    imux_kernel::dirs::state_home()
         .unwrap_or_else(std::env::temp_dir)
         .join("imux/worktrees")
 }
@@ -114,9 +112,7 @@ fn worktrees_dir() -> PathBuf {
 /// The settings: the file named, else the config folder's, else none.
 fn settings(named: Option<&PathBuf>) -> Result<Settings, String> {
     let path = named.cloned().or_else(|| {
-        let config = std::env::var_os("XDG_CONFIG_HOME")
-            .map(PathBuf::from)
-            .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".config")))?;
+        let config = imux_kernel::dirs::config_home()?;
         Some(config.join("imux/agents.toml")).filter(|path| path.is_file())
     });
     match path {

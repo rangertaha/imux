@@ -327,8 +327,13 @@ impl Search {
     fn index(&mut self) -> Result<HashMap<u32, String>, String> {
         let mut read_now = HashMap::new();
         let metrics = self.session.call("session.metrics", json!({}))?;
+        // A reply with no panes listed is no list: nothing is forgotten
+        // for it (an empty list forgets every pane).
+        let Some(listed) = metrics["panes"].as_array() else {
+            return Ok(read_now);
+        };
         let mut alive = HashSet::new();
-        for pane in metrics["panes"].as_array().into_iter().flatten() {
+        for pane in listed {
             let (Some(number), Some(bytes)) = (
                 pane["pane"].as_u64().and_then(|n| u32::try_from(n).ok()),
                 pane["bytes_in"].as_u64(),
@@ -349,14 +354,21 @@ impl Search {
             ) else {
                 continue;
             };
-            let text = read["text"].as_str().unwrap_or_default().to_owned();
+            // A reply with no text is no reading: what was indexed stays.
+            let Some(text) = read["text"].as_str().map(str::to_owned) else {
+                continue;
+            };
             let now = chunks(&text);
             read_now.insert(number, text);
             let indexed = self.panes.entry(number).or_default();
             indexed.bytes = bytes;
+            // Each new chunk once, though the pane shows it twice.
+            let mut seen = HashSet::new();
             let new: Vec<&Chunk> = now
                 .iter()
-                .filter(|chunk| !indexed.chunks.contains_key(&chunk.hash))
+                .filter(|chunk| {
+                    !indexed.chunks.contains_key(&chunk.hash) && seen.insert(chunk.hash)
+                })
                 .collect();
             let texts: Vec<String> = new.iter().map(|chunk| chunk.text.clone()).collect();
             let vectors = self.embedder.embed(&texts);
@@ -370,6 +382,19 @@ impl Search {
         }
         self.panes.retain(|pane, _| alive.contains(pane));
         Ok(read_now)
+    }
+
+    /// Whether pane `pane` is open (when the list cannot be had, it is
+    /// taken as open).
+    fn still_open(&mut self, pane: u32) -> bool {
+        self.session
+            .call("pane.list", json!({}))
+            .map_or(true, |list| {
+                list.as_array()
+                    .into_iter()
+                    .flatten()
+                    .any(|open| open["pane"].as_u64() == Some(u64::from(pane)))
+            })
     }
 
     /// The chunks best for `text`, by meaning and by its words, best
@@ -388,7 +413,6 @@ impl Search {
         let kept: Vec<((u32, u64), &Kept)> = self
             .panes
             .iter()
-            .filter(|(pane, _)| only.is_none_or(|only| only == **pane))
             .flat_map(|(pane, indexed)| {
                 indexed
                     .chunks
@@ -396,11 +420,20 @@ impl Search {
                     .map(|(hash, chunk)| ((*pane, *hash), chunk))
             })
             .collect();
+        // In one order every time, so equal scores keep their places
+        // (the maps' own order is not the same from one run to the next).
+        let mut kept = kept;
+        kept.sort_unstable_by_key(|(key, _)| *key);
+        // Ranked among every pane's chunks, as an all-pane search ranks
+        // them (rarity and length are the whole index's), then those of
+        // the one pane asked for kept.
         let mut found = rank(&query, &terms(text), &kept);
-        found.truncate(limit);
+        found.retain(|ranked| only.is_none_or(|only| only == ranked.key.0));
+        // The titles only name the hits: without them, the search goes on.
         let titles: HashMap<u64, Value> = self
             .session
-            .call("pane.list", json!({}))?
+            .call("pane.list", json!({}))
+            .unwrap_or_default()
             .as_array()
             .into_iter()
             .flatten()
@@ -410,6 +443,8 @@ impl Search {
         // else read once a pane; a chunk gone since is left out.
         let mut shown: HashMap<u32, HashMap<u64, String>> = HashMap::new();
         let mut hits = Vec::new();
+        // Best first, to `limit` of those still shown: a chunk gone from
+        // its pane makes room for the next.
         for Ranked {
             key: (pane, hash),
             score,
@@ -417,16 +452,30 @@ impl Search {
             near,
         } in found
         {
+            if hits.len() >= limit {
+                break;
+            }
             if let std::collections::hash_map::Entry::Vacant(slot) = shown.entry(pane) {
+                // A pane closed since it was indexed: its chunks are
+                // left out, the search goes on. One still open that
+                // cannot be read is an error.
                 let text = match read_now.get(&pane) {
                     Some(text) => text.clone(),
-                    None => self.session.call(
+                    None => match self.session.call(
                         "pane.read",
                         json!({ "pane": pane, "scrollback": SCROLLBACK }),
-                    )?["text"]
-                        .as_str()
-                        .unwrap_or_default()
-                        .to_owned(),
+                    ) {
+                        // Its hits cannot be shown without the text (the
+                        // index keeps none): an error, not hits gone.
+                        Ok(read) => read["text"]
+                            .as_str()
+                            .ok_or_else(|| format!("pane {pane}: read with no text"))?
+                            .to_owned(),
+                        Err(err) if self.still_open(pane) => {
+                            return Err(format!("pane {pane}: {err}"));
+                        }
+                        Err(_) => String::new(),
+                    },
                 };
                 slot.insert(
                     chunks(&text)
@@ -458,7 +507,7 @@ impl Search {
             .unwrap_or(10);
         match method {
             "search.semantic" => {
-                let pane = params["pane"].as_u64().and_then(|n| u32::try_from(n).ok());
+                let pane = imux_kernel::params::pane(params.get("pane"))?;
                 self.search(params["text"].as_str().unwrap_or_default(), limit, pane)
             }
             "search.status" => Ok(json!({
