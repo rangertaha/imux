@@ -41,7 +41,8 @@ pub(crate) enum Ca {
         /// The sessions it is an operator in
         #[arg(long, value_delimiter = ',')]
         sessions: Vec<String>,
-        /// The programs it may open panes with
+        /// The command lines it may open panes with (`make test`, or
+        /// `make *` for any arguments)
         #[arg(long, value_delimiter = ',')]
         open: Vec<String>,
         /// The mesh topics it may publish
@@ -213,6 +214,9 @@ pub(crate) fn ca(what: &Ca, dir: &Path, token: &TokenArgs) -> Result<String, Str
         } => {
             if role != "none" {
                 role.parse::<imux_kernel::Role>()?;
+            }
+            for line in open {
+                imux_mesh::guard::Allowance::parse(line).map_err(|err| format!("--open: {err}"))?;
             }
             let ca = signer(token, None, &dir.join("ca.key"))?;
             let ca_cert = std::fs::read_to_string(dir.join("ca.cert")).map_err(|err| {

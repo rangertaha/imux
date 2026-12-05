@@ -291,13 +291,25 @@ pub fn look(
     let Some((at, above, answer, because)) = prompt else {
         return working;
     };
-    // What it asks to do, a person decides: looked for in the prompt and
-    // the lines just above it (the command it shows), not all it said.
-    let asks = &tail[..tail.len().min(at + above + 1)];
+    // What only a person decides wins over any answer. A dialog asking
+    // leave to act (an auto rule's or the profile's prompt) fails closed:
+    // a phrase to escalate anywhere on the screen asks a person, since a
+    // window of lines above it let a long command push the phrase out of
+    // sight and the dialog be answered. A bare question on the last line
+    // is weighed by itself and the line above, not by all it said.
+    let risky = |when: &str| {
+        if above > 1 {
+            screen.contains(when)
+        } else {
+            tail[..tail.len().min(at + above + 1)]
+                .iter()
+                .any(|line| line.contains(when))
+        }
+    };
     if let Some(escalate) = settings
         .escalate
         .iter()
-        .find(|escalate| asks.iter().any(|line| line.contains(&escalate.when)))
+        .find(|escalate| risky(&escalate.when))
     {
         return Look {
             state: State::NeedsPerson,
@@ -410,6 +422,14 @@ mod tests {
             Some("1"),
             "the prompt at the bottom"
         );
+    }
+
+    #[test]
+    fn a_dialog_with_a_risky_command_far_above_its_question_asks_a_person() {
+        let settings = Settings::default();
+        let screen = "Bash command\n  git push origin main\n  line a\n  line b\n  line c\n  line d\nDo you want to proceed?\n❯ 1. Yes\n  2. No\n";
+        let seen = look(&settings, &claude(), screen, Duration::from_secs(3), None);
+        assert_eq!((seen.state, seen.answer), (State::NeedsPerson, None));
     }
 
     #[test]

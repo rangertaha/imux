@@ -336,10 +336,9 @@ impl Config {
                     "peer.{name}: rate and typing must be above 0, burst at least 1"
                 ));
             }
-            if let Some(open) = &peer.open
-                && open.iter().any(|program| program.trim().is_empty())
-            {
-                return Err(format!("peer.{name}: open names programs"));
+            for line in peer.open.iter().flatten() {
+                crate::guard::Allowance::parse(line)
+                    .map_err(|e| format!("peer.{name}: open: {e}"))?;
             }
             if let Some(bad) = peer
                 .channels

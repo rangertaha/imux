@@ -117,10 +117,12 @@ impl Hub {
 
     /// Terminal `term` is gone: its streams end, every reader let go.
     pub(crate) fn remove_terminal(&self, term: u64) {
-        self.inputs
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .remove(&term);
+        // Its input and its readers taken in one step, under the locks
+        // in the one order (inputs, then readers): a reader joins a
+        // terminal that is there, or one already ended, never one half
+        // gone that nothing will end again.
+        let mut inputs = self.inputs.lock().unwrap_or_else(PoisonError::into_inner);
+        inputs.remove(&term);
         let mut readers = self.readers.lock().unwrap_or_else(PoisonError::into_inner);
         readers.remove(&term);
         self.any.store(!readers.is_empty(), Ordering::Relaxed);
@@ -149,9 +151,15 @@ impl Hub {
 
     /// A new reader of terminal `term`'s stream `name`: its connection
     /// and what it is sent.
+    /// A terminal gone (closed since its reader found it) gives one that
+    /// has ended already: its reader sees the end at once.
     pub(crate) fn subscribe(&self, term: u64, name: &str) -> (u64, mpsc::Receiver<Arc<[u8]>>) {
         let conn = self.next.fetch_add(1, Ordering::Relaxed) + 1;
         let (tx, rx) = mpsc::sync_channel(BACKLOG);
+        let inputs = self.inputs.lock().unwrap_or_else(PoisonError::into_inner);
+        if !inputs.contains_key(&term) {
+            return (conn, rx);
+        }
         self.readers
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
@@ -285,6 +293,9 @@ mod tests {
     #[test]
     fn a_channel_reaches_every_reader_but_the_writer() {
         let hub = Hub::default();
+        for term in [1, 2] {
+            hub.add_terminal(term, Arc::new(Mutex::new(Box::new(Vec::new()))));
+        }
         let (a, from_a) = hub.subscribe(1, "chat");
         let (_, from_b) = hub.subscribe(1, "chat");
         let (_, other) = hub.subscribe(2, "chat");
@@ -311,5 +322,10 @@ mod tests {
         assert!(rx.recv().is_err(), "the reader is let go");
         assert!(!hub.input(3, b"ls\r"));
         assert!(!hub.has(3));
+        // A reader that found it before it went, joining after: ended
+        // at once, not left waiting for ever.
+        let (_, late) = hub.subscribe(3, OUTPUT);
+        assert!(late.recv().is_err());
+        assert_eq!(hub.names(3), []);
     }
 }

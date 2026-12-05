@@ -112,8 +112,6 @@ struct Run {
     target: Option<String>,
     /// The groups' pipes, connected.
     plumbing: Vec<plumbing::Plumbing>,
-    /// The panes asking a person to approve a task, and the task.
-    approvals: HashMap<u32, String>,
 }
 
 impl Run {
@@ -386,8 +384,10 @@ impl Run {
         }
         let _ = feed.wait();
         let _ = self.session.call("pane.focus", json!({ "pane": pane }));
-        self.scheduler.approving(name);
-        self.approvals.insert(pane, name.to_owned());
+        if !self.scheduler.approving(name, pane) {
+            let _ = self.session.call("pane.close", json!({ "pane": pane }));
+            return Err(format!("task {name} is no longer waiting"));
+        }
         say(&format!("ask   {name}: {question} (y/n in pane {pane})"));
         publish(
             &mut self.session,
@@ -401,23 +401,31 @@ impl Run {
 
     /// A key in pane `pane`: an approval's answer, if it asks one.
     fn answer(&mut self, pane: u32, key: &str) {
-        let Some(name) = self.approvals.get(&pane).cloned() else {
-            return;
-        };
         let yes = match key {
             "y" | "Y" => true,
             "n" | "N" => false,
             _ => return,
         };
-        self.approvals.remove(&pane);
-        let _ = self.session.call("pane.close", json!({ "pane": pane }));
+        if self.scheduler.asked_in(pane).is_some() {
+            let _ = self.session.call("pane.close", json!({ "pane": pane }));
+            self.decided(pane, yes);
+        }
+    }
+
+    /// The person answered the task asked about in pane `pane` (`yes`, or
+    /// no: a pane closed unanswered is a no, never a run left waiting).
+    fn decided(&mut self, pane: u32, yes: bool) {
+        let Some(name) = self.scheduler.asked_in(pane) else {
+            return;
+        };
         if yes {
-            say(&format!("ok    {name}: approved"));
-            self.scheduler.approved(&name);
-        } else {
+            if self.scheduler.approved(&name) {
+                say(&format!("ok    {name}: approved"));
+            }
+        } else if let Some(skipped) = self.scheduler.refused(&name) {
             say(&format!("FAIL  {name}: refused"));
             publish(&mut self.session, &self.id, &name, "refused", &json!({}));
-            for skip in self.scheduler.refused(&name) {
+            for skip in skipped {
                 say(&format!("skip  {skip}: needs {name}"));
                 publish(&mut self.session, &self.id, &skip, "skipped", &json!({}));
             }
@@ -581,6 +589,11 @@ impl Run {
             return Err(err);
         }
         for member in group {
+            // A member asked about already: its question is withdrawn,
+            // so no answer comes for a task that failed.
+            if let Some(State::Approving { pane }) = self.scheduler.states().get(member) {
+                let _ = self.session.call("pane.close", json!({ "pane": pane }));
+            }
             say(&format!("FAIL  {member}: not started: {err}"));
             let skipped = self.scheduler.not_started(member);
             publish(
@@ -624,12 +637,17 @@ impl Run {
                 }
                 // A task's pane closed before its program was heard to end.
                 Some((topic, data)) if topic == "pane.closed" => {
+                    // Whatever task owns the pane: a running one ended, one
+                    // asked about refused.
                     if let Some(pane) = data["pane"]
                         .as_u64()
                         .and_then(|pane| u32::try_from(pane).ok())
-                        && self.scheduler.task_in(pane).is_some()
                     {
-                        self.ended(pane, None);
+                        if self.scheduler.task_in(pane).is_some() {
+                            self.ended(pane, None);
+                        } else {
+                            self.decided(pane, false);
+                        }
                     }
                 }
                 Some((topic, data)) if topic == "pane.key" => {
@@ -675,7 +693,7 @@ impl Run {
                 ),
                 State::Skipped => "skipped".to_owned(),
                 State::Waiting => "never started".to_owned(),
-                State::Approving => "never approved".to_owned(),
+                State::Approving { .. } => "never approved".to_owned(),
                 State::Running { .. } => "still running".to_owned(),
                 State::Retrying { .. } => "never tried again".to_owned(),
             };
@@ -701,7 +719,6 @@ fn run_plan(plan: Plan, title: &str, imux: &Path, target: Option<&str>) -> Resul
         imux: imux.to_path_buf(),
         target: target.map(str::to_owned),
         plumbing: Vec::new(),
-        approvals: HashMap::new(),
     };
     let result = run.run();
     run.summary();

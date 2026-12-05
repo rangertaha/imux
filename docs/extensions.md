@@ -228,7 +228,7 @@ addr = ["/ip4/10.0.0.2/udp/4001/quic-v1"]
 id = "12D3KooW…"
 role = "operator"
 sessions = ["build"]                # an operator in session build only
-open = ["make", "cargo"]            # opens panes with these programs only
+open = ["make test", "cargo *"]     # opens panes with these command lines only
 
 [peer.dash]                         # watches only (the default role)
 id = "12D3KooW…"
@@ -250,8 +250,10 @@ viewer's typing just as it refuses a viewer service's; stale (over 30 s)
 and replayed requests are refused, each peer held to its rate, and no
 node calls a third for a peer. An operator can be narrowed: `sessions`
 names where it is one (elsewhere it is a viewer); `open` names the
-programs it may open panes with (as written: `make`, not a path, no
-`env`), and then it may type only into the panes it opened and do
+command lines it may open panes with, word for word (`make test`: that
+and nothing more; `cargo *`: cargo with any arguments, which can make a
+program run anything, so it is said; a program by name, not a path),
+with no `cwd`, `env` or other parameter that changes what runs, and then it may type only into the panes it opened and do
 nothing else an operator may. What a peer types is held to `typing`
 bytes a second (default 4096), and the session's bar shows who is
 typing where (`⌨ ci → pane 4`). Every request answered is written to
@@ -336,7 +338,7 @@ with `[ca] root = "…"` lets in whoever presents a chain up to that root
 ```sh
 imux-mesh ca init                                   # a root and a CA; prints [ca]
 imux-mesh ca sign node web1 --key 12D3KooW… --tags web > web1.chain
-imux-mesh ca sign user alice --key ecdsa:… --role operator --open make,cargo
+imux-mesh ca sign user alice --key ecdsa:… --role operator --open 'make test,cargo *'
 imux-mesh cert show web1.chain
 imux-mesh key new alice.key                         # a person's key; prints it
 imux-mesh login --user-key alice.key --user-chain alice.chain   # 8 hours here

@@ -349,6 +349,23 @@ pub fn valid_pattern(pattern: &str) -> bool {
     pattern == "*" || (!rest.is_empty() && !rest.contains('*'))
 }
 
+/// How long a call routed to a provider is waited for: then its caller
+/// is answered with an error, and the call forgotten.
+pub const CALL_WAIT: Duration = Duration::from_secs(60);
+
+/// A call routed to a provider, waiting for its answer.
+struct Waiting {
+    /// Who called, and its number for the call.
+    caller: ServiceId,
+    their: u64,
+    /// Who must answer.
+    provider: ServiceId,
+    /// The method, for the error a late call is answered with.
+    method: String,
+    /// When it is given up on.
+    until: Instant,
+}
+
 /// The kernel.
 pub struct Kernel {
     session: String,
@@ -358,9 +375,10 @@ pub struct Kernel {
     topics: Vec<(ServiceId, String)>,
     /// Who provides each method.
     methods: BTreeMap<String, ServiceId>,
-    /// Calls routed to a provider, by the kernel's number for them: the
-    /// caller, the caller's number, and the provider that must answer.
-    waiting: HashMap<u64, (ServiceId, u64, ServiceId)>,
+    /// Calls routed to a provider, by the kernel's number for them:
+    /// each ends answered, its provider gone, or past its deadline, so
+    /// none is held for ever.
+    waiting: HashMap<u64, Waiting>,
     next_call: u64,
     /// Messages to deliver, in order: from whom, what.
     queue: VecDeque<(ServiceId, ToKernel)>,
@@ -400,6 +418,21 @@ impl Kernel {
     /// Makes failed services again whose wait is over: when the next
     /// one is due, if any is waiting.
     pub fn tick(&mut self, now: Instant) -> Option<Instant> {
+        // Calls past their deadline: answered for the provider, as an
+        // error, and forgotten.
+        let late: Vec<u64> = self
+            .waiting
+            .iter()
+            .filter(|(_, waiting)| waiting.until <= now)
+            .map(|(call, _)| *call)
+            .collect();
+        for call in late {
+            if let Some(waiting) = self.waiting.remove(&call) {
+                let why = format!("{}: no answer in {}s", waiting.method, CALL_WAIT.as_secs());
+                self.reply_to(waiting.caller, waiting.their, Err(why));
+            }
+        }
+        self.pump();
         let (due, waiting): (Vec<Restart>, Vec<Restart>) = std::mem::take(&mut self.restarts)
             .into_iter()
             .partition(|restart| restart.at <= now);
@@ -407,7 +440,11 @@ impl Kernel {
         for restart in due {
             self.start_local(restart.make, restart.faults);
         }
-        self.restarts.iter().map(|restart| restart.at).min()
+        self.restarts
+            .iter()
+            .map(|restart| restart.at)
+            .chain(self.waiting.values().map(|waiting| waiting.until))
+            .min()
     }
 
     /// What went wrong with services since last asked.
@@ -577,7 +614,7 @@ impl Kernel {
         let lost: Vec<u64> = self
             .waiting
             .iter()
-            .filter(|(_, (caller, _, _))| *caller == id)
+            .filter(|(_, waiting)| waiting.caller == id)
             .map(|(call, _)| *call)
             .collect();
         for call in lost {
@@ -587,8 +624,8 @@ impl Kernel {
         let unanswered: Vec<(u64, ServiceId, u64)> = self
             .waiting
             .iter()
-            .filter(|(_, (_, _, provider))| *provider == id)
-            .map(|(call, (caller, their, _))| (*call, *caller, *their))
+            .filter(|(_, waiting)| waiting.provider == id)
+            .map(|(call, waiting)| (*call, waiting.caller, waiting.their))
             .collect();
         for (call, caller, their) in unanswered {
             self.waiting.remove(&call);
@@ -812,10 +849,10 @@ impl Kernel {
                 if self
                     .waiting
                     .get(&id)
-                    .is_some_and(|(_, _, provider)| *provider == from)
-                    && let Some((caller, their, _)) = self.waiting.remove(&id)
+                    .is_some_and(|waiting| waiting.provider == from)
+                    && let Some(waiting) = self.waiting.remove(&id)
                 {
-                    self.reply_to(caller, their, result);
+                    self.reply_to(waiting.caller, waiting.their, result);
                 }
             }
         }
@@ -854,7 +891,16 @@ impl Kernel {
             Some(&provider) if provider != from && self.services.contains_key(&provider) => {
                 self.next_call = self.next_call.wrapping_add(1);
                 let call = self.next_call;
-                self.waiting.insert(call, (from, id, provider));
+                self.waiting.insert(
+                    call,
+                    Waiting {
+                        caller: from,
+                        their: id,
+                        provider,
+                        method: method.clone(),
+                        until: Instant::now() + CALL_WAIT,
+                    },
+                );
                 self.deliver(
                     provider,
                     FromKernel::Call {
@@ -1363,6 +1409,56 @@ mod tests {
                 .iter()
                 .all(|about| about.methods.is_empty())
         );
+    }
+
+    #[test]
+    fn a_call_never_answered_is_given_up_on_at_its_deadline() {
+        let mut kernel = Kernel::new("s");
+        let provider_wire = Arc::new(Mutex::new(Vec::new()));
+        let provider = kernel.add_remote(
+            "p",
+            Box::new(Wire(Arc::clone(&provider_wire))),
+            Role::Operator,
+        );
+        kernel.take(
+            provider,
+            ToKernel::Provide {
+                methods: vec!["slow".to_owned()],
+            },
+        );
+        let caller_wire = Arc::new(Mutex::new(Vec::new()));
+        let caller = kernel.add_remote("c", Box::new(Wire(Arc::clone(&caller_wire))), Role::Viewer);
+        sent(&caller_wire);
+        kernel.take(
+            caller,
+            ToKernel::Call {
+                id: 1,
+                method: "slow".to_owned(),
+                params: Value::Null,
+                role: None,
+            },
+        );
+        let now = Instant::now();
+        assert!(kernel.tick(now).is_some(), "the deadline is a wake");
+        assert!(sent(&caller_wire).is_empty(), "not yet");
+        kernel.tick(now + CALL_WAIT + Duration::from_secs(1));
+        assert!(matches!(
+            sent(&caller_wire).as_slice(),
+            [FromKernel::Reply {
+                id: 1,
+                result: Err(_)
+            }]
+        ));
+        assert!(kernel.waiting.is_empty(), "forgotten");
+        // An answer after that is let go: the caller heard already.
+        kernel.take(
+            provider,
+            ToKernel::Reply {
+                id: 1,
+                result: Ok(Value::Null),
+            },
+        );
+        assert_eq!(sent(&caller_wire).len(), 0, "answered once");
     }
 
     /// A link that keeps what it is sent shared.

@@ -129,7 +129,7 @@ async fn hostile_peers_get_nothing_they_may_not_have() {
          [peer.dash]\nid = \"{}\"\n\
          [peer.ci]\nid = \"{}\"\nrole = \"operator\"\n\
          [peer.noisy]\nid = \"{}\"\nrate = 1.0\nburst = 5.0\n\
-         [peer.build]\nid = \"{}\"\nrole = \"operator\"\nopen = [\"make\"]\n",
+         [peer.build]\nid = \"{}\"\nrole = \"operator\"\nopen = [\"make *\"]\n",
         viewer.public().to_peer_id(),
         operator.public().to_peer_id(),
         flooder.public().to_peer_id(),

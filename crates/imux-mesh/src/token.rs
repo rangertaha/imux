@@ -41,7 +41,9 @@ pub fn key_id(slot: &str) -> Result<Vec<u8>, String> {
         "9e" => Ok(vec![4]),
         _ => slot
             .strip_prefix("id:")
-            .filter(|hex| !hex.is_empty() && hex.len() % 2 == 0)
+            .filter(|hex| {
+                !hex.is_empty() && hex.len() % 2 == 0 && hex.bytes().all(|b| b.is_ascii_hexdigit())
+            })
             .and_then(|hex| {
                 (0..hex.len())
                     .step_by(2)
@@ -149,5 +151,8 @@ mod tests {
         assert_eq!(key_id("id:0a0b"), Ok(vec![10, 11]));
         assert!(key_id("9z").is_err());
         assert!(key_id("id:abc").is_err());
+        // Not hex, nor sliced inside a character.
+        assert!(key_id("id:+1").is_err());
+        assert!(key_id("id:é0").is_err());
     }
 }

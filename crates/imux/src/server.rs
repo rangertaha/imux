@@ -60,6 +60,28 @@ const EXEC: &str = "exec";
 /// Host commands a service's command line runs only as an admin.
 const ADMIN_ONLY: [&str; 6] = [KILL_SESSION, RELOAD, RENAME, NEW_SESSION, SWITCH, DETACH];
 
+/// Whether a caller of role `role` may run command line `line`: the one
+/// check, made when a call runs a line and when a call leaves one to run
+/// later (a key binding runs with no caller: what binds it is checked
+/// for it, as it binds). Each command of the line (`;` between them),
+/// `host` or not, is checked.
+fn may_run(role: imux_kernel::Role, line: &str) -> Result<(), String> {
+    if role >= imux_kernel::Role::Admin {
+        return Ok(());
+    }
+    for command in line.split(';') {
+        let mut words = command.split_whitespace();
+        let word = match words.next() {
+            Some("host") => words.next(),
+            word => word,
+        };
+        if let Some(word) = word.filter(|word| ADMIN_ONLY.contains(word)) {
+            return Err(format!("host {word} needs the admin role"));
+        }
+    }
+    Ok(())
+}
+
 /// What a session starts with.
 pub(crate) struct Options {
     /// Its name.
@@ -529,6 +551,11 @@ struct Session {
     off: Vec<String>,
     /// The config lines the scripts added as the session started.
     script_config: Vec<String>,
+    /// The key bindings services made (`keys.bind`), by mode and keys:
+    /// one binding a chord, the last made, as the config keeps it, so
+    /// that what each reload replays is bounded by the bindings, not by
+    /// how often a service (one restarted, say) bound them.
+    bound: BTreeMap<(String, String), String>,
     /// How many of the scripts' watched patterns the shell was given.
     watched: usize,
     /// The config file watched, and when it last changed.
@@ -936,13 +963,10 @@ impl Session {
     fn host(&mut self, by: Option<u64>, line: &str) {
         // What only an admin's call does (`session.rename`, `.reload`),
         // a service below it does not do by a command line either.
-        let word = line.split_whitespace().next().unwrap_or_default();
-        if self
-            .caller
-            .is_some_and(|role| role < imux_kernel::Role::Admin)
-            && ADMIN_ONLY.contains(&word)
+        if let Some(role) = self.caller
+            && let Err(why) = may_run(role, line)
         {
-            self.refused = Some(format!("host {word} needs the admin role"));
+            self.refused = Some(why);
             return;
         }
         if script::host(line) || self.extension_command(line) {
@@ -1255,7 +1279,7 @@ impl Session {
     fn reload(&mut self) -> Result<(), String> {
         let reloaded = (self.reload)()?;
         let mut config = reloaded.config;
-        for line in &self.script_config {
+        for line in self.script_config.iter().chain(self.bound.values()) {
             let _ = config.extend(line);
         }
         self.manager.set_config(config);
@@ -1943,15 +1967,19 @@ impl Session {
                 } else {
                     command
                 };
+                // Run later with no caller: held to the binder's role now.
+                may_run(call.role, &command)?;
                 // In a mode of its own (made when there is none), or the
                 // default one.
                 let mode = text("mode")?;
                 if mode.as_deref().is_some_and(|mode| mode.contains('"')) {
                     return Err("\"mode\": a quote in a mode's name".to_owned());
                 }
-                let line = match mode.filter(|mode| mode != "default") {
-                    Some(mode) => format!("mode \"{mode}\" {{\nbindsym {keys} {command}\n}}"),
-                    None => format!("bindsym {keys} {command}"),
+                let mode = mode.unwrap_or_else(|| "default".to_owned());
+                let line = if mode == "default" {
+                    format!("bindsym {keys} {command}")
+                } else {
+                    format!("mode \"{mode}\" {{\nbindsym {keys} {command}\n}}")
                 };
                 let mut config = self.manager.config().clone();
                 config
@@ -1959,9 +1987,13 @@ impl Session {
                     .map_err(|err| format!("{line}: {err:?}"))?;
                 // Kept only when it took: a reload that failed leaves it
                 // out, not applied at some later reload.
-                self.script_config.push(line);
+                let chord = (mode, keys.clone());
+                let was = self.bound.insert(chord.clone(), line);
                 if let Err(err) = self.reload() {
-                    self.script_config.pop();
+                    match was {
+                        Some(was) => self.bound.insert(chord, was),
+                        None => self.bound.remove(&chord),
+                    };
                     return Err(err);
                 }
                 Ok(json!({ "keys": keys, "command": command }))
@@ -2709,6 +2741,7 @@ fn start(options: Options, waker: Waker) -> io::Result<(Session, Arc<Shell>)> {
         shell: Arc::clone(&shell),
         reload: options.reload,
         script_config,
+        bound: BTreeMap::new(),
         watched: 0,
         watch,
         extensions: Vec::new(),
@@ -2884,6 +2917,21 @@ pub(crate) fn run(options: Options, listener: Listener) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_line_left_to_run_later_is_held_to_its_makers_role() {
+        use imux_kernel::Role;
+        assert!(may_run(Role::Operator, "split v; layout cards").is_ok());
+        for line in [
+            "host kill-session",
+            "kill-session",
+            "split v; host reload",
+            "  detach",
+        ] {
+            assert!(may_run(Role::Operator, line).is_err(), "{line}");
+        }
+        assert!(may_run(Role::Admin, "host kill-session").is_ok());
+    }
 
     #[test]
     fn output_wakes_the_loop_once_until_it_looks() {

@@ -43,17 +43,64 @@ const SCROLL: &str = "scroll";
 /// A size as `[rows, columns]`, each 1 to 1000.
 pub(crate) const SIZE: &str = "[rows, columns], each 1 to 1000";
 
-/// The size `value` holds, as [`SIZE`] says, if it is one.
-pub(crate) fn size_of(value: &serde_json::Value) -> Option<(u16, u16)> {
-    let part = |n: &serde_json::Value| {
-        n.as_u64()
-            .and_then(|n| u16::try_from(n).ok())
-            .filter(|n| (1..=1000).contains(n))
-    };
-    match value.as_array()?.as_slice() {
-        [rows, cols] => Some((part(rows)?, part(cols)?)),
-        _ => None,
+/// A terminal's size, rows by columns, each 1 to 1000: built only by
+/// checking, from the wire (any request), a call's parameters or a saved
+/// layout alike, so no pane is spawned at a size of nought (which
+/// underflowed) or past what a screen can be.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(try_from = "(u16, u16)", into = "(u16, u16)")]
+pub(crate) struct PaneSize {
+    rows: std::num::NonZeroU16,
+    cols: std::num::NonZeroU16,
+}
+
+impl PaneSize {
+    /// Its rows.
+    pub(crate) const fn rows(self) -> std::num::NonZeroU16 {
+        self.rows
     }
+
+    /// Its columns.
+    pub(crate) const fn cols(self) -> std::num::NonZeroU16 {
+        self.cols
+    }
+}
+
+impl Default for PaneSize {
+    /// 24 rows by 80 columns: a terminal's size before anything says.
+    fn default() -> Self {
+        Self {
+            rows: std::num::NonZeroU16::new(24).unwrap_or(std::num::NonZeroU16::MIN),
+            cols: std::num::NonZeroU16::new(80).unwrap_or(std::num::NonZeroU16::MIN),
+        }
+    }
+}
+
+impl TryFrom<(u16, u16)> for PaneSize {
+    type Error = String;
+
+    fn try_from((rows, cols): (u16, u16)) -> Result<Self, String> {
+        let part = |n: u16| {
+            std::num::NonZeroU16::new(n)
+                .filter(|n| n.get() <= 1000)
+                .ok_or_else(|| format!("a size is {SIZE}, not [{rows}, {cols}]"))
+        };
+        Ok(Self {
+            rows: part(rows)?,
+            cols: part(cols)?,
+        })
+    }
+}
+
+impl From<PaneSize> for (u16, u16) {
+    fn from(size: PaneSize) -> Self {
+        (size.rows.get(), size.cols.get())
+    }
+}
+
+/// The size `value` holds, as [`SIZE`] says, if it is one.
+pub(crate) fn size_of(value: &serde_json::Value) -> Option<PaneSize> {
+    serde_json::from_value(value.clone()).ok()
 }
 
 /// What a terminal pane runs, and where: kept with the layout.
@@ -85,7 +132,7 @@ pub(crate) struct Spawn {
     pub(crate) no_echo: bool,
     /// Its terminal's size until it is first drawn (rows, columns): what
     /// it keeps in a session no client shows (a remote one's `run --tty`).
-    pub(crate) size: Option<(u16, u16)>,
+    pub(crate) size: Option<PaneSize>,
 }
 
 impl Spawn {
@@ -178,7 +225,8 @@ impl Spawn {
         if self.no_echo {
             saved.insert("no_echo".to_owned(), true.into());
         }
-        if let Some((rows, cols)) = self.size {
+        if let Some(size) = self.size {
+            let (rows, cols): (u16, u16) = size.into();
             saved.insert("size".to_owned(), serde_json::json!([rows, cols]));
         }
         saved.into()
@@ -349,11 +397,11 @@ impl Terminal {
     /// Starts `spawn` in a new pseudo-terminal, `shell`'s environment
     /// added; its output wakes `shell`'s loop as it arrives.
     pub(crate) fn spawn(spawn: Spawn, shell: &Arc<Shell>) -> Result<Self, String> {
-        let size = spawn.size.unwrap_or((24, 80));
+        let size = spawn.size.unwrap_or_default();
         let pair = native_pty_system()
             .openpty(PtySize {
-                rows: size.0,
-                cols: size.1,
+                rows: size.rows().get(),
+                cols: size.cols().get(),
                 pixel_width: 0,
                 pixel_height: 0,
             })
@@ -399,8 +447,7 @@ impl Terminal {
         // The program holds the other end now: its output ends when it
         // (and whatever it started on the terminal) has gone.
         drop(pair.slave);
-        let rows = std::num::NonZeroU16::MIN.saturating_add(size.0 - 1);
-        let cols = std::num::NonZeroU16::MIN.saturating_add(size.1 - 1);
+        let (rows, cols) = (size.rows(), size.cols());
         let shared = Arc::new(Shared {
             parser: Mutex::new(vt100::Parser::new_with_callbacks(
                 rows,
@@ -436,7 +483,7 @@ impl Terminal {
             writer,
             master: pair.master,
             pid,
-            size,
+            size: size.into(),
             cursor: None,
             scrolling: false,
             offset: 0,
@@ -483,7 +530,15 @@ impl Terminal {
     /// it, back at the live screen.
     fn set_scrolling(&mut self, on: bool, pane: &mut PaneCtx<'_>) {
         if on && !self.scrolling {
-            let (row, col) = self.shared.parser().screen().cursor_position();
+            let ((row, col), scrolled) = {
+                let parser = self.shared.parser();
+                (
+                    parser.screen().cursor_position(),
+                    parser.screen().scrolled(),
+                )
+            };
+            // Lines move from here on: what scrolled before is no move.
+            self.scrolled = scrolled;
             self.copy = Copy {
                 cursor: At {
                     line: isize::from(row.cast_signed()) - self.offset_signed(),
@@ -522,15 +577,24 @@ impl Terminal {
         };
         let moved = scrolled.wrapping_sub(self.scrolled);
         self.scrolled = scrolled;
-        if self.offset > 0 && moved > 0 {
-            let moved = isize::try_from(moved).unwrap_or(isize::MAX);
-            let back = |line: isize| line.saturating_sub(moved).max(first);
-            self.copy.cursor.line = back(self.copy.cursor.line);
-            if let Some(anchor) = &mut self.copy.anchor {
-                anchor.line = back(anchor.line);
-            }
-        }
         self.offset = now;
+        if !self.scrolling || moved == 0 {
+            return;
+        }
+        // Copy mode's places follow their lines, wherever the view is:
+        // the lines moved up, so their numbers did.
+        let lines = isize::try_from(moved).unwrap_or(isize::MAX);
+        let back = |line: isize| line.saturating_sub(lines).max(first);
+        self.copy.cursor.line = back(self.copy.cursor.line);
+        if let Some(anchor) = &mut self.copy.anchor {
+            anchor.line = back(anchor.line);
+        }
+        // And so does the view: reading at the live screen, it stays on
+        // the lines it showed, as it does scrolled back (where the
+        // screen moves its offset itself).
+        if now == 0 {
+            self.scroll_to(usize::try_from(moved).unwrap_or(usize::MAX));
+        }
     }
 
     /// The lines the view shows: its first and last.
@@ -1852,6 +1916,27 @@ impl ctm::ChooserSource for Buffers {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_pane_size_is_checked_wherever_it_comes_from() {
+        assert!(
+            PaneSize::try_from((0, 80)).is_err(),
+            "nought would underflow"
+        );
+        assert!(PaneSize::try_from((24, 1001)).is_err());
+        assert_eq!(
+            PaneSize::try_from((24, 80)).map(<(u16, u16)>::from),
+            Ok((24, 80))
+        );
+        // From the wire, as any request brings it.
+        assert!(serde_json::from_str::<PaneSize>("[0, 80]").is_err());
+        assert_eq!(
+            size_of(&serde_json::json!([5, 7]))
+                .map(PaneSize::rows)
+                .map(std::num::NonZeroU16::get),
+            Some(5)
+        );
+    }
 
     #[test]
     fn a_remote_shells_host_is_read_from_its_command_line() {

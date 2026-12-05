@@ -101,7 +101,13 @@ impl Line {
     /// What kind of character is at `col`: 0 a blank, 1 a word's, 2 any
     /// other.
     fn class(&self, col: u16) -> u8 {
-        match self.cell(usize::from(col)).chars().next() {
+        // A wide character's right half is that character: its class
+        // is the one to its left, so no motion stops on half of it.
+        let mut col = usize::from(col);
+        while col > 0 && self.cell(col).is_empty() {
+            col -= 1;
+        }
+        match self.cell(col).chars().next() {
             None => 1,
             Some(c) if c.is_whitespace() => 0,
             Some(c) if c.is_alphanumeric() || c == '_' => 1,
@@ -370,6 +376,19 @@ mod tests {
         assert_eq!(
             lines.between(At { line: 0, col: 3 }, At { line: -2, col: 0 }, true),
             "one\ntwo\nthree\n"
+        );
+    }
+
+    #[test]
+    fn a_word_motion_steps_over_a_wide_character_whole() {
+        let mut parser = parser(2, 20, "\u{1F600} hi");
+        let mut lines = Lines::new(&mut parser);
+        let start = At { line: 0, col: 0 };
+        assert_eq!(lines.word(start, false, false), At { line: 0, col: 3 });
+        assert_eq!(
+            lines.word(At { line: 0, col: 3 }, true, false),
+            start,
+            "back to the character, not its right half"
         );
     }
 

@@ -277,18 +277,60 @@ impl Plan {
                 }
             }
         }
-        // Tasks a pipe joins start together: one cannot wait for another
-        // to finish first (it would be started with it, its need unmet).
+        self.levels()?;
+        self.groups_in_order().map(drop)
+    }
+
+    /// The pipe groups (tasks joined by pipes start together, as one) in
+    /// an order each needs only earlier ones': the graph the scheduler
+    /// runs, checked as it runs it. A task needing one of its own group
+    /// (it would start with it, its need unmet), or groups needing each
+    /// other round a circle, is an error.
+    fn groups_in_order(&self) -> Result<Vec<Vec<String>>, String> {
+        let group_of: BTreeMap<&str, Vec<String>> = self
+            .tasks
+            .keys()
+            .map(|name| (name.as_str(), self.group(name)))
+            .collect();
+        let mut needs: BTreeMap<&Vec<String>, BTreeSet<&Vec<String>>> = BTreeMap::new();
         for (name, task) in &self.tasks {
-            let group = self.group(name);
-            if let Some(need) = task.needs.iter().find(|need| group.contains(need)) {
-                return Err(format!(
-                    "task {name} needs {need}, but a pipe joins them: tasks joined by \
-                     pipes start together, so one cannot wait for the other"
-                ));
+            let group = &group_of[name.as_str()];
+            let entry = needs.entry(group).or_default();
+            for need in &task.needs {
+                if group.contains(need) {
+                    return Err(format!(
+                        "task {name} needs {need}, but a pipe joins them: tasks joined by \
+                         pipes start together, so one cannot wait for the other"
+                    ));
+                }
+                entry.insert(&group_of[need.as_str()]);
             }
         }
-        self.levels().map(drop)
+        let mut done: BTreeSet<&Vec<String>> = BTreeSet::new();
+        let mut order = Vec::new();
+        while done.len() < needs.len() {
+            let next: Vec<&Vec<String>> = needs
+                .iter()
+                .filter(|(group, wants)| !done.contains(*group) && wants.is_subset(&done))
+                .map(|(group, _)| *group)
+                .collect();
+            if next.is_empty() {
+                let stuck: Vec<String> = needs
+                    .keys()
+                    .filter(|group| !done.contains(*group))
+                    .map(|group| group.join("+"))
+                    .collect();
+                return Err(format!(
+                    "a cycle among tasks and the pipes joining them: {}",
+                    stuck.join(", ")
+                ));
+            }
+            for group in next {
+                done.insert(group);
+                order.push(group.clone());
+            }
+        }
+        Ok(order)
     }
 
     /// Whether task `name`'s stdout and stderr are streams apart: it says
@@ -392,8 +434,13 @@ pub enum State {
         /// The runs it had.
         attempt: u32,
     },
-    /// Waiting for a person to approve it.
-    Approving,
+    /// Waiting for a person to approve it, asked in pane `pane`: the pane
+    /// is the task's, as a running task's is, so one look finds the task
+    /// of any pane (a key, a pane closed).
+    Approving {
+        /// Where it is asked.
+        pane: u32,
+    },
     /// It succeeded.
     Done,
     /// It failed, with this exit code (none: unknown, timed out, or
@@ -546,20 +593,56 @@ impl Scheduler {
             && !self.approved.contains(name)
     }
 
-    /// Task `name` is put to a person.
-    pub fn approving(&mut self, name: &str) {
-        self.states.insert(name.to_owned(), State::Approving);
+    /// Task `name`, waiting, is put to a person in pane `pane`. Every
+    /// change of a task's state goes from the states it may come from
+    /// only: one from any other is refused (false), never made.
+    pub fn approving(&mut self, name: &str, pane: u32) -> bool {
+        self.change(
+            name,
+            |state| *state == State::Waiting,
+            State::Approving { pane },
+        )
     }
 
-    /// A person approved task `name`: it waits for its turn again.
-    pub fn approved(&mut self, name: &str) {
-        self.approved.insert(name.to_owned());
-        self.states.insert(name.to_owned(), State::Waiting);
+    /// The task asked about in pane `pane`, if any.
+    #[must_use]
+    pub fn asked_in(&self, pane: u32) -> Option<String> {
+        self.states.iter().find_map(|(name, state)| {
+            matches!(state, State::Approving { pane: at } if *at == pane).then(|| name.clone())
+        })
     }
 
-    /// A person refused task `name`: it fails, its dependents skipped.
-    pub fn refused(&mut self, name: &str) -> Vec<String> {
-        self.fail(name, None)
+    /// A person approved task `name`: it waits for its turn again. An
+    /// answer to a task no longer asked about (failed since, say) is
+    /// refused.
+    pub fn approved(&mut self, name: &str) -> bool {
+        let changed = self.change(
+            name,
+            |state| matches!(state, State::Approving { .. }),
+            State::Waiting,
+        );
+        if changed {
+            self.approved.insert(name.to_owned());
+        }
+        changed
+    }
+
+    /// A person refused task `name` (or closed where it was asked): it
+    /// fails, its dependents skipped. None when it was not being asked.
+    pub fn refused(&mut self, name: &str) -> Option<Vec<String>> {
+        matches!(self.states.get(name), Some(State::Approving { .. }))
+            .then(|| self.fail(name, None))
+    }
+
+    /// Task `name` becomes `to`, if its state now is one `from` allows.
+    fn change(&mut self, name: &str, from: impl Fn(&State) -> bool, to: State) -> bool {
+        match self.states.get_mut(name) {
+            Some(state) if from(state) => {
+                *state = to;
+                true
+            }
+            _ => false,
+        }
     }
 
     /// Task `name` could not start (its folder, its node, a pane the
@@ -620,7 +703,7 @@ impl Scheduler {
         for dependent in self.plan.dependents(name) {
             if matches!(
                 self.states.get(&dependent),
-                Some(State::Waiting | State::Approving)
+                Some(State::Waiting | State::Approving { .. })
             ) {
                 self.states.insert(dependent.clone(), State::Skipped);
                 skipped.push(dependent);
@@ -635,7 +718,10 @@ impl Scheduler {
     /// Whether the plan is over: nothing runs, and nothing more will
     /// start. What never started is then skipped.
     pub fn over(&mut self) -> bool {
-        let approving = self.states.values().any(|state| *state == State::Approving);
+        let approving = self
+            .states
+            .values()
+            .any(|state| matches!(state, State::Approving { .. }));
         if self.running() > 0 || approving || !self.ready().is_empty() {
             return false;
         }
@@ -904,12 +990,12 @@ mod tests {
         run.ended(2, Some(0));
         assert_eq!(run.ready().concat(), ["report"]);
         assert!(run.needs_approval("report"));
-        run.approving("report");
+        assert!(run.approving("report", 9));
         assert!(
             run.ready().concat().is_empty() && !run.over(),
             "a person is asked"
         );
-        run.approved("report");
+        assert!(run.approved("report"));
         assert!(!run.needs_approval("report"));
         assert_eq!(run.ready().concat(), ["report"]);
     }
@@ -921,8 +1007,12 @@ mod tests {
             panic!("the plan reads");
         };
         let mut run = Scheduler::new(plan);
-        run.approving("deploy");
-        assert_eq!(run.refused("deploy"), ["after"]);
+        assert!(run.approving("deploy", 9));
+        assert_eq!(run.asked_in(9).as_deref(), Some("deploy"));
+        assert_eq!(run.refused("deploy"), Some(vec!["after".to_owned()]));
+        // A late answer to a task no longer asked about changes nothing.
+        assert!(!run.approved("deploy"));
+        assert_eq!(run.refused("deploy"), None);
         assert!(run.over());
         assert_eq!(run.states()["deploy"], State::Failed(None));
     }
@@ -941,6 +1031,18 @@ mod tests {
         assert!(refused("from = \"z.output\"\nto = \"-\"").contains("no task z"));
         assert!(refused("from = \"-\"\nto = \"b.input\"").contains("reads a task's stream"));
         assert!(refused("from = \"aoutput\"\nto = \"-\"").contains("TASK.STREAM"));
+        // A cycle only through a pipe group: a needs b, c needs a, and a
+        // pipe joins b and c (so b starts with c, which waits for a).
+        assert!(
+            Plan::load(
+                "[task.a]\nrun = \"x\"\nneeds = [\"b\"]\n[task.b]\nrun = \"y\"\n\
+                 [task.c]\nrun = \"z\"\nneeds = [\"a\"]\n\
+                 [[pipe]]\nfrom = \"b.output\"\nto = \"c.input\"\n"
+            )
+            .err()
+            .unwrap_or_default()
+            .contains("a cycle among tasks and the pipes")
+        );
         // A need on a task a pipe joins it to: they start together.
         assert!(
             Plan::load(

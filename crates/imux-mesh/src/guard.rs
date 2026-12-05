@@ -70,6 +70,14 @@ impl Bucket {
         }
     }
 
+    /// Carries over what `old` has spent (its tokens, when it last
+    /// counted), held to this bucket's own burst: a reload changes the
+    /// allowance, not what was used of it.
+    fn spent(&mut self, old: &Self) {
+        self.tokens = old.tokens.min(self.burst);
+        self.at_ms = old.at_ms;
+    }
+
     fn take(&mut self, now_ms: u64) -> bool {
         self.take_n(1.0, now_ms)
     }
@@ -96,7 +104,7 @@ struct Allowed {
     role: Option<Role>,
     bucket: Bucket,
     sessions: Option<Vec<String>>,
-    open: Option<Vec<String>>,
+    open: Option<Vec<Allowance>>,
     typing: Bucket,
     /// The panes it opened.
     opened: HashSet<u64>,
@@ -142,7 +150,11 @@ impl Guard {
                         role: peer.role,
                         bucket: Bucket::new(peer.rate, peer.burst),
                         sessions: peer.sessions.clone(),
-                        open: peer.open.clone(),
+                        open: peer.open.as_ref().map(|open| {
+                            open.iter()
+                                .filter_map(|line| Allowance::parse(line).ok())
+                                .collect()
+                        }),
                         typing: Bucket::new(peer.typing, peer.typing * 16.0),
                         opened: HashSet::new(),
                         until: peer.until,
@@ -164,8 +176,9 @@ impl Guard {
         for (id, allowed) in &mut fresh.peers {
             if let Some(known) = self.peers.remove(id) {
                 allowed.opened = known.opened;
-                allowed.bucket = known.bucket;
-                allowed.typing = known.typing;
+                // What it spent is kept; its allowance is the new config's.
+                allowed.bucket.spent(&known.bucket);
+                allowed.typing.spent(&known.typing);
             }
         }
         self.peers = fresh.peers;
@@ -267,19 +280,75 @@ impl Guard {
     }
 }
 
+/// A command line a narrowed operator may open a pane with: its words
+/// exactly as written (a program by name, not a path ending in it), and
+/// any further arguments only when the line ends in `*`. A program's
+/// arguments can make it run anything (`git -c core.pager=…`, `make
+/// -f`), so allowing them is said, never implied.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Allowance {
+    words: Vec<String>,
+    more: bool,
+}
+
+impl Allowance {
+    /// `line`'s words (split on whitespace), a last `*` allowing more.
+    pub fn parse(line: &str) -> Result<Self, String> {
+        let mut words: Vec<String> = line.split_whitespace().map(str::to_owned).collect();
+        let more = words.last().is_some_and(|word| word == "*");
+        if more {
+            words.pop();
+        }
+        if words.is_empty() || words.iter().any(|word| word == "*") {
+            return Err(format!(
+                "{line:?}: a command line, its program first, `*` only last"
+            ));
+        }
+        Ok(Self { words, more })
+    }
+
+    fn allows(&self, command: &[Value]) -> bool {
+        let given: Option<Vec<&str>> = command.iter().map(Value::as_str).collect();
+        given.is_some_and(|given| {
+            given.len() >= self.words.len()
+                && (self.more || given.len() == self.words.len())
+                && self.words.iter().zip(&given).all(|(word, arg)| word == arg)
+        })
+    }
+}
+
+impl std::fmt::Display for Allowance {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.words.join(" "))?;
+        if self.more {
+            f.write_str(" *")?;
+        }
+        Ok(())
+    }
+}
+
+/// The parameters a narrowed operator may give `pane.open` and
+/// `pane.popup`: any other (`cwd`, `env`, `gate`, one added later) is
+/// refused, so a new way to change what runs is closed until allowed.
+const NARROWED_OPEN: &[&str] = &["command", "kind", "hold", "name", "split", "beside", "size"];
+
 /// What a narrowed operator (`open`) may do with `method`: open a pane
-/// with a program named, act on a pane it opened (as an operator), any
-/// other method as a viewer; refused with why.
+/// with a command line allowed, act on a pane it opened (as an
+/// operator), any other method as a viewer; refused with why.
 fn narrowed(
     method: &str,
     params: &Value,
-    open: &[String],
+    open: &[Allowance],
     opened: &HashSet<u64>,
 ) -> Result<Role, String> {
     match method {
         "pane.open" | "pane.popup" => {
-            if params.get("env").is_some_and(|env| !env.is_null()) {
-                return Err(format!("{method}: this peer may not set env"));
+            if let Some((name, _)) = params.as_object().and_then(|given| {
+                given.iter().find(|(name, value)| {
+                    !value.is_null() && !NARROWED_OPEN.contains(&name.as_str())
+                })
+            }) {
+                return Err(format!("{method}: this peer may not give {name}"));
             }
             if params
                 .get("kind")
@@ -288,14 +357,16 @@ fn narrowed(
             {
                 return Err(format!("{method}: this peer opens terminals only"));
             }
-            // The program as written, not a path ending in its name.
-            match params["command"][0].as_str() {
-                Some(program) if open.iter().any(|allowed| allowed == program) => {
+            match params["command"].as_array() {
+                Some(command) if open.iter().any(|allowed| allowed.allows(command)) => {
                     Ok(Role::Operator)
                 }
                 _ => Err(format!(
                     "{method}: this peer may open only {}",
-                    open.join(", ")
+                    open.iter()
+                        .map(ToString::to_string)
+                        .collect::<Vec<_>>()
+                        .join(", ")
                 )),
             }
         }
@@ -476,7 +547,7 @@ mod tests {
         let ci = Keypair::generate_ed25519().public().to_peer_id();
         let elsewhere = Keypair::generate_ed25519().public().to_peer_id();
         let config = Config::parse(&format!(
-            "[peer.ci]\nid = \"{ci}\"\nrole = \"operator\"\nopen = [\"make\", \"cargo\"]\ntyping = 10.0\n\
+            "[peer.ci]\nid = \"{ci}\"\nrole = \"operator\"\nopen = [\"make test\", \"cargo *\"]\ntyping = 10.0\n\
              [peer.other]\nid = \"{elsewhere}\"\nrole = \"operator\"\nsessions = [\"build\"]\n"
         ))
         .unwrap();
@@ -496,13 +567,30 @@ mod tests {
         )
         .unwrap();
         assert_eq!((open.role, open.typed), (Role::Operator, false));
+        // A line ending in `*` takes any arguments after its words.
+        assert!(
+            ask(
+                &mut guard,
+                &ci,
+                "pane.open",
+                json!({"command": ["cargo", "test", "-p", "x"], "name": "t", "hold": true}),
+            )
+            .is_ok()
+        );
         for refused in [
             json!({}),
+            // A line without `*` is the whole command: nothing less, no more.
+            json!({"command": ["make"]}),
+            json!({"command": ["make", "test", "-f", "/tmp/x.mk"]}),
+            json!({"command": ["make", "-f", "/tmp/x.mk"]}),
+            // Only the parameters allowed: none that changes what runs.
+            json!({"command": ["make", "test"], "cwd": "/tmp/x"}),
+            json!({"command": ["make", "test"], "gate": true}),
             json!({"command": ["sh", "-c", "make"]}),
             json!({"command": ["/tmp/x/make"]}),
             json!({"command": "make"}),
-            json!({"command": ["make"], "env": {"LD_PRELOAD": "/tmp/x.so"}}),
-            json!({"command": ["make"], "kind": "feed"}),
+            json!({"command": ["make", "test"], "env": {"LD_PRELOAD": "/tmp/x.so"}}),
+            json!({"command": ["make", "test"], "kind": "feed"}),
         ] {
             assert!(
                 ask(&mut guard, &ci, "pane.open", refused.clone()).is_err(),
@@ -627,5 +715,53 @@ mod tests {
             check(&mut guard, &operator, &request(2, NOW), NOW).unwrap_err(),
             "not allowed"
         );
+    }
+
+    #[test]
+    fn a_reload_keeps_what_was_spent_and_takes_the_new_allowance() {
+        let (mut guard, viewer, _) = guard();
+        // Its burst of 3 spent.
+        for n in 0..3 {
+            check(&mut guard, &viewer, &request(n, NOW), NOW).unwrap();
+        }
+        assert!(check(&mut guard, &viewer, &request(3, NOW), NOW).is_err());
+        // A reload does not refill it...
+        let config = Config::parse(&format!(
+            "[peer.dash]\nid = \"{viewer}\"\nrate = 100.0\nburst = 50.0\n"
+        ))
+        .unwrap();
+        guard.reload(&config);
+        assert!(check(&mut guard, &viewer, &request(4, NOW), NOW).is_err());
+        // ...but it refills at the new rate (100 a second: 10 in 100 ms).
+        let later = NOW + 100;
+        let through = (10..40u8)
+            .filter(|&n| check(&mut guard, &viewer, &request(n, later), later).is_ok())
+            .count();
+        assert_eq!(through, 10);
+        // A lower burst holds what was saved to it at once.
+        let config = Config::parse(&format!(
+            "[peer.dash]\nid = \"{viewer}\"\nrate = 1.0\nburst = 1.0\n"
+        ))
+        .unwrap();
+        let much_later = NOW + 60_000;
+        guard.reload(&config);
+        let through = (50..60u8)
+            .filter(|&n| check(&mut guard, &viewer, &request(n, much_later), much_later).is_ok())
+            .count();
+        assert_eq!(through, 1);
+    }
+
+    #[test]
+    fn an_allowance_is_a_command_line_and_star_only_last() {
+        assert!(Allowance::parse("make test").is_ok());
+        assert!(Allowance::parse("cargo *").is_ok());
+        for bad in ["", "  ", "*", "make * test"] {
+            assert!(Allowance::parse(bad).is_err(), "{bad:?}");
+        }
+        let id = Keypair::generate_ed25519().public().to_peer_id();
+        let config =
+            |open: &str| Config::parse(&format!("[peer.x]\nid = \"{id}\"\nopen = [{open}]\n"));
+        assert!(config("\"make *\"").is_ok());
+        assert!(config("\"*\"").unwrap_err().contains("open"));
     }
 }
