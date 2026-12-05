@@ -1,9 +1,47 @@
 //! A child program and everything it starts, stopped together: it runs
 //! in a process group of its own (on Unix), stopped whole by a signal to
 //! the group, the error of a stop that failed given, not dropped.
+//!
+//! And this program's own path, found one way: a server runs for days,
+//! its binary replaced under it (a rebuild, an upgrade), and asking the
+//! system then gives a path that is gone (`… (deleted)` on Linux).
 #![allow(clippy::disallowed_methods, reason = "the one door to process groups")]
 
+use std::path::PathBuf;
 use std::process::{Child, Command};
+use std::sync::OnceLock;
+
+/// This program's path, as it was when first asked: ask at startup
+/// ([`program_path`] in `main`), before anything can replace it.
+static PROGRAM: OnceLock<Result<PathBuf, String>> = OnceLock::new();
+
+/// This program's path, found once and kept: for a path handed to
+/// another process (a pane's command), which cannot run this process's
+/// own `/proc/self/exe`. Call it first thing in `main`.
+pub fn program_path() -> Result<PathBuf, String> {
+    PROGRAM
+        .get_or_init(|| {
+            let path =
+                std::env::current_exe().map_err(|err| format!("this program's path: {err}"))?;
+            // Asked too late, its file replaced: the path it was at.
+            let text = path.to_string_lossy();
+            Ok(text
+                .strip_suffix(" (deleted)")
+                .map_or_else(|| path.clone(), PathBuf::from))
+        })
+        .clone()
+}
+
+/// What a child of this process runs to run this program again (`imux
+/// task-wrap`, a detached server): on Linux `/proc/self/exe`, the very
+/// binary running even when its file was replaced or deleted since (a
+/// rebuild runs no different build's half); elsewhere [`program_path`].
+pub fn this_program() -> Result<PathBuf, String> {
+    if cfg!(target_os = "linux") && std::path::Path::new("/proc/self/exe").exists() {
+        return Ok(PathBuf::from("/proc/self/exe"));
+    }
+    program_path()
+}
 
 /// Makes `command` start its program in a process group of its own.
 pub fn own_group(command: &mut Command) {

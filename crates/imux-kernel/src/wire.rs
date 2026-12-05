@@ -29,17 +29,23 @@ pub fn read_from_kernel<R: BufRead>(input: &mut R) -> io::Result<Option<FromKern
 }
 
 fn read<R: BufRead, M: serde::de::DeserializeOwned>(input: &mut R) -> io::Result<Option<M>> {
-    let mut line = String::new();
+    let mut line = Vec::new();
     loop {
-        line.clear();
-        if input.read_line(&mut line)? == 0 {
-            return Ok(None);
-        }
-        // Blank lines are allowed between messages.
-        if !line.trim().is_empty() {
-            return serde_json::from_str(&line)
-                .map(Some)
-                .map_err(io::Error::other);
+        match crate::read::line(input, &mut line, crate::read::MOST_LINE)? {
+            None => return Ok(None),
+            Some(false) => {
+                return Err(io::Error::other(format!(
+                    "a message past {} bytes",
+                    crate::read::MOST_LINE
+                )));
+            }
+            // Blank lines are allowed between messages.
+            Some(true) if line.trim_ascii().is_empty() => {}
+            Some(true) => {
+                return serde_json::from_slice(&line)
+                    .map(Some)
+                    .map_err(io::Error::other);
+            }
         }
     }
 }

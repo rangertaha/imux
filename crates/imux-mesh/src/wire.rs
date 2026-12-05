@@ -4,7 +4,10 @@
 
 use std::io;
 
-use futures::{AsyncRead, AsyncReadExt as _, AsyncWrite, AsyncWriteExt as _};
+use futures::{
+    AsyncBufRead, AsyncBufReadExt as _, AsyncRead, AsyncReadExt as _, AsyncWrite,
+    AsyncWriteExt as _,
+};
 use libp2p::StreamProtocol;
 
 /// The protocol a call is made over.
@@ -32,6 +35,24 @@ pub const CHANNEL: StreamProtocol = StreamProtocol::new("/imux/mesh/channel/1");
 
 /// The longest line a channel takes from a peer.
 pub const MOST_LINE: usize = 1 << 20;
+
+/// The next line from a peer into `line` (cleared first), its `\n` kept:
+/// none at the end; an error for one past [`MOST_LINE`], never all the
+/// memory the peer likes. Every line read from a peer is read here.
+pub async fn line<R: AsyncBufRead + Unpin>(
+    reader: &mut R,
+    line: &mut Vec<u8>,
+) -> io::Result<Option<()>> {
+    line.clear();
+    let most = u64::try_from(MOST_LINE).unwrap_or(u64::MAX);
+    if reader.take(most).read_until(b'\n', line).await? == 0 {
+        return Ok(None);
+    }
+    if line.last() != Some(&b'\n') && line.len() >= MOST_LINE {
+        return Err(io::Error::other(format!("a line past {MOST_LINE} bytes")));
+    }
+    Ok(Some(()))
+}
 
 /// The protocol stream `kind` is opened over: none for no such kind.
 #[must_use]

@@ -999,7 +999,7 @@ fn command_for(spawn: &Spawn) -> Result<CommandBuilder, String> {
         // Through imux's own wrapper: it splits the streams, waits
         // at the gate, then runs the program.
         (true, _) => {
-            let exe = std::env::current_exe().map_err(|err| format!("imux's own path: {err}"))?;
+            let exe = imux_kernel::process::this_program()?;
             let mut command = CommandBuilder::new(exe);
             command.arg("task-wrap");
             if spawn.split {

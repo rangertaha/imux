@@ -389,6 +389,13 @@ pub enum State {
         /// Which run this is.
         attempt: u32,
     },
+    /// Failed its `attempt`th run, waiting to be started again: by the
+    /// same way as any task ready (its pipes connected again), never
+    /// started on the side.
+    Retrying {
+        /// The runs it had.
+        attempt: u32,
+    },
     /// Waiting for a person to approve it.
     Approving,
     /// It succeeded.
@@ -492,6 +499,13 @@ impl Scheduler {
                 ready.push((waiting_on, group));
             }
         }
+        // A task to try again starts alone, the rest of its group
+        // running still: what it needs ran already.
+        for (name, state) in &self.states {
+            if matches!(state, State::Retrying { .. }) {
+                ready.push((usize::MAX, vec![name.clone()]));
+            }
+        }
         ready.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
         let idle = self.running() == 0;
         let mut out = Vec::new();
@@ -535,7 +549,7 @@ impl Scheduler {
     /// Task `name` started in pane `pane`.
     pub fn started(&mut self, name: &str, pane: u32) {
         let attempt = match self.states.get(name) {
-            Some(State::Running { attempt, .. }) => attempt + 1,
+            Some(State::Retrying { attempt }) => attempt + 1,
             _ => 1,
         };
         self.states
@@ -562,9 +576,9 @@ impl Scheduler {
             return Some((name, Ended::Done));
         }
         if attempt <= self.plan.tasks[&name].retry && !self.stopped {
-            // Waiting again, its attempts counted by the next start.
+            // Ready again, its attempts counted by the next start.
             self.states
-                .insert(name.clone(), State::Running { pane: 0, attempt });
+                .insert(name.clone(), State::Retrying { attempt });
             return Some((name, Ended::Retry(attempt + 1)));
         }
         let skipped = self.fail(&name, code);
@@ -713,6 +727,9 @@ mod tests {
             run.ended(2, Some(1)),
             Some(("build".to_owned(), Ended::Retry(2)))
         );
+        // Ready again by the one way tasks start, no pane of its own yet.
+        assert_eq!(run.states()["build"], State::Retrying { attempt: 1 });
+        assert_eq!(run.ready(), ["build"]);
         run.started("build", 4);
         assert_eq!(
             run.states()["build"],

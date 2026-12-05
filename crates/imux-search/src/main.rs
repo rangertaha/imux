@@ -505,14 +505,14 @@ impl Search {
 
     /// Answers a call to one of its methods.
     fn call(&mut self, method: &str, params: &Value, _role: Role) -> Result<Value, String> {
-        let limit = params["limit"]
-            .as_u64()
-            .and_then(|n| usize::try_from(n).ok())
-            .unwrap_or(10);
+        use imux_kernel::params::{count, text};
+        let limit = count(params, "limit")?
+            .map_or(Ok(10), usize::try_from)
+            .map_err(|_| "\"limit\": too many".to_owned())?;
         match method {
             "search.semantic" => {
                 let pane = imux_kernel::params::pane(params.get("pane"))?;
-                self.search(params["text"].as_str().unwrap_or_default(), limit, pane)
+                self.search(&text(params, "text")?.unwrap_or_default(), limit, pane)
             }
             "search.status" => Ok(json!({
                 "model": match self.embedder {
@@ -523,8 +523,8 @@ impl Search {
                 "chunks": self.panes.values().map(|pane| pane.chunks.len()).sum::<usize>(),
             })),
             "command.like" => {
-                let text = params["args"].as_str().unwrap_or_default();
-                let hits = self.search(text, 5, None)?;
+                let text = text(params, "args")?.unwrap_or_default();
+                let hits = self.search(&text, 5, None)?;
                 let said: Vec<String> = hits
                     .as_array()
                     .into_iter()

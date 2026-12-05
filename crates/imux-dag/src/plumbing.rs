@@ -6,7 +6,7 @@
 //! is sent Ctrl+D, and the writer closed.
 
 use std::collections::HashMap;
-use std::io::{BufRead, BufReader, Read, Write};
+use std::io::{BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -212,10 +212,11 @@ fn copy(from: impl Read, to: &Target, filter: Option<&str>) {
         let mut lines = BufReader::new(from);
         let mut line = Vec::new();
         loop {
-            line.clear();
-            match lines.read_until(b'\n', &mut line) {
-                Ok(0) | Err(_) => break,
-                Ok(_) => {
+            // A line past its most is matched in pieces: never all of
+            // a line with no end held.
+            match imux_kernel::read::line(&mut lines, &mut line, imux_kernel::read::MOST_LINE) {
+                Ok(None) | Err(_) => break,
+                Ok(Some(_)) => {
                     let text = String::from_utf8_lossy(&line);
                     if text.contains(filter) && !to.write(&line) {
                         break;

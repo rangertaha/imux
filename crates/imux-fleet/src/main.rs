@@ -154,7 +154,8 @@ impl Extension {
 
     /// Answers call `method` with `params`.
     fn call(&mut self, method: &str, params: &Value) -> Result<Value, String> {
-        let text = |key: &str| params[key].as_str().unwrap_or_default().to_owned();
+        use imux_kernel::params::text as given;
+        let text = |key: &str| given(params, key).map(Option::unwrap_or_default);
         match method {
             "fleet.nodes" => Ok(Value::Array(
                 self.fleet
@@ -167,16 +168,16 @@ impl Extension {
                     .collect(),
             )),
             "fleet.open" => {
-                let node = text("node");
-                let command = params["command"].as_str();
-                let ssh = self.fleet.reach(&node, command, true)?;
+                let node = text("node")?;
+                let command = given(params, "command")?;
+                let ssh = self.fleet.reach(&node, command.as_deref(), true)?;
                 let pane = self.pane(&ssh, &node, false)?;
                 Ok(json!({ "node": node, "pane": pane }))
             }
             "fleet.attach" => {
-                let node = text("node");
-                let remote = match params["session"].as_str() {
-                    Some(session) => format!("imux attach -t {}", quote(session)),
+                let node = text("node")?;
+                let remote = match given(params, "session")? {
+                    Some(session) => format!("imux attach -t {}", quote(&session)),
                     None => "imux".to_owned(),
                 };
                 let ssh = self.fleet.reach(&node, Some(&remote), true)?;
@@ -184,11 +185,11 @@ impl Extension {
                 Ok(json!({ "node": node, "pane": pane }))
             }
             "fleet.run" => {
-                let nodes = params["nodes"].as_str().unwrap_or("all").to_owned();
-                self.run(&nodes, &text("command"))
+                let nodes = given(params, "nodes")?.unwrap_or_else(|| "all".to_owned());
+                self.run(&nodes, &text("command")?)
             }
             "fleet.result" => {
-                let name = text("run");
+                let name = text("run")?;
                 let run = self
                     .runs
                     .get(&name)
@@ -200,7 +201,7 @@ impl Extension {
                 self.fleet = fleet;
                 Ok(json!({ "nodes": self.fleet.nodes.len(), "said": said }))
             }
-            "command.fleet" => self.command(&text("args")),
+            "command.fleet" => self.command(&text("args")?),
             _ => Err(format!("no method {method}")),
         }
     }

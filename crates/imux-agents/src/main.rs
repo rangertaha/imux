@@ -10,6 +10,7 @@
     allow(clippy::disallowed_methods, reason = "tests write as they like")
 )]
 
+use imux_kernel::params;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
@@ -139,32 +140,23 @@ impl Agents {
     /// profile of the CLI named, claude by default.
     fn profile_of(&self, params: &Value) -> Result<(String, Profile), String> {
         // Named as asked; a command of its own, `command`; else claude.
-        let cli = params["cli"]
-            .as_str()
-            .unwrap_or(if params["command"].is_array() {
-                "command"
-            } else {
-                "claude"
-            })
-            .to_owned();
-        let profile = match params["command"].as_array() {
+        let command = params::words(params, "command")?;
+        let given = params
+            .get("command")
+            .is_some_and(|command| !command.is_null());
+        let cli = params::text(params, "cli")?
+            .unwrap_or_else(|| if given { "command" } else { "claude" }.to_owned());
+        let profile = if given {
             // A command of its own: run as given, `{prompt}` replaced, with
             // the text it shows when it waits for an answer, if given.
-            Some(words) => Profile {
-                command: words
-                    .iter()
-                    .filter_map(|word| word.as_str().map(str::to_owned))
-                    .collect(),
-                waiting: params["waiting"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .filter_map(|text| text.as_str().map(str::to_owned))
-                    .collect(),
-            },
-            None => self.settings.profile(&cli).ok_or_else(|| {
+            Profile {
+                command,
+                waiting: params::words(params, "waiting")?,
+            }
+        } else {
+            self.settings.profile(&cli).ok_or_else(|| {
                 format!("no agent CLI {cli}: claude, codex, aider, gemini, or a command")
-            })?,
+            })?
         };
         Ok((cli, profile))
     }
@@ -183,43 +175,41 @@ impl Agents {
                 self.settings.max_agents
             ));
         }
-        let prompt = params["prompt"].as_str().unwrap_or_default().to_owned();
+        let prompt = params::text(params, "prompt")?.unwrap_or_default();
         let (cli, profile) = self.profile_of(params)?;
         let mut run = command(&profile, &prompt);
-        run.extend(
-            params["args"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter_map(|arg| arg.as_str().map(str::to_owned)),
-        );
+        run.extend(params::words(params, "args")?);
         if run.is_empty() {
             return Err("nothing to run".to_owned());
         }
-        let named = params["name"].as_str();
-        if let Some(name) = named {
+        let named = params::text(params, "name")?;
+        if let Some(name) = &named {
             check_name(name)?;
         }
         self.next += 1;
-        let mut name = named.map_or_else(|| format!("{cli}-{}", self.next), str::to_owned);
+        let mut name = named
+            .clone()
+            .unwrap_or_else(|| format!("{cli}-{}", self.next));
         if self.known.contains_key(&name) {
             return Err(format!("there is an agent {name} already"));
         }
         // On another server: over ssh, from the fleet's inventory, in the
         // folder named there (no worktree: that is the server's).
-        let remote = params["node"].is_string();
-        if let Some(node) = params["node"].as_str() {
+        let node = params::text(params, "node")?;
+        let given_cwd = params::text(params, "cwd")?;
+        let remote = node.is_some();
+        if let Some(node) = &node {
             let fleet = imux_fleet::load_default()?;
-            run = fleet.remote(node, &run, params["cwd"].as_str())?;
+            run = fleet.remote(node, &run, given_cwd.as_deref())?;
         }
-        let cwd = params["cwd"].as_str().filter(|_| !remote).map_or_else(
+        let cwd = given_cwd.filter(|_| !remote).map_or_else(
             || std::env::current_dir().unwrap_or_default(),
             PathBuf::from,
         );
         // Asked for, a worktree that cannot be made is an error, not the
         // agent run in the person's own checkout; by the settings, only
         // where there is a repository.
-        let asked = params["worktree"].as_bool();
+        let asked = params::maybe(params, "worktree")?;
         let wanted = !remote
             && asked.unwrap_or(self.settings.worktrees)
             && (asked.is_some() || git(&cwd, &["rev-parse", "--show-toplevel"]).is_ok());
@@ -249,7 +239,7 @@ impl Agents {
             json!({
                 "command": run,
                 "cwd": dir.display().to_string(),
-                "name": format!("agent {name}{}", params["node"].as_str().map_or_else(String::new, |node| format!(" on {node}"))),
+                "name": format!("agent {name}{}", node.as_deref().map_or_else(String::new, |node| format!(" on {node}"))),
                 "hold": true,
                 "env": { "IMUX_AGENT": name },
             }),
@@ -331,7 +321,8 @@ impl Agents {
 
     /// The agent named in `params`.
     fn agent(&self, params: &Value) -> Result<(String, &Agent), String> {
-        let name = params["agent"].as_str().ok_or("which agent? (\"agent\")")?;
+        let name = params::text(params, "agent")?.ok_or("which agent? (\"agent\")")?;
+        let name = name.as_str();
         self.known
             .get(name)
             .map(|agent| (name.to_owned(), agent))
@@ -366,7 +357,7 @@ impl Agents {
             "agent.read" => {
                 let (_, agent) = self.agent(params)?;
                 let pane = agent.pane;
-                let scrollback = params["scrollback"].as_u64().unwrap_or(200);
+                let scrollback = params::count(params, "scrollback")?.unwrap_or(200);
                 self.session.call(
                     "pane.read",
                     json!({ "pane": pane, "scrollback": scrollback }),
@@ -382,8 +373,8 @@ impl Agents {
                     ));
                 }
                 let pane = agent.pane;
-                let mut text = params["text"].as_str().unwrap_or_default().to_owned();
-                if params["enter"].as_bool().unwrap_or(true) {
+                let mut text = params::text(params, "text")?.unwrap_or_default();
+                if params::flag_or(params, "enter", true)? {
                     text.push('\r');
                 }
                 self.session
@@ -420,7 +411,7 @@ impl Agents {
                 let pane = agent.pane;
                 let worktree = agent.worktree.clone();
                 let _ = self.session.call("pane.close", json!({ "pane": pane }));
-                if params["delete_worktree"].as_bool().unwrap_or(false)
+                if params::flag(params, "delete_worktree")?
                     && let Some((path, repo, _)) = &worktree
                 {
                     git(
@@ -435,7 +426,8 @@ impl Agents {
                 Ok(json!({ "agent": name }))
             }
             "command.agent" => {
-                let prompt = params["args"].as_str().unwrap_or_default();
+                let prompt = params::text(params, "args")?.unwrap_or_default();
+                let prompt = prompt.as_str();
                 if prompt.is_empty() {
                     return Ok(Value::from("agent PROMPT: starts a claude agent on PROMPT"));
                 }

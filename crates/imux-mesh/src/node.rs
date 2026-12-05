@@ -607,8 +607,10 @@ impl Node {
             .ca
             .as_ref()
             .and_then(|ca| ca.revocations.clone());
-        for text in [named, kept].into_iter().flatten() {
-            let _ = node.take_revocations(&text);
+        for (text, whose) in [(named, "the CA's"), (kept, "the one kept")] {
+            if let Some(text) = text {
+                node.take_revocations_told(&text, whose);
+            }
         }
         tokio::spawn(node.run(asked, incoming));
         Ok(Started {
@@ -1195,13 +1197,14 @@ impl Node {
                     .ca
                     .as_ref()
                     .ok_or("this node takes no certificates")?;
-                crate::cert::check_revocations(text, &ca.root, now_ms() / 1000)?;
-                return Ok(author);
+                // Checked once, here: what is taken below is this list.
+                let list = crate::cert::check_revocations(text, &ca.root, now_ms() / 1000)?;
+                return Ok((author, Some(list)));
             }
             if !peer.may_publish(&topic) {
                 return Err(format!("its author may not publish {topic} here"));
             }
-            Ok(author)
+            Ok((author, None))
         })();
         let entry = json!({
             "at_ms": now_ms(),
@@ -1221,12 +1224,12 @@ impl Node {
             .behaviour_mut()
             .events
             .report_message_validation_result(id, from, acceptance);
-        let Ok(author) = judged else {
+        let Ok((author, revocations)) = judged else {
             return;
         };
-        if topic == "revocations" {
+        if let Some(list) = revocations {
             let text = payload["data"].as_str().unwrap_or_default().to_owned();
-            let _ = self.take_revocations(&text);
+            self.take_checked_revocations(list, &text);
             return;
         }
         if topic == "revoke" {
@@ -1249,6 +1252,15 @@ impl Node {
     /// The CA's revocation list `text`: taken when it checks out and is
     /// newer than the one held (and kept); every admitted peer it
     /// revokes, by key or by any certificate of its chain, closed.
+    /// [`Self::take_revocations`] where nobody waits on the answer: a
+    /// list refused (its signature, its time) is told on stderr, never
+    /// dropped unseen, since a node holding no list lets revoked peers in.
+    fn take_revocations_told(&mut self, text: &str, whose: &str) {
+        if let Err(err) = self.take_revocations(text) {
+            eprintln!("imux-mesh: revocation list ({whose}) refused: {err}");
+        }
+    }
+
     fn take_revocations(&mut self, text: &str) -> Result<Value, String> {
         let ca = self
             .config
@@ -1256,8 +1268,14 @@ impl Node {
             .as_ref()
             .ok_or("this node takes no certificates")?;
         let list = crate::cert::check_revocations(text, &ca.root, now_ms() / 1000)?;
+        Ok(self.take_checked_revocations(list, text))
+    }
+
+    /// Revocation list `list`, checked already (its signature, its time),
+    /// read from `text`: taken when it is newer than the one held.
+    fn take_checked_revocations(&mut self, list: crate::cert::Revocations, text: &str) -> Value {
         if list.issued <= self.crl.issued {
-            return Ok(json!({ "taken": false, "why": "not newer than the list held" }));
+            return json!({ "taken": false, "why": "not newer than the list held" });
         }
         self.crl = list;
         if let Some(dir) = &self.here.state {
@@ -1300,11 +1318,11 @@ impl Node {
             }));
         }
         self.guard.reload(&self.config);
-        Ok(json!({
+        json!({
             "taken": true,
             "issued": self.crl.issued,
             "closed": gone.iter().map(|(name, _)| name.clone()).collect::<Vec<_>>(),
-        }))
+        })
     }
 
     /// Revokes `peer` here: never allowed again (kept in `revoked`),
@@ -1527,15 +1545,12 @@ impl Node {
     /// `publish` lets it.
     fn channel_asked(&mut self, peer: PeerId, request: &Request, stream: libp2p::Stream) {
         let params: Value = serde_json::from_str(&request.params).unwrap_or(Value::Null);
-        let topics: Vec<String> = params["topics"]
-            .as_array()
-            .map(|topics| {
-                topics
-                    .iter()
-                    .filter_map(|topic| topic.as_str().map(str::to_owned))
-                    .collect()
-            })
-            .unwrap_or_default();
+        // A topic that is not text is refused below with the rest: none
+        // dropped from the list unseen.
+        let (topics, wrong) = match imux_kernel::params::words(&params, "topics") {
+            Ok(topics) => (topics, None),
+            Err(err) => (Vec::new(), Some(err)),
+        };
         let mut entry = json!({
             "at_ms": now_ms(),
             "peer": self.guard.name(&peer).unwrap_or("?"),
@@ -1545,6 +1560,8 @@ impl Node {
         });
         let checked = if request.method != "channel" {
             Err(format!("{}: not a channel", request.method))
+        } else if let Some(wrong) = wrong {
+            Err(wrong)
         } else if topics.is_empty()
             || topics.len() > MOST_TOPICS
             || topics
@@ -1694,6 +1711,13 @@ pub fn channel_child(
         .map_err(|err| format!("{}: {err}", imux.display()))
 }
 
+/// A channel line's topic, borrowed from the line where it can be.
+#[derive(serde::Deserialize)]
+struct Topic<'a> {
+    #[serde(borrow)]
+    topic: std::borrow::Cow<'a, str>,
+}
+
 /// Bridges a channel's `stream` and `child` (`imux channel`) until either
 /// ends: what the session publishes goes to the peer as it is; each line
 /// the peer sends is published only when its topic is one of `publish`
@@ -1707,7 +1731,7 @@ pub async fn bridge(
     stream: libp2p::Stream,
     publish: &[String],
 ) -> Result<(), String> {
-    use futures::{AsyncBufReadExt as _, AsyncReadExt as _, AsyncWriteExt as _};
+    use futures::{AsyncReadExt as _, AsyncWriteExt as _};
     use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
     let (reader, mut writer) = stream.split();
     let mut to = child.stdin.take().ok_or("no way into the channel")?;
@@ -1716,22 +1740,17 @@ pub async fn bridge(
         let mut reader = futures::io::BufReader::new(reader);
         let mut line = Vec::new();
         loop {
-            line.clear();
-            let most = u64::try_from(wire::MOST_LINE).unwrap_or(u64::MAX);
-            let read = (&mut reader)
-                .take(most)
-                .read_until(b'\n', &mut line)
+            if wire::line(&mut reader, &mut line)
                 .await
-                .map_err(|err| err.to_string())?;
-            if read == 0 {
+                .map_err(|err| err.to_string())?
+                .is_none()
+            {
                 return Ok::<(), String>(());
             }
-            if line.last() != Some(&b'\n') {
-                return Err(format!("a line past {} bytes", wire::MOST_LINE));
-            }
-            let topic = serde_json::from_slice::<Value>(&line)
+            // Only its topic read: no tree built of a line up to a MiB.
+            let topic = serde_json::from_slice::<Topic<'_>>(&line)
                 .ok()
-                .and_then(|message| message["topic"].as_str().map(str::to_owned));
+                .map(|message| message.topic.into_owned());
             // Not its to publish here: dropped, the channel kept.
             if topic.is_some_and(|topic| {
                 publish

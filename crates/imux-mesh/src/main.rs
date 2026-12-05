@@ -283,7 +283,9 @@ impl Extension {
                 }
             }
             tree::Action::Watch(node, pane) => {
-                let me = std::env::current_exe().map_err(|err| err.to_string())?;
+                // Handed to the session to run: a path, not this
+                // process's /proc/self/exe.
+                let me = imux_kernel::process::program_path()?;
                 self.session.call(
                     "pane.open",
                     json!({
@@ -754,6 +756,8 @@ fn run_there(cli: &Cli) -> Result<i32, String> {
 }
 
 fn main() -> ExitCode {
+    // Found now, before a rebuild can replace the binary.
+    let _ = imux_kernel::process::program_path();
     let cli = Cli::parse();
     if matches!(cli.command, Some(Command::Run { .. })) {
         return match run_there(&cli) {

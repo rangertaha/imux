@@ -5,7 +5,7 @@
 use std::path::Path;
 use std::time::Duration;
 
-use futures::{AsyncBufReadExt as _, AsyncReadExt as _, AsyncWriteExt as _};
+use futures::{AsyncReadExt as _, AsyncWriteExt as _};
 use imux_mesh::{Ask, Audit, Config, Here, Node};
 use libp2p::identity::Keypair;
 use serde_json::{Value, json};
@@ -258,7 +258,9 @@ pub(crate) fn run(
 async fn drive(asks: &mpsc::Sender<Ask>, node: &str, pane: u64, tty: bool) -> Result<i32, String> {
     let mut output = open(asks, node, "output", Some(pane)).await?;
     let events = open(asks, node, "events", Some(pane)).await?;
-    // Both read there before the program starts.
+    // Both read there before the program starts: if they never are, an
+    // error, not the gate opened on output nobody reads.
+    let mut attached = false;
     for _ in 0..100 {
         let streams = call(asks, node, "pane.streams", json!({ "pane": pane })).await?;
         let reading = |name: &str| {
@@ -269,9 +271,16 @@ async fn drive(asks: &mpsc::Sender<Ask>, node: &str, pane: u64, tty: bool) -> Re
             })
         };
         if reading("output") && reading("events") {
+            attached = true;
             break;
         }
         tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    if !attached {
+        let _ = call(asks, node, "pane.close", json!({ "pane": pane })).await;
+        return Err(format!(
+            "{node}: pane {pane}'s output was not read in time: not started"
+        ));
     }
     let mut gate = open(asks, node, "gate", Some(pane)).await?;
     gate.write_all(b"go").await.map_err(|err| err.to_string())?;
@@ -287,9 +296,10 @@ async fn drive(asks: &mpsc::Sender<Ask>, node: &str, pane: u64, tty: bool) -> Re
     let (exited, code) = oneshot::channel();
     let (asks, node) = (asks.clone(), node.to_owned());
     tokio::spawn(async move {
-        let mut lines = futures::io::BufReader::new(events).lines();
-        while let Some(Ok(line)) = futures::StreamExt::next(&mut lines).await {
-            let event: Value = serde_json::from_str(&line).unwrap_or(Value::Null);
+        let mut events = futures::io::BufReader::new(events);
+        let mut line = Vec::new();
+        while let Ok(Some(())) = imux_mesh::wire::line(&mut events, &mut line).await {
+            let event: Value = serde_json::from_slice(&line).unwrap_or(Value::Null);
             if event["event"] == "exit" {
                 let _ = exited.send(event["code"].as_i64().unwrap_or(1));
                 tokio::time::sleep(Duration::from_millis(200)).await;

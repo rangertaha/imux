@@ -3,7 +3,7 @@
 //! never taken for the end, and the error that did end it is given, not
 //! dropped. Clippy refuses `Read::read` outside this module.
 
-use std::io::{self, Read};
+use std::io::{self, BufRead, Read};
 use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -28,6 +28,45 @@ pub fn each_chunk<R: Read + ?Sized>(
             }
             Err(err) if err.kind() == io::ErrorKind::Interrupted => {}
             Err(err) => return Err(err),
+        }
+    }
+}
+
+/// The most a line of the kernel's wire may be (a message, a JSON object
+/// a line): one longer is an error, not memory spent.
+pub const MOST_LINE: usize = 16 << 20;
+
+/// The next line of `input` into `line` (cleared first), its `\n` kept:
+/// none at the end with nothing read; `Some(true)` for a line ended (by
+/// `\n` or the end), `Some(false)` for one cut at `most` bytes, its rest
+/// the next line's. An interruption is read again.
+pub fn line<R: BufRead + ?Sized>(
+    input: &mut R,
+    line: &mut Vec<u8>,
+    most: usize,
+) -> io::Result<Option<bool>> {
+    line.clear();
+    loop {
+        let buf = match input.fill_buf() {
+            Ok(buf) => buf,
+            Err(err) if err.kind() == io::ErrorKind::Interrupted => continue,
+            Err(err) => return Err(err),
+        };
+        if buf.is_empty() {
+            return Ok((!line.is_empty()).then_some(true));
+        }
+        let room = most.saturating_sub(line.len());
+        let (take, ended) = match buf.iter().take(room).position(|&b| b == b'\n') {
+            Some(at) => (at + 1, true),
+            None => (buf.len().min(room), false),
+        };
+        line.extend_from_slice(&buf[..take]);
+        input.consume(take);
+        if ended {
+            return Ok(Some(true));
+        }
+        if line.len() >= most {
+            return Ok(Some(false));
         }
     }
 }
@@ -94,6 +133,24 @@ impl Drained {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_line_is_had_whole_or_cut_at_its_most() {
+        let mut input = io::BufReader::with_capacity(3, &b"ab\nlonger\nend"[..]);
+        let mut line = Vec::new();
+        assert_eq!(super::line(&mut input, &mut line, 4).ok(), Some(Some(true)));
+        assert_eq!(line, b"ab\n");
+        assert_eq!(
+            super::line(&mut input, &mut line, 4).ok(),
+            Some(Some(false))
+        );
+        assert_eq!(line, b"long");
+        assert_eq!(super::line(&mut input, &mut line, 4).ok(), Some(Some(true)));
+        assert_eq!(line, b"er\n");
+        assert_eq!(super::line(&mut input, &mut line, 4).ok(), Some(Some(true)));
+        assert_eq!(line, b"end");
+        assert_eq!(super::line(&mut input, &mut line, 4).ok(), Some(None));
+    }
 
     /// A reader that is interrupted before each chunk it gives.
     struct Interrupted<'a> {

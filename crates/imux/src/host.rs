@@ -16,7 +16,7 @@ use crate::proto::Control;
 
 /// How many messages a service in another process may fall behind
 /// before it is let go: it never slows the session.
-pub(crate) const BACKLOG: usize = 1024;
+pub(crate) use imux_kernel::BACKLOG;
 
 /// A service in another process: its messages go to the thread writing
 /// its connection.
@@ -103,64 +103,45 @@ pub(crate) use imux_kernel::params::pane as pane_number;
 /// The host's method `method` as the control request it comes to, with
 /// `params`: none for a method the host does not have.
 pub(crate) fn control_of(method: &str, params: &Value) -> Result<Control, String> {
+    use imux_kernel::params;
     let pane = || pane_number(params.get("pane"));
-    let text = |key: &str| params[key].as_str().map(str::to_owned);
-    let words = |key: &str| -> Vec<String> {
-        params[key]
-            .as_array()
-            .map(|words| {
-                words
-                    .iter()
-                    .filter_map(|word| word.as_str().map(str::to_owned))
-                    .collect()
-            })
-            .unwrap_or_default()
-    };
-    let needs =
-        |what: Option<String>, key: &str| what.ok_or_else(|| format!("{method} needs \"{key}\""));
+    let text = |key: &str| params::text(params, key);
+    let words = |key: &str| params::words(params, key);
+    let flag = |key: &str| params::flag(params, key);
+    let needs = |key: &str| text(key)?.ok_or_else(|| format!("{method} needs \"{key}\""));
     let needs_pane = || pane()?.ok_or_else(|| format!("{method} needs \"pane\""));
     Ok(match method {
         "pane.list" => Control::Panes,
         "pane.read" => Control::Read {
             pane: pane()?,
-            scrollback: params["scrollback"]
-                .as_u64()
-                .and_then(|n| usize::try_from(n).ok())
-                .unwrap_or(0),
+            scrollback: params::count(params, "scrollback")?.map_or(Ok(0), |n| {
+                usize::try_from(n).map_err(|_| "\"scrollback\": too many".to_owned())
+            })?,
         },
         "pane.type" => Control::Type {
             pane: pane()?,
-            text: needs(text("text"), "text")?,
+            text: needs("text")?,
         },
         "pane.keys" => Control::Keys {
             pane: pane()?,
-            keys: words("keys"),
+            keys: words("keys")?,
         },
         "pane.open" => Control::Open {
-            command: words("command"),
-            cwd: text("cwd"),
-            env: params["env"]
-                .as_object()
-                .map(|env| {
-                    env.iter()
-                        .filter_map(|(key, value)| {
-                            value.as_str().map(|value| (key.clone(), value.to_owned()))
-                        })
-                        .collect()
-                })
-                .unwrap_or_default(),
-            hold: params["hold"].as_bool().unwrap_or(false),
+            command: words("command")?,
+            cwd: text("cwd")?,
+            env: params::names(params, "env")?.into_iter().collect(),
+            hold: flag("hold")?,
             beside: pane_number(params.get("beside"))?,
-            name: text("name"),
-            split: params["split"].as_bool().unwrap_or(false),
-            gate: params["gate"].as_bool().unwrap_or(false),
-            no_echo: params["no_echo"].as_bool().unwrap_or(false),
+            name: text("name")?,
+            split: flag("split")?,
+            gate: flag("gate")?,
+            no_echo: flag("no_echo")?,
             size: crate::term::size_of(params.get("size")),
-            kind: text("kind"),
+            kind: text("kind")?,
         },
         "pane.popup" => Control::Popup {
-            command: words("command"),
-            cwd: text("cwd"),
+            command: words("command")?,
+            cwd: text("cwd")?,
         },
         "pane.focus" => Control::Focus {
             pane: needs_pane()?,
@@ -170,11 +151,11 @@ pub(crate) fn control_of(method: &str, params: &Value) -> Result<Control, String
         },
         "pane.run" => Control::Pane {
             pane: pane()?,
-            line: needs(text("line"), "line")?,
+            line: needs("line")?,
         },
         "pane.streams" => Control::Streams { pane: pane()? },
-        "command.run" => Control::Command(needs(text("line"), "line")?),
-        "session.rename" => Control::Rename(needs(text("name"), "name")?),
+        "command.run" => Control::Command(needs("line")?),
+        "session.rename" => Control::Rename(needs("name")?),
         "session.reload" => Control::Reload,
         "kernel.services" => Control::Services,
         "session.metrics" => Control::Metrics,

@@ -126,17 +126,61 @@ impl Database {
             .ok_or_else(|| "the archive's count: no number".to_owned())
     }
 
-    /// A row of what pane `pane` wrote.
-    pub(crate) fn add_row(&self, pane: u32, title: &str, text: &str) -> Result<(), String> {
-        let seq = self.next_seq.load(std::sync::atomic::Ordering::Relaxed);
+    /// Rows of what pane `pane` wrote, `texts` in order: all written in
+    /// one transaction, one round trip, or none.
+    pub(crate) fn add_rows(&self, pane: u32, title: &str, texts: &[&str]) -> Result<(), String> {
+        if texts.is_empty() {
+            return Ok(());
+        }
+        let first = self.next_seq.load(std::sync::atomic::Ordering::Relaxed);
+        let rows: Vec<Value> = (first..)
+            .zip(texts)
+            .map(|(seq, text)| json!({ "seq": seq, "pane": pane, "title": title, "text": text }))
+            .collect();
         self.query(
-            "CREATE archive CONTENT { seq: $seq, pane: $pane, title: $title, text: $text, at: time::now() } RETURN NONE",
-            json!({ "seq": seq, "pane": pane, "title": title, "text": text }),
+            "BEGIN TRANSACTION;
+             FOR $row IN $rows {
+                 CREATE archive CONTENT { seq: $row.seq, pane: $row.pane, title: $row.title, text: $row.text, at: time::now() } RETURN NONE;
+             };
+             COMMIT TRANSACTION;",
+            json!({ "rows": rows }),
         )?;
-        // Taken only once written: a failed row leaves no gap.
-        self.next_seq
-            .store(seq + 1, std::sync::atomic::Ordering::Relaxed);
+        // Taken only once written: a failed batch leaves no gap.
+        self.next_seq.store(
+            first + texts.len() as u64,
+            std::sync::atomic::Ordering::Relaxed,
+        );
         Ok(())
+    }
+
+    /// A plan's run as a graph, in one transaction (never half of one):
+    /// the run, its `tasks` (`{task, command, node, needs}`), `needs`
+    /// edges and `pipes` (`{from, to, from_end, to_end}`) edges.
+    pub(crate) fn add_run(
+        &self,
+        run: &Value,
+        plan: &Value,
+        tasks: &[Value],
+        pipes: &[Value],
+    ) -> Result<(), String> {
+        self.query(
+            "BEGIN TRANSACTION;
+             CREATE type::record('dag_run', $run) CONTENT { plan: $plan, state: 'running', began: time::now() } RETURN NONE;
+             FOR $task IN $tasks {
+                 CREATE type::record('dag_task', [$run, $task.task]) CONTENT { run: type::record('dag_run', $run), task: $task.task, command: $task.command, node: $task.node, state: 'waiting' } RETURN NONE;
+             };
+             FOR $task IN $tasks {
+                 FOR $need IN $task.needs {
+                     RELATE (type::record('dag_task', [$run, $task.task]))->needs->(type::record('dag_task', [$run, $need])) RETURN NONE;
+                 };
+             };
+             FOR $pipe IN $pipes {
+                 RELATE (type::record('dag_task', [$run, $pipe.from]))->pipe->(type::record('dag_task', [$run, $pipe.to])) CONTENT { from: $pipe.from_end, to: $pipe.to_end } RETURN NONE;
+             };
+             COMMIT TRANSACTION;",
+            json!({ "run": run, "plan": plan, "tasks": tasks, "pipes": pipes }),
+        )
+        .map(drop)
     }
 
     /// The archive's `over` oldest rows, dropped.
@@ -179,15 +223,41 @@ mod tests {
             let database = Database::open(dir).unwrap_or_else(|err| panic!("open: {err}"));
             assert_eq!(database.last_seq(), Ok(None));
             // Written at once: one time, maybe, each its own place.
-            for n in 0..5 {
-                assert_eq!(database.add_row(1, "t", &format!("row {n}\n")), Ok(()));
-            }
+            let rows: Vec<String> = (0..5).map(|n| format!("row {n}\n")).collect();
+            let rows: Vec<&str> = rows.iter().map(String::as_str).collect();
+            assert_eq!(database.add_rows(1, "t", &rows[..2]), Ok(()));
+            assert_eq!(database.add_rows(1, "t", &rows[2..]), Ok(()));
             assert_eq!(database.archive_rows(), Ok(5));
             assert_eq!(database.drop_oldest(2), Ok(()));
             assert_eq!(database.archive_rows(), Ok(3));
             assert_eq!(texts(&database), json!(["row 2\n", "row 3\n", "row 4\n"]));
             // What a database opened again goes on after.
             assert_eq!(database.last_seq(), Ok(Some(4)));
+        });
+    }
+
+    #[test]
+    fn a_run_is_kept_as_a_graph_whole() {
+        with_database("graph", |dir| {
+            let database = Database::open(dir).unwrap_or_else(|err| panic!("open: {err}"));
+            let tasks = [
+                json!({ "task": "a", "command": "make", "node": null, "needs": [] }),
+                json!({ "task": "b", "command": "test", "node": null, "needs": ["a"] }),
+            ];
+            let pipes =
+                [json!({ "from": "a", "to": "b", "from_end": "a.output", "to_end": "b.input" })];
+            assert_eq!(
+                database.add_run(&json!("r1"), &json!("plan"), &tasks, &pipes),
+                Ok(())
+            );
+            let found = database
+                .query(
+                    "SELECT VALUE ->needs->dag_task.task FROM type::record('dag_task', ['r1', 'b']);
+                     SELECT VALUE ->pipe->dag_task.task FROM type::record('dag_task', ['r1', 'a']);",
+                    Value::Null,
+                )
+                .unwrap_or_default();
+            assert_eq!(found, [json!([["a"]]), json!([["b"]])]);
         });
     }
 

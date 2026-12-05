@@ -685,7 +685,7 @@ fn start(
     // What a session says may be anything: its owner's alone.
     let stderr = imux_kernel::dirs::private_file(&log, imux_kernel::dirs::Private::Replace)
         .map_err(|err| format!("{}: {err}", log.display()))?;
-    let exe = std::env::current_exe().map_err(|err| format!("imux's own path: {err}"))?;
+    let exe = imux_kernel::process::this_program()?;
     let mut server = std::process::Command::new(exe);
     if let Some(config) = config {
         server.arg("--config").arg(config);
@@ -1057,9 +1057,9 @@ fn messages(dir: &Path, command: Command) -> Result<(), String> {
             let mut input = std::io::BufReader::new(std::io::stdin().lock());
             let lines = std::iter::from_fn(move || {
                 let mut line = Vec::new();
-                match std::io::BufRead::read_until(&mut input, b'\n', &mut line) {
-                    Ok(0) | Err(_) => None,
-                    Ok(_) => {
+                match imux_kernel::read::line(&mut input, &mut line, imux_kernel::read::MOST_LINE) {
+                    Ok(None) | Err(_) => None,
+                    Ok(Some(_)) => {
                         while line.last().is_some_and(|b| *b == b'\n' || *b == b'\r') {
                             line.pop();
                         }
@@ -1348,6 +1348,8 @@ fn serve(
 }
 
 fn main() -> ExitCode {
+    // Found now, before a rebuild can replace the binary under a server.
+    let _ = imux_kernel::process::program_path();
     let cli = Cli::parse();
     if let Some(Command::TaskWrap {
         split,

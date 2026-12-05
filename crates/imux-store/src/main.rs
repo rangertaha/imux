@@ -231,35 +231,30 @@ impl Store {
     /// A plan's run as a graph: the run, its tasks, `needs` and `pipe`
     /// edges.
     fn run_graph(&self, data: &Value) {
-        let run = data["run"].clone();
-        self.db.write(
-            "CREATE type::record('dag_run', $run) CONTENT { plan: $plan, state: 'running', began: time::now() }",
-            json!({ "run": run, "plan": data["plan"] }),
-        );
-        for task in data["tasks"].as_array().into_iter().flatten() {
-            self.db.write(
-                "CREATE type::record('dag_task', [$run, $task]) CONTENT { run: type::record('dag_run', $run), task: $task, command: $command, node: $node, state: 'waiting' }",
-                json!({ "run": run, "task": task["task"], "command": task["run"], "node": task["node"] }),
-            );
-        }
-        for task in data["tasks"].as_array().into_iter().flatten() {
-            for need in task["needs"].as_array().into_iter().flatten() {
-                self.db.write(
-                    "RELATE (type::record('dag_task', [$run, $task]))->needs->(type::record('dag_task', [$run, $need]))",
-                    json!({ "run": run, "task": task["task"], "need": need }),
-                );
-            }
-        }
+        let tasks: Vec<Value> = data["tasks"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|task| json!({ "task": task["task"], "command": task["run"], "node": task["node"], "needs": task["needs"] }))
+            .collect();
         // Each end as imux-dag read it: its task (none for `-` or a
         // file) and its text, never read again here.
-        for pipe in data["pipes"].as_array().into_iter().flatten() {
-            let (from, to) = (&pipe["from"], &pipe["to"]);
-            if let (Some(from_task), Some(to_task)) = (from["task"].as_str(), to["task"].as_str()) {
-                self.db.write(
-                    "RELATE (type::record('dag_task', [$run, $from]))->pipe->(type::record('dag_task', [$run, $to])) CONTENT { from: $from_end, to: $to_end }",
-                    json!({ "run": run, "from": from_task, "to": to_task, "from_end": from["text"], "to_end": to["text"] }),
-                );
-            }
+        let pipes: Vec<Value> = data["pipes"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|pipe| {
+                let (from, to) = (&pipe["from"], &pipe["to"]);
+                Some(json!({
+                    "from": from["task"].as_str()?,
+                    "to": to["task"].as_str()?,
+                    "from_end": from["text"],
+                    "to_end": to["text"],
+                }))
+            })
+            .collect();
+        if let Err(err) = self.db.add_run(&data["run"], &data["plan"], &tasks, &pipes) {
+            eprintln!("imux-store: dag run {}: {err}", data["run"]);
         }
     }
 
@@ -368,15 +363,17 @@ impl Store {
         for (pane, title, text) in due {
             // No row over a chunk, so that the cap, in chunks, holds the
             // archive to its megabytes.
-            let mut wrote = 0;
-            for piece in pieces(&text) {
-                if let Err(err) = self.db.add_row(pane, &title, piece) {
-                    eprintln!("imux-store: archive pane {pane}: {err}");
-                    break;
+            let rows = pieces(&text);
+            let wrote = match self.db.add_rows(pane, &title, &rows) {
+                Ok(()) => {
+                    archived += rows.len();
+                    text.len()
                 }
-                wrote += piece.len();
-                archived += 1;
-            }
+                Err(err) => {
+                    eprintln!("imux-store: archive pane {pane}: {err}");
+                    0
+                }
+            };
             if let Some(watched) = self.watched.get_mut(&pane) {
                 watched.written(wrote, now);
             }
@@ -397,12 +394,13 @@ impl Store {
 
     /// Answers call `method` from a caller of `role`.
     fn call(&mut self, method: &str, params: &Value, role: Role) -> Result<Value, String> {
-        let limit = params["limit"].as_u64().unwrap_or(50);
+        use imux_kernel::params::{count, text as given};
+        let limit = count(params, "limit")?.unwrap_or(50);
         let first = |results: Vec<Value>| results.into_iter().next().unwrap_or(Value::Null);
         match method {
             "store.search" => {
                 self.archive(Flush::Lines);
-                let text = params["text"].as_str().unwrap_or_default().to_lowercase();
+                let text = given(params, "text")?.unwrap_or_default().to_lowercase();
                 let words: Vec<&str> = text.split_whitespace().collect();
                 if words.is_empty() {
                     return Err("store.search: what text?".to_owned());
@@ -423,18 +421,18 @@ impl Store {
             }
             "store.events" => Ok(first(self.db.query(
                 "SELECT topic, data, at FROM event WHERE string::starts_with(topic, $topic) ORDER BY at DESC LIMIT $limit",
-                json!({ "topic": params["topic"].as_str().unwrap_or_default(), "limit": limit }),
+                json!({ "topic": given(params, "topic")?.unwrap_or_default(), "limit": limit }),
             )?)),
             "store.metrics" => Ok(first(self.db.query(
                 "SELECT at, fps, frames, draw_us, input_to_frame_us, bytes_in, bytes_out, messages, clients, rss_kb, cpu_ms FROM metric WHERE at > time::now() - <duration>$since ORDER BY at DESC LIMIT $limit",
-                json!({ "since": params["since"].as_str().unwrap_or("1h"), "limit": limit }),
+                json!({ "since": given(params, "since")?.unwrap_or_else(|| "1h".to_owned()), "limit": limit }),
             )?)),
             "store.runs" => Ok(first(self.db.query(
                 "SELECT record::id(id) AS run, plan, state, began, ended FROM dag_run ORDER BY began DESC LIMIT $limit",
                 json!({ "limit": limit }),
             )?)),
             "store.run" => {
-                let run = params["run"].as_str().ok_or("store.run: which run?")?;
+                let run = given(params, "run")?.ok_or("store.run: which run?")?;
                 Ok(first(self.db.query(
                     "SELECT task, command, node, state, code, ->needs->dag_task.task AS needs, ->pipe->dag_task.task AS pipes_to FROM dag_task WHERE run = type::record('dag_run', $run) ORDER BY task",
                     json!({ "run": run }),
@@ -443,7 +441,7 @@ impl Store {
             "store.watch" => {
                 let pane = imux_kernel::params::pane(params.get("pane"))?
                     .ok_or("store.watch: which pane?")?;
-                let title = params["title"].as_str().map_or_else(|| format!("pane {pane}"), str::to_owned);
+                let title = given(params, "title")?.unwrap_or_else(|| format!("pane {pane}"));
                 self.watch(pane, &title)?;
                 Ok(json!({ "pane": pane }))
             }
@@ -451,11 +449,11 @@ impl Store {
                 if role < Role::Admin {
                     return Err("store.query needs the admin role".to_owned());
                 }
-                let query = params["query"].as_str().ok_or("store.query: what query?")?;
-                Ok(Value::Array(self.db.query(query, params["params"].clone())?))
+                let query = given(params, "query")?.ok_or("store.query: what query?")?;
+                Ok(Value::Array(self.db.query(&query, params["params"].clone())?))
             }
             "command.history" => {
-                let text = params["args"].as_str().unwrap_or_default();
+                let text = given(params, "args")?.unwrap_or_default();
                 let hits = self.call("store.search", &json!({ "text": text, "limit": 5 }), role)?;
                 let said: Vec<String> = hits
                     .as_array()

@@ -146,11 +146,19 @@ impl Run {
             )?,
             None => shell(&run),
         };
+        // Here, the folder found before the call: a missing home fails
+        // the task, never sent on as something the session cannot read.
+        let cwd = match task.cwd.as_deref() {
+            Some(cwd) if task.node.is_none() => {
+                Some(expand(cwd).map_err(|err| format!("task {name}: {err}"))?)
+            }
+            _ => None,
+        };
         let opened = self.session.call(
             "pane.open",
             json!({
                 "command": command,
-                "cwd": task.cwd.as_deref().filter(|_| task.node.is_none()).map(expand),
+                "cwd": cwd,
                 "env": env,
                 "hold": keep,
                 "beside": self.first,
@@ -205,6 +213,14 @@ impl Run {
         for name in group {
             panes.insert(name.clone(), self.start(name, true)?);
         }
+        // The pipes join them to the tasks running already too (the rest
+        // of a group one of which is tried again).
+        let mut ends = panes.clone();
+        for (name, state) in self.scheduler.states() {
+            if let State::Running { pane, .. } = state {
+                ends.entry(name.clone()).or_insert(*pane);
+            }
+        }
         let pipes: Vec<imux_dag::Pipe> = self
             .scheduler
             .plan()
@@ -219,7 +235,7 @@ impl Run {
             .cloned()
             .collect();
         let mut plumbing = plumbing::Plumbing::default();
-        plumbing.connect(&self.imux, self.target.as_deref(), &pipes, &panes)?;
+        plumbing.connect(&self.imux, self.target.as_deref(), &pipes, &ends)?;
         self.plumbing.push(plumbing);
         // Every gate waited at, every source read, before any opens.
         let mut sources: HashMap<u32, Vec<String>> = HashMap::new();
@@ -355,9 +371,9 @@ impl Run {
     }
 
     /// Task in pane `pane` ended with `code`.
-    fn ended(&mut self, pane: u32, code: Option<u32>) -> Result<(), String> {
+    fn ended(&mut self, pane: u32, code: Option<u32>) {
         let Some((name, ended)) = self.scheduler.ended(pane, code) else {
-            return Ok(());
+            return;
         };
         let (started, interrupted) = self.clocks.remove(&name).unwrap_or((Instant::now(), None));
         let took = started.elapsed();
@@ -384,7 +400,8 @@ impl Run {
                     code.map_or_else(|| "?".to_owned(), |code| code.to_string())
                 ));
                 let _ = self.session.call("pane.close", json!({ "pane": pane }));
-                self.start(&name, false)?;
+                // Started again by the loop, as any task ready is: its
+                // pipes connected again.
             }
             Ended::Failed(skipped) => {
                 say(&format!(
@@ -404,7 +421,6 @@ impl Run {
                 }
             }
         }
-        Ok(())
     }
 
     /// Interrupts tasks past their timeout, and closes the panes of
@@ -441,7 +457,7 @@ impl Run {
         }
         for pane in close {
             let _ = self.session.call("pane.close", json!({ "pane": pane }));
-            let _ = self.ended(pane, None);
+            self.ended(pane, None);
         }
     }
 
@@ -520,7 +536,7 @@ impl Run {
                         .as_u64()
                         .and_then(|code| u32::try_from(code).ok());
                     if let Some(pane) = pane {
-                        self.ended(pane, code)?;
+                        self.ended(pane, code);
                     }
                 }
                 // A task's pane closed before its program was heard to end.
@@ -530,7 +546,7 @@ impl Run {
                         .and_then(|pane| u32::try_from(pane).ok())
                         && self.scheduler.task_in(pane).is_some()
                     {
-                        self.ended(pane, None)?;
+                        self.ended(pane, None);
                     }
                 }
                 Some((topic, data)) if topic == "pane.key" => {
@@ -587,6 +603,7 @@ impl Run {
                 State::Waiting => "never started".to_owned(),
                 State::Approving => "never approved".to_owned(),
                 State::Running { .. } => "still running".to_owned(),
+                State::Retrying { .. } => "never tried again".to_owned(),
             };
             say(&format!("{name:<20} {state}{took}"));
         }
@@ -639,12 +656,17 @@ fn serve(imux: &Path, target: Option<&str>) -> Result<(), String> {
         let FromKernel::Call { id, params, .. } = message else {
             continue;
         };
-        let path = params["args"]
-            .as_str()
+        let given = imux_kernel::params::text(&params, "args");
+        let path = given
+            .as_ref()
+            .ok()
+            .and_then(|args| args.as_deref())
             .unwrap_or_default()
             .trim()
             .to_owned();
-        let answer = match expand(&path)
+        let answer = match given
+            .map(drop)
+            .and_then(|()| expand(&path))
             .and_then(|file| std::fs::read_to_string(file).map_err(|err| format!("{path}: {err}")))
             .and_then(|text| Plan::load(&text).map_err(|err| format!("{path}: {err}")))
         {

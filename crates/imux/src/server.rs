@@ -320,6 +320,18 @@ impl Msg {
     /// Whether handling it may change what clients see: a question that
     /// only reads (the panes, a pane's text, the views, metrics) does
     /// not, so a program polling the session does not redraw it.
+    /// Its phase's name, for [`crate::metrics::Phases`].
+    const fn phase(&self) -> &'static str {
+        match self {
+            Self::Attach { .. } => "msg.attach",
+            Self::Event { .. } => "msg.input",
+            Self::Data => "msg.data",
+            Self::Control { .. } => "msg.control",
+            Self::Says { .. } => "msg.says",
+            _ => "msg.other",
+        }
+    }
+
     const fn changes_the_screen(&self) -> bool {
         !matches!(
             self,
@@ -527,6 +539,8 @@ struct Session {
     calls: std::collections::HashMap<u64, Pending>,
     /// Bar segments extensions set: by name, whose and what.
     segments: BTreeMap<String, (imux_kernel::ServiceId, String)>,
+    /// In debug mode, where the loop's time went, for the bar.
+    profile: Option<String>,
     /// The clock, as the bar shows it now.
     clock: String,
     next_call: u64,
@@ -1166,7 +1180,7 @@ impl Session {
     /// Starts session `name` (the first free number when empty), detached:
     /// its name.
     fn new_session(&self, name: &str) -> Result<String, String> {
-        let exe = std::env::current_exe().map_err(|err| format!("imux's own path: {err}"))?;
+        let exe = imux_kernel::process::this_program()?;
         let mut command = std::process::Command::new(exe);
         command.args(["new", "-d"]);
         if !name.is_empty() {
@@ -1831,8 +1845,22 @@ impl Session {
         call: &imux_kernel::HostCall,
     ) -> Option<Result<serde_json::Value, String>> {
         use serde_json::json;
-        let text = |key: &str| call.params[key].as_str().map(str::to_owned);
-        let needs = |key: &str| text(key).ok_or_else(|| format!("{} needs \"{key}\"", call.method));
+        // Read strictly (a value of the wrong type is an error), and one
+        // line each: what is put in the config is never more than a line.
+        let text = |key: &str| -> Result<Option<String>, String> {
+            let text = imux_kernel::params::text(&call.params, key)?;
+            if text
+                .as_deref()
+                .is_some_and(|text| text.chars().any(char::is_control))
+            {
+                return Err(format!(
+                    "\"{key}\": a control character (a line of its own?)"
+                ));
+            }
+            Ok(text)
+        };
+        let needs =
+            |key: &str| text(key)?.ok_or_else(|| format!("{} needs \"{key}\"", call.method));
         Some(match call.method.as_str() {
             "command.register" => needs("name").and_then(|name| {
                 let valid = !name.is_empty()
@@ -1845,7 +1873,7 @@ impl Session {
                 if Parts::host_commands().contains(&name.as_str()) {
                     return Err(format!("{name} is imux's own command"));
                 }
-                let method = text("method").unwrap_or_else(|| format!("command.{name}"));
+                let method = text("method")?.unwrap_or_else(|| format!("command.{name}"));
                 let mut commands = self
                     .shell
                     .commands
@@ -1856,7 +1884,7 @@ impl Session {
                     name: name.clone(),
                     service: call.from,
                     method: method.clone(),
-                    help: text("help").unwrap_or_default(),
+                    help: text("help")?.unwrap_or_default(),
                 });
                 Ok(json!({ "command": name, "method": method }))
             }),
@@ -1878,7 +1906,11 @@ impl Session {
                 };
                 // In a mode of its own (made when there is none), or the
                 // default one.
-                let line = match text("mode").filter(|mode| mode != "default") {
+                let mode = text("mode")?;
+                if mode.as_deref().is_some_and(|mode| mode.contains('"')) {
+                    return Err("\"mode\": a quote in a mode's name".to_owned());
+                }
+                let line = match mode.filter(|mode| mode != "default") {
                     Some(mode) => format!("mode \"{mode}\" {{\nbindsym {keys} {command}\n}}"),
                     None => format!("bindsym {keys} {command}"),
                 };
@@ -1890,8 +1922,8 @@ impl Session {
                 self.reload()?;
                 Ok(json!({ "keys": keys, "command": command }))
             }),
-            "bar.set" => needs("segment").map(|segment| {
-                match text("text").filter(|text| !text.is_empty()) {
+            "bar.set" => needs("segment").and_then(|segment| {
+                match text("text")?.filter(|text| !text.is_empty()) {
                     Some(text) => {
                         self.segments.insert(segment.clone(), (call.from, text));
                     }
@@ -1900,7 +1932,7 @@ impl Session {
                     }
                 }
                 self.show_status();
-                json!({ "segment": segment })
+                Ok(json!({ "segment": segment }))
             }),
             _ => return None,
         })
@@ -1953,7 +1985,13 @@ impl Session {
             .values()
             .map(|(_, text)| text.as_str())
             .collect();
-        let status = status.join(" · ");
+        let mut status = status.join(" · ");
+        if let Some(profile) = &self.profile {
+            if !status.is_empty() {
+                status.push_str(" · ");
+            }
+            status.push_str(profile);
+        }
         self.manager.set_status(status);
         self.manager.set_clock(self.clock.clone());
     }
@@ -2098,6 +2136,46 @@ impl Session {
         }
     }
 
+    /// The work after a turn's messages: the scripts, the kernel, the
+    /// terminals' ticks, panes ended taken away; in debug mode, each
+    /// timed, and where the time went put on the bar each second.
+    /// Whether the screen changed.
+    fn turn_end(&mut self, shell: &Shell, profiled_at: &mut Instant) -> bool {
+        let began = self.metrics.phases.start();
+        self.scripts(shell);
+        self.metrics.phases.add("scripts", began);
+        self.sample_due();
+        let began = self.metrics.phases.start();
+        self.kernel_turn();
+        self.metrics.phases.add("kernel", began);
+        // A program's end is told before its pane is seen to end: what
+        // came since is heard now, while its pane is still there.
+        let began = self.metrics.phases.start();
+        self.scripts(shell);
+        self.metrics.phases.add("scripts", began);
+        let began = self.metrics.phases.start();
+        let mut dirty = self.tick();
+        self.metrics.phases.add("tick", began);
+        let began = self.metrics.phases.start();
+        let reaped = self.manager.reap();
+        self.metrics.phases.add("reap", began);
+        if reaped {
+            dirty = true;
+            if self.manager.all_panes().is_empty() {
+                self.ending = Some("the last pane closed".to_owned());
+            }
+        }
+        // In debug mode, where the time went, on the bar each second.
+        if self.metrics.phases.on() && profiled_at.elapsed() >= Duration::from_secs(1) {
+            let line = self.metrics.phases.line(profiled_at.elapsed());
+            *profiled_at = Instant::now();
+            self.profile = Some(line);
+            self.show_status();
+            dirty = true;
+        }
+        dirty
+    }
+
     /// Draws the screen for every client; one too far behind is let go.
     fn draw(&mut self) {
         let began = Instant::now();
@@ -2119,16 +2197,19 @@ impl Session {
             let sizing = self.sizing();
             self.manager.set_sizing(Some(sizing));
             let manager = &mut self.manager;
+            let phases = &mut self.metrics.phases;
             for (id, client) in self
                 .clients
                 .iter_mut()
                 .filter(|(_, client)| client.shown() == view)
             {
                 let caps = client.caps;
+                let began = phases.start();
                 let drawn = client.terminal.draw(|frame| {
                     manager.view(frame);
                     caps.fit(frame.buffer_mut());
                 });
+                phases.add("draw.render", began);
                 if drawn.is_err() {
                     behind.push(*id);
                     continue;
@@ -2554,6 +2635,7 @@ fn start(options: Options, waker: Waker) -> io::Result<(Session, Arc<Shell>)> {
         seen: crate::host::Seen::default(),
         calls: std::collections::HashMap::new(),
         segments: BTreeMap::new(),
+        profile: None,
         clock: String::new(),
         next_call: 0,
         supervisor: imux_kernel::Supervisor::new(
@@ -2636,6 +2718,7 @@ pub(crate) fn run(options: Options, listener: Listener) -> io::Result<()> {
     let mut drawn_at: Option<Instant> = None;
     let mut minute = String::new();
     let mut saved_at = Instant::now();
+    let mut profiled_at = Instant::now();
     while session.ending.is_none() {
         if stop.load(Ordering::Relaxed) {
             session.ending = Some("the server was stopped".to_owned());
@@ -2644,9 +2727,11 @@ pub(crate) fn run(options: Options, listener: Listener) -> io::Result<()> {
         }
         if saved_at.elapsed() >= SAVE {
             saved_at = Instant::now();
+            let began = session.metrics.phases.start();
             session.persist();
             session.watch();
             session.sweep();
+            session.metrics.phases.add("save", began);
         }
         let clock = chrono::Local::now().format("%H:%M").to_string();
         if clock != minute {
@@ -2663,7 +2748,9 @@ pub(crate) fn run(options: Options, listener: Listener) -> io::Result<()> {
         if wants && due.is_zero() {
             dirty = false;
             drawn_at = Some(Instant::now());
+            let began = session.metrics.phases.start();
             session.draw();
+            session.metrics.phases.add("draw", began);
         }
         let wait = if wants && !due.is_zero() {
             due
@@ -2692,25 +2779,15 @@ pub(crate) fn run(options: Options, listener: Listener) -> io::Result<()> {
                 data_waiting.store(false, Ordering::Release);
             }
             dirty |= msg.changes_the_screen();
+            let (phase, began) = (msg.phase(), session.metrics.phases.start());
             session.handle(msg);
+            session.metrics.phases.add(phase, began);
         }
         // Output whose wake did not fit in a full queue.
         if data_waiting.swap(false, Ordering::AcqRel) {
             dirty = true;
         }
-        session.scripts(&shell);
-        session.sample_due();
-        session.kernel_turn();
-        // A program's end is told before its pane is seen to end: what
-        // came since is heard now, while its pane is still there.
-        session.scripts(&shell);
-        dirty |= session.tick();
-        if session.manager.reap() {
-            dirty = true;
-            if session.manager.all_panes().is_empty() {
-                session.ending = Some("the last pane closed".to_owned());
-            }
-        }
+        dirty |= session.turn_end(&shell, &mut profiled_at);
     }
     session.finish();
     // Renamed, its socket moved: that is the one to take away.

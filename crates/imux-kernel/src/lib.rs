@@ -55,6 +55,11 @@ pub const HOST: ServiceId = 0;
 /// when its messages may still change.
 pub const PROTOCOL: u32 = 0;
 
+/// How many messages a service may fall behind, either end of its
+/// connection: the session lets go of one further behind (it never slows
+/// the session), and a service holds no more than this many unread.
+pub const BACKLOG: usize = 1024;
+
 /// What a service may do, each role all the one below may and more.
 #[derive(
     Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize,

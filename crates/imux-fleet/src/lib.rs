@@ -625,12 +625,14 @@ fn push_flag(words: &mut Vec<String>, flag: &str, value: Option<&Word>) {
 #[must_use]
 pub fn ssh_hosts(config: &str) -> Vec<String> {
     let mut hosts: Vec<String> = Vec::new();
+    let mut seen = std::collections::HashSet::new();
     for (keyword, words) in config.lines().filter_map(ssh_line) {
         if !keyword.eq_ignore_ascii_case("host") {
             continue;
         }
         for host in words {
-            if !host.contains(['*', '?', '!']) && !hosts.contains(&host) {
+            // In the order written, each once.
+            if !host.contains(['*', '?', '!']) && seen.insert(host.clone()) {
                 hosts.push(host);
             }
         }
