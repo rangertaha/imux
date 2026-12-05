@@ -85,6 +85,13 @@ pub(crate) struct Shell {
 #[derive(Debug)]
 pub(crate) struct Scratch(PathBuf);
 
+impl Scratch {
+    /// File `path`, just made by its owner: removed when this is dropped.
+    pub(crate) const fn made(path: PathBuf) -> Self {
+        Self(path)
+    }
+}
+
 impl Drop for Scratch {
     fn drop(&mut self) {
         let _ = std::fs::remove_file(&self.0);
@@ -157,12 +164,12 @@ impl Shell {
 
     /// Holds file `path`, made for a pane to come: the token that pane
     /// takes it by ([`Self::take_scratch`]).
-    pub(crate) fn hold_scratch(&self, path: PathBuf) -> u64 {
+    pub(crate) fn hold_scratch(&self, scratch: Scratch) -> u64 {
         let token = self.next_id();
         self.scratch
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .insert(token, Scratch(path));
+            .insert(token, scratch);
         token
     }
 

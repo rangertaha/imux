@@ -1471,33 +1471,28 @@ impl Session {
             .parent()
             .map(Path::to_path_buf)
             .unwrap_or_default();
-        let socket = crate::paths::socket(&dir, to);
-        if socket.exists() {
-            return Err(format!("there is a session {to} already"));
+        let state = self.saved.as_ref().and_then(|saved| saved.parent());
+        let from = crate::paths::Owned::of(&dir, state, &self.name);
+        let to_files = crate::paths::Owned::of(&dir, state, to);
+        if let Some(why) = to_files.taken(to) {
+            return Err(why);
         }
-        let moved = self
-            .saved
-            .as_ref()
-            .and_then(|saved| saved.parent().map(|state| crate::paths::saved(state, to)));
-        // A session saved, not running, under that name: its layout is
-        // not written over.
-        if moved.as_ref().is_some_and(|moved| moved.exists()) {
-            return Err(format!(
-                "there is a saved session {to} (imux new -s {to} restores it)"
-            ));
-        }
-        std::fs::rename(&self.socket, &socket).map_err(|err| format!("rename: {err}"))?;
-        let _ = std::fs::rename(
-            crate::paths::log(&dir, &self.name),
-            crate::paths::log(&dir, to),
-        );
+        // Each file moved never over one there: a name taken since the
+        // check refuses the move, nothing written over.
+        crate::paths::move_new(&self.socket, &to_files.socket).map_err(|err| match err.kind() {
+            io::ErrorKind::AlreadyExists => format!("there is a session {to} already"),
+            _ => format!("rename: {err}"),
+        })?;
+        let _ = crate::paths::move_new(&from.log, &to_files.log);
         // Moved whole, never deleted before its copy exists (a one-off:
         // a kill between the two lost it); written again at the next save.
-        if let (Some(saved), Some(moved)) = (&self.saved, moved) {
-            let _ = std::fs::rename(saved, &moved);
+        if let (Some(saved), Some(moved)) = (self.saved.clone(), to_files.saved)
+            && crate::paths::move_new(&saved, &moved).is_ok()
+        {
             self.saved = Some(moved);
             self.last_saved.clear();
         }
+        let socket = to_files.socket;
         {
             let mut env = self
                 .shell
@@ -1954,7 +1949,13 @@ impl Session {
         let now = Instant::now();
         self.kernel.tick(now);
         let mut said = self.kernel.take_faults();
-        said.extend(self.supervisor.poll(now));
+        let env = self
+            .shell
+            .env
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        said.extend(self.supervisor.poll(now, &env));
+        drop(env);
         for line in &said {
             eprintln!("imux: {line}");
         }
@@ -2583,8 +2584,8 @@ fn connect_stream(
     }
     // Every stream but `input` is read: its bytes sent as they come.
     let mut sender = None;
-    let reading = (name != crate::streams::INPUT && !send).then(|| {
-        let (conn, chunks) = streams.subscribe(terminal, name);
+    let mut reading = (name != crate::streams::INPUT && !send).then(|| {
+        let (reading, chunks) = streams.subscribe(terminal, name);
         let mut writer = writer;
         sender = Some(std::thread::spawn(move || {
             for chunk in chunks {
@@ -2598,8 +2599,9 @@ fn connect_stream(
             }
             let _ = writer.shutdown(std::net::Shutdown::Both);
         }));
-        conn
+        reading
     });
+    let from = reading.as_ref().map(crate::streams::Reading::conn);
     let mut reader = stream;
     let _ = imux_kernel::read::each_chunk(&mut reader, 16 * 1024, |chunk| {
         match name {
@@ -2611,26 +2613,28 @@ fn connect_stream(
             }
             // What the program writes, and what happens: not written to.
             crate::streams::OUTPUT | crate::streams::EVENTS => {}
-            _ => streams.publish(terminal, name, chunk, reading),
+            _ => streams.publish(terminal, name, chunk, from),
         }
         // A split stream's writer is read to its end; the rest stop
         // with their pane.
         writing.is_some() || streams.has(terminal)
     });
-    // Writing ended, reading goes on: until the pane goes or the reader.
+    // A read-only stream's reader never closes its side while it reads:
+    // its connection ended, it is gone, let go now, not when the pane
+    // next prints. A channel's reader done writing reads on, until the
+    // pane goes or the reader.
+    if crate::streams::read_only(name) {
+        drop(reading.take());
+    }
     if let Some(sender) = sender
-        && streams.has(terminal)
+        && (reading.is_none() || streams.has(terminal))
     {
         let _ = sender.join();
     }
-    if let Some(conn) = reading {
-        streams.unsubscribe(terminal, name, conn);
-    }
+    drop(reading);
     // A split pane's stdout or stderr ends when its writer (the wrapper)
-    // does: after the last of it, as this thread published it.
-    if split {
-        streams.close(terminal, name);
-    }
+    // does, after the last of it, as this thread published it: the last
+    // writer dropped ends it.
     drop(writing);
     let _ = reader.shutdown(std::net::Shutdown::Both);
 }
@@ -2722,7 +2726,7 @@ struct Bound(PathBuf);
 impl Drop for Bound {
     fn drop(&mut self) {
         let _ = std::fs::remove_file(&self.0);
-        let log = self.0.with_extension("log");
+        let log = crate::paths::log_of(&self.0);
         if std::fs::metadata(&log).is_ok_and(|meta| meta.len() == 0) {
             let _ = std::fs::remove_file(log);
         }
@@ -2864,9 +2868,7 @@ fn start(options: Options, waker: Waker) -> io::Result<(Session, Arc<Shell>)> {
         profile: None,
         clock: String::new(),
         next_call: 0,
-        supervisor: imux_kernel::Supervisor::new(
-            shell.env.read().map(|env| env.clone()).unwrap_or_default(),
-        ),
+        supervisor: imux_kernel::Supervisor::default(),
     };
     // Panels rise from the command line in steps (the which-key help).
     session.manager.set_smooth(true);

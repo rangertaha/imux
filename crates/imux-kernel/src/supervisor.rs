@@ -25,24 +25,16 @@ struct Kept {
     next: Instant,
 }
 
-/// The programs a session keeps running.
+/// The programs a session keeps running. The environment every program
+/// is given is the session's, as it is when the program starts (passed
+/// to each [`Supervisor::poll`]), never a copy kept here to go stale (a
+/// session renamed).
 #[derive(Default)]
 pub struct Supervisor {
     kept: Vec<Kept>,
-    /// Added to every program's environment.
-    env: Vec<(String, String)>,
 }
 
 impl Supervisor {
-    /// A supervisor giving its programs `env`.
-    #[must_use]
-    pub fn new(env: Vec<(String, String)>) -> Self {
-        Self {
-            kept: Vec::new(),
-            env,
-        }
-    }
-
     /// Keeps program `command` running as service `name`, from the next
     /// [`Supervisor::poll`]: with `env` added to its environment, its
     /// output (stdout and stderr) appended to `log`.
@@ -94,8 +86,10 @@ impl Supervisor {
         });
     }
 
-    /// Starts what is due and notes what ended: what happened, said.
-    pub fn poll(&mut self, now: Instant) -> Vec<String> {
+    /// Starts what is due, with `env` (the session's, as it is now) added
+    /// to each one's environment, and notes what ended: what happened,
+    /// said.
+    pub fn poll(&mut self, now: Instant, env: &[(String, String)]) -> Vec<String> {
         let mut said = Vec::new();
         for kept in &mut self.kept {
             if let Some(child) = &mut kept.child
@@ -130,7 +124,7 @@ impl Supervisor {
                 };
                 let started = Command::new(program)
                     .args(args)
-                    .envs(self.env.iter().map(|(key, value)| (key, value)))
+                    .envs(env.iter().map(|(key, value)| (key, value)))
                     .envs(kept.env.iter().map(|(key, value)| (key, value)))
                     .stdin(Stdio::null())
                     .stdout(out)
@@ -170,14 +164,14 @@ mod tests {
 
     #[test]
     fn a_program_that_ends_is_started_again_later() {
-        let mut supervisor = Supervisor::new(Vec::new());
+        let mut supervisor = Supervisor::default();
         supervisor.add("quick", vec!["true".to_owned()], Vec::new(), None);
         let now = Instant::now();
-        assert!(supervisor.poll(now).is_empty(), "started");
+        assert!(supervisor.poll(now, &[]).is_empty(), "started");
         std::thread::sleep(Duration::from_millis(100));
-        let said = supervisor.poll(Instant::now());
+        let said = supervisor.poll(Instant::now(), &[]);
         assert!(said[0].contains("service quick ended"), "{said:?}");
-        assert!(supervisor.poll(Instant::now()).is_empty(), "waiting");
+        assert!(supervisor.poll(Instant::now(), &[]).is_empty(), "waiting");
         assert_eq!(supervisor.names(), ["quick"]);
     }
 }

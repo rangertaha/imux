@@ -944,10 +944,14 @@ impl Terminal {
             self.shell.next_id()
         ));
         // The scrollback may hold anything typed or shown: its owner's
-        // alone, in the shared temp folder.
-        let written = imux_kernel::dirs::private_file(&path, imux_kernel::dirs::Private::New)
-            .and_then(|mut file| std::io::Write::write_all(&mut file, text.as_bytes()));
-        if written.is_err() {
+        // alone, in the shared temp folder, and owned (removed when
+        // dropped) from the moment it is made, so no way out leaves it.
+        let Ok(mut file) = imux_kernel::dirs::private_file(&path, imux_kernel::dirs::Private::New)
+        else {
+            return Outcome::Handled;
+        };
+        let scratch = crate::shell::Scratch::made(path.clone());
+        if std::io::Write::write_all(&mut file, text.as_bytes()).is_err() {
             return Outcome::Handled;
         }
         let editor = std::env::var("VISUAL")
@@ -957,7 +961,7 @@ impl Terminal {
         // however it goes (its editor quit, the pane closed, the session
         // ended), never left to a line its program may not reach.
         let shown = path.display().to_string();
-        let owns = self.shell.hold_scratch(path);
+        let owns = self.shell.hold_scratch(scratch);
         let command = if cfg!(windows) {
             crate::shell::script(&format!("{editor} \"{shown}\""))
         } else {
@@ -995,10 +999,13 @@ impl Drop for Terminal {
                 .child
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner);
-            if !self.shared.exited.load(Ordering::Relaxed) {
+            // Its own status says whether it is gone: its output ending
+            // (`exited`) is not its end (a program may close its output
+            // and run on).
+            if !matches!(child.try_wait(), Ok(Some(_))) {
                 let _ = child.kill();
+                let _ = child.try_wait();
             }
-            let _ = child.try_wait();
         }
         self.shell.streams.remove_terminal(self.id);
     }

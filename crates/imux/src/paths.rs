@@ -74,7 +74,62 @@ pub(crate) fn socket(dir: &Path, name: &str) -> PathBuf {
 /// The log of session `name`'s server: what it says once it has no
 /// terminal.
 pub(crate) fn log(dir: &Path, name: &str) -> PathBuf {
-    dir.join(format!("{name}.log"))
+    log_of(&socket(dir, name))
+}
+
+/// The log of the session whose socket is `socket`: the one way a log's
+/// name is made.
+pub(crate) fn log_of(socket: &Path) -> PathBuf {
+    socket.with_extension("log")
+}
+
+/// The files session `name` owns, by name: its socket, its server's log
+/// and its saved layout (none with no state folder). A name is free when
+/// none is there; one moved to a new name goes whole, never over another's.
+pub(crate) struct Owned {
+    pub(crate) socket: PathBuf,
+    pub(crate) log: PathBuf,
+    pub(crate) saved: Option<PathBuf>,
+}
+
+impl Owned {
+    /// Session `name`'s, its socket in `dir`, its layout in `state`.
+    pub(crate) fn of(dir: &Path, state: Option<&Path>, name: &str) -> Self {
+        Self {
+            socket: socket(dir, name),
+            log: log(dir, name),
+            saved: state.map(|state| saved(state, name)),
+        }
+    }
+
+    /// Why name `name` (these its files) is taken, if it is.
+    pub(crate) fn taken(&self, name: &str) -> Option<String> {
+        if self.socket.exists() {
+            return Some(format!("there is a session {name} already"));
+        }
+        if self.saved.as_ref().is_some_and(|saved| saved.exists()) {
+            return Some(format!(
+                "there is a saved session {name} (imux new -s {name} restores it)"
+            ));
+        }
+        self.log.exists().then(|| {
+            format!(
+                "an ended session {name}'s log is still there ({}): remove it, or name another",
+                self.log.display()
+            )
+        })
+    }
+}
+
+/// Moves file `from` to `to`, never over a file there (linked, then the
+/// old name removed): the check that `to` is free and the move cannot
+/// disagree. `from` missing is no error.
+pub(crate) fn move_new(from: &Path, to: &Path) -> io::Result<()> {
+    match std::fs::hard_link(from, to) {
+        Err(err) if err.kind() == io::ErrorKind::NotFound && !from.exists() => Ok(()),
+        Err(err) => Err(err),
+        Ok(()) => std::fs::remove_file(from),
+    }
 }
 
 /// The names of the sockets in `dir`, sorted: sessions, live or not.
