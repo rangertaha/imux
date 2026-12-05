@@ -6,6 +6,12 @@
 
 use std::ops::RangeInclusive;
 
+/// A row's text as its line has it: whole where the line wraps on to
+/// the next row (`wrapped`), its trailing blanks taken off where the
+/// line ends. The one rule every copy of the screen's text keeps.
+pub(crate) fn row_end(text: &str, wrapped: bool) -> &str {
+    if wrapped { text } else { text.trim_end() }
+}
 /// A place in the screen and its scrollback: a line and a column.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) struct At {
@@ -76,14 +82,19 @@ impl Line {
 
     /// The text of columns `cols`, its trailing blanks taken off.
     pub(crate) fn slice(&self, cols: RangeInclusive<u16>) -> String {
+        self.slice_raw(cols).trim_end().to_owned()
+    }
+
+    /// The text of columns `cols`, as it is.
+    fn slice_raw(&self, cols: RangeInclusive<u16>) -> &str {
         let (start, end) = (usize::from(*cols.start()), usize::from(*cols.end()));
         let width = self.width();
         if start >= width {
-            return String::new();
+            return "";
         }
         let from = self.starts[start];
         let to = self.starts.get(end + 1).copied().unwrap_or(self.text.len());
-        self.text[from..to.max(from)].trim_end().to_owned()
+        &self.text[from..to.max(from)]
     }
 
     /// The last column with something in it.
@@ -244,8 +255,11 @@ impl<'a, C: vt100::Callbacks> Lines<'a, C> {
             } else {
                 end.col
             };
-            text.push_str(&line.slice(first..=last));
-            if n != end.line && (lines || !line.wrapped) {
+            // A row's blanks are its line's only where it wraps on:
+            // taken off at a line's end, or the selection's.
+            let joined = n != end.line && !lines && line.wrapped;
+            text.push_str(row_end(line.slice_raw(first..=last), joined));
+            if n != end.line && !joined {
                 text.push('\n');
             }
         }
@@ -486,6 +500,17 @@ mod tests {
         assert_eq!(
             lines.between(At { line: 0, col: 0 }, At { line: 2, col: 4 }, false),
             "abcdefgh\nij"
+        );
+    }
+
+    #[test]
+    fn a_row_wrapped_after_a_space_keeps_it() {
+        // The space is the line's, not the row's end.
+        let mut spaced = parser(3, 5, "abcd efg");
+        let mut lines = Lines::new(&mut spaced);
+        assert_eq!(
+            lines.between(At { line: 0, col: 0 }, At { line: 1, col: 4 }, false),
+            "abcd efg"
         );
     }
 }

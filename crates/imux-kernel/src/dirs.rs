@@ -120,10 +120,16 @@ pub fn private_file(path: &std::path::Path, how: Private) -> std::io::Result<std
 /// kill) leaves the record as it was, never half of it. The one way a
 /// kept record (a revocation list) is written.
 pub fn write_whole(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
+    // A name of this call's own, made new (never one there): no other
+    // writer, in this process or another, touches it.
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let mut beside = path.as_os_str().to_owned();
-    beside.push(format!(".new-{}", std::process::id()));
+    beside.push(format!(
+        ".new-{}-{}",
+        std::process::id(),
+        NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+    ));
     let beside = std::path::PathBuf::from(beside);
-    let _ = std::fs::remove_file(&beside);
     let written = private_file(&beside, Private::New).and_then(|mut file| {
         std::io::Write::write_all(&mut file, bytes)?;
         file.sync_all()

@@ -1268,7 +1268,11 @@ impl Session {
         if to == self.name {
             return Ok(String::new());
         }
-        if !crate::paths::valid_name(to) || !crate::paths::socket(&self.dir(), to).exists() {
+        // Running, not only its socket there: a client sent to a server
+        // killed would be left with nothing.
+        if !crate::paths::valid_name(to)
+            || !crate::transport::answers(&crate::paths::socket(&self.dir(), to))
+        {
             return Err(format!("no session {to}"));
         }
         let ids: Vec<u64> = match by {
@@ -1361,9 +1365,7 @@ impl Session {
                 continue;
             }
             let token = crate::ext::token(&manifest.name);
-            let log = self
-                .dir()
-                .join(format!("{}.{}.log", self.name, manifest.name));
+            let log = crate::paths::extension_log(&self.dir(), &self.name, &manifest.name);
             self.supervisor.add(
                 &manifest.name,
                 manifest.command.clone(),
@@ -1722,7 +1724,7 @@ impl Session {
                     "name": manifest.name,
                     "role": manifest.role,
                     "running": self.supervisor.running(&manifest.name),
-                    "log": self.dir().join(format!("{}.{}.log", self.name, manifest.name)),
+                    "log": crate::paths::extension_log(&self.dir(), &self.name, &manifest.name),
                 })).collect::<Vec<_>>(),
                 "built_ins": crate::ext::BUILT_INS.iter().map(|name| json!({
                     "name": name,
@@ -1848,7 +1850,12 @@ impl Session {
                 let joined =
                     self.kernel
                         .add_remote(&name, Box::new(crate::host::Remote(link)), role);
-                let _ = id.try_send(joined);
+                // Joined only if it hears so: one gone since is let go,
+                // never left in the kernel with no link.
+                if id.try_send(joined).is_err() {
+                    self.kernel.remove(joined);
+                    self.forget(joined);
+                }
             }
             Msg::Says { id, message } => self.kernel.take(id, message),
             Msg::Left { id } => {
@@ -2663,7 +2670,9 @@ fn connect_service(
     {
         return;
     }
-    let Ok(id) = joined.recv_timeout(Duration::from_secs(10)) else {
+    // Waited for as long as the loop takes: it answers every join it
+    // takes, or ends (and this with it).
+    let Ok(id) = joined.recv() else {
         return;
     };
     std::thread::spawn(move || {

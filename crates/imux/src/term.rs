@@ -1377,10 +1377,8 @@ fn text_of<C: vt100::Callbacks>(parser: &mut vt100::Parser<C>, scrollback: usize
     }
     let mut text = String::new();
     for (line, wrapped) in &lines {
-        if *wrapped {
-            text.push_str(line);
-        } else {
-            text.push_str(line.trim_end());
+        text.push_str(crate::copy::row_end(line, *wrapped));
+        if !*wrapped {
             text.push('\n');
         }
     }
@@ -1750,6 +1748,11 @@ impl Component for Terminal {
     }
 
     fn run(&mut self, line: &str, pane: &mut PaneCtx<'_>) -> Outcome {
+        // Every way in (a key, an act, a command, a frame) catches copy
+        // mode's places up with the output first.
+        if self.scrolling {
+            self.sync();
+        }
         let (word, rest) = line.trim().split_once(' ').unwrap_or((line.trim(), ""));
         match word {
             "scroll" => self.set_scrolling(true, pane),

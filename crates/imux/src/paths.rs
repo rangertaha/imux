@@ -83,6 +83,13 @@ pub(crate) fn log_of(socket: &Path) -> PathBuf {
     socket.with_extension("log")
 }
 
+/// The log of extension `extension` of session `session`: named with a
+/// `+`, which no session's name holds, so no session's own log is ever
+/// an extension's (`a.b`'s log is not `a`'s extension `b`'s).
+pub(crate) fn extension_log(dir: &Path, session: &str, extension: &str) -> PathBuf {
+    dir.join(format!("{session}+{extension}.log"))
+}
+
 /// The files session `name` owns, by name: its socket, its server's log
 /// and its saved layout (none with no state folder). A name is free when
 /// none is there; one moved to a new name goes whole, never over another's.
@@ -102,10 +109,18 @@ impl Owned {
         }
     }
 
-    /// Why name `name` (these its files) is taken, if it is.
+    /// Why name `name` (these its files) is taken, if it is. A socket
+    /// no session answers at (its server killed) is no session: it is
+    /// taken over, as a new session's bind takes it.
     pub(crate) fn taken(&self, name: &str) -> Option<String> {
-        if self.socket.exists() {
+        if crate::transport::answers(&self.socket) {
             return Some(format!("there is a session {name} already"));
+        }
+        if self.socket.exists() && std::fs::remove_file(&self.socket).is_err() {
+            return Some(format!(
+                "{}: left by a session gone, and kept",
+                self.socket.display()
+            ));
         }
         if self.saved.as_ref().is_some_and(|saved| saved.exists()) {
             return Some(format!(

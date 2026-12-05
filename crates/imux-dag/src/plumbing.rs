@@ -257,51 +257,34 @@ impl Plumbing {
     }
 }
 
-/// Which pieces of a pipe's lines to pass: those of lines holding a
-/// filter. A line too long to hold is read in pieces: each is matched
-/// with the end of the one before it (a match across the cut found),
-/// and a line any piece of which was passed is ended, its `\n` written
-/// though its last piece was not.
+/// Which of a pipe's lines to pass: those holding a filter, each whole
+/// or not at all. A line too long to hold is read in pieces and decided
+/// by its first (its first [`imux_kernel::read::MOST_LINE`] bytes): then
+/// passed or dropped whole, its rest with it, never a fragment.
 struct Matcher<'a> {
     filter: &'a [u8],
-    /// The end of the line's pieces so far, `filter`'s length less one.
-    tail: Vec<u8>,
-    /// Whether a piece of this line was passed.
-    passed: bool,
+    /// The decision for the line under way, made on its first piece.
+    passing: Option<bool>,
 }
 
 impl<'a> Matcher<'a> {
     const fn new(filter: &'a str) -> Self {
         Self {
             filter: filter.as_bytes(),
-            tail: Vec::new(),
-            passed: false,
+            passing: None,
         }
     }
 
-    /// What to write of `piece`, a whole line (`ended`) or its piece.
-    fn take<'p>(&mut self, piece: &'p [u8], ended: bool) -> std::borrow::Cow<'p, [u8]> {
-        let mut seen = std::mem::take(&mut self.tail);
-        seen.extend_from_slice(piece);
-        let holds = self.filter.is_empty()
-            || seen
-                .windows(self.filter.len())
-                .any(|window| window == self.filter);
-        let out = if holds {
-            self.passed = true;
-            std::borrow::Cow::Borrowed(piece)
-        } else if ended && self.passed && piece.ends_with(b"\n") {
-            std::borrow::Cow::Borrowed(&b"\n"[..])
-        } else {
-            std::borrow::Cow::Borrowed(&b""[..])
-        };
+    /// Whether to write `piece`, a whole line (`ended`) or its piece.
+    fn pass(&mut self, piece: &[u8], ended: bool) -> bool {
+        let filter = self.filter;
+        let passing = *self.passing.get_or_insert_with(|| {
+            filter.is_empty() || piece.windows(filter.len()).any(|window| window == filter)
+        });
         if ended {
-            self.passed = false;
-        } else {
-            let keep = self.filter.len().saturating_sub(1).min(seen.len());
-            self.tail = seen.split_off(seen.len() - keep);
+            self.passing = None;
         }
-        out
+        passing
     }
 }
 
@@ -312,13 +295,12 @@ fn copy(from: impl Read, to: &Target, filter: Option<&str>) {
         let mut line = Vec::new();
         let mut matcher = Matcher::new(filter);
         loop {
-            // A line past its most is matched in pieces: never all of
+            // A line past its most is decided by its first piece: never all of
             // a line with no end held.
             match imux_kernel::read::line(&mut lines, &mut line, imux_kernel::read::MOST_LINE) {
                 Ok(None) | Err(_) => break,
                 Ok(Some(ended)) => {
-                    let out = matcher.take(&line, ended);
-                    if !out.is_empty() && !to.write(&out) {
+                    if matcher.pass(&line, ended) && !to.write(&line) {
                         break;
                     }
                 }
@@ -339,12 +321,13 @@ mod tests {
     use super::Matcher;
 
     #[test]
-    fn a_line_in_pieces_matches_across_the_cut_and_is_ended() {
+    fn a_line_in_pieces_is_decided_by_its_first_and_passed_or_dropped_whole() {
         let mut matcher = Matcher::new("77");
-        assert_eq!(&*matcher.take(b"a7", false), b"", "not yet");
-        assert_eq!(&*matcher.take(b"7b", false), b"7b", "found across the cut");
-        assert_eq!(&*matcher.take(b"c\n", true), b"\n", "its end written");
-        assert_eq!(&*matcher.take(b"x7\n", true), b"", "a new line, afresh");
-        assert_eq!(&*matcher.take(b"77\n", true), b"77\n");
+        assert!(matcher.pass(b"a77", false), "its first piece holds it");
+        assert!(matcher.pass(b"b", false), "its rest passes with it");
+        assert!(matcher.pass(b"c\n", true));
+        assert!(!matcher.pass(b"x7", false), "decided on its first piece");
+        assert!(!matcher.pass(b"7\n", true), "dropped whole, no fragment");
+        assert!(matcher.pass(b"77\n", true), "a new line, afresh");
     }
 }

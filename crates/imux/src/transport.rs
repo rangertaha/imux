@@ -186,11 +186,17 @@ pub(crate) fn connect(socket: &Path) -> io::Result<Stream> {
     imp::connect(socket)
 }
 
+/// Whether a session answers at `socket`: the one test of a session
+/// running (a socket file left by a server killed is none).
+pub(crate) fn answers(socket: &Path) -> bool {
+    socket.exists() && connect(socket).is_ok()
+}
+
 /// Listens at `socket`; a session still answering there is refused, a
 /// socket left by one gone is replaced.
 pub(crate) fn bind(socket: &Path) -> io::Result<Listener> {
     if socket.exists() {
-        if connect(socket).is_ok() {
+        if answers(socket) {
             return Err(io::Error::new(
                 io::ErrorKind::AddrInUse,
                 "a session of that name is running",

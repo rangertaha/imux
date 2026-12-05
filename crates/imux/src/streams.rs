@@ -277,12 +277,20 @@ impl Hub {
         if !inputs.contains_key(&term) {
             return None;
         }
-        *self
-            .writing
+        let mut writing = self.writing.lock().unwrap_or_else(PoisonError::into_inner);
+        // An end is for good: a stream ended takes no writer again (what
+        // it sent would reach no reader, and a reader joining sees the
+        // end).
+        if self
+            .ended
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .entry((term, name.to_owned()))
-            .or_insert(0) += 1;
+            .contains_key(&(term, name.to_owned()))
+        {
+            return None;
+        }
+        *writing.entry((term, name.to_owned())).or_insert(0) += 1;
+        drop(writing);
         Some(Writing {
             hub: self,
             term,
@@ -328,10 +336,12 @@ impl Hub {
             }
         }
         if inputs.contains_key(&term) {
+            // Ended once: a later end keeps the first one's last words.
             self.ended
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
-                .insert((term, name.to_owned()), last);
+                .entry((term, name.to_owned()))
+                .or_insert(last);
         }
         self.any.store(!readers.is_empty(), Ordering::Relaxed);
     }
@@ -638,5 +648,6 @@ mod tests {
         assert!(early.recv().is_none(), "ended with its writer");
         let (_late, mut late) = hub.subscribe(3, "stdout");
         assert!(late.recv().is_none(), "a reader joining late too");
+        assert!(hub.writer(3, "stdout").is_none(), "ended for good");
     }
 }

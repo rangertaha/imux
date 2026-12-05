@@ -916,7 +916,7 @@ fn ext_command(dir: &Path, name: Option<String>, action: ExtAction) -> Result<()
         ExtAction::Enable { extension } => switch_extension(&folder, &socket, &extension, true),
         ExtAction::Disable { extension } => switch_extension(&folder, &socket, &extension, false),
         ExtAction::Logs { extension } => {
-            let log = dir.join(format!("{name}.{extension}.log"));
+            let log = paths::extension_log(dir, &name, &extension);
             let text =
                 std::fs::read_to_string(&log).map_err(|err| format!("{}: {err}", log.display()))?;
             print!("{text}");

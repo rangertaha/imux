@@ -1,6 +1,7 @@
 //! Starts services' programs and starts them again when they end: the
 //! wait before each start doubles with each end in a row, and a program
-//! that ran steadily starts its count afresh.
+//! that ran steadily starts its count afresh. Each runs in a process
+//! group of its own, stopped whole: what it started ends with it.
 
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
@@ -79,8 +80,7 @@ impl Supervisor {
                 return true;
             }
             if let Some(child) = &mut kept.child {
-                let _ = child.kill();
-                let _ = child.wait();
+                let _ = crate::process::stop_group(child);
             }
             false
         });
@@ -95,6 +95,9 @@ impl Supervisor {
             if let Some(child) = &mut kept.child
                 && let Ok(Some(status)) = child.try_wait()
             {
+                // What it left running in its group ended with it: a
+                // program started again never leaves another behind.
+                let _ = crate::process::stop_group(child);
                 kept.child = None;
                 if kept.started.elapsed() >= STEADY {
                     kept.ends = 0;
@@ -122,7 +125,10 @@ impl Supervisor {
                     Some(files) => files,
                     None => (Stdio::null(), Stdio::null()),
                 };
-                let started = Command::new(program)
+                // In a group of its own: stopping it stops all it started.
+                let mut command = Command::new(program);
+                crate::process::own_group(&mut command);
+                let started = command
                     .args(args)
                     .envs(env.iter().map(|(key, value)| (key, value)))
                     .envs(kept.env.iter().map(|(key, value)| (key, value)))
@@ -151,8 +157,7 @@ impl Drop for Supervisor {
     fn drop(&mut self) {
         for kept in &mut self.kept {
             if let Some(child) = &mut kept.child {
-                let _ = child.kill();
-                let _ = child.wait();
+                let _ = crate::process::stop_group(child);
             }
         }
     }
