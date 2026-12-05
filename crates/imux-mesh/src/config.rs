@@ -253,10 +253,7 @@ fn pnet_key(path: &str, listen: &[Multiaddr]) -> Result<PreSharedKey, String> {
 
 /// `path`, `~/` expanded.
 fn expand(path: &str) -> PathBuf {
-    match (path.strip_prefix("~/"), std::env::var_os("HOME")) {
-        (Some(rest), Some(home)) => PathBuf::from(home).join(rest),
-        _ => PathBuf::from(path),
-    }
+    imux_kernel::dirs::expand_home(path)
 }
 
 /// A new private network key, in the swarm.key form other libp2p nodes
@@ -435,20 +432,14 @@ impl Config {
 /// `~/.config/imux/mesh.toml`, under `$XDG_CONFIG_HOME` when it is set.
 #[must_use]
 pub fn default_path() -> Option<PathBuf> {
-    std::env::var_os("XDG_CONFIG_HOME")
-        .map(PathBuf::from)
-        .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".config")))
-        .map(|config| config.join("imux/mesh.toml"))
+    imux_kernel::dirs::config_home().map(|config| config.join("imux/mesh.toml"))
 }
 
 /// The mesh's state folder: `$XDG_STATE_HOME/imux/mesh`, else
 /// `~/.local/state/imux/mesh`.
 #[must_use]
 pub fn state_dir() -> Option<PathBuf> {
-    std::env::var_os("XDG_STATE_HOME")
-        .map(PathBuf::from)
-        .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".local/state")))
-        .map(|state| state.join("imux/mesh"))
+    imux_kernel::dirs::state_home().map(|state| state.join("imux/mesh"))
 }
 
 /// The node's key at `path`, made (Ed25519, mode 0600) when there is

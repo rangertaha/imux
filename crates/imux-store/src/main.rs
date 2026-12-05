@@ -16,6 +16,8 @@
 //! Methods: `store.search`, `store.events`, `store.runs`, `store.run`,
 //! `store.watch`, `store.query` (SurrealQL, for an admin); `:history TEXT`.
 
+mod pane;
+
 use std::io::Read;
 use std::path::PathBuf;
 use std::process::{Command, ExitCode, Stdio};
@@ -28,6 +30,8 @@ use imux_kernel::{FromKernel, Role, ToKernel};
 use serde_json::{Value, json};
 use surrealdb::Surreal;
 use surrealdb::engine::local::{Db, SurrealKv};
+
+use pane::{CHUNK, Flush, Pane, pieces};
 
 /// The topics kept.
 const TOPICS: [&str; 10] = [
@@ -42,14 +46,6 @@ const TOPICS: [&str; 10] = [
     "pane.exited",
     "client.*",
 ];
-
-/// How much archived text is written at once, and how often.
-const CHUNK: usize = 8 * 1024;
-const FLUSH: Duration = Duration::from_secs(2);
-/// How long a closed pane is kept for what it wrote still on its way.
-const CLOSED_LINGER: Duration = Duration::from_secs(3);
-/// How long a line with no end waits before it is written as it is.
-const UNFINISHED: Duration = Duration::from_secs(30);
 
 /// imux's history, in an embedded SurrealDB: an extension serving the
 /// store.* methods.
@@ -78,139 +74,9 @@ struct Cli {
 
 /// The database's folder by default.
 fn default_db() -> PathBuf {
-    // XDG: a value empty or relative is as if unset.
-    std::env::var_os("XDG_STATE_HOME")
-        .map(PathBuf::from)
-        .filter(|dir| dir.is_absolute())
-        .or_else(|| {
-            std::env::var_os("HOME")
-                .map(PathBuf::from)
-                .filter(|home| home.is_absolute())
-                .map(|home| home.join(".local/state"))
-        })
+    imux_kernel::dirs::state_home()
         .unwrap_or_else(std::env::temp_dir)
         .join("imux/db")
-}
-
-/// `text` without its terminal escapes, its carriage returns and bells.
-/// `text` with an escape sequence it ends inside of cut off: what is
-/// whole now, and the start of the sequence, to go before what comes
-/// next (a read may end in the middle of one).
-/// What follows ESC in a sequence of three characters, not two: a
-/// character set's (`ESC ( B`), `ESC # 8`, and SS2 and SS3 (`ESC O A`,
-/// a key as some programs echo it).
-const CHARSET: [char; 10] = ['(', ')', '*', '+', '-', '.', '/', '#', 'N', 'O'];
-
-fn split_unfinished(text: &str) -> (&str, &str) {
-    let Some(at) = text.rfind('\x1b') else {
-        return (text, "");
-    };
-    let after = &text[at + 1..];
-    let finished = match after.chars().next() {
-        None => false,
-        Some('[') => after[1..].chars().any(|c| ('@'..='~').contains(&c)),
-        Some(c) if STRING.contains(&c) => after.contains('\x07') || after.contains("\x1b\\"),
-        // A character set's (`ESC ( B`): one character more.
-        Some(c) if CHARSET.contains(&c) => after.chars().nth(1).is_some(),
-        Some(_) => true,
-    };
-    if finished {
-        (text, "")
-    } else if after.len() > MOST_UNFINISHED {
-        // Long (an inline image): what was read of it is let go, its
-        // start kept so that the rest is skipped too, never archived.
-        (&text[..at], &text[at..at + 2])
-    } else {
-        text.split_at(at)
-    }
-}
-
-/// What follows ESC in a string to its terminator (BEL or ST): OSC, DCS
-/// (sixel), SOS, PM and APC (kitty's graphics).
-const STRING: [char; 5] = [']', 'P', 'X', '^', '_'];
-
-/// The most of an unfinished escape kept from one read to the next.
-const MOST_UNFINISHED: usize = 4096;
-
-/// The longest whole UTF-8 of `bytes`, taken out of it; a character cut
-/// at its end stays, for the next read to finish.
-fn take_utf8(bytes: &mut Vec<u8>) -> String {
-    // Past each byte that is not UTF-8 (kept, lossily), to a character
-    // cut at the end: up to it.
-    let mut whole = 0;
-    loop {
-        match std::str::from_utf8(&bytes[whole..]) {
-            Ok(_) => {
-                whole = bytes.len();
-                break;
-            }
-            Err(err) => {
-                whole += err.valid_up_to();
-                let Some(bad) = err.error_len() else {
-                    break;
-                };
-                whole += bad;
-            }
-        }
-    }
-    let rest = bytes.split_off(whole);
-    let text = String::from_utf8_lossy(bytes).into_owned();
-    *bytes = rest;
-    text
-}
-
-fn plain(text: &str) -> String {
-    let mut out = String::with_capacity(text.len());
-    let mut chars = text.chars().peekable();
-    while let Some(c) = chars.next() {
-        match c {
-            // ESC ESC: the first let go, the second the sequence's start.
-            '\x1b' if chars.peek() == Some(&'\x1b') => {}
-            '\x1b' => match chars.next() {
-                // CSI: to its final byte.
-                Some('[') => {
-                    for c in chars.by_ref() {
-                        if ('@'..='~').contains(&c) {
-                            break;
-                        }
-                    }
-                }
-                // OSC, DCS, SOS, PM, APC: to BEL or ST.
-                // Ended as a terminal ends it: by any other ESC too (the
-                // next sequence, then read as one), or by CAN or SUB, so
-                // one never ended swallows no more than that.
-                Some(c) if STRING.contains(&c) => loop {
-                    match chars.peek() {
-                        None => break,
-                        Some('\x07' | '\x18' | '\x1a') => {
-                            chars.next();
-                            break;
-                        }
-                        Some('\x1b') => {
-                            let mut ahead = chars.clone();
-                            ahead.next();
-                            if ahead.next() == Some('\\') {
-                                chars.next();
-                                chars.next();
-                            }
-                            break;
-                        }
-                        Some(_) => {
-                            chars.next();
-                        }
-                    }
-                },
-                // A character set's: its one character more.
-                Some(c) if CHARSET.contains(&c) => {
-                    chars.next();
-                }
-                _ => {}
-            },
-            '\r' | '\x07' | '\x08' => {}
-            c => out.push(c),
-        }
-    }
-    out
 }
 
 /// The SurrealQL that finds the newest chunks holding each of `words`,
@@ -255,72 +121,8 @@ fn matching_lines<'a>(chunk: &'a str, text: &str, words: &[&str]) -> Vec<&'a str
     scored.into_iter().map(|(_, _, line)| line).collect()
 }
 
-/// A pane being archived: its text so far, waiting to be written.
-struct Watched {
-    title: String,
-    pending: String,
-    /// An escape sequence the last read ended inside of.
-    unfinished: String,
-    since: Instant,
-    /// When the line `pending` ends inside of began; none when it ends
-    /// a line.
-    line_since: Option<Instant>,
-    /// When the pane closed: what it wrote is written as it comes, all
-    /// of it, and the pane forgotten [`CLOSED_LINGER`] after.
-    closed: Option<Instant>,
-}
-
-/// `text` in rows of a chunk at most: each cut after its last line's end
-/// within a chunk, else at a character's.
-fn pieces(text: &str) -> Vec<&str> {
-    let mut pieces = Vec::new();
-    let mut rest = text;
-    while rest.len() > CHUNK {
-        let mut cut = CHUNK;
-        while !rest.is_char_boundary(cut) {
-            cut -= 1;
-        }
-        if let Some(end) = rest[..cut].rfind('\n') {
-            cut = end + 1;
-        }
-        let (piece, after) = rest.split_at(cut);
-        pieces.push(piece);
-        rest = after;
-    }
-    if !rest.is_empty() {
-        pieces.push(rest);
-    }
-    pieces
-}
-
-/// When the archive writes what panes wrote.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Flush {
-    /// What is due: a chunk's worth, or what waited past FLUSH.
-    Due,
-    /// Every whole line now (before a search): a line still being
-    /// written waits, never cut between two chunks.
-    Lines,
-    /// All of it (the session ending).
-    All,
-}
-
 /// How many events are kept between takings away of the old ones.
 const PRUNE_EVERY: u32 = 500;
-
-/// How much of `pending` to write now: up to its last line's end, so a
-/// line is never cut between two chunks; all of it with [`Flush::All`],
-/// or when it has grown past four chunks with no line ending.
-fn to_write(pending: &str, flush: Flush) -> usize {
-    if flush == Flush::All {
-        return pending.len();
-    }
-    match pending.rfind('\n') {
-        Some(at) => at + 1,
-        None if pending.len() >= 4 * CHUNK => pending.len(),
-        None => 0,
-    }
-}
 
 /// The extension.
 struct Store {
@@ -328,9 +130,9 @@ struct Store {
     db: Surreal<Db>,
     runtime: tokio::runtime::Runtime,
     /// Text read from panes' output streams, by pane.
-    text: mpsc::Receiver<(u32, String)>,
-    feed: mpsc::Sender<(u32, String)>,
-    watched: std::collections::BTreeMap<u32, Watched>,
+    text: mpsc::Receiver<(u32, Vec<u8>)>,
+    feed: mpsc::Sender<(u32, Vec<u8>)>,
+    watched: std::collections::BTreeMap<u32, Pane>,
     imux: PathBuf,
     target: Option<String>,
     /// The archive's cap, in chunks.
@@ -457,7 +259,7 @@ impl Store {
                     .and_then(|pane| u32::try_from(pane).ok())
                     .and_then(|pane| self.watched.get_mut(&pane))
                 {
-                    watched.closed.get_or_insert_with(Instant::now);
+                    watched.close(Instant::now());
                     self.archive(Flush::Due);
                 }
             }
@@ -538,107 +340,43 @@ impl Store {
                 && shown.status.success()
                 && !shown.stdout.is_empty()
             {
-                let mut text = String::from_utf8_lossy(&shown.stdout).into_owned();
-                text.truncate(text.trim_end().len());
-                text.push('\n');
-                if feed.send((pane, text)).is_err() {
+                let mut shown = shown.stdout;
+                shown.truncate(shown.trim_ascii_end().len());
+                shown.push(b'\n');
+                if feed.send((pane, shown)).is_err() {
                     return;
                 }
             }
+            // The bytes as they come: the pane's parser makes them text.
             let mut buf = vec![0; 16 * 1024];
-            let mut carried = Vec::new();
-            while let Ok(n) = out.read(&mut buf) {
-                if n == 0 {
-                    break;
-                }
-                carried.extend_from_slice(&buf[..n]);
-                let text = take_utf8(&mut carried);
-                if !text.is_empty() && feed.send((pane, text)).is_err() {
+            while let Ok(n @ 1..) = out.read(&mut buf) {
+                if feed.send((pane, buf[..n].to_vec())).is_err() {
                     break;
                 }
             }
             let _ = child.wait();
         });
-        self.watched.insert(
-            pane,
-            Watched {
-                title: title.to_owned(),
-                pending: String::new(),
-                unfinished: String::new(),
-                since: Instant::now(),
-                line_since: None,
-                closed: None,
-            },
-        );
+        self.watched.insert(pane, Pane::new(title, Instant::now()));
     }
 
     /// Writes what the watched panes wrote, a chunk at a time, and drops
     /// the oldest chunks past the cap.
     fn archive(&mut self, flush: Flush) {
-        while let Ok((pane, text)) = self.text.try_recv() {
+        let now = Instant::now();
+        while let Ok((pane, bytes)) = self.text.try_recv() {
             if let Some(watched) = self.watched.get_mut(&pane) {
-                let joined = std::mem::take(&mut watched.unfinished) + &text;
-                let (whole, unfinished) = split_unfinished(&joined);
-                let added = plain(whole);
-                watched.pending.push_str(&added);
-                unfinished.clone_into(&mut watched.unfinished);
-                // When the line being written began: now, for one begun
-                // by this text.
-                if added.contains('\n') || watched.line_since.is_none() {
-                    watched.line_since = (!watched.pending.is_empty()
-                        && !watched.pending.ends_with('\n'))
-                    .then(Instant::now);
-                }
+                watched.feed(&bytes, now);
             }
         }
         let due: Vec<(u32, String, String)> = self
             .watched
             .iter_mut()
-            .filter(|(_, watched)| {
-                !watched.pending.is_empty()
-                    && (flush != Flush::Due
-                        || watched.closed.is_some()
-                        || watched.pending.len() >= CHUNK
-                        || watched.since.elapsed() >= FLUSH)
-            })
             .filter_map(|(pane, watched)| {
-                let mut upto = to_write(
-                    &watched.pending,
-                    if watched.closed.is_some() {
-                        Flush::All
-                    } else {
-                        flush
-                    },
-                );
-                // A line left unfinished that long (a prompt, a bar) is
-                // not going to be finished: written as it is.
-                if upto == 0
-                    && watched
-                        .line_since
-                        .is_some_and(|since| since.elapsed() >= UNFINISHED)
-                {
-                    upto = watched.pending.len();
-                }
-                if upto == 0 {
-                    return None;
-                }
-                watched.since = Instant::now();
-                if upto == watched.pending.len() {
-                    watched.line_since = None;
-                }
-                let rest = watched.pending.split_off(upto);
-                let text = std::mem::replace(&mut watched.pending, rest);
+                let text = watched.take(flush, now)?;
                 Some((*pane, watched.title.clone(), text))
             })
             .collect();
-        // A pane closed a while (what was still on its way to here come
-        // in and written), all it wrote taken: forgotten.
-        self.watched.retain(|_, watched| {
-            !watched.pending.is_empty()
-                || watched
-                    .closed
-                    .is_none_or(|closed| closed.elapsed() < CLOSED_LINGER)
-        });
+        self.watched.retain(|_, watched| !watched.done(now));
         if due.is_empty() {
             return;
         }
@@ -727,9 +465,7 @@ impl Store {
                 )?))
             }
             "store.watch" => {
-                let pane = params["pane"]
-                    .as_u64()
-                    .and_then(|pane| u32::try_from(pane).ok())
+                let pane = imux_kernel::params::pane(params.get("pane"))?
                     .ok_or("store.watch: which pane?")?;
                 let title = params["title"].as_str().map_or_else(|| format!("pane {pane}"), str::to_owned);
                 self.watch(pane, &title);
@@ -873,49 +609,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn escapes_are_taken_out_of_archived_text() {
-        assert_eq!(plain("\x1b[1;31mFAIL\x1b[0m test\r\n"), "FAIL test\n");
-        assert_eq!(plain("\x1b]0;title\x07after"), "after");
-        assert_eq!(plain("\x1b]8;;https://x\x1b\\link"), "link");
-    }
-
-    #[test]
-    fn an_escape_cut_between_reads_is_finished_by_the_next() {
-        let (whole, rest) = split_unfinished("ok \x1b[1;3");
-        assert_eq!((whole, rest), ("ok ", "\x1b[1;3"));
-        let joined = rest.to_owned() + "1mFAIL\x1b[0m";
-        let (whole, rest) = split_unfinished(&joined);
-        assert_eq!((plain(whole).as_str(), rest), ("FAIL", ""));
-        assert_eq!(split_unfinished("title \x1b]0;x"), ("title ", "\x1b]0;x"));
-        assert_eq!(split_unfinished("done\x1b[0m"), ("done\x1b[0m", ""));
-    }
-
-    #[test]
-    fn a_character_cut_between_reads_is_finished_by_the_next() {
-        let bytes = "née".as_bytes();
-        let mut carried = bytes[..2].to_vec();
-        assert_eq!(take_utf8(&mut carried), "n");
-        carried.extend_from_slice(&bytes[2..]);
-        assert_eq!(take_utf8(&mut carried), "ée");
-        assert_eq!(carried, Vec::<u8>::new());
-    }
-
-    #[test]
-    fn a_line_is_never_cut_between_chunks() {
-        assert_eq!(to_write("one\ntwo\nthr", Flush::Due), "one\ntwo\n".len());
-        assert_eq!(to_write("no end yet", Flush::Due), 0);
-        assert_eq!(to_write("no end yet", Flush::All), "no end yet".len());
-        let long = "x".repeat(4 * CHUNK);
-        assert_eq!(to_write(&long, Flush::Due), long.len());
-    }
-
-    #[test]
-    fn a_search_writes_whole_lines_and_leaves_the_one_being_written() {
-        assert_eq!(to_write("one\ntwo\nthr", Flush::Lines), "one\ntwo\n".len());
-        assert_eq!(to_write("no end yet", Flush::Lines), 0);
-    }
-
-    #[test]
     fn a_search_finds_every_word_in_any_order_each_bound() {
         let (query, bound) = search_query(&["cargo", "error"], 5);
         assert!(
@@ -929,64 +622,5 @@ mod tests {
             matching_lines(chunk, "cargo error", &["cargo", "error"]),
             ["error: cargo failed", "cargo build", "error[E0308]"]
         );
-    }
-
-    #[test]
-    fn a_character_set_sequence_leaves_nothing_behind() {
-        assert_eq!(plain("\x1b(B\x1b[mhello\n"), "hello\n");
-        assert_eq!(plain("\x1b#8x"), "x");
-        assert_eq!(split_unfinished("ok\x1b("), ("ok", "\x1b("));
-        assert_eq!(split_unfinished("ok\x1b(B"), ("ok\x1b(B", ""));
-    }
-
-    #[test]
-    fn a_string_never_ended_stops_at_the_next_escape() {
-        assert_eq!(plain("a\x1b]0;broken\x1b[1mb\x1b[0m"), "ab");
-        assert_eq!(plain("a\x1b]0;t\x18b"), "ab");
-        assert_eq!(plain("a\x1b]0;t\x1b\\b"), "ab");
-        assert_eq!(plain("key \x1bOA up \x1bNx"), "key  up ");
-        assert_eq!(plain("a\x1b\x1b[31mb"), "ab");
-        assert_eq!(split_unfinished("ok\x1bO"), ("ok", "\x1bO"));
-    }
-
-    #[test]
-    fn no_row_is_over_a_chunk() {
-        let lines = "line of text\n".repeat(2 * CHUNK / 13 + 7);
-        let cut = pieces(&lines);
-        assert!(
-            cut.iter()
-                .all(|piece| piece.len() <= CHUNK && piece.ends_with('\n'))
-        );
-        assert_eq!(cut.concat(), lines);
-        let wide = "é".repeat(CHUNK);
-        let cut = pieces(&wide);
-        assert!(cut.iter().all(|piece| piece.len() <= CHUNK));
-        assert_eq!(cut.concat(), wide);
-        assert_eq!(pieces("short"), ["short"]);
-        assert_eq!(pieces(""), Vec::<&str>::new());
-    }
-
-    #[test]
-    fn graphics_and_device_strings_are_skipped_however_long() {
-        assert_eq!(plain("\x1b_Ga=T;AAAA\x1b\\ok"), "ok");
-        assert_eq!(plain("\x1bPq#0;2;0;0;0\x1b\\ok"), "ok");
-        // An image longer than is kept between reads: its start kept,
-        // so the rest, in the next read, is skipped as well.
-        let image = format!("text \x1b]1337;File=:{}", "A".repeat(5000));
-        let (whole, rest) = split_unfinished(&image);
-        assert_eq!((whole, rest), ("text ", "\x1b]"));
-        let next = format!("{rest}{}\x07after", "A".repeat(100));
-        let (whole, rest) = split_unfinished(&next);
-        assert_eq!((plain(whole).as_str(), rest), ("after", ""));
-    }
-
-    #[test]
-    fn a_bad_byte_does_not_lose_a_character_cut_at_the_end() {
-        let mut bytes = vec![0xff, b'a', 0xc3];
-        assert_eq!(take_utf8(&mut bytes), "\u{FFFD}a");
-        assert_eq!(bytes, vec![0xc3], "the cut character kept");
-        bytes.push(0xa9);
-        assert_eq!(take_utf8(&mut bytes), "é");
-        assert_eq!(bytes, Vec::<u8>::new());
     }
 }

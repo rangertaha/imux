@@ -312,19 +312,6 @@ struct Indexed {
     chunks: HashMap<u64, Kept>,
 }
 
-/// The pane a call names: none when it names none; a pane given not as
-/// a pane number is an error, never every pane.
-fn pane_of(value: &Value) -> Result<Option<u32>, String> {
-    match value {
-        Value::Null => Ok(None),
-        value => value
-            .as_u64()
-            .and_then(|n| u32::try_from(n).ok())
-            .map(Some)
-            .ok_or_else(|| format!("not a pane: {value}")),
-    }
-}
-
 /// The extension.
 struct Search {
     session: Session,
@@ -520,7 +507,7 @@ impl Search {
             .unwrap_or(10);
         match method {
             "search.semantic" => {
-                let pane = pane_of(&params["pane"])?;
+                let pane = imux_kernel::params::pane(params.get("pane"))?;
                 self.search(params["text"].as_str().unwrap_or_default(), limit, pane)
             }
             "search.status" => Ok(json!({
@@ -716,14 +703,5 @@ mod tests {
         assert!(score(&vectors[0]) > score(&vectors[1]));
         let length: f32 = vectors[0].iter().map(|x| x * x).sum();
         assert!((length - 1.0).abs() < 1e-4, "unit length");
-    }
-
-    #[test]
-    fn a_pane_not_given_as_a_number_is_an_error() {
-        assert_eq!(pane_of(&Value::Null), Ok(None));
-        assert_eq!(pane_of(&json!(3)), Ok(Some(3)));
-        assert!(pane_of(&json!("3")).is_err());
-        assert!(pane_of(&json!(u64::MAX)).is_err());
-        assert!(pane_of(&json!(-1)).is_err());
     }
 }

@@ -68,10 +68,9 @@ use imux_kernel::client::imux_program;
 
 /// A directory as the plan writes it, `~` its owner's home.
 fn expand(path: &str) -> String {
-    match (path.strip_prefix("~/"), std::env::var("HOME")) {
-        (Some(rest), Ok(home)) => format!("{home}/{rest}"),
-        _ => path.to_owned(),
-    }
+    imux_kernel::dirs::expand_home(path)
+        .to_string_lossy()
+        .into_owned()
 }
 
 /// The command a task's pane runs: its `run` by the system's shell.
