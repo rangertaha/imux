@@ -713,12 +713,20 @@ async fn keep_channel(
     publish: Vec<String>,
 ) {
     let mut wait = Duration::from_secs(1);
+    // The session's side, kept across links: what it publishes while
+    // the link is down is sent when it is up again, not lost.
+    let mut held: Option<imux_mesh::node::Held> = None;
     loop {
         let bridged = async {
+            if held.as_ref().is_none_or(imux_mesh::node::Held::ended) {
+                held = Some(imux_mesh::node::Held::start(&imux, &session, &topics)?);
+            }
             let stream = remote::open_channel(&asks, &peer, &topics).await?;
             eprintln!("imux-mesh: channel {} to {peer} open", topics.join(" "));
-            let child = imux_mesh::node::channel_child(&imux, &session, &topics)?;
-            imux_mesh::node::bridge(child, stream, &publish).await
+            match held.as_mut() {
+                Some(held) => imux_mesh::node::bridge(held, stream, &publish).await,
+                None => Err("no session side".to_owned()),
+            }
         };
         let began = Instant::now();
         if let Err(err) = bridged.await {

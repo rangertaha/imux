@@ -1730,7 +1730,7 @@ impl Node {
                 tokio::spawn(async move {
                     let served = async {
                         let mut stream = stream;
-                        let child = channel_child(&imux, &session, &topics)?;
+                        let mut held = Held::start(&imux, &session, &topics)?;
                         wire::send(
                             &mut stream,
                             &Response {
@@ -1740,7 +1740,7 @@ impl Node {
                         )
                         .await
                         .map_err(|err| err.to_string())?;
-                        bridge(child, stream, &publish).await
+                        bridge(&mut held, stream, &publish).await
                     };
                     if let Err(err) = served.await {
                         eprintln!("imux-mesh: a peer's channel: {err}");
@@ -1819,24 +1819,69 @@ impl Node {
 /// The most topics one channel names.
 const MOST_TOPICS: usize = 16;
 
-/// `imux channel` on `topics` in session `session`: its stdin and stdout
-/// the channel's two ways.
-///
-/// # Errors
-/// When `imux` does not start.
-pub fn channel_child(
-    imux: &Path,
-    session: &str,
-    topics: &[String],
-) -> Result<tokio::process::Child, String> {
-    tokio::process::Command::new(imux)
-        .args(["channel", "-t", session])
-        .args(topics)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .kill_on_drop(true)
-        .spawn()
-        .map_err(|err| format!("{}: {err}", imux.display()))
+/// The most lines a channel's session side keeps for a link that is
+/// down: past it, `imux channel` waits (the session's own backlog then
+/// drops what a slow reader misses).
+const HELD_LINES: usize = 4096;
+
+/// A channel's side in this session (`imux channel`), outliving its
+/// links: what the session publishes while no link is up waits, up to
+/// [`HELD_LINES`], and the line being sent when a link ended is sent
+/// first on the next. A channel opened again loses nothing in between.
+pub struct Held {
+    _child: tokio::process::Child,
+    to: tokio::process::ChildStdin,
+    lines: tokio::sync::mpsc::Receiver<Vec<u8>>,
+    unsent: Option<Vec<u8>>,
+}
+
+impl Held {
+    /// `imux channel` of `topics` in session `session`, started.
+    ///
+    /// # Errors
+    /// When it does not start.
+    pub fn start(imux: &Path, session: &str, topics: &[String]) -> Result<Self, String> {
+        use tokio::io::AsyncBufReadExt as _;
+        let mut child = tokio::process::Command::new(imux)
+            .args(["channel", "-t", session])
+            .args(topics)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .kill_on_drop(true)
+            .spawn()
+            .map_err(|err| format!("{}: {err}", imux.display()))?;
+        let to = child.stdin.take().ok_or("no way into the channel")?;
+        let from = child.stdout.take().ok_or("no way out of the channel")?;
+        let (send, lines) = tokio::sync::mpsc::channel(HELD_LINES);
+        tokio::spawn(async move {
+            let mut from = tokio::io::BufReader::new(from);
+            loop {
+                let mut line = Vec::new();
+                match from.read_until(b'\n', &mut line).await {
+                    Ok(0) | Err(_) => return,
+                    Ok(_) if line.len() > wire::MOST_LINE => return,
+                    Ok(_) => {
+                        if send.send(line).await.is_err() {
+                            return;
+                        }
+                    }
+                }
+            }
+        });
+        Ok(Self {
+            _child: child,
+            to,
+            lines,
+            unsent: None,
+        })
+    }
+
+    /// Whether its `imux channel` ended (the session gone): one to start
+    /// again.
+    #[must_use]
+    pub fn ended(&self) -> bool {
+        self.unsent.is_none() && self.lines.is_closed() && self.lines.is_empty()
+    }
 }
 
 /// A channel line's topic, borrowed from the line where it can be.
@@ -1875,15 +1920,16 @@ async fn within<T>(
 /// # Errors
 /// When either side fails.
 pub async fn bridge(
-    mut child: tokio::process::Child,
+    held: &mut Held,
     stream: libp2p::Stream,
     publish: &[String],
 ) -> Result<(), String> {
     use futures::{AsyncReadExt as _, AsyncWriteExt as _};
-    use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+    use tokio::io::AsyncWriteExt as _;
     let (reader, mut writer) = stream.split();
-    let mut to = child.stdin.take().ok_or("no way into the channel")?;
-    let mut from = child.stdout.take().ok_or("no way out of the channel")?;
+    let Held {
+        to, lines, unsent, ..
+    } = held;
     let inbound = async {
         let mut reader = futures::io::BufReader::new(reader);
         let mut line = Vec::new();
@@ -1911,24 +1957,25 @@ pub async fn bridge(
         }
     };
     let outbound = async {
-        let mut buffer = vec![0; 16 * 1024];
         loop {
-            let read = from
-                .read(&mut buffer)
-                .await
-                .map_err(|err| err.to_string())?;
-            if read == 0 {
-                return Ok::<(), String>(());
+            // The line a link that ended was sending, first: kept until
+            // it is written whole.
+            if unsent.is_none() {
+                *unsent = lines.recv().await;
             }
+            let Some(line) = unsent.as_deref() else {
+                return Ok::<(), String>(());
+            };
             writer
-                .write_all(&buffer[..read])
+                .write_all(line)
                 .await
                 .map_err(|err| err.to_string())?;
             writer.flush().await.map_err(|err| err.to_string())?;
+            *unsent = None;
         }
     };
-    // Either way ending ends the channel: `imux channel` is killed as
-    // it is dropped.
+    // Either way ending ends this link; the session's side is the
+    // caller's, kept for the next.
     let ended = tokio::select! {
         ended = inbound => ended,
         ended = outbound => ended,
