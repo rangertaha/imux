@@ -1884,12 +1884,26 @@ impl<A: App> Manager<A> {
     /// ([`crate::Component::ended`]), the focus kept where it was when
     /// that pane stays: whether any closed.
     pub fn reap(&mut self) -> bool {
-        let ended: Vec<PaneId> = self
-            .panes
+        let ended = self.ended_panes();
+        self.reap_these(ended)
+    }
+
+    /// The panes whose component has ended, as they are now: the first
+    /// half of a reap, for a host that tells of their end (what their
+    /// components queued before they were seen to end) before
+    /// [`Self::reap_these`] closes them.
+    #[must_use]
+    pub fn ended_panes(&self) -> Vec<PaneId> {
+        self.panes
             .iter()
             .filter(|(_, pane)| pane.instance.ended())
             .map(|(id, _)| *id)
-            .collect();
+            .collect()
+    }
+
+    /// Closes the panes of `ended` ([`Self::ended_panes`]), the focus
+    /// kept where it was when that pane stays: whether any closed.
+    pub fn reap_these(&mut self, ended: Vec<PaneId>) -> bool {
         if ended.is_empty() {
             return false;
         }

@@ -2318,8 +2318,17 @@ impl Session {
         let began = self.metrics.phases.start();
         let mut dirty = self.tick();
         self.metrics.phases.add("tick", began);
+        // Two phases: the panes ended now, then what their programs told
+        // before they were seen to end (a terminal queues its exit before
+        // it says it ended), heard while they are still there, then those
+        // panes closed. A program ending between a drain and a reap
+        // closed its pane first, its exit told with no pane to name.
         let began = self.metrics.phases.start();
-        let reaped = self.manager.reap();
+        let ended = self.manager.ended_panes();
+        if !ended.is_empty() {
+            self.scripts(shell);
+        }
+        let reaped = self.manager.reap_these(ended);
         self.metrics.phases.add("reap", began);
         if reaped {
             dirty = true;
