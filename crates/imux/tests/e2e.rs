@@ -701,3 +701,57 @@ fn an_operator_extension_runs_no_admin_host_command_by_a_command_line() {
         "{listed}"
     );
 }
+
+#[test]
+fn a_channel_carries_its_topics_both_ways_and_never_echoes() {
+    use std::io::{BufRead as _, Write as _};
+    let session = Session::start("chan");
+    let mut channel = session
+        .command(&["channel", "-t", "chan", "crew.*"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut input = channel.stdin.take().unwrap();
+    let output = channel.stdout.take().unwrap();
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        for line in std::io::BufReader::new(output)
+            .lines()
+            .map_while(Result::ok)
+        {
+            if tx.send(line).is_err() {
+                break;
+            }
+        }
+    });
+    // Out: what is published under its topics.
+    wait_for("the channel subscribed", || {
+        session.imux(&["pub", "-t", "chan", "crew.hello", "hi"]);
+        rx.recv_timeout(Duration::from_millis(200))
+            .is_ok_and(|line| {
+                serde_json::from_str::<serde_json::Value>(&line).ok()
+                    == Some(serde_json::json!({"topic": "crew.hello", "data": "hi"}))
+            })
+    });
+    // In: a line published, heard by another subscriber, not echoed.
+    let heard = session
+        .command(&["sub", "-t", "chan", "-n", "1", "crew.done"])
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    std::thread::sleep(Duration::from_millis(500));
+    writeln!(input, r#"{{"topic":"crew.done","data":{{"ok":true}}}}"#).unwrap();
+    writeln!(input, r#"{{"topic":"other","data":1}}"#).unwrap();
+    let out = heard.wait_with_output().unwrap();
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout).trim(),
+        r#"{"ok":true}"#
+    );
+    assert!(
+        rx.recv_timeout(Duration::from_millis(500)).is_err(),
+        "its own message is not sent back to it"
+    );
+    drop(input);
+    let _ = channel.wait();
+}

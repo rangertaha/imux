@@ -29,8 +29,12 @@ default is the safe one.
 - **Messages**: requests (a peer calling one of the node's methods) and
   their answers as libp2p request-response streams, Protobuf-encoded
   (decided: protobuf on the mesh, JSON lines locally); events over
-  gossipsub topics; pane streams (`output`, `input`) as libp2p streams of
-  their own, carrying bytes as they are.
+  gossipsub topics; pane streams (`output`, `events`, `input`, `gate`) as
+  libp2p streams of their own, each kind its own protocol
+  (`/imux/mesh/stream/output/1`, …), carrying bytes as they are; and
+  channels, each a stream of its own (`/imux/mesh/channel/1`). Over QUIC
+  each is a QUIC stream in the one connection between two nodes, flow
+  controlled apart: a stalled reader of one holds up no other.
 - **Addressing**: `node/session/pane`, so the local contracts carry over
   (the service protocol already leaves room for it).
 
@@ -241,6 +245,47 @@ them unchanged. The reserved `fleet.*` namespace stays the fleet's.
    operator writes, as typing), prints the output, closes the pane at
    its `exit` and exits with its code (`--tty`: stdin to `input`, the
    terminal raw).
+
+## Channels
+
+A channel is an imux topic (`imux pub crew.done …`, `imux sub 'crew.*'`)
+carried between two sessions on a QUIC stream of its own. A node keeps
+one open to each peer that names `channels`, bridged both ways to its
+session, and opens it again whenever it ends:
+
+```toml
+[peer.hub]
+id = "12D3KooW…"
+addr = ["/ip4/10.0.0.1/udp/4001/quic-v1"]
+channels = ["crew.*"]   # kept open to hub: crew.* here is crew.* there
+publish = ["crew.*"]    # what hub may publish here (patterns, as topics)
+```
+
+The stream's header names the topics; then JSON lines go both ways
+(`{"topic": …, "data": …}`). The node that serves it checks the peer as
+it checks a call (its role, the request fresh and not replayed, its
+rate), sends what its session publishes under those topics, and
+publishes what the peer sends only where that peer's `publish` allows:
+the rest is dropped, the channel kept. Locally each end is `imux
+channel TOPICS`, a session connection both ways that is never sent its
+own messages, so a bridge does not echo. Bridges must form a tree (a
+star around a hub, as `make cluster` makes): a cycle of them would pass
+a message round.
+
+`imux-mesh channel NODE TOPICS…` puts stdin and stdout on a channel of a
+peer, for a script.
+
+### A cluster in containers
+
+`make cluster` (`examples/cluster/cluster.sh`, `NODES=3`) starts
+containers, each an imux session with a mesh node (this build's
+binaries, mounted), joined over QUIC to session `cluster` on this
+machine, each keeping a channel of `crew.*` open to it. Its keys and
+configuration are its own (`target/cluster`). `make cluster-test` checks
+it: each node's `crew.hello` heard here, the host's `crew.back` heard in
+each node, a command run in each node over the mesh. `make
+cluster-down` stops it. The crew runs across it too
+([MCP](mcp.md#across-a-cluster)).
 
 Each step is reviewed against this document before it merges; a change
 to a default is a change to this document first.

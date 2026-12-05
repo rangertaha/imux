@@ -1,0 +1,172 @@
+#!/bin/sh
+# A cluster of imux sessions in containers, each a mesh node, joined over
+# QUIC to a session on this machine (outside the containers):
+#
+#   examples/cluster/cluster.sh up [NODES]   # make keys and configs, start it
+#   examples/cluster/cluster.sh test         # channels and commands across it
+#   examples/cluster/cluster.sh down         # stop it, the host session too
+#
+# The host's session is `cluster` (imux attach -t cluster); the nodes are
+# node1… (docker compose exec node1 imux …). Each node keeps a channel of
+# crew.* open to the host, a QUIC stream of its own: `imux pub crew.x` in
+# a node is heard by `imux sub 'crew.*'` here, and back. Keys and configs
+# are this cluster's own, in $CLUSTER (target/cluster): nothing of the
+# person's mesh is used.
+set -eu
+cd "$(dirname "$0")/../.."
+ROOT=$PWD
+CLUSTER=${CLUSTER:-$ROOT/target/cluster}
+BIN=$ROOT/target/debug
+DOCKER=${DOCKER:-docker}
+PORT=47001
+NET=172.31.250
+SESSION=cluster
+compose() { $DOCKER compose -p imux-cluster -f "$CLUSTER/compose.yaml" "$@"; }
+mesh() { "$BIN/imux-mesh" --config "$CLUSTER/host/mesh.toml" --key "$CLUSTER/host/key" "$@"; }
+id_of() { "$BIN/imux-mesh" --key "$1/key" id; }
+
+up() {
+    nodes=${1:-3}
+    cargo build -q -p imux -p imux-mesh
+    rm -rf "$CLUSTER" && mkdir -p "$CLUSTER/host/config/imux/extensions"
+    host_id=$(id_of "$CLUSTER/host")
+    # The host: each node a peer it reaches at its address, an operator
+    # (it runs commands there), allowed to publish crew.* here.
+    {
+        echo "listen = [\"/ip4/$NET.1/udp/$PORT/quic-v1\"]"
+        n=1; while [ "$n" -le "$nodes" ]; do
+            mkdir -p "$CLUSTER/node$n/config/imux/extensions"
+            echo "[peer.node$n]"
+            echo "id = \"$(id_of "$CLUSTER/node$n")\""
+            echo "role = \"operator\""
+            echo "addr = [\"/ip4/$NET.$((10 + n))/udp/$PORT/quic-v1\"]"
+            echo "publish = [\"crew.*\"]"
+            echo "tags = [\"cluster\"]"
+            n=$((n + 1))
+        done
+    } > "$CLUSTER/host/mesh.toml"
+    printf 'command = ["%s", "--config", "%s", "--key", "%s"]\nrole = "admin"\n' \
+        "$BIN/imux-mesh" "$CLUSTER/host/mesh.toml" "$CLUSTER/host/key" \
+        > "$CLUSTER/host/config/imux/extensions/mesh.toml"
+    # Each node: the host its one peer, an operator there too, a channel
+    # of crew.* kept open to it.
+    {
+        echo "networks:"
+        echo "  mesh:"
+        echo "    ipam:"
+        echo "      config: [{subnet: $NET.0/24, gateway: $NET.1}]"
+        echo "services:"
+        n=1; while [ "$n" -le "$nodes" ]; do
+            dir=$CLUSTER/node$n
+            cat > "$dir/mesh.toml" <<TOML
+listen = ["/ip4/0.0.0.0/udp/$PORT/quic-v1"]
+[peer.host]
+id = "$host_id"
+role = "operator"
+addr = ["/ip4/$NET.1/udp/$PORT/quic-v1"]
+publish = ["crew.*"]
+channels = ["crew.*"]
+TOML
+            printf 'command = ["imux-mesh", "--config", "/cluster/node%s/mesh.toml", "--key", "/cluster/node%s/key"]\nrole = "admin"\n' \
+                "$n" "$n" > "$dir/config/imux/extensions/mesh.toml"
+            cat <<YAML
+  node$n:
+    build: $ROOT/examples/cluster
+    image: imux-cluster-node
+    hostname: node$n
+    user: "$(id -u):$(id -g)"
+    init: true
+    command: ["imux", "server", "-s", "node$n"]
+    environment:
+      XDG_CONFIG_HOME: /cluster/node$n/config
+      XDG_STATE_HOME: /tmp/state
+    volumes:
+      - $BIN:/opt/imux:ro
+      - $CLUSTER:/cluster:ro
+    networks:
+      mesh: {ipv4_address: $NET.$((10 + n))}
+YAML
+            n=$((n + 1))
+        done
+    } > "$CLUSTER/compose.yaml"
+    compose up -d --build --quiet-pull 2>&1 | grep -v '^ *#\|Container\|Network\|Building\|^$' || true
+    # The host's session, its mesh listening on the cluster's network.
+    XDG_CONFIG_HOME=$CLUSTER/host/config "$BIN/imux" kill -t "$SESSION" >/dev/null 2>&1 || true
+    # Its panes run this build's imux (imux pub, imux sub) as the nodes do.
+    PATH=$BIN:$PATH XDG_CONFIG_HOME=$CLUSTER/host/config "$BIN/imux" new -s "$SESSION" -d
+    printf 'waiting for the nodes'
+    tries=0
+    while :; do
+        joined=$(mesh_peers | grep -o '"connected": *true' | wc -l)
+        [ "$joined" -ge "$nodes" ] && break
+        tries=$((tries + 1))
+        [ "$tries" -ge 60 ] && { echo; echo "only $joined of $nodes nodes joined"; exit 1; }
+        printf '.'; sleep 1
+    done
+    echo " $nodes joined"
+    echo "  imux attach -t $SESSION             the host's session"
+    echo "  imux sub -t $SESSION 'crew.*'        what the nodes publish"
+    echo "  $DOCKER compose -p imux-cluster exec node1 imux pub crew.hi hello"
+    echo "  examples/cluster/cluster.sh run node1 uname -a"
+}
+
+mesh_peers() {
+    "$BIN/imux" call -t "$SESSION" mesh.peers '{}' 2>/dev/null || true
+}
+
+nodes() { compose ps --services 2>/dev/null | sort; }
+
+run() {
+    node=$1; shift
+    mesh run "$node" -- "$@"
+}
+
+test_cluster() {
+    count=$(nodes | wc -l)
+    [ "$count" -gt 0 ] || { echo "no cluster: examples/cluster/cluster.sh up"; exit 1; }
+    out=$(mktemp)
+    # Out: each node publishes in its own session; the host hears all.
+    "$BIN/imux" sub -t "$SESSION" --topic -n "$count" 'crew.*' > "$out" &
+    sub=$!
+    sleep 1
+    for node in $(nodes); do
+        compose exec -T "$node" imux pub -t "$node" crew.hello "from $node"
+    done
+    wait "$sub"
+    for node in $(nodes); do
+        grep -q "crew.hello from $node" "$out" || { echo "FAIL: nothing from $node"; cat "$out"; exit 1; }
+    done
+    echo "ok: the host heard each node's crew.hello over its channel"
+    # Back: the host publishes; each node hears it.
+    for node in $(nodes); do
+        compose exec -T "$node" sh -c "imux sub -t $node -n 1 crew.back > /tmp/back" &
+    done
+    sleep 1
+    "$BIN/imux" pub -t "$SESSION" crew.back "from the host"
+    wait
+    for node in $(nodes); do
+        compose exec -T "$node" grep -q "from the host" /tmp/back \
+            || { echo "FAIL: $node did not hear the host"; exit 1; }
+    done
+    echo "ok: each node heard the host's crew.back"
+    # A command in each node, from here, over the mesh.
+    for node in $(nodes); do
+        said=$(run "$node" hostname)
+        [ "$(echo "$said" | tr -d '\r')" = "$node" ] || { echo "FAIL: run on $node said $said"; exit 1; }
+    done
+    echo "ok: a command ran in each node over the mesh"
+    rm -f "$out"
+}
+
+down() {
+    "$BIN/imux" kill -t "$SESSION" >/dev/null 2>&1 || true
+    [ -f "$CLUSTER/compose.yaml" ] && compose down -t 1 2>&1 | grep -v 'Container\|Network' || true
+}
+
+case "${1:-}" in
+    up) shift; up "$@" ;;
+    test) test_cluster ;;
+    run) shift; run "$@" ;;
+    down) down ;;
+    *) sed -n '2,15p' "$0"; exit 2 ;;
+esac

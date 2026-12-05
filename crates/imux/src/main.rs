@@ -310,6 +310,18 @@ enum Command {
         #[arg(required = true)]
         topics: Vec<String>,
     },
+    /// A channel both ways, as JSON lines: what is published under the
+    /// topics comes out (`{"topic": …, "data": …}`), and each such line
+    /// read in is published (its topic one of the channel's); what it
+    /// publishes itself does not come back
+    Channel {
+        /// The session [default: this one, else 0]
+        #[arg(short = 't', long = "target")]
+        name: Option<String>,
+        /// The topics (`crew.*`)
+        #[arg(required = true)]
+        topics: Vec<String>,
+    },
     /// Lists a session's views: who is in each, who follows it, its panes
     Views {
         /// The session [default: this one, else 0]
@@ -1149,6 +1161,10 @@ fn remote(dir: &Path, command: Command) -> Result<(), String> {
             Ok(())
         }
         command @ (Command::Publish { .. } | Command::Subscribe { .. }) => messages(dir, command),
+        Command::Channel { name, topics } => {
+            let socket = paths::socket(dir, &target(name)?);
+            client::channel(&socket, &topics)
+        }
         Command::Service { name, service } => {
             let socket = paths::socket(dir, &target(name)?);
             client::service(&socket, &service)
@@ -1237,6 +1253,7 @@ fn run(cli: Cli) -> Result<(), String> {
             | Command::Service { .. }
             | Command::Publish { .. }
             | Command::Subscribe { .. }
+            | Command::Channel { .. }
             | Command::Streams { .. }
             | Command::Pane { .. }
             | Command::Reload { .. }),

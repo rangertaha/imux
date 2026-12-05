@@ -33,6 +33,7 @@ $ imux popup -t dev -- lazygit              # a floating terminal, gone when it 
 $ imux pane -t dev -p 2 clear               # one of a terminal's commands
 $ imux sub 'chat.*'                         # messages under a topic, as they come
 $ imux pub chat.room hello                  # from any pane; stdin's lines without words
+$ imux channel 'chat.*'                     # both ways, JSON lines: out what is published, in what to publish
 ```
 
 On the command line, `:host popup CMD` opens a popup, `:host sessions`

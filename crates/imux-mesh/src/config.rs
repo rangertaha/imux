@@ -147,6 +147,10 @@ pub struct Peer {
     /// The mesh topics it may publish to this node (`message`, `revoke`,
     /// `*` for all): none, unless named.
     pub publish: Vec<String>,
+    /// The channels kept open to it and bridged to this session (`crew.*`),
+    /// each a stream of its own: what is published under them here is
+    /// published there, and back, as far as it lets this node publish.
+    pub channels: Vec<String>,
     /// Its tags: the tree groups peers by the first.
     pub tags: Vec<String>,
     /// Admitted by a certificate: when it ends (seconds since the epoch).
@@ -195,6 +199,8 @@ struct PeerFile {
     #[serde(default)]
     publish: Vec<String>,
     #[serde(default)]
+    channels: Vec<String>,
+    #[serde(default)]
     tags: Vec<String>,
 }
 
@@ -221,7 +227,7 @@ impl Peer {
             && self
                 .publish
                 .iter()
-                .any(|allowed| allowed == "*" || allowed == topic)
+                .any(|allowed| imux_kernel::matches(allowed, topic))
     }
 }
 
@@ -338,6 +344,16 @@ impl Config {
             {
                 return Err(format!("peer.{name}: open names programs"));
             }
+            if let Some(bad) = peer
+                .channels
+                .iter()
+                .chain(&peer.publish)
+                .find(|topic| !imux_kernel::valid_pattern(topic))
+            {
+                return Err(format!(
+                    "peer.{name}: {bad} is not a topic (`crew`, `crew.*`)"
+                ));
+            }
             peers.insert(
                 name,
                 Peer {
@@ -350,6 +366,7 @@ impl Config {
                     open: peer.open,
                     typing,
                     publish: peer.publish,
+                    channels: peer.channels,
                     tags: peer.tags,
                     until: None,
                 },

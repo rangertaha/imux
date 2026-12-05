@@ -72,6 +72,16 @@ pub enum Ask {
         /// Where the stream goes, open, or why not.
         reply: oneshot::Sender<Result<libp2p::Stream, String>>,
     },
+    /// Open a channel of `topics` on node `node`: a stream of its own,
+    /// JSON lines both ways (`{"topic", "data"}`).
+    Channel {
+        /// The node.
+        node: String,
+        /// The topics (`crew.*`).
+        topics: Vec<String>,
+        /// Where the stream goes, open, or why not.
+        reply: oneshot::Sender<Result<libp2p::Stream, String>>,
+    },
     /// Pane `pane` closed: no peer's any longer.
     Closed {
         /// The pane.
@@ -254,7 +264,23 @@ pub struct Here {
 }
 
 /// A stream a peer asked for, its header read.
-type StreamAsked = (PeerId, Request, libp2p::Stream);
+type StreamAsked = (StreamProtocol, PeerId, Request, libp2p::Stream);
+
+/// The streams peers open, of every protocol, each with its protocol.
+type Incoming = futures::stream::SelectAll<
+    futures::stream::BoxStream<'static, (StreamProtocol, PeerId, libp2p::Stream)>,
+>;
+
+/// The stream protocols a node takes: each kind of pane stream, the
+/// older one shared by all, and channels.
+const ACCEPTED: [StreamProtocol; 6] = [
+    wire::STREAM,
+    wire::STREAM_OUTPUT,
+    wire::STREAM_EVENTS,
+    wire::STREAM_INPUT,
+    wire::STREAM_GATE,
+    wire::CHANNEL,
+];
 
 /// The node's swarm: QUIC and TCP, or TCP alone behind a private
 /// network's key; relays reached either way.
@@ -545,9 +571,17 @@ impl Node {
         let id = *swarm.local_peer_id();
         let (asks, asked) = mpsc::channel(256);
         let mut control = swarm.behaviour().streams.new_control();
-        let incoming = control
-            .accept(wire::STREAM)
-            .map_err(|err| format!("streams: {err}"))?;
+        let mut incoming: Incoming = futures::stream::SelectAll::new();
+        for protocol in ACCEPTED {
+            let accepted = control
+                .accept(protocol.clone())
+                .map_err(|err| format!("streams: {err}"))?;
+            incoming.push(
+                accepted
+                    .map(move |(peer, stream)| (protocol.clone(), peer, stream))
+                    .boxed(),
+            );
+        }
         let node = Self {
             swarm,
             guard: Guard::new(&config, &here.session),
@@ -592,16 +626,12 @@ impl Node {
         })
     }
 
-    async fn run(
-        mut self,
-        mut asked: mpsc::Receiver<Ask>,
-        mut incoming: libp2p_stream::IncomingStreams,
-    ) {
+    async fn run(mut self, mut asked: mpsc::Receiver<Ask>, mut incoming: Incoming) {
         let mut tick = tokio::time::interval(Duration::from_secs(1));
         loop {
             tokio::select! {
                 _ = tick.tick(), if !self.unproven.is_empty() => self.drop_unproven(),
-                Some((peer, mut stream)) = incoming.next() => {
+                Some((protocol, peer, mut stream)) = incoming.next() => {
                     // Its header, read aside: a peer slow to say it
                     // holds up nothing else, and is dropped.
                     let headers = self.headers.0.clone();
@@ -611,12 +641,20 @@ impl Node {
                             wire::receive::<_, Request>(&mut stream, wire::MOST_REQUEST),
                         );
                         if let Ok(Ok(request)) = header.await {
-                            let _ = headers.send((peer, request, stream)).await;
+                            let _ = headers.send((protocol, peer, request, stream)).await;
                         }
                     });
                 }
-                Some((peer, request, stream)) = self.headers.1.recv() => {
-                    self.stream_asked(peer, &request, stream);
+                Some((protocol, peer, request, stream)) = self.headers.1.recv() => {
+                    if protocol == wire::CHANNEL {
+                        self.channel_asked(peer, &request, stream);
+                    } else if wire::stream_kind(&protocol)
+                        .is_some_and(|kind| kind != request.method)
+                    {
+                        refuse(stream, format!("{} on {protocol}", request.method));
+                    } else {
+                        self.stream_asked(peer, &request, stream);
+                    }
                 }
                 event = self.swarm.select_next_some() => self.event(event),
                 ask = asked.recv() => match ask {
@@ -696,7 +734,19 @@ impl Node {
                 kind,
                 pane,
                 reply,
-            } => self.open(node, &kind, pane, reply),
+            } => {
+                let header = request(&kind, &json!({ "pane": pane }), None);
+                let protocol = wire::stream_protocol(&kind).unwrap_or(wire::STREAM);
+                self.open(node, protocol, header, reply);
+            }
+            Ask::Channel {
+                node,
+                topics,
+                reply,
+            } => {
+                let header = request("channel", &json!({ "topics": topics }), None);
+                self.open(node, wire::CHANNEL, header, reply);
+            }
             Ask::Publish { topic, data, reply } => {
                 let _ = reply.send(self.publish(&topic, &data));
             }
@@ -755,12 +805,14 @@ impl Node {
         }
     }
 
-    /// Opens stream `kind` of pane `pane` on `node`, for `reply`.
+    /// Opens a stream of `protocol` on `node`, saying `header` first, for
+    /// `reply`: a stream of its own in the connection (over QUIC, flow
+    /// controlled apart from every other).
     fn open(
         &mut self,
         node: String,
-        kind: &str,
-        pane: Option<u64>,
+        protocol: StreamProtocol,
+        header: Request,
         reply: oneshot::Sender<Result<libp2p::Stream, String>>,
     ) {
         let Some((_, peer)) = self.config.peer(&node) else {
@@ -768,14 +820,13 @@ impl Node {
             return;
         };
         let (peer, mut control) = (peer.id, self.control.clone());
-        let header = request(kind, &json!({ "pane": pane }), None);
         self.reach(
             peer,
             Box::new(move |_: &mut Self| {
                 tokio::spawn(async move {
                     let opened = async {
                         let mut stream = control
-                            .open_stream(peer, wire::STREAM)
+                            .open_stream(peer, protocol)
                             .await
                             .map_err(|err| format!("{node}: {err}"))?;
                         wire::send(&mut stream, &header)
@@ -929,6 +980,7 @@ impl Node {
             open: nonempty(&grant.open),
             typing: crate::config::TYPING,
             publish: grant.publish.clone(),
+            channels: Vec::new(),
             tags: grant.tags.clone(),
             until: Some(grant.until),
         };
@@ -1400,7 +1452,7 @@ impl Node {
     /// A peer asked for a pane's stream: checked as reading the pane
     /// (`output`, `events`) or typing into it (`input`, an operator's,
     /// at its typing rate), then piped to the session's.
-    fn stream_asked(&mut self, peer: PeerId, request: &Request, mut stream: libp2p::Stream) {
+    fn stream_asked(&mut self, peer: PeerId, request: &Request, stream: libp2p::Stream) {
         let params: Value = serde_json::from_str(&request.params).unwrap_or(Value::Null);
         let pane = params.get("pane").and_then(Value::as_u64);
         let mut entry = json!({
@@ -1444,17 +1496,7 @@ impl Node {
             Err(why) => {
                 entry["status"] = format!("refused: {why}").into();
                 self.audited(entry);
-                tokio::spawn(async move {
-                    let _ = wire::send(
-                        &mut stream,
-                        &Response {
-                            ok: false,
-                            result: why,
-                        },
-                    )
-                    .await;
-                    let _ = futures::AsyncWriteExt::close(&mut stream).await;
-                });
+                refuse(stream, why);
             }
             Ok((lets, imux)) => {
                 entry["status"] = "ok".into();
@@ -1476,6 +1518,90 @@ impl Node {
                 tokio::spawn(async move {
                     if let Err(err) = pipe(&imux, &session, pane, &kind, typing, stream).await {
                         eprintln!("imux-mesh: a peer's {kind} stream: {err}");
+                    }
+                });
+            }
+        }
+    }
+
+    /// A peer asked for a channel of topics: checked as a call is, then
+    /// bridged to the session (`imux channel`): what is published under
+    /// them here goes to it; what it sends is published here where its
+    /// `publish` lets it.
+    fn channel_asked(&mut self, peer: PeerId, request: &Request, stream: libp2p::Stream) {
+        let params: Value = serde_json::from_str(&request.params).unwrap_or(Value::Null);
+        let topics: Vec<String> = params["topics"]
+            .as_array()
+            .map(|topics| {
+                topics
+                    .iter()
+                    .filter_map(|topic| topic.as_str().map(str::to_owned))
+                    .collect()
+            })
+            .unwrap_or_default();
+        let mut entry = json!({
+            "at_ms": now_ms(),
+            "peer": self.guard.name(&peer).unwrap_or("?"),
+            "id": peer.to_string(),
+            "method": "channel",
+            "topics": topics,
+        });
+        let checked = if request.method != "channel" {
+            Err(format!("{}: not a channel", request.method))
+        } else if topics.is_empty()
+            || topics.len() > MOST_TOPICS
+            || topics
+                .iter()
+                .any(|topic| !imux_kernel::valid_pattern(topic))
+        {
+            Err(format!(
+                "a channel names 1 to {MOST_TOPICS} topics (`crew`, `crew.*`)"
+            ))
+        } else {
+            self.guard.check(&peer, request, &params, now_ms())
+        }
+        .and_then(|lets| {
+            self.here
+                .imux
+                .clone()
+                .map(|imux| (lets, imux))
+                .ok_or_else(|| "channels are off on this node".to_owned())
+        });
+        match checked {
+            Err(why) => {
+                entry["status"] = format!("refused: {why}").into();
+                self.audited(entry);
+                refuse(stream, why);
+            }
+            Ok((lets, imux)) => {
+                entry["status"] = "ok".into();
+                entry["role"] = lets.role.name().into();
+                self.audited(entry);
+                let publish = self
+                    .config
+                    .peers
+                    .values()
+                    .find(|known| known.id == peer)
+                    .map(|known| known.publish.clone())
+                    .unwrap_or_default();
+                let session = self.here.session.clone();
+                tokio::spawn(async move {
+                    let served = async {
+                        let mut stream = stream;
+                        let child = channel_child(&imux, &session, &topics)?;
+                        wire::send(
+                            &mut stream,
+                            &Response {
+                                ok: true,
+                                result: "{}".to_owned(),
+                            },
+                        )
+                        .await
+                        .map_err(|err| err.to_string())?;
+                        bridge(child, stream, &publish).await
+                    };
+                    if let Err(err) = served.await {
+                        eprintln!("imux-mesh: a peer's channel: {err}");
                     }
                 });
             }
@@ -1546,6 +1672,120 @@ impl Node {
             (answer, channel, asked)
         }));
     }
+}
+
+/// The most topics one channel names.
+const MOST_TOPICS: usize = 16;
+
+/// `imux channel` on `topics` in session `session`: its stdin and stdout
+/// the channel's two ways.
+///
+/// # Errors
+/// When `imux` does not start.
+pub fn channel_child(
+    imux: &Path,
+    session: &str,
+    topics: &[String],
+) -> Result<tokio::process::Child, String> {
+    tokio::process::Command::new(imux)
+        .args(["channel", "-t", session])
+        .args(topics)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()
+        .map_err(|err| format!("{}: {err}", imux.display()))
+}
+
+/// Bridges a channel's `stream` and `child` (`imux channel`) until either
+/// ends: what the session publishes goes to the peer as it is; each line
+/// the peer sends is published only when its topic is one of `publish`
+/// (the peer's own grant here), past [`wire::MOST_LINE`] the channel
+/// ends.
+///
+/// # Errors
+/// When either side fails.
+pub async fn bridge(
+    mut child: tokio::process::Child,
+    stream: libp2p::Stream,
+    publish: &[String],
+) -> Result<(), String> {
+    use futures::{AsyncBufReadExt as _, AsyncReadExt as _, AsyncWriteExt as _};
+    use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+    let (reader, mut writer) = stream.split();
+    let mut to = child.stdin.take().ok_or("no way into the channel")?;
+    let mut from = child.stdout.take().ok_or("no way out of the channel")?;
+    let inbound = async {
+        let mut reader = futures::io::BufReader::new(reader);
+        let mut line = Vec::new();
+        loop {
+            line.clear();
+            let most = u64::try_from(wire::MOST_LINE).unwrap_or(u64::MAX);
+            let read = (&mut reader)
+                .take(most)
+                .read_until(b'\n', &mut line)
+                .await
+                .map_err(|err| err.to_string())?;
+            if read == 0 {
+                return Ok::<(), String>(());
+            }
+            if line.last() != Some(&b'\n') {
+                return Err(format!("a line past {} bytes", wire::MOST_LINE));
+            }
+            let topic = serde_json::from_slice::<Value>(&line)
+                .ok()
+                .and_then(|message| message["topic"].as_str().map(str::to_owned));
+            // Not its to publish here: dropped, the channel kept.
+            if topic.is_some_and(|topic| {
+                publish
+                    .iter()
+                    .any(|allowed| imux_kernel::matches(allowed, &topic))
+            }) {
+                to.write_all(&line).await.map_err(|err| err.to_string())?;
+                to.flush().await.map_err(|err| err.to_string())?;
+            }
+        }
+    };
+    let outbound = async {
+        let mut buffer = vec![0; 16 * 1024];
+        loop {
+            let read = from
+                .read(&mut buffer)
+                .await
+                .map_err(|err| err.to_string())?;
+            if read == 0 {
+                return Ok::<(), String>(());
+            }
+            writer
+                .write_all(&buffer[..read])
+                .await
+                .map_err(|err| err.to_string())?;
+            writer.flush().await.map_err(|err| err.to_string())?;
+        }
+    };
+    // Either way ending ends the channel: `imux channel` is killed as
+    // it is dropped.
+    let ended = tokio::select! {
+        ended = inbound => ended,
+        ended = outbound => ended,
+    };
+    let _ = writer.close().await;
+    ended
+}
+
+/// Answers a stream refused, saying why, and closes it.
+fn refuse(mut stream: libp2p::Stream, why: String) {
+    tokio::spawn(async move {
+        let _ = wire::send(
+            &mut stream,
+            &Response {
+                ok: false,
+                result: why,
+            },
+        )
+        .await;
+        let _ = futures::AsyncWriteExt::close(&mut stream).await;
+    });
 }
 
 /// Pipes pane `pane`'s stream `kind` of session `session` and a peer's

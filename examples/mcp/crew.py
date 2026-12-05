@@ -27,6 +27,13 @@ compose project (`docker compose exec`), each service its own image.
     examples/mcp/crew.py --compose examples/mcp/compose.yaml \
                          'rust@rust=cargo test -q --locked -p imux-kernel' 'py@python=python -V'
     examples/mcp/crew.py --agent claude --prompt 'fix the failing test'
+    examples/mcp/crew.py --cluster target/cluster 'a@node1=uname -a' 'b@node2=nproc'
+
+With --cluster (a cluster from `make cluster`), the crew runs in its host
+session, `cluster`, and NAME@NODE=COMMAND runs COMMAND in that container
+over the mesh (`imux-mesh run`). Each such worker says it is done from
+inside its container (`imux pub crew.done` there): the board here hears
+it only through the node's crew.* channel, a QUIC stream of its own.
 """
 
 import argparse
@@ -34,6 +41,7 @@ import json
 import os
 import re
 import shlex
+import shutil
 import subprocess
 import sys
 
@@ -89,6 +97,24 @@ def say(text):
     print(f"lead: {text}", flush=True)
 
 
+def mesh_program(imux):
+    """imux-mesh: beside the imux program in use, else on PATH."""
+    found = shutil.which(imux) or imux
+    beside = os.path.join(os.path.dirname(found), "imux-mesh")
+    return beside if os.path.exists(beside) else "imux-mesh"
+
+
+def on_node(name, node, command, cluster, mesh):
+    """`command` run on cluster node `node` over the mesh, saying it is done
+    from there (crew.done, published in the node's session, comes back
+    over its channel)."""
+    there = (f"{command}; code=$?; imux pub crew.done {shlex.quote(name + ' exit ')}\"$code\"; "
+             "exit $code")
+    return (f"{shlex.quote(mesh)} --config {shlex.quote(os.path.join(cluster, 'host/mesh.toml'))} "
+            f"--key {shlex.quote(os.path.join(cluster, 'host/key'))} run {shlex.quote(node)} -- "
+            f"sh -c {shlex.quote(there)}")
+
+
 def in_container(where, command, cwd, compose, docker):
     """`command` as the pane runs it: in its shell, or in a container."""
     if not where:
@@ -109,32 +135,45 @@ def parse_task(text):
     return name, where or None, command
 
 
-def run_crew(mcp, session, tasks, cwd, timeout):
-    board = f"echo 'the board: the crew reports here'; imux sub -n {len(tasks)} 'crew.*'; exec sh"
-    mcp.call("start_session", name=session, command=["sh", "-c", board], cwd=cwd)
-    say(f"session {session} started; watch it: imux attach -t {session} -r")
-    mcp.call("wait_for", session=session, text="the board", timeout_ms=10_000)
+def run_crew(mcp, session, tasks, cwd, timeout, joined=False, imux="imux"):
+    """Runs `tasks` (NAME, COMMAND, SAYS: whether it says it is done itself,
+    from a node), a pane each, and waits on the board. In a session of its
+    own, or, `joined`, in one running already (a cluster's). The panes it
+    opened, and its failed workers' names."""
+    imux = shlex.quote(imux)
+    board = f"echo 'the board: the crew reports here'; {imux} sub -n {len(tasks)} 'crew.*'; exec sh"
+    if joined:
+        opened = mcp.call("open_pane", session=session, command=["sh", "-c", board], cwd=cwd)
+        board_pane = int(re.search(r"\d+", opened).group())
+        say(f"crew in session {session}; watch it: imux attach -t {session} -r")
+    else:
+        mcp.call("start_session", name=session, command=["sh", "-c", board], cwd=cwd)
+        board_pane = 1
+        say(f"session {session} started; watch it: imux attach -t {session} -r")
+    mcp.call("wait_for", session=session, pane=board_pane, text="the board", timeout_ms=10_000)
     panes = {}
-    for name, command in tasks:
-        # A worker's line: its task, then what it says on the crew's topic.
-        line = (f"{command}; code=$?; imux pub crew.done {shlex.quote(name + ' exit ')}\"$code\"; "
-                "echo; echo \"[$code] done\"; exec sh")
+    for name, command, says in tasks:
+        # A worker's line: its task, then what it says on the crew's topic
+        # (a node's says it there, its channel bringing it here).
+        tell = "" if says else f"{imux} pub crew.done {shlex.quote(name + ' exit ')}\"$code\"; "
+        line = f"{command}; code=$?; {tell}echo; echo \"[$code] done\"; exec sh"
         opened = mcp.call("open_pane", session=session, command=["sh", "-c", line], cwd=cwd)
         panes[name] = int(re.search(r"\d+", opened).group())
         mcp.call("run_command", session=session, command=f"label {name}")
         say(f"{name}: pane {panes[name]}: {command}")
     # The board: one line a worker, as each ends.
-    mcp.call("focus_pane", session=session, pane=1)
+    mcp.call("focus_pane", session=session, pane=board_pane)
     reports = []
     for _ in range(timeout):
         # Each new line on the board wakes the lead; nothing is missed if
         # two land at once, as the board is read whole each time.
-        text = mcp.call("read_pane", session=session, pane=1, scrollback=200)
+        text = mcp.call("read_pane", session=session, pane=board_pane, scrollback=200)
         reports = [line for line in text.splitlines() if re.search(r" exit \d+\s*$", line)]
         if len(reports) >= len(tasks):
             break
         try:
-            mcp.call("wait_for", session=session, pane=1, text=" exit ", fresh=True, timeout_ms=1000)
+            mcp.call("wait_for", session=session, pane=board_pane, text=" exit ", fresh=True,
+                     timeout_ms=1000)
         except RuntimeError:
             pass  # a second went by with no news: read the board again
     else:
@@ -148,7 +187,11 @@ def run_crew(mcp, session, tasks, cwd, timeout):
     for name in failed:
         tail = mcp.call("read_pane", session=session, pane=panes[name])
         say(f"{name} failed; its pane ends:\n" + "\n".join(tail.rstrip().splitlines()[-12:]))
-    return failed
+    missing = [name for name in panes if not any(line.strip().startswith(f"{name} exit ")
+                                                 for line in reports)]
+    for name in missing:
+        say(f"{name} never reported")
+    return [board_pane, *panes.values()], failed + missing
 
 
 def run_agents(mcp, session, agents, cwd, timeout, cli=None, command=None, waiting=()):
@@ -229,7 +272,14 @@ def main():
     parser.add_argument("--profile", action="append", default=[],
                         help="a compose profile to bring up too (agents: the claude service)")
     parser.add_argument("--token-file", help="a file holding CLAUDE_CODE_OAUTH_TOKEN for the containers")
+    parser.add_argument("--cluster", metavar="DIR",
+                        help="a cluster's folder (make cluster: target/cluster): the crew runs in its "
+                             "host session, NAME@NODE=COMMAND on that node over the mesh")
     args = parser.parse_args()
+    if args.cluster:
+        args.cluster = os.path.abspath(args.cluster)
+        if args.session == "crew":
+            args.session = "cluster"
     if args.token_file:
         # Into compose's environment only: never printed, never a file.
         with open(os.path.expanduser(args.token_file)) as token:
@@ -239,15 +289,20 @@ def main():
     compose = shlex.split(args.docker) + ["compose", "-f", args.compose or ""] \
         + [word for profile in args.profile for word in ("--profile", profile)]
     tasks = [
-        (name, in_container(where, command, args.cwd, args.compose, args.docker))
+        (name, on_node(name, where, command, args.cluster, mesh_program(args.imux)), True)
+        if args.cluster and where
+        else (name, in_container(where, command, args.cwd, args.compose, args.docker), False)
         for name, where, command in map(parse_task, args.tasks or DEFAULT_TASKS)
     ]
     if args.compose:
         say(f"bringing up {args.compose}")
         subprocess.run(compose + ["up", "-d", "--wait"], check=True)
     mcp = Mcp([args.imux, "mcp"])
+    opened = []
     try:
-        failed = run_crew(mcp, args.session, tasks, args.cwd, args.timeout)
+        imux = shutil.which(args.imux) or args.imux
+        opened, failed = run_crew(mcp, args.session, tasks, args.cwd, args.timeout,
+                                  joined=bool(args.cluster), imux=os.path.abspath(imux))
         if args.agent:
             command = None
             if args.agent_in:
@@ -262,7 +317,16 @@ def main():
                                  cli=args.agent, command=command, waiting=args.waiting)
         say("all passed" if not failed else f"failed: {', '.join(failed)}")
     finally:
-        if not args.keep:
+        if args.keep:
+            pass
+        elif args.cluster:
+            # The cluster's session is not the crew's: only its panes go.
+            for pane in opened:
+                try:
+                    mcp.call("close_pane", session=args.session, pane=pane)
+                except RuntimeError:
+                    pass
+        else:
             try:
                 mcp.call("kill_session", session=args.session)
             except RuntimeError:

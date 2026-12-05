@@ -75,6 +75,83 @@ pub(crate) async fn open(
     opened.await.map_err(|_| "the node stopped".to_owned())?
 }
 
+/// Opens a channel of `topics` on `node`: a stream of its own.
+pub(crate) async fn open_channel(
+    asks: &mpsc::Sender<Ask>,
+    node: &str,
+    topics: &[String],
+) -> Result<libp2p::Stream, String> {
+    let (reply, opened) = oneshot::channel();
+    let ask = Ask::Channel {
+        node: node.to_owned(),
+        topics: topics.to_vec(),
+        reply,
+    };
+    asks.send(ask)
+        .await
+        .map_err(|_| "the node stopped".to_owned())?;
+    opened.await.map_err(|_| "the node stopped".to_owned())?
+}
+
+/// `imux-mesh channel`: stdin and stdout to a channel of `topics` on
+/// `node`, as JSON lines (`{"topic", "data"}`), until either ends.
+pub(crate) fn channel(
+    key: Keypair,
+    path: &Path,
+    node: &str,
+    topics: &[String],
+) -> Result<(), String> {
+    let (runtime, asks) = transient(key, path)?;
+    let done = runtime.block_on(async {
+        let stream = open_channel(&asks, node, topics).await?;
+        let (mut reader, mut writer) = futures::AsyncReadExt::split(stream);
+        let inbound = async {
+            let (mut stdin, mut buffer) = (tokio::io::stdin(), vec![0; 16 * 1024]);
+            loop {
+                let read = stdin
+                    .read(&mut buffer)
+                    .await
+                    .map_err(|err| err.to_string())?;
+                if read == 0 {
+                    let _ = writer.close().await;
+                    return Ok::<(), String>(());
+                }
+                writer
+                    .write_all(&buffer[..read])
+                    .await
+                    .map_err(|err| err.to_string())?;
+                writer.flush().await.map_err(|err| err.to_string())?;
+            }
+        };
+        let outbound = async {
+            let (mut stdout, mut buffer) = (tokio::io::stdout(), vec![0; 16 * 1024]);
+            loop {
+                let read = reader
+                    .read(&mut buffer)
+                    .await
+                    .map_err(|err| err.to_string())?;
+                if read == 0 {
+                    return Ok::<(), String>(());
+                }
+                stdout
+                    .write_all(&buffer[..read])
+                    .await
+                    .map_err(|err| err.to_string())?;
+                stdout.flush().await.map_err(|err| err.to_string())?;
+            }
+        };
+        // Stdin ended: what is still coming is read to its end.
+        tokio::pin!(outbound);
+        tokio::select! {
+            ended = inbound => { ended?; outbound.await }
+            ended = &mut outbound => ended,
+        }
+    });
+    // A read of stdin (a blocking thread) may still wait: not waited for.
+    runtime.shutdown_background();
+    done
+}
+
 /// `imux-mesh stream`: stdin and stdout to stream `kind` of `pane` on
 /// `node`.
 pub(crate) fn stream(

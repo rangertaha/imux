@@ -336,6 +336,76 @@ pub(crate) fn subscribe(
     }
 }
 
+/// `imux channel`: the messages under `topics` in the session at
+/// `socket` printed as JSON lines, and each JSON line stdin reads
+/// (`{"topic", "data"}`, its topic under one of `topics`) published, until
+/// either side ends. Its own messages are not sent back to it: a channel
+/// bridged both ways (two sessions over the mesh) does not echo.
+pub(crate) fn channel(socket: &Path, topics: &[String]) -> Result<(), String> {
+    if let Some(bad) = topics
+        .iter()
+        .find(|topic| !imux_kernel::valid_pattern(topic))
+    {
+        return Err(format!("{bad}: not a topic (`crew`, `crew.*`)"));
+    }
+    let (stream, mut reader) = join(socket, "imux-channel")?;
+    let mut writer = io::BufWriter::new(stream.try_clone().map_err(|err| err.to_string())?);
+    imux_kernel::wire::write(
+        &mut writer,
+        &imux_kernel::ToKernel::Subscribe {
+            topics: topics.to_vec(),
+        },
+    )
+    .map_err(|err| err.to_string())?;
+    writer.flush().map_err(|err| err.to_string())?;
+    let topics_in = topics.to_vec();
+    std::thread::spawn(move || {
+        let input = io::BufReader::new(io::stdin().lock());
+        for line in io::BufRead::lines(input).map_while(Result::ok) {
+            let Ok(message) = serde_json::from_str::<serde_json::Value>(&line) else {
+                eprintln!("imux channel: not JSON: {line}");
+                continue;
+            };
+            let topic = message["topic"].as_str().unwrap_or_default();
+            if !topics_in
+                .iter()
+                .any(|pattern| imux_kernel::matches(pattern, topic))
+            {
+                eprintln!("imux channel: {topic:?} is not one of this channel's topics");
+                continue;
+            }
+            let publish = imux_kernel::ToKernel::Publish {
+                topic: topic.to_owned(),
+                data: message["data"].clone(),
+            };
+            if imux_kernel::wire::write(&mut writer, &publish)
+                .and_then(|()| writer.flush())
+                .is_err()
+            {
+                break;
+            }
+        }
+        // Stdin ended: so does the channel.
+        let _ = writer.get_ref().shutdown(std::net::Shutdown::Both);
+    });
+    let mut out = io::stdout().lock();
+    while let Ok(Some(said)) = imux_kernel::wire::read_from_kernel(&mut reader) {
+        match said {
+            imux_kernel::FromKernel::Event { topic, data } => {
+                if writeln!(out, "{}", printed(Printed::Json, &topic, &data))
+                    .and_then(|()| out.flush())
+                    .is_err()
+                {
+                    break;
+                }
+            }
+            imux_kernel::FromKernel::Refused { message } => return Err(message),
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
 /// Sends what stdin reads to `stream` as it arrives, until either ends.
 fn copy_in(stream: &mut impl Write) {
     let mut input = io::stdin().lock();

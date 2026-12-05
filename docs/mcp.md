@@ -137,3 +137,28 @@ $ examples/mcp/crew.py --compose examples/mcp/compose.yaml --profile agents \
 
 The lead spawns them all, answers any that asks, waits for each to end,
 and prints what each found (`agent_result`).
+
+### Across a cluster
+
+With a cluster from `make cluster` ([mesh](mesh.md#a-cluster-in-containers)),
+`--cluster` runs the crew in the cluster's host session, and a task
+`NAME@NODE=COMMAND` runs in that container over the mesh (`imux-mesh
+run`). Each such worker says it is done from inside its container
+(`imux pub crew.done` there); the lead's board, on this machine, hears
+it only through that node's `crew.*` channel, a QUIC stream of its own:
+
+```console
+$ make cluster
+$ examples/mcp/crew.py --cluster target/cluster \
+    'a@node1=hostname; nproc' 'b@node2=ls /opt/imux | head -3' 'c@node3=uname -sr' \
+    'here=echo on the host'
+lead: crew in session cluster; watch it: imux attach -t cluster -r
+lead: here reported exit 0
+lead: a reported exit 0
+lead: b reported exit 0
+lead: c reported exit 0
+lead: all passed
+$ make cluster-down
+```
+
+The crew's panes are closed at the end; the cluster's session stays.
