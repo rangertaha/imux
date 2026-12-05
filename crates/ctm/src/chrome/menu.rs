@@ -190,7 +190,8 @@ impl Menu {
         if let Some((_, pane_mode, keymaps)) = manager.focused_keymaps()
             && let Some(binds) = keymaps.mode(&pane_mode).map(|mode| mode.binds.clone())
         {
-            for mut item in self::modes(&keymaps, &pane_mode, &binds) {
+            let key_of = |command: &Command| manager.key_of(command);
+            for mut item in self::modes(&keymaps, &pane_mode, &binds, &key_of) {
                 // In a binding mode, that is the one on, not the pane's.
                 if binding && let Some(word) = item.label.strip_prefix("● ") {
                     item.label = format!("  {word}");
@@ -521,7 +522,10 @@ impl Menu {
                     "MOVE",
                     group(&|bind| bind.role == Role::Motion && bind.enters.is_none()),
                 ),
-                ("MODES", modes(&keymaps, &mode, &binds)),
+                (
+                    "MODES",
+                    modes(&keymaps, &mode, &binds, &|command| manager.key_of(command)),
+                ),
                 (
                     "ACTIONS",
                     group(&|bind| bind.role == Role::Act && bind.enters.is_none()),
@@ -1035,13 +1039,16 @@ impl<A: App> Overlay<A> for Menu {
 /// The MODES submenu: each of the pane's modes by its word (its name
 /// beside when another mode shares the word: `INPUT (filter)`, the
 /// default mode's word alone), the one
-/// it is in marked. A mode a key of this one enters runs that key (a
-/// submenu of them when several do); the default mode is `Esc`'s; one
-/// nothing here enters is dimmed.
+/// it is in marked; another mode is a sub-mode of the default one, said
+/// so (`TERM › SCROLL`). A mode a key of this one enters runs that key
+/// (a submenu of them when several do); else the key of `pane <mode>`,
+/// when one is bound (a terminal's SCROLL, `$mod+y`); the default mode
+/// is `Esc`'s; one nothing enters is dimmed.
 fn modes(
     keymaps: &crate::keymap::Keymaps,
     current: &str,
     binds: &[crate::keymap::Bind],
+    key_of: &dyn Fn(&Command) -> Option<String>,
 ) -> Vec<Item> {
     let default = keymaps.default_mode().unwrap_or_default();
     let items: Vec<Item> = keymaps
@@ -1063,6 +1070,11 @@ fn modes(
             } else {
                 mode.word.clone()
             };
+            // A sub-mode of the default one: TERM › SCROLL.
+            let word = match keymaps.mode(default) {
+                Some(parent) if mode.name != default => format!("{} › {word}", parent.word),
+                _ => word,
+            };
             if mode.name == current {
                 return Item::new(&format!("● {word}"), String::new(), Does::Here);
             }
@@ -1081,7 +1093,15 @@ fn modes(
                     .collect()
             };
             match entering.as_slice() {
-                [] => Item::new(&label, String::new(), Does::Dimmed),
+                [] => {
+                    let command = Command::Pane(mode.name.clone());
+                    match key_of(&command) {
+                        Some(key) if mode.name != default => {
+                            Item::new(&label, key, Does::Run(command))
+                        }
+                        _ => Item::new(&label, String::new(), Does::Dimmed),
+                    }
+                }
                 [bind] => Item::new(&label, bind.keys_text(), Does::Act(bind.action.clone())),
                 several => Item::new(
                     &label,

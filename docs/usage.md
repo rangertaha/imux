@@ -151,7 +151,7 @@ cards behind it, smaller the farther; a click on a card turns it
 
 ## Scrollback, finding and the panes list
 
-SCROLL mode is copy mode, as vi's: `hjkl`, `w/b/e`, `0 ^ $`, `H/M/L`,
+SCROLL mode, TERM's sub-mode, is copy mode, as vi's: `hjkl`, `w/b/e`, `0 ^ $`, `H/M/L`,
 `Ctrl+u/d/b/f`, `gg/G` move a cursor back through the scrollback; `/` and
 `?` search down and up (smart case), `n/N` go on; `v` (or Space) and `V`
 select, `o` swaps the ends; `y` (or Return) copies the selection, `Y` the
@@ -234,8 +234,10 @@ reaches every attached terminal's clipboard. A pane closes when its program exit
 ![COMMAND mode and the command line](img/command.svg)
 
 A terminal pane is in TERM, the default mode (every key typed goes to
-its program), or SCROLL (copy mode); the command modes are i3's, under COMMAND: `r` is RESIZE (`j k l ;` resize, Escape leaves),
-`m` MOVE, and a config defines its own. Each pane has its own mode:
+its program), or SCROLL, TERM's sub-mode (`$mod+y`): the terminal's history
+scrolled with vi's keys and searched with `/` (down) and `?` (up). The
+command modes are i3's, COMMAND's sub-modes: `r` is RESIZE (`j k l ;` resize, Escape leaves),
+`m` MOVE, `t` TREE, and a config defines its own. Each pane has its own mode:
 leave a pane in RESIZE for another and that one is in its own mode, the
 first back in RESIZE when the focus returns. A mode's own keys that move
 the focus (TREE's `h`/`l`) take the mode along.

@@ -2,7 +2,7 @@
 //! the focused pane's keymaps as they are, so it is never short of one:
 //! each binding mode's keys (COMMAND's, TERM's `$mod` keys, MOVE,
 //! RESIZE, TREE, a config's own), the leader's, and the focused pane's
-//! own modes (a terminal's SCROLL). A mode with many keys has them by
+//! own modes (a terminal's TERM, SCROLL inside it). A mode with many keys has them by
 //! task (Focus, Move, Workspaces, Layout, Panes, Modes, Tools, Session);
 //! a command several keys run is one item, its keys together.
 
@@ -75,32 +75,45 @@ pub(super) fn items<A: App>(manager: &Manager<A>) -> Vec<Item> {
         };
         out.push(Item::new(&title, String::new(), Does::Open(bound)));
     }
+    // The pane's own modes: its default one (a terminal's TERM) with
+    // its keys, its other modes inside it as sub-modes (SCROLL), each
+    // with the key into it.
     if let Some((title, current, keymaps)) = manager.focused_keymaps() {
+        let default = keymaps.default_mode().unwrap_or_default().to_owned();
+        let mut inside = Vec::new();
+        let mut own = Vec::new();
         for mode in &keymaps.modes {
-            if mode.binds.is_empty() {
+            let mut keys = pane_mode_items(mode, mode.name == current);
+            if mode.name == default {
+                own = keys;
                 continue;
             }
-            // The mode it is in runs its keys' actions; another's are
-            // shown, dimmed: they work once it is in that mode.
-            let here = mode.name == current;
-            let mut seen: Vec<Item> = Vec::new();
-            for bind in &mode.binds {
-                if let Some(item) = seen.iter_mut().find(|item| match &item.does {
-                    Does::Act(action) => *action == bind.action,
-                    _ => item.label == bind.title(),
-                }) {
-                    item.key = format!("{}, {}", item.key, bind.keys_text());
-                    continue;
-                }
-                let does = if here {
-                    Does::Act(bind.action.clone())
-                } else {
-                    Does::Dimmed
-                };
-                seen.push(Item::new(&bind.title(), bind.keys_text(), does));
+            if keys.is_empty() {
+                continue;
             }
-            let label = format!("{} ({title})", mode.word);
-            out.push(Item::new(&label, String::new(), Does::Open(seen)));
+            let command = Command::Pane(mode.name.clone());
+            if let Some(key) = manager.key_of(&command) {
+                keys.insert(
+                    0,
+                    Item::new(&format!("Enter {}", mode.word), key, Does::Run(command)),
+                );
+            }
+            inside.push(Item::new(
+                &format!("{} mode", mode.word),
+                String::new(),
+                Does::Open(keys),
+            ));
+        }
+        own.extend(inside);
+        if !own.is_empty() {
+            let word = keymaps
+                .mode(&default)
+                .map_or_else(|| default.clone(), |mode| mode.word.clone());
+            out.push(Item::new(
+                &format!("{word} ({title})"),
+                String::new(),
+                Does::Open(own),
+            ));
         }
     }
     out
@@ -270,4 +283,26 @@ fn task(command: &Command) -> &'static str {
         Command::Host(_) | Command::Exit => "Session",
         _ => "Tools",
     }
+}
+
+/// A pane mode's keys, one item an action (its keys together): run when
+/// `here` (the mode it is in), else shown dimmed, working once in it.
+fn pane_mode_items(mode: &crate::keymap::ModeMap, here: bool) -> Vec<Item> {
+    let mut seen: Vec<Item> = Vec::new();
+    for bind in &mode.binds {
+        if let Some(item) = seen.iter_mut().find(|item| match &item.does {
+            Does::Act(action) => *action == bind.action,
+            _ => item.label == bind.title(),
+        }) {
+            item.key = format!("{}, {}", item.key, bind.keys_text());
+            continue;
+        }
+        let does = if here {
+            Does::Act(bind.action.clone())
+        } else {
+            Does::Dimmed
+        };
+        seen.push(Item::new(&bind.title(), bind.keys_text(), does));
+    }
+    seen
 }

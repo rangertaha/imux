@@ -508,3 +508,21 @@ fn the_menu_s_keys_list_every_key_by_mode_and_task() {
         assert!(shown.contains(sub), "{sub}: {shown}");
     }
 }
+
+#[test]
+fn a_pane_s_other_modes_are_sub_modes_of_its_first_with_the_key_into_each() {
+    // As a terminal's SCROLL is TERM's, entered by `pane scroll`.
+    let mut m = crate::support::manager_with("bindsym $mod+y pane input\n");
+    press(&mut m, "$mod+Return");
+    let _ = crate::support::screen(&mut m, 100, 40);
+    click(&mut m, 1, 0);
+    let shown = crate::support::screen(&mut m, 100, 40);
+    let (x, y) = find(&shown, "MODES");
+    click(&mut m, x + 1, y);
+    let shown = crate::support::screen(&mut m, 100, 40);
+    let line = shown
+        .lines()
+        .find(|line| line.contains("NORMAL › INPUT"))
+        .unwrap_or_else(|| panic!("INPUT under NORMAL: {shown}"));
+    assert!(line.contains("Alt+y"), "{shown}");
+}
