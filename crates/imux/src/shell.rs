@@ -150,6 +150,15 @@ impl Shell {
             .clone()
     }
 
+    /// Paste buffer `n` (0 the newest), if there is one: only it copied.
+    pub(crate) fn buffer(&self, n: usize) -> Option<String> {
+        self.buffers
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(n)
+            .cloned()
+    }
+
     /// Takes the events waiting.
     pub(crate) fn take_events(&self) -> Vec<TermEvent> {
         std::mem::take(&mut self.events.lock().unwrap_or_else(PoisonError::into_inner))

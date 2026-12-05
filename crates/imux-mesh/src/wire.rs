@@ -144,10 +144,15 @@ where
     T: AsyncWrite + Unpin + Send,
     M: prost::Message,
 {
-    let bytes = message.encode_to_vec();
-    let length = u32::try_from(bytes.len())
+    // The length and the message in one buffer, one write: a stream's
+    // writes are not buffered, and two would be two packets.
+    let length = u32::try_from(message.encoded_len())
         .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "too long"))?;
-    io.write_all(&length.to_be_bytes()).await?;
+    let mut bytes = Vec::with_capacity(4 + message.encoded_len());
+    bytes.extend_from_slice(&length.to_be_bytes());
+    message
+        .encode(&mut bytes)
+        .map_err(|err| io::Error::new(io::ErrorKind::InvalidInput, err))?;
     io.write_all(&bytes).await?;
     io.flush().await
 }

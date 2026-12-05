@@ -310,6 +310,9 @@ pub(crate) struct Terminal {
     scrolling: bool,
     /// How many lines back SCROLL mode reads.
     offset: usize,
+    /// The screen's count of rows scrolled up, when last looked at:
+    /// how far output has moved the lines since.
+    scrolled: u64,
     /// Copy mode's cursor, selection and search.
     copy: Copy,
     /// The program's directory as last asked, and when: asked at most
@@ -436,6 +439,7 @@ impl Terminal {
             cursor: None,
             scrolling: false,
             offset: 0,
+            scrolled: 0,
             copy: Copy::default(),
             cwd: std::cell::RefCell::new(None),
             host: std::cell::RefCell::new(None),
@@ -505,13 +509,24 @@ impl Terminal {
 
     /// Catches up with output that arrived while reading back: the view
     /// stayed on the same lines, which are numbered further back now.
+    /// How far is the screen's count of rows scrolled up, not its offset:
+    /// a full scrollback lets its oldest line go and keeps the offset,
+    /// though the lines under the view moved.
     fn sync(&mut self) {
-        let now = self.shared.parser().screen().scrollback();
-        if now > self.offset {
-            let moved = isize::try_from(now - self.offset).unwrap_or(0);
-            self.copy.cursor.line -= moved;
+        let (now, scrolled, first) = {
+            let mut parser = self.shared.parser();
+            let screen = parser.screen();
+            let (now, scrolled) = (screen.scrollback(), screen.scrolled());
+            (now, scrolled, Lines::new(&mut parser).first())
+        };
+        let moved = scrolled.wrapping_sub(self.scrolled);
+        self.scrolled = scrolled;
+        if self.offset > 0 && moved > 0 {
+            let moved = isize::try_from(moved).unwrap_or(isize::MAX);
+            let back = |line: isize| line.saturating_sub(moved).max(first);
+            self.copy.cursor.line = back(self.copy.cursor.line);
             if let Some(anchor) = &mut self.copy.anchor {
-                anchor.line -= moved;
+                anchor.line = back(anchor.line);
             }
         }
         self.offset = now;
@@ -640,8 +655,8 @@ impl Terminal {
 
     /// Paste buffer `n` (0 the newest), typed into the program.
     fn paste_buffer(&mut self, n: usize, pane: &mut PaneCtx<'_>) {
-        match self.shell.buffers().get(n) {
-            Some(text) => self.paste(&text.clone()),
+        match self.shell.buffer(n) {
+            Some(text) => self.paste(&text),
             None => pane.say(if n == 0 {
                 "no paste buffer: copy something in SCROLL mode (y)".to_owned()
             } else {
@@ -866,6 +881,7 @@ impl Terminal {
         let mut parser = self.shared.parser();
         parser.screen_mut().set_scrollback(offset);
         self.offset = parser.screen().scrollback();
+        self.scrolled = parser.screen().scrolled();
         self.shared.dirty.store(true, Ordering::Relaxed);
     }
 
@@ -1887,6 +1903,21 @@ mod tests {
         let expected: Vec<String> = (4892..=5000).map(|n| n.to_string()).collect();
         assert_eq!(lines, expected);
         assert_eq!(screen.screen().scrollback(), 0, "the view is put back");
+    }
+
+    #[test]
+    fn lines_moved_are_counted_where_a_full_scrollback_keeps_its_offset() {
+        // Copy mode follows its lines by this count: at the oldest line
+        // of a full scrollback the offset cannot move, the lines do.
+        let mut screen = parser(3, 10, 5);
+        for n in 0..20 {
+            screen.process(format!("{n}\r\n").as_bytes());
+        }
+        screen.screen_mut().set_scrollback(5);
+        let (offset, scrolled) = (screen.screen().scrollback(), screen.screen().scrolled());
+        screen.process(b"a\r\nb\r\n");
+        assert_eq!(screen.screen().scrollback(), offset, "the offset is stuck");
+        assert_eq!(screen.screen().scrolled() - scrolled, 2, "the lines moved");
     }
 
     #[test]

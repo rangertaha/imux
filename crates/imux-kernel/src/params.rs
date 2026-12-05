@@ -64,6 +64,19 @@ pub fn count(params: &Value, key: &str) -> Result<Option<u64>, String> {
     given(params, key, "a whole number", Value::as_u64)
 }
 
+/// How many results at `key` a reply holds: `default` when not given,
+/// an error past `most` (each result is read into memory: a caller's
+/// number never decides how much). The one way a method reads a limit.
+pub fn limit(params: &Value, key: &str, default: usize, most: usize) -> Result<usize, String> {
+    match count(params, key)? {
+        None => Ok(default),
+        Some(n) => usize::try_from(n)
+            .ok()
+            .filter(|n| *n <= most)
+            .ok_or_else(|| format!("\"{key}\" is at most {most}, not {n}")),
+    }
+}
+
 /// A list of words at `key`, none when not given: every one text.
 pub fn words(params: &Value, key: &str) -> Result<Vec<String>, String> {
     Ok(given(params, key, "a list of text", |value| {

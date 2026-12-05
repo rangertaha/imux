@@ -547,21 +547,11 @@ impl Run {
                 .call("command.run", json!({ "line": format!("workspace {n}") }))?;
         }
         loop {
-            let ready = self.scheduler.ready();
-            let mut handled: Vec<String> = Vec::new();
-            for name in &ready {
-                if handled.contains(name) {
+            for group in self.scheduler.ready() {
+                let Some(name) = group.first() else {
                     continue;
-                }
-                let group: Vec<String> = self
-                    .scheduler
-                    .plan()
-                    .group(name)
-                    .into_iter()
-                    .filter(|member| ready.contains(member))
-                    .collect();
-                handled.extend(group.iter().cloned());
-                self.launch(name, &group)?;
+                };
+                self.launch(&name.clone(), &group)?;
             }
             if self.scheduler.over() {
                 break;

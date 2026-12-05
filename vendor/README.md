@@ -24,6 +24,9 @@ marked "imux's patch" in the code, and all are in `vt100.patch`:
 - **A screen is walked row by row** (`Screen::visible_cells`): a draw
   finds each row once; `Screen::cell` found the row again for each cell
   (a 200×50 screen: 234 → 47 µs).
+- **Lines moved are counted** (`Screen::scrolled`): every row pushed into
+  the scrollback, so copy mode follows its lines even where a full
+  scrollback lets its oldest go and keeps the view's offset.
 
 Measured on 30 MB at 120×40, scrollback 2000 (scrollback 0 in brackets),
 in ns a byte, 0.18.1 → patched: line feeds alone 405 → 61 (161 → 47);

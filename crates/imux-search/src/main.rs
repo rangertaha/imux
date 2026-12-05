@@ -35,6 +35,9 @@ use imux_kernel::{FromKernel, Role, ToKernel};
 use serde_json::{Value, json};
 
 /// How often the panes that wrote are read again.
+/// The most hits a search answers with.
+const MOST_HITS: usize = 200;
+
 const EVERY: Duration = Duration::from_secs(3);
 
 /// Lines of scrollback read with a pane's screen.
@@ -198,8 +201,12 @@ fn terms(text: &str) -> HashMap<u64, u32> {
     counts
 }
 
-/// A chunk as kept: its vector, and its words hashed with their counts.
+/// A chunk as kept: its text, its vector, and its words hashed with
+/// their counts.
 struct Kept {
+    /// Its lines, as the pane showed them when it was last read: a hit
+    /// is shown from here, never by reading the pane again.
+    text: String,
     vector: Vec<f32>,
     terms: HashMap<u64, u32>,
     /// Its words, counted.
@@ -211,6 +218,7 @@ impl Kept {
         let terms = terms(text);
         let length = terms.values().sum();
         Self {
+            text: text.to_owned(),
             vector,
             terms,
             length,
@@ -326,16 +334,15 @@ struct Search {
 
 impl Search {
     /// Reads again each pane that wrote since it was last read, embeds
-    /// its new chunks and forgets those gone; forgets panes gone. What it
-    /// read, by pane, as its chunks by hash, for a search to show
-    /// without reading or cutting it again.
-    fn index(&mut self) -> Result<HashMap<u32, HashMap<u64, String>>, String> {
-        let mut read_now = HashMap::new();
+    /// its new chunks and forgets those gone; forgets panes gone. It
+    /// keeps each chunk's text, for a search to show without reading
+    /// the pane again.
+    fn index(&mut self) -> Result<(), String> {
         let metrics = self.session.call("session.metrics", json!({}))?;
         // A reply with no panes listed is no list: nothing is forgotten
         // for it (an empty list forgets every pane).
         let Some(listed) = metrics["panes"].as_array() else {
-            return Ok(read_now);
+            return Ok(());
         };
         let mut alive = HashSet::new();
         for pane in listed {
@@ -383,28 +390,9 @@ impl Search {
                     .chunks
                     .insert(chunk.hash, Kept::new(&chunk.text, vector));
             }
-            read_now.insert(
-                number,
-                now.into_iter()
-                    .map(|chunk| (chunk.hash, chunk.text))
-                    .collect(),
-            );
         }
         self.panes.retain(|pane, _| alive.contains(pane));
-        Ok(read_now)
-    }
-
-    /// Whether pane `pane` is open (when the list cannot be had, it is
-    /// taken as open).
-    fn still_open(&mut self, pane: u32) -> bool {
-        self.session
-            .call("pane.list", json!({}))
-            .map_or(true, |list| {
-                list.as_array()
-                    .into_iter()
-                    .flatten()
-                    .any(|open| open["pane"].as_u64() == Some(u64::from(pane)))
-            })
+        Ok(())
     }
 
     /// The chunks best for `text`, by meaning and by its words, best
@@ -414,7 +402,7 @@ impl Search {
         if text.trim().is_empty() {
             return Err("search what?".to_owned());
         }
-        let mut read_now = self.index()?;
+        self.index()?;
         let query = self
             .embedder
             .embed(&[text.to_owned()])
@@ -449,71 +437,38 @@ impl Search {
             .flatten()
             .filter_map(|pane| Some((pane["pane"].as_u64()?, pane["title"].clone())))
             .collect();
-        // The lines as the pane shows them now: what indexing just read,
-        // else read once a pane; a chunk gone since is left out.
-        let mut shown: HashMap<u32, HashMap<u64, String>> = HashMap::new();
-        let mut hits = Vec::new();
-        // Best first, to `limit` of those still shown: a chunk gone from
-        // its pane makes room for the next.
-        for Ranked {
-            key: (pane, hash),
-            score,
-            words,
-            near,
-        } in found
-        {
-            if hits.len() >= limit {
-                break;
-            }
-            if let std::collections::hash_map::Entry::Vacant(slot) = shown.entry(pane) {
-                // A pane closed since it was indexed: its chunks are
-                // left out, the search goes on. One still open that
-                // cannot be read is an error.
-                let found = match read_now.remove(&pane) {
-                    Some(found) => found,
-                    None => match self.session.call(
-                        "pane.read",
-                        json!({ "pane": pane, "scrollback": SCROLLBACK }),
-                    ) {
-                        // Its hits cannot be shown without the text (the
-                        // index keeps none): an error, not hits gone.
-                        Ok(read) => chunks(
-                            read["text"]
-                                .as_str()
-                                .ok_or_else(|| format!("pane {pane}: read with no text"))?,
-                        )
-                        .into_iter()
-                        .map(|chunk| (chunk.hash, chunk.text))
-                        .collect(),
-                        Err(err) if self.still_open(pane) => {
-                            return Err(format!("pane {pane}: {err}"));
-                        }
-                        Err(_) => HashMap::new(),
-                    },
-                };
-                slot.insert(found);
-            }
-            if let Some(text) = shown.get(&pane).and_then(|chunks| chunks.get(&hash)) {
-                let round = |x: f32| (f64::from(x) * 1000.0).round() / 1000.0;
-                hits.push(json!({
-                    "pane": pane,
-                    "title": titles.get(&u64::from(pane)).cloned().unwrap_or(Value::Null),
-                    "score": round(score),
-                    "words": words,
-                    "near": round(near),
-                    "lines": text.lines().collect::<Vec<_>>(),
-                }));
-            }
-        }
+        // The lines as the pane shows them now: indexing has just read
+        // every pane that wrote since, so what it keeps is what shows.
+        let hits: Vec<Value> = found
+            .into_iter()
+            .filter_map(
+                |Ranked {
+                     key: (pane, hash),
+                     score,
+                     words,
+                     near,
+                 }| {
+                    let text = &self.panes.get(&pane)?.chunks.get(&hash)?.text;
+                    let round = |x: f32| (f64::from(x) * 1000.0).round() / 1000.0;
+                    Some(json!({
+                        "pane": pane,
+                        "title": titles.get(&u64::from(pane)).cloned().unwrap_or(Value::Null),
+                        "score": round(score),
+                        "words": words,
+                        "near": round(near),
+                        "lines": text.lines().collect::<Vec<_>>(),
+                    }))
+                },
+            )
+            .take(limit)
+            .collect();
         Ok(Value::Array(hits))
     }
 
     /// Answers a call to one of its methods.
     fn call(&mut self, method: &str, params: &Value, _role: Role) -> Result<Value, String> {
-        use imux_kernel::params::{count, text};
-        let limit = count(params, "limit")?
-            .map_or(Ok(10), usize::try_from)
-            .map_err(|_| "\"limit\": too many".to_owned())?;
+        use imux_kernel::params::text;
+        let limit = imux_kernel::params::limit(params, "limit", 10, MOST_HITS)?;
         match method {
             "search.semantic" => {
                 let pane = imux_kernel::params::pane(params.get("pane"))?;

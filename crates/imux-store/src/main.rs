@@ -36,6 +36,10 @@ use serde_json::{Value, json};
 use pane::{CHUNK, Flush, Pane, pieces};
 
 /// The topics kept.
+/// The most rows a `store.*` query answers with: each is read into
+/// memory whole (an archive row up to 8 KiB).
+const MOST_ROWS: usize = 1000;
+
 const TOPICS: [&str; 10] = [
     "mesh.audit",
     "mesh.event.*",
@@ -81,7 +85,7 @@ fn default_db() -> Option<PathBuf> {
 
 /// The SurrealQL that finds the newest chunks holding each of `words`,
 /// and its parameters: each word bound, never written into the query.
-fn search_query(words: &[&str], limit: u64) -> (String, Value) {
+fn search_query(words: &[&str], limit: usize) -> (String, Value) {
     let mut bound = serde_json::Map::new();
     let wheres: Vec<String> = words
         .iter()
@@ -394,8 +398,8 @@ impl Store {
 
     /// Answers call `method` from a caller of `role`.
     fn call(&mut self, method: &str, params: &Value, role: Role) -> Result<Value, String> {
-        use imux_kernel::params::{count, text as given};
-        let limit = count(params, "limit")?.unwrap_or(50);
+        use imux_kernel::params::text as given;
+        let limit = imux_kernel::params::limit(params, "limit", 50, MOST_ROWS)?;
         let first = |results: Vec<Value>| results.into_iter().next().unwrap_or(Value::Null);
         match method {
             "store.search" => {

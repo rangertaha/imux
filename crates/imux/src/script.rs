@@ -338,10 +338,19 @@ fn call<T: rune::FromValue>(
 }
 
 /// The patterns the scripts watch output for.
+#[cfg(test)]
 pub(crate) fn patterns() -> Vec<String> {
+    patterns_from(0)
+}
+
+/// The patterns the scripts watch output for, from the `from`th on:
+/// watches are only added, so a caller that has seen `from` of them
+/// asks only for the new ones (none, nearly always).
+pub(crate) fn patterns_from(from: usize) -> Vec<String> {
     with(|r| {
         r.watches
             .iter()
+            .skip(from)
             .map(|(pattern, _)| pattern.clone())
             .collect()
     })

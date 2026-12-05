@@ -15,26 +15,55 @@ pub(crate) struct At {
     pub(crate) col: u16,
 }
 
-/// One line as copy mode reads it.
+/// One line as copy mode reads it: its text in one string and where
+/// each column starts in it, not a string a column.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct Line {
-    /// Each column's text: a space where nothing is, empty where a wide
-    /// character on the left covers it.
-    pub(crate) cells: Vec<String>,
+    /// The columns' text, end to end: a space where nothing is, nothing
+    /// where a wide character on the left covers a column.
+    text: String,
+    /// The byte each column starts at.
+    starts: Vec<usize>,
     /// Whether the line runs on into the next (it wrapped, not ended).
     pub(crate) wrapped: bool,
 }
 
 impl Line {
-    /// The line as text, with the byte each column starts at.
-    pub(crate) fn text(&self) -> (String, Vec<usize>) {
-        let mut text = String::new();
-        let mut starts = Vec::with_capacity(self.cells.len());
-        for cell in &self.cells {
-            starts.push(text.len());
-            text.push_str(cell);
+    /// A line of `cells`, each column's text in turn.
+    pub(crate) fn new<'a>(cells: impl IntoIterator<Item = &'a str>, wrapped: bool) -> Self {
+        let mut line = Self {
+            wrapped,
+            ..Self::default()
+        };
+        for cell in cells {
+            line.starts.push(line.text.len());
+            line.text.push_str(cell);
         }
-        (text, starts)
+        line
+    }
+
+    /// The line as text, with the byte each column starts at.
+    pub(crate) fn text(&self) -> (&str, &[usize]) {
+        (&self.text, &self.starts)
+    }
+
+    /// How many columns it has.
+    pub(crate) fn width(&self) -> usize {
+        self.starts.len()
+    }
+
+    /// Column `col`'s text: a space past the end.
+    fn cell(&self, col: usize) -> &str {
+        let Some(&start) = self.starts.get(col) else {
+            return " ";
+        };
+        let end = self.starts.get(col + 1).copied().unwrap_or(self.text.len());
+        &self.text[start..end]
+    }
+
+    /// The columns' texts, in turn.
+    fn cells(&self) -> impl DoubleEndedIterator<Item = &str> + ExactSizeIterator {
+        (0..self.width()).map(|col| self.cell(col))
     }
 
     /// The column a byte of [`Line::text`] is in.
@@ -48,33 +77,31 @@ impl Line {
     /// The text of columns `cols`, its trailing blanks taken off.
     pub(crate) fn slice(&self, cols: RangeInclusive<u16>) -> String {
         let (start, end) = (usize::from(*cols.start()), usize::from(*cols.end()));
-        let text: String = self
-            .cells
-            .iter()
-            .skip(start)
-            .take((end + 1).saturating_sub(start))
-            .map(String::as_str)
-            .collect();
-        text.trim_end().to_owned()
+        let width = self.width();
+        if start >= width {
+            return String::new();
+        }
+        let from = self.starts[start];
+        let to = self.starts.get(end + 1).copied().unwrap_or(self.text.len());
+        self.text[from..to.max(from)].trim_end().to_owned()
     }
 
     /// The last column with something in it.
     pub(crate) fn last_col(&self) -> u16 {
-        let last = self.cells.iter().rposition(|cell| !cell.trim().is_empty());
+        let last = self.cells().rposition(|cell| !cell.trim().is_empty());
         u16::try_from(last.unwrap_or(0)).unwrap_or(u16::MAX)
     }
 
     /// The first column with something in it.
     pub(crate) fn first_col(&self) -> u16 {
-        let first = self.cells.iter().position(|cell| !cell.trim().is_empty());
+        let first = self.cells().position(|cell| !cell.trim().is_empty());
         u16::try_from(first.unwrap_or(0)).unwrap_or(u16::MAX)
     }
 
     /// What kind of character is at `col`: 0 a blank, 1 a word's, 2 any
     /// other.
     fn class(&self, col: u16) -> u8 {
-        let cell = self.cells.get(usize::from(col)).map_or(" ", String::as_str);
-        match cell.chars().next() {
+        match self.cell(usize::from(col)).chars().next() {
             None => 1,
             Some(c) if c.is_whitespace() => 0,
             Some(c) if c.is_alphanumeric() || c == '_' => 1,
@@ -89,22 +116,23 @@ impl Line {
             return Vec::new();
         }
         let (text, starts) = self.text();
+        let lower;
         let (text, query) = if fold {
-            let lower = text.to_lowercase();
+            lower = (text.to_lowercase(), query.to_lowercase());
             // Folding can change a text's length (a few letters lower to
             // more bytes): then match it as it is, not in the wrong place.
-            if lower.len() == text.len() {
-                (lower, query.to_lowercase())
+            if lower.0.len() == text.len() {
+                (lower.0.as_str(), lower.1.as_str())
             } else {
-                (text, query.to_owned())
+                (text, query)
             }
         } else {
-            (text, query.to_owned())
+            (text, query)
         };
-        text.match_indices(&query)
+        text.match_indices(query)
             .map(|(byte, found)| {
-                let col = Self::col_of(&starts, byte);
-                let end = Self::col_of(&starts, byte + found.len().saturating_sub(1));
+                let col = Self::col_of(starts, byte);
+                let end = Self::col_of(starts, byte + found.len().saturating_sub(1));
                 (col, end - col + 1)
             })
             .collect()
@@ -160,15 +188,15 @@ impl<'a, C: vt100::Callbacks> Lines<'a, C> {
             .visible_cells()
             .nth(usize::from(row))
             .unwrap_or_default();
-        let cells = (0..usize::from(cols))
-            .map(|col| match found.get(col) {
-                Some(cell) if cell.is_wide_continuation() => String::new(),
-                Some(cell) if cell.has_contents() => cell.contents().to_owned(),
-                _ => " ".to_owned(),
-            })
-            .collect();
         let wrapped = screen.row_wrapped(row);
-        Line { cells, wrapped }
+        Line::new(
+            (0..usize::from(cols)).map(|col| match found.get(col) {
+                Some(cell) if cell.is_wide_continuation() => "",
+                Some(cell) if cell.has_contents() => cell.contents(),
+                _ => " ",
+            }),
+            wrapped,
+        )
     }
 
     /// The text from `from` to `to` (either order), both ends in; whole
@@ -241,7 +269,7 @@ impl<'a, C: vt100::Callbacks> Lines<'a, C> {
     pub(crate) fn word(&mut self, at: At, back: bool, end: bool) -> At {
         let mut line = self.line(at.line);
         let mut here = at;
-        let width = |line: &Line| u16::try_from(line.cells.len()).unwrap_or(0);
+        let width = |line: &Line| u16::try_from(line.width()).unwrap_or(0);
         // One column on, onto the next line at the end of this one.
         let step = |here: &mut At, line: &mut Line, this: &mut Self| -> bool {
             if back {
@@ -277,17 +305,18 @@ impl<'a, C: vt100::Callbacks> Lines<'a, C> {
                 }
             }
             let class = line.class(here.col);
+            // To the word's end on this line: no line is read, or
+            // copied, to look one column on.
             loop {
-                let mut next = here;
-                let mut peek = line.clone();
-                if !step(&mut next, &mut peek, self)
-                    || next.line != here.line
-                    || peek.class(next.col) != class
-                {
-                    return here;
+                let next = if back {
+                    here.col.checked_sub(1)
+                } else {
+                    Some(here.col + 1).filter(|&col| col < width(&line))
+                };
+                match next {
+                    Some(col) if line.class(col) == class => here.col = col,
+                    _ => return here,
                 }
-                here = next;
-                line = peek;
             }
         }
         // Forward: past this word, then past the blanks after it.

@@ -166,7 +166,6 @@ impl Session {
                 }) if answered == id => {
                     return result.map_err(|err| format!("{method}: {err}"));
                 }
-                Ok(FromKernel::Refused { message }) => return Err(format!("{method}: {message}")),
                 Ok(other) => self.hold(other),
                 Err(_) => break,
             }

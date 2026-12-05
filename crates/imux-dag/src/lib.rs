@@ -277,6 +277,17 @@ impl Plan {
                 }
             }
         }
+        // Tasks a pipe joins start together: one cannot wait for another
+        // to finish first (it would be started with it, its need unmet).
+        for (name, task) in &self.tasks {
+            let group = self.group(name);
+            if let Some(need) = task.needs.iter().find(|need| group.contains(need)) {
+                return Err(format!(
+                    "task {name} needs {need}, but a pipe joins them: tasks joined by \
+                     pipes start together, so one cannot wait for the other"
+                ));
+            }
+        }
         self.levels().map(drop)
     }
 
@@ -412,6 +423,12 @@ pub struct Scheduler {
     stopped: bool,
     /// The tasks a person approved.
     approved: BTreeSet<String>,
+    /// Each task's group (the tasks pipes join to it, itself too), found
+    /// once from the plan, not again each time the scheduler looks.
+    groups: BTreeMap<String, Vec<String>>,
+    /// How many tasks wait on each, directly or through others: the
+    /// most waited on start first.
+    waited_on: BTreeMap<String, usize>,
 }
 
 impl Scheduler {
@@ -423,11 +440,23 @@ impl Scheduler {
             .keys()
             .map(|name| (name.clone(), State::Waiting))
             .collect();
+        let groups = plan
+            .tasks
+            .keys()
+            .map(|name| (name.clone(), plan.group(name)))
+            .collect();
+        let waited_on = plan
+            .tasks
+            .keys()
+            .map(|name| (name.clone(), plan.dependents(name).len()))
+            .collect();
         Self {
             plan,
             states,
             stopped: false,
             approved: BTreeSet::new(),
+            groups,
+            waited_on,
         }
     }
 
@@ -452,34 +481,36 @@ impl Scheduler {
             .count()
     }
 
-    /// The tasks to start now: waiting, all they need done, as many as
-    /// there is room for; the ones the most tasks wait on first.
+    /// The tasks to start now, by group (the tasks pipes join start
+    /// together): waiting, all they need done, as many as there is room
+    /// for; the groups the most tasks wait on first.
     #[must_use]
-    pub fn ready(&self) -> Vec<String> {
+    pub fn ready(&self) -> Vec<Vec<String>> {
         if self.stopped {
             return Vec::new();
         }
         let mut room = self.plan.settings.parallel.saturating_sub(self.running());
-        // A group starts whole: every member waiting, all they need from
-        // outside it done.
-        let mut ready: Vec<(usize, Vec<String>)> = Vec::new();
+        // A group starts whole: every member waiting, all they need done
+        // (never a task of its own group: the plan refuses that).
+        let mut ready: Vec<(usize, &[String])> = Vec::new();
         let mut seen = BTreeSet::new();
         for name in self.states.keys() {
             if seen.contains(name) {
                 continue;
             }
-            let group = self.plan.group(name);
-            seen.extend(group.iter().cloned());
+            let group = self.groups.get(name).map_or(&[][..], Vec::as_slice);
+            seen.extend(group.iter());
             let startable = group.iter().all(|member| {
                 self.states.get(member) == Some(&State::Waiting)
-                    && self.plan.tasks[member].needs.iter().all(|need| {
-                        group.contains(need) || self.states.get(need) == Some(&State::Done)
-                    })
+                    && self.plan.tasks[member]
+                        .needs
+                        .iter()
+                        .all(|need| self.states.get(need) == Some(&State::Done))
             });
             if startable {
-                let waiting_on: usize = group
+                let waiting_on = group
                     .iter()
-                    .map(|member| self.plan.dependents(member).len())
+                    .map(|member| self.waited_on.get(member).copied().unwrap_or(0))
                     .sum();
                 ready.push((waiting_on, group));
             }
@@ -488,17 +519,17 @@ impl Scheduler {
         // running still: what it needs ran already.
         for (name, state) in &self.states {
             if matches!(state, State::Retrying { .. }) {
-                ready.push((usize::MAX, vec![name.clone()]));
+                ready.push((usize::MAX, std::slice::from_ref(name)));
             }
         }
-        ready.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
+        ready.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(b.1)));
         let idle = self.running() == 0;
-        let mut out = Vec::new();
+        let mut out: Vec<Vec<String>> = Vec::new();
         for (_, group) in ready {
             // A group larger than the room starts alone, when nothing runs.
             if group.len() <= room || (idle && out.is_empty()) {
                 room = room.saturating_sub(group.len());
-                out.extend(group);
+                out.push(group.to_vec());
             }
         }
         out
@@ -705,18 +736,21 @@ mod tests {
     #[test]
     fn tasks_start_when_their_needs_succeed_within_the_room() {
         let mut run = Scheduler::new(plan());
-        assert_eq!(run.ready(), ["fetch"]);
+        assert_eq!(run.ready().concat(), ["fetch"]);
         run.started("fetch", 1);
-        assert!(run.ready().is_empty(), "build waits for fetch");
+        assert!(run.ready().concat().is_empty(), "build waits for fetch");
         assert_eq!(
             run.ended(1, Some(0)),
             Some(("fetch".to_owned(), Ended::Done))
         );
         // build first: more wait on it.
-        assert_eq!(run.ready(), ["build", "lint"]);
+        assert_eq!(run.ready().concat(), ["build", "lint"]);
         run.started("build", 2);
         run.started("lint", 3);
-        assert!(run.ready().is_empty(), "no room, and test waits for build");
+        assert!(
+            run.ready().concat().is_empty(),
+            "no room, and test waits for build"
+        );
         // build fails once: it runs again.
         assert_eq!(
             run.ended(2, Some(1)),
@@ -724,7 +758,7 @@ mod tests {
         );
         // Ready again by the one way tasks start, no pane of its own yet.
         assert_eq!(run.states()["build"], State::Retrying { attempt: 1 });
-        assert_eq!(run.ready(), ["build"]);
+        assert_eq!(run.ready().concat(), ["build"]);
         run.started("build", 4);
         assert_eq!(
             run.states()["build"],
@@ -741,7 +775,7 @@ mod tests {
             run.ended(4, Some(0)),
             Some(("build".to_owned(), Ended::Done))
         );
-        assert_eq!(run.ready(), ["test"]);
+        assert_eq!(run.ready().concat(), ["test"]);
         run.started("test", 5);
         assert_eq!(
             run.ended(5, Some(0)),
@@ -769,7 +803,7 @@ mod tests {
         assert_eq!(run.not_started("a"), ["b"]);
         assert_eq!(run.states()["a"], State::Failed(None));
         assert_eq!(run.states()["b"], State::Skipped);
-        assert_eq!(run.ready(), ["c"]);
+        assert_eq!(run.ready().concat(), ["c"]);
         // One already running is left to end as it does.
         run.started("c", 3);
         assert_eq!(run.not_started("c"), Vec::<String>::new());
@@ -795,7 +829,7 @@ mod tests {
                 Ended::Failed(vec!["ship".to_owned(), "test".to_owned()])
             ))
         );
-        assert!(run.ready().is_empty(), "stopped");
+        assert!(run.ready().concat().is_empty(), "stopped");
         assert!(!run.over(), "lint still runs");
         run.ended(3, Some(0));
         assert!(run.over());
@@ -818,7 +852,7 @@ mod tests {
             run.ended(2, Some(1)),
             Some(("lint".to_owned(), Ended::Failed(vec!["ship".to_owned()])))
         );
-        assert_eq!(run.ready(), ["build"], "build does not need lint");
+        assert_eq!(run.ready().concat(), ["build"], "build does not need lint");
     }
 
     #[test]
@@ -853,24 +887,31 @@ mod tests {
         assert!(plan.splits("produce") && !plan.splits("filter"));
         let mut run = Scheduler::new(plan);
         assert_eq!(
-            run.ready(),
+            run.ready().concat(),
             ["fetch"],
             "the group waits for what produce needs"
         );
         run.started("fetch", 1);
         run.ended(1, Some(0));
-        assert_eq!(run.ready(), ["filter", "produce"], "the group starts whole");
+        assert_eq!(
+            run.ready().concat(),
+            ["filter", "produce"],
+            "the group starts whole"
+        );
         run.started("filter", 2);
         run.started("produce", 3);
         run.ended(3, Some(0));
         run.ended(2, Some(0));
-        assert_eq!(run.ready(), ["report"]);
+        assert_eq!(run.ready().concat(), ["report"]);
         assert!(run.needs_approval("report"));
         run.approving("report");
-        assert!(run.ready().is_empty() && !run.over(), "a person is asked");
+        assert!(
+            run.ready().concat().is_empty() && !run.over(),
+            "a person is asked"
+        );
         run.approved("report");
         assert!(!run.needs_approval("report"));
-        assert_eq!(run.ready(), ["report"]);
+        assert_eq!(run.ready().concat(), ["report"]);
     }
 
     #[test]
@@ -900,5 +941,15 @@ mod tests {
         assert!(refused("from = \"z.output\"\nto = \"-\"").contains("no task z"));
         assert!(refused("from = \"-\"\nto = \"b.input\"").contains("reads a task's stream"));
         assert!(refused("from = \"aoutput\"\nto = \"-\"").contains("TASK.STREAM"));
+        // A need on a task a pipe joins it to: they start together.
+        assert!(
+            Plan::load(
+                "[task.a]\nrun = \"x\"\n[task.b]\nrun = \"y\"\nneeds = [\"a\"]\n\
+                 [[pipe]]\nfrom = \"a.output\"\nto = \"b.input\"\n"
+            )
+            .err()
+            .unwrap_or_default()
+            .contains("a pipe joins them")
+        );
     }
 }

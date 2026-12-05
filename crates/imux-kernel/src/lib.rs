@@ -431,7 +431,8 @@ impl Kernel {
         let (service, asked) = match started {
             Ok(started) => started,
             Err(panic) => {
-                self.failed("a service", &make, faults, &*panic);
+                // Its name is not known until it is made.
+                self.failed("", &make, faults, &*panic);
                 return None;
             }
         };
@@ -484,7 +485,12 @@ impl Kernel {
             .saturating_mul(1 << faults.min(16))
             .min(MOST_WAIT);
         self.faults.push(format!(
-            "service {name} failed ({why}); made again in {:.1}s",
+            "{} failed ({why}); made again in {:.1}s",
+            if name.is_empty() {
+                "a service".to_owned()
+            } else {
+                format!("service {name}")
+            },
             wait.as_secs_f32()
         ));
         self.restarts.push(Restart {
@@ -724,8 +730,18 @@ impl Kernel {
         }
         let role = self.role_of(from);
         let refused = self.refusal(role, &message);
-        if let Err(message) = refused {
-            self.deliver(from, FromKernel::Refused { message });
+        if let Err(why) = refused {
+            // A call refused is answered by its id, as any call that
+            // failed: a refusal carries no id, and its caller would take
+            // it for whatever call it is waiting on.
+            let told = match message {
+                ToKernel::Call { id, .. } => FromKernel::Reply {
+                    id,
+                    result: Err(why),
+                },
+                _ => FromKernel::Refused { message: why },
+            };
+            self.deliver(from, told);
             return;
         }
         match message {

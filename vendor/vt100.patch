@@ -1,6 +1,6 @@
 diff --color --color -ru '--color=never' -x Cargo.lock -x Cargo.toml.orig -x .cargo-ok -x .cargo_vcs_info.json a/vt100/src/cell.rs vt100/src/cell.rs
 --- a/vt100/src/cell.rs	2026-12-05 02:02:26.358721132 -0500
-+++ vt100/src/cell.rs	2026-12-05 02:02:26.365625336 -0500
++++ vt100/src/cell.rs	2026-12-05 09:25:10.961716099 -0500
 @@ -53,6 +53,17 @@
          self.attrs = a;
      }
@@ -21,8 +21,38 @@ diff --color --color -ru '--color=never' -x Cargo.lock -x Cargo.toml.orig -x .ca
          if len >= CONTENT_BYTES - 4 {
 diff --color --color -ru '--color=never' -x Cargo.lock -x Cargo.toml.orig -x .cargo-ok -x .cargo_vcs_info.json a/vt100/src/grid.rs vt100/src/grid.rs
 --- a/vt100/src/grid.rs	2026-12-05 02:02:26.359058440 -0500
-+++ vt100/src/grid.rs	2026-12-05 02:02:26.365685422 -0500
-@@ -703,14 +703,6 @@
++++ vt100/src/grid.rs	2026-12-05 09:25:10.961773129 -0500
+@@ -22,6 +22,9 @@
+     /// The number of rows of scrollback there *would* be if the scrollback
+     /// capacity were unlimited.
+     unbounded_len: usize,
++    /// Every row ever pushed into the scrollback (imux's patch): how far
++    /// lines have moved up, though the oldest fell off a full one.
++    pushed: u64,
+ }
+ 
+ #[derive(Clone, Copy, Debug)]
+@@ -39,6 +42,7 @@
+                 capacity,
+                 offset: 0,
+                 unbounded_len: 0,
++                pushed: 0,
+             }),
+         };
+         Self {
+@@ -260,6 +264,11 @@
+         self.scrollback.as_ref().map_or(0, |s| s.offset)
+     }
+ 
++    /// Rows ever pushed into the scrollback (imux's patch).
++    pub fn scrolled(&self) -> u64 {
++        self.scrollback.as_ref().map_or(0, |s| s.pushed)
++    }
++
+     /// Ensures every visible row of scrollback is at least the width of the
+     /// screen.
+     fn grow_visible_scrollback(scrollback: &mut ScrollbackState, size: Size) {
+@@ -703,14 +712,6 @@
              // Number of rows that will be pushed to the scrollback.
              let num_pushed = count.min(scrollback.capacity);
  
@@ -37,7 +67,7 @@ diff --color --color -ru '--color=never' -x Cargo.lock -x Cargo.toml.orig -x .ca
              // Number of rows that will simply be reset rather than pushed to
              // the scrollback.
              let num_reset = num_removed - num_pushed;
-@@ -720,12 +712,26 @@
+@@ -720,12 +721,27 @@
                  row.reset();
              }
  
@@ -66,13 +96,14 @@ diff --color --color -ru '--color=never' -x Cargo.lock -x Cargo.toml.orig -x .ca
 +                };
 +                let blank = blank.unwrap_or_else(new_row);
 +                scrollback.rows.push_back(core::mem::replace(row, blank));
++                scrollback.pushed = scrollback.pushed.wrapping_add(1);
 +            }
  
              if scrollback.offset > 0 {
                  scrollback.offset = scrollback
 diff --color --color -ru '--color=never' -x Cargo.lock -x Cargo.toml.orig -x .cargo-ok -x .cargo_vcs_info.json a/vt100/src/lib.rs vt100/src/lib.rs
 --- a/vt100/src/lib.rs	2026-12-05 02:02:26.359498994 -0500
-+++ vt100/src/lib.rs	2026-12-05 02:02:26.365751445 -0500
++++ vt100/src/lib.rs	2026-12-05 09:25:10.961828672 -0500
 @@ -69,3 +69,34 @@
  pub use screen::{
      CursorStyle, MouseProtocolEncoding, MouseProtocolMode, Screen,
@@ -110,7 +141,7 @@ diff --color --color -ru '--color=never' -x Cargo.lock -x Cargo.toml.orig -x .ca
 +}
 diff --color --color -ru '--color=never' -x Cargo.lock -x Cargo.toml.orig -x .cargo-ok -x .cargo_vcs_info.json a/vt100/src/row.rs vt100/src/row.rs
 --- a/vt100/src/row.rs	2026-12-05 02:02:26.360514083 -0500
-+++ vt100/src/row.rs	2026-12-05 02:02:26.365902394 -0500
++++ vt100/src/row.rs	2026-12-05 09:25:10.961944560 -0500
 @@ -5,6 +5,10 @@
  pub struct Row {
      cells: Vec<crate::Cell>,
@@ -269,8 +300,24 @@ diff --color --color -ru '--color=never' -x Cargo.lock -x Cargo.toml.orig -x .ca
          let mut row = Row::new(1);
 diff --color --color -ru '--color=never' -x Cargo.lock -x Cargo.toml.orig -x .cargo-ok -x .cargo_vcs_info.json a/vt100/src/screen.rs vt100/src/screen.rs
 --- a/vt100/src/screen.rs	2026-12-05 02:02:26.360942082 -0500
-+++ vt100/src/screen.rs	2026-12-05 02:02:26.365989744 -0500
-@@ -670,6 +670,13 @@
++++ vt100/src/screen.rs	2026-12-05 09:25:10.962020711 -0500
+@@ -197,6 +197,15 @@
+         self.grid().scrollback()
+     }
+ 
++    /// How many rows have ever scrolled up into the scrollback, wrapping:
++    /// the difference between two readings is how far every line moved
++    /// up between them, even when a full scrollback let its oldest go and
++    /// kept the view's offset where it was (imux's patch).
++    #[must_use]
++    pub fn scrolled(&self) -> u64 {
++        self.grid().scrolled()
++    }
++
+     /// Returns the text contents of the terminal.
+     ///
+     /// This will not include any formatting information, and will be in plain
+@@ -670,6 +679,13 @@
          self.grid().visible_cell(crate::grid::Pos { row, col })
      }
  
@@ -284,7 +331,7 @@ diff --color --color -ru '--color=never' -x Cargo.lock -x Cargo.toml.orig -x .ca
      /// Returns whether the text in row `row` should wrap to the next line.
      #[must_use]
      pub fn row_wrapped(&self, row: u16) -> bool {
-@@ -972,51 +979,47 @@
+@@ -972,51 +988,47 @@
              }
          }
  
@@ -359,7 +406,7 @@ diff --color --color -ru '--color=never' -x Cargo.lock -x Cargo.toml.orig -x .ca
                  }
              }
          }
-@@ -1070,6 +1073,24 @@
+@@ -1070,6 +1082,24 @@
          let pos = screen.grid().pos();
          let attrs = screen.attrs;
  

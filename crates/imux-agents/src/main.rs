@@ -407,22 +407,34 @@ impl Agents {
                 Ok(json!({ "agent": about, "output": output, "changes": changes }))
             }
             "agent.remove" => {
+                // Every parameter read before anything is taken away.
+                let delete = params::flag(params, "delete_worktree")?;
                 let (name, agent) = self.agent(params)?;
                 let pane = agent.pane;
                 let worktree = agent.worktree.clone();
                 let _ = self.session.call("pane.close", json!({ "pane": pane }));
-                if params::flag(params, "delete_worktree")?
-                    && let Some((path, repo, _)) = &worktree
-                {
-                    git(
+                // Forgotten whatever the clean-up finds: a worktree gone
+                // already (deleted by hand) is told, never an agent left
+                // that cannot be removed.
+                self.known.remove(&name);
+                self.bar();
+                let mut warning = None;
+                if delete && let Some((path, repo, _)) = &worktree {
+                    let removed = git(
                         repo,
                         &["worktree", "remove", "--force", &path.display().to_string()],
-                    )?;
+                    );
+                    if let Err(err) = removed {
+                        warning = Some(format!("its worktree: {err}"));
+                        // Git's own record of it, if the folder went.
+                        let _ = git(repo, &["worktree", "prune"]);
+                    }
                     // Its branch too: the name can be used again.
                     let _ = git(repo, &["branch", "-D", &format!("imux/agent/{name}")]);
                 }
-                self.known.remove(&name);
-                self.bar();
+                if let Some(warning) = warning {
+                    return Ok(json!({ "agent": name, "warning": warning }));
+                }
                 Ok(json!({ "agent": name }))
             }
             "command.agent" => {

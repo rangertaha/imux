@@ -22,6 +22,9 @@ struct ScrollbackState {
     /// The number of rows of scrollback there *would* be if the scrollback
     /// capacity were unlimited.
     unbounded_len: usize,
+    /// Every row ever pushed into the scrollback (imux's patch): how far
+    /// lines have moved up, though the oldest fell off a full one.
+    pushed: u64,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -39,6 +42,7 @@ impl Grid {
                 capacity,
                 offset: 0,
                 unbounded_len: 0,
+                pushed: 0,
             }),
         };
         Self {
@@ -258,6 +262,11 @@ impl Grid {
 
     pub fn scrollback(&self) -> usize {
         self.scrollback.as_ref().map_or(0, |s| s.offset)
+    }
+
+    /// Rows ever pushed into the scrollback (imux's patch).
+    pub fn scrolled(&self) -> u64 {
+        self.scrollback.as_ref().map_or(0, |s| s.pushed)
     }
 
     /// Ensures every visible row of scrollback is at least the width of the
@@ -731,6 +740,7 @@ impl Grid {
                 };
                 let blank = blank.unwrap_or_else(new_row);
                 scrollback.rows.push_back(core::mem::replace(row, blank));
+                scrollback.pushed = scrollback.pushed.wrapping_add(1);
             }
 
             if scrollback.offset > 0 {

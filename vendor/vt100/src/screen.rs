@@ -197,6 +197,15 @@ impl Screen {
         self.grid().scrollback()
     }
 
+    /// How many rows have ever scrolled up into the scrollback, wrapping:
+    /// the difference between two readings is how far every line moved
+    /// up between them, even when a full scrollback let its oldest go and
+    /// kept the view's offset where it was (imux's patch).
+    #[must_use]
+    pub fn scrolled(&self) -> u64 {
+        self.grid().scrolled()
+    }
+
     /// Returns the text contents of the terminal.
     ///
     /// This will not include any formatting information, and will be in plain

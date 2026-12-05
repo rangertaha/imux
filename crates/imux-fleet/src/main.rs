@@ -63,12 +63,28 @@ struct Run {
     told: bool,
 }
 
+/// The most runs kept for `fleet.result`.
+const MOST_RUNS: usize = 100;
+
+/// Run `number`'s name.
+fn run_name(number: u32) -> String {
+    format!("run{number}")
+}
+
+/// The number of the run named `name`.
+fn run_number(name: &str) -> Option<u32> {
+    name.strip_prefix("run")?.parse().ok()
+}
+
 /// The extension.
 struct Extension {
     session: Session,
     fleet: Fleet,
     inventory: Option<PathBuf>,
-    runs: BTreeMap<String, Run>,
+    /// The runs by number (`run7` is 7): in the order they began, so the
+    /// last is the newest, as a name's order (`run10` before `run9`)
+    /// would not keep them. At most [`MOST_RUNS`], the oldest let go.
+    runs: BTreeMap<u32, Run>,
     next: u32,
 }
 
@@ -92,12 +108,27 @@ impl Extension {
             return Err("fleet.run: what command?".to_owned());
         }
         let names = self.fleet.select(nodes)?;
+        // Every node's command found before any pane opens: a node that
+        // cannot be reached leaves nothing running untracked.
+        let commands = names
+            .iter()
+            .map(|name| Ok((name, self.fleet.reach(name, Some(command), true)?)))
+            .collect::<Result<Vec<_>, String>>()?;
         self.next += 1;
-        let run = format!("run{}", self.next);
+        let number = self.next;
+        let run = run_name(number);
         let mut panes = BTreeMap::new();
-        for (at, name) in names.iter().enumerate() {
-            let ssh = self.fleet.reach(name, Some(command), true)?;
-            let pane = self.pane(&ssh, &format!("{name}: {command}"), true)?;
+        for (at, (name, ssh)) in commands.into_iter().enumerate() {
+            let pane = match self.pane(&ssh, &format!("{name}: {command}"), true) {
+                Ok(pane) => pane,
+                Err(err) => {
+                    // The run does not start: what it opened is closed.
+                    for (pane, _) in panes.values() {
+                        let _ = self.session.call("pane.close", json!({ "pane": pane }));
+                    }
+                    return Err(err);
+                }
+            };
             if at == 0 {
                 // The run's panes in a deck of their own.
                 let _ = self
@@ -114,8 +145,11 @@ impl Extension {
             .map(|(name, (pane, _))| (name, *pane))
             .collect();
         let answer = json!({ "run": run, "panes": shown });
+        while self.runs.len() >= MOST_RUNS {
+            self.runs.pop_first();
+        }
         self.runs.insert(
-            run,
+            number,
             Run {
                 command: command.to_owned(),
                 nodes: panes,
@@ -190,9 +224,8 @@ impl Extension {
             }
             "fleet.result" => {
                 let name = text("run")?;
-                let run = self
-                    .runs
-                    .get(&name)
+                let run = run_number(&name)
+                    .and_then(|number| self.runs.get(&number))
                     .ok_or_else(|| format!("no run {name}"))?;
                 Ok(Self::result(&name, run))
             }
@@ -250,7 +283,7 @@ impl Extension {
     /// whose nodes ended is told of.
     fn exited(&mut self, pane: u32, code: Option<u32>) {
         let mut finished = Vec::new();
-        for (name, run) in &mut self.runs {
+        for (number, run) in &mut self.runs {
             for (node_pane, part) in run.nodes.values_mut() {
                 if *node_pane == pane && *part == Part::Running {
                     *part = Part::Ended(code);
@@ -258,12 +291,12 @@ impl Extension {
             }
             if !run.told && run.nodes.values().all(|(_, part)| *part != Part::Running) {
                 run.told = true;
-                finished.push(name.clone());
+                finished.push(*number);
             }
         }
-        for name in finished {
-            if let Some(run) = self.runs.get(&name) {
-                let result = Self::result(&name, run);
+        for number in finished {
+            if let Some(run) = self.runs.get(&number) {
+                let result = Self::result(&run_name(number), run);
                 let _ = self.session.publish("fleet.run.done", result);
             }
         }
@@ -272,7 +305,7 @@ impl Extension {
 
     /// The bar's segment: the last run, how its nodes did.
     fn bar(&mut self) {
-        let Some((name, run)) = self.runs.iter().next_back() else {
+        let Some((&number, run)) = self.runs.iter().next_back() else {
             return;
         };
         let ok = run
@@ -288,7 +321,7 @@ impl Extension {
         let total = run.nodes.len();
         let text = if ok + failed == total {
             format!(
-                "fleet {name}: {ok}/{total} ok{}",
+                "fleet run{number}: {ok}/{total} ok{}",
                 if failed > 0 {
                     format!(", {failed} FAILED")
                 } else {
@@ -296,7 +329,7 @@ impl Extension {
                 }
             )
         } else {
-            format!("fleet {name}: {}/{total} done", ok + failed)
+            format!("fleet run{number}: {}/{total} done", ok + failed)
         };
         let _ = self
             .session

@@ -529,6 +529,8 @@ struct Session {
     off: Vec<String>,
     /// The config lines the scripts added as the session started.
     script_config: Vec<String>,
+    /// How many of the scripts' watched patterns the shell was given.
+    watched: usize,
     /// The config file watched, and when it last changed.
     watch: Option<(PathBuf, Option<SystemTime>)>,
     /// The kernel: the session's services and the messages between them.
@@ -579,25 +581,33 @@ impl Session {
         }
         // Each client draws at the size of the view it shows: a follower
         // at its followed view's, else its own size.
-        let areas = self.areas.clone();
-        self.clients.retain(|_, client| {
+        // One whose terminal cannot be made at its size is let go as any
+        // client goes (told, the scripts and services too): a client is
+        // taken away only by let_go.
+        let mut failed = Vec::new();
+        for (id, client) in &mut self.clients {
             let (cols, rows) = client.size;
-            let area = areas
+            let area = self
+                .areas
                 .get(client.shown())
                 .copied()
                 .unwrap_or_else(|| Rect::new(0, 0, cols.max(1), rows.max(1)));
             if area == client.area {
-                return true;
+                continue;
             }
             client.area = area;
             match Client::terminal(&client.sink, area) {
-                Ok(terminal) => {
-                    client.terminal = terminal;
-                    true
-                }
-                Err(_) => false,
+                Ok(terminal) => client.terminal = terminal,
+                Err(err) => failed.push((*id, err.to_string())),
             }
-        });
+        }
+        if !failed.is_empty() {
+            for (id, err) in failed {
+                self.let_go(id, Some(Reply::Exit(format!("the terminal: {err}"))));
+            }
+            // The views it shared are sized again without it.
+            self.fit();
+        }
     }
 
     /// The view a call names (`view`) entered, for it to act in: one
@@ -785,8 +795,13 @@ impl Session {
         }
         let sink = Sink::default();
         let area = Rect::new(0, 0, cols.max(1), rows.max(1));
-        let Ok(terminal) = Client::terminal(&sink, area) else {
-            return;
+        let terminal = match Client::terminal(&sink, area) {
+            Ok(terminal) => terminal,
+            Err(err) => {
+                // Never attached: told so, not left waiting.
+                let _ = replies.try_send(Reply::Exit(format!("the terminal: {err}")));
+                return;
+            }
         };
         self.clients.insert(
             id,
@@ -1891,7 +1906,10 @@ impl Session {
                 if Parts::host_commands().contains(&name.as_str()) {
                     return Err(format!("{name} is imux's own command"));
                 }
+                // Every parameter read before anything changes: a bad
+                // one leaves the commands as they were.
                 let method = text("method")?.unwrap_or_else(|| format!("command.{name}"));
+                let help = text("help")?.unwrap_or_default();
                 let mut commands = self
                     .shell
                     .commands
@@ -1902,7 +1920,7 @@ impl Session {
                     name: name.clone(),
                     service: call.from,
                     method: method.clone(),
-                    help: text("help")?.unwrap_or_default(),
+                    help,
                 });
                 Ok(json!({ "command": name, "method": method }))
             }),
@@ -1936,8 +1954,13 @@ impl Session {
                 config
                     .extend(&line)
                     .map_err(|err| format!("{line}: {err:?}"))?;
+                // Kept only when it took: a reload that failed leaves it
+                // out, not applied at some later reload.
                 self.script_config.push(line);
-                self.reload()?;
+                if let Err(err) = self.reload() {
+                    self.script_config.pop();
+                    return Err(err);
+                }
                 Ok(json!({ "keys": keys, "command": command }))
             }),
             "bar.set" => needs("segment").and_then(|segment| {
@@ -2057,7 +2080,10 @@ impl Session {
                 self.act(action);
             }
         }
-        for pattern in script::patterns() {
+        // Only the patterns new since the last turn: the shell's list is
+        // written (a lock the pane readers wait on) only when it grows.
+        for pattern in script::patterns_from(self.watched) {
+            self.watched += 1;
             shell.watch(pattern);
         }
         let errors = script::take_errors();
@@ -2673,6 +2699,7 @@ fn start(options: Options, waker: Waker) -> io::Result<(Session, Arc<Shell>)> {
         shell: Arc::clone(&shell),
         reload: options.reload,
         script_config,
+        watched: 0,
         watch,
         extensions: Vec::new(),
         off: options.off,
