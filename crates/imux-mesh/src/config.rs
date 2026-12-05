@@ -157,6 +157,24 @@ pub struct Peer {
     pub until: Option<u64>,
 }
 
+impl Peer {
+    /// Whether `other` may do no more here than this: the same grant
+    /// (its role, sessions, programs, topics, channels and rates), where
+    /// it is reached and until when aside.
+    #[must_use]
+    pub fn same_grant(&self, other: &Self) -> bool {
+        self.id == other.id
+            && self.role == other.role
+            && self.sessions == other.sessions
+            && self.open == other.open
+            && self.publish == other.publish
+            && self.channels == other.channels
+            && self.rate.to_bits() == other.rate.to_bits()
+            && self.burst.to_bits() == other.burst.to_bits()
+            && self.typing.to_bits() == other.typing.to_bits()
+    }
+}
+
 /// `mesh.toml` as written.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]

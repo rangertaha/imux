@@ -306,7 +306,7 @@ impl Guard {
             role = narrowed(method, params, open, &allowed.opened)?;
         }
         let typed = role >= Role::Operator && TYPING.contains(&method);
-        if typed && !allowed.typing.take(typed_bytes(method, params), now_ms) {
+        if typed && !allowed.typing.take(typed_bytes(method, params)?, now_ms) {
             return Err("typing too fast: wait, or send less at once".to_owned());
         }
         Ok(Let {
@@ -414,11 +414,11 @@ fn narrowed(
             }) {
                 return Err(format!("{method}: this peer may not give {name}"));
             }
-            if params
-                .get("kind")
-                .and_then(Value::as_str)
-                .is_some_and(|kind| kind != "terminal")
-            {
+            // Read as the session reads them (imux_kernel::params): a value
+            // of the wrong type refused here, never taken for none given.
+            let kind = imux_kernel::params::text(params, "kind")
+                .map_err(|why| format!("{method}: {why}"))?;
+            if kind.is_some_and(|kind| kind != "terminal") {
                 return Err(format!("{method}: this peer opens terminals only"));
             }
             match params["command"].as_array() {
@@ -444,16 +444,29 @@ fn narrowed(
     }
 }
 
-/// How much `method` types: bytes of text, or keys.
-fn typed_bytes(method: &str, params: &Value) -> f64 {
+/// How much `method` types: bytes of text, or keys. What it types given
+/// as the wrong type is refused, never charged as nothing.
+fn typed_bytes(method: &str, params: &Value) -> Result<f64, String> {
+    let wrong = |why: String| format!("{method}: {why}");
     let length = match method {
-        "pane.type" => params["text"].as_str().map_or(0, str::len),
-        "pane.run" => params["line"].as_str().map_or(0, str::len) + 1,
-        _ => params["keys"].as_array().map_or(1, Vec::len),
+        "pane.type" => imux_kernel::params::text(params, "text")
+            .map_err(wrong)?
+            .map_or(0, |text| text.len()),
+        "pane.run" => {
+            imux_kernel::params::text(params, "line")
+                .map_err(wrong)?
+                .map_or(0, |line| line.len())
+                + 1
+        }
+        _ => imux_kernel::params::given(params, "keys", "a list of keys", |keys| {
+            keys.as_array().map(Vec::len)
+        })
+        .map_err(wrong)?
+        .unwrap_or(1),
     };
     #[expect(clippy::cast_precision_loss, reason = "a length")]
     let length = length as f64;
-    length
+    Ok(length)
 }
 
 #[cfg(test)]
@@ -655,6 +668,9 @@ mod tests {
             json!({"command": "make"}),
             json!({"command": ["make", "test"], "env": {"LD_PRELOAD": "/tmp/x.so"}}),
             json!({"command": ["make", "test"], "kind": "feed"}),
+            // A kind of the wrong type is not "none given".
+            json!({"command": ["make", "test"], "kind": 5}),
+            json!({"command": ["make", "test"], "kind": ["feed"]}),
         ] {
             assert!(
                 ask(&mut guard, &ci, "pane.open", refused.clone()).is_err(),

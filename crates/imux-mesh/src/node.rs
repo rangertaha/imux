@@ -8,6 +8,7 @@ use std::fs::File;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
+use std::sync::{Arc, PoisonError};
 use std::time::{Duration, Instant};
 
 use futures::StreamExt as _;
@@ -525,6 +526,8 @@ pub struct Node {
     presenting: HashMap<OutboundRequestId, PeerId>,
     /// Peers connected that are not allowed yet: when they connected.
     unproven: HashMap<PeerId, Instant>,
+    /// The session sides of channels peers opened here.
+    channels: Channels,
     /// Its own listeners (mesh.toml's `listen`, not a relay's circuit).
     listeners: HashSet<libp2p::core::transport::ListenerId>,
     /// The CA's revocation list held: the newest that checked out.
@@ -612,6 +615,7 @@ impl Node {
             presenting: HashMap::new(),
             unproven: HashMap::new(),
             listeners,
+            channels: Channels::default(),
             crl: crate::cert::Revocations::default(),
             chains: HashMap::new(),
             queued: HashMap::new(),
@@ -624,28 +628,19 @@ impl Node {
             answering: FuturesUnordered::new(),
         };
         let mut node = node;
-        // The newest list held: the one mesh.toml names, or the last one
-        // taken (kept in the state folder).
-        let kept = node
-            .here
-            .state
-            .as_ref()
-            .map(|dir| {
-                let path = dir.join("revocations");
-                imux_kernel::dirs::read_kept(&path)
-                    .map_err(|err| format!("{}: {err}", path.display()))
-            })
-            .transpose()?
-            .filter(|text| !text.trim().is_empty());
+        // The lists held: the one mesh.toml names, and those taken before
+        // (kept in the state folder), read again, not kept again.
+        let kept = kept_revocations(node.here.state.as_deref())?;
         let named = node
             .config
             .ca
             .as_ref()
             .and_then(|ca| ca.revocations.clone());
-        for (text, whose) in [(named, "the CA's"), (kept, "the one kept")] {
-            if let Some(text) = text {
-                node.take_revocations_told(&text, whose);
-            }
+        if let Some(text) = named {
+            node.take_revocations_told(&text, "the CA's", Keep::No);
+        }
+        for text in kept {
+            node.take_revocations_told(&text, "one kept", Keep::No);
         }
         tokio::spawn(node.run(asked, incoming));
         Ok(Started {
@@ -804,7 +799,7 @@ impl Node {
                 })));
             }
             Ask::Revocations { text, reply } => {
-                let taken = self.take_revocations(&text);
+                let taken = self.take_revocations(&text, Keep::Yes);
                 if taken.as_ref().is_ok_and(|taken| taken["taken"] == true) {
                     let _ = self.publish("revocations", &Value::String(text));
                 }
@@ -1280,7 +1275,7 @@ impl Node {
         };
         if let Some(list) = revocations {
             let text = payload["data"].as_str().unwrap_or_default().to_owned();
-            self.take_checked_revocations(list, &text);
+            self.take_checked_revocations(list, &text, Keep::Yes);
             return;
         }
         if topic == "revoke" {
@@ -1306,31 +1301,54 @@ impl Node {
     /// [`Self::take_revocations`] where nobody waits on the answer: a
     /// list refused (its signature, its time) is told on stderr, never
     /// dropped unseen, since a node holding no list lets revoked peers in.
-    fn take_revocations_told(&mut self, text: &str, whose: &str) {
-        if let Err(err) = self.take_revocations(text) {
+    fn take_revocations_told(&mut self, text: &str, whose: &str, keep: Keep) {
+        if let Err(err) = self.take_revocations(text, keep) {
             eprintln!("imux-mesh: revocation list ({whose}) refused: {err}");
         }
     }
 
-    fn take_revocations(&mut self, text: &str) -> Result<Value, String> {
+    fn take_revocations(&mut self, text: &str, keep: Keep) -> Result<Value, String> {
         let ca = self
             .config
             .ca
             .as_ref()
             .ok_or("this node takes no certificates")?;
         let list = crate::cert::check_revocations(text, &ca.root, now_ms() / 1000)?;
-        Ok(self.take_checked_revocations(list, text))
+        Ok(self.take_checked_revocations(list, text, keep))
     }
 
     /// Revocation list `list`, checked already (its signature, its time),
-    /// read from `text`: taken when it is newer than the one held.
-    fn take_checked_revocations(&mut self, list: crate::cert::Revocations, text: &str) -> Value {
-        if list.issued <= self.crl.issued {
-            return json!({ "taken": false, "why": "not newer than the list held" });
+    /// read from `text`: what it revokes added to what is held. Lists
+    /// only add: a later one leaving out an entry lets no one in again
+    /// (the CA carries its entries forward; a node never takes its word
+    /// that an entry is gone). Taken when it adds something; each list
+    /// taken kept, after those before it, so the whole is read again at
+    /// the next start.
+    fn take_checked_revocations(
+        &mut self,
+        list: crate::cert::Revocations,
+        text: &str,
+        keep: Keep,
+    ) -> Value {
+        let adds = list
+            .serials
+            .iter()
+            .any(|serial| !self.crl.serials.contains(serial))
+            || list.keys.iter().any(|key| !self.crl.keys.contains(key));
+        if !adds {
+            return json!({ "taken": false, "why": "it revokes nothing more than the lists held" });
         }
-        self.crl = list;
-        if let Some(dir) = &self.here.state {
-            let kept = imux_kernel::dirs::write_whole(&dir.join("revocations"), text.as_bytes());
+        self.crl.issued = self.crl.issued.max(list.issued);
+        self.crl.serials.extend(list.serials);
+        self.crl.keys.extend(list.keys);
+        if let (Keep::Yes, Some(dir)) = (keep, &self.here.state) {
+            let path = dir.join("revocations");
+            let mut all = imux_kernel::dirs::read_kept(&path).unwrap_or_default();
+            if !all.is_empty() && !all.ends_with('\n') {
+                all.push('\n');
+            }
+            all.push_str(text);
+            let kept = imux_kernel::dirs::write_whole(&path, all.as_bytes());
             if let Err(err) = kept {
                 eprintln!("imux-mesh: keeping the revocation list: {err}");
             }
@@ -1437,11 +1455,29 @@ impl Node {
             .filter(|(_, peer)| !config.peers.values().any(|now| now.id == peer.id))
             .map(|(name, peer)| (name.clone(), peer.id))
             .collect();
+        // A peer whose grant changed is disconnected too: what it opened
+        // (a stream into a pane, a channel) was let in by the old grant,
+        // checked once, at its opening; it opens again under the new.
+        let changed: Vec<PeerId> = self
+            .config
+            .peers
+            .values()
+            .filter(|was| {
+                config
+                    .peers
+                    .values()
+                    .any(|now| now.id == was.id && !now.same_grant(was))
+            })
+            .map(|was| was.id)
+            .collect();
         self.config = config;
         self.guard.reload(&self.config);
         for (_, peer) in &gone {
             disallow(&mut self.swarm, *peer);
             let _ = self.swarm.disconnect_peer_id(*peer);
+        }
+        for peer in changed {
+            let _ = self.swarm.disconnect_peer_id(peer);
         }
         gone
     }
@@ -1727,10 +1763,20 @@ impl Node {
                     .map(|known| known.publish.clone())
                     .unwrap_or_default();
                 let session = self.here.session.clone();
+                let channels = self.channels.clone();
                 tokio::spawn(async move {
+                    let key = (peer, topics);
+                    // This link takes the channel's session side over:
+                    // the link before it (gone, or not yet seen to be)
+                    // stopped, what waited for a link sent on this one.
+                    let (side, link, stop) = channels.link(&key);
                     let served = async {
                         let mut stream = stream;
-                        let mut held = Held::start(&imux, &session, &topics)?;
+                        let mut side = side.lock_owned().await;
+                        if side.as_ref().is_none_or(Held::ended) {
+                            *side = Some(Held::start(&imux, &session, &key.1)?);
+                        }
+                        let held = side.as_mut().ok_or("no session side")?;
                         wire::send(
                             &mut stream,
                             &Response {
@@ -1740,11 +1786,15 @@ impl Node {
                         )
                         .await
                         .map_err(|err| err.to_string())?;
-                        bridge(&mut held, stream, &publish).await
+                        tokio::select! {
+                            bridged = bridge(held, stream, &publish) => bridged,
+                            _ = stop => Ok(()),
+                        }
                     };
                     if let Err(err) = served.await {
                         eprintln!("imux-mesh: a peer's channel: {err}");
                     }
+                    channels.ended(key, link);
                 });
             }
         }
@@ -1818,6 +1868,65 @@ impl Node {
 
 /// The most topics one channel names.
 const MOST_TOPICS: usize = 16;
+
+/// How long a channel's session side a peer opened waits for the peer's
+/// next link once its link ends: then let go (its `imux channel` ended),
+/// so a peer cannot leave sides piling up.
+const HELD_GRACE: Duration = Duration::from_secs(60);
+
+/// A channel a peer opened here: its peer and topics.
+type ChannelKey = (PeerId, Vec<String>);
+
+/// The session sides of the channels peers opened here, kept across
+/// their links ([`Held`]), each for [`HELD_GRACE`] past its last.
+#[derive(Clone, Default)]
+struct Channels(Arc<std::sync::Mutex<HashMap<ChannelKey, ChannelSlot>>>);
+
+/// One channel's session side, and its link now.
+#[derive(Default)]
+struct ChannelSlot {
+    side: Arc<tokio::sync::Mutex<Option<Held>>>,
+    /// The number of its link now: links count up.
+    link: u64,
+    /// Stops its link now, for the next to take over.
+    stop: Option<tokio::sync::oneshot::Sender<()>>,
+}
+
+impl Channels {
+    /// A new link for channel `key`: the one before it stopped; the
+    /// channel's session side, this link's number, and what stops it.
+    fn link(
+        &self,
+        key: &ChannelKey,
+    ) -> (
+        Arc<tokio::sync::Mutex<Option<Held>>>,
+        u64,
+        tokio::sync::oneshot::Receiver<()>,
+    ) {
+        let mut slots = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let slot = slots.entry(key.clone()).or_default();
+        if let Some(stop) = slot.stop.take() {
+            let _ = stop.send(());
+        }
+        slot.link += 1;
+        let (stop, stopped) = tokio::sync::oneshot::channel();
+        slot.stop = Some(stop);
+        (Arc::clone(&slot.side), slot.link, stopped)
+    }
+
+    /// Link `link` of channel `key` ended: its session side let go after
+    /// [`HELD_GRACE`], unless a link came since.
+    fn ended(&self, key: ChannelKey, link: u64) {
+        let channels = self.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(HELD_GRACE).await;
+            let mut slots = channels.0.lock().unwrap_or_else(PoisonError::into_inner);
+            if slots.get(&key).is_some_and(|slot| slot.link == link) {
+                slots.remove(&key);
+            }
+        });
+    }
+}
 
 /// The most lines a channel's session side keeps for a link that is
 /// down: past it, `imux channel` waits (the session's own backlog then
@@ -2099,6 +2208,31 @@ fn load_revoked(dir: Option<&Path>) -> Result<HashSet<PeerId>, String> {
                 .map_err(|_| format!("{}: {line:?} is no peer ID: mend it first", path.display()))
         })
         .collect()
+}
+
+/// The revocation lists kept in state folder `dir`, each two lines (the
+/// list, the CA's certificate): all of them, for what they revoke adds
+/// up. One unreadable refuses the start, never taken for none.
+fn kept_revocations(dir: Option<&Path>) -> Result<Vec<String>, String> {
+    let Some(path) = dir.map(|dir| dir.join("revocations")) else {
+        return Ok(Vec::new());
+    };
+    let text =
+        imux_kernel::dirs::read_kept(&path).map_err(|err| format!("{}: {err}", path.display()))?;
+    let lines: Vec<&str> = text
+        .lines()
+        .filter(|line| !line.trim().is_empty())
+        .collect();
+    Ok(lines.chunks(2).map(|pair| pair.join("\n") + "\n").collect())
+}
+
+/// Whether a revocation list taken is kept in the state folder: one
+/// told (by a person, a peer), yes; one read again at the start (from
+/// mesh.toml, or kept before), no.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Keep {
+    Yes,
+    No,
 }
 
 /// What bars a peer from this node: revoked here, or by the CA's list
