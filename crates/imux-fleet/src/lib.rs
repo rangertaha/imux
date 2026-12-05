@@ -81,8 +81,12 @@ pub struct Node {
 }
 
 impl Node {
-    /// Whether it is reached one way only: ssh, kube, docker or mesh.
+    /// Whether it has a name and is reached one way only: ssh, kube,
+    /// docker or mesh.
     fn reached_one_way(&self, name: &str) -> Result<(), String> {
+        if name.trim().is_empty() {
+            return Err("a node with no name".to_owned());
+        }
         let ways = [
             self.ssh.as_ref().is_some_and(|ssh| !ssh.trim().is_empty()),
             self.kube.is_some(),
@@ -342,6 +346,9 @@ impl Fleet {
     pub fn select(&self, selector: &str) -> Result<Vec<String>, String> {
         let selector = selector.trim();
         if selector == "all" {
+            if self.nodes.is_empty() {
+                return Err("no node: the inventory and its sources have none".to_owned());
+            }
             return Ok(self.nodes.keys().cloned().collect());
         }
         if let Some(tags) = selector.strip_prefix("tag:") {
@@ -478,17 +485,18 @@ fn push_flag(words: &mut Vec<String>, flag: &str, value: Option<&String>) {
 pub fn ssh_hosts(config: &str) -> Vec<String> {
     let mut hosts = Vec::new();
     for line in config.lines() {
+        // The keyword, then its words after spaces, an `=` or both
+        // (`Host web1`, `Host=web1`, `Host = web1`).
         let line = line.trim();
-        let mut words = line.split_whitespace();
-        let Some(key) = words.next() else { continue };
-        let words: Vec<&str> = if let Some(rest) = key.strip_prefix("Host=") {
-            std::iter::once(rest).chain(words).collect()
-        } else if key.eq_ignore_ascii_case("host") {
-            words.collect()
-        } else {
+        let end = line
+            .find(|c: char| c.is_whitespace() || c == '=')
+            .unwrap_or(line.len());
+        if !line[..end].eq_ignore_ascii_case("host") {
             continue;
-        };
-        for host in words {
+        }
+        let rest = line[end..].trim_start();
+        let rest = rest.strip_prefix('=').unwrap_or(rest);
+        for host in rest.split_whitespace() {
             let host = host.trim_matches('"');
             if !host.is_empty()
                 && !host.contains(['*', '?', '!'])
@@ -741,8 +749,7 @@ mod tests {
             "#,
         )
         .unwrap_or_default();
-        let config =
-            "Host bastion\n  User x\nHost build1 build2\nHost *.internal\nHost !no\nhost lower\n";
+        let config = "Host bastion\n  User x\nHost build1 build2\nHost *.internal\nHost !no\nhost lower\nHost = spaced\nHostname = notahost\n";
         let run = |words: &[String]| -> Result<String, String> {
             match words[0].as_str() {
                 "kubectl" => {
@@ -754,13 +761,16 @@ mod tests {
                     "\nnot json\n",
                     r#"{"node": "both", "ssh": "x", "docker": "y"}"#,
                     "\n",
+                    r#"{"node": " ", "ssh": "x"}"#,
+                    "\n",
                 )
                 .to_owned()),
                 _ => Err("docker: not running".to_owned()),
             }
         };
         let said = fleet.find(Some(config), &run);
-        assert_eq!(said.len(), 3, "{said:?}");
+        assert_eq!(said.len(), 4, "{said:?}");
+        assert_eq!(said[3], "source command.aws: a node with no name");
         assert_eq!(said[0], "source docker: docker: not running");
         assert!(said[1].starts_with("source command.aws: "), "{said:?}");
         assert_eq!(
@@ -776,7 +786,8 @@ mod tests {
                 "ec2-a",
                 "lower",
                 "prod/api-0",
-                "prod/api-1"
+                "prod/api-1",
+                "spaced"
             ]
         );
         assert_eq!(fleet.nodes["ec2-a"].tags, ["eu", "aws", "cloud"]);
@@ -802,6 +813,7 @@ mod tests {
         let fleet = Fleet::read(FLEET).unwrap_or_default();
         assert!(fleet.select("").is_err());
         assert!(fleet.select(" , ").is_err());
+        assert!(Fleet::default().select("all").is_err());
         assert_eq!(fleet.select("web1"), Ok(vec!["web1".to_owned()]));
     }
 

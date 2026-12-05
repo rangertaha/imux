@@ -46,6 +46,8 @@ const TOPICS: [&str; 10] = [
 /// How much archived text is written at once, and how often.
 const CHUNK: usize = 8 * 1024;
 const FLUSH: Duration = Duration::from_secs(2);
+/// How long a line with no end waits before it is written as it is.
+const UNFINISHED: Duration = Duration::from_secs(30);
 
 /// imux's history, in an embedded SurrealDB: an extension serving the
 /// store.* methods.
@@ -104,18 +106,28 @@ fn split_unfinished(text: &str) -> (&str, &str) {
     let finished = match after.chars().next() {
         None => false,
         Some('[') => after[1..].chars().any(|c| ('@'..='~').contains(&c)),
-        Some(']') => after.contains('\x07') || after.contains("\x1b\\"),
+        Some(c) if STRING.contains(&c) => after.contains('\x07') || after.contains("\x1b\\"),
         // A character set's (`ESC ( B`): one character more.
         Some(c) if CHARSET.contains(&c) => after.chars().nth(1).is_some(),
         Some(_) => true,
     };
-    // Past a screenful, it was never going to finish: let it go.
-    if finished || after.len() > 4096 {
+    if finished {
         (text, "")
+    } else if after.len() > MOST_UNFINISHED {
+        // Long (an inline image): what was read of it is let go, its
+        // start kept so that the rest is skipped too, never archived.
+        (&text[..at], &text[at..at + 2])
     } else {
         text.split_at(at)
     }
 }
+
+/// What follows ESC in a string to its terminator (BEL or ST): OSC, DCS
+/// (sixel), SOS, PM and APC (kitty's graphics).
+const STRING: [char; 5] = [']', 'P', 'X', '^', '_'];
+
+/// The most of an unfinished escape kept from one read to the next.
+const MOST_UNFINISHED: usize = 4096;
 
 /// The longest whole UTF-8 of `bytes`, taken out of it; a character cut
 /// at its end stays, for the next read to finish.
@@ -158,8 +170,8 @@ fn plain(text: &str) -> String {
                         }
                     }
                 }
-                // OSC: to BEL or ST.
-                Some(']') => {
+                // OSC, DCS, SOS, PM, APC: to BEL or ST.
+                Some(c) if STRING.contains(&c) => {
                     while let Some(c) = chars.next() {
                         if c == '\x07' || (c == '\x1b' && chars.peek() == Some(&'\\')) {
                             chars.next_if_eq(&'\\');
@@ -518,7 +530,12 @@ impl Store {
                         || watched.since.elapsed() >= FLUSH)
             })
             .filter_map(|(pane, watched)| {
-                let upto = to_write(&watched.pending, flush);
+                let mut upto = to_write(&watched.pending, flush);
+                // A line left unfinished that long (a prompt, a bar) is
+                // not going to be finished: written as it is.
+                if upto == 0 && watched.since.elapsed() >= UNFINISHED {
+                    upto = watched.pending.len();
+                }
                 if upto == 0 {
                     return None;
                 }
@@ -818,6 +835,20 @@ mod tests {
         assert_eq!(plain("\x1b#8x"), "x");
         assert_eq!(split_unfinished("ok\x1b("), ("ok", "\x1b("));
         assert_eq!(split_unfinished("ok\x1b(B"), ("ok\x1b(B", ""));
+    }
+
+    #[test]
+    fn graphics_and_device_strings_are_skipped_however_long() {
+        assert_eq!(plain("\x1b_Ga=T;AAAA\x1b\\ok"), "ok");
+        assert_eq!(plain("\x1bPq#0;2;0;0;0\x1b\\ok"), "ok");
+        // An image longer than is kept between reads: its start kept,
+        // so the rest, in the next read, is skipped as well.
+        let image = format!("text \x1b]1337;File=:{}", "A".repeat(5000));
+        let (whole, rest) = split_unfinished(&image);
+        assert_eq!((whole, rest), ("text ", "\x1b]"));
+        let next = format!("{rest}{}\x07after", "A".repeat(100));
+        let (whole, rest) = split_unfinished(&next);
+        assert_eq!((plain(whole).as_str(), rest), ("after", ""));
     }
 
     #[test]

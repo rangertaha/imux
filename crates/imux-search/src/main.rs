@@ -367,9 +367,13 @@ impl Search {
             read_now.insert(number, text);
             let indexed = self.panes.entry(number).or_default();
             indexed.bytes = bytes;
+            // Each new chunk once, though the pane shows it twice.
+            let mut seen = HashSet::new();
             let new: Vec<&Chunk> = now
                 .iter()
-                .filter(|chunk| !indexed.chunks.contains_key(&chunk.hash))
+                .filter(|chunk| {
+                    !indexed.chunks.contains_key(&chunk.hash) && seen.insert(chunk.hash)
+                })
                 .collect();
             let texts: Vec<String> = new.iter().map(|chunk| chunk.text.clone()).collect();
             let vectors = self.embedder.embed(&texts);
@@ -383,6 +387,19 @@ impl Search {
         }
         self.panes.retain(|pane, _| alive.contains(pane));
         Ok(read_now)
+    }
+
+    /// Whether pane `pane` is open (when the list cannot be had, it is
+    /// taken as open).
+    fn still_open(&mut self, pane: u32) -> bool {
+        self.session
+            .call("pane.list", json!({}))
+            .map_or(true, |list| {
+                list.as_array()
+                    .into_iter()
+                    .flatten()
+                    .any(|open| open["pane"].as_u64() == Some(u64::from(pane)))
+            })
     }
 
     /// The chunks best for `text`, by meaning and by its words, best
@@ -401,7 +418,6 @@ impl Search {
         let kept: Vec<((u32, u64), &Kept)> = self
             .panes
             .iter()
-            .filter(|(pane, _)| only.is_none_or(|only| only == **pane))
             .flat_map(|(pane, indexed)| {
                 indexed
                     .chunks
@@ -413,7 +429,11 @@ impl Search {
         // (the maps' own order is not the same from one run to the next).
         let mut kept = kept;
         kept.sort_unstable_by_key(|(key, _)| *key);
+        // Ranked among every pane's chunks, as an all-pane search ranks
+        // them (rarity and length are the whole index's), then those of
+        // the one pane asked for kept.
         let mut found = rank(&query, &terms(text), &kept);
+        found.retain(|ranked| only.is_none_or(|only| only == ranked.key.0));
         found.truncate(limit);
         let titles: HashMap<u64, Value> = self
             .session
@@ -436,17 +456,20 @@ impl Search {
         {
             if let std::collections::hash_map::Entry::Vacant(slot) = shown.entry(pane) {
                 // A pane closed since it was indexed: its chunks are
-                // left out, the search goes on.
+                // left out, the search goes on. One still open that
+                // cannot be read is an error.
                 let text = match read_now.get(&pane) {
                     Some(text) => text.clone(),
-                    None => self
-                        .session
-                        .call(
-                            "pane.read",
-                            json!({ "pane": pane, "scrollback": SCROLLBACK }),
-                        )
-                        .map(|read| read["text"].as_str().unwrap_or_default().to_owned())
-                        .unwrap_or_default(),
+                    None => match self.session.call(
+                        "pane.read",
+                        json!({ "pane": pane, "scrollback": SCROLLBACK }),
+                    ) {
+                        Ok(read) => read["text"].as_str().unwrap_or_default().to_owned(),
+                        Err(err) if self.still_open(pane) => {
+                            return Err(format!("pane {pane}: {err}"));
+                        }
+                        Err(_) => String::new(),
+                    },
                 };
                 slot.insert(
                     chunks(&text)
