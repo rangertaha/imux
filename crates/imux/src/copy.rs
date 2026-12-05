@@ -124,7 +124,12 @@ impl Line {
         let (text, starts) = self.text();
         let at = |byte: usize, len: usize| {
             let col = Self::col_of(starts, byte);
-            let end = Self::col_of(starts, byte + len.saturating_sub(1));
+            let mut end = Self::col_of(starts, byte + len.saturating_sub(1));
+            // A wide character's right half (the cell after it) is the
+            // match's too.
+            if ctm::text::width(self.cell(usize::from(end))) > 1 {
+                end += 1;
+            }
             (col, end - col + 1)
         };
         if !fold {
@@ -419,6 +424,14 @@ mod tests {
         assert_eq!(line.matches("k", true), [(1, 1)]);
         assert_eq!(line.matches("i̇k", true), [(0, 2)]);
         assert_eq!(line.matches("ab", false), [(2, 2)]);
+    }
+
+    #[test]
+    fn a_match_ending_in_a_wide_character_takes_both_its_columns() {
+        let line = Line::new(["😀", "", "a", "中", "", "b"], false);
+        assert_eq!(line.matches("😀", false), [(0, 2)]);
+        assert_eq!(line.matches("a中", false), [(2, 3)]);
+        assert_eq!(line.matches("b", false), [(5, 1)], "a narrow one, one");
     }
 
     #[test]

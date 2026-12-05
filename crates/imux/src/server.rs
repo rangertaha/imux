@@ -1614,6 +1614,9 @@ impl Session {
                     gate,
                     no_echo,
                     size,
+                    // A file to own is the session's to give, never a
+                    // caller's.
+                    owns: None,
                 };
                 // Beside a pane named: it takes the focus first.
                 // A pane named that has gone: beside the focused one.

@@ -133,6 +133,10 @@ pub(crate) struct Spawn {
     /// Its terminal's size until it is first drawn (rows, columns): what
     /// it keeps in a session no client shows (a remote one's `run --tty`).
     pub(crate) size: Option<PaneSize>,
+    /// The token of a file the session made for this pane
+    /// ([`crate::shell::Shell::hold_scratch`]): the pane takes it and
+    /// removes it when it goes. Never saved.
+    pub(crate) owns: Option<u64>,
 }
 
 impl Spawn {
@@ -190,6 +194,7 @@ impl Spawn {
             gate: flag("gate"),
             no_echo: flag("no_echo"),
             size: saved.get("size").and_then(size_of),
+            owns: saved.get("owns").and_then(serde_json::Value::as_u64),
         }
     }
 
@@ -351,6 +356,9 @@ pub(crate) struct Terminal {
     shared: Arc<Shared>,
     writer: Writer,
     master: Box<dyn MasterPty + Send>,
+    /// A file it owns (copy mode's scrollback, in `$EDITOR` here):
+    /// removed when the pane goes, dropped after its program is killed.
+    _scratch: Option<crate::shell::Scratch>,
     /// The program's process number.
     pid: Option<u32>,
     /// The screen's size, rows by columns, as last drawn.
@@ -400,6 +408,8 @@ impl Terminal {
     /// Starts `spawn` in a new pseudo-terminal, `shell`'s environment
     /// added; its output wakes `shell`'s loop as it arrives.
     pub(crate) fn spawn(spawn: Spawn, shell: &Arc<Shell>) -> Result<Self, String> {
+        // Its file is its own from here: removed if it fails to start.
+        let scratch = spawn.owns.and_then(|token| shell.take_scratch(token));
         let size = spawn.size.unwrap_or_default();
         let pair = native_pty_system()
             .openpty(PtySize {
@@ -495,6 +505,7 @@ impl Terminal {
             cwd: std::cell::RefCell::new(None),
             host: std::cell::RefCell::new(None),
             shell: Arc::clone(shell),
+            _scratch: scratch,
         })
     }
 
@@ -942,18 +953,21 @@ impl Terminal {
         let editor = std::env::var("VISUAL")
             .or_else(|_| std::env::var("EDITOR"))
             .unwrap_or_else(|_| if cfg!(windows) { "notepad" } else { "vi" }.to_owned());
-        // The file goes when the editor ends.
-        let path = path.display().to_string();
+        // The file is the editor's pane's: removed when that pane goes,
+        // however it goes (its editor quit, the pane closed, the session
+        // ended), never left to a line its program may not reach.
+        let shown = path.display().to_string();
+        let owns = self.shell.hold_scratch(path);
         let command = if cfg!(windows) {
-            crate::shell::script(&format!("{editor} \"{path}\" & del \"{path}\""))
+            crate::shell::script(&format!("{editor} \"{shown}\""))
         } else {
-            let mut command = crate::shell::script(&format!("{editor} \"$1\"; rm -f \"$1\""));
-            command.extend(["sh".to_owned(), path]);
+            let mut command = crate::shell::script(&format!("{editor} \"$1\""));
+            command.extend(["sh".to_owned(), shown]);
             command
         };
         Outcome::Open {
             component: NAME.to_owned(),
-            saved: serde_json::json!({ "command": command }),
+            saved: serde_json::json!({ "command": command, "owns": owns }),
         }
     }
 
@@ -1116,7 +1130,8 @@ fn pane_ended(reading: Reader) {
         .code
         .lock()
         .unwrap_or_else(PoisonError::into_inner) = code;
-    reading.shell.streams.event(
+    // The exit is the events' last: a reader joining later hears it.
+    reading.shell.streams.last_event(
         reading.id,
         &serde_json::json!({ "event": "exit", "code": code }),
     );
