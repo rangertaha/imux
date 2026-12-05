@@ -546,3 +546,29 @@ fn each_container_round_the_focus_is_outlined_a_shade_fainter() {
         "v[2 …] round it"
     );
 }
+
+#[test]
+fn a_layout_takes_the_container_in_scope_only() {
+    // h[1 v[2 3]]: a carousel set from pane 3 is the v container's, in
+    // its half; pane 1 stays as it was, beside it.
+    let mut m = manager();
+    press(&mut m, "$mod+Return $mod+Return $mod+v $mod+Return");
+    let before = screen(&mut m, 80, 24);
+    ok(m.command("layout carousel"), "a carousel");
+    let after = screen(&mut m, 80, 24);
+    let left = |shown: &str| -> Vec<String> {
+        shown
+            .lines()
+            .skip(1)
+            .take(22)
+            .map(|line| line.chars().take(40).collect())
+            .collect()
+    };
+    assert_eq!(left(&before), left(&after), "pane 1's half: {after}");
+    assert_ne!(before, after, "the right half changed: {after}");
+    // Climbed to the h container: the carousel there takes the whole.
+    press(&mut m, "$mod+a $mod+a");
+    ok(m.command("layout carousel"), "a carousel of the whole");
+    let whole = screen(&mut m, 80, 24);
+    assert_ne!(left(&after), left(&whole), "now pane 1's half too: {whole}");
+}
