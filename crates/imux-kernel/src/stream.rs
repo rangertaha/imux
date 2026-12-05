@@ -1,0 +1,125 @@
+//! A session's pane streams, as a service reaches them: through
+//! `imux stream`. The one way to read a pane's stream, write to one,
+//! open a pane's gate, and wait until a pane's readers listen, so that a
+//! pane opened at its gate loses nothing of what its program writes.
+
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::process::{Child, ChildStdout, Command, Stdio};
+use std::time::{Duration, Instant};
+
+use serde_json::json;
+
+use crate::client::Session;
+
+/// The streams of a session's panes: the `imux` program and the session
+/// (none: the one `imux` finds).
+#[derive(Debug, Clone)]
+pub struct Streams {
+    imux: PathBuf,
+    target: Option<String>,
+}
+
+impl Streams {
+    /// The streams of session `target`, reached with program `imux`.
+    #[must_use]
+    pub fn new(imux: &Path, target: Option<&str>) -> Self {
+        Self {
+            imux: imux.to_path_buf(),
+            target: target.map(str::to_owned),
+        }
+    }
+
+    /// `imux stream` on pane `pane`'s stream `name`: reading it, or
+    /// writing to it when `send`.
+    #[must_use]
+    pub fn command(&self, pane: u32, name: &str, send: bool) -> Command {
+        let mut command = Command::new(&self.imux);
+        command.arg("stream");
+        if send {
+            command.arg("--send");
+        }
+        if let Some(target) = &self.target {
+            command.args(["-t", target]);
+        }
+        command.args(["-p", &pane.to_string(), name]);
+        command
+    }
+
+    /// Reads pane `pane`'s stream `name`: the reader, and what it reads.
+    pub fn read(&self, pane: u32, name: &str) -> Result<(Child, ChildStdout), String> {
+        let mut child = self
+            .command(pane, name, false)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .map_err(|err| format!("pane {pane}'s {name}: {}: {err}", self.imux.display()))?;
+        let out = child
+            .stdout
+            .take()
+            .ok_or_else(|| format!("pane {pane}'s {name}: no output"))?;
+        Ok((child, out))
+    }
+
+    /// Writes `bytes` to pane `pane`'s stream `name`, and waits for it to
+    /// be taken.
+    pub fn send(&self, pane: u32, name: &str, bytes: &[u8]) -> Result<(), String> {
+        let mut child = self
+            .command(pane, name, true)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .spawn()
+            .map_err(|err| format!("pane {pane}'s {name}: {}: {err}", self.imux.display()))?;
+        let written = child
+            .stdin
+            .take()
+            .ok_or_else(|| format!("pane {pane}'s {name}: no input"))
+            .and_then(|mut stdin| {
+                stdin
+                    .write_all(bytes)
+                    .map_err(|err| format!("pane {pane}'s {name}: {err}"))
+            });
+        let status = child
+            .wait()
+            .map_err(|err| format!("pane {pane}'s {name}: {err}"));
+        written?;
+        match status? {
+            status if status.success() => Ok(()),
+            status => Err(format!("pane {pane}'s {name}: {status}")),
+        }
+    }
+
+    /// Lets pane `pane`'s program, waiting at its gate, start.
+    pub fn open_gate(&self, pane: u32) -> Result<(), String> {
+        self.send(pane, "gate", b"go\n")
+    }
+
+    /// Waits, `within` at most, until every stream in `wanted` of pane
+    /// `pane` has a reader (its gate among them, for a pane opened at
+    /// one), as `session` sees them.
+    pub fn wait_for(
+        session: &mut Session,
+        pane: u32,
+        wanted: &[&str],
+        within: Duration,
+    ) -> Result<(), String> {
+        let since = Instant::now();
+        loop {
+            let open = session.call("pane.streams", json!({ "pane": pane }))?;
+            let reading: Vec<&str> = open["open"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|stream| stream["stream"].as_str())
+                .collect();
+            if wanted.iter().all(|stream| reading.contains(stream)) {
+                return Ok(());
+            }
+            if since.elapsed() > within {
+                return Err(format!("pane {pane}'s streams were not connected in time"));
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+}

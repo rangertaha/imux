@@ -100,9 +100,11 @@ to = "-"
 match = "FAIL"              # only lines holding this
 ```
 
-Tasks joined by pipes start together: each opens at a gate, the pipes
-connect, and the gates open once every reader listens, so nothing is
-lost. A task piped from `stdout` or `stderr` has them apart (stderr shown
+A task's name is letters, digits, `-` and `_` (a `.` ends it in a
+pipe's end). Tasks joined by pipes start together: each opens at a gate,
+the pipes connect, and the gates open once every reader listens, so
+nothing is lost; a task cannot need one it is piped to, nor a cycle run
+through pipes. A task piped from `stdout` or `stderr` has them apart (stderr shown
 in red in its pane); a task fed by a pipe does not echo its input.
 
 The tasks' panes open beside each other as stacked cards named by their
@@ -381,7 +383,8 @@ command line, a bar segment (`agents: 2 working, 1 NEED YOU`) and
 `agent.*` events. Each agent's screen says its state: working, waiting
 for an answer, waiting for a person (only you answer those: an
 orchestrator's answer is refused), done or failed. `agent.result` gives
-its output and its worktree's changes (status, stat, diff from where it
+its output (all it wrote, as text, from its first byte: the newest
+256 KiB, whatever its pane's size or scrollback) and its worktree's changes (status, stat, diff from where it
 began).
 
 ```toml
@@ -401,6 +404,9 @@ answer = "1"
 [[escalate]]            # for a person only (git push and rm -rf by default)
 when = "kubectl apply"
 ```
+
+A prompt whose screen holds an `escalate` phrase anywhere waits for a
+person, and `agent.answer` weighs the screen again as it answers.
 
 Token budgets are the agent CLI's own (`args = ["--max-turns", "20"]`);
 imux enforces time.

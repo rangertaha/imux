@@ -1,15 +1,13 @@
-//! A watched pane's output on its way to the archive: the bytes it wrote
-//! read as a terminal reads them (the `vte` state machine: every escape
-//! sequence, string and UTF-8 character, however a read cuts it), the
-//! line being written kept as a terminal keeps it ([`Line`]: a carriage
-//! return, a backspace, an erase or a cursor move acts on it, so that a
-//! progress bar is archived as it last looked, not as every frame), and
-//! when it is written.
+//! A watched pane's output on its way to the archive: its text, as
+//! [`imux_kernel::plain::Plain`] reads it (escapes let go however a read
+//! cuts them, a line kept as it last looked), and when it is written.
 //!
 //! Nothing here reads a clock: each call is given `now`, so that when a
 //! line is written can be tested as it is.
 
 use std::time::{Duration, Instant};
+
+use imux_kernel::plain::Plain;
 
 /// How much archived text one row holds at most, and how often what a
 /// pane wrote is written.
@@ -36,8 +34,7 @@ pub(crate) enum Flush {
 /// A pane being archived.
 pub(crate) struct Pane {
     pub(crate) title: String,
-    parser: vte::Parser,
-    text: Text,
+    text: Plain,
     /// When it was last written (or began to be watched).
     written: Instant,
     /// When the pane closed: what it wrote is written as it comes, all of
@@ -49,8 +46,7 @@ impl Pane {
     pub(crate) fn new(title: &str, now: Instant) -> Self {
         Self {
             title: title.to_owned(),
-            parser: vte::Parser::new(),
-            text: Text::default(),
+            text: Plain::default(),
             written: now,
             closed: None,
         }
@@ -58,8 +54,7 @@ impl Pane {
 
     /// Takes what the pane wrote: its text kept, its escapes not.
     pub(crate) fn feed(&mut self, bytes: &[u8], now: Instant) {
-        self.text.now = Some(now);
-        self.parser.advance(&mut self.text, bytes);
+        self.text.feed_at(bytes, now);
     }
 
     /// The pane closed at `now`.
@@ -69,8 +64,8 @@ impl Pane {
 
     /// Whether it can be forgotten: closed a while, all it wrote taken.
     pub(crate) fn done(&self, now: Instant) -> bool {
-        self.text.pending.is_empty()
-            && self.text.line.len() == 0
+        self.text.ended().is_empty()
+            && self.text.unended() == 0
             && self
                 .closed
                 .is_some_and(|closed| now.saturating_duration_since(closed) >= CLOSED_LINGER)
@@ -90,26 +85,25 @@ impl Pane {
     /// and what comes after it begins a line of its own.
     pub(crate) fn due(&mut self, flush: Flush, now: Instant) -> Option<&str> {
         let text = &mut self.text;
-        let line = text.line.len();
-        if text.pending.is_empty() && line == 0 {
+        let line = text.unended();
+        if text.ended().is_empty() && line == 0 {
             return None;
         }
         let all = flush == Flush::All || self.closed.is_some();
         let due = flush != Flush::Due
             || all
-            || text.pending.len() + line >= CHUNK
+            || text.ended().len() + line >= CHUNK
             || now.saturating_duration_since(self.written) >= FLUSH;
         if !due {
             return None;
         }
         let stale = text
-            .line_since
+            .unended_since()
             .is_some_and(|since| now.saturating_duration_since(since) >= UNFINISHED);
         if line > 0 && (all || stale || line >= 4 * CHUNK) {
-            text.line.end_into(&mut text.pending);
-            text.line_since = None;
+            text.end_line();
         }
-        (!text.pending.is_empty()).then_some(text.pending.as_str())
+        (!text.ended().is_empty()).then_some(text.ended())
     }
 
     /// The first `len` bytes of what was due are in the archive: taken
@@ -117,11 +111,7 @@ impl Pane {
     /// [`FLUSH`] later).
     pub(crate) fn written(&mut self, len: usize, now: Instant) {
         self.written = now;
-        let mut len = len.min(self.text.pending.len());
-        while !self.text.pending.is_char_boundary(len) {
-            len -= 1;
-        }
-        self.text.pending.drain(..len);
+        self.text.take(len);
     }
 
     /// What is due, taken away as written.
@@ -130,163 +120,6 @@ impl Pane {
         let text = self.due(flush, now)?.to_owned();
         self.written(text.len(), now);
         Some(text)
-    }
-}
-
-/// What the terminal state machine leaves of a pane's output: whole
-/// lines, and the line being written; bells and every other sequence
-/// let go.
-#[derive(Default)]
-struct Text {
-    /// Lines ended, each with its `\n` (or ended by [`Pane::due`]), not
-    /// yet written.
-    pending: String,
-    /// The line being written.
-    line: Line,
-    /// When the line being written began; none when there is none.
-    line_since: Option<Instant>,
-    /// The time of the bytes being read.
-    now: Option<Instant>,
-    /// SS2 or SS3 (`ESC O A`, a key as some programs echo it): the next
-    /// character is the sequence's, not text.
-    shifted: bool,
-}
-
-impl Text {
-    /// `c` written at the cursor.
-    fn put(&mut self, c: char) {
-        if self.line_since.is_none() {
-            self.line_since = self.now;
-        }
-        self.line.put(c);
-    }
-
-    /// The line ended (`\n`): kept as it looks, to be written.
-    fn end_line(&mut self) {
-        self.line.end_into(&mut self.pending);
-        self.pending.push('\n');
-        self.line_since = None;
-    }
-}
-
-/// The line being written, as a terminal holds it: a cell a character
-/// and a cursor, which a carriage return, a backspace, an erase or a
-/// cursor move acts on. A character is one cell (a wide one is two on a
-/// screen: near enough for an archive).
-#[derive(Default)]
-struct Line {
-    /// A cell a character, none for a blank no character was written to
-    /// (passed over, or erased).
-    cells: Vec<Option<char>>,
-    cursor: usize,
-}
-
-impl Line {
-    /// How many cells it has.
-    const fn len(&self) -> usize {
-        self.cells.len()
-    }
-
-    /// `c` at the cursor, over what was there; blanks up to it if it is
-    /// past the end.
-    fn put(&mut self, c: char) {
-        if self.cursor < self.cells.len() {
-            self.cells[self.cursor] = Some(c);
-        } else {
-            self.cells.resize(self.cursor, None);
-            self.cells.push(Some(c));
-        }
-        self.cursor += 1;
-    }
-
-    /// The cursor to cell `at`, on the line or past its end.
-    fn to(&mut self, at: usize) {
-        self.cursor = at.min(4 * CHUNK);
-    }
-
-    /// `CSI K`: 0 from the cursor to the end, 1 from the start to the
-    /// cursor, 2 all of it.
-    fn erase(&mut self, how: u16) {
-        match how {
-            0 => self.cells.truncate(self.cursor),
-            1 => {
-                let upto = (self.cursor + 1).min(self.cells.len());
-                self.cells[..upto].fill(None);
-            }
-            2 => self.cells.clear(),
-            _ => {}
-        }
-    }
-
-    /// Its text added to `text` (a blank a space, those at its end
-    /// dropped), and the line begun again.
-    fn end_into(&mut self, text: &mut String) {
-        let end = self
-            .cells
-            .iter()
-            .rposition(Option::is_some)
-            .map_or(0, |at| at + 1);
-        text.extend(self.cells[..end].iter().map(|c| c.unwrap_or(' ')));
-        self.cells.clear();
-        self.cursor = 0;
-    }
-}
-
-impl vte::Perform for Text {
-    fn print(&mut self, c: char) {
-        if std::mem::take(&mut self.shifted) {
-            return;
-        }
-        self.put(c);
-    }
-
-    fn execute(&mut self, byte: u8) {
-        self.shifted = false;
-        match byte {
-            // LF, VT, FF: a line ended, as a terminal moves down a line.
-            b'\n' | 0x0b | 0x0c => self.end_line(),
-            b'\r' => self.line.to(0),
-            0x08 => self.line.to(self.line.cursor.saturating_sub(1)),
-            b'\t' => self.put('\t'),
-            _ => {}
-        }
-    }
-
-    fn esc_dispatch(&mut self, intermediates: &[u8], _ignore: bool, byte: u8) {
-        self.shifted = intermediates.is_empty() && matches!(byte, b'N' | b'O');
-    }
-
-    // Any other sequence ends a single shift too: the flag is the next
-    // character's only when the next thing is a character.
-    // What moves along the line, or erases it, acts on it; any other
-    // sequence (colours, the screen's other lines) leaves it be.
-    fn csi_dispatch(&mut self, params: &vte::Params, intermediates: &[u8], _: bool, action: char) {
-        self.shifted = false;
-        if !intermediates.is_empty() {
-            return;
-        }
-        let first = params
-            .iter()
-            .next()
-            .and_then(|param| param.first().copied())
-            .unwrap_or(0);
-        let count = usize::from(first.max(1));
-        let line = &mut self.line;
-        match action {
-            'K' => line.erase(first),
-            'C' => line.to(line.cursor.saturating_add(count)),
-            'D' => line.to(line.cursor.saturating_sub(count)),
-            'G' => line.to(count - 1),
-            _ => {}
-        }
-    }
-
-    fn osc_dispatch(&mut self, _: &[&[u8]], _: bool) {
-        self.shifted = false;
-    }
-
-    fn hook(&mut self, _: &vte::Params, _: &[u8], _: bool, _: char) {
-        self.shifted = false;
     }
 }
 
@@ -316,91 +149,6 @@ pub(crate) fn pieces(text: &str) -> Vec<&str> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    /// What `bytes` leave as text, fed whole and fed cut at every place:
-    /// the same each way, or the test fails.
-    fn plain(bytes: &[u8]) -> String {
-        let now = Instant::now();
-        let whole = {
-            let mut pane = Pane::new("t", now);
-            pane.feed(bytes, now);
-            pane.take(Flush::All, now).unwrap_or_default()
-        };
-        for cut in 1..bytes.len() {
-            let mut pane = Pane::new("t", now);
-            pane.feed(&bytes[..cut], now);
-            pane.feed(&bytes[cut..], now);
-            let text = pane.take(Flush::All, now).unwrap_or_default();
-            assert_eq!(text, whole, "cut at {cut} of {bytes:?}");
-        }
-        whole
-    }
-
-    #[test]
-    fn escapes_are_let_go_however_a_read_cuts_them() {
-        assert_eq!(plain(b"\x1b[1;31mFAIL\x1b[0m test\r\n"), "FAIL test\n");
-        assert_eq!(plain(b"\x1b]0;title\x07after"), "after");
-        assert_eq!(plain(b"\x1b]8;;https://x\x1b\\link"), "link");
-        assert_eq!(plain(b"\x1b(B\x1b[mhello\n"), "hello\n");
-        assert_eq!(plain(b"\x1b#8x"), "x");
-        assert_eq!(plain(b"a\tb\x08\x07c"), "a\tc");
-    }
-
-    #[test]
-    fn strings_are_let_go_to_their_end_or_the_next_escape() {
-        // APC (kitty's graphics), DCS (sixel).
-        assert_eq!(plain(b"\x1b_Ga=T;AAAA\x1b\\ok"), "ok");
-        assert_eq!(plain(b"\x1bPq#0;2;0;0;0\x1b\\ok"), "ok");
-        // Never ended: up to the next sequence, or CAN.
-        assert_eq!(plain(b"a\x1b]0;broken\x1b[1mb\x1b[0m"), "ab");
-        assert_eq!(plain(b"a\x1b]0;t\x18b"), "ab");
-        // An inline image, long: none of it text.
-        let mut image = b"text \x1b]1337;File=:".to_vec();
-        image.extend(std::iter::repeat_n(b'A', 20_000));
-        image.extend(b"\x07after");
-        let now = Instant::now();
-        let mut pane = Pane::new("t", now);
-        for part in image.chunks(4096) {
-            pane.feed(part, now);
-        }
-        assert_eq!(pane.take(Flush::All, now).as_deref(), Some("text after"));
-    }
-
-    #[test]
-    fn single_shifts_and_doubled_escapes_leave_no_text() {
-        assert_eq!(plain(b"key \x1bOA up \x1bNx"), "key  up ");
-        assert_eq!(plain(b"a\x1b\x1b[31mb"), "ab");
-        // A stray single shift, then a string: the next character is text.
-        assert_eq!(plain(b"\x1bO\x1b]0;t\x07x"), "x");
-        assert_eq!(plain(b"\x1bO\x1bPq\x1b\\x"), "x");
-    }
-
-    #[test]
-    fn the_line_is_kept_as_it_last_looked() {
-        // A progress bar, redrawn by carriage returns: its last frame.
-        assert_eq!(plain(b" 10%\r 50%\r100% done\n"), "100% done\n");
-        // Shorter over longer: the rest erased, or left as it was.
-        assert_eq!(plain(b"downloading\r\x1b[Kok\n"), "ok\n");
-        assert_eq!(plain(b"downloading\rok\n"), "okwnloading\n");
-        // Typed and erased, as a shell echoes it (a space over the
-        // letter: written, so kept).
-        assert_eq!(plain(b"$ lss\x08 \x08\n"), "$ ls \n");
-        assert_eq!(plain(b"$ lss\x08\x1b[K\n"), "$ ls\n");
-        // Moved along: back, forward, to a column; erased before.
-        assert_eq!(plain(b"abcdef\x1b[3Dx\n"), "abcxef\n");
-        assert_eq!(plain(b"ab\x1b[2Cx\n"), "ab  x\n");
-        assert_eq!(plain(b"abcdef\x1b[2Gx\n"), "axcdef\n");
-        assert_eq!(plain(b"abcdef\x1b[3D\x1b[1K\n"), "    ef\n");
-        assert_eq!(plain(b"abc\x1b[2Kx\n"), "   x\n");
-        // VT and FF end a line, as LF does.
-        assert_eq!(plain(b"a\x0bb\x0cc"), "a\nb\nc");
-    }
-
-    #[test]
-    fn utf8_is_whole_however_a_read_cuts_it_and_bad_bytes_are_marked() {
-        assert_eq!(plain("née ✓".as_bytes()), "née ✓");
-        assert_eq!(plain(b"\xffa"), "\u{FFFD}a");
-    }
 
     #[test]
     fn a_line_is_written_whole_when_it_ends() {

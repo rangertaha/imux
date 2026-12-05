@@ -6,6 +6,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, PoisonError, RwLock};
 
 use ctm_data::waker::Waker;
+use imux_kernel::plain::Plain;
 
 /// What a terminal pane tells the session's scripts, from its reader.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -189,54 +190,40 @@ impl Shell {
     }
 
     /// Tells the scripts of the lines in `bytes`, pane `id`'s output,
-    /// that hold a watched pattern. `partial` is the pane's own line
-    /// unended at its last read (its reader keeps it: no session-wide
-    /// lock a chunk), finished by this one: a line or a character cut
-    /// between two reads is matched once it ends, one past
-    /// [`PARTIAL_MOST`] unended as it stands. Whole lines read at once
-    /// are matched where they lie, not copied.
-    pub(crate) fn scan(&self, id: u64, program: &str, partial: &mut Vec<u8>, bytes: &[u8]) {
+    /// that hold a watched pattern. `text` is the pane's own reader of
+    /// its output as text (its reader thread keeps it: no session-wide
+    /// lock a chunk), so an escape, a character or a line cut between
+    /// two reads is read whole; a line is matched once it ends, one past
+    /// [`PARTIAL_MOST`] unended as it stands.
+    pub(crate) fn scan(&self, id: u64, program: &str, text: &mut Plain, bytes: &[u8]) {
         let patterns = self.patterns.read().unwrap_or_else(PoisonError::into_inner);
         if patterns.is_empty() {
+            // Nothing watched: read from a fresh start when something is.
+            if text.unended() > 0 || !text.ended().is_empty() {
+                *text = Plain::default();
+            }
             return;
         }
-        let ended = bytes
-            .iter()
-            .rposition(|&byte| byte == b'\n')
-            .map_or(0, |at| at + 1);
-        let (lines, rest) = bytes.split_at(ended);
-        let mut found = Vec::new();
-        let mut watch = |text: &[u8]| {
-            let text = plain(&String::from_utf8_lossy(text));
-            for line in text.lines() {
-                for pattern in patterns
-                    .iter()
-                    .filter(|pattern| line.contains(pattern.as_str()))
-                {
-                    found.push(TermEvent::Output {
-                        id,
-                        program: program.to_owned(),
-                        pattern: pattern.clone(),
-                        line: line.trim_end().to_owned(),
-                    });
-                }
-            }
-        };
-        if !lines.is_empty() {
-            if partial.is_empty() {
-                watch(lines);
-            } else {
-                partial.extend_from_slice(lines);
-                watch(partial);
-                partial.clear();
-            }
+        text.feed(bytes);
+        if text.unended() > PARTIAL_MOST {
+            text.end_line();
         }
-        partial.extend_from_slice(rest);
-        if partial.len() > PARTIAL_MOST {
-            watch(partial);
-            partial.clear();
+        let mut found = Vec::new();
+        for line in text.ended().lines() {
+            for pattern in patterns
+                .iter()
+                .filter(|pattern| line.contains(pattern.as_str()))
+            {
+                found.push(TermEvent::Output {
+                    id,
+                    program: program.to_owned(),
+                    pattern: pattern.clone(),
+                    line: line.trim_end().to_owned(),
+                });
+            }
         }
         drop(patterns);
+        text.take(usize::MAX);
         if found.is_empty() {
             return;
         }
@@ -279,47 +266,6 @@ fn host_entry(label: &str, line: &str) -> ctm::MenuEntry {
         key: String::new(),
         action: format!(":host {line}"),
     }
-}
-
-/// `text` with its escape sequences and control characters taken out.
-pub(crate) fn plain(text: &str) -> String {
-    let mut out = String::with_capacity(text.len());
-    let mut chars = text.chars().peekable();
-    while let Some(c) = chars.next() {
-        match c {
-            '\x1b' => match chars.next() {
-                // CSI: to its final byte.
-                Some('[') => {
-                    for c in chars.by_ref() {
-                        if ('@'..='~').contains(&c) {
-                            break;
-                        }
-                    }
-                }
-                // A string (OSC, DCS, APC, PM, SOS: a title, graphics
-                // data): to its end, ST (or BEL, as programs end OSC).
-                Some(']' | 'P' | '_' | '^' | 'X') => {
-                    while let Some(c) = chars.next() {
-                        if c == '\x07' || (c == '\x1b' && chars.next_if_eq(&'\\').is_some()) {
-                            break;
-                        }
-                    }
-                }
-                // Intermediate bytes, then one final (`ESC ( B`, a
-                // character set; `ESC # 8`).
-                Some(' '..='/') => {
-                    while chars.next_if(|c| (' '..='/').contains(c)).is_some() {}
-                    chars.next();
-                }
-                // One byte (`ESC 7`, `ESC =`), or none at the end.
-                _ => {}
-            },
-            '\n' | '\t' => out.push(c),
-            c if c.is_control() => {}
-            c => out.push(c),
-        }
-    }
-    out
 }
 
 /// What `send` types for `text`: `\n` as Return, `\t`, `\e` (Escape),
@@ -379,12 +325,21 @@ mod tests {
     }
 
     #[test]
-    fn plain_text_has_no_escapes() {
-        assert_eq!(plain("\x1b[1;31merror\x1b[0m: no"), "error: no");
-        assert_eq!(plain("\x1b]0;title\x07ok\r\n"), "ok\n");
-        assert_eq!(plain("\x1b(Berror\n"), "error\n");
-        assert_eq!(plain("\x1b_Gf=100;AAAA\x1b\\done"), "done");
-        assert_eq!(plain("\x1bPq#0;2;0\x1b\\ok\x1b7"), "ok");
+    fn an_escape_cut_between_reads_leaves_no_text_in_a_watched_line() {
+        let shell = Shell::default();
+        shell.watch("error".to_owned());
+        let mut text = Plain::default();
+        shell.scan(1, "sh", &mut text, b"\x1b[1;");
+        shell.scan(1, "sh", &mut text, b"31merror\x1b[0m: no\r\n");
+        let lines: Vec<String> = shell
+            .take_events()
+            .into_iter()
+            .filter_map(|event| match event {
+                TermEvent::Output { line, .. } => Some(line),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(lines, ["error: no"]);
     }
 
     #[test]
@@ -392,7 +347,7 @@ mod tests {
         let shell = Shell::default();
         shell.watch("build ok".to_owned());
         shell.watch("é".to_owned());
-        let (mut one, mut two) = (Vec::new(), Vec::new());
+        let (mut one, mut two) = (Plain::default(), Plain::default());
         shell.scan(1, "sh", &mut one, b"build");
         shell.scan(2, "sh", &mut two, b"other pane\n");
         assert_eq!(shell.take_events(), Vec::new());
@@ -418,13 +373,13 @@ mod tests {
                 &format!("build ok{}", ".".repeat(PARTIAL_MOST))
             ]
         );
-        assert_eq!(one, Vec::<u8>::new());
+        assert_eq!((one.ended(), one.unended()), ("", 0));
     }
 
     #[test]
     fn watched_lines_are_told() {
         let shell = Shell::default();
-        let mut partial = Vec::new();
+        let mut partial = Plain::default();
         shell.scan(1, "sh", &mut partial, b"error: nothing watched\n");
         assert_eq!(shell.take_events(), Vec::new());
         shell.watch("error".to_owned());

@@ -525,8 +525,10 @@ impl Fleet {
         said
     }
 
-    /// The nodes `selector` names, in order: names (`a,b`), tags
-    /// (`tag:web`, `tag:web+prod` for every tag), or `all`.
+    /// The nodes `selector` names, in order, each once (a run is a pane
+    /// a node: a node named twice would open two panes under one name):
+    /// names (`a,b`), tags (`tag:web`, `tag:web+prod` for every tag), or
+    /// `all`.
     pub fn select(&self, selector: &str) -> Result<Vec<String>, String> {
         let selector = selector.trim();
         if selector == "all" {
@@ -551,10 +553,11 @@ impl Fleet {
             }
             return Ok(found);
         }
+        let mut seen = std::collections::BTreeSet::new();
         let named: Vec<String> = selector
             .split(',')
             .map(str::trim)
-            .filter(|name| !name.is_empty())
+            .filter(|name| !name.is_empty() && seen.insert(*name))
             .map(|name| {
                 if self.nodes.contains_key(name) {
                     Ok(name.to_owned())
@@ -974,6 +977,11 @@ mod tests {
         assert_eq!(fleet.select("all").map(|all| all.len()), Ok(5));
         assert!(fleet.select("tag:nope").is_err());
         assert!(fleet.select("web9").is_err());
+        // A node named twice is selected once: a run is a pane a node.
+        assert_eq!(
+            fleet.select("web1,web1, db1"),
+            Ok(vec!["web1".to_owned(), "db1".to_owned()])
+        );
     }
 
     #[test]

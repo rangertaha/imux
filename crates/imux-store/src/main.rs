@@ -306,22 +306,9 @@ impl Store {
         if self.watched.contains_key(&pane) {
             return Ok(());
         }
-        let mut stream = Command::new(&self.imux);
-        stream.arg("stream");
-        if let Some(target) = &self.target {
-            stream.args(["-t", target]);
-        }
-        let mut child = stream
-            .args(["-p", &pane.to_string(), "output"])
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .spawn()
-            .map_err(|err| format!("pane {pane}'s stream: {err}"))?;
-        let mut out = child
-            .stdout
-            .take()
-            .ok_or_else(|| format!("pane {pane}'s stream: no output"))?;
+        let (mut child, mut out) =
+            imux_kernel::stream::Streams::new(&self.imux, self.target.as_deref())
+                .read(pane, "output")?;
         let feed = self.feed.clone();
         // What the pane shows already, with its scrollback: the stream,
         // open before it, holds what comes after (a line may be kept twice,

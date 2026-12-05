@@ -11,6 +11,8 @@ authors.workspace = true
 [dependencies]
 serde.workspace = true
 serde_json.workspace = true
+# A terminal's state machine: a pane's output read as text (plain.rs).
+vte = "0.15"
 
 # System calls without `unsafe` in imux (the workspace forbids it): a
 # process group stopped, a file opened without following a link, its

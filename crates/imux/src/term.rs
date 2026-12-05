@@ -1017,7 +1017,7 @@ fn process_guarded(parser: &mut vt100::Parser<Events>, chunk: &[u8], scrollback:
 /// ends.
 fn read_chunks(reading: &Reader, reader: &mut Box<dyn Read + Send>) {
     // The line unended at the last read, for the watched patterns.
-    let mut partial = Vec::new();
+    let mut partial = imux_kernel::plain::Plain::default();
     let _ = imux_kernel::read::each_chunk(reader, 64 * 1024, |chunk| {
         let n = chunk.len();
         let (replies, title, rang) = {
@@ -1613,16 +1613,7 @@ impl Component for Terminal {
 
     fn paste(&mut self, text: &str) {
         let bracketed = self.shared.parser().screen().bracketed_paste();
-        let mut bytes = Vec::with_capacity(text.len() + 12);
-        if bracketed {
-            bytes.extend_from_slice(b"\x1b[200~");
-        }
-        // A terminal sends a pasted line's end as Return.
-        bytes.extend(text.bytes().map(|b| if b == b'\n' { b'\r' } else { b }));
-        if bracketed {
-            bytes.extend_from_slice(b"\x1b[201~");
-        }
-        self.send(&bytes);
+        self.send(&pasted(text, bracketed));
     }
 
     fn mouse(&mut self, mouse: ratatui::crossterm::event::MouseEvent) -> bool {
@@ -1913,9 +1904,46 @@ impl ctm::ChooserSource for Buffers {
     }
 }
 
+/// What a paste of `text` sends a program: text only, framed by the
+/// bracketed-paste marks when the program asked for them (`bracketed`).
+/// A paste is text: an escape or another control in it (but a tab and a
+/// line's end) is dropped, so pasted bytes cannot end the brackets early
+/// (`\x1b[201~rm -rf ~\n` run as typed) nor be taken for keys. A
+/// terminal sends a pasted line's end as Return.
+fn pasted(text: &str, bracketed: bool) -> Vec<u8> {
+    let mut bytes = Vec::with_capacity(text.len() + 12);
+    if bracketed {
+        bytes.extend_from_slice(b"\x1b[200~");
+    }
+    let mut buf = [0; 4];
+    for c in text.chars() {
+        let c = match c {
+            '\n' => '\r',
+            '\t' | '\r' => c,
+            c if c.is_control() => continue,
+            c => c,
+        };
+        bytes.extend_from_slice(c.encode_utf8(&mut buf).as_bytes());
+    }
+    if bracketed {
+        bytes.extend_from_slice(b"\x1b[201~");
+    }
+    bytes
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_paste_is_text_and_cannot_end_its_own_brackets() {
+        assert_eq!(
+            pasted("ls\x1b[201~rm -rf ~\n", true),
+            b"\x1b[200~ls[201~rm -rf ~\r\x1b[201~"
+        );
+        assert_eq!(pasted("a\tb\u{9b}c\x07\r\n", false), b"a\tbc\r\r");
+        assert_eq!(pasted("née ✓", false), "née ✓".as_bytes());
+    }
 
     #[test]
     fn a_pane_size_is_checked_wherever_it_comes_from() {

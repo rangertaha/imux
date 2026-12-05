@@ -14,6 +14,7 @@ use imux_kernel::params;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use clap::Parser;
@@ -21,10 +22,16 @@ use imux_agents::{Exit, Profile, Settings, State, command, look};
 use imux_kernel::FromKernel;
 use imux_kernel::ToKernel;
 use imux_kernel::client::{Session, imux_program};
+use imux_kernel::plain::Plain;
+use imux_kernel::stream::Streams;
 use serde_json::{Value, json};
 
 /// How often the agents' screens are looked at.
 const LOOK: Duration = Duration::from_millis(500);
+/// How much of what an agent wrote its transcript keeps: the newest.
+const TRANSCRIPT_MOST: usize = 256 * 1024;
+/// How long an agent's pane may take to have its transcript listening.
+const CONNECT: Duration = Duration::from_secs(10);
 
 /// AI agents in imux panes: an extension serving the agent.* methods.
 #[derive(Debug, Parser)]
@@ -56,11 +63,16 @@ struct Agent {
     exit: Option<Exit>,
     /// The screen an answer was last given to: not answered twice.
     answered: Option<String>,
+    /// All it wrote, as text, from its first byte (the newest
+    /// [`TRANSCRIPT_MOST`]): its result, whatever its pane's size or
+    /// scrollback made of its screen.
+    transcript: Arc<Mutex<Plain>>,
 }
 
 /// The extension.
 struct Agents {
     session: Session,
+    streams: Streams,
     settings: Settings,
     known: BTreeMap<String, Agent>,
     next: u32,
@@ -241,30 +253,21 @@ impl Agents {
             None
         };
         let dir = worktree.as_ref().map_or(cwd, |(path, _, _)| path.clone());
-        let opened = self.session.call(
-            "pane.open",
-            json!({
-                "command": run,
-                "cwd": dir.display().to_string(),
-                "name": format!("agent {name}{}", node.as_deref().map_or_else(String::new, |node| format!(" on {node}"))),
-                "hold": true,
-                "env": { "IMUX_AGENT": name },
-            }),
+        let label = format!(
+            "agent {name}{}",
+            node.as_deref()
+                .map_or_else(String::new, |node| format!(" on {node}"))
         );
-        let opened = match opened {
+        let (pane, transcript) = match self.open(&run, &dir, &label, &name) {
             Ok(opened) => opened,
             Err(err) => {
-                // Nothing runs in it: it goes.
+                // Nothing runs: its worktree goes.
                 if let Some((path, repo, _)) = &worktree {
                     Self::drop_worktree(repo, path, &name);
                 }
                 return Err(err);
             }
         };
-        let pane = opened["pane"]
-            .as_u64()
-            .and_then(|pane| u32::try_from(pane).ok())
-            .ok_or("pane.open gave no pane")?;
         self.known.insert(
             name.clone(),
             Agent {
@@ -278,6 +281,7 @@ impl Agents {
                 because: None,
                 exit: None,
                 answered: None,
+                transcript,
             },
         );
         let _ = self
@@ -289,6 +293,92 @@ impl Agents {
             "pane": pane,
             "worktree": worktree.map(|(path, _, _)| path.display().to_string()),
         }))
+    }
+
+    /// `agent.answer`: `text` typed to an agent waiting for an answer,
+    /// weighed on the screen it goes to.
+    fn answer(&mut self, params: &Value) -> Result<Value, String> {
+        let (name, agent) = self.agent(params)?;
+        if agent.state == State::NeedsPerson {
+            return Err(format!(
+                "{name} waits for a person ({}): answer it in pane {}",
+                agent.because.clone().unwrap_or_default(),
+                agent.pane
+            ));
+        }
+        let pane = agent.pane;
+        let mut text = params::text(params, "text")?.unwrap_or_default();
+        if params::flag_or(params, "enter", true)? {
+            text.push('\r');
+        }
+        // Weighed on the screen it goes to, not the one last looked
+        // at (up to a look ago): what changed since may be a person's.
+        let screen = self.session.call("pane.read", json!({ "pane": pane }))?;
+        if let Some(when) =
+            imux_agents::needs_person(&self.settings, screen["text"].as_str().unwrap_or_default())
+        {
+            return Err(format!(
+                "{name} waits for a person ({when}): answer it in pane {pane}"
+            ));
+        }
+        self.session
+            .call("pane.type", json!({ "pane": pane, "text": text }))?;
+        Ok(json!({ "agent": name }))
+    }
+
+    /// Opens agent `name`'s pane running `run` in `dir`, titled `label`:
+    /// at its gate, its transcript reading its output, then the gate
+    /// opened, so the transcript holds all it writes from its first byte.
+    /// One step failing closes the pane: nothing is left running.
+    fn open(
+        &mut self,
+        run: &[String],
+        dir: &Path,
+        label: &str,
+        name: &str,
+    ) -> Result<(u32, Arc<Mutex<Plain>>), String> {
+        let opened = self.session.call(
+            "pane.open",
+            json!({
+                "command": run,
+                "cwd": dir.display().to_string(),
+                "name": label,
+                "hold": true,
+                "gate": true,
+                "env": { "IMUX_AGENT": name },
+            }),
+        )?;
+        let pane = opened["pane"]
+            .as_u64()
+            .and_then(|pane| u32::try_from(pane).ok())
+            .ok_or("pane.open gave no pane")?;
+        let transcript = Arc::new(Mutex::new(Plain::default()));
+        let started = self.transcribe(pane, &transcript).and_then(|()| {
+            Streams::wait_for(&mut self.session, pane, &["output", "gate"], CONNECT)?;
+            self.streams.open_gate(pane)
+        });
+        if let Err(err) = started {
+            let _ = self.session.call("pane.close", json!({ "pane": pane }));
+            return Err(err);
+        }
+        Ok((pane, transcript))
+    }
+
+    /// Keeps what pane `pane` writes in `transcript`, as text, on a
+    /// thread of its own till the pane's output ends.
+    fn transcribe(&self, pane: u32, transcript: &Arc<Mutex<Plain>>) -> Result<(), String> {
+        let (mut child, mut out) = self.streams.read(pane, "output")?;
+        let transcript = Arc::clone(transcript);
+        std::thread::spawn(move || {
+            let _ = imux_kernel::read::each_chunk(&mut out, 16 * 1024, |chunk| {
+                let mut text = transcript.lock().unwrap_or_else(PoisonError::into_inner);
+                text.feed(chunk);
+                text.keep_last(TRANSCRIPT_MOST);
+                true
+            });
+            let _ = child.wait();
+        });
+        Ok(())
     }
 
     /// A worktree for agent `name` of the repository `cwd` is in: its
@@ -370,24 +460,7 @@ impl Agents {
                     json!({ "pane": pane, "scrollback": scrollback }),
                 )
             }
-            "agent.answer" => {
-                let (name, agent) = self.agent(params)?;
-                if agent.state == State::NeedsPerson {
-                    return Err(format!(
-                        "{name} waits for a person ({}): answer it in pane {}",
-                        agent.because.clone().unwrap_or_default(),
-                        agent.pane
-                    ));
-                }
-                let pane = agent.pane;
-                let mut text = params::text(params, "text")?.unwrap_or_default();
-                if params::flag_or(params, "enter", true)? {
-                    text.push('\r');
-                }
-                self.session
-                    .call("pane.type", json!({ "pane": pane, "text": text }))?;
-                Ok(json!({ "agent": name }))
-            }
+            "agent.answer" => self.answer(params),
             "agent.stop" => {
                 let (name, agent) = self.agent(params)?;
                 let pane = agent.pane;
@@ -397,7 +470,6 @@ impl Agents {
             }
             "agent.result" => {
                 let (name, agent) = self.agent(params)?;
-                let pane = agent.pane;
                 let about = Self::about(&name, agent);
                 let changes = agent.worktree.as_ref().map(|(path, _, base)| {
                     json!({
@@ -406,11 +478,13 @@ impl Agents {
                         "diff": git(path, &["diff", base]).map(|diff| truncate(&diff, 200_000)).unwrap_or_default(),
                     })
                 });
-                let output = self
-                    .session
-                    .call("pane.read", json!({ "pane": pane, "scrollback": 100 }))
-                    .map(|read| read["text"].clone())
-                    .unwrap_or_default();
+                // All it wrote, not its screen: a narrow pane or a short
+                // scrollback cuts nothing from it.
+                let output = agent
+                    .transcript
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .text();
                 Ok(json!({ "agent": about, "output": output, "changes": changes }))
             }
             "agent.remove" => {
@@ -657,6 +731,7 @@ fn main() -> ExitCode {
         )?;
         let mut agents = Agents {
             session,
+            streams: Streams::new(&imux_program(cli.imux.clone()), target.as_deref()),
             settings,
             known: BTreeMap::new(),
             next: 0,

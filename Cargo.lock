@@ -3480,6 +3480,7 @@ dependencies = [
  "rustix 1.1.6",
  "serde",
  "serde_json",
+ "vte",
 ]
 
 [[package]]
@@ -3524,7 +3525,6 @@ dependencies = [
  "serde_json",
  "surrealdb",
  "tokio",
- "vte",
 ]
 
 [[package]]

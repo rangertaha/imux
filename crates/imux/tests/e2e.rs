@@ -485,6 +485,14 @@ fn views_a_hidden_pane_runs_on_and_comes_back() {
     let views = session.imux(&["views", "-t", "views"]);
     let views = String::from_utf8_lossy(&views.stdout);
     assert!(views.contains("0 attached"), "{views}");
+    // An answer to an ask no one made follows no one.
+    let answered = session.imux(&["cmd", "-t", "views", "view", "answer", "1", "yes"]);
+    let said = format!(
+        "{}{}",
+        String::from_utf8_lossy(&answered.stdout),
+        String::from_utf8_lossy(&answered.stderr)
+    );
+    assert!(said.contains("asks nothing"), "{said}");
 }
 
 #[test]

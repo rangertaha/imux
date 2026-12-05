@@ -122,27 +122,44 @@ impl Line {
             return Vec::new();
         }
         let (text, starts) = self.text();
-        let lower;
-        let (text, query) = if fold {
-            lower = (text.to_lowercase(), query.to_lowercase());
-            // Folding can change a text's length (a few letters lower to
-            // more bytes): then match it as it is, not in the wrong place.
-            if lower.0.len() == text.len() {
-                (lower.0.as_str(), lower.1.as_str())
-            } else {
-                (text, query)
-            }
-        } else {
-            (text, query)
+        let at = |byte: usize, len: usize| {
+            let col = Self::col_of(starts, byte);
+            let end = Self::col_of(starts, byte + len.saturating_sub(1));
+            (col, end - col + 1)
         };
-        text.match_indices(query)
+        if !fold {
+            return text
+                .match_indices(query)
+                .map(|(byte, found)| at(byte, found.len()))
+                .collect();
+        }
+        // Folded a character at a time, each folded byte knowing the
+        // character it came from: a letter folding to more or fewer bytes
+        // moves no match.
+        let (lower, origin) = folded(text);
+        let (query, _) = folded(query);
+        lower
+            .match_indices(query.as_str())
             .map(|(byte, found)| {
-                let col = Self::col_of(starts, byte);
-                let end = Self::col_of(starts, byte + found.len().saturating_sub(1));
-                (col, end - col + 1)
+                let start = origin[byte];
+                let last = origin[byte + found.len() - 1];
+                at(start, last - start + 1)
             })
             .collect()
     }
+}
+
+/// `text` in lower case, a character at a time, and for each of its
+/// bytes the byte of `text` where the character it came from starts.
+fn folded(text: &str) -> (String, Vec<usize>) {
+    let mut lower = String::with_capacity(text.len());
+    let mut origin = Vec::with_capacity(text.len());
+    for (at, c) in text.char_indices() {
+        let before = lower.len();
+        lower.extend(c.to_lowercase());
+        origin.resize(origin.len() + lower.len() - before, at);
+    }
+    (lower, origin)
 }
 
 /// Reads the lines of `parser`'s screen and scrollback, leaving its view
@@ -390,6 +407,18 @@ mod tests {
             start,
             "back to the character, not its right half"
         );
+    }
+
+    #[test]
+    fn a_folded_match_is_where_it_lies_however_letters_fold() {
+        // İ lowers to two characters (3 bytes from 2), K (Kelvin) to one
+        // byte from 3: the line's length is near the same, its letters
+        // moved; each match is still at its own columns.
+        let line = Line::new(["İ", "K", "a", "b", " ", "A", "B"], false);
+        assert_eq!(line.matches("ab", true), [(2, 2), (5, 2)]);
+        assert_eq!(line.matches("k", true), [(1, 1)]);
+        assert_eq!(line.matches("i̇k", true), [(0, 2)]);
+        assert_eq!(line.matches("ab", false), [(2, 2)]);
     }
 
     #[test]

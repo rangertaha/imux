@@ -82,6 +82,40 @@ fn may_run(role: imux_kernel::Role, line: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// Parameter `key` of `call`, read strictly (a value of the wrong type
+/// is an error), and one line: what is put in the config is never more
+/// than a line.
+fn line_param(call: &imux_kernel::HostCall, key: &str) -> Result<Option<String>, String> {
+    let text = imux_kernel::params::text(&call.params, key)?;
+    if text
+        .as_deref()
+        .is_some_and(|text| text.chars().any(char::is_control))
+    {
+        return Err(format!(
+            "\"{key}\": a control character (a line of its own?)"
+        ));
+    }
+    Ok(text)
+}
+
+/// [`line_param`], which `call` must give.
+fn needed_line(call: &imux_kernel::HostCall, key: &str) -> Result<String, String> {
+    line_param(call, key)?.ok_or_else(|| format!("{} needs \"{key}\"", call.method))
+}
+
+/// [`may_run`] for a command as parsed, the way it will run: each `host`
+/// line in it (its chain walked) checked, so what is checked is what
+/// runs, not the text it was made from.
+fn may_run_parsed(role: imux_kernel::Role, command: &ctm::Command) -> Result<(), String> {
+    match command {
+        ctm::Command::Host(said) => may_run(role, said),
+        ctm::Command::Chain(commands) => commands
+            .iter()
+            .try_for_each(|command| may_run_parsed(role, command)),
+        _ => Ok(()),
+    }
+}
+
 /// What a session starts with.
 pub(crate) struct Options {
     /// Its name.
@@ -515,9 +549,9 @@ struct Session {
     /// The view each pane was last focused or typed in: the one its
     /// program's size follows.
     owners: HashMap<ctm::PaneId, String>,
-    /// Follow requests waiting for an answer: the client asking, and
-    /// whether it would type.
-    pending: HashMap<u64, bool>,
+    /// Follow requests waiting for an answer, by the client asking: the
+    /// one record of consent asked for, which an answer takes away.
+    pending: HashMap<u64, Follow>,
     /// Since when each pane no view shows has been so, and whether its
     /// closing was warned of.
     unshown: HashMap<ctm::PaneId, (Instant, bool)>,
@@ -691,7 +725,13 @@ impl Session {
                 let asked = self.clients.values().any(|client| client.view == name);
                 if asked {
                     // The followed view's people are asked first.
-                    self.pending.insert(id, typing);
+                    self.pending.insert(
+                        id,
+                        Follow {
+                            view: name.clone(),
+                            typing,
+                        },
+                    );
                     self.enter(&name);
                     self.manager.choose(Box::new(FollowAsk {
                         asker: id,
@@ -712,19 +752,21 @@ impl Session {
             }
             "answer" => {
                 let asker: u64 = name.parse().map_err(|_| "view answer: which client?")?;
-                let yes = words.next() == Some("yes");
-                if yes {
-                    let followed = self.active.clone();
-                    self.follow(
-                        asker,
-                        Follow {
-                            view: followed,
-                            typing: self.pending_typing(asker),
-                        },
-                    );
+                // Only an ask still open is answered, and only by someone
+                // in the view it asked: the answer takes it away.
+                let open = self
+                    .pending
+                    .get(&asker)
+                    .filter(|open| own.as_deref() == Some(open.view.as_str()))
+                    .cloned()
+                    .ok_or_else(|| {
+                        format!("view answer: client {asker} asks nothing of your view")
+                    })?;
+                self.pending.remove(&asker);
+                if words.next() == Some("yes") {
+                    self.follow(asker, open);
                     Ok("they follow your view".to_owned())
                 } else {
-                    self.pending.remove(&asker);
                     Ok("refused".to_owned())
                 }
             }
@@ -764,11 +806,6 @@ impl Session {
         }
         self.areas.clear();
         self.fit();
-    }
-
-    /// Whether the follow client `id` asked for would type.
-    fn pending_typing(&self, id: u64) -> bool {
-        self.pending.get(&id).copied().unwrap_or(false)
     }
 
     /// The panes the view in the manager sizes: those it shows that no
@@ -1423,17 +1460,26 @@ impl Session {
         if socket.exists() {
             return Err(format!("there is a session {to} already"));
         }
+        let moved = self
+            .saved
+            .as_ref()
+            .and_then(|saved| saved.parent().map(|state| crate::paths::saved(state, to)));
+        // A session saved, not running, under that name: its layout is
+        // not written over.
+        if moved.as_ref().is_some_and(|moved| moved.exists()) {
+            return Err(format!(
+                "there is a saved session {to} (imux new -s {to} restores it)"
+            ));
+        }
         std::fs::rename(&self.socket, &socket).map_err(|err| format!("rename: {err}"))?;
         let _ = std::fs::rename(
             crate::paths::log(&dir, &self.name),
             crate::paths::log(&dir, to),
         );
-        if let Some(saved) = &self.saved {
-            let moved = saved
-                .parent()
-                .map(|state| crate::paths::saved(state, to))
-                .unwrap_or_default();
-            let _ = std::fs::remove_file(saved);
+        // Moved whole, never deleted before its copy exists (a one-off:
+        // a kill between the two lost it); written again at the next save.
+        if let (Some(saved), Some(moved)) = (&self.saved, moved) {
+            let _ = std::fs::rename(saved, &moved);
             self.saved = Some(moved);
             self.last_saved.clear();
         }
@@ -1898,6 +1944,68 @@ impl Session {
         }
     }
 
+    /// `keys.bind`: `keys` bound to `command` (in `mode`), typed and
+    /// checked before anything changes, kept only when the reload takes.
+    fn bind_keys(&mut self, call: &imux_kernel::HostCall) -> Result<serde_json::Value, String> {
+        let text = |key: &str| line_param(call, key);
+        let keys = needed_line(call, "keys")?;
+        let command = needed_line(call, "command")?;
+        // An extension's own command is run through the host.
+        let first = command.split_whitespace().next().unwrap_or_default();
+        let registered = self
+            .shell
+            .commands
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .iter()
+            .any(|registered| registered.name == first);
+        let command = if registered {
+            format!("host {command}")
+        } else {
+            command
+        };
+        // Typed before anything is made of them: one chord, one
+        // command as ctm parses it, checked as it will run (run
+        // later with no caller: held to the binder's role now),
+        // and the config line written from them, not the text.
+        let chord: ctm::Chord = keys
+            .parse()
+            .map_err(|_| format!("\"keys\": {keys}: not one chord ($mod+k)"))?;
+        let parsed: ctm::Command = command
+            .parse()
+            .map_err(|_| format!("\"command\": {command}: not a command"))?;
+        may_run_parsed(call.role, &parsed)?;
+        let (keys, command) = (chord.to_string(), parsed.to_string());
+        // In a mode of its own (made when there is none), or the
+        // default one.
+        let mode = text("mode")?;
+        if mode.as_deref().is_some_and(|mode| mode.contains('"')) {
+            return Err("\"mode\": a quote in a mode's name".to_owned());
+        }
+        let mode = mode.unwrap_or_else(|| "default".to_owned());
+        let line = if mode == "default" {
+            format!("bindsym {keys} {command}")
+        } else {
+            format!("mode \"{mode}\" {{\nbindsym {keys} {command}\n}}")
+        };
+        let mut config = self.manager.config().clone();
+        config
+            .extend(&line)
+            .map_err(|err| format!("{line}: {err:?}"))?;
+        // Kept only when it took: a reload that failed leaves it
+        // out, not applied at some later reload.
+        let chord = (mode, keys.clone());
+        let was = self.bound.insert(chord.clone(), line);
+        if let Err(err) = self.reload() {
+            match was {
+                Some(was) => self.bound.insert(chord, was),
+                None => self.bound.remove(&chord),
+            };
+            return Err(err);
+        }
+        Ok(serde_json::json!({ "keys": keys, "command": command }))
+    }
+
     /// The host's methods for extensions themselves: registering
     /// commands, binding keys, setting bar segments. None for another.
     fn extension_method(
@@ -1905,22 +2013,8 @@ impl Session {
         call: &imux_kernel::HostCall,
     ) -> Option<Result<serde_json::Value, String>> {
         use serde_json::json;
-        // Read strictly (a value of the wrong type is an error), and one
-        // line each: what is put in the config is never more than a line.
-        let text = |key: &str| -> Result<Option<String>, String> {
-            let text = imux_kernel::params::text(&call.params, key)?;
-            if text
-                .as_deref()
-                .is_some_and(|text| text.chars().any(char::is_control))
-            {
-                return Err(format!(
-                    "\"{key}\": a control character (a line of its own?)"
-                ));
-            }
-            Ok(text)
-        };
-        let needs =
-            |key: &str| text(key)?.ok_or_else(|| format!("{} needs \"{key}\"", call.method));
+        let text = |key: &str| line_param(call, key);
+        let needs = |key: &str| needed_line(call, key);
         Some(match call.method.as_str() {
             "command.register" => needs("name").and_then(|name| {
                 let valid = !name.is_empty()
@@ -1942,6 +2036,15 @@ impl Session {
                     .commands
                     .write()
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
+                // Another service's command stays its own (the kernel's
+                // rule for methods, the same one).
+                let holder = commands
+                    .iter()
+                    .find(|registered| registered.name == name)
+                    .map(|registered| registered.service);
+                if !imux_kernel::may_claim(holder, call.from, call.role) {
+                    return Err(format!("{name} is another service's command"));
+                }
                 commands.retain(|registered| registered.name != name);
                 commands.push(shell::Registered {
                     name: name.clone(),
@@ -1951,53 +2054,7 @@ impl Session {
                 });
                 Ok(json!({ "command": name, "method": method }))
             }),
-            "keys.bind" => needs("keys").and_then(|keys| {
-                let command = needs("command")?;
-                // An extension's own command is run through the host.
-                let first = command.split_whitespace().next().unwrap_or_default();
-                let registered = self
-                    .shell
-                    .commands
-                    .read()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .iter()
-                    .any(|registered| registered.name == first);
-                let command = if registered {
-                    format!("host {command}")
-                } else {
-                    command
-                };
-                // Run later with no caller: held to the binder's role now.
-                may_run(call.role, &command)?;
-                // In a mode of its own (made when there is none), or the
-                // default one.
-                let mode = text("mode")?;
-                if mode.as_deref().is_some_and(|mode| mode.contains('"')) {
-                    return Err("\"mode\": a quote in a mode's name".to_owned());
-                }
-                let mode = mode.unwrap_or_else(|| "default".to_owned());
-                let line = if mode == "default" {
-                    format!("bindsym {keys} {command}")
-                } else {
-                    format!("mode \"{mode}\" {{\nbindsym {keys} {command}\n}}")
-                };
-                let mut config = self.manager.config().clone();
-                config
-                    .extend(&line)
-                    .map_err(|err| format!("{line}: {err:?}"))?;
-                // Kept only when it took: a reload that failed leaves it
-                // out, not applied at some later reload.
-                let chord = (mode, keys.clone());
-                let was = self.bound.insert(chord.clone(), line);
-                if let Err(err) = self.reload() {
-                    match was {
-                        Some(was) => self.bound.insert(chord, was),
-                        None => self.bound.remove(&chord),
-                    };
-                    return Err(err);
-                }
-                Ok(json!({ "keys": keys, "command": command }))
-            }),
+            "keys.bind" => self.bind_keys(call),
             "bar.set" => needs("segment").and_then(|segment| {
                 match text("text")?.filter(|text| !text.is_empty()) {
                     Some(text) => {
@@ -2029,6 +2086,16 @@ impl Session {
         let Some(registered) = found else {
             return false;
         };
+        // A command runs into its own service's method only: the host
+        // calls it, so one naming another's method would call that with
+        // the host's role.
+        if self.kernel.provider(&registered.method) != Some(registered.service) {
+            self.manager.say(format!(
+                "{word}: {} is not its extension's",
+                registered.method
+            ));
+            return true;
+        }
         self.next_call += 1;
         let id = self.next_call;
         let params = serde_json::json!({ "args": rest.trim() });
@@ -2931,6 +2998,22 @@ mod tests {
             assert!(may_run(Role::Operator, line).is_err(), "{line}");
         }
         assert!(may_run(Role::Admin, "host kill-session").is_ok());
+        // As parsed: what a line turns into is what is checked.
+        assert!("kill-session".parse::<ctm::Command>().is_err());
+        let checked = |line: &str| {
+            line.parse::<ctm::Command>()
+                .map_err(|_| format!("{line}: not a command"))
+                .and_then(|parsed| may_run_parsed(Role::Operator, &parsed))
+        };
+        for line in ["host kill-session", "split v; host reload", "host detach"] {
+            assert!(
+                checked(line).is_err_and(|why| why.contains("admin")),
+                "{line}"
+            );
+        }
+        assert_eq!(checked("split v; layout cards"), Ok(()));
+        // An admin word smuggled in the keys is no chord.
+        assert!("$mod+k host kill-session".parse::<ctm::Chord>().is_err());
     }
 
     #[test]

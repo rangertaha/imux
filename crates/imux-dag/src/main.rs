@@ -13,7 +13,7 @@
 use std::collections::{BTreeMap, HashMap};
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::process::{Command, ExitCode, Stdio};
+use std::process::ExitCode;
 use std::time::{Duration, Instant};
 
 mod plumbing;
@@ -239,32 +239,12 @@ impl Run {
             self.started(name, pane);
         }
         // The one step that cannot fail: the gates opened.
+        let streams = imux_kernel::stream::Streams::new(&self.imux, self.target.as_deref());
         for &pane in panes.values() {
-            let mut gate = Command::new(&self.imux);
-            gate.arg("stream").arg("--send");
-            if let Some(target) = &self.target {
-                gate.args(["-t", target]);
-            }
-            let gate = gate
-                .args(["-p", &pane.to_string(), "gate"])
-                .stdin(Stdio::piped())
-                .stdout(Stdio::null())
-                .spawn();
-            match gate {
-                Ok(mut gate) => {
-                    if let Some(mut stdin) = gate.stdin.take() {
-                        let _ = stdin.write_all(b"go\n");
-                    }
-                    let _ = gate.wait();
-                }
-                // Its pane closed: the task ends, as one that failed.
-                Err(err) => {
-                    say(&format!(
-                        "FAIL  pane {pane}'s gate: {}: {err}",
-                        self.imux.display()
-                    ));
-                    let _ = self.session.call("pane.close", json!({ "pane": pane }));
-                }
+            // Its pane closed: the task ends, as one that failed.
+            if let Err(err) = streams.open_gate(pane) {
+                say(&format!("FAIL  {err}"));
+                let _ = self.session.call("pane.close", json!({ "pane": pane }));
             }
         }
         Ok(())
@@ -315,29 +295,15 @@ impl Run {
                 sources.entry(pane).or_default().push(stream.clone());
             }
         }
-        let since = Instant::now();
         for &pane in panes.values() {
-            let mut wanted = sources.get(&pane).cloned().unwrap_or_default();
-            wanted.push("gate".to_owned());
-            loop {
-                let open = self.session.call("pane.streams", json!({ "pane": pane }))?;
-                let reading: Vec<&str> = open["open"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .filter_map(|stream| stream["stream"].as_str())
-                    .collect();
-                if wanted
-                    .iter()
-                    .all(|stream| reading.contains(&stream.as_str()))
-                {
-                    break;
-                }
-                if since.elapsed() > CALL {
-                    return Err(format!("pane {pane}'s streams were not connected in time"));
-                }
-                std::thread::sleep(Duration::from_millis(20));
-            }
+            let mut wanted: Vec<&str> = sources
+                .get(&pane)
+                .into_iter()
+                .flatten()
+                .map(String::as_str)
+                .collect();
+            wanted.push("gate");
+            imux_kernel::stream::Streams::wait_for(&mut self.session, pane, &wanted, CALL)?;
         }
         Ok(())
     }
@@ -365,24 +331,19 @@ impl Run {
             .as_u64()
             .and_then(|pane| u32::try_from(pane).ok())
             .ok_or("pane.open gave no pane")?;
-        let mut feed = Command::new(&self.imux);
-        feed.arg("stream").arg("--send");
-        if let Some(target) = &self.target {
-            feed.args(["-t", target]);
+        let text = format!(
+            "\x1b[1mApprove task {name}?\x1b[0m\r\n\r\n  {question}\r\n\r\n  \x1b[7m y \x1b[0m yes, start it   \x1b[7m n \x1b[0m no, fail it\r\n"
+        );
+        // A question no one can read is not asked: its pane goes.
+        let fed = imux_kernel::stream::Streams::new(&self.imux, self.target.as_deref()).send(
+            pane,
+            "feed",
+            text.as_bytes(),
+        );
+        if let Err(err) = fed {
+            let _ = self.session.call("pane.close", json!({ "pane": pane }));
+            return Err(err);
         }
-        let mut feed = feed
-            .args(["-p", &pane.to_string(), "feed"])
-            .stdin(Stdio::piped())
-            .stdout(Stdio::null())
-            .spawn()
-            .map_err(|err| format!("{}: {err}", self.imux.display()))?;
-        if let Some(mut stdin) = feed.stdin.take() {
-            let text = format!(
-                "\x1b[1mApprove task {name}?\x1b[0m\r\n\r\n  {question}\r\n\r\n  \x1b[7m y \x1b[0m yes, start it   \x1b[7m n \x1b[0m no, fail it\r\n"
-            );
-            let _ = stdin.write_all(text.as_bytes());
-        }
-        let _ = feed.wait();
         let _ = self.session.call("pane.focus", json!({ "pane": pane }));
         if !self.scheduler.approving(name, pane) {
             let _ = self.session.call("pane.close", json!({ "pane": pane }));

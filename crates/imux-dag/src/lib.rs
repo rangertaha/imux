@@ -124,6 +124,25 @@ pub enum End {
     File(String),
 }
 
+/// Whether `name` does for a task: letters, digits, `-` and `_`. Never
+/// a `.`, which ends a task's name in a pipe's end (`build.output`), nor
+/// a space or `,`, which part names on a command line: a name is read
+/// back as it was written wherever it goes.
+fn check_task_name(name: &str) -> Result<(), String> {
+    let fine = !name.is_empty()
+        && name.len() <= 64
+        && name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_'));
+    if fine {
+        Ok(())
+    } else {
+        Err(format!(
+            "task {name:?}: a task's name is letters, digits, - and _"
+        ))
+    }
+}
+
 impl End {
     /// Reads `text` as a pipe's end.
     pub fn read(text: &str) -> Result<Self, String> {
@@ -238,6 +257,7 @@ impl Plan {
             return Err("settings.parallel must be at least 1".to_owned());
         }
         for (name, task) in &self.tasks {
+            check_task_name(name)?;
             if task.run.trim().is_empty() {
                 return Err(format!("task {name}: nothing to run"));
             }
@@ -1031,6 +1051,17 @@ mod tests {
         assert!(refused("from = \"z.output\"\nto = \"-\"").contains("no task z"));
         assert!(refused("from = \"-\"\nto = \"b.input\"").contains("reads a task's stream"));
         assert!(refused("from = \"aoutput\"\nto = \"-\"").contains("TASK.STREAM"));
+        // A task's name is read back as written: no `.` (a pipe's end
+        // would be cut at it), no space.
+        for bad in ["build.docs", "a b", ""] {
+            assert!(
+                Plan::load(&format!("[task.\"{bad}\"]\nrun = \"x\"\n"))
+                    .err()
+                    .unwrap_or_default()
+                    .contains("a task's name is"),
+                "{bad:?}"
+            );
+        }
         // A cycle only through a pipe group: a needs b, c needs a, and a
         // pipe joins b and c (so b starts with c, which waits for a).
         assert!(

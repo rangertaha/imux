@@ -93,16 +93,7 @@ impl Plumbing {
 
     /// `imux stream` on `target`'s pane `pane`, stream `name`.
     fn stream(imux: &Path, target: Option<&str>, pane: u32, name: &str, send: bool) -> Command {
-        let mut command = Command::new(imux);
-        command.arg("stream");
-        if send {
-            command.arg("--send");
-        }
-        if let Some(target) = target {
-            command.args(["-t", target]);
-        }
-        command.args(["-p", &pane.to_string(), name]);
-        command
+        imux_kernel::stream::Streams::new(imux, target).command(pane, name, send)
     }
 
     /// Opens target `to` (the task's pane and stream in `end`, for a

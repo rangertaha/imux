@@ -242,17 +242,24 @@ impl Extension {
     /// `:fleet run SELECTOR COMMAND…`, `:fleet open NODE`, `:fleet attach
     /// NODE [SESSION]`, `:fleet nodes`.
     fn command(&mut self, line: &str) -> Result<Value, String> {
-        let mut words = line.split_whitespace();
-        let verb = words.next().unwrap_or_default();
-        let first = words.next().unwrap_or_default().to_owned();
-        let rest: Vec<&str> = words.collect();
-        match verb {
+        // The verb and the selector are words; the rest is the command
+        // as typed, its spacing its own (a one-off: it was split and
+        // joined again, `printf 'a  b'` reaching the node as `'a b'`).
+        let word = |text: &str| -> (String, String) {
+            let text = text.trim_start();
+            let end = text.find(char::is_whitespace).unwrap_or(text.len());
+            (text[..end].to_owned(), text[end..].trim_start().to_owned())
+        };
+        let (verb, after) = word(line);
+        let (first, rest) = word(&after);
+        let rest = rest.trim_end();
+        match verb.as_str() {
             "run" => {
-                let started = self.run(&first, &rest.join(" "))?;
+                let started = self.run(&first, rest)?;
                 Ok(Value::from(format!(
                     "{}: {} on {} nodes",
                     started["run"].as_str().unwrap_or_default(),
-                    rest.join(" "),
+                    rest,
                     started["panes"].as_object().map_or(0, serde_json::Map::len)
                 )))
             }
@@ -262,7 +269,7 @@ impl Extension {
             "attach" => self
                 .call(
                     "fleet.attach",
-                    &json!({ "node": first, "session": rest.first() }),
+                    &json!({ "node": first, "session": rest.split_whitespace().next() }),
                 )
                 .map(|_| Value::Null),
             "nodes" => Ok(Value::from(

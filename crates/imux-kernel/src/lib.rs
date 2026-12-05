@@ -30,8 +30,10 @@ pub mod client;
 pub mod dirs;
 pub mod duration;
 pub mod params;
+pub mod plain;
 pub mod process;
 pub mod read;
+pub mod stream;
 pub mod supervisor;
 pub mod wire;
 
@@ -47,6 +49,14 @@ pub use supervisor::Supervisor;
 
 /// A service, by the number the kernel gave it.
 pub type ServiceId = u64;
+
+/// The one owner rule for a name a service claims (a method it provides,
+/// a command it registers): one `holder` holds stays the holder's,
+/// unless the claimant `from` is it or an admin (role `role`) takes it.
+#[must_use]
+pub fn may_claim(holder: Option<ServiceId>, from: ServiceId, role: Role) -> bool {
+    holder.is_none_or(|of| of == from || role >= Role::Admin)
+}
 
 /// The host's own number: the session, which publishes the session's
 /// events and answers the methods no service provides.
@@ -579,6 +589,12 @@ impl Kernel {
         self.host_methods = methods.into_iter().collect();
     }
 
+    /// The service providing `method`, if one does.
+    #[must_use]
+    pub fn provider(&self, method: &str) -> Option<ServiceId> {
+        self.methods.get(method).copied()
+    }
+
     /// Service `id`'s role; the host's is admin, one gone a viewer's.
     #[must_use]
     pub fn role_of(&self, id: ServiceId) -> Role {
@@ -859,16 +875,14 @@ impl Kernel {
     }
 
     /// Service `from` (of role `role`) provides `methods`: a method
-    /// another service provides stays its own, unless an admin takes it.
+    /// another service provides stays its own, unless an admin takes it
+    /// ([`may_claim`]).
     fn provide(&mut self, from: ServiceId, role: Role, methods: Vec<String>) {
-        // A method another service provides stays its own, unless
-        // an admin takes it over.
         let taken: Vec<&String> = methods
             .iter()
             .filter(|method| {
-                self.methods
-                    .get(*method)
-                    .is_some_and(|of| *of != from && *of != HOST)
+                let holder = self.methods.get(*method).copied().filter(|of| *of != HOST);
+                !may_claim(holder, from, role)
             })
             .collect();
         if !taken.is_empty() && role < Role::Admin {
@@ -990,6 +1004,14 @@ impl Kernel {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_name_another_service_holds_is_taken_only_by_an_admin() {
+        assert!(may_claim(None, 2, Role::Viewer));
+        assert!(may_claim(Some(2), 2, Role::Viewer));
+        assert!(!may_claim(Some(2), 3, Role::Operator));
+        assert!(may_claim(Some(2), 3, Role::Admin));
+    }
     use std::sync::Mutex;
 
     /// A service that subscribes to `pane.*`, provides `echo`, and keeps

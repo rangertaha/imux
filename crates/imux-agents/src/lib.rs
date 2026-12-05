@@ -206,6 +206,21 @@ pub struct Look {
 /// been quiet before it is taken to be waiting.
 pub const QUIET: Duration = Duration::from_millis(1500);
 
+/// The one test of what only a person decides: the phrase to escalate
+/// that `screen` holds anywhere, if one. Every prompt is weighed by it,
+/// and an answer is weighed by it again on the screen it goes to: it
+/// fails closed (a window of lines above a prompt let a long command
+/// push the phrase out of sight, and the same question get two answers
+/// by where it stood; a person asked once too often costs a glance).
+#[must_use]
+pub fn needs_person(settings: &Settings, screen: &str) -> Option<String> {
+    settings
+        .escalate
+        .iter()
+        .find(|escalate| screen.contains(escalate.when.as_str()))
+        .map(|escalate| escalate.when.clone())
+}
+
 /// What `screen` (an agent's screen as text), quiet for `quiet`, its
 /// program's end `exit` (when it ended), says of it.
 #[must_use]
@@ -288,33 +303,15 @@ pub fn look(
                 || last.ends_with('>'))
             .then(|| (0, 1, None, last.to_owned()))
         });
-    let Some((at, above, answer, because)) = prompt else {
+    let Some((_, _, answer, because)) = prompt else {
         return working;
     };
-    // What only a person decides wins over any answer. A dialog asking
-    // leave to act (an auto rule's or the profile's prompt) fails closed:
-    // a phrase to escalate anywhere on the screen asks a person, since a
-    // window of lines above it let a long command push the phrase out of
-    // sight and the dialog be answered. A bare question on the last line
-    // is weighed by itself and the line above, not by all it said.
-    let risky = |when: &str| {
-        if above > 1 {
-            screen.contains(when)
-        } else {
-            tail[..tail.len().min(at + above + 1)]
-                .iter()
-                .any(|line| line.contains(when))
-        }
-    };
-    if let Some(escalate) = settings
-        .escalate
-        .iter()
-        .find(|escalate| risky(&escalate.when))
-    {
+    // What only a person decides wins over any answer.
+    if let Some(when) = needs_person(settings, screen) {
         return Look {
             state: State::NeedsPerson,
             answer: None,
-            because: Some(escalate.when.clone()),
+            because: Some(when),
         };
     }
     Look {
@@ -433,14 +430,21 @@ mod tests {
     }
 
     #[test]
-    fn a_risky_word_in_what_it_said_before_is_not_a_risky_prompt() {
+    fn a_risky_word_anywhere_on_a_prompts_screen_asks_a_person() {
         let settings = Settings::default();
         let quiet = Duration::from_secs(3);
         let state = |screen: &str| look(&settings, &claude(), screen, quiet, None).state;
+        // One rule for every prompt, failing closed: a bare question
+        // after a risky command is asked of a person, as a dialog is.
         assert_eq!(
             state("I ran: git push origin main\nPushed.\nWhat next?"),
-            State::Waiting
+            State::NeedsPerson
         );
+        assert_eq!(
+            state("git push origin main\ncompiling\nok\nContinue?"),
+            State::NeedsPerson
+        );
+        assert_eq!(state("Tests pass.\nWhat next?"), State::Waiting);
         // Claude's own dialog: the command shown above its question.
         assert_eq!(
             state(
