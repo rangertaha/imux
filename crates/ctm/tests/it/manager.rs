@@ -34,18 +34,21 @@ fn mod_keys_run_tree_commands_and_ask_the_host_to_save() {
 fn a_key_that_is_bound_to_nothing_under_mod_does_nothing() {
     let mut m = manager();
     press(&mut m, "$mod+Return");
-    assert_eq!(press(&mut m, "$mod+Shift+o"), Vec::new());
+    assert_eq!(press(&mut m, "$mod+Shift+y"), Vec::new());
     assert_eq!(keys_of(&m, focused(&m)), "");
 }
 
 #[test]
-fn every_other_key_goes_to_the_component_of_the_focused_pane() {
+fn every_other_key_goes_to_the_component_of_the_focused_pane_in_input() {
     let mut m = manager();
     press(&mut m, "$mod+Return $mod+Return");
-    press(&mut m, "j k Shift+g");
+    press(&mut m, "i j k Shift+g");
     let second = focused(&m);
     assert_eq!(keys_of(&m, second), "jkG");
+    // The focus moved: INPUT ended with it.
     press(&mut m, "$mod+h a");
+    assert_eq!(keys_of(&m, focused(&m)), "", "a is COMMAND's");
+    press(&mut m, "i a");
     assert_eq!(keys_of(&m, focused(&m)), "a");
     assert_eq!(keys_of(&m, second), "jkG");
 }
@@ -66,14 +69,15 @@ fn with_a_container_focused_plain_keys_still_go_to_the_pane_inside() {
 #[test]
 fn with_nothing_open_a_plain_key_says_how_to_open_a_pane() {
     let mut m = manager();
-    press(&mut m, "j");
+    press(&mut m, "i j");
     assert_eq!(m.message(), Some("Nothing open: Alt+Return opens a pane"));
 }
 
 #[test]
 fn a_component_taking_text_gets_the_plain_keys_bound_to_commands_too() {
     let mut m = manager();
-    press(&mut m, "$mod+Return i colon ? Space");
+    // INPUT, then the probe's own i: it takes text.
+    press(&mut m, "$mod+Return i i colon ? Space");
     assert_eq!(keys_of(&m, focused(&m)), "i:? ");
     press(&mut m, "$mod+Return");
     assert_eq!(
@@ -87,6 +91,7 @@ fn a_component_taking_text_gets_the_plain_keys_bound_to_commands_too() {
 fn a_component_can_ask_for_a_command_of_ctm_s_or_of_its_host() {
     let mut m = manager();
     press(&mut m, "$mod+Return $mod+Return");
+    press(&mut m, "i");
     assert_eq!(
         press(&mut m, "y"),
         [Effect::Host("refresh the wire".to_owned()), Effect::Save]
@@ -98,17 +103,14 @@ fn a_component_can_ask_for_a_command_of_ctm_s_or_of_its_host() {
 #[test]
 fn a_binding_mode_reads_its_own_keys_and_the_mod_keys() {
     let mut m = manager();
-    press(&mut m, "$mod+Return $mod+Return $mod+Return $mod+m");
-    assert_eq!(m.mode(), "move");
+    press(&mut m, "$mod+Return $mod+Return $mod+Return $mod+r");
+    assert_eq!(m.mode(), "resize");
     // The bar says the mode; no key list unasked.
     assert_eq!(m.message(), None);
-    // i3's keys: j is left.
-    press(&mut m, "j");
-    assert_eq!(now(m.tree()), "h[1 3* 2]");
     press(&mut m, "z");
     assert_eq!(
         m.message(),
-        Some("z is no key in MOVE · ? shows them"),
+        Some("z is no key in RESIZE · ? shows them"),
         "a key the mode does not bind says so"
     );
     assert_eq!(
@@ -116,19 +118,10 @@ fn a_binding_mode_reads_its_own_keys_and_the_mod_keys() {
         "",
         "and does not reach the component"
     );
-    press(&mut m, "$mod+l");
-    assert_eq!(now(m.tree()), "h[1 3 2*]", "$mod keys work in a mode");
-    // Each pane its own mode: the pane come to is in its own, the one
-    // left keeps MOVE for when the focus is back.
-    assert_eq!(m.mode(), "default");
+    // $mod keys work in a mode, and the mode goes along with the focus.
     press(&mut m, "$mod+h");
-    assert_eq!(m.mode(), "move");
-    press(&mut m, "$mod+l $mod+m");
-    press(&mut m, "2");
-    assert_eq!(
-        (now(m.tree()), shape(m.tree(), 2)),
-        ("h[1 3*]".to_owned(), "h[2]".to_owned())
-    );
+    assert_eq!(now(m.tree()), "h[1 2* 3]");
+    assert_eq!(m.mode(), "resize");
     press(&mut m, "Escape");
     assert_eq!(m.mode(), "default");
     press(&mut m, "$mod+r l l equal Return");
@@ -179,7 +172,7 @@ fn with_a_prefix_the_key_after_it_is_the_mod_key() {
     assert_eq!(m.message(), Some("Ctrl+a: waiting for a key"));
     press(&mut m, "h");
     assert_eq!(now(m.tree()), "h[1* 2]");
-    press(&mut m, "h");
+    press(&mut m, "i h");
     assert_eq!(
         keys_of(&m, focused(&m)),
         "h",
@@ -198,7 +191,7 @@ fn with_a_prefix_the_key_after_it_is_the_mod_key() {
 #[test]
 fn kill_closes_the_focused_node_and_undo_brings_it_back_as_it_was() {
     let mut m = manager();
-    press(&mut m, "$mod+Return $mod+Return a b");
+    press(&mut m, "$mod+Return $mod+Return i a b $mod+Escape");
     let second = focused(&m);
     press(&mut m, "$mod+Shift+q");
     assert_eq!(now(m.tree()), "h[1*]");
@@ -291,7 +284,7 @@ fn the_model_counts_each_step_command_and_key() {
             .and_then(|row| row.get("focus")),
         Some(&3)
     );
-    press(&mut m, "j");
+    press(&mut m, "i j");
     assert_eq!(
         m.model()
             .nodes
@@ -358,7 +351,7 @@ fn workspace_predicted_goes_to_the_workspace_that_usually_follows() {
 #[test]
 fn a_component_feeds_its_pane_s_model_and_asks_it_what_comes_next() {
     let mut m = manager();
-    press(&mut m, "$mod+Return 1 5 3 1 5 3 1 Tab");
+    press(&mut m, "$mod+Return i 1 5 3 1 5 3 1 Tab");
     assert_eq!(m.message(), Some("predicted row 5"));
     let state = m.state();
     let Some(pane) = state.panes.get(&focused(&m)) else {
@@ -373,7 +366,7 @@ fn stats_gives_each_level_s_figures_with_its_states_named() {
     let mut m = manager();
     press(
         &mut m,
-        "$mod+Return $mod+Return $mod+h $mod+l $mod+h $mod+a 1 2",
+        "$mod+Return $mod+Return $mod+h $mod+l $mod+h i $mod+a 1 2",
     );
     let stats = m.stats();
     let levels: Vec<&str> = stats.iter().map(|level| level.level.as_str()).collect();
@@ -409,7 +402,7 @@ fn a_session_is_stored_and_restored_with_what_each_component_saved() {
     let mut m = manager();
     press(
         &mut m,
-        "$mod+Return $mod+v $mod+Return a b $mod+Shift+Space $mod+2 $mod+Return",
+        "$mod+Return $mod+v $mod+Return i a b $mod+Escape $mod+Shift+Space $mod+2 $mod+Return",
     );
     assert!(m.command("label the wire").is_ok());
     let stored = m.state();
@@ -561,7 +554,7 @@ fn viterbi_names_the_likeliest_path_of_nodes_for_a_run_of_actions() {
     let mut m = manager();
     press(&mut m, "$mod+Return $mod+Return");
     for _ in 0..4 {
-        press(&mut m, "$mod+h j $mod+l");
+        press(&mut m, "$mod+h q $mod+l");
     }
     assert_eq!(
         m.decode(&["plain", "focus", "focus"]),
@@ -646,11 +639,11 @@ fn the_command_line_completes_on_tab_recalls_on_up_and_cuts_a_word() {
     // Ctrl+w: its last word gone.
     press(&mut m, "Ctrl+w");
     let shown = crate::support::screen(&mut m, 80, 24);
+    // On the focused pane's status line, the command line now.
     assert!(
         shown
             .lines()
-            .last()
-            .is_some_and(|line| line.trim_end() == ":layout"),
+            .any(|line| line.trim_end_matches(['│', ' ']) == ":layout"),
         "{shown}"
     );
     press(&mut m, "Ctrl+c");
@@ -674,9 +667,9 @@ fn mod_digits_walk_down_the_tree_and_tree_mode_moves_as_vim() {
     press(&mut m, "$mod+2");
     assert_eq!(m.tree().current(), 2);
     press(&mut m, "$mod+1");
-    // TREE: h up to the column, k to its sibling (pane 1), g, digits.
+    // VISUAL: h up to the column, k to its sibling (pane 1), g, digits.
     press(&mut m, "$mod+t");
-    assert_eq!(m.mode(), "tree");
+    assert_eq!(m.mode(), "visual");
     press(&mut m, "h");
     assert_eq!(crate::shape::now(m.tree()), "h[1 ^v[2 3*]]");
     press(&mut m, "k");

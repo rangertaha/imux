@@ -1,10 +1,13 @@
-//! COMMAND mode, as the default config has it (docs/keys.md): entered by
-//! `$mod+Space` or `$mod+;`, left by Escape or `i`; every i3 key is its
-//! own, without `$mod`, and none is TERM's.
+//! The four modes, as the default config has them (docs/keys.md):
+//! COMMAND, the default, holds every i3 key without `$mod`; INPUT (`i`)
+//! hands every key but `$mod`'s to the pane, `$mod+Escape` back; VISUAL
+//! (`v`) moves on the tree's nodes as vim moves, and yanks, deletes and
+//! puts them; RESIZE (`r`) is the config's own. Any `$mod` key is
+//! COMMAND's key without `$mod`, from any mode.
 
-use ctm::{COMMAND_MODE, Chord, DEFAULT_MODE};
+use ctm::{Chord, DEFAULT_MODE, INPUT_MODE, VISUAL_MODE};
 
-use crate::support::{plain_manager, press};
+use crate::support::{keys_of, plain_manager, press, some};
 
 fn chord(text: &str) -> Chord {
     text.parse()
@@ -12,160 +15,183 @@ fn chord(text: &str) -> Chord {
 }
 
 #[test]
-fn mod_space_and_mod_semicolon_enter_it_escape_and_i_leave() {
+fn command_is_where_it_starts_and_where_escape_comes_back_to() {
     let mut m = plain_manager();
-    press(&mut m, "$mod+Return $mod+space");
-    assert_eq!((m.mode(), m.chip().as_str()), (COMMAND_MODE, "COMMAND"));
+    assert_eq!((m.mode(), m.chip().as_str()), (DEFAULT_MODE, "COMMAND"));
+    assert!(m.command("open").is_ok());
+    press(&mut m, "v");
+    assert_eq!((m.mode(), m.chip().as_str()), (VISUAL_MODE, "VISUAL"));
     press(&mut m, "Escape");
     assert_eq!(m.mode(), DEFAULT_MODE);
-    press(&mut m, "$mod+semicolon");
-    assert_eq!(m.mode(), COMMAND_MODE);
-    press(&mut m, "i");
+    press(&mut m, "r");
+    assert_eq!(m.chip(), "RESIZE");
+    press(&mut m, "Escape");
+    assert_eq!(m.mode(), DEFAULT_MODE);
+    // `mode command` is COMMAND, as `mode default` is.
+    press(&mut m, "v");
+    assert!(m.command("mode command").is_ok());
     assert_eq!(m.mode(), DEFAULT_MODE);
 }
 
 #[test]
-fn i3_s_keys_are_there_without_mod_and_the_mode_goes_with_the_focus() {
+fn i3_s_keys_are_command_s_without_mod_and_with_it_from_any_mode() {
     let mut m = plain_manager();
-    press(&mut m, "$mod+space Return $mod+space Return");
+    press(&mut m, "Return Return");
+    assert_eq!(m.tree().panes().len(), 2, "Return opens");
     let right = m.tree().focused();
-    // j is i3's $mod+j: the focus left, COMMAND along with it.
-    press(&mut m, "$mod+space j");
+    // The probe binds j itself: COMMAND's j gives way to it; $mod+j is
+    // COMMAND's j, the focus left.
+    press(&mut m, "$mod+j");
     assert_ne!(m.tree().focused(), right);
-    assert_eq!(m.mode(), COMMAND_MODE);
-    // semicolon is right again.
-    press(&mut m, "semicolon");
-    assert_eq!(m.tree().focused(), right);
-    // Shift+q is i3's $mod+Shift+q: the pane closed.
+    press(&mut m, "Right");
+    assert_eq!(m.tree().focused(), right, "Right is COMMAND's");
     press(&mut m, "Shift+q");
-    assert_eq!(m.tree().panes().len(), 1);
-    // Return opens a pane and goes back to TERM.
-    press(&mut m, "Return");
-    assert_eq!((m.tree().panes().len(), m.mode()), (2, DEFAULT_MODE));
+    assert_eq!(m.tree().panes().len(), 1, "Shift+q kills");
+    // From VISUAL and RESIZE as well, the mode kept.
+    press(&mut m, "Return v $mod+j");
+    assert_ne!(m.tree().focused(), right);
+    assert_eq!(m.mode(), VISUAL_MODE);
 }
 
 #[test]
-fn every_i3_key_is_off_term_and_on_command() {
+fn the_default_config_has_the_four_modes_and_no_other() {
     let m = plain_manager();
     let config = m.config();
-    // TERM keeps no i3 key, nor a shell's: they reach the program.
-    for key in [
-        "j",
-        "k",
-        "l",
-        "Shift+j",
-        "Shift+l",
-        "1",
-        "Shift+1",
-        "Return",
-        "w",
-        "z",
-        "f",
-        "s",
-        "e",
-        "Shift+space",
-        "Shift+q",
-        "Shift+e",
-        "r",
-        "m",
-        "t",
-        "a",
-        "b",
-        "d",
-        "c",
-        "u",
-        "n",
-        "period",
-        "Left",
-        "Tab",
-    ] {
-        let held = chord(&format!("$mod+{key}"));
-        assert_eq!(
-            config.binding(DEFAULT_MODE, &held),
-            None,
-            "$mod+{key} reaches the program"
-        );
-    }
-    // But for the owner's two: a new terminal beside, or below.
-    for (key, command) in [("h", "split h; open"), ("v", "split v; open")] {
-        let bound = config
-            .binding(DEFAULT_MODE, &chord(&format!("$mod+{key}")))
-            .map(ToString::to_string);
-        assert_eq!(bound.as_deref(), Some(command), "$mod+{key}");
-    }
-    for (key, command) in [
-        ("j", "focus left"),
-        ("k", "focus down"),
-        ("l", "focus up"),
-        ("semicolon", "focus right"),
-        ("Left", "focus left"),
-        ("Shift+j", "move left"),
-        ("Shift+Right", "move right"),
-        ("1", "workspace 1"),
-        ("Shift+1", "move container to workspace 1"),
-        ("h", "split h"),
-        ("v", "split v"),
-        ("f", "fullscreen toggle"),
-        ("s", "layout stacking"),
-        ("w", "layout tabbed"),
-        ("e", "layout toggle split"),
-        ("Shift+space", "floating toggle"),
-        ("Shift+q", "kill"),
-        ("r", "mode resize"),
-        ("d", "picker launch"),
-        ("a", "focus parent"),
-        ("m", "mode move"),
-        ("t", "mode tree"),
-        ("Tab", "focus predicted"),
-        ("bar", "split h"),
-        ("minus", "split v"),
-        // Not its own: TERM's $mod+g.
-        ("g", "map"),
+    for (mode, key, command) in [
+        (DEFAULT_MODE, "i", "mode input"),
+        (DEFAULT_MODE, "v", "mode visual"),
+        (DEFAULT_MODE, "r", "mode resize"),
+        (DEFAULT_MODE, "h", "split h"),
+        (DEFAULT_MODE, "s", "split v"),
+        (DEFAULT_MODE, "Shift+s", "layout stacking"),
+        (DEFAULT_MODE, "Shift+q", "kill"),
+        (INPUT_MODE, "$mod+Escape", "mode default"),
+        (VISUAL_MODE, "y", "yank"),
+        (VISUAL_MODE, "d", "delete"),
+        (VISUAL_MODE, "p", "put"),
+        ("resize", "j", "resize shrink width"),
     ] {
         assert_eq!(
             config
-                .mode_binding(COMMAND_MODE, &chord(key))
+                .binding(mode, &chord(key))
                 .map(ToString::to_string)
                 .as_deref(),
             Some(command),
-            "{key} in COMMAND"
+            "{key} in {mode}"
         );
+    }
+    for gone in ["move", "tree", "command"] {
+        assert!(!config.modes.contains_key(gone), "no {gone} mode");
     }
 }
 
 #[test]
-fn a_node_s_path_typed_in_command_mode_goes_to_it_and_its_label_is_its_last_step() {
-    let mut m = crate::support::manager();
-    // h[1 v[2 3]]: pane 3 is the v container's second, its path 122.
-    press(&mut m, "$mod+Return $mod+Return $mod+v $mod+Return");
-    let panes = m.tree().panes();
-    let (Some(first), Some(third)) = (panes.first().copied(), panes.get(2).copied()) else {
-        panic!("three panes: {panes:?}");
-    };
-    press(&mut m, "$mod+h $mod+semicolon");
-    assert_eq!(m.tree().focused(), Some(first));
-    press(&mut m, "1 2 2");
-    assert_eq!(m.tree().focused(), Some(third), "1 2 2 is pane 3");
-    // Its title says 2, its place in the v container, which says 2 too.
-    let shown = crate::support::screen(&mut m, 80, 24);
-    let lines: Vec<&str> = shown.lines().collect();
-    assert!(lines[1].trim_end().ends_with(" 2 ┐"), "v's label: {shown}");
-    assert!(lines[13].contains("│ 2 ─"), "pane 3's label: {shown}");
-    // 1 2 alone: the v container focused.
-    press(&mut m, "1 2");
-    assert!(
-        m.tree().scoped_container().is_some(),
-        "the container: {shown}"
-    );
+fn input_hands_every_key_to_the_pane_and_ends_when_the_focus_moves() {
+    let mut m = plain_manager();
+    press(&mut m, "Return Return");
+    let right = some(m.tree().focused(), "a pane");
+    press(&mut m, "i");
+    assert_eq!((m.mode(), m.chip().as_str()), (INPUT_MODE, "INPUT"));
+    // Keys COMMAND binds are the pane's here.
+    press(&mut m, "q");
+    assert!(keys_of(&m, right).ends_with('q'), "{}", keys_of(&m, right));
+    assert_eq!(m.tree().panes().len(), 2);
+    // $mod+Escape leaves.
+    press(&mut m, "$mod+Escape");
+    assert_eq!(m.mode(), DEFAULT_MODE);
+    // A $mod key moving the focus ends INPUT: the pane come to starts
+    // in COMMAND.
+    press(&mut m, "i $mod+j");
+    assert_ne!(m.tree().focused(), Some(right));
+    assert_eq!(m.mode(), DEFAULT_MODE);
 }
 
 #[test]
-fn mod_h_and_mod_v_open_a_terminal_beside_and_below() {
+fn visual_moves_on_the_tree_as_vim_does() {
+    let mut m = plain_manager();
+    // h[1 v[2 3]]
+    press(&mut m, "Return Return s Return");
+    let panes = m.tree().panes();
+    assert_eq!(panes.len(), 3);
+    press(&mut m, "v");
+    // h: the v container; h again: the root; l back down.
+    press(&mut m, "h");
+    assert!(m.tree().scoped_container().is_some(), "the parent");
+    press(&mut m, "k");
+    assert_eq!(
+        m.tree().focused(),
+        panes.first().copied(),
+        "its sibling before"
+    );
+    press(&mut m, "Shift+g");
+    assert!(m.tree().scoped_container().is_some(), "the last sibling");
+    press(&mut m, "l");
+    assert_eq!(m.mode(), VISUAL_MODE, "VISUAL kept");
+}
+
+#[test]
+fn yank_and_put_make_a_copy_delete_and_put_move_the_panes_themselves() {
+    let mut m = plain_manager();
+    press(&mut m, "Return");
+    let first = some(m.tree().focused(), "a pane");
+    // Something in the pane its copy keeps.
+    press(&mut m, "i a b $mod+Escape");
+    assert_eq!(keys_of(&m, first), "ab");
+    press(&mut m, "v y p");
+    let panes = m.tree().panes();
+    assert_eq!(panes.len(), 2, "a copy put after it");
+    let copy = some(m.tree().focused(), "the copy focused");
+    assert_ne!(copy, first);
+    assert_eq!(keys_of(&m, copy), "ab", "made as the yanked pane was");
+    // Delete takes the pane out; on another workspace, put places it.
+    press(&mut m, "d");
+    assert_eq!(m.tree().panes(), [first]);
+    assert!(m.all_panes().contains(&copy), "it runs on");
+    press(&mut m, "$mod+2");
+    assert_eq!(m.mode(), VISUAL_MODE);
+    press(&mut m, "p");
+    assert_eq!(m.tree().focused(), Some(copy), "the very pane, moved");
+    assert_eq!(m.tree().workspace_of(copy), Some(2));
+    // Put again: a copy of it.
+    press(&mut m, "Shift+p");
+    assert_eq!(m.tree().tiled(2).len(), 2);
+    assert_eq!(m.tree().tiled(2).last().copied(), Some(copy), "before it");
+}
+
+#[test]
+fn a_container_is_yanked_and_put_whole() {
+    let mut m = plain_manager();
+    press(&mut m, "Return Return s Return");
+    press(&mut m, "v h y $mod+3 p");
+    assert_eq!(m.tree().tiled(3).len(), 2, "both panes of the v container");
+    assert_eq!(m.tree().panes().len(), 5);
+}
+
+#[test]
+fn put_with_nothing_yanked_says_so() {
+    let mut m = plain_manager();
+    press(&mut m, "Return v p");
+    assert_eq!(m.tree().panes().len(), 1);
+}
+
+#[test]
+fn mod_h_and_mod_v_open_a_pane_beside_and_below() {
     let mut m = plain_manager();
     assert!(m.command("open").is_ok());
     press(&mut m, "$mod+h");
     assert_eq!(m.tree().panes().len(), 2, "beside");
     press(&mut m, "$mod+v");
     assert_eq!(m.tree().panes().len(), 3, "below");
-    assert_eq!(m.mode(), DEFAULT_MODE, "still TERM");
+    assert_eq!(m.mode(), DEFAULT_MODE, "still COMMAND");
+}
+
+#[test]
+fn shift_n_turns_the_focused_pane_s_line_numbers_on_and_off() {
+    let mut m = plain_manager();
+    press(&mut m, "Return Shift+n");
+    assert_eq!(m.message(), Some("line numbers on"));
+    press(&mut m, "v Shift+n");
+    assert_eq!(m.message(), Some("line numbers off"), "in VISUAL too");
+    assert!(m.command("numbers on").is_ok());
+    assert_eq!(m.message(), Some("line numbers on"));
 }

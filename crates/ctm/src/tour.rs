@@ -1,7 +1,7 @@
 //! The tour (`tour`): five steps on the command line, each the key to
 //! press as it is bound and the command it runs, the next once it is
-//! done: open, split, focus, a workspace, COMMAND mode. `tour stop`
-//! ends it.
+//! done: open, split, focus, a workspace, INPUT mode. `tour stop` ends
+//! it.
 
 use crate::app::App;
 use crate::command::Command;
@@ -44,8 +44,8 @@ pub(crate) const STEPS: [(&str, &str, &str); 5] = [
         "workspace",
     ),
     (
-        "COMMAND mode: the rest by single letters, Esc back",
-        "mode command",
+        "INPUT mode: type into the pane, $mod+Esc back to COMMAND",
+        "mode input",
         "mode",
     ),
 ];
@@ -67,7 +67,7 @@ impl<A: App> Manager<A> {
             return;
         };
         // A step is done by its kind of command (any focus, any
-        // workspace), but a mode only by that mode: RESIZE is not COMMAND.
+        // workspace), but a mode only by that mode: RESIZE is not INPUT.
         let done = STEPS.get(step).is_some_and(|(_, text, action)| {
             command.action() == *action
                 && (!matches!(command, Command::Mode(_))
@@ -101,9 +101,10 @@ impl<A: App> Manager<A> {
             .key_of(&command)
             .map_or_else(|| format!(":{command}"), |key| format!("{key}  :{command}"));
         Some(format!(
-            " tour {}/{} · {what} · {key}   (:tour stop ends it)",
+            " tour {}/{} · {} · {key}   (:tour stop ends it)",
             step + 1,
-            STEPS.len()
+            STEPS.len(),
+            self.show_keys(what)
         ))
     }
 }

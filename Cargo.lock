@@ -3430,6 +3430,7 @@ dependencies = [
  "imux-kernel",
  "portable-pty",
  "ratatui",
+ "regex",
  "rune",
  "serde",
  "serde_json",

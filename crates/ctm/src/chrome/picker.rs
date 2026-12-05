@@ -148,6 +148,15 @@ pub(crate) fn items<A: App>(manager: &Manager<A>) -> Vec<Item> {
             });
         }
     }
+    // The focused pane's own commands, first among the commands.
+    for (name, command) in manager.pane_owns().1 {
+        out.push(Item {
+            tab: PickerTab::Commands,
+            label: name,
+            note: format!("this pane · {command}"),
+            does: Does::Run(command),
+        });
+    }
     for text in CATALOG {
         if let Ok(command) = text.parse::<Command>() {
             out.push(Item {

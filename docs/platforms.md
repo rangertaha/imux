@@ -33,7 +33,8 @@ system's terminfo has.
 before imux sees them:
 
 - An i3 or sway desktop should keep its own `$mod` on Super.
-- GNOME takes Alt+Space: free it, or enter COMMAND mode with `$mod+;`.
+- GNOME takes Alt+Space: free it for the leader from any mode, or use
+  Space in COMMAND.
 - GNOME Terminal and Konsole: switch off Alt+digit for their tabs.
 - macOS: have the terminal send Option as Meta (iTerm2: Esc+; Terminal:
   Use Option as Meta; kitty: `macos_option_as_alt`; Ghostty:

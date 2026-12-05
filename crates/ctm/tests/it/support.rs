@@ -450,7 +450,7 @@ bindsym $mod+k focus up
 bindsym $mod+l focus right
 bindsym $mod+a focus parent
 bindsym $mod+Shift+a focus child
-bindsym $mod+t mode \"tree\"
+bindsym $mod+t mode \"visual\"
 bindsym $mod+o focus back
 bindsym $mod+i focus forward
 bindsym $mod+Shift+h move left

@@ -73,97 +73,126 @@ Alt+hjkl, Alt+f, Alt+[ ]). Their users need `$mod` on a prefix.
 
 **Free of conflict:** plain Ctrl keys (imux binds only `$mod+Ctrl+u`),
 which leaves readline's Ctrl keys, Neovim's Ctrl+w, Ctrl+o/i and the
-like, and a nested tmux's Ctrl+b alone. Escape in TERM goes to the
+like, and a nested tmux's Ctrl+b alone. Escape in INPUT goes to the
 program, as Neovim needs. Shifted Alt keys (`$mod+Shift+…`) are almost
 unused by the programs inside.
 
 ## The pattern
 
-Four rules:
+Four modes, the bar's chip naming the one you are in:
 
-1. **TERM, the default, is the program's.** Every key goes to the program
-   except a small, safe set of `$mod` chords. "Safe" means no outer layer
-   takes it and no shell uses it for editing.
-2. **COMMAND mode is `$mod` held down.** `$mod+Space` (or `$mod+;`, where
-   the desktop takes Alt+Space) latches `$mod`. Every imux key then works
-   bare: `$mod+v` is `v`, `$mod+Shift+q` is `Q`. Esc, or `i` as in Neovim,
-   goes back to TERM. A chord removed from TERM for a conflict stays one
-   key away, so nothing is lost.
-3. **Keys mean the same everywhere.** In COMMAND and MOVE, i3's
-   `j k l ;` and the arrows go left, down, up and right; with Shift (or in
-   MOVE) they move the pane. RESIZE uses the same four keys. Digits are
-   workspaces (TREE's, a child). Esc always goes back to TERM. Enter
-   accepts and goes back. SCROLL keeps vi's motions: it reads a
-   terminal's scrollback as Neovim reads a file.
-4. **Familiar first.** Layout keys are i3's, motions and modes Neovim's,
+```
+MODES
+├── COMMAND (default)   Esc
+├── INPUT               i
+├── VISUAL              v
+└── RESIZE              r
+```
+
+1. **COMMAND, the default, is imux's.** Every i3 key, without `$mod`:
+   focus, move, workspaces, splits, layouts, fullscreen, floating, kill.
+   A pane starts in it, and so does a pane the focus comes to. A
+   terminal's program sees no key here, so no key of imux's is ever
+   taken from a shell; a key COMMAND leaves free goes to the pane's own
+   keymap (a terminal's `gt`), never typed.
+2. **INPUT is the program's.** `i` hands every key but `$mod`'s to the
+   pane, Esc included (Neovim needs it). `$mod+Esc` goes back to COMMAND,
+   and so does moving the focus. Pasting is typing: it goes in in INPUT.
+3. **`$mod` reaches COMMAND from any mode.** Any `$mod` key is COMMAND's
+   key without `$mod`: `$mod+j` focuses left, `$mod+1` goes to
+   workspace 1, from INPUT, VISUAL or RESIZE alike, as in i3. A `$mod`
+   key bound itself (`$mod+h`: a terminal beside) wins.
+4. **VISUAL works on the tree as Neovim works on text.** Its motions move
+   along the nodes; `y`, `d` and `p` copy, take out and put them on any
+   workspace; below it, a pane's reading mode (a terminal's scrollback).
+5. **Familiar first.** Layout keys are i3's, motions and modes Neovim's,
    sessions and copy mode tmux's, the leader and its panel LazyVim's. A
    preset gives tmux's own letters (below).
 
-### TERM: the safe chords
+COMMAND, INPUT and VISUAL are built in; RESIZE is the default config's
+own. The default config shows the built-in modes' keys commented out, to
+copy into a config and change (a line read later wins for its key).
 
-TERM holds no i3 key but two: `$mod+h` and `$mod+v` open a terminal
-beside or below. Every key for moving the focus, moving panes,
-workspaces and layouts is in COMMAND, without `$mod`.
-
-| keys | does | familiar from |
-|---|---|---|
-| `$mod+Space`, `$mod+;` | COMMAND mode | |
-| `$mod+:` | the command line | Neovim `:`, tmux `prefix :` |
-| `$mod+h`, `$mod+v` | a new terminal beside, below (`split h; open`) | i3's splits |
-| `$mod+y`, `$mod+PageUp`, `$mod+/` | SCROLL (copy) mode, searching up | tmux copy mode |
-| `$mod+-` | hide the pane from this view | sway's scratchpad |
-| `$mod+\` | the explorer | |
-| `$mod+g` | the map | |
-| `$mod+?` | help | tmux `prefix ?` |
-| `$mod+Shift+d`, `$mod+Shift+s` | detach; sessions | tmux `prefix d`, `prefix s` |
-| `$mod+Shift+f`, `$mod+Shift+i`, `$mod+Shift+b` | find; panes; bring panes | |
-| `$mod+Shift+p` | choose a buffer to paste | tmux `prefix =` |
-| `$mod+Shift+m`, `$mod+Shift+x`, `$mod+Shift+c` | menu, lock, expand | |
-
-In COMMAND only: every i3 key (`$mod+Return`, `$mod+j/k/l/;` and the
-arrows, `$mod+Shift+…` to move, `$mod+1`…`0` and `$mod+Shift+1`…`0`,
-`$mod+f/s/w/e`, `$mod+a`, `$mod+Shift+space`,
-`$mod+Shift+q`, `$mod+Shift+e`, `$mod+r`, `$mod+d`), and imux's own that
-clashed with the shells: `$mod+b`, `$mod+.`, `$mod+c`, `$mod+u`,
-`$mod+p`, `$mod+n`, `$mod+x`, `$mod+z`, `$mod+,`, `$mod+o`, `$mod+i`,
-`$mod+m`, `$mod+t`, `$mod+Tab`, `$mod+Shift+Tab`, ``$mod+` ``.
-
-### COMMAND: `$mod` held down, with Neovim's grammar
+### COMMAND: i3's keys, without `$mod`
 
 | keys | does | familiar from |
 |---|---|---|
+| `i`, `v`, `r` | INPUT, VISUAL, RESIZE | Neovim |
 | `j k l ;`, arrows | focus left, down, up, right | i3 |
 | `J K L`, Shift+arrows | move the pane (right is Shift+Right: a terminal sends Shift+`;` as `:`) | i3 |
 | `1`…`0`, `Shift+1`…`0` | workspace; send the pane there | i3 |
 | `Tab`, `Shift+Tab` | focus predicted, workspace predicted (no desktop takes them here) | |
 | `o`, `O`, `Ctrl+o` | focus back, forward, back | Neovim's jump list |
-| `h`, `v`, `b` | split: right, below, right | i3 (`b` imux's) |
-| `\|`, `-` | split: right, below (as they look) | common tmux configs |
-| `w`, `s`, `e`, `W` | tabbed, stacked, toggle split, tabs left | i3 |
+| `]`, `[` | focus the next, previous pane | |
+| `h`, `s` | split: beside, below | i3's `h` |
+| `b`, `\|`, `-` | split: beside, beside, below (as they look) | common tmux configs |
+| `w`, `S`, `e`, `W` | tabbed, stacked, toggle split, tabs left | i3 |
 | `x`, `Z` and `` ` `` | stacked cards; the carousel: the open pane live, its neighbours as cards behind it | |
-| `z`, `f` | zoom (fullscreen) | tmux `z`, i3 `f` |
+| `f` | fullscreen | i3 |
 | `Shift+Space` | floating | i3 |
-| `c`, `C` | collapse, expand | |
+| `c` | collapse | |
 | `a`, `A` | focus parent, child | i3 |
 | `d` | the launcher | i3 (dmenu) |
-| `Return` | a new terminal, back to TERM | i3 |
+| `Return` | a new pane | i3 |
 | `Q` | close the pane | i3 |
 | `E` | detach (i3's exit; the session runs on) | i3 |
 | `u` | undo the last close | Neovim |
 | `n` | rename the pane | |
-| `r`, `m`, `t`, `y` | RESIZE, MOVE, TREE, SCROLL | |
 | `:` | the command line | Neovim |
 | `/` | find in panes, output, history | Neovim's search |
 | `?` | help | |
 | `Space` | the leader and its panel | LazyVim |
-| `p`, `P` | paste the last copy; choose a buffer | Neovim, tmux `]` |
-| `D`, `S` | detach, sessions | tmux |
-| `g`, `\` | the map, the explorer | |
-| `i`, `Esc` | back to TERM | Neovim |
+| `p` | paste the last copy into the terminal | Neovim, tmux `]` |
+| `,` | settings of the focused node | |
 
-The sub-modes: RESIZE `j k l ;`, the arrows and `=`; MOVE `j k l ;`,
-the arrows and digits; TREE `hjkl`, `g`/`G` and digits; SCROLL vi's
-motions, unchanged. Esc leaves each for TERM; `Enter` leaves too.
+And `$mod` keys, the same from every mode:
+
+| keys | does | familiar from |
+|---|---|---|
+| `$mod+Esc` | back to COMMAND (from INPUT) | |
+| `$mod+h`, `$mod+v` | a new terminal beside, below (`split h; open`) | i3's splits |
+| `$mod+:` | the command line | Neovim `:`, tmux `prefix :` |
+| `$mod+y`, `$mod+PageUp`, `$mod+/` | the scrollback (VISUAL), searching up | tmux copy mode |
+| `$mod+-` | hide the pane from this view | sway's scratchpad |
+| `$mod+\` | the explorer | |
+| `$mod+g` | the map | |
+| `$mod+Shift+d`, `$mod+Shift+s` | detach; sessions | tmux `prefix d`, `prefix s` |
+| `$mod+Shift+f`, `$mod+Shift+i`, `$mod+Shift+b` | find; panes; bring panes | |
+| `$mod+Shift+p` | choose a buffer to paste | tmux `prefix =` |
+| `$mod+Shift+m`, `$mod+Shift+x`, `$mod+Shift+c` | menu, lock, expand | |
+| `$mod+` any other | COMMAND's key without `$mod` | i3 |
+
+### VISUAL: the tree, and the scrollback below it
+
+| keys | does | familiar from |
+|---|---|---|
+| `h`, `l` (or Left, Right) | the parent, the child | Neovim |
+| `j`, `k` (or Down, Up) | the next sibling, the one before | Neovim |
+| `g`, `G` | the first sibling, the last | Neovim's `gg`, `G` |
+| `w`, `b` | the next pane, the one before, across the tree | Neovim's words |
+| `1`…`9` | that child | |
+| `y` | yank the focused node (a pane, or a container with its panes) | Neovim |
+| `d`, `x` | delete it: out of the tree into the register, its panes running on | Neovim |
+| `p`, `P` | put what the register holds after the focused node, before it | Neovim |
+| `u` | undo the last close | Neovim |
+| `Ctrl+u`, `Ctrl+d`, `Ctrl+b`, `Ctrl+f`, PageUp, PageDown, `Ctrl+y`, `Ctrl+e` | scroll the pane's history: into the scrollback | Neovim |
+| `Return`, `/` | into the scrollback; searching it | tmux copy mode |
+| `i` | INPUT | Neovim |
+| `v`, `Esc` | back to COMMAND | Neovim |
+
+A yank keeps how to make each pane again: each put opens new ones, in
+the same shape, with the same programs and folders. A delete takes the
+panes themselves: the first put moves them there (`$mod+3`, then `p`,
+moves a node to workspace 3), and leaves them yanked for the next.
+Panes deleted and never put run on, hidden, as `$mod+-` hides them.
+
+In the scrollback, vi's motions read it as Neovim reads a file (`j k`,
+`w b e`, `gg G`, `/ ? n N`), `v`/`V` select, `y` copies, `p` pastes the
+last copy; `q` or Esc go back up to VISUAL. The wheel, `$mod+y` or
+`$mod+/` take a terminal there from any mode, and back where it was
+from when it leaves.
+
+RESIZE: `j k l ;`, the arrows and `=`; Esc or Enter back to COMMAND.
 
 ### The leader: Space in COMMAND
 
@@ -174,8 +203,9 @@ sessions, rename), `?` help. `Space Space` launches.
 
 ### Presets
 
-- **Prefix (`set $mod Ctrl+b`, `Ctrl+a`, `Ctrl+Space`):** the prefix enters
-  COMMAND for one key, then returns, as tmux does; `$mod $mod` latches it.
+- **Prefix (`set $mod Ctrl+b`, `Ctrl+a`, `Ctrl+Space`):** the prefix makes
+  the next key a `$mod` key, as tmux does: from INPUT, `Ctrl+b j` is
+  COMMAND's `j`.
   For Emacs, Helix, zellij and Alt-on-the-desktop users.
 - **`keys tmux`:** COMMAND takes tmux's letters in place of i3's where they
   differ: `%` and `"` split, `c` new pane, `x` close, `z` zoom, `[` copy
@@ -199,7 +229,7 @@ the pattern above, this is an extension, not a key change.
 
 Each pane had its own `MENU`, and the bar a second for the
 workspaces. Built: **one menu**, `IMUX` on the bar, opened by a click,
-`$mod+Shift+m`, or `M` in COMMAND. It always applies to the active pane;
+`$mod+Shift+m`, or `Space M` in COMMAND. It always applies to the active pane;
 a right-click on a pane focuses it and opens the same menu. The
 mark on each pane's title goes, which gives the title its room back.
 
@@ -215,29 +245,28 @@ It is made to help someone who knows none of the keys:
   so search starts with `/` rather than at the first letter typed.)
 - **Ordered by task,** each heading a question:
   - **This pane:** split, zoom, float, rename, close, send to a
-    workspace, copy mode, its own keys and modes (a terminal's TERM and
-    SCROLL, a table's NORMAL and INPUT).
+    workspace, copy mode, its own keys and modes (a terminal's SCROLL,
+    a table's NORMAL and INPUT).
   - **Panes:** focus, move, layouts (tabbed, stacked, cards, carousel),
     find, bring, hide.
   - **Workspaces:** each one, new, rename, close, save and load layouts.
-  - **Modes:** every mode and the key into it; a sub-mode under the
-    mode it is entered from (`COMMAND › RESIZE`).
-  - **Keys:** every key there is, made from the config: COMMAND's by
-    task (Focus, Move, Workspaces, Layout, Panes, Modes, Tools,
-    Session) with its sub-modes MOVE, RESIZE, TREE and the leader
-    inside it, TERM's `$mod` keys, and the pane's own modes (SCROLL).
+  - **Modes:** COMMAND, INPUT, VISUAL (the pane's reading mode under
+    it: `VISUAL › SCROLL`), RESIZE, each with the key into it.
+  - **Keys:** every key there is, made from the config, mode by mode:
+    COMMAND's by task (Focus, Move, Workspaces, Layout, Panes, Modes,
+    Tools, Session) with the leader inside it, INPUT's, VISUAL's with
+    the pane's scrollback inside it, RESIZE's, then the pane's own.
   - **Session:** detach, sessions, kill.
   - **Help:** "Learn: a five-minute tour" (`:tour`), "Keys and
     commands" (every key, by tab), "Search commands" (the picker),
-    "Command line", "COMMAND mode", the leader's keys, and "Find in this
-    menu".
+    "Command line", INPUT and VISUAL, the leader's keys, and "Find in
+    this menu".
 - **A tour:** `:tour` puts five steps on the command line's row, one at
   a time, each with the key as it is bound and the command it runs:
-  open a terminal, split, move the focus, go to a workspace, COMMAND
-  mode. A step moves on when its kind of command runs, however it was
+  open a terminal, split, move the focus, go to a workspace, INPUT. A step moves on when its kind of command runs, however it was
   run; `:tour stop` ends it.
 - **A hint for newcomers:** until a first `$mod` key or the menu, the
-  command line's row says, at start, `$mod+Space commands · $mod+? help ·
+  command line's row says, at start, `i types into the pane · ? help ·
   click IMUX for the menu`, with the keys as they are bound. `hints off`
   in the config silences it.
 
@@ -246,10 +275,16 @@ It is made to help someone who knows none of the keys:
 1. The chords that clash with shells and Neovim moved to COMMAND only;
    later (2026-12-05), every i3 key did too, with i3's own letters
    (`j k l ;`), and SCROLL kept vi's.
-2. `$mod+Space` enters COMMAND, with `$mod+;` beside it for desktops
-   that take `$mod+Space`; Esc or `i` goes back to TERM.
+2. (Superseded by 6.) `$mod+Space` entered COMMAND from TERM.
 3. i3's letters are the default in COMMAND (`d` the launcher, `D`
    detaches); tmux's are the `keys tmux` preset.
 4. One menu in place of each pane's, a right-click on a pane opening it
    there.
 5. The newcomer's hint is on by default (`hints off` to silence it).
+6. (2026-12-05) Four modes: COMMAND (the default, where a pane starts),
+   INPUT (`i`, left by `$mod+Esc`), VISUAL (`v`: the tree's motions,
+   `y`/`d`/`p` on nodes across workspaces, the scrollback below it) and
+   RESIZE (`r`, the config's own). TERM, SCROLL, MOVE and TREE went:
+   MOVE's keys were COMMAND's already, TREE's are VISUAL's. Split below
+   moved to `s`, stacked to `S`. The built-in modes' keys are in the
+   default config, commented out, for overrides.

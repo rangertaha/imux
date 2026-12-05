@@ -81,26 +81,65 @@ closed) forgets it.
 ## Panes and keys
 
 A pane is titled by its number; a name follows it once it is given one
-(the menu's PANE › Rename, or `label NAME`: `2 · build logs`). Every key
-goes to the focused terminal (TERM, the default mode) except a few
-`$mod` keys, none of them i3's; none is a key a shell edits its line
-with (Alt+b, Alt+f, Alt+d, Alt+. stay the shell's) or one a desktop
-takes. `$mod+Space` (or `$mod+;`) enters **COMMAND mode**, which holds
-every i3 key without `$mod`: `j k l ;` move the focus (i3's `$mod+j` is
-`j`), `Shift` with them moves the pane, digits are workspaces, `Return`
-opens a terminal. A TERM `$mod` key works there without `$mod` too.
-Escape or `i` goes back to TERM. `$mod` is Alt unless the config says
-otherwise (`set $mod Ctrl+a` makes it a prefix); the bar and help show
-the key it is. Why each key is where it is, and what it would clash
-with elsewhere: [docs/keys.md](keys.md).
+(the menu's PANE › Rename, or `label NAME`: `2 · build logs`). Keys are
+read in one of four modes, the bar naming the one you are in:
 
-| in TERM                | does                                        |
+```
+MODES
+├── COMMAND (default)   Esc
+├── INPUT               i
+├── VISUAL              v
+└── RESIZE              r
+```
+
+A pane starts in **COMMAND**, which holds every i3 key without `$mod`:
+`j k l ;` move the focus (i3's `$mod+j` is `j`), `Shift` with them moves
+the pane, digits are workspaces, `Return` opens a pane. A terminal's
+program sees no key in COMMAND. **INPUT** (`i`) hands it every key but
+`$mod`'s, Escape included; `$mod+Esc` comes back, and so does moving the
+focus. **VISUAL** (`v`) moves along the tree as Neovim moves along text,
+copies, deletes and puts its nodes, and goes into a terminal's
+scrollback. **RESIZE** (`r`) grows and shrinks the focused node. Any
+`$mod` key is COMMAND's key without `$mod`, from any mode (`$mod+j`,
+`$mod+1`), as in i3. `$mod` is Alt unless the config says otherwise
+(`set $mod Ctrl+a` makes it a prefix); the bar and help show the key it
+is. Why each key is where it is, and what it would clash with
+elsewhere: [docs/keys.md](keys.md).
+
+| in COMMAND             | does                                        |
 |------------------------|---------------------------------------------|
-| `$mod+Space`, `$mod+;`  | COMMAND mode (below); Escape or `i` back    |
+| `i`, `v`, `r`           | INPUT, VISUAL, RESIZE                       |
+| `Return`                | a new pane beside the focused one           |
+| `j k l ;`, arrows       | focus left/down/up/right                    |
+| `J K L`, Shift+arrows   | move the pane (right is Shift+Right: a terminal sends Shift+`;` as `:`); a floating one a step across the screen (or drag it by its top border) |
+| `1`…`0`                 | workspace 1…10; with Shift, send the pane there |
+| `a`, `A`                | focus parent, child                         |
+| `h`, `b`, `\|` / `s`, `-` | the next pane opens to the right / below  |
+| `f`                     | fullscreen (zoom) and back                  |
+| `w`, `W`, `S`, `e`      | tabbed; tabs at the left; stacked; toggle split (`layout tabbed top\|left\|bottom\|right` puts tabs on any side) |
+| `x`                     | stacked cards: one open, the rest's titles above and below |
+| `Shift+z`, `` ` ``      | a carousel: one pane open and live in the middle, the two before and after it as cards behind it, smaller and fainter the farther; `j`/`;` (or a click on a card) turn it |
+| `c`                     | collapse                                    |
+| `Shift+Space`           | floating                                    |
+| `Q`                     | close the pane                              |
+| `E`                     | detach (i3's exit: here the session runs on) |
+| `o`, `O`, `Ctrl+o`      | focus back, forward, back                   |
+| `]`, `[`                | the next pane, the one before               |
+| `d`                     | the launcher                                |
+| `u`                     | undo the last close                         |
+| `n`, `,`                | rename the pane; its settings               |
+| `p`                     | paste the last copy into the terminal       |
+| `/`                     | find, as `$mod+Shift+f`                     |
+| `Tab`, `Shift+Tab`      | focus predicted; workspace predicted        |
+| `Space`, `:`, `?`       | the leader; the command line; help          |
+
+| `$mod` keys, any mode  | does                                        |
+|------------------------|---------------------------------------------|
+| `$mod+Esc`              | back to COMMAND from INPUT                  |
 | `$mod+h`, `$mod+v`      | a new terminal beside (to the right), below  |
 | `$mod+\`, `:Ex`         | the explorer: the files under the pane's directory as a tree (as snacks.nvim's); `j`/`k`, `l` opens, `h` closes, `-` goes up, `/` filters; Enter on a file offers its name, its path (from here, from home), its URI, typed into the terminal |
-| `$mod+y`, `$mod+PageUp`  | SCROLL (copy) mode, below                   |
-| `$mod+/`                | copy mode, searching up                     |
+| `$mod+y`, `$mod+PageUp`  | the scrollback (VISUAL), below              |
+| `$mod+/`                | the scrollback, searching up                |
 | `$mod+Shift+p`          | choose a paste buffer                       |
 | `$mod+:`                | the command line                            |
 | `$mod+?`                | help                                        |
@@ -112,34 +151,29 @@ with elsewhere: [docs/keys.md](keys.md).
 | `$mod+Shift+b`          | bring panes here, as stacked cards          |
 | `$mod+-`                | hide the pane from this view                |
 | `$mod+Shift+m`, `$mod+Shift+x`, `$mod+Shift+c` | the menu; lock; expand |
+| `$mod+1 2 3 4`          | down the tree to the node whose id is `1234`: workspace 1, its child 2, that one's 3, that one's 4 (each digit within a second of the last). A node's label, on a pane's title or at the right end of a container's top line, is its last step (`4`) |
+| `$mod+` any other key   | COMMAND's key without `$mod`                |
 
-| in COMMAND             | does                                        |
+| in VISUAL              | does                                        |
 |------------------------|---------------------------------------------|
-| `Return`                | a new terminal beside the focused one, back to TERM |
-| `j k l ;`, arrows       | focus left/down/up/right                    |
-| `J K L`, Shift+arrows   | move the pane (right is Shift+Right: a terminal sends Shift+`;` as `:`); a floating one a step across the screen (or drag it by its top border) |
-| `1`…`0`                 | workspace 1…10; with Shift, send the pane there |
-| `1 2 3 4`               | down the tree to the node whose id is `1234`: workspace 1, its child 2, that one's 3, that one's 4 (each digit within a second of the last). A node's label, on a pane's title or at the right end of a container's top line, is its last step (`4`); the focus keys are the usual way, this one a jump |
-| `a`, `A`                | focus parent, child                         |
-| `h`, `b`, `\|` / `v`, `-` | the next pane opens to the right / below  |
-| `f`, `z`                | fullscreen (zoom) and back                  |
-| `w`, `W`, `s`, `e`      | tabbed; tabs at the left; stacked; toggle split (`layout tabbed top\|left\|bottom\|right` puts tabs on any side) |
-| `x`                     | stacked cards: one open, the rest's titles above and below |
-| `Shift+z`, `` ` ``      | a carousel: one pane open and live in the middle, the two before and after it as cards behind it, smaller and fainter the farther; `j`/`;` (or a click on a card) turn it |
-| `c`, `C`                | collapse; expand                            |
-| `Shift+Space`           | floating                                    |
-| `Q`                     | close the pane                              |
-| `E`, `D`                | detach (i3's exit: here the session runs on) |
-| `r`, `m`, `t`           | RESIZE (`j k l ;`), MOVE (`j k l ;`, digits), TREE (`h`/`l` up to the parent and down to a child, `j`/`k` the next and previous sibling, `g`/`G` the first and last, a digit the child of that number) |
-| `o`, `O`, `Ctrl+o`      | focus back, forward, back                   |
-| `d`                     | the launcher                                |
+| `h`, `l`                | the parent, the child                       |
+| `j`, `k`                | the next sibling, the one before            |
+| `g`, `G`                | the first sibling, the last                 |
+| `w`, `b`                | the next pane, the one before               |
+| `1`…`9`                 | that child                                  |
+| `y`                     | yank the focused node (a pane, or a container with its panes) |
+| `d`, `x`                | delete it: out of the tree into the register, its panes running on |
+| `p`, `P`                | put it after the focused node, before it, on any workspace (`$mod+3 p`) |
+| `Ctrl+u/d/b/f`, PageUp/PageDown, `Ctrl+y/e` | scroll the terminal's history: into its scrollback |
+| `Return`, `/`           | into the scrollback; searching it           |
 | `u`                     | undo the last close                         |
-| `n`, `,`                | rename the pane; its settings               |
-| `p`                     | paste the last copy                         |
-| `/`                     | find, as `$mod+Shift+f`                     |
-| `Tab`, `Shift+Tab`      | focus predicted; workspace predicted        |
-| `Space`, `:`, `?`       | the leader; the command line; help          |
-| `Escape`, `i`           | back to TERM                                |
+| `i`; `v`, `Escape`      | INPUT; back to COMMAND                      |
+
+A yank keeps how to make each pane again: every put opens new panes in
+the same shape, with the same programs in the same folders. A delete
+takes the panes themselves: the first put moves them (`v d $mod+3 p`
+moves a pane to workspace 3), and leaves them yanked for the next.
+Deleted panes never put run on, hidden, as `$mod+-` hides them.
 
 ## Layouts
 
@@ -153,19 +187,25 @@ outlines meet they are one line, the inner one's colour.
 A container is split (horizontal or vertical), tabbed, stacked, or a
 **carousel**: the open pane in front, the two before and after it as
 cards behind it, smaller the farther; a click on a card turns it
-(`` ` `` in COMMAND mode).
+(`` ` `` in COMMAND).
 
 ![The carousel layout](img/carousel.svg)
 
 ## Scrollback, finding and the panes list
 
-SCROLL mode, TERM's sub-mode, is copy mode, as vi's: `hjkl`, `w/b/e`, `0 ^ $`, `H/M/L`,
+A terminal's scrollback, below VISUAL (`Return` in VISUAL, `$mod+y`, a
+scroll key, or the wheel), is copy mode, as vi's: `hjkl`, `w/b/e`, `0 ^ $`, `H/M/L`,
 `Ctrl+u/d/b/f`, `gg/G` move a cursor back through the scrollback; `/` and
-`?` search down and up (smart case), `n/N` go on; `v` (or Space) and `V`
+`?` search down and up, `n/N` go on. A search is a regular expression, as
+Neovim's (`err(or)?:`, `^\s+at `), smart case (a capital matches only its
+case); one that is no regular expression is the text itself. Its matches
+show as it is typed, and stay marked after it, in copy mode and out (the
+live screen too), as Neovim's `hlsearch`: each line that holds one is
+tinted, each match yellow, until `:noh` (or the next search); `v` (or Space) and `V`
 select, `o` swaps the ends; `y` (or Return) copies the selection, `Y` the
 line, to every attached terminal's clipboard and a new paste buffer; `p`
 pastes the last; `E` opens the whole scrollback in `$EDITOR`; `q` or
-Escape goes back. A session keeps 50 paste buffers (`:pane buffers`).
+Escape goes back up to VISUAL (or to the mode it was entered from). A session keeps 50 paste buffers (`:pane buffers`).
 
 `$mod+Shift+i` lists every pane with its status: active (focused, shown,
 or written to in the last 10 s) or inactive; running a command (the
@@ -194,13 +234,60 @@ command from the history is typed into the focused terminal.
 ![The menu](img/menu.svg)
 
 The bar at the top holds `IMUX` (the workspace menu), the workspaces,
-the mode the focused pane is in (`TERM`, `COMMAND › RESIZE`), and at its
-right end the extensions' segments and the clock. The command line shows
-over the screen's last row only while it is in use: typing a command, a
-message, keys pending. There is no status line; an extension may draw
-one later.
+the mode you are in (`COMMAND`, `INPUT`, `VISUAL › SCROLL`), and at its
+right end the extensions' segments and the clock.
 
-`:` (COMMAND mode) types a command on the command line, as Neovim's
+Each pane has a status line on its last row, as lualine draws Neovim's:
+the focused pane's whole, every other pane's faint (its directory). Every
+pane keeps the row, so the focus moving never resizes a program. Left to
+right it shows the mode, the git branch of the pane's directory with its
+changes (`+1 ~4 -2`: files added, changed, deleted), the directory, what
+the pane says of itself; at the right end the keys likely next, the
+program, its host when it is another, and where the cursor is (`42%
+120:4`, its line counted from the scrollback's first).
+
+The status line is the command line too: `:` types over it, a message
+shows on it, keys pending show on it, and Esc gives the status back. With
+no status line (`statusbars off`) the command line is the screen's last
+row, shown only while in use.
+
+The config chooses what it shows (`default.config` has these commented
+out):
+
+```
+statusline mode git path status | keys program host position
+statusbars focused        # all, focused or off
+```
+
+A segment the config names that is none of these is a plugin's
+(`imux::segment`, [scripting](scripting.md)).
+
+`Shift+n` (COMMAND and VISUAL, or `:numbers [on|off]`) shows the focused
+terminal's line numbers in a gutter on its left, as Neovim's `number`
+with `relativenumber`: the cursor's line by its number in the scrollback,
+every other by how far it is from it, for a count in copy mode (`12k`).
+`numbers on` in the config numbers every pane from the start.
+
+### A pane's own keys and commands
+
+A kind of pane can have keys and commands of its own, in the config by
+its component's name (`default.config` has this commented out):
+
+```
+pane "terminal" {
+    bindsym ctrl+g pane send lazygit\n
+    command gs pane send git status\n
+}
+```
+
+Its keys come before COMMAND's while such a pane has the focus (a `$mod`
+key works from any mode, a plain one in COMMAND); its commands run as
+`:gs`, offered first among the command line's completions. One pane can
+have its own while it runs: `:bind ctrl+g pane send make\n`, `:unbind
+ctrl+g`, `:define t pane send cargo test\n` (a script: `imux::command`
+with the same lines). The KEYS menu lists them under "This pane's own".
+
+`:` (COMMAND) types a command on the command line, as Neovim's
 does: Tab and Shift+Tab step through the completions, Up and
 Down recall the commands run before (those beginning with what is typed),
 `Ctrl+w` cuts a word, `Ctrl+u` the line, `Ctrl+c` or Esc cancels. Neovim's
@@ -210,16 +297,16 @@ go to the next and previous pane, `:tabnew`, `:tabn`, `:tabp`, `:tabc`
 make, cycle and close workspaces, `:term` opens a terminal, `:h` help,
 `:ls` the panes. `:!make test` (or `exec make test`) runs a line where
 the focused pane runs: on its host over `ssh -t` when it is on another,
-else in its directory, in a pane of its own. The leader's panel (Space, or `$mod+Space Space` in a terminal)
+else in its directory, in a pane of its own. The leader's panel (Space in COMMAND, `$mod+Space` from any mode)
 slides up from the foot, the same on every pane.
 
 The `IMUX` at the bar's left end opens the menu, the one there is
 (`$mod+Shift+m`, or a right-click on a pane, which focuses it first):
 PANE, the active pane's keys, modes and commands (split, float, send to
-a workspace, its VIEW); WORKSPACES; MODES: every mode with the key that enters it, the
-active pane's own (TERM, SCROLL), COMMAND (`$mod+Space`), MOVE (`$mod+m`),
-RESIZE (`$mod+r`), TREE (`$mod+t`) and the config's own modes (the
-bar reads `COMMAND › RESIZE` in one); the one on is marked; and
+a workspace, its VIEW); WORKSPACES; MODES: every mode with the key that
+enters it, COMMAND (Esc), INPUT (`i`), VISUAL (`v`, a terminal's
+scrollback under it: `VISUAL › SCROLL`), RESIZE (`r`) and the config's
+own modes; the one on is marked; KEYS, every key by mode; and
 SESSION: Detach, and Kill session, which ends every program in it (as
 `imux kill -t NAME` does from outside); and HELP. The item chosen says
 on the bottom row what it runs (`:split v`) and its key, so the menu
@@ -230,7 +317,7 @@ Enter runs the one on, Esc goes back.
 New to it? Until a first `$mod` key, the bottom row says the keys to
 begin with (`hints off` in the config silences it), and `:tour` (HELP ›
 Learn) walks through five steps a key at a time: open a terminal, split,
-move the focus, go to a workspace, COMMAND mode.
+move the focus, go to a workspace, INPUT.
 
 The mouse goes to a program that asked for it (vim, htop, less with
 `--mouse`); hold Shift for imux's own (focus, tabs). Otherwise the wheel
@@ -241,14 +328,12 @@ reaches every attached terminal's clipboard. A pane closes when its program exit
 
 ![COMMAND mode and the command line](img/command.svg)
 
-A terminal pane is in TERM, the default mode (every key typed goes to
-its program), or SCROLL, TERM's sub-mode (`$mod+y`): the terminal's history
-scrolled with vi's keys and searched with `/` (down) and `?` (up). The
-command modes are i3's, COMMAND's sub-modes: `r` is RESIZE (`j k l ;` resize, Escape leaves),
-`m` MOVE, `t` TREE, and a config defines its own. Each pane has its own mode:
-leave a pane in RESIZE for another and that one is in its own mode, the
-first back in RESIZE when the focus returns. A mode's own keys that move
-the focus (TREE's `h`/`l`) take the mode along.
+COMMAND, INPUT and VISUAL are built in; RESIZE is the default config's
+own, and a config defines more. The default config shows the built-in
+modes' keys commented out: copy a line into your config, inside its
+`mode` block (`mode "command"`, `mode "input"`, `mode "visual"`), and
+change it. A mode stays as the focus moves, but INPUT, which ends: the
+pane the focus comes to starts in COMMAND.
 
 ```
 bindsym $mod+x mode "layout"

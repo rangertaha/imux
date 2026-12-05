@@ -56,6 +56,17 @@ pub enum Sibling {
     Last,
 }
 
+/// How far `scroll` goes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ScrollBy {
+    /// That many lines.
+    Lines(u16),
+    /// Half the pane's height.
+    Half,
+    /// The pane's height.
+    Page,
+}
+
 /// What `workspace` is asked for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum WorkspaceArg {
@@ -231,6 +242,20 @@ pub enum Command {
     Expand,
     /// `undo`: brings back what the last `kill` closed.
     Undo,
+    /// `yank`: copies the focused node (a pane, or a container with its
+    /// panes) into the register, for `put` to make again elsewhere.
+    Yank,
+    /// `delete`: takes the focused node out of the tree into the
+    /// register, its panes running on, for `put` to place elsewhere.
+    Delete,
+    /// `scroll up|down [N|half|page]`: the focused pane's history, as
+    /// the wheel scrolls it (a terminal's scrollback, in its reading
+    /// mode); a line when no amount is given.
+    Scroll(bool, ScrollBy),
+    /// `put [before]`: places what the register holds after the focused
+    /// node (before it), on any workspace: the panes `delete` took, or
+    /// new ones made as the panes `yank` copied were.
+    Put(bool),
     /// `restore`: restores the last session.
     Restore,
     /// `label [TEXT]`: names the focused node, asking for the name when
@@ -271,6 +296,18 @@ pub enum Command {
     /// `statusbar`: the focused pane's status bar, pinned shown or
     /// hidden (`zS`).
     StatusBar,
+    /// `numbers [on|off]`: the focused pane's line numbers (a terminal's,
+    /// absolute on the cursor's row, relative on the others), the other
+    /// way from how they show, or as said.
+    Numbers(Option<bool>),
+    /// `bind <key> <command>`: a key of the focused pane's own, before
+    /// COMMAND's (a `$mod` key from any mode), while it has the focus.
+    PaneBind(crate::keys::Chord, Box<Command>),
+    /// `unbind <key>`: the focused pane's own key let go.
+    PaneUnbind(crate::keys::Chord),
+    /// `define <name> <command>`: a command of the focused pane's own,
+    /// `:name` while it has the focus.
+    PaneDefine(String, Box<Command>),
     /// `lock`: locks what the scope is on, or unlocks it: an item stays in
     /// its place, a tiled pane stays in its place (others jump over it),
     /// a container moves and closes as one, its inside kept. In a locked
@@ -338,6 +375,10 @@ impl FromStr for Command {
 
     fn from_str(text: &str) -> Result<Self, Self::Err> {
         let first = text.split_whitespace().next().unwrap_or_default();
+        // A pane's own key or command: the rest is its command, `;` and all.
+        if matches!(first, "bind" | "define" | "unbind") {
+            return pane_own(text.trim()).ok_or_else(|| CommandError(text.trim().to_owned()));
+        }
         // Text for a pane or a command line is its own, `;` and all.
         let parts = if matches!(first, "pane" | "pane-cmdline" | "cmdline") {
             vec![text.trim()]
@@ -360,6 +401,25 @@ impl FromStr for Command {
             }
         }
         Ok(Command::Chain(commands))
+    }
+}
+
+/// `bind <key> <command>`, `unbind <key>`, `define <name> <command>`.
+fn pane_own(text: &str) -> Option<Command> {
+    let (word, rest) = text.split_once(char::is_whitespace)?;
+    let (what, command) = rest
+        .trim_start()
+        .split_once(char::is_whitespace)
+        .map_or((rest.trim(), ""), |(what, command)| (what, command.trim()));
+    let chord = || what.parse::<crate::keys::Chord>().ok();
+    match (word, command.is_empty()) {
+        ("bind", false) => Some(Command::PaneBind(chord()?, Box::new(command.parse().ok()?))),
+        ("unbind", true) => Some(Command::PaneUnbind(chord()?)),
+        ("define", false) if !what.is_empty() => Some(Command::PaneDefine(
+            what.to_owned(),
+            Box::new(command.parse().ok()?),
+        )),
+        _ => None,
     }
 }
 
@@ -502,7 +562,7 @@ fn parse(words: &[&str]) -> Option<Command> {
         ["floating", "toggle"] => Command::FloatingToggle,
         ["fullscreen"] | ["fullscreen", "toggle"] => Command::FullscreenToggle,
         ["mode", name] if !name.trim_matches('"').is_empty() => {
-            Command::Mode(name.trim_matches('"').to_owned())
+            Command::Mode(crate::config::mode_name(name.trim_matches('"')).to_owned())
         }
         ["open"] => Command::Open(None),
         // A component's name may have spaces in it (a relation's, say):
@@ -511,6 +571,22 @@ fn parse(words: &[&str]) -> Option<Command> {
         ["collapse"] => Command::Collapse,
         ["expand"] => Command::Expand,
         ["undo"] => Command::Undo,
+        ["yank"] => Command::Yank,
+        ["delete"] => Command::Delete,
+        ["put"] => Command::Put(false),
+        ["put", "before"] => Command::Put(true),
+        ["scroll", way @ ("up" | "down"), amount @ ..] if amount.len() <= 1 => {
+            let by = match amount.first().copied() {
+                None => ScrollBy::Lines(1),
+                Some("half") => ScrollBy::Half,
+                Some("page") => ScrollBy::Page,
+                Some(n) => match n.parse() {
+                    Ok(n) if n > 0 => ScrollBy::Lines(n),
+                    _ => return None,
+                },
+            };
+            Command::Scroll(*way == "down", by)
+        }
         ["restore"] => Command::Restore,
         ["label", ..] => Command::Label(rest(1)),
         ["picker"] => Command::Picker(PickerTab::Launch),
@@ -533,6 +609,9 @@ fn parse(words: &[&str]) -> Option<Command> {
         ["tab", "next"] => Command::Tab(true),
         ["tab", "previous"] => Command::Tab(false),
         ["statusbar"] => Command::StatusBar,
+        ["numbers"] => Command::Numbers(None),
+        ["numbers", "on"] => Command::Numbers(Some(true)),
+        ["numbers", "off"] => Command::Numbers(Some(false)),
         ["leader"] => Command::Leader,
         ["cmdline", typed @ ..] => Command::CommandLine(typed.join(" ")),
         ["host", said @ ..] if !said.is_empty() => Command::Host(said.join(" ")),
@@ -648,6 +727,19 @@ impl fmt::Display for Command {
             Self::Collapse => f.write_str("collapse"),
             Self::Expand => f.write_str("expand"),
             Self::Undo => f.write_str("undo"),
+            Self::Yank => f.write_str("yank"),
+            Self::Delete => f.write_str("delete"),
+            Self::Put(false) => f.write_str("put"),
+            Self::Put(true) => f.write_str("put before"),
+            Self::Scroll(down, by) => {
+                let way = if *down { "down" } else { "up" };
+                match by {
+                    ScrollBy::Lines(1) => write!(f, "scroll {way}"),
+                    ScrollBy::Lines(n) => write!(f, "scroll {way} {n}"),
+                    ScrollBy::Half => write!(f, "scroll {way} half"),
+                    ScrollBy::Page => write!(f, "scroll {way} page"),
+                }
+            }
             Self::Restore => f.write_str("restore"),
             Self::Label(None) => f.write_str("label"),
             Self::Label(Some(text)) => write!(f, "label {text}"),
@@ -667,6 +759,11 @@ impl fmt::Display for Command {
             Self::Tab(true) => f.write_str("tab next"),
             Self::Tab(false) => f.write_str("tab previous"),
             Self::StatusBar => f.write_str("statusbar"),
+            Self::Numbers(None) => f.write_str("numbers"),
+            Self::PaneBind(chord, command) => write!(f, "bind {chord} {command}"),
+            Self::PaneUnbind(chord) => write!(f, "unbind {chord}"),
+            Self::PaneDefine(name, command) => write!(f, "define {name} {command}"),
+            Self::Numbers(Some(on)) => write!(f, "numbers {}", if *on { "on" } else { "off" }),
             Self::Leader => f.write_str("leader"),
             Self::CommandLine(typed) if typed.is_empty() => f.write_str("cmdline"),
             Self::CommandLine(typed) => write!(f, "cmdline {typed}"),
@@ -735,6 +832,8 @@ impl Command {
             Self::Open(_) => "new",
             Self::Collapse | Self::Expand => "fold",
             Self::Undo => "undo",
+            Self::Yank | Self::Delete | Self::Put(_) => "register",
+            Self::Scroll(..) => "scroll",
             Self::Label(_) => "label",
             Self::Restore
             | Self::Picker(_)
@@ -750,6 +849,10 @@ impl Command {
             | Self::CloseWorkspace
             | Self::Tab(_)
             | Self::StatusBar
+            | Self::Numbers(_)
+            | Self::PaneBind(..)
+            | Self::PaneUnbind(_)
+            | Self::PaneDefine(..)
             | Self::Leader
             | Self::CommandLine(_)
             | Self::Host(_)

@@ -180,42 +180,7 @@ impl Menu {
         list.push(run("Map", Command::Map));
         list.push(run("Explorer", Command::Explore));
         list.push(run("Timer", Command::CommandLine("timer ".to_owned())));
-        // Every mode, as the bar's chip names them, each with the key that
-        // enters it: the active pane's own (TERM, SCROLL), then the
-        // session's binding modes (COMMAND, MOVE, RESIZE, TREE, the
-        // config's and extensions' own); the one on marked.
-        let on = manager.mode();
-        let binding = on != crate::config::DEFAULT_MODE;
-        let mut modes: Vec<Item> = Vec::new();
-        if let Some((_, pane_mode, keymaps)) = manager.focused_keymaps()
-            && let Some(binds) = keymaps.mode(&pane_mode).map(|mode| mode.binds.clone())
-        {
-            let key_of = |command: &Command| manager.key_of(command);
-            for mut item in self::modes(&keymaps, &pane_mode, &binds, &key_of) {
-                // In a binding mode, that is the one on, not the pane's.
-                if binding && let Some(word) = item.label.strip_prefix("● ") {
-                    item.label = format!("  {word}");
-                }
-                modes.push(item);
-            }
-        }
-        // COMMAND, then its sub-modes, then any other: a container's own
-        // keys (`layout:tabbed`) are no mode to enter.
-        for name in keys::modes_in_order(manager.config()) {
-            if name == crate::config::DEFAULT_MODE {
-                continue;
-            }
-            // A sub-mode under the mode it is entered from: COMMAND › RESIZE.
-            let word = match keys::parent_of(manager.config(), name) {
-                Some(parent) => format!("{} › {}", parent.to_uppercase(), name.to_uppercase()),
-                None => name.to_uppercase(),
-            };
-            modes.push(if name == on {
-                Item::new(&format!("● {word}"), String::new(), Does::Here)
-            } else {
-                run(&format!("  {word}"), Command::Mode(name.clone()))
-            });
-        }
+        let modes = Self::modes_menu(manager);
         let focused = tree.focused();
         let mut items = Vec::new();
         if let Some(pane) = focused {
@@ -250,6 +215,54 @@ impl Menu {
         }
     }
 
+    /// MODES: every mode, as the bar's chip names them, each with the key
+    /// that enters it from COMMAND (COMMAND's, the key back from VISUAL):
+    /// COMMAND, INPUT, VISUAL with the focused pane's reading modes under
+    /// it (VISUAL › SCROLL), RESIZE, a config's and extensions' own; the
+    /// one on marked.
+    fn modes_menu<A: App>(manager: &Manager<A>) -> Vec<Item> {
+        let on = manager.mode();
+        let mut modes: Vec<Item> = Vec::new();
+        for name in keys::modes_in_order(manager.config()) {
+            let word = crate::config::mode_word(name);
+            let key = if name == crate::config::DEFAULT_MODE {
+                keys::keys_into(manager, crate::config::VISUAL_MODE, name)
+                    .split(", ")
+                    .next()
+                    .unwrap_or_default()
+                    .to_owned()
+            } else {
+                keys::keys_into(manager, crate::config::DEFAULT_MODE, name)
+            };
+            let deep = manager.focused_deep();
+            modes.push(
+                if name == on && !(deep && name == crate::config::VISUAL_MODE) {
+                    Item::new(&format!("● {word}"), key, Does::Here)
+                } else {
+                    Item::new(
+                        &format!("  {word}"),
+                        key,
+                        Does::Run(Command::Mode(name.clone())),
+                    )
+                },
+            );
+            if name == crate::config::VISUAL_MODE
+                && let Some((_, pane_mode, keymaps)) = manager.focused_keymaps()
+                && let Some(binds) = keymaps.mode(&pane_mode).map(|mode| mode.binds.clone())
+            {
+                let key_of = |command: &Command| manager.key_of(command);
+                modes.extend(self::modes(
+                    &keymaps,
+                    &pane_mode,
+                    &binds,
+                    &key_of,
+                    Some("VISUAL"),
+                ));
+            }
+        }
+        modes
+    }
+
     /// HELP: for someone who knows none of the keys yet.
     fn help<A: App>(manager: &Manager<A>) -> Vec<Item> {
         let run = |label: &str, command: Command| {
@@ -265,8 +278,12 @@ impl Menu {
             ),
             run("Command line", Command::CommandLine(String::new())),
             run(
-                "COMMAND mode",
-                Command::Mode(crate::config::COMMAND_MODE.to_owned()),
+                "INPUT mode: type into the pane",
+                Command::Mode(crate::config::INPUT_MODE.to_owned()),
+            ),
+            run(
+                "VISUAL mode: the tree, the history",
+                Command::Mode(crate::config::VISUAL_MODE.to_owned()),
             ),
             run("The leader's keys", Command::Leader),
             Item::new("Find in this menu", "/".to_owned(), Does::Find),
@@ -524,7 +541,13 @@ impl Menu {
                 ),
                 (
                     "MODES",
-                    modes(&keymaps, &mode, &binds, &|command| manager.key_of(command)),
+                    modes(
+                        &keymaps,
+                        &mode,
+                        &binds,
+                        &|command| manager.key_of(command),
+                        None,
+                    ),
                 ),
                 (
                     "ACTIONS",
@@ -1043,17 +1066,21 @@ impl<A: App> Overlay<A> for Menu {
 /// so (`TERM › SCROLL`). A mode a key of this one enters runs that key
 /// (a submenu of them when several do); else the key of `pane <mode>`,
 /// when one is bound (a terminal's SCROLL, `$mod+y`); the default mode
-/// is `Esc`'s; one nothing enters is dimmed.
+/// is `Esc`'s; one nothing enters is dimmed. `under` a mode's word
+/// (VISUAL), only the pane's reading modes (not its first, nor taking
+/// text), each said to be below it: `VISUAL › SCROLL`.
 fn modes(
     keymaps: &crate::keymap::Keymaps,
     current: &str,
     binds: &[crate::keymap::Bind],
     key_of: &dyn Fn(&Command) -> Option<String>,
+    under: Option<&str>,
 ) -> Vec<Item> {
     let default = keymaps.default_mode().unwrap_or_default();
     let items: Vec<Item> = keymaps
         .modes
         .iter()
+        .filter(|mode| under.is_none() || (mode.name != default && !mode.text))
         .map(|mode| {
             let shared = keymaps
                 .modes
@@ -1070,9 +1097,12 @@ fn modes(
             } else {
                 mode.word.clone()
             };
-            // A sub-mode of the default one: TERM › SCROLL.
-            let word = match keymaps.mode(default) {
-                Some(parent) if mode.name != default => format!("{} › {word}", parent.word),
+            // A sub-mode of the default one (TERM › SCROLL), or of `under`.
+            let word = match (under, keymaps.mode(default)) {
+                (Some(under), _) => format!("{under} › {}", mode.word),
+                (None, Some(parent)) if mode.name != default => {
+                    format!("{} › {word}", parent.word)
+                }
                 _ => word,
             };
             if mode.name == current {

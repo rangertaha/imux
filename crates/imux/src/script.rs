@@ -12,6 +12,8 @@
 //! - add config lines (`imux::config`) and bind keys to its functions
 //!   (`imux::bind("$mod+t", || ...)`), while the session starts;
 //! - add commands to the command line (`imux::define("name", |args| ...)`);
+//! - add segments to the panes' status line (`imux::segment("name",
+//!   |pane| ...)`), named in the config's `statusline`;
 //! - hook the session's events (`imux::on("focus", |title| ...)`) and
 //!   watch the terminals' output (`imux::on_output("error", |line| ...)`);
 //! - add panes of its own, drawn by its functions (`imux::pane(#{..})`).
@@ -68,6 +70,8 @@ struct Registry {
     config: Vec<String>,
     binds: Vec<Rc<Function>>,
     commands: Vec<(String, Rc<Function>)>,
+    /// Status-line segments, by name: each gives its text for a pane.
+    segments: Vec<(String, Rc<Function>)>,
     hooks: Vec<(String, Rc<Function>)>,
     watches: Vec<(String, Rc<Function>)>,
     panes: Vec<PaneDef>,
@@ -156,6 +160,20 @@ fn define(name: &str, f: Function) {
     });
 }
 
+fn segment(name: &str, f: Function) {
+    with(|r| {
+        let name = name.trim().to_owned();
+        if !matches!(ctm::Segment::named(&name), Some(ctm::Segment::Own(_))) {
+            r.errors.push(format!(
+                "imux::segment({name:?}): a segment is one word, none of ctm's own"
+            ));
+            return;
+        }
+        r.segments.retain(|(known, _)| *known != name);
+        r.segments.push((name, Rc::new(f)));
+    });
+}
+
 fn on(event: &str, f: Function) {
     with(|r| {
         if EVENTS.contains(&event) {
@@ -232,6 +250,7 @@ fn module() -> Result<Module, rune::ContextError> {
     m.function("config", config).build()?;
     m.function("bind", bind).build()?;
     m.function("define", define).build()?;
+    m.function("segment", segment).build()?;
     m.function("on", on).build()?;
     m.function("on_output", on_output).build()?;
     m.function("pane", pane).build()?;
@@ -405,6 +424,42 @@ pub(crate) fn host(line: &str) -> bool {
     };
     let _: Option<Value> = call(&format!(":{word}"), &f, (rest.trim().to_owned(),));
     true
+}
+
+/// The text of the status-line segment `name` a script registered, for
+/// `pane`: none when no script registered it, or it gave none (`()`, an
+/// empty text).
+pub(crate) fn segment_text(name: &str, pane: &ctm::SegmentPane<'_>) -> Option<String> {
+    let f = with(|r| {
+        r.segments
+            .iter()
+            .find(|(known, _)| known == name)
+            .map(|(_, f)| Rc::clone(f))
+    })?;
+    let mut asked = std::collections::HashMap::<String, Value>::new();
+    let mut put = |key: &str, value: Result<Value, rune::runtime::RuntimeError>| {
+        if let Ok(value) = value {
+            asked.insert(key.to_owned(), value);
+        }
+    };
+    put("pane", rune::to_value(i64::from(pane.id.get())));
+    put("title", rune::to_value(pane.title.to_owned()));
+    put("component", rune::to_value(pane.component.to_owned()));
+    put(
+        "cwd",
+        rune::to_value(
+            pane.cwd
+                .map(|cwd| cwd.display().to_string())
+                .unwrap_or_default(),
+        ),
+    );
+    put("focused", rune::to_value(pane.focused));
+    let value: Value = call(&format!("segment {name:?}"), &f, (asked,))?;
+    rune::from_value::<Option<String>>(value.clone())
+        .ok()
+        .flatten()
+        .or_else(|| rune::from_value::<String>(value).ok())
+        .filter(|text| !text.is_empty())
 }
 
 /// Tells the hooks of `event` that it happened, with `arg`.
@@ -628,6 +683,31 @@ mod tests {
     }
 
     #[test]
+    fn a_segment_gives_its_text_for_a_pane() {
+        run(r#"
+            pub fn main() {
+                imux::segment("where", |pane| if pane.focused { `${pane.component} ${pane.pane}` } else { () });
+                imux::segment("mode", |pane| "ctm's own");
+            }
+        "#);
+        assert_eq!(take_errors().len(), 1, "mode is ctm's");
+        let Ok(id) = serde_json::from_value::<ctm::PaneId>(serde_json::json!(7)) else {
+            panic!("a pane's number reads");
+        };
+        let mut pane = ctm::SegmentPane {
+            id,
+            title: "zsh",
+            component: "terminal",
+            cwd: None,
+            focused: true,
+        };
+        assert_eq!(segment_text("where", &pane).as_deref(), Some("terminal 7"));
+        pane.focused = false;
+        assert_eq!(segment_text("where", &pane), None, "() is none");
+        assert_eq!(segment_text("nothing", &pane), None);
+    }
+
+    #[test]
     fn a_script_pane_draws_and_takes_keys() {
         run(r#"
             pub fn main() {
@@ -657,6 +737,7 @@ mod tests {
             stats: &[],
             metrics: &book,
             sizes: true,
+            numbers: false,
         };
         pane.render(area, &mut buf, &view);
         assert_eq!(pane.lines, ["count 0 in 30x3"]);

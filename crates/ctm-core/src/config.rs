@@ -28,17 +28,56 @@ use std::fmt;
 use crate::command::Command;
 use crate::keys::{Chord, Key, ModKey};
 
-/// The mode keys are read in when no other was entered.
+/// COMMAND, the mode keys are read in when no other was entered: ctm's
+/// keys (i3's, without `$mod`). A pane's own keys come before its plain
+/// keys; a terminal's program is typed into only in INPUT. Written
+/// `mode "command"` in a config, as `default` (i3's name) also is.
 pub const DEFAULT_MODE: &str = "default";
 
-/// COMMAND mode: `$mod` held down. Its own keys first (`Escape`, `i`,
-/// the keys taken off TERM for the shells' sake); any other key is the
-/// `$mod` binding of that key (`v` is `$mod+v`).
-pub const COMMAND_MODE: &str = "command";
+/// INPUT (`i`): every key but `$mod`'s goes to the focused pane, its
+/// program's typing; `$mod+Escape` goes back to COMMAND, and any other
+/// `$mod` key is COMMAND's key (`$mod+j` is `j`).
+pub const INPUT_MODE: &str = "input";
 
-/// The config ctm starts with: every key of the default mode, the `move`
-/// and `resize` modes and the leader's keys. It opens no pane.
+/// VISUAL (`v`): vim's motions on the tree's nodes, `y`, `d` and `p` on
+/// them, and a pane's own reading mode (a terminal's scrollback) below.
+/// A pane in a mode other than its first is in VISUAL.
+pub const VISUAL_MODE: &str = "visual";
+
+/// The modes ctm has whatever a config says: COMMAND, INPUT, VISUAL.
+/// Others (RESIZE) are a config's own.
+pub const BUILT_IN_MODES: [&str; 3] = [DEFAULT_MODE, INPUT_MODE, VISUAL_MODE];
+
+/// The keys of the modes ctm has built in, read before any config. The
+/// default config shows them commented out, to copy and change.
+pub const BUILT_IN_CONFIG: &str = include_str!("modes.config");
+
+/// The config ctm starts with, read over [`BUILT_IN_CONFIG`]: the `$mod`
+/// key, the containers' keys, the `resize` mode, the leader's keys and
+/// the timer. It opens no pane.
 pub const DEFAULT_CONFIG: &str = include_str!("default.config");
+
+/// A mode's name as ctm keeps it: `command`, COMMAND's name in a config
+/// and on the bar, is the default mode.
+#[must_use]
+pub fn mode_name(name: &str) -> &str {
+    if name == "command" {
+        DEFAULT_MODE
+    } else {
+        name
+    }
+}
+
+/// A mode's name as the bar's chip and the menus show it: `COMMAND` for
+/// the default mode.
+#[must_use]
+pub fn mode_word(name: &str) -> String {
+    if name == DEFAULT_MODE {
+        "COMMAND".to_owned()
+    } else {
+        name.to_uppercase()
+    }
+}
 
 /// What a mode's block says of it besides its keys.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -234,6 +273,14 @@ impl fmt::Display for ConfigError {
 
 impl std::error::Error for ConfigError {}
 
+/// The keys of a kind of pane (`pane "terminal" { bindsym ... }`) are
+/// kept as a mode of this name: such a pane, focused, has them before
+/// COMMAND's.
+#[must_use]
+pub fn pane_mode(component: &str) -> String {
+    format!("pane:{component}")
+}
+
 /// The keys of containers laid out `layout` (`tabbed`, `stacking`) are
 /// kept as a mode of this name: a pane in such a container, in its first
 /// mode, has them before its own.
@@ -274,6 +321,186 @@ pub struct Config {
     /// Whether the command line greets someone new at start with the
     /// keys to begin with, until a first `$mod` key (`hints off`).
     pub hints: bool,
+    /// What a pane's status line shows, left and right (`statusline mode
+    /// git path | program position`).
+    pub statusline: StatusLine,
+    /// Which panes show their status line (`statusbars focused`).
+    pub statusbars: Bars,
+    /// Whether terminals show line numbers (`numbers on`).
+    pub numbers: bool,
+    /// The commands a kind of pane has of its own, by component (`pane
+    /// "terminal" { command gs pane send git status\n }`): a name and the
+    /// command `:name` runs while such a pane has the focus.
+    pub pane_commands: BTreeMap<String, Vec<(String, Command)>>,
+}
+
+/// One part of a pane's status line, as lualine has its sections.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Segment {
+    /// The mode, in its colour: `COMMAND`, `INPUT`, `VISUAL › SCROLL`.
+    Mode,
+    /// The git branch of the pane's directory and its changes (`+1 ~4 -2`).
+    Git,
+    /// The pane's directory, home as `~`.
+    Path,
+    /// What the pane says about itself (a list's rows, a search's matches).
+    Status,
+    /// The keys likely next, as the pane names its main actions.
+    Keys,
+    /// The pane's program or title.
+    Program,
+    /// The host its program is on, when not this one.
+    Host,
+    /// Where in it the cursor is: `12:4`, `42%`.
+    Position,
+    /// A segment of the host's or a plugin's own, by its name
+    /// (`imux::segment("clock", |pane| ...)`): nothing while none gives it.
+    Own(String),
+}
+
+impl Segment {
+    /// Every segment, by its name in the config.
+    pub const ALL: [(&'static str, Self); 8] = [
+        ("mode", Self::Mode),
+        ("git", Self::Git),
+        ("path", Self::Path),
+        ("status", Self::Status),
+        ("keys", Self::Keys),
+        ("program", Self::Program),
+        ("host", Self::Host),
+        ("position", Self::Position),
+    ];
+
+    /// The segment named `name`: one of ctm's, else one of a plugin's
+    /// when it is a word (letters, digits, `-`, `_`, `.`).
+    #[must_use]
+    pub fn named(name: &str) -> Option<Self> {
+        Self::ALL
+            .iter()
+            .find(|(named, _)| *named == name)
+            .map(|(_, segment)| segment.clone())
+            .or_else(|| {
+                (!name.is_empty()
+                    && name
+                        .chars()
+                        .all(|c| c.is_alphanumeric() || matches!(c, '-' | '_' | '.')))
+                .then(|| Self::Own(name.to_owned()))
+            })
+    }
+
+    /// Its name in the config.
+    #[must_use]
+    pub fn name(&self) -> &str {
+        match self {
+            Self::Own(name) => name,
+            ours => Self::ALL
+                .iter()
+                .find(|(_, segment)| segment == ours)
+                .map_or("", |(name, _)| name),
+        }
+    }
+}
+
+/// What a pane's status line shows: segments on the left, segments on
+/// the right.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StatusLine {
+    /// From the left edge.
+    pub left: Vec<Segment>,
+    /// Up to the right edge, in order.
+    pub right: Vec<Segment>,
+}
+
+impl Default for StatusLine {
+    fn default() -> Self {
+        Self {
+            left: vec![Segment::Mode, Segment::Git, Segment::Path, Segment::Status],
+            right: vec![
+                Segment::Keys,
+                Segment::Program,
+                Segment::Host,
+                Segment::Position,
+            ],
+        }
+    }
+}
+
+impl StatusLine {
+    /// Reads `mode git path | program position`: the left's segments,
+    /// a bar, the right's.
+    ///
+    /// # Errors
+    ///
+    /// A word that can name no segment.
+    pub fn parse(words: &[&str]) -> Result<Self, String> {
+        let mut line = Self {
+            left: Vec::new(),
+            right: Vec::new(),
+        };
+        let mut right = false;
+        for word in words {
+            if *word == "|" {
+                right = true;
+                continue;
+            }
+            let segment = Segment::named(word).ok_or_else(|| {
+                let names: Vec<&str> = Segment::ALL.iter().map(|(name, _)| *name).collect();
+                format!(
+                    "no segment is named {word:?}: {}, or a plugin's",
+                    names.join(", ")
+                )
+            })?;
+            if right {
+                line.right.push(segment);
+            } else {
+                line.left.push(segment);
+            }
+        }
+        Ok(line)
+    }
+}
+
+/// Which panes show their status line (`statusbars`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Bars {
+    /// Every pane its whole line.
+    All,
+    /// The focused pane its whole line, every other a faint one: each
+    /// keeps the row, so the focus moving never resizes a program.
+    #[default]
+    Focused,
+    /// None, but those pinned on (`zS`).
+    Off,
+}
+
+impl Bars {
+    /// The setting named `name` (`all`, `focused`, `off`).
+    #[must_use]
+    pub fn named(name: &str) -> Option<Self> {
+        match name {
+            "all" => Some(Self::All),
+            "focused" => Some(Self::Focused),
+            "off" => Some(Self::Off),
+            _ => None,
+        }
+    }
+
+    /// Whether a pane holds a status line's row: pinned on or off (`zS`)
+    /// as pinned, else as the setting says.
+    #[must_use]
+    pub const fn holds(self, pinned: Option<bool>) -> bool {
+        match pinned {
+            Some(shown) => shown,
+            None => !matches!(self, Self::Off),
+        }
+    }
+
+    /// Whether a pane that holds the row draws its whole line there (else
+    /// a faint one): when focused, or every pane's.
+    #[must_use]
+    pub const fn whole(self, focused: bool) -> bool {
+        focused || matches!(self, Self::All)
+    }
 }
 
 /// The timer's defaults, from the config's `timer { … }` block (or
@@ -357,11 +584,12 @@ pub struct Map {
 }
 
 impl Default for Config {
-    /// [`DEFAULT_CONFIG`], read. A test holds that it reads; were it not
-    /// to, this is a config with no key at all.
+    /// [`BUILT_IN_CONFIG`] and [`DEFAULT_CONFIG`], read. A test holds
+    /// that they read; were they not to, this is a config with no key.
     fn default() -> Self {
         let mut config = Self::empty();
         // Refused whole or taken whole: `extend` changes nothing on an error.
+        let _ = config.extend(BUILT_IN_CONFIG);
         let _ = config.extend(DEFAULT_CONFIG);
         config
     }
@@ -371,6 +599,8 @@ impl Default for Config {
 enum Block {
     Top,
     Mode(String),
+    /// A kind of pane's own keys and commands, by its component's name.
+    Pane(String),
     Bar,
     Timer,
 }
@@ -392,6 +622,10 @@ impl Config {
             timeoutlen: 400,
             timer: TimerConfig::default(),
             hints: true,
+            statusline: StatusLine::default(),
+            statusbars: Bars::Focused,
+            numbers: false,
+            pane_commands: BTreeMap::new(),
         }
     }
 
@@ -471,7 +705,7 @@ impl Config {
                 Ok(Block::Top)
             }
             (Block::Top, ["mode", name, options @ .., "{"]) => {
-                let name = name.trim_matches('"').to_owned();
+                let name = mode_name(name.trim_matches('"')).to_owned();
                 let options = ModeOptions::parse(options)?;
                 self.modes.entry(name.clone()).or_default();
                 if options != ModeOptions::default() {
@@ -481,7 +715,21 @@ impl Config {
             }
             (Block::Top, ["bar", "{"]) => Ok(Block::Bar),
             (Block::Top, ["timer", "{"]) => Ok(Block::Timer),
-            (Block::Mode(_) | Block::Bar | Block::Timer, ["}"]) => Ok(Block::Top),
+            (Block::Top, ["pane", component, "{"]) => {
+                Ok(Block::Pane(component.trim_matches('"').to_owned()))
+            }
+            (Block::Mode(_) | Block::Pane(_) | Block::Bar | Block::Timer, ["}"]) => Ok(Block::Top),
+            (Block::Pane(component), ["bindsym", chord, command @ ..]) => {
+                self.bind(&pane_mode(&component), chord, command)?;
+                Ok(Block::Pane(component))
+            }
+            (Block::Pane(component), ["command", name, command @ ..]) if !command.is_empty() => {
+                let command: Command = command.join(" ").parse().map_err(|err| format!("{err}"))?;
+                let commands = self.pane_commands.entry(component.clone()).or_default();
+                commands.retain(|(known, _)| known != name);
+                commands.push(((*name).to_owned(), command));
+                Ok(Block::Pane(component))
+            }
             (Block::Timer, line) => self.timer.line(line).map(|()| Block::Timer),
             (Block::Top, ["timer", line @ ..]) => self.timer.line(line).map(|()| Block::Top),
             (Block::Top, ["bindsym", chord, command @ ..]) => {
@@ -521,6 +769,19 @@ impl Config {
             }
             (Block::Top, ["hints", on @ ("on" | "off")]) => {
                 self.hints = *on == "on";
+                Ok(Block::Top)
+            }
+            (Block::Top, ["statusline", segments @ ..]) => {
+                self.statusline = StatusLine::parse(segments)?;
+                Ok(Block::Top)
+            }
+            (Block::Top, ["statusbars", which]) => {
+                self.statusbars = Bars::named(which)
+                    .ok_or_else(|| format!("statusbars is all, focused or off, not {which}"))?;
+                Ok(Block::Top)
+            }
+            (Block::Top, ["numbers", on @ ("on" | "off")]) => {
+                self.numbers = *on == "on";
                 Ok(Block::Top)
             }
             (Block::Top, ["timeoutlen", ms]) => {
@@ -661,14 +922,18 @@ impl Config {
         find(chord).or_else(|| chord.shifted_digit().and_then(|digit| find(&digit)))
     }
 
-    /// What `chord` runs in binding mode `mode`: the mode's own binding;
-    /// in COMMAND mode else the `$mod` binding of the same key; in any
-    /// mode a `$mod` key's default binding.
+    /// What `chord` runs in mode `mode`: the mode's own binding; else,
+    /// for a `$mod` key, COMMAND's binding of it, then COMMAND's binding
+    /// of the key without `$mod` (`$mod+j` is `j` from any mode).
     #[must_use]
     pub fn mode_binding(&self, mode: &str, chord: &Chord) -> Option<&Command> {
         self.binding(mode, chord).or_else(|| {
-            (chord.modifier || mode == COMMAND_MODE)
-                .then(|| self.binding(DEFAULT_MODE, &chord.under_mod()))
+            chord
+                .modifier
+                .then(|| {
+                    self.binding(DEFAULT_MODE, chord)
+                        .or_else(|| self.binding(DEFAULT_MODE, &chord.bare()))
+                })
                 .flatten()
         })
     }
@@ -842,37 +1107,68 @@ mod tests {
     #[test]
     fn the_default_config_reads_and_binds_the_keys_the_design_names() {
         let mut config = Config::empty();
+        assert_eq!(config.extend(BUILT_IN_CONFIG), Ok(()));
         assert_eq!(config.extend(DEFAULT_CONFIG), Ok(()));
         assert_eq!(config, Config::default());
         assert_eq!(config.modkey, ModKey::Alt);
         for (mode, keys, command) in [
-            (DEFAULT_MODE, "$mod+space", "mode command"),
-            (DEFAULT_MODE, "$mod+semicolon", "mode command"),
-            (DEFAULT_MODE, "$mod+g", "map"),
-            (DEFAULT_MODE, "colon", "pane-cmdline"),
+            // COMMAND, the default: i3's keys without $mod, and the modes.
+            (DEFAULT_MODE, "i", "mode input"),
+            (DEFAULT_MODE, "v", "mode visual"),
+            (DEFAULT_MODE, "r", "mode resize"),
+            (DEFAULT_MODE, "j", "focus left"),
+            (DEFAULT_MODE, "semicolon", "focus right"),
+            (DEFAULT_MODE, "Shift+Right", "move right"),
+            (DEFAULT_MODE, "Return", "open"),
+            (DEFAULT_MODE, "3", "workspace 3"),
+            (DEFAULT_MODE, "Shift+0", "move container to workspace 10"),
+            (DEFAULT_MODE, "h", "split h"),
+            (DEFAULT_MODE, "s", "split v"),
+            (DEFAULT_MODE, "Shift+s", "layout stacking"),
+            (DEFAULT_MODE, "Shift+space", "floating toggle"),
             (DEFAULT_MODE, "space", "leader"),
             (DEFAULT_MODE, "question", "help"),
-            // i3's keys are COMMAND mode's, without $mod.
-            (COMMAND_MODE, "j", "focus left"),
-            (COMMAND_MODE, "semicolon", "focus right"),
-            (COMMAND_MODE, "Shift+Right", "move right"),
-            (COMMAND_MODE, "Return", "open; mode default"),
-            (COMMAND_MODE, "3", "workspace 3"),
-            (COMMAND_MODE, "Shift+0", "move container to workspace 10"),
-            (COMMAND_MODE, "z", "fullscreen toggle"),
-            (COMMAND_MODE, "Shift+space", "floating toggle"),
+            (DEFAULT_MODE, "$mod+g", "map"),
+            (INPUT_MODE, "$mod+Escape", "mode default"),
+            // VISUAL: vim's motions on the tree, and the register.
+            (VISUAL_MODE, "h", "focus parent"),
+            (VISUAL_MODE, "j", "focus sibling next"),
+            (VISUAL_MODE, "Shift+g", "focus sibling last"),
+            (VISUAL_MODE, "y", "yank"),
+            (VISUAL_MODE, "d", "delete"),
+            (VISUAL_MODE, "p", "put"),
+            (VISUAL_MODE, "Shift+p", "put before"),
+            (VISUAL_MODE, "Ctrl+u", "scroll up half"),
+            (VISUAL_MODE, "PageDown", "scroll down page"),
+            (VISUAL_MODE, "Escape", "mode default"),
+            ("resize", "Escape", "mode default"),
         ] {
             let bound = config.binding(mode, &chord(keys)).map(ToString::to_string);
-            assert_eq!(bound.as_deref(), Some(command), "{keys}");
+            assert_eq!(bound.as_deref(), Some(command), "{mode} {keys}");
         }
-        for keys in ["$mod+j", "$mod+Return", "$mod+3", "$mod+Shift+q"] {
-            assert_eq!(config.binding(DEFAULT_MODE, &chord(keys)), None, "{keys}");
+        // No other mode than the four.
+        let modes: Vec<&str> = config
+            .modes
+            .keys()
+            .map(String::as_str)
+            .filter(|name| !name.contains(':'))
+            .collect();
+        assert_eq!(modes, [DEFAULT_MODE, INPUT_MODE, "resize", VISUAL_MODE]);
+        // A $mod key is COMMAND's key without $mod, from any mode.
+        for mode in [DEFAULT_MODE, INPUT_MODE, VISUAL_MODE, "resize"] {
+            assert_eq!(
+                config
+                    .mode_binding(mode, &chord("$mod+j"))
+                    .map(ToString::to_string)
+                    .as_deref(),
+                Some("focus left"),
+                "{mode}"
+            );
         }
-        let in_move = config.binding("move", &chord("j"));
-        assert_eq!(in_move, Some(&Command::Move(Direction::Left)));
         assert_eq!(
-            config.binding("resize", &chord("Escape")),
-            Some(&Command::Mode("default".to_owned()))
+            config.mode_binding(INPUT_MODE, &chord("j")),
+            None,
+            "the pane's"
         );
         assert!(
             matches!(config.leader.get(&Key::Char('f')), Some(Leader::Group(Some(name), keys)) if name == "find" && keys.len() == 3)
@@ -884,6 +1180,48 @@ mod tests {
         assert_eq!(
             config.leader.get(&Key::Space),
             Some(&Leader::Run(Command::Picker(PickerTab::Launch)))
+        );
+    }
+
+    #[test]
+    fn the_default_config_shows_the_built_in_modes_as_they_are_commented_out() {
+        let marker =
+            "# ----- The built-in modes, as ctm has them: copy a line to change it. -----\n#\n";
+        let (_, shown) = DEFAULT_CONFIG
+            .split_once(marker)
+            .unwrap_or_else(|| panic!("the default config shows the built-in modes"));
+        let uncommented: String = shown
+            .lines()
+            .map(|line| {
+                line.strip_prefix("# ")
+                    .or_else(|| line.strip_prefix('#'))
+                    .unwrap_or(line)
+            })
+            .fold(String::new(), |mut all, line| {
+                all.push_str(line);
+                all.push('\n');
+                all
+            });
+        assert_eq!(
+            uncommented, BUILT_IN_CONFIG,
+            "copied out, they are the built-in keys"
+        );
+        // Copied into a config and changed, a line changes its key.
+        let config = Config::parse("mode \"visual\" {\n    bindsym y put\n}\n")
+            .unwrap_or_else(|err| panic!("{err:?}"));
+        assert_eq!(
+            config.binding(VISUAL_MODE, &chord("y")),
+            Some(&Command::Put(false))
+        );
+        assert_eq!(
+            config.binding(VISUAL_MODE, &chord("d")),
+            Some(&Command::Delete)
+        );
+        let config = Config::parse("mode \"command\" {\n    bindsym q kill\n}\n")
+            .unwrap_or_else(|err| panic!("{err:?}"));
+        assert_eq!(
+            config.binding(DEFAULT_MODE, &chord("q")),
+            Some(&Command::Kill)
         );
     }
 
@@ -913,7 +1251,7 @@ mod tests {
         );
         assert_eq!(
             config
-                .binding(COMMAND_MODE, &chord("k"))
+                .binding(DEFAULT_MODE, &chord("k"))
                 .map(ToString::to_string)
                 .as_deref(),
             Some("focus down"),
@@ -1009,13 +1347,13 @@ mod tests {
             .iter()
             .map(ToString::to_string)
             .collect();
-        assert_eq!(chords, Vec::<String>::new(), "kill is COMMAND mode's");
-        let in_command: Vec<String> = config
-            .chords_in(COMMAND_MODE, &Command::Kill)
+        assert_eq!(chords, ["Shift+q"], "kill is COMMAND's");
+        let in_visual: Vec<String> = config
+            .chords_in(VISUAL_MODE, &Command::Delete)
             .iter()
             .map(ToString::to_string)
             .collect();
-        assert_eq!(in_command, ["Shift+q"]);
+        assert_eq!(in_visual, ["d", "x"]);
         assert_eq!(config.chords_of(&Command::Restore), Vec::new());
     }
 
@@ -1066,5 +1404,69 @@ mod tests {
             let text = format!("mode \"x\" {bad} {{\n}}\n");
             assert!(Config::parse(&text).is_err(), "{bad}");
         }
+    }
+
+    #[test]
+    fn the_status_line_s_segments_are_ctm_s_or_a_plugin_s() {
+        let Ok(config) =
+            Config::parse("statusline mode clock | position\nstatusbars all\nnumbers on\n")
+        else {
+            panic!("the status line's settings read");
+        };
+        assert_eq!(
+            config.statusline.left,
+            [Segment::Mode, Segment::Own("clock".to_owned())]
+        );
+        assert_eq!(config.statusline.right, [Segment::Position]);
+        assert_eq!(config.statusbars, Bars::All);
+        assert!(config.numbers);
+        assert!(
+            Config::parse("statusline mode a/b\n").is_err(),
+            "not a name"
+        );
+        assert!(Config::parse("statusbars some\n").is_err());
+        // The defaults, as the default config shows them commented out.
+        let shown = "statusline mode git path status | keys program host position\n";
+        let Ok(shown) = Config::parse(shown) else {
+            panic!("the commented-out line reads");
+        };
+        assert_eq!(shown.statusline, StatusLine::default());
+        assert!(DEFAULT_CONFIG.contains(&format!(
+            "# {}",
+            "statusline mode git path status | keys program host position"
+        )));
+    }
+
+    #[test]
+    fn a_kind_of_pane_has_keys_and_commands_of_its_own() {
+        // As default.config shows it, commented out.
+        let block = "pane \"terminal\" {\n    bindsym ctrl+g pane send lazygit\\n\n    command gs pane send git status\\n\n}\n";
+        let commented = block.lines().fold(String::new(), |mut out, line| {
+            out.push_str("# ");
+            out.push_str(line);
+            out.push('\n');
+            out
+        });
+        assert!(
+            DEFAULT_CONFIG.contains(&commented),
+            "shown in default.config"
+        );
+        let Ok(config) = Config::parse(block) else {
+            panic!("the pane block reads");
+        };
+        let Ok(chord) = "ctrl+g".parse::<Chord>() else {
+            panic!("a chord");
+        };
+        assert_eq!(
+            config
+                .binding(&pane_mode("terminal"), &chord)
+                .map(ToString::to_string),
+            Some("pane send lazygit\\n".to_owned())
+        );
+        assert_eq!(config.pane_commands.get("terminal").map(Vec::len), Some(1));
+        assert!(
+            Config::parse("pane \"x\" {\n    command gs\n}\n").is_err(),
+            "a command needs one to run"
+        );
     }
 }

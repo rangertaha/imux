@@ -730,6 +730,7 @@ mod tests {
             stats: &[],
             metrics: &book,
             sizes: true,
+            numbers: false,
         };
         let mut buf = Buffer::empty(Rect::new(0, 0, 40, 5));
         clock.render(buf.area, &mut buf, &view);

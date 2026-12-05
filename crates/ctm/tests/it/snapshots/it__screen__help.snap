@@ -2,9 +2,9 @@
 source: crates/ctm/tests/it/screen.rs
 expression: terminal.backend()
 ---
-"MENU  1   NORMAL   12 · pane 2                                                  "
+"MENU  1   HELP   12 · pane 2                                                    "
 " 1 ────────────────────────────────────┐ 2 ────────────────────────────────────┐"
-"Table 1 ┌ Help · default — [This pane] Tree Leader Commands All ───────┐       │"
+"Table 1 ┌ Help · COMMAND — [This pane] Tree Leader Commands All ───────┐       │"
 "        │find: type to find · Tab tabs · Enter · Esc                   │       │"
 "        │ x          ask for kill                       Table · NORMAL │       │"
 "        │ y          ask the host for a command         Table · NORMAL │       │"
@@ -25,4 +25,4 @@ expression: terminal.backend()
 "        └──────────────────────────────────────────────────────────────┘       │"
 "                                       │                                       │"
 "                                       │                                       │"
-"                                       │                                       │"
+" Table                                 │ HELP                            Table │"

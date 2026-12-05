@@ -27,7 +27,7 @@ fn undo_keeps_what_the_surviving_panes_learned_and_saved_since_the_kill() {
     let second = focused(&m);
     press(&mut m, "$mod+Shift+q");
     let first = focused(&m);
-    press(&mut m, "1 2 1 2");
+    press(&mut m, "i 1 2 1 2 $mod+Escape");
     let learned = m.state().panes[&first].model.steps();
     assert_eq!(learned, 3);
     press(&mut m, "$mod+u");
@@ -45,7 +45,7 @@ fn undo_does_not_close_a_pane_opened_after_the_kill() {
     let mut m = manager();
     press(&mut m, "$mod+Return $mod+Return");
     press(&mut m, "$mod+Shift+q");
-    press(&mut m, "$mod+Return a b c");
+    press(&mut m, "$mod+Return i a b c $mod+Escape");
     let opened = focused(&m);
     press(&mut m, "$mod+u");
     assert!(
@@ -57,7 +57,7 @@ fn undo_does_not_close_a_pane_opened_after_the_kill() {
 #[test]
 fn a_restored_session_starts_each_pane_s_model_afresh_too() {
     let mut m = manager();
-    press(&mut m, "$mod+Return 1 2");
+    press(&mut m, "$mod+Return i 1 2");
     let pane = focused(&m);
     let mut again = manager();
     assert_eq!(again.restore(m.state()), Ok(()));

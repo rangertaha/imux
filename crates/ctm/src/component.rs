@@ -293,6 +293,10 @@ pub struct PaneView<'a> {
     /// shows in several views and another view sizes it (a terminal then
     /// draws at its size, cropped or padded, its program not resized).
     pub sizes: bool,
+    /// Whether the pane shows line numbers (`numbers`): a component with
+    /// lines (a terminal) numbers them, absolute on the cursor's row and
+    /// relative on the others, as nvim's `number` with `relativenumber`.
+    pub numbers: bool,
 }
 
 /// What a component is handed with an action: its pane, a line to say
@@ -616,6 +620,12 @@ pub trait Component<A: App = NoApp> {
         Outcome::Ignored
     }
 
+    /// Where its cursor is, for its status line's right end (`12:4`, a
+    /// list's `3/40`, a terminal's in its scrollback). None by default.
+    fn position(&self) -> Option<String> {
+        None
+    }
+
     /// Where its text is being typed, on the screen as it last drew: the
     /// terminal's cursor goes there, blinking, while its pane has the
     /// focus. None (no cursor shown) by default.
@@ -726,6 +736,21 @@ impl Group {
     }
 }
 
+/// The pane a status-line segment is asked for.
+#[derive(Debug, Clone, Copy)]
+pub struct SegmentPane<'a> {
+    /// The pane.
+    pub id: PaneId,
+    /// Its title.
+    pub title: &'a str,
+    /// Its component's name (`terminal`, `list`).
+    pub component: &'a str,
+    /// Its directory, when it has one.
+    pub cwd: Option<&'a std::path::Path>,
+    /// Whether it has the focus.
+    pub focused: bool,
+}
+
 /// The host's registry of components.
 pub trait Components<A: App = NoApp> {
     /// The names of the components it can make.
@@ -754,6 +779,14 @@ pub trait Components<A: App = NoApp> {
     /// the host ([`crate::Effect::Host`]). None by default.
     fn commands(&self) -> Vec<String> {
         Vec::new()
+    }
+
+    /// The text of status-line segment `name`, one the config names that
+    /// is none of ctm's (`statusline mode clock | position`), for `pane`:
+    /// what a host or its plugins show there. None by default: nothing.
+    fn segment(&self, name: &str, pane: &SegmentPane<'_>) -> Option<String> {
+        let _ = (name, pane);
+        None
     }
 
     /// The name the menu goes by at the bar's left end, where a click

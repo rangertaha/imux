@@ -42,7 +42,10 @@ fn a_session_starts_empty_with_the_picker() {
 #[test]
 fn panes_are_tiled_in_splits_with_titles_and_the_scope_line() {
     let mut m = manager();
-    press(&mut m, "$mod+Return $mod+Return $mod+v $mod+Return a b");
+    press(
+        &mut m,
+        "$mod+Return $mod+Return $mod+v $mod+Return i a b $mod+Escape",
+    );
     snapshot("tiling", &mut m);
 }
 
@@ -91,7 +94,7 @@ fn stats_floats_over_the_tiling() {
     let mut m = manager();
     press(
         &mut m,
-        "$mod+Return $mod+Return $mod+h $mod+l $mod+h 1 2 Space s",
+        "$mod+Return $mod+Return $mod+h $mod+l $mod+h i 1 2 $mod+Escape Space s",
     );
     snapshot("stats", &mut m);
 }
@@ -179,7 +182,7 @@ fn colours_tell_the_focused_pane_and_the_edge_the_next_pane_opens_at() {
     );
     assert!(!underlined_at(&mut m, 60, 23), "not its bottom");
     // A key clears the message drawn over the tiling's last row.
-    press(&mut m, "$mod+v j");
+    press(&mut m, "$mod+v i j");
     assert!(underlined_at(&mut m, 60, 23), "after split v, its last row");
     assert_eq!(colour_at(&mut m, 79, 10), Some(theme.focused));
 }
@@ -274,7 +277,7 @@ fn a_focused_container_is_outlined_round_its_whole_area() {
 fn a_mode_s_own_line_stays_in_the_outline() {
     let mut m = manager();
     // The probe's INPUT draws double lines: recoloured, not made heavy.
-    press(&mut m, "$mod+Return i");
+    press(&mut m, "$mod+Return i i");
     assert_eq!(symbol_at(&mut m, 40, 1), "═", "{}", screen(&mut m, 80, 24));
 }
 
@@ -413,7 +416,8 @@ fn the_start_hint_greets_until_a_first_mod_key_and_hints_off_silences_it() {
         .unwrap_or_default()
         .to_owned();
     assert!(
-        last.contains("commands") && last.contains(&format!("click {menu} for the menu")),
+        last.contains("types into the pane")
+            && last.contains(&format!("click {menu} for the menu")),
         "{first}"
     );
     crate::support::press(&mut m, "$mod+Return");
@@ -461,12 +465,12 @@ fn the_tour_goes_a_step_at_a_time_as_each_is_done() {
         press(&mut m, keys);
         assert_eq!(m.tour(), Some(next), "{keys}");
     }
-    // Another mode is not COMMAND mode.
+    // Another mode is not INPUT.
     press(&mut m, "$mod+r");
     assert_eq!(m.tour(), Some(4), "RESIZE does not end it");
     press(&mut m, "Escape");
-    assert_eq!(m.tour(), Some(4), "nor going back to TERM");
-    press(&mut m, "$mod+semicolon");
+    assert_eq!(m.tour(), Some(4), "nor going back to COMMAND");
+    press(&mut m, "i");
     assert_eq!(m.tour(), None, "done");
     let done = line(&mut m);
     assert!(done.contains("tour done"), "{done}");
@@ -484,9 +488,9 @@ fn rows_drawn(m: &mut ctm::Manager) -> Option<u16> {
 }
 
 #[test]
-fn a_pane_with_nothing_to_say_keeps_its_last_line_from_a_status_bar() {
-    // A terminal's status is none: the line a bar took was left blank,
-    // the program a line short whenever the pane had the focus.
+fn every_pane_holds_its_status_line_s_row_whether_it_says_anything_or_not() {
+    // A pane's size never hangs on what it says or on the focus: a
+    // terminal is never resized by either.
     let mut quiet = manager();
     ok(quiet.command("open rows"), "a quiet pane");
     let mut saying = manager();
@@ -495,11 +499,13 @@ fn a_pane_with_nothing_to_say_keeps_its_last_line_from_a_status_bar() {
     else {
         panic!("both panes drew");
     };
-    assert_eq!(
-        quiet_rows,
-        saying_rows + 1,
-        "the bar takes a line only when it says something"
-    );
+    assert_eq!(quiet_rows, saying_rows, "the same row held by both");
+    // `statusbars off` gives the row back.
+    let Ok(config) = ctm::Config::parse("statusbars off\n") else {
+        panic!("statusbars off reads");
+    };
+    quiet.set_config(config);
+    assert_eq!(rows_drawn(&mut quiet), Some(quiet_rows + 1));
 }
 
 #[test]

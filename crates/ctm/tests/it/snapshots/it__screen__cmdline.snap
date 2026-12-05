@@ -2,7 +2,7 @@
 source: crates/ctm/tests/it/screen.rs
 expression: terminal.backend()
 ---
-"MENU  1   COMMAND   11 · pane 1                                                 "
+"MENU  1   PROMPT   11 · pane 1                                                  "
 " 1 ────────────────────────────────────────────────────────────────────────────┐"
 "Table 1                                                                        │"
 "                                                                               │"
@@ -21,8 +21,8 @@ expression: terminal.backend()
 "                                                                               │"
 "                                                                               │"
 "                                                                               │"
-" layout tabbed                                                 commands · Alt+w "
-" layout default                                                        commands "
-" layout stacking                                               commands · Alt+s "
-" layout toggle split                                           commands · Alt+e "
-":lay                                                                            "
+" layout tabbed                                                    commands · w │"
+" layout default                                                       commands │"
+" layout stacking                                            commands · Shift+s │"
+" layout toggle split                                              commands · e │"
+":lay                                                                           │"

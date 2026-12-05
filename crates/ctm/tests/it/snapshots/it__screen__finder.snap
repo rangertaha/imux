@@ -25,4 +25,4 @@ expression: terminal.backend()
 "          Rows | Other |                                                       │"
 "                                                                               │"
 "                                                                               │"
-"                                                                               │"
+" CHOOSE                                                                  Table │"

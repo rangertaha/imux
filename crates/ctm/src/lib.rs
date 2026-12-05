@@ -36,6 +36,7 @@ mod arranged;
 mod chrome;
 pub mod component;
 pub mod components;
+mod git;
 pub mod input;
 mod layout;
 pub mod manager;
@@ -56,17 +57,18 @@ pub use crate::chrome::help::{HelpRow, HelpTab};
 pub use crate::chrome::map::{MapNode, MapRow};
 pub use crate::component::{
     Choice, ChooserSource, Component, Components, Group, METRICS, MenuEntry, Outcome, PaneCtx,
-    PaneView, Panes, Pick, STATS, Subject,
+    PaneView, Panes, Pick, STATS, SegmentPane, Subject,
 };
 pub use crate::manager::{Effect, Event, Manager, View};
 pub use crate::state::{PaneState, State, StateError};
 pub use crate::theme::{Glyphs, THEMES, Theme, contrast};
 pub use ctm_core::command::{
-    Command, CommandError, FocusArg, PickerTab, Sibling, TimerArg, TimerSpan, WorkspaceArg,
+    Command, CommandError, FocusArg, PickerTab, ScrollBy, Sibling, TimerArg, TimerSpan,
+    WorkspaceArg,
 };
 pub use ctm_core::config::{
-    BarPosition, COMMAND_MODE, Config, ConfigError, DEFAULT_CONFIG, DEFAULT_MODE, Leader, Map, Rgb,
-    Role,
+    BUILT_IN_CONFIG, BUILT_IN_MODES, BarPosition, Config, ConfigError, DEFAULT_CONFIG,
+    DEFAULT_MODE, INPUT_MODE, Leader, Map, Rgb, Role, Segment, StatusLine, VISUAL_MODE, mode_word,
 };
 pub use ctm_core::keymap::{Act, Bind, Border, Keymaps, ModeMap, Motion};
 pub use ctm_core::keys::{Chord, Key, KeyError, ModKey};

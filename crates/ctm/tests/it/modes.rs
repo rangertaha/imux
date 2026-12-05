@@ -20,8 +20,9 @@ fn a_mode_shows_in_the_border_s_line_its_title_and_the_bar() {
         normal.contains('┐') && !normal.contains("INPUT"),
         "{normal}"
     );
-    assert_eq!(m.chip(), "NORMAL");
-    press(&mut m, "i");
+    assert_eq!(m.chip(), "COMMAND");
+    // INPUT, then the probe's own i: its INPUT mode.
+    press(&mut m, "i i");
     let input = screen(&mut m, 60, 12);
     assert!(input.contains('╗'), "INPUT is a double line: {input}");
     assert!(
@@ -29,15 +30,17 @@ fn a_mode_shows_in_the_border_s_line_its_title_and_the_bar() {
         "its number, and its mode: {input}"
     );
     assert_eq!(m.chip(), "INPUT");
+    // Escape is the pane's in INPUT: its own mode ends.
     press(&mut m, "Escape");
-    assert_eq!(m.chip(), "NORMAL");
     assert!(screen(&mut m, 60, 12).contains('┐'));
+    press(&mut m, "$mod+Escape");
+    assert_eq!(m.chip(), "COMMAND");
 }
 
 #[test]
 fn a_mode_taking_text_takes_the_keys_ctm_would() {
     let mut m = manager();
-    press(&mut m, "$mod+Return i");
+    press(&mut m, "$mod+Return i i");
     // `:`, Space and `?` open ctm's command line, leader and help in
     // NORMAL; in INPUT they are typed.
     press(&mut m, ": ? Space q");
@@ -51,7 +54,7 @@ fn a_mode_taking_text_takes_the_keys_ctm_would() {
 #[test]
 fn a_pane_that_loses_the_focus_goes_back_to_its_default_mode() {
     let mut m = manager();
-    press(&mut m, "$mod+Return i");
+    press(&mut m, "$mod+Return i i");
     let first = focused(&m);
     assert_eq!(
         m.pane_mode(first).map(|(word, ..)| word),
@@ -63,7 +66,7 @@ fn a_pane_that_loses_the_focus_goes_back_to_its_default_mode() {
         Some("NORMAL".into())
     );
     // Back to it: NORMAL, so `x` is an action again, not text.
-    press(&mut m, "$mod+h x");
+    press(&mut m, "$mod+h i x");
     assert_eq!(m.tree().panes().len(), 1);
 }
 
@@ -71,18 +74,23 @@ fn a_pane_that_loses_the_focus_goes_back_to_its_default_mode() {
 fn a_key_no_sequence_names_says_so_in_the_mode() {
     let mut m = manager();
     press(&mut m, "$mod+Return");
-    press(&mut m, "!");
-    assert_eq!(m.message(), Some("!: not a key in NORMAL"));
+    press(&mut m, "i ~");
+    assert_eq!(m.message(), Some("~: not a key in NORMAL"));
 }
 
 #[test]
 fn a_map_line_moves_an_action_to_the_person_s_key() {
     let mut m = manager_with("map probe.normal Q input\n");
     press(&mut m, "$mod+Return");
-    press(&mut m, "i");
-    assert_eq!(m.chip(), "NORMAL", "i is no longer the action's key");
+    press(&mut m, "i i");
+    let word = |m: &ctm::Manager| m.pane_mode(focused(m)).map(|(word, ..)| word);
+    assert_eq!(
+        word(&m).as_deref(),
+        Some("NORMAL"),
+        "i is no longer the action's key"
+    );
     press(&mut m, "Shift+q");
-    assert_eq!(m.chip(), "INPUT");
+    assert_eq!(word(&m).as_deref(), Some("INPUT"));
     assert!(
         m.help()
             .iter()
@@ -103,7 +111,7 @@ fn a_map_line_that_names_no_mode_is_refused() {
 #[test]
 fn keys_pending_past_timeoutlen_show_what_can_follow() {
     let mut m = manager_with("timeoutlen 0\nmap probe.normal !i input\n");
-    press(&mut m, "$mod+Return !");
+    press(&mut m, "$mod+Return i !");
     let shown = screen(&mut m, 80, 20);
     assert!(
         shown.contains("!…") && shown.contains(" i ") && shown.contains("take text"),
@@ -182,7 +190,7 @@ fn a_resize_or_a_pane_past_the_minimum_is_refused() {
 #[test]
 fn a_chooser_searches_as_typed_and_runs_what_a_pick_comes_to() {
     let mut m = manager();
-    press(&mut m, "$mod+Return Ctrl+o");
+    press(&mut m, "$mod+Return i Ctrl+o");
     let shown = screen(&mut m, 80, 20);
     assert!(
         shown.contains("Choose a word") && shown.contains("beta"),

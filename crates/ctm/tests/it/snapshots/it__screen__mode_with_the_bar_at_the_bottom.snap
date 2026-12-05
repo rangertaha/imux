@@ -24,5 +24,5 @@ expression: terminal.backend()
 "                                                                               │"
 "                                                                               │"
 "                                                                               │"
-"                                                                               │"
-"MENU  1   COMMAND › RESIZE   11 · pane 1                                        "
+" RESIZE                                                                  Table │"
+"MENU  1   RESIZE   11 · pane 1                                                  "

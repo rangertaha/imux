@@ -62,6 +62,31 @@ impl Shape {
             }
         }
     }
+
+    /// The same shape with each pane `to` gives in place of the pane, a
+    /// pane `to` gives none for left out, and a container left with no
+    /// part with it: none when no pane is left.
+    #[must_use]
+    pub fn map(&self, to: &mut impl FnMut(PaneId) -> Option<PaneId>) -> Option<Self> {
+        match self {
+            Self::Pane(pane) => to(*pane).map(Self::Pane),
+            Self::Container {
+                layout,
+                parts,
+                locked,
+            } => {
+                let parts: Vec<(f32, Self)> = parts
+                    .iter()
+                    .filter_map(|(share, part)| Some((*share, part.map(to)?)))
+                    .collect();
+                (!parts.is_empty()).then_some(Self::Container {
+                    layout: *layout,
+                    parts,
+                    locked: *locked,
+                })
+            }
+        }
+    }
 }
 
 impl Tree {
@@ -102,6 +127,50 @@ impl Tree {
     pub fn insert_shape_toward(&mut self, shape: &Shape, toward: Direction) -> NodeId {
         let top = self.build(shape);
         self.insert_node_toward(top, toward);
+        if let Some(first) = shape.first() {
+            self.set_focus(first);
+        }
+        top
+    }
+
+    /// Node `id` as a shape: its panes in its splits and tabs, as they
+    /// are. None for a node there is not.
+    #[must_use]
+    pub fn shape_of(&self, id: NodeId) -> Option<Shape> {
+        match &self.node(id)?.kind {
+            Kind::Pane(pane) => Some(Shape::Pane(*pane)),
+            Kind::Container(con) => Some(Shape::Container {
+                layout: con.layout,
+                parts: con
+                    .children
+                    .iter()
+                    .filter_map(|child| Some((self.node(*child)?.weight, self.shape_of(*child)?)))
+                    .collect(),
+                locked: con.locked,
+            }),
+        }
+    }
+
+    /// Builds `shape` and puts it after the focused node among its
+    /// siblings (before it when `before`), on the workspace showing: a
+    /// floating pane's place is after the focused tiled pane, and an
+    /// empty workspace takes it as its root's. Its first pane takes the
+    /// focus; gives its top node.
+    pub fn insert_shape_beside(&mut self, shape: &Shape, before: bool) -> NodeId {
+        let n = self.current;
+        let top = self.build(shape);
+        let beside = self
+            .scope_node()
+            .or_else(|| self.focused_tiled(n).and_then(|pane| self.leaf(pane)));
+        if let Some((parent, index)) = beside.and_then(|node| self.place(node)) {
+            self.attach(parent, if before { index } else { index + 1 }, top);
+        } else {
+            let root = self.ensure_workspace(n);
+            self.attach(root, if before { 0 } else { usize::MAX }, top);
+        }
+        if let Some(ws) = self.ws_mut(n) {
+            ws.scope = None;
+        }
         if let Some(first) = shape.first() {
             self.set_focus(first);
         }

@@ -42,14 +42,12 @@ use crate::term::Spawn;
 
 /// The keys imux adds to ctm's defaults; a config file is read over them.
 const DEFAULTS: &str = "\
-# SCROLL mode in the focused terminal: back through its scrollback. (Not
+# The terminal's scrollback, below VISUAL: q or Escape back up. (Not
 # $mod+[: with $mod as Alt a terminal sends it as ESC [, the start of
 # every escape.)
 bindsym $mod+y pane scroll
 bindsym $mod+Prior pane scroll
 bindsym $mod+slash pane search
-# ctm's plain keys (`?` help) are the terminal's: on $mod too.
-bindsym $mod+question help
 # Detach: the session runs on; `imux attach` comes back to it.
 bindsym $mod+Shift+d host detach
 # The sessions: choose one to switch to, or name a new one.
@@ -63,13 +61,23 @@ bindsym $mod+minus host hide
 bindsym $mod+Shift+f host find
 # The last copy, typed into the focused terminal; or choose one.
 bindsym $mod+Shift+p pane buffers
-# COMMAND mode's own (docs/keys.md): what TERM leaves to the shells
-# (Alt+p, Alt+. are theirs), and / to find as Neovim searches.
+# imux's COMMAND keys (docs/keys.md): p pastes the last copy, / finds
+# as Neovim searches, and i3's Shift+e leaves: the session runs on.
 mode \"command\" {
     bindsym p pane paste
     bindsym slash host find
-    # i3's Shift+e leaves it: here, the session runs on.
     bindsym Shift+e host detach
+}
+# imux's VISUAL keys: Enter into the scrollback, / searching it.
+mode \"visual\" {
+    bindsym Return pane scroll
+    bindsym slash pane search
+}
+# A terminal's own commands: :noh takes the search's marks off, as
+# Neovim's (a search, / in VISUAL, marks every line it matches).
+pane \"terminal\" {
+    command noh pane nohl
+    command nohlsearch pane nohl
 }
 ";
 
@@ -1361,6 +1369,23 @@ fn main() -> ExitCode {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn imux_s_defaults_read_and_give_a_terminal_noh() {
+        let mut config = ctm::Config::default();
+        assert!(config.extend(DEFAULTS).is_ok(), "the defaults read");
+        let commands = config
+            .pane_commands
+            .get(term::NAME)
+            .cloned()
+            .unwrap_or_default();
+        assert!(
+            commands
+                .iter()
+                .any(|(name, command)| name == "noh" && command.to_string() == "pane nohl"),
+            "{commands:?}"
+        );
+    }
 
     #[test]
     fn the_defaults_read() {

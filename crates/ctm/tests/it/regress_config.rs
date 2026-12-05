@@ -20,9 +20,9 @@ fn bound(config: &Config, keys: &str) -> Option<String> {
 // 1. `bindsym Mod1+x` with $mod = Mod1 can never fire.
 #[test]
 fn mod1_binding_fires_when_mod_is_mod1() {
-    let mut m = manager_with("set $mod Mod1\nbindsym Mod1+y mode \"move\"\n");
+    let mut m = manager_with("set $mod Mod1\nbindsym Mod1+y mode \"resize\"\n");
     press(&mut m, "Alt+y");
-    assert_eq!(m.mode(), "move");
+    assert_eq!(m.mode(), "resize");
 }
 
 // 2. An upper-case key name is read as the lower-case key without
@@ -50,12 +50,12 @@ fn upper_case_leader_key_does_not_replace_the_find_group() {
 // ever is (input lowercases it and adds Shift).
 #[test]
 fn non_ascii_upper_case_key_can_fire() {
-    let mut m = manager_with("bindsym $mod+É mode \"move\"\n");
+    let mut m = manager_with("bindsym $mod+É mode \"resize\"\n");
     m.update(Event::Key(KeyEvent::new(
         KeyCode::Char('É'),
         KeyModifiers::ALT,
     )));
-    assert_eq!(m.mode(), "move");
+    assert_eq!(m.mode(), "resize");
 }
 
 // 3. `Shift+1` in a mode (no $mod) can never fire: the terminal sends
@@ -63,12 +63,12 @@ fn non_ascii_upper_case_key_can_fire() {
 #[test]
 fn shift_digit_fires_in_a_mode_without_mod() {
     let mut m = manager_with(
-        "bindsym $mod+z mode \"x\"\nmode \"x\" {\n bindsym Shift+1 mode \"move\"\n}\n",
+        "bindsym $mod+z mode \"x\"\nmode \"x\" {\n bindsym Shift+1 mode \"resize\"\n}\n",
     );
     press(&mut m, "$mod+z");
     assert_eq!(m.mode(), "x");
     press(&mut m, "Shift+1"); // the support sends '!' with SHIFT
-    assert_eq!(m.mode(), "move");
+    assert_eq!(m.mode(), "resize");
 }
 
 // 3b. Bindings that can never fire are accepted.
@@ -186,7 +186,7 @@ fn odd_input_never_panics() {
 // the person's line wins.
 #[test]
 fn mod1_binding_replaces_the_default_mod_binding() {
-    let mut m = manager_with("set $mod Mod1\nbindsym Mod1+z mode \"move\"\n");
+    let mut m = manager_with("set $mod Mod1\nbindsym Mod1+z mode \"resize\"\n");
     press(&mut m, "Alt+z");
-    assert_eq!(m.mode(), "move");
+    assert_eq!(m.mode(), "resize");
 }

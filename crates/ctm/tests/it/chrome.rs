@@ -27,7 +27,7 @@ fn a_session_starts_with_the_picker_and_nothing_open() {
     let mut m = manager();
     m.start();
     assert!(m.overlay_open());
-    assert_eq!(m.chip(), "COMMAND");
+    assert_eq!(m.chip(), "PROMPT");
     let shown = screen(&mut m, 80, 24);
     assert!(
         shown.contains("Picker") && shown.contains("Launch 2") && !shown.contains("Start"),
@@ -266,12 +266,12 @@ fn help_lists_the_keys_of_the_config_the_leader_and_the_component() {
     press(&mut m, "Tab");
     let shown = screen(&mut m, 120, 40);
     assert!(
-        shown.contains("Help · default") && shown.contains("Alt+h") && shown.contains("focus left"),
+        shown.contains("Help · COMMAND") && shown.contains(" j ") && shown.contains("focus left"),
         "{shown}"
     );
     let Some(top) = shown
         .lines()
-        .position(|line| line.contains("Help · default"))
+        .position(|line| line.contains("Help · COMMAND"))
     else {
         panic!("{shown}");
     };
@@ -294,16 +294,16 @@ fn help_lists_the_keys_of_the_config_the_leader_and_the_component() {
         rows.iter()
             .any(|row| row.place == place && row.keys == keys && row.does == does)
     };
-    assert!(has("default", ":", "pane-cmdline"));
+    assert!(has("COMMAND", ":", "cmdline"));
     assert!(has("leader", "Space :", "cmdline"));
     assert!(has("any mode", "Alt+Shift+q", "kill"));
     assert!(has("leader", "Space f o", "picker open"));
     assert!(has("Table · NORMAL", "3", "go to that row"));
-    press(&mut m, "$mod+m");
+    press(&mut m, "v");
     assert!(
         m.help()
             .iter()
-            .any(|row| row.place == "move" && row.keys == "j" && row.does == "move left")
+            .any(|row| row.place == "VISUAL" && row.keys == "y" && row.does == "yank")
     );
 }
 
@@ -598,17 +598,17 @@ fn the_leader_has_the_layouts_and_the_tree_s_modes() {
 }
 
 #[test]
-fn esc_in_normal_goes_up_a_level_and_enter_comes_back_down() {
+fn esc_in_command_goes_up_a_level_and_shift_a_comes_back_down() {
     let mut m = manager();
     press(&mut m, "$mod+Return $mod+Return");
     let pane = m.tree().focused();
     assert!(m.tree().scoped_container().is_none());
     press(&mut m, "Escape");
     assert!(m.tree().scoped_container().is_some(), "up: the container");
-    press(&mut m, "Return");
+    press(&mut m, "Shift+a");
     assert!(m.tree().scoped_container().is_none(), "down: the pane");
     assert_eq!(m.tree().focused(), pane);
-    // A pane's own Esc wins: out of INPUT, not up.
+    // In INPUT, Esc is the pane's: not up.
     press(&mut m, "i Escape");
     assert!(m.tree().scoped_container().is_none());
 }

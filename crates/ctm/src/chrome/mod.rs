@@ -25,6 +25,7 @@ pub(crate) mod menu;
 pub(crate) mod panebox;
 pub(crate) mod picker;
 pub(crate) mod settings;
+pub(crate) mod statusline;
 pub(crate) mod timer;
 pub(crate) mod whichkey;
 
@@ -75,7 +76,7 @@ pub(crate) trait Overlay<A: App> {
 
     /// What the bar's chip says while it is open.
     fn chip(&self) -> &'static str {
-        "COMMAND"
+        "PROMPT"
     }
 
     /// Called when it goes, however it goes.

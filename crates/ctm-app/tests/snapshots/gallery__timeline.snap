@@ -2,7 +2,7 @@
 source: crates/ctm-app/tests/gallery.rs
 expression: drawn(name)
 ---
-MENU  1   NORMAL   11 · pane 1
+MENU  1   COMMAND   11 · pane 1
  1 ────────────────────────────────────────────────────────────────────┐
           ▲                                                            │
 2026-12-01│ ┏━━━━━━━━━━━━━━━━━━━━━━━━┓                                 │
@@ -16,5 +16,5 @@ MENU  1   NORMAL   11 · pane 1
 2026-12-06│                                                            │
 2026-12-07│                                                            │
 2026-12-08│                                                            │
-2026-12-09│                                                            │
-New pane: timeline
+          ▼                                                            │
+New pane: timeline                                                     │

@@ -101,23 +101,39 @@ fn raw_manager() -> (Manager, Rc<RefCell<Seen>>) {
 }
 
 #[test]
-fn every_key_but_mod_s_goes_to_the_pane() {
+fn command_types_nothing_into_it_and_input_hands_it_every_key_but_mod_s() {
     let (mut m, seen) = raw_manager();
-    press(&mut m, "$mod+space Return");
-    // ctm's own plain keys (`:`, Space, `?`, Esc) are the pane's here.
-    press(&mut m, "colon space question Escape ctrl+c Up");
+    press(&mut m, "Return");
+    // COMMAND: a key it does not bind is typed nowhere, and says why.
+    press(&mut m, "q");
+    assert!(seen.borrow().keys.is_empty(), "{:?}", seen.borrow().keys);
+    assert!(
+        m.message()
+            .is_some_and(|said| said.contains("i types into the pane")),
+        "{:?}",
+        m.message()
+    );
+    // INPUT: ctm's own plain keys (`:`, Space, `?`, Esc) are the pane's.
+    press(&mut m, "i colon space question Escape ctrl+c Up");
     assert_eq!(seen.borrow().keys.len(), 6, "{:?}", seen.borrow().keys);
     assert!(!m.overlay_open(), "no command line, leader or help opened");
-    // A `$mod` key is ctm's still: into COMMAND, a split and a pane.
-    press(&mut m, "$mod+space v Return");
+    // A `$mod` key is ctm's still: back to COMMAND, a split and a pane.
+    press(&mut m, "$mod+Escape s Return");
     assert_eq!(m.tree().panes().len(), 2);
+    assert_eq!(seen.borrow().keys.len(), 6);
+    // And from INPUT itself: $mod+j is COMMAND's j.
+    press(&mut m, "i $mod+k");
     assert_eq!(seen.borrow().keys.len(), 6);
 }
 
 #[test]
 fn pasted_text_and_pane_lines_reach_the_pane() {
     let (mut m, seen) = raw_manager();
-    press(&mut m, "$mod+space Return");
+    press(&mut m, "Return");
+    // Pasting is typing: in INPUT only.
+    m.update(Event::Paste("echo no".to_owned()));
+    assert_eq!(seen.borrow().pasted, "");
+    press(&mut m, "i");
     m.update(Event::Paste("echo hi".to_owned()));
     assert_eq!(seen.borrow().pasted, "echo hi");
     let _ = some(m.command("pane scroll").ok(), "pane is a command");
@@ -127,7 +143,7 @@ fn pasted_text_and_pane_lines_reach_the_pane() {
 #[test]
 fn an_ended_pane_is_reaped() {
     let (mut m, seen) = raw_manager();
-    press(&mut m, "$mod+space Return $mod+space Return");
+    press(&mut m, "Return Return");
     assert_eq!(m.tree().panes().len(), 2);
     assert!(!m.reap());
     seen.borrow_mut().ended = true;
@@ -136,15 +152,15 @@ fn an_ended_pane_is_reaped() {
 }
 
 #[test]
-fn the_bar_says_term_the_idle_command_line_is_hidden_and_the_mouse_is_the_pane_s() {
+fn the_bar_says_input_the_idle_command_line_is_hidden_and_the_mouse_is_the_pane_s() {
     use ratatui::crossterm::event::{KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
     let (mut m, seen) = raw_manager();
     // A key clears what opening said: nothing on the command line.
-    press(&mut m, "$mod+space Return a");
+    press(&mut m, "Return i a");
     let drawn = screen(&mut m, 60, 12);
     let bar = drawn.lines().next().unwrap_or_default();
     assert!(
-        bar.contains(" TERM ") && bar.trim_end().ends_with("11 · pane 1"),
+        bar.contains(" INPUT ") && bar.trim_end().ends_with("11 · pane 1"),
         "the mode on the bar, then where the focus is: {drawn}"
     );
     let last = drawn.lines().last().unwrap_or_default();
@@ -173,7 +189,7 @@ fn the_bar_says_term_the_idle_command_line_is_hidden_and_the_mouse_is_the_pane_s
 #[test]
 fn the_host_s_menu_is_in_the_one_menu_beside_the_pane_s() {
     let (mut m, _) = raw_manager();
-    press(&mut m, "$mod+space Return");
+    press(&mut m, "Return");
     let bar = screen(&mut m, 90, 20);
     let first = bar.lines().next().unwrap_or_default();
     assert!(first.starts_with("IMUX "), "the host's name first: {bar}");
@@ -193,4 +209,16 @@ fn the_host_s_menu_is_in_the_one_menu_beside_the_pane_s() {
         shown.contains("PANE") && shown.contains("SESSION"),
         "{shown}"
     );
+}
+
+#[test]
+fn the_keys_menu_shows_command_s_plain_keys_as_running_in_a_terminal_pane() {
+    let (mut m, _) = raw_manager();
+    press(&mut m, "Return");
+    // COMMAND's `?` runs help in a terminal pane too: its program sees
+    // keys only in INPUT.
+    press(&mut m, "$mod+shift+m slash h e l p");
+    let found = screen(&mut m, 120, 40);
+    assert!(found.contains("KEYS › COMMAND › Tools"), "{found}");
+    assert!(!found.contains("(dimmed)"), "{found}");
 }

@@ -2,8 +2,8 @@
 //! into a vt100 screen that the pane draws.
 //!
 //! A thread reads the program's output into the screen and wakes the loop;
-//! the pane draws the screen, hands the program every key but `$mod`'s,
-//! and closes when the program has ended. Its SCROLL mode (`pane scroll`,
+//! the pane draws the screen, hands the program every key but `$mod`'s in INPUT,
+//! and closes when the program has ended. Its SCROLL mode, below VISUAL (`pane scroll`,
 //! or the wheel) is copy mode: a cursor that reads back through what
 //! scrolled off the top, searches it, and copies a selection to the
 //! clipboard and the session's paste buffers.
@@ -20,7 +20,7 @@ use ratatui::buffer::Buffer;
 use ratatui::layout::{Position, Rect};
 use ratatui::style::{Color, Modifier, Style};
 
-use crate::copy::{At, Lines};
+use crate::copy::{At, Lines, Pattern};
 use crate::keys::{self, Modes};
 use crate::shell::{Shell, TermEvent, unescape};
 
@@ -355,6 +355,9 @@ fn write_all(writer: &Writer, bytes: &[u8]) -> std::io::Result<()> {
 pub(crate) struct Terminal {
     /// Its number among the session's terminals: its streams'.
     id: u64,
+    /// How wide its line numbers' gutter was drawn, left of the screen:
+    /// none while they are off.
+    gutter: u16,
     spawn: Spawn,
     shared: Arc<Shared>,
     writer: Writer,
@@ -388,6 +391,33 @@ pub(crate) struct Terminal {
     shell: Arc<Shell>,
 }
 
+/// The last search: what it looks for, which way, and whether its
+/// matches are marked, in copy mode and out (nvim's `hlsearch`): from the
+/// search until `nohl`.
+#[derive(Debug, Clone)]
+struct LastSearch {
+    pattern: Pattern,
+    backward: bool,
+    marked: bool,
+}
+
+impl LastSearch {
+    /// A search for `pattern`, going up when `backward`, its matches
+    /// marked.
+    const fn new(pattern: Pattern, backward: bool) -> Self {
+        Self {
+            pattern,
+            backward,
+            marked: true,
+        }
+    }
+
+    /// What to mark: its pattern, while its matches are marked.
+    fn marks(&self) -> Option<Pattern> {
+        self.marked.then(|| self.pattern.clone())
+    }
+}
+
 /// Copy mode's state.
 #[derive(Debug, Default)]
 struct Copy {
@@ -397,9 +427,8 @@ struct Copy {
     anchor: Option<At>,
     /// The selection takes whole lines.
     lines: bool,
-    /// The last search, and whether it went up.
-    query: String,
-    backward: bool,
+    /// The last search.
+    search: Option<LastSearch>,
     /// A search being typed: its text, and whether it goes up.
     typing: Option<(String, bool)>,
     /// The finder floated the pane to show a line: leaving copy mode
@@ -511,8 +540,44 @@ impl Terminal {
             cwd: std::cell::RefCell::new(None),
             host: std::cell::RefCell::new(None),
             shell: Arc::clone(shell),
+            gutter: 0,
             _scratch: scratch,
         })
+    }
+
+    /// How wide the line numbers' gutter is: room for the most lines a
+    /// screen of `rows` and its scrollback hold, and a space, so it never
+    /// widens (resizing the program) as the scrollback fills.
+    fn gutter_width(&self, rows: u16) -> u16 {
+        let most = self.shell.scrollback.saturating_add(usize::from(rows));
+        u16::try_from(most.to_string().len().max(3) + 1).unwrap_or(u16::MAX)
+    }
+
+    /// Numbers the lines the view shows in `gutter`, as nvim's `number`
+    /// with `relativenumber`: the cursor's line `on` by its number from
+    /// the scrollback's `first` line, every other by how far it is from
+    /// it, for a count (`12k` in copy mode).
+    fn draw_numbers(&self, gutter: Rect, first: isize, on: isize, buf: &mut Buffer) {
+        let top = -self.offset_signed();
+        let wide = usize::from(gutter.width.saturating_sub(1));
+        let faint = Style::default().fg(Color::DarkGray);
+        let here = Style::default()
+            .fg(Color::Yellow)
+            .add_modifier(Modifier::BOLD);
+        for row in 0..gutter.height {
+            let line = top + isize::from(row.cast_signed());
+            let (text, style) = match number(line, on, first, wide) {
+                (text, true) => (text, here),
+                (text, false) => (text, faint),
+            };
+            buf.set_stringn(
+                gutter.x,
+                gutter.y + row,
+                text,
+                usize::from(gutter.width),
+                style,
+            );
+        }
     }
 
     /// Sizes the screen and the program's terminal to `rows` by `cols`.
@@ -577,8 +642,7 @@ impl Terminal {
                     line: isize::from(row.cast_signed()) - self.offset_signed(),
                     col,
                 },
-                query: std::mem::take(&mut self.copy.query),
-                backward: self.copy.backward,
+                search: self.copy.search.take(),
                 ..Copy::default()
             };
         }
@@ -707,19 +771,17 @@ impl Terminal {
     /// Goes to the next match of the last search (the other way when
     /// `reverse`).
     fn search_next(&mut self, reverse: bool, pane: &mut PaneCtx<'_>) {
-        if self.copy.query.is_empty() {
+        let Some(last) = &mut self.copy.search else {
             pane.say("no search yet: / or ?");
             return;
-        }
-        let backward = self.copy.backward != reverse;
-        let found = Lines::new(&mut self.shared.parser()).search(
-            &self.copy.query,
-            self.copy.cursor,
-            backward,
-        );
+        };
+        last.marked = true;
+        let (pattern, backward) = (last.pattern.clone(), last.backward != reverse);
+        let found =
+            Lines::new(&mut self.shared.parser()).search(&pattern, self.copy.cursor, backward);
         match found {
             Some(at) => self.move_to(at),
-            None => pane.say(format!("not found: {}", self.copy.query)),
+            None => pane.say(format!("not found: {}", pattern.text())),
         }
     }
 
@@ -730,9 +792,11 @@ impl Terminal {
             line: last,
             col: u16::MAX,
         };
-        text.clone_into(&mut self.copy.query);
-        self.copy.backward = true;
-        let found = Lines::new(&mut self.shared.parser()).search(text, from, true);
+        let Some(pattern) = Pattern::literal(text) else {
+            return;
+        };
+        self.copy.search = Some(LastSearch::new(pattern.clone(), true));
+        let found = Lines::new(&mut self.shared.parser()).search(&pattern, from, true);
         if let Some(at) = found {
             self.move_to(at);
             // The line in the middle of the view, where there is room.
@@ -751,9 +815,8 @@ impl Terminal {
             ctm::Key::Enter => {
                 let (text, backward) = (std::mem::take(text), *backward);
                 self.copy.typing = None;
-                if !text.is_empty() {
-                    self.copy.query = text;
-                    self.copy.backward = backward;
+                if let Some(pattern) = Pattern::typed(&text) {
+                    self.copy.search = Some(LastSearch::new(pattern, backward));
                 }
                 self.search_next(false, pane);
             }
@@ -780,6 +843,29 @@ impl Terminal {
         }
     }
 
+    /// Marks the lines the view shows from line `top` that hold a match of
+    /// `pattern`: the whole line tinted, each match in yellow, as nvim's
+    /// `hlsearch` marks them.
+    fn paint_matches(&self, pattern: &Pattern, top: isize, area: Rect, buf: &mut Buffer) {
+        let tinted = Style::default().bg(Color::Rgb(58, 52, 18));
+        let found = Style::default().fg(Color::Black).bg(Color::Yellow);
+        let mut parser = self.shared.parser();
+        let mut lines = Lines::new(&mut parser);
+        for row in 0..area.height {
+            let n = top + isize::from(row.cast_signed());
+            let matches = lines.line(n).matches(pattern);
+            if matches.is_empty() {
+                continue;
+            }
+            buf.set_style(Rect::new(area.x, area.y + row, area.width, 1), tinted);
+            for (col, width) in matches {
+                for c in col..col.saturating_add(width).min(area.width) {
+                    buf[(area.x + c, area.y + row)].set_style(found);
+                }
+            }
+        }
+    }
+
     /// Draws copy mode over the screen: the search's matches, the
     /// selection, the search being typed, and the cursor.
     fn render_copy(&mut self, area: Rect, buf: &mut Buffer) {
@@ -787,13 +873,15 @@ impl Terminal {
             return;
         }
         let (top, _) = self.view();
-        let query = self
-            .copy
-            .typing
-            .as_ref()
-            .map_or(self.copy.query.as_str(), |(text, _)| text.as_str())
-            .to_owned();
-        let fold = !query.chars().any(char::is_uppercase);
+        // The search being typed marks its matches as it is typed; else
+        // the last one's, while they are on.
+        let pattern = match &self.copy.typing {
+            Some((text, _)) => Pattern::typed(text),
+            None => self.copy.search.as_ref().and_then(LastSearch::marks),
+        };
+        if let Some(pattern) = &pattern {
+            self.paint_matches(pattern, top, area, buf);
+        }
         let cursor = self.copy.cursor;
         let selection = self.copy.anchor.map(|anchor| {
             if anchor <= cursor {
@@ -802,35 +890,23 @@ impl Terminal {
                 (cursor, anchor)
             }
         });
-        let found = Style::default().fg(Color::Black).bg(Color::Yellow);
         let picked = Style::default().fg(Color::Black).bg(Color::LightBlue);
         let last = area.width - 1;
-        {
-            let mut parser = self.shared.parser();
-            let mut lines = Lines::new(&mut parser);
-            for row in 0..area.height {
-                let n = top + isize::from(row.cast_signed());
-                if !query.is_empty() {
-                    for (col, width) in lines.line(n).matches(&query, fold) {
-                        for c in col..col.saturating_add(width).min(area.width) {
-                            buf[(area.x + c, area.y + row)].set_style(found);
-                        }
-                    }
-                }
-                if let Some((start, end)) = selection
-                    && (start.line..=end.line).contains(&n)
-                {
-                    let (first, to) = if self.copy.lines {
-                        (0, last)
-                    } else {
-                        (
-                            if n == start.line { start.col } else { 0 },
-                            if n == end.line { end.col } else { last },
-                        )
-                    };
-                    for c in first..=to.min(last) {
-                        buf[(area.x + c, area.y + row)].set_style(picked);
-                    }
+        for row in 0..area.height {
+            let n = top + isize::from(row.cast_signed());
+            if let Some((start, end)) = selection
+                && (start.line..=end.line).contains(&n)
+            {
+                let (first, to) = if self.copy.lines {
+                    (0, last)
+                } else {
+                    (
+                        if n == start.line { start.col } else { 0 },
+                        if n == end.line { end.col } else { last },
+                    )
+                };
+                for c in first..=to.min(last) {
+                    buf[(area.x + c, area.y + row)].set_style(picked);
                 }
             }
         }
@@ -1417,6 +1493,18 @@ fn text_of<C: vt100::Callbacks>(parser: &mut vt100::Parser<C>, scrollback: usize
     text
 }
 
+/// Line `line`'s number in a gutter `wide` digits wide, and whether it
+/// is the cursor's line `on`: that one by its number from the
+/// scrollback's `first` line, left in the gutter, as nvim puts it; every
+/// other by how far it is from it, right.
+fn number(line: isize, on: isize, first: isize, wide: usize) -> (String, bool) {
+    if line == on {
+        (format!("{:<wide$} ", line - first + 1), true)
+    } else {
+        (format!("{:>wide$} ", (line - on).unsigned_abs()), false)
+    }
+}
+
 impl Component for Terminal {
     fn title(&self) -> Cow<'_, str> {
         if let Some(name) = &self.spawn.name {
@@ -1434,6 +1522,16 @@ impl Component for Terminal {
     }
 
     fn render(&mut self, area: Rect, buf: &mut Buffer, pane: &PaneView<'_>) {
+        // Line numbers in a gutter on the left, the screen beside it.
+        let gutter = if pane.numbers {
+            self.gutter_width(area.height)
+        } else {
+            0
+        };
+        let gutter = if area.width > gutter + 8 { gutter } else { 0 };
+        self.gutter = gutter;
+        let numbered = Rect::new(area.x, area.y, gutter, area.height);
+        let area = Rect::new(area.x + gutter, area.y, area.width - gutter, area.height);
         // Shown in several views, it is sized by one: elsewhere it is
         // drawn as it is, cropped or padded.
         if pane.sizes {
@@ -1457,6 +1555,11 @@ impl Component for Terminal {
         if self.scrolling {
             drop(parser);
             self.render_copy(area, buf);
+            parser = self.shared.parser();
+        } else if let Some(pattern) = self.copy.search.as_ref().and_then(LastSearch::marks) {
+            // The last search's matches stay marked out of copy mode too.
+            drop(parser);
+            self.paint_matches(&pattern, -self.offset_signed(), area, buf);
             parser = self.shared.parser();
         }
         if self.spawn.hold && self.shared.exited.load(Ordering::Acquire) && area.height > 0 {
@@ -1499,6 +1602,16 @@ impl Component for Terminal {
             if row < area.height && col < area.width {
                 self.cursor = Some(Position::new(area.x + col, area.y + row));
             }
+        }
+        if gutter > 0 {
+            let first = -isize::try_from(kept).unwrap_or(isize::MAX);
+            let on = if self.scrolling {
+                self.copy.cursor.line
+            } else {
+                isize::from(parser.screen().cursor_position().0.cast_signed())
+            };
+            drop(parser);
+            self.draw_numbers(numbered, first, on, buf);
         }
     }
 
@@ -1553,9 +1666,8 @@ impl Component for Terminal {
                         Bind::act("Y", "copy-line", "copy the line"),
                         Bind::act("p", "paste", "paste the last copy, and back"),
                         Bind::act("E", "edit", "the scrollback in $EDITOR"),
-                        Bind::act("q", "exit", "back to the terminal"),
-                        Bind::act("i", "exit", "back to the terminal"),
-                        Bind::act("Escape", "escape", "drop the selection, or back"),
+                        Bind::act("q", "exit", "back up to VISUAL"),
+                        Bind::act("Escape", "escape", "drop the selection, or back up"),
                     ]),
             ],
         }
@@ -1684,10 +1796,12 @@ impl Component for Terminal {
         let _ = self.send(&pasted(text, bracketed));
     }
 
-    fn mouse(&mut self, mouse: ratatui::crossterm::event::MouseEvent) -> bool {
-        if self.scrolling {
+    fn mouse(&mut self, mut mouse: ratatui::crossterm::event::MouseEvent) -> bool {
+        // On the line numbers: ctm's, as the border is.
+        if self.scrolling || mouse.column < self.gutter {
             return false;
         }
+        mouse.column -= self.gutter;
         let bytes = {
             let parser = self.shared.parser();
             let screen = parser.screen();
@@ -1752,8 +1866,12 @@ impl Component for Terminal {
                 "copy mode: read back, search, select and copy".to_owned(),
             ),
             (
-                "search [text]".to_owned(),
-                "copy mode, searching up for text".to_owned(),
+                "search [regex]".to_owned(),
+                "copy mode, searching up (a regex, smart case); matches stay marked".to_owned(),
+            ),
+            (
+                "nohl".to_owned(),
+                "the search's marks off, until the next search".to_owned(),
             ),
             (
                 "paste [n]".to_owned(),
@@ -1785,13 +1903,19 @@ impl Component for Terminal {
         let (word, rest) = line.trim().split_once(' ').unwrap_or((line.trim(), ""));
         match word {
             "scroll" => self.set_scrolling(true, pane),
+            "nohl" | "nohlsearch" => {
+                if let Some(last) = &mut self.copy.search {
+                    last.marked = false;
+                }
+                self.shared.dirty.store(true, Ordering::Relaxed);
+            }
             "search" => {
                 self.set_scrolling(true, pane);
                 if rest.is_empty() {
                     self.copy.typing = Some((String::new(), true));
                 } else {
-                    rest.clone_into(&mut self.copy.query);
-                    self.copy.backward = true;
+                    self.copy.search =
+                        Pattern::typed(rest).map(|pattern| LastSearch::new(pattern, true));
                     self.search_next(false, pane);
                 }
             }
@@ -1864,6 +1988,37 @@ impl Component for Terminal {
 
     fn cursor(&self) -> Option<Position> {
         self.cursor
+    }
+
+    fn position(&self) -> Option<String> {
+        // Its line counted from the scrollback's first, as nvim's from the
+        // file's: copy mode's cursor while reading back, else the
+        // program's; how far down the whole it is.
+        let (first, last, live) = {
+            let mut parser = self.shared.parser();
+            let (row, col) = parser.screen().cursor_position();
+            let lines = Lines::new(&mut parser);
+            (
+                lines.first(),
+                lines.last(),
+                At {
+                    line: isize::from(row.cast_signed()),
+                    col,
+                },
+            )
+        };
+        let at = if self.scrolling {
+            self.copy.cursor
+        } else {
+            live
+        };
+        let number = at.line - first + 1;
+        let total = (last - first + 1).max(1);
+        Some(format!(
+            "{}% {number}:{}",
+            number.clamp(0, total) * 100 / total,
+            at.col + 1
+        ))
     }
 
     fn badge(&self) -> Option<(String, bool)> {
@@ -2022,6 +2177,15 @@ mod tests {
         assert_eq!(parser.screen().scrolled(), before, "in the editor");
         parser.process(b"\x1b[?1049l");
         assert_eq!(parser.screen().scrolled(), before, "back");
+    }
+
+    #[test]
+    fn the_cursor_s_line_has_its_number_the_others_their_distance() {
+        // Two lines of scrollback (first -2), the cursor on the screen's
+        // second row (1): its line is the fourth.
+        assert_eq!(number(1, 1, -2, 4), ("4    ".to_owned(), true));
+        assert_eq!(number(-1, 1, -2, 4), ("   2 ".to_owned(), false));
+        assert_eq!(number(3, 1, -2, 4), ("   2 ".to_owned(), false));
     }
 
     #[test]

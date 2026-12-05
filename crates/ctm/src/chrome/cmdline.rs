@@ -1,7 +1,7 @@
 //! The command line, as nvim has it.
 //!
-//! Idle, it is hidden; a message shows over the tiling's last row
-//! (`render.rs`).
+//! It is on the focused pane's status line (`statusline.rs`), else the
+//! tiling's last row, shown only while in use (`render.rs`).
 //! `:` types a command there, with completions in a menu above it: the
 //! picker's entries by name. With nothing typed they are ordered by what usually
 //! follows the last command, the likeliest first, each with its
@@ -38,6 +38,8 @@ pub(crate) struct CmdLine {
 impl CmdLine {
     /// How many completions the menu shows.
     const ROWS: usize = 12;
+    /// How wide the menu is at least, over a narrow pane.
+    const WIDE: u16 = 60;
 
     /// The line with `typed` typed already, and a space after it.
     pub(crate) fn typed(typed: &str) -> Self {
@@ -213,8 +215,12 @@ impl<A: App> Overlay<A> for CmdLine {
             let typed = self.text.text.trim().to_owned();
             manager.remember_command(&typed);
             let typed = typed.as_str();
-            // The host's own commands first: `set tz UTC` is the host's,
+            // The focused pane's own commands first (`define`, its kind's
+            // `pane` block), then the host's: `set tz UTC` is the host's,
             // whatever of ctm's it might match.
+            if let Some(command) = manager.pane_command(typed) {
+                return Flow::Run(command);
+            }
             if manager.host_takes(typed) {
                 let typed = typed.to_owned();
                 manager.host_command(&typed);
@@ -271,9 +277,17 @@ impl<A: App> Overlay<A> for CmdLine {
             })
             .collect();
         let height = cells(rows.len()).min(screen.line.y.saturating_sub(screen.tiling.y));
-        // Over the tiling's foot, above the input on its last row.
+        // Above the input, the focused pane's status line (else the
+        // tiling's last row): as wide as it, or wide enough to read.
         let y = screen.line.y - height;
-        let menu = Rect::new(screen.tiling.x, y, screen.tiling.width, height);
+        let tiling = screen.tiling;
+        let wide = screen.line.width.max(Self::WIDE.min(tiling.width));
+        let x = screen
+            .line
+            .x
+            .min((tiling.x + tiling.width).saturating_sub(wide))
+            .max(tiling.x);
+        let menu = Rect::new(x, y, wide, height);
         crate::text::clear(buf, menu);
         buf.set_style(menu, theme.on_bar());
         list::draw(&rows, Some(self.on), menu, theme, buf);

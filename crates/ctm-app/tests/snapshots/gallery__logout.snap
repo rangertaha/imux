@@ -2,7 +2,7 @@
 source: crates/ctm-app/tests/gallery.rs
 expression: drawn(name)
 ---
-MENU  1   LOGOUT   11 · pane 1
+MENU  1   COMMAND   11 · pane 1
  1 ────────────────────────────────────────────────────────────────────┐
                                                                        │
              ╭ Log out ─────────────────────────────────╮              │
@@ -17,4 +17,4 @@ MENU  1   LOGOUT   11 · pane 1
              │                    [ Log out ] [ Stay ]  │              │
              ╰──────────────────────────────────────────╯              │
                                                                        │
-New pane: logout
+New pane: logout                                                       │

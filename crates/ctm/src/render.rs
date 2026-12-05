@@ -141,6 +141,12 @@ impl<A: App> Manager<A> {
         // A tab with nothing to show gives way before anything is placed.
         self.settle_tabs();
         self.draw_tiling(screen.tiling, &theme, buf);
+        // The command line is the focused pane's status line when it has
+        // one: `:` types over it, a message shows on it, Esc gives it back.
+        let screen = Screen {
+            line: self.focus_bar.unwrap_or(screen.line),
+            ..screen
+        };
         for (area, target) in bar::draw(self, screen.bar, &theme, buf) {
             self.hits.put(area, target);
         }
@@ -208,6 +214,7 @@ impl<A: App> Manager<A> {
         let themed = theme_key(theme);
         let mut took = Vec::new();
         let mut outlined = self.shows.outline == crate::chrome::frame::Outline::All;
+        self.focus_bar = None;
         for placed in &placement.panes {
             // The tiled panes drawn: the selected node's outline over
             // their faint lines, under the floating panes.
@@ -224,14 +231,10 @@ impl<A: App> Manager<A> {
             if inner.is_empty() {
                 continue;
             }
-            // Its status bar, on its last line, when it shows: what it
-            // says, and the keys likely next.
-            let shows = inner.height > 2 && self.bar_shows(placed.pane, is_focused);
-            let hints = if shows {
-                self.hints_for(placed.pane)
-            } else {
-                Vec::new()
-            };
+            // Its status line, on its last line, when it holds the row:
+            // whole when focused, else faint.
+            let held = inner.height > 2 && self.bar_held(placed.pane);
+            let numbers = self.numbers_shown(placed.pane);
             let Some(pane) = self.panes.get_mut(&placed.pane) else {
                 continue;
             };
@@ -246,9 +249,10 @@ impl<A: App> Manager<A> {
                     .sizing
                     .as_ref()
                     .is_none_or(|sized| sized.contains(&placed.pane)),
+                numbers,
             };
             let rendering = std::time::Instant::now();
-            let body = if shows {
+            let body = if held {
                 Rect::new(inner.x, inner.y, inner.width, inner.height - 1)
             } else {
                 inner
@@ -256,14 +260,12 @@ impl<A: App> Manager<A> {
             let at = KeptKey::at(body, is_focused, &name, &pane.mode, themed);
             let kept = (&mut self.kept, placed.pane);
             self.kept_draws += u64::from(draw_or_keep(&mut *pane.instance, at, &view, kept, buf));
-            let said = shows.then(|| pane.instance.status().unwrap_or_default());
             if recording {
                 took.push((name, rendering.elapsed(), pane.instance.metrics()));
             }
-            if let Some(said) = said {
-                // Its status bar, on its last line: what it says, its keys.
+            if held {
                 let line = Rect::new(inner.x, inner.y + inner.height - 1, inner.width, 1);
-                crate::chrome::frame::draw_status(buf, line, &said, &hints, theme);
+                self.draw_status_line(placed.pane, line, is_focused, theme, buf);
             }
         }
         if !outlined {
@@ -777,6 +779,109 @@ impl<A: App> Manager<A> {
         crate::text::put_line(buf, area.x, area.y, &line, area.width);
     }
 
+    /// Draws pane `id`'s status line on `line`: whole when it has the
+    /// focus (or `statusbars all`), else faint; the focused one's kept for
+    /// the command line to take over.
+    fn draw_status_line(
+        &mut self,
+        id: PaneId,
+        line: Rect,
+        focused: bool,
+        theme: &Theme,
+        buf: &mut Buffer,
+    ) {
+        if self.statusbars.whole(focused) {
+            let parts = self.status_parts(id, focused, theme);
+            crate::chrome::statusline::draw(buf, line, &self.config().statusline, &parts, theme);
+        } else {
+            let said = self.faint_said(id);
+            crate::chrome::statusline::draw_faint(buf, line, &said, theme);
+        }
+        if focused {
+            self.focus_bar = Some(line);
+        }
+    }
+
+    /// What pane `id`'s whole status line shows: each part as the pane
+    /// and its directory give it, the mode when it has the focus, the
+    /// host's own segments the config names.
+    fn status_parts(
+        &mut self,
+        id: PaneId,
+        focused: bool,
+        theme: &Theme,
+    ) -> crate::chrome::statusline::Parts {
+        use crate::config::Segment;
+        let shows = self.config().statusline.clone();
+        let wants =
+            |segment: &Segment| shows.left.contains(segment) || shows.right.contains(segment);
+        let keys = if wants(&Segment::Keys) {
+            self.hints_for(id)
+        } else {
+            Vec::new()
+        };
+        let mode = focused.then(|| {
+            let word = self.chip();
+            let style = crate::chrome::bar::mode_style(self, &word, theme);
+            (word, style)
+        });
+        let Some(pane) = self.panes.get(&id) else {
+            return crate::chrome::statusline::Parts::default();
+        };
+        let instance = &pane.instance;
+        let cwd = if wants(&Segment::Git) || wants(&Segment::Path) {
+            instance.cwd()
+        } else {
+            None
+        };
+        let title = instance.title().into_owned();
+        let own = shows
+            .left
+            .iter()
+            .chain(&shows.right)
+            .filter_map(|segment| match segment {
+                Segment::Own(name) => {
+                    let asked = crate::component::SegmentPane {
+                        id,
+                        title: &title,
+                        component: &pane.component,
+                        cwd: cwd.as_deref(),
+                        focused,
+                    };
+                    self.components
+                        .segment(name, &asked)
+                        .map(|text| (name.clone(), text))
+                }
+                _ => None,
+            })
+            .collect();
+        crate::chrome::statusline::Parts {
+            mode,
+            git: cwd
+                .as_deref()
+                .filter(|_| wants(&Segment::Git))
+                .and_then(crate::git::of),
+            path: cwd.as_deref().map(crate::git::short_path),
+            status: instance.status(),
+            keys,
+            program: Some(title),
+            host: instance.host(),
+            position: instance.position(),
+            own,
+        }
+    }
+
+    /// What a faint status line says: the pane's directory, else its
+    /// title.
+    fn faint_said(&self, id: PaneId) -> String {
+        self.panes.get(&id).map_or_else(String::new, |pane| {
+            pane.instance.cwd().map_or_else(
+                || pane.instance.title().into_owned(),
+                |cwd| crate::git::short_path(&cwd),
+            )
+        })
+    }
+
     /// What the command line says to someone new, until a first `$mod`
     /// key or the menu: the keys to begin with, as they are bound.
     fn start_hint(&self) -> Option<String> {
@@ -784,9 +889,9 @@ impl<A: App> Manager<A> {
             return None;
         }
         let mut said: Vec<String> = Vec::new();
-        let command_mode = crate::command::Command::Mode(crate::config::COMMAND_MODE.to_owned());
-        if let Some(key) = self.key_of(&command_mode) {
-            said.push(format!("{key} commands"));
+        let input = crate::command::Command::Mode(crate::config::INPUT_MODE.to_owned());
+        if let Some(key) = self.key_of(&input) {
+            said.push(format!("{key} types into the pane"));
         }
         if let Some(key) = self.key_of(&crate::command::Command::Help) {
             said.push(format!("{key} help"));

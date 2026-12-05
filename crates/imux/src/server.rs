@@ -179,6 +179,10 @@ impl Components for Parts {
         "IMUX".to_owned()
     }
 
+    fn segment(&self, name: &str, pane: &ctm::SegmentPane<'_>) -> Option<String> {
+        script::segment_text(name, pane)
+    }
+
     fn menu(&self) -> Vec<(String, Vec<ctm::MenuEntry>)> {
         crate::shell::session_menu()
     }
@@ -2348,7 +2352,7 @@ impl Session {
             }
         }
         // In debug mode, where the time went, on the bar each second.
-        if self.metrics.phases.on() && profiled_at.elapsed() >= Duration::from_secs(1) {
+        if self.metrics.phases.shown() && profiled_at.elapsed() >= Duration::from_secs(1) {
             let line = self.metrics.phases.line(profiled_at.elapsed());
             *profiled_at = Instant::now();
             self.profile = Some(line);

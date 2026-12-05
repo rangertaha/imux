@@ -24,7 +24,7 @@ fn a_pane_keeps_its_cells_until_what_it_draws_at_changes() {
     assert!(again.contains(" v0"), "its cells put back: {again}");
     assert!(m.kept_draws() > 0);
     // Its key moves: drawn again.
-    press(&mut m, "b");
+    press(&mut m, "i b $mod+Escape");
     let bumped = screen(&mut m, 80, 24);
     assert!(draws(&bumped) > first && bumped.contains(" v1"), "{bumped}");
     // Another area: drawn again.

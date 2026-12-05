@@ -21,6 +21,7 @@ session's log (`$XDG_RUNTIME_DIR/imux/NAME.log`). See `examples/rune/`.
 | `imux::config(line)`                  | a config line, in i3's grammar (while starting)   |
 | `imux::bind(keys, \|\| ...)`            | binds keys to a function (while starting)         |
 | `imux::define(name, \|args\| ...)`      | a command for the command line: `:name args`      |
+| `imux::segment(name, \|pane\| ...)`     | a status-line segment, named in the config's `statusline`: the text it shows for `pane` (`#{ pane, title, component, cwd, focused }`), `()` for none |
 | `imux::on(event, \|arg\| ...)`          | `attach`, `detach` (clients left), `focus` (title), `pane-open`, `pane-exit` (program) |
 | `imux::on_output(text, \|line, program\| ...)` | a line of any terminal's output holding `text` |
 | `imux::pane(#{ name, title, render, key, every })` | a pane of its own: `:open name`     |
@@ -41,6 +42,8 @@ pub fn main() {
         key: |key| if key == "j" { state.n += 1 },
     });
     imux::define("run", |args| imux::send(`${args}\n`));
+    // Shown where the config's `statusline` names it: `... | venv position`.
+    imux::segment("venv", |pane| if pane.cwd.ends_with("imux") { "py3.12" } else { () });
     imux::on_output("FAILED", |line, program| imux::notify(`${program}: ${line}`));
 }
 ```

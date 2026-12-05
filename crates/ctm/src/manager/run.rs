@@ -74,10 +74,6 @@ impl<A: App> Manager<A> {
                 self.step_tab(*forward);
                 None
             }
-            Command::StatusBar => {
-                self.toggle_bar();
-                None
-            }
             Command::WorkspaceMenu | Command::CloseWorkspace => {
                 self.workspace_command(command);
                 None
@@ -134,6 +130,15 @@ impl<A: App> Manager<A> {
                 self.open(component.as_deref());
             }
             Command::Undo => self.undo(),
+            Command::StatusBar
+            | Command::Numbers(_)
+            | Command::PaneBind(..)
+            | Command::PaneUnbind(_)
+            | Command::PaneDefine(..) => self.pane_setting(command),
+            Command::Yank => self.yank(),
+            Command::Delete => self.delete(),
+            Command::Put(before) => self.put(*before),
+            Command::Scroll(down, by) => self.scroll_focused(*down, *by),
             Command::Restore => self.restore_offered(),
             Command::Label(Some(text)) => self.label(text),
             Command::Stats => self.open_stats(),
@@ -538,8 +543,16 @@ impl<A: App> Manager<A> {
     }
 
     fn enter_mode(&mut self, name: &str) {
-        if name == DEFAULT_MODE {
-            DEFAULT_MODE.clone_into(&mut self.mode);
+        let name = crate::config::mode_name(name);
+        // Out of VISUAL: the pane out of its reading mode too.
+        if name != crate::config::VISUAL_MODE {
+            self.leave_deep();
+        }
+        self.visual_from = None;
+        self.mode_pane = self.tree.focused();
+        if name == DEFAULT_MODE || crate::config::BUILT_IN_MODES.contains(&name) {
+            name.clone_into(&mut self.mode);
+            self.mode_since = std::time::Instant::now();
         } else if self.config.modes.contains_key(name) {
             // The bar and the border say the mode; `?` has its keys.
             name.clone_into(&mut self.mode);

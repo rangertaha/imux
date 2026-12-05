@@ -250,6 +250,16 @@ impl Chord {
         !(symbol_with_shift || digit_symbol_under_mod)
     }
 
+    /// This chord without `$mod`: `$mod+j` is `j`, the key COMMAND binds
+    /// that `$mod` reaches from any mode.
+    #[must_use]
+    pub const fn bare(self) -> Self {
+        Self {
+            modifier: false,
+            ..self
+        }
+    }
+
     /// This chord as one `$mod` was held or prefixed for: a character
     /// over a digit is the digit with Shift.
     #[must_use]

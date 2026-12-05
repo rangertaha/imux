@@ -132,56 +132,72 @@ impl Line {
         }
     }
 
-    /// Where every match of `query` starts in the line, and its width
-    /// in columns; `fold` matches it in any case.
-    pub(crate) fn matches(&self, query: &str, fold: bool) -> Vec<(u16, u16)> {
-        if query.is_empty() {
-            return Vec::new();
-        }
+    /// Where every match of `pattern` starts in the line, and its width
+    /// in columns.
+    pub(crate) fn matches(&self, pattern: &Pattern) -> Vec<(u16, u16)> {
         let (text, starts) = self.text();
-        let at = |byte: usize, len: usize| {
-            let col = Self::col_of(starts, byte);
-            let mut end = Self::col_of(starts, byte + len.saturating_sub(1));
-            // A wide character's right half (the cell after it) is the
-            // match's too.
-            if ctm::text::width(self.cell(usize::from(end))) > 1 {
-                end += 1;
-            }
-            (col, end - col + 1)
-        };
-        if !fold {
-            return text
-                .match_indices(query)
-                .map(|(byte, found)| at(byte, found.len()))
-                .collect();
-        }
-        // Folded a character at a time, each folded byte knowing the
-        // character it came from: a letter folding to more or fewer bytes
-        // moves no match.
-        let (lower, origin) = folded(text);
-        let (query, _) = folded(query);
-        lower
-            .match_indices(query.as_str())
-            .map(|(byte, found)| {
-                let start = origin[byte];
-                let last = origin[byte + found.len() - 1];
-                at(start, last - start + 1)
+        pattern
+            .regex
+            .find_iter(text)
+            .filter(|found| !found.is_empty())
+            .map(|found| {
+                let col = Self::col_of(starts, found.start());
+                let mut end = Self::col_of(starts, found.end() - 1);
+                // A wide character's right half (the cell after it) is the
+                // match's too.
+                if ctm::text::width(self.cell(usize::from(end))) > 1 {
+                    end += 1;
+                }
+                (col, end - col + 1)
             })
             .collect()
     }
 }
 
-/// `text` in lower case, a character at a time, and for each of its
-/// bytes the byte of `text` where the character it came from starts.
-fn folded(text: &str) -> (String, Vec<usize>) {
-    let mut lower = String::with_capacity(text.len());
-    let mut origin = Vec::with_capacity(text.len());
-    for (at, c) in text.char_indices() {
-        let before = lower.len();
-        lower.extend(c.to_lowercase());
-        origin.resize(origin.len() + lower.len() - before, at);
+/// What a search looks for, as nvim's `/`: a regular expression as
+/// typed, smart case (a query with a capital matches only that case); a
+/// query that is no regular expression (`(`) is the text itself.
+#[derive(Debug, Clone)]
+pub(crate) struct Pattern {
+    text: String,
+    regex: regex::Regex,
+}
+
+impl Pattern {
+    /// The pattern a person typed: none when it is empty.
+    pub(crate) fn typed(query: &str) -> Option<Self> {
+        Self::made(query, false)
     }
-    (lower, origin)
+
+    /// `text` itself, found as it is (a line the finder found).
+    pub(crate) fn literal(text: &str) -> Option<Self> {
+        Self::made(text, true)
+    }
+
+    fn made(text: &str, literal: bool) -> Option<Self> {
+        if text.is_empty() {
+            return None;
+        }
+        let fold = !text.chars().any(char::is_uppercase);
+        let build = |source: &str| {
+            regex::RegexBuilder::new(source)
+                .case_insensitive(fold)
+                .size_limit(1 << 20)
+                .build()
+                .ok()
+        };
+        let regex =
+            if literal { None } else { build(text) }.or_else(|| build(&regex::escape(text)))?;
+        Some(Self {
+            text: text.to_owned(),
+            regex,
+        })
+    }
+
+    /// What was typed.
+    pub(crate) fn text(&self) -> &str {
+        &self.text
+    }
 }
 
 /// Reads the lines of `parser`'s screen and scrollback, leaving its view
@@ -275,11 +291,9 @@ impl<'a, C: vt100::Callbacks> Lines<'a, C> {
         text
     }
 
-    /// The next match of `query` after `from` (before it when
-    /// `backward`), wrapping round the ends; smart case: a query with a
-    /// capital matches only that case.
-    pub(crate) fn search(&mut self, query: &str, from: At, backward: bool) -> Option<At> {
-        let fold = !query.chars().any(char::is_uppercase);
+    /// The next match of `pattern` after `from` (before it when
+    /// `backward`), wrapping round the ends.
+    pub(crate) fn search(&mut self, pattern: &Pattern, from: At, backward: bool) -> Option<At> {
         let span = self.last() - self.first() + 1;
         for step in 0..=span {
             let n = if backward {
@@ -288,7 +302,7 @@ impl<'a, C: vt100::Callbacks> Lines<'a, C> {
                 from.line + step
             };
             let n = (n - self.first()).rem_euclid(span) + self.first();
-            let found = self.line(n).matches(query, fold);
+            let found = self.line(n).matches(pattern);
             let col = if backward {
                 found
                     .iter()
@@ -435,23 +449,38 @@ mod tests {
     }
 
     #[test]
-    fn a_folded_match_is_where_it_lies_however_letters_fold() {
-        // İ lowers to two characters (3 bytes from 2), K (Kelvin) to one
-        // byte from 3: the line's length is near the same, its letters
-        // moved; each match is still at its own columns.
-        let line = Line::new(["İ", "K", "a", "b", " ", "A", "B"], false);
-        assert_eq!(line.matches("ab", true), [(2, 2), (5, 2)]);
-        assert_eq!(line.matches("k", true), [(1, 1)]);
-        assert_eq!(line.matches("i̇k", true), [(0, 2)]);
-        assert_eq!(line.matches("ab", false), [(2, 2)]);
+    fn a_search_is_a_regular_expression_smart_case_else_the_text() {
+        let typed = |text: &str| Pattern::typed(text).unwrap_or_else(|| panic!("{text}"));
+        // K (Kelvin) folds to k: each match at its own columns.
+        let line = Line::new(["\u{212a}", "a", "b", " ", "A", "B", "1", "2"], false);
+        assert_eq!(line.matches(&typed("ab")), [(1, 2), (4, 2)]);
+        assert_eq!(line.matches(&typed("k")), [(0, 1)]);
+        assert_eq!(line.matches(&typed("AB")), [(4, 2)], "a capital: its case");
+        assert_eq!(line.matches(&typed("[0-9]+")), [(6, 2)], "a regex");
+        assert_eq!(
+            line.matches(&typed("^")),
+            [],
+            "an empty match marks nothing"
+        );
+        // No regex: the text itself.
+        let line = Line::new(["f", "(", "x"], false);
+        assert_eq!(line.matches(&typed("f(")), [(0, 2)]);
+        // The finder's line is found as it is, `.` and all.
+        let line = Line::new(["a", "b", "c", "."], false);
+        assert_eq!(
+            line.matches(&Pattern::literal(".").unwrap_or_else(|| panic!("."))),
+            [(3, 1)]
+        );
+        assert!(Pattern::typed("").is_none());
     }
 
     #[test]
     fn a_match_ending_in_a_wide_character_takes_both_its_columns() {
         let line = Line::new(["😀", "", "a", "中", "", "b"], false);
-        assert_eq!(line.matches("😀", false), [(0, 2)]);
-        assert_eq!(line.matches("a中", false), [(2, 3)]);
-        assert_eq!(line.matches("b", false), [(5, 1)], "a narrow one, one");
+        let typed = |text: &str| Pattern::typed(text).unwrap_or_else(|| panic!("{text}"));
+        assert_eq!(line.matches(&typed("😀")), [(0, 2)]);
+        assert_eq!(line.matches(&typed("a中")), [(2, 3)]);
+        assert_eq!(line.matches(&typed("b")), [(5, 1)], "a narrow one, one");
     }
 
     #[test]
@@ -459,30 +488,29 @@ mod tests {
         let mut parser = parser(3, 20, "an apple\r\nno fruit\r\nApple pie");
         let mut lines = Lines::new(&mut parser);
         let from = At { line: 0, col: 0 };
+        let typed = |text: &str| Pattern::typed(text).unwrap_or_else(|| panic!("{text}"));
+        let apple = typed("apple");
         assert_eq!(
-            lines.search("apple", from, false),
+            lines.search(&apple, from, false),
             Some(At { line: 0, col: 3 })
         );
         let at = At { line: 0, col: 3 };
         assert_eq!(
-            lines.search("apple", at, false),
+            lines.search(&apple, at, false),
             Some(At { line: 2, col: 0 })
         );
         // Past the end it comes round to the top.
         assert_eq!(
-            lines.search("apple", At { line: 2, col: 0 }, false),
+            lines.search(&apple, At { line: 2, col: 0 }, false),
             Some(at)
         );
-        assert_eq!(
-            lines.search("apple", at, true),
-            Some(At { line: 2, col: 0 })
-        );
+        assert_eq!(lines.search(&apple, at, true), Some(At { line: 2, col: 0 }));
         // A capital matches only its case.
         assert_eq!(
-            lines.search("Apple", from, false),
+            lines.search(&typed("Apple"), from, false),
             Some(At { line: 2, col: 0 })
         );
-        assert_eq!(lines.search("pear", from, false), None);
+        assert_eq!(lines.search(&typed("pear"), from, false), None);
     }
 
     #[test]

@@ -314,13 +314,13 @@ fn the_bar_s_menu_lists_the_binding_modes_and_enters_one() {
     let (x, y) = find(&shown, "MODES");
     click(&mut m, x + 1, y);
     let shown = crate::support::screen(&mut m, 80, 24);
-    // Every mode in one list, each with the key that enters it.
+    // Every mode in one list, each with the key that enters it from
+    // COMMAND; COMMAND with the key back to it.
     for (mode, key) in [
-        // $mod+; here: the tests' config keeps $mod+space for its old use.
-        ("COMMAND", "Alt+;"),
-        ("MOVE", "Alt+m"),
-        ("RESIZE", "Alt+r"),
-        ("TREE", "Alt+t"),
+        ("COMMAND", "Escape"),
+        ("INPUT", "i"),
+        ("VISUAL", "v"),
+        ("RESIZE", "r"),
     ] {
         let line = shown
             .lines()
@@ -328,10 +328,10 @@ fn the_bar_s_menu_lists_the_binding_modes_and_enters_one() {
             .unwrap_or_else(|| panic!("{mode}: {shown}"));
         assert!(line.contains(key), "{mode} {key}: {shown}");
     }
-    // The pane's own modes (a table's: NORMAL, INPUT), never a
-    // container's key block.
-    assert!(shown.contains("● NORMAL"), "{shown}");
+    assert!(shown.contains("● COMMAND"), "the mode on: {shown}");
+    // Never a container's key block, nor a pane's mode taking text.
     assert!(!shown.contains("LAYOUT:"), "{shown}");
+    assert!(!shown.contains("NORMAL"), "{shown}");
     let (x, y) = find(&shown, "RESIZE");
     click(&mut m, x + 1, y);
     assert_eq!(m.mode(), "resize");
@@ -341,7 +341,7 @@ fn the_bar_s_menu_lists_the_binding_modes_and_enters_one() {
     let (x, y) = find(&shown, "MODES");
     click(&mut m, x + 1, y);
     let shown = crate::support::screen(&mut m, 80, 24);
-    assert!(shown.contains("● COMMAND › RESIZE"), "{shown}");
+    assert!(shown.contains("● RESIZE"), "{shown}");
 }
 
 #[test]
@@ -487,31 +487,42 @@ fn the_menu_s_keys_list_every_key_by_mode_and_task() {
         .find(|line| line.contains("Focus left"))
         .unwrap_or_else(|| panic!("focus left: {shown}"));
     assert!(line.contains("j, Left"), "{shown}");
-    // The modes of their own on KEYS; MOVE, RESIZE and TREE, entered
-    // from COMMAND, inside it, and the leader, COMMAND's Space.
+    // Every mode on KEYS, each with the key into it; the leader,
+    // COMMAND's Space, inside COMMAND; VISUAL's register.
     click(&mut m, 1, 0);
     click(&mut m, 1, 0);
     shown = crate::support::screen(&mut m, 100, 40);
     let (x, y) = find(&shown, "KEYS");
     click(&mut m, x + 1, y);
     shown = crate::support::screen(&mut m, 100, 40);
-    assert!(shown.contains("COMMAND"), "{shown}");
-    assert!(shown.contains("TERM (Alt)"), "{shown}");
-    assert!(
-        !shown.contains("RESIZE"),
-        "a sub-mode is COMMAND's: {shown}"
-    );
+    for mode in ["COMMAND", "INPUT", "VISUAL", "RESIZE"] {
+        assert!(shown.contains(mode), "{mode}: {shown}");
+    }
     let (x, y) = find(&shown, "COMMAND");
     click(&mut m, x + 1, y);
     shown = crate::support::screen(&mut m, 100, 40);
-    for sub in ["MOVE mode", "RESIZE mode", "TREE mode", "Leader (Space)"] {
-        assert!(shown.contains(sub), "{sub}: {shown}");
+    assert!(shown.contains("Leader (Space)"), "{shown}");
+    click(&mut m, 1, 0);
+    click(&mut m, 1, 0);
+    shown = crate::support::screen(&mut m, 100, 40);
+    let (x, y) = find(&shown, "KEYS");
+    click(&mut m, x + 1, y);
+    shown = crate::support::screen(&mut m, 100, 40);
+    let (x, y) = find(&shown, "VISUAL");
+    click(&mut m, x + 1, y);
+    shown = crate::support::screen(&mut m, 100, 40);
+    assert!(shown.contains("Enter VISUAL"), "{shown}");
+    let (x, y) = find(&shown, "Panes");
+    click(&mut m, x + 1, y);
+    shown = crate::support::screen(&mut m, 100, 40);
+    for item in ["Yank", "Delete", "Put", "Scroll up half"] {
+        assert!(shown.contains(item), "{item}: {shown}");
     }
 }
 
 #[test]
-fn a_pane_s_other_modes_are_sub_modes_of_its_first_with_the_key_into_each() {
-    // As a terminal's SCROLL is TERM's, entered by `pane scroll`.
+fn a_pane_s_mode_taking_text_is_no_mode_under_visual() {
+    // Only a reading mode (a terminal's SCROLL) is VISUAL's.
     let mut m = crate::support::manager_with("bindsym $mod+y pane input\n");
     press(&mut m, "$mod+Return");
     let _ = crate::support::screen(&mut m, 100, 40);
@@ -520,9 +531,5 @@ fn a_pane_s_other_modes_are_sub_modes_of_its_first_with_the_key_into_each() {
     let (x, y) = find(&shown, "MODES");
     click(&mut m, x + 1, y);
     let shown = crate::support::screen(&mut m, 100, 40);
-    let line = shown
-        .lines()
-        .find(|line| line.contains("NORMAL › INPUT"))
-        .unwrap_or_else(|| panic!("INPUT under NORMAL: {shown}"));
-    assert!(line.contains("Alt+y"), "{shown}");
+    assert!(!shown.contains("VISUAL › INPUT"), "{shown}");
 }

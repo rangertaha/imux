@@ -195,10 +195,14 @@ def keys(*words, pause=0.5):
 
 
 def type_line(text, pause=0.8):
+    """A line typed into the focused terminal: INPUT (i), then back to
+    COMMAND ($mod+Esc)."""
+    keys("i", pause=0.1)
     for char in text:
         sent = r"\;" if char == ";" else char
         subprocess.run([*TMUX, "send-keys", "-t", "shot", "-l", sent], check=True)
     keys("Enter", pause=pause)
+    keys("M-Escape", pause=0.1)
 
 
 def screen():
@@ -240,20 +244,18 @@ def carousel():
     keys("M-Enter", pause=0.8)
     type_line("clear; ls --color=always -R examples | head -24", 0.6)
     keys("M-h", pause=0.4)
-    keys("M-space", pause=0.4)    # COMMAND mode
-    keys("`", pause=1.2)          # the carousel
-    keys("Escape", pause=0.8)
+    keys("`", pause=1.2)          # the carousel, COMMAND's
+
     return "imux · the carousel layout: the pane in front, its neighbours behind"
 
 
 def command():
     workspace()
-    keys("M-space", pause=0.6)
-    keys(":", pause=0.4)
+    keys(":", pause=0.4)          # COMMAND's command line
     for char in "layout ":
         subprocess.run([*TMUX, "send-keys", "-t", "shot", "-l", char], check=True)
     time.sleep(1.0)
-    return "imux · COMMAND mode and the command line"
+    return "imux · COMMAND and the command line"
 
 
 def dag():

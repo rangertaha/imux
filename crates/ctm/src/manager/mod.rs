@@ -8,11 +8,18 @@
 //! A key is read in this order:
 //!
 //! 1. `$mod` is resolved: Alt held, or the prefix chord pressed before.
-//! 2. In a binding mode, the mode's keys, then the default mode's `$mod`
-//!    keys; any other key shows the mode's keys and does nothing.
-//! 3. In the default mode, a bound key runs its command, unless it is a
-//!    plain key and the focused component is taking text.
-//! 4. Every other key goes to the component of the focused pane; with a
+//! 2. A `$mod` key is the mode's own binding of it, else COMMAND's, else
+//!    COMMAND's key without `$mod` (`$mod+j` is `j` from any mode).
+//! 3. In INPUT, every other key goes to the focused pane: a terminal's
+//!    program types it.
+//! 4. In COMMAND (the default mode), a container's own key (the arrows in
+//!    tabs), then a bound key runs its command, unless the focused pane
+//!    takes text or binds a key starting with it itself.
+//! 5. In VISUAL with the pane in a mode not its first (a terminal's
+//!    scrollback), the pane's keys first; then the mode's. In any other
+//!    mode the mode's keys; one not bound says so and does nothing.
+//! 6. Every other key goes to the component of the focused pane, as an
+//!    action of its keymap (a terminal in COMMAND types nothing); with a
 //!    container focused, the pane last focused inside it.
 //!
 //! While an overlay is open (the picker, the command line, the leader's
@@ -24,6 +31,7 @@
 mod layouts;
 mod messages;
 mod predict;
+mod register;
 mod run;
 mod view;
 
@@ -39,7 +47,7 @@ use crate::chrome::{Flow, Overlay, bar};
 use crate::command::{Command, FocusArg};
 use crate::component::{Component, Components, Group, Outcome, PaneCtx, Panes, Pick, STATS};
 use crate::components::stats::Stats;
-use crate::config::{Config, DEFAULT_MODE};
+use crate::config::{Config, DEFAULT_MODE, INPUT_MODE, VISUAL_MODE};
 use crate::input;
 use crate::keymap::{Border, Keymaps, Reader, Step};
 use crate::keys::{Chord, Key, ModKey};
@@ -205,6 +213,9 @@ where
     }
 }
 
+/// A pane's own keys and commands, each with what it runs.
+pub(crate) type PaneOwns = (Vec<(Chord, Command)>, Vec<(String, Command)>);
+
 /// A pane: its component, and what ctm keeps of it.
 pub(crate) struct Pane<A: App = NoApp> {
     /// The name its component is registered under.
@@ -221,6 +232,13 @@ pub(crate) struct Pane<A: App = NoApp> {
     /// Its status bar pinned shown or hidden (`zS`); none: as the
     /// `statusbars` setting says.
     pub(crate) bar: Option<bool>,
+    /// Its line numbers set on or off (`numbers`); none: as the config's
+    /// `numbers` says.
+    pub(crate) numbers: Option<bool>,
+    /// Its own keys, bound while it runs (`bind`): before its kind's.
+    pub(crate) own_keys: Vec<(Chord, Command)>,
+    /// Its own commands, defined while it runs (`define`).
+    pub(crate) own_commands: Vec<(String, Command)>,
     /// Its keymaps, made whole the first time asked and kept: a
     /// component's keys are fixed once it is made, and the config with
     /// the manager.
@@ -248,6 +266,9 @@ impl<A: App> Pane<A> {
             instance,
             mode,
             bar: None,
+            numbers: None,
+            own_keys: Vec::new(),
+            own_commands: Vec::new(),
             made: std::cell::OnceCell::new(),
         }
     }
@@ -358,7 +379,7 @@ struct Undo {
 /// The tile manager.
 pub struct Manager<A: App = NoApp> {
     config: Config,
-    components: Box<dyn Components<A>>,
+    pub(crate) components: Box<dyn Components<A>>,
     tree: Tree,
     pub(crate) panes: BTreeMap<PaneId, Pane<A>>,
     model: Model,
@@ -398,6 +419,9 @@ pub struct Manager<A: App = NoApp> {
     pub(crate) shows: Shows,
     /// When panes show their status bars (`:set statusbars`).
     pub(crate) statusbars: crate::chrome::frame::Bars,
+    /// Where the focused pane's status line was drawn last: the command
+    /// line takes it over (`:` types there, a message shows there).
+    pub(crate) focus_bar: Option<ratatui::layout::Rect>,
     /// The keys likely next, as last worked out, and for what pane, mode
     /// and last key.
     hints: HashMap<PaneId, (HintsKey, Vec<(String, String)>)>,
@@ -430,11 +454,15 @@ pub struct Manager<A: App = NoApp> {
     /// A `$mod` digit path (`$mod+1 1 1`): when the last was pressed and
     /// the node it reached.
     path: Option<(std::time::Instant, crate::tree::NodeId)>,
-    /// Each pane's own binding mode, kept while another has the focus;
-    /// none, the default.
-    pane_modes: HashMap<PaneId, String>,
-    /// The pane the mode that is on is that of.
+    /// The pane the mode that is on was entered on: when the focus leaves
+    /// it, INPUT ends.
     mode_pane: Option<PaneId>,
+    /// The mode VISUAL was entered from by a pane going into a mode not
+    /// its first on its own (the wheel, `pane scroll`): back to it when
+    /// the pane is back in its first. None when VISUAL was entered.
+    visual_from: Option<String>,
+    /// What `yank` or `delete` put in the register, for `put`.
+    pub(crate) register: Option<register::Register>,
     /// What the command line's row says to someone new: the start hint,
     /// the tour's step, or nothing.
     pub(crate) guide: crate::tour::Guide,
@@ -475,6 +503,7 @@ impl<A: App> Manager<A> {
     #[must_use]
     pub fn new(config: Config, components: Box<dyn Components<A>>) -> Self {
         let theme = Theme::of(&config);
+        let statusbars = config.statusbars;
         let mut tree = Tree::new();
         for (n, name) in &config.workspaces {
             tree.name_workspace(*n, name);
@@ -499,7 +528,8 @@ impl<A: App> Manager<A> {
             float_grab: None,
             jumps: Jumps::default(),
             shows: Shows::default(),
-            statusbars: crate::chrome::frame::Bars::default(),
+            statusbars,
+            focus_bar: None,
             hints: HashMap::new(),
             metrics: crate::metrics::Book::default(),
             status: String::new(),
@@ -512,8 +542,9 @@ impl<A: App> Manager<A> {
             items: true,
             pending_since: None,
             path: None,
-            pane_modes: HashMap::new(),
             mode_pane: None,
+            visual_from: None,
+            register: None,
             guide: crate::tour::Guide::Greeting,
             mode_since: std::time::Instant::now(),
             histories: BTreeMap::new(),
@@ -559,8 +590,10 @@ impl<A: App> Manager<A> {
         &self.status
     }
 
-    /// What the bar's chip says: the binding mode that is on, `PREFIX`,
-    /// `COMMAND` while an overlay takes the keys, or `NORMAL`.
+    /// What the bar's chip says: the mode that is on (`COMMAND`, `INPUT`,
+    /// `VISUAL`, a config's own), the focused pane's under it when that
+    /// is not its first (`VISUAL › SCROLL`), `PREFIX`, or what an overlay
+    /// taking the keys says.
     #[must_use]
     pub fn chip(&self) -> String {
         let overlay = self.overlay.as_ref().map(|overlay| overlay.chip());
@@ -568,9 +601,7 @@ impl<A: App> Manager<A> {
             .tree
             .focused()
             .and_then(|id| self.pane_mode(id))
-            // A pane's first mode is the manager's NORMAL, unless it is
-            // named otherwise (a form, always typing: FORM).
-            .filter(|(word, _, default)| !default || word != "NORMAL")
+            .filter(|(_, _, default)| !default)
             .map(|(word, ..)| word);
         bar::chip(&self.mode, self.prefix_pending, overlay, pane.as_deref())
     }
@@ -686,7 +717,7 @@ impl<A: App> Manager<A> {
     pub fn pane_mode(&self, id: PaneId) -> Option<(String, Border, bool)> {
         let pane = self.panes.get(&id)?;
         if self.overlay.as_ref().and_then(|overlay| overlay.pane()) == Some(id) {
-            return Some(("COMMAND".to_owned(), Border::Single, false));
+            return Some(("PROMPT".to_owned(), Border::Single, false));
         }
         let keymaps = pane.keymaps(&self.config);
         let mode = keymaps.mode(&pane.mode)?;
@@ -825,8 +856,7 @@ impl<A: App> crate::layout::Sizes for Manager<A> {
     fn wanted(&self, pane: PaneId) -> Option<u16> {
         let found = self.panes.get(&pane)?;
         let wanted = found.instance.wanted_height()?;
-        let focused = self.tree.focused() == Some(pane);
-        Some(wanted.saturating_add(u16::from(self.bar_shows(pane, focused))))
+        Some(wanted.saturating_add(u16::from(self.bar_held(pane))))
     }
 
     fn caption_width(&self, pane: PaneId) -> u16 {
@@ -965,19 +995,18 @@ impl<A: App> Manager<A> {
         }
     }
 
-    /// The key that runs `command`: its first in the default mode, its
-    /// key in COMMAND mode after the one entering it, or its place under
-    /// the leader.
+    /// The key that runs `command`: its first in COMMAND (the default
+    /// mode), else its key in VISUAL after the one entering it, else its
+    /// place under the leader.
     #[must_use]
     pub fn key_of(&self, command: &Command) -> Option<String> {
         if let Some(chord) = self.config.chords_of(command).first() {
             return Some(self.show_chord(*chord));
         }
-        let command_mode = crate::config::COMMAND_MODE;
         if let (Some(chord), Some(enter)) = (
-            self.config.chords_in(command_mode, command).first(),
+            self.config.chords_in(VISUAL_MODE, command).first(),
             self.config
-                .chords_of(&Command::Mode(command_mode.to_owned()))
+                .chords_of(&Command::Mode(VISUAL_MODE.to_owned()))
                 .first(),
         ) {
             return Some(format!(
@@ -1033,12 +1062,11 @@ impl<A: App> Manager<A> {
         self.hints.clear();
         self.kept.clear();
         DEFAULT_MODE.clone_into(&mut self.mode);
-        // The modes panes were left in may be gone from the new config:
-        // every pane starts again in the default one.
-        self.pane_modes.clear();
+        self.visual_from = None;
         self.mode_pane = self.tree.focused();
         self.prefix_pending = false;
         self.reader.reset();
+        self.statusbars = config.statusbars;
         self.config = config;
     }
 
@@ -1350,16 +1378,15 @@ impl<A: App> Manager<A> {
         self.follow(pane, outcome);
     }
 
-    /// Whether pane `pane` gives its last line to a status bar: the one
-    /// test, for drawing it and for sizing what the pane holds. A bar
-    /// shows when the `statusbars` setting (or `zS`) says so and the
-    /// component has something to say: one whose `status` is none (a
-    /// terminal) has no bar, its program keeping the line.
-    pub(crate) fn bar_shows(&self, pane: PaneId, focused: bool) -> bool {
-        self.panes.get(&pane).is_some_and(|found| {
-            self.statusbars.shows(found.bar, focused)
-                && (found.bar == Some(true) || found.instance.status().is_some())
-        })
+    /// Whether pane `pane` gives its last line to a status line: the one
+    /// test, for drawing it and for sizing what the pane holds. Whether
+    /// it has the focus changes nothing, so the focus moving never
+    /// resizes a program: the focused pane draws its whole line there,
+    /// every other a faint one.
+    pub(crate) fn bar_held(&self, pane: PaneId) -> bool {
+        self.panes
+            .get(&pane)
+            .is_some_and(|found| self.statusbars.holds(found.bar))
     }
 
     /// When panes show their status bars (`:set statusbars`).
@@ -1378,13 +1405,155 @@ impl<A: App> Manager<A> {
         self.shows.hints = shown;
     }
 
+    /// Whether pane `pane` shows line numbers: as set for it, else as the
+    /// config says.
+    pub(crate) fn numbers_shown(&self, pane: PaneId) -> bool {
+        self.panes
+            .get(&pane)
+            .and_then(|found| found.numbers)
+            .unwrap_or(self.config.numbers)
+    }
+
+    /// The command the focused pane's own key `chord` runs: one bound
+    /// while it runs (`bind`), else its kind's (`pane "terminal" {
+    /// bindsym ... }`). A plain key only in COMMAND, with nothing pending
+    /// and the pane taking no text; a `$mod` key from any mode.
+    pub(crate) fn pane_key(&self, chord: Chord) -> Option<Command> {
+        if !chord.modifier
+            && (self.mode != DEFAULT_MODE || !self.reader.is_idle() || self.gives_way(chord))
+        {
+            return None;
+        }
+        let found = self.panes.get(&self.tree.focused()?)?;
+        found
+            .own_keys
+            .iter()
+            .find(|(bound, _)| *bound == chord)
+            .map(|(_, command)| command.clone())
+            .or_else(|| {
+                self.config
+                    .binding(&crate::config::pane_mode(&found.component), &chord)
+                    .cloned()
+            })
+    }
+
+    /// The focused pane's own keys and commands, each with what it runs:
+    /// its own (`bind`, `define`) first, then its kind's not overridden.
+    pub(crate) fn pane_owns(&self) -> PaneOwns {
+        let Some(found) = self.tree.focused().and_then(|pane| self.panes.get(&pane)) else {
+            return (Vec::new(), Vec::new());
+        };
+        let mut keys = found.own_keys.clone();
+        for (chord, command) in self
+            .config
+            .modes
+            .get(&crate::config::pane_mode(&found.component))
+            .into_iter()
+            .flatten()
+        {
+            if !keys.iter().any(|(bound, _)| bound == chord) {
+                keys.push((*chord, command.clone()));
+            }
+        }
+        let mut commands = found.own_commands.clone();
+        for (name, command) in self
+            .config
+            .pane_commands
+            .get(&found.component)
+            .into_iter()
+            .flatten()
+        {
+            if !commands.iter().any(|(known, _)| known == name) {
+                commands.push((name.clone(), command.clone()));
+            }
+        }
+        (keys, commands)
+    }
+
+    /// The command the focused pane's own command `name` runs.
+    pub(crate) fn pane_command(&self, name: &str) -> Option<Command> {
+        self.pane_owns()
+            .1
+            .into_iter()
+            .find(|(known, _)| known == name)
+            .map(|(_, command)| command)
+    }
+
+    /// `bind`, `unbind`, `define`: the focused pane's own keys and
+    /// commands, while it runs.
+    pub(crate) fn pane_own(&mut self, command: &Command) {
+        let Some(found) = self
+            .tree
+            .focused()
+            .and_then(|pane| self.panes.get_mut(&pane))
+        else {
+            self.message = Some("no pane has the focus".to_owned());
+            return;
+        };
+        let said = match command {
+            Command::PaneBind(chord, run) => {
+                found.own_keys.retain(|(bound, _)| bound != chord);
+                found.own_keys.push((*chord, (**run).clone()));
+                format!("{chord} runs {run} in this pane")
+            }
+            Command::PaneUnbind(chord) => {
+                let before = found.own_keys.len();
+                found.own_keys.retain(|(bound, _)| bound != chord);
+                if found.own_keys.len() == before {
+                    format!("{chord} is no key of this pane's own")
+                } else {
+                    format!("{chord} let go")
+                }
+            }
+            Command::PaneDefine(name, run) => {
+                found.own_commands.retain(|(known, _)| known != name);
+                found.own_commands.push((name.clone(), (**run).clone()));
+                format!(":{name} runs {run} in this pane")
+            }
+            _ => return,
+        };
+        self.message = Some(said);
+    }
+
+    /// What the focused pane shows and has of its own: its status line
+    /// pinned (`statusbar`), its line numbers (`numbers`), its own keys
+    /// and commands (`bind`, `unbind`, `define`).
+    pub(crate) fn pane_setting(&mut self, command: &crate::command::Command) {
+        match command {
+            crate::command::Command::StatusBar => self.toggle_bar(),
+            crate::command::Command::Numbers(on) => self.set_numbers(*on),
+            _ => self.pane_own(command),
+        }
+    }
+
+    /// `numbers [on|off]`: the focused pane's line numbers as said, else
+    /// the other way from how they show.
+    pub(crate) fn set_numbers(&mut self, on: Option<bool>) {
+        let Some(pane) = self.tree.focused() else {
+            return;
+        };
+        let on = on.unwrap_or(!self.numbers_shown(pane));
+        if let Some(found) = self.panes.get_mut(&pane) {
+            found.numbers = Some(on);
+            self.kept.remove(&pane);
+            self.message = Some(
+                if on {
+                    "line numbers on"
+                } else {
+                    "line numbers off"
+                }
+                .to_owned(),
+            );
+        }
+    }
+
     /// `zS`: pins the focused pane's status bar the other way from how
     /// it shows now.
     pub(crate) fn toggle_bar(&mut self) {
         let Some(pane) = self.tree.focused() else {
             return;
         };
-        let shown = self.bar_shows(pane, true);
+        let shown = self.bar_held(pane);
         if let Some(found) = self.panes.get_mut(&pane) {
             found.bar = Some(!shown);
             self.message = Some(
@@ -1549,7 +1718,7 @@ impl<A: App> Manager<A> {
             // but the `$mod` key that leaves.
             let leaves = !overlay.locks()
                 && chord.modifier
-                && self.config.binding(DEFAULT_MODE, &chord) == Some(&Command::Exit);
+                && self.config.mode_binding(DEFAULT_MODE, &chord) == Some(&Command::Exit);
             let flow = if leaves {
                 Flow::Run(Command::Exit)
             } else {
@@ -1562,26 +1731,51 @@ impl<A: App> Manager<A> {
                 return;
             }
         }
-        // A pane that takes every key (a terminal) has each but `$mod`'s.
-        if self.mode == DEFAULT_MODE && !chord.modifier && self.focused_takes_raw() {
+        // The focused pane's own keys (`bind`, its kind's `pane` block):
+        // a `$mod` key from any mode, a plain one in COMMAND, as COMMAND's.
+        if let Some(command) = self.pane_key(chord) {
+            self.reader.reset();
+            self.path = None;
+            self.run(&command);
+            self.model.pressed(&chord.to_string());
+            self.settle_mode(true);
+            self.after();
+            return;
+        }
+        // A pane that takes every key (a terminal) has each but `$mod`'s
+        // in INPUT, and in its own reading mode while it does (a search
+        // typed in its scrollback).
+        if !chord.modifier
+            && self.focused_takes_raw()
+            && (self.mode == INPUT_MODE || self.focused_deep())
+        {
             self.reader.reset();
             self.hand_raw(chord);
             return;
         }
-        // A key of the mode's own (TREE's `l`) takes the mode along when
-        // it moves the focus; a `$mod` key leaves it with its pane.
-        let own = self.mode != DEFAULT_MODE
-            && (self.config.binding(&self.mode, &chord).is_some()
-                || (self.mode == crate::config::COMMAND_MODE
-                    && self.config.mode_binding(&self.mode, &chord).is_some()));
+        // A key of the mode's own (VISUAL's `l`) keeps the mode as it
+        // moves the focus; so does any key but in INPUT, which ends with
+        // the focus leaving its pane.
+        let own = self.mode != INPUT_MODE || self.config.binding(&self.mode, &chord).is_some();
         let handled = if self.mode == DEFAULT_MODE {
             self.key_in_default(chord)
         } else {
             self.mode_since = std::time::Instant::now();
-            self.key_in_mode(chord)
+            // INPUT's keys are the pane's; in VISUAL, its reading mode's.
+            let pane_s = !chord.modifier
+                && (self.mode == INPUT_MODE
+                    || (self.focused_deep()
+                        && (!self.reader.is_idle() || self.focused_binds_first(chord))));
+            if pane_s {
+                self.hand_to_component(chord)
+            } else {
+                self.key_in_mode(chord)
+            }
         };
         if handled {
-            let pressed = if self.mode == DEFAULT_MODE {
+            // COMMAND's keys and the pane's typing as they are; another
+            // mode's after its name.
+            let pressed = if self.mode == DEFAULT_MODE || self.mode == INPUT_MODE {
                 chord.to_string()
             } else {
                 format!("{} {chord}", self.mode)
@@ -1639,31 +1833,70 @@ impl<A: App> Manager<A> {
         (true, std::mem::take(&mut self.effects))
     }
 
-    /// Keeps the mode with its pane: when the focus has moved to another
-    /// pane, the mode that was on stays with the one left and the one
-    /// come to has its own back, unless `carry`, when the mode goes along.
+    /// Keeps the mode with the focus: a pane in a mode not its first is
+    /// in VISUAL (and back where it was from when the pane went there on
+    /// its own), and INPUT ends when the focus moves to another pane,
+    /// unless `carry`: a pane the focus comes to starts in COMMAND.
     pub(crate) fn settle_mode(&mut self, carry: bool) {
+        self.settle_visual();
         let now = self.tree.focused();
         if now == self.mode_pane {
             return;
         }
-        let left = std::mem::replace(&mut self.mode_pane, now);
-        if carry {
+        self.mode_pane = now;
+        if !carry && self.mode == INPUT_MODE {
+            DEFAULT_MODE.clone_into(&mut self.mode);
+            self.mode_since = std::time::Instant::now();
+        }
+    }
+
+    /// A pane in a mode not its first, nor one taking text (a terminal's
+    /// scrollback), is in VISUAL: entered when it went there on its own,
+    /// and left for where it was from when it is back in its first.
+    fn settle_visual(&mut self) {
+        let deep = self.focused_deep();
+        if deep && self.mode != VISUAL_MODE {
+            self.visual_from = Some(std::mem::replace(&mut self.mode, VISUAL_MODE.to_owned()));
+            self.mode_since = std::time::Instant::now();
+        } else if !deep
+            && self.mode == VISUAL_MODE
+            && let Some(from) = self.visual_from.take()
+        {
+            self.mode = from;
+            self.mode_since = std::time::Instant::now();
+        }
+    }
+
+    /// Whether the focused pane is in a mode not its first that takes no
+    /// text: its own reading mode, below VISUAL (a terminal's SCROLL).
+    pub(crate) fn focused_deep(&self) -> bool {
+        let Some(pane) = self.tree.focused().and_then(|id| self.panes.get(&id)) else {
+            return false;
+        };
+        let keymaps = pane.keymaps(&self.config);
+        keymaps
+            .default_mode()
+            .is_some_and(|first| first != pane.mode)
+            && keymaps.mode(&pane.mode).is_some_and(|mode| !mode.text)
+    }
+
+    /// Puts the focused pane back in its first mode, its component told
+    /// as when the focus leaves it: VISUAL ended under its reading mode.
+    pub(crate) fn leave_deep(&mut self) {
+        if !self.focused_deep() {
             return;
         }
-        if let Some(left) = left.filter(|left| self.panes.contains_key(left)) {
-            if self.mode == DEFAULT_MODE {
-                self.pane_modes.remove(&left);
-            } else {
-                self.pane_modes.insert(left, self.mode.clone());
-            }
+        if let Some(pane) = self.tree.focused().and_then(|id| self.panes.get_mut(&id)) {
+            let first = pane
+                .instance
+                .keymaps()
+                .default_mode()
+                .unwrap_or_default()
+                .to_owned();
+            pane.mode = first;
+            pane.instance.focus_lost();
         }
-        self.pane_modes
-            .retain(|pane, _| self.panes.contains_key(pane));
-        self.mode = now
-            .and_then(|pane| self.pane_modes.remove(&pane))
-            .unwrap_or_else(|| DEFAULT_MODE.to_owned());
-        self.mode_since = std::time::Instant::now();
+        self.reader.reset();
     }
 
     /// Does what an overlay asked for after a key.
@@ -1741,15 +1974,20 @@ impl<A: App> Manager<A> {
     }
 
     fn key_in_default(&mut self, chord: Chord) -> bool {
-        let bound = self.config.binding(DEFAULT_MODE, &chord).cloned();
+        // A container's own keys (arrows in tabs) before COMMAND's, while
+        // the pane is in its first mode with nothing pending.
+        if !chord.modifier
+            && let Some(command) = self.container_key(chord)
+        {
+            self.run(&command);
+            return true;
+        }
+        let bound = self.config.mode_binding(DEFAULT_MODE, &chord).cloned();
         match bound {
             // ctm's own plain keys (`:`, Space, `?`) give way while the
             // pane takes text or reads a sequence; `$mod` keys never do.
             Some(command)
-                if chord.modifier
-                    || (!self.focused_takes_text()
-                        && self.reader.is_idle()
-                        && !self.focused_binds_first(chord)) =>
+                if chord.modifier || (self.reader.is_idle() && !self.gives_way(chord)) =>
             {
                 self.reader.reset();
                 if chord.modifier && self.path_digit(&command) {
@@ -1775,20 +2013,16 @@ impl<A: App> Manager<A> {
                 true
             }
             // Esc in a pane's NORMAL with nothing pending, where the pane
-            // has no Esc of its own: up one level, as `$mod+a`.
+            // has no Esc of its own: up one level, as `$mod+a`. (Not in a
+            // terminal: COMMAND is where Esc comes back to.)
             None if chord.key == Key::Esc
                 && !chord.ctrl
                 && !chord.alt
                 && self.reader.is_idle()
+                && !self.focused_takes_raw()
                 && self.focused_leaves_on_esc() =>
             {
                 self.run(&Command::Focus(FocusArg::Parent));
-                true
-            }
-            // A container's own keys (arrows in tabs), while the pane is
-            // in its first mode with nothing pending.
-            None if let Some(command) = self.container_key(chord) => {
-                self.run(&command);
                 true
             }
             _ => self.hand_to_component(chord),
@@ -1834,8 +2068,9 @@ impl<A: App> Manager<A> {
             // Something happened: the key did nothing here. `?` has the keys.
             None => {
                 self.message = Some(format!(
-                    "{chord} is no key in {} · ? shows them",
-                    self.mode.to_uppercase()
+                    "{} is no key in {} · ? shows them",
+                    self.show_chord(chord),
+                    crate::config::mode_word(&self.mode)
                 ));
             }
         }
@@ -1870,9 +2105,18 @@ impl<A: App> Manager<A> {
         self.follow(id, outcome);
     }
 
-    /// Hands pasted `text` to the focused pane, when it takes raw keys.
+    /// Hands pasted `text` to the focused pane, when it takes raw keys
+    /// and is in INPUT: pasting is typing.
     fn paste(&mut self, text: &str) {
         if self.overlay.is_some() || !self.focused_takes_raw() {
+            return;
+        }
+        if self.mode != INPUT_MODE {
+            self.message = Some(format!(
+                "Not pasted: {} types into the pane, then paste",
+                self.key_of(&Command::Mode(INPUT_MODE.to_owned()))
+                    .unwrap_or_else(|| ":mode input".to_owned())
+            ));
             return;
         }
         if let Some(pane) = self.tree.focused().and_then(|id| self.panes.get_mut(&id)) {
@@ -1923,23 +2167,30 @@ impl<A: App> Manager<A> {
         true
     }
 
-    /// Whether the focused pane is in a mode that takes text.
-    /// Whether the focused pane, in a mode not its first, binds a
-    /// sequence starting with `chord`: ctm's own plain keys (`?`, Space)
-    /// give way to it there (a copy mode's search, its selection).
+    /// Whether the focused pane, in the mode it is in, binds a sequence
+    /// starting with `chord`: in VISUAL its reading mode's keys come
+    /// before VISUAL's (a scrollback's `j`, its search).
     fn focused_binds_first(&self, chord: Chord) -> bool {
         let Some(pane) = self.tree.focused().and_then(|id| self.panes.get(&id)) else {
             return false;
         };
         let keymaps = pane.keymaps(&self.config);
-        if keymaps.default_mode() == Some(pane.mode.as_str()) {
-            return false;
-        }
         keymaps.mode(&pane.mode).is_some_and(|mode| {
             mode.binds
                 .iter()
                 .any(|bind| bind.keys.first() == Some(&chord))
         })
+    }
+
+    /// Whether `chord`, bound in COMMAND, gives way to the focused pane:
+    /// a plain key while the pane takes text (a field); a `$mod` key
+    /// never does. COMMAND's keys are ctm's: a pane's own (a list's `j`,
+    /// a terminal's typing) are its in INPUT, and in COMMAND only those
+    /// COMMAND leaves free (a terminal's `gt`). The one test: keys are
+    /// handed out by it, and the KEYS menu shows by it what runs where
+    /// the focus is.
+    pub(crate) fn gives_way(&self, chord: Chord) -> bool {
+        !chord.modifier && self.focused_takes_text()
     }
 
     fn focused_takes_text(&self) -> bool {
@@ -2039,6 +2290,11 @@ impl<A: App> Manager<A> {
     }
 
     fn scroll(&mut self, id: PaneId, down: bool) {
+        self.scroll_lines(id, down, Self::WHEEL_LINES);
+    }
+
+    /// Hands pane `id`'s component a scroll of `lines`, as the wheel does.
+    fn scroll_lines(&mut self, id: PaneId, down: bool, lines: usize) {
         let name = self.pane_name(id);
         let Some(pane) = self.panes.get_mut(&id) else {
             return;
@@ -2050,7 +2306,7 @@ impl<A: App> Manager<A> {
             message: &mut self.message,
             mode: &mut pane.mode,
         };
-        let outcome = pane.instance.scroll(down, Self::WHEEL_LINES, &mut ctx);
+        let outcome = pane.instance.scroll(down, lines, &mut ctx);
         if matches!(outcome, Outcome::Ignored) {
             return;
         }
@@ -2087,8 +2343,15 @@ impl<A: App> Manager<A> {
             return true;
         };
         let keymaps = pane.keymaps(&self.config);
+        // A terminal in COMMAND: its program sees keys in INPUT only.
+        let untyped = pane.instance.raw_keys() && self.mode == DEFAULT_MODE;
         let Some(mode) = keymaps.mode(&pane.mode) else {
             // A pane that takes no keys.
+            if untyped {
+                self.message = Some(format!(
+                    "{chord}: no key in COMMAND · i types into the pane"
+                ));
+            }
             return true;
         };
         let step = self.reader.feed(mode, chord);
@@ -2101,7 +2364,11 @@ impl<A: App> Manager<A> {
         let act = match step {
             Step::Pending | Step::Cancelled => return true,
             Step::Unbound(keys) => {
-                self.message = Some(format!("{keys}: not a key in {}", mode.word));
+                self.message = Some(if untyped {
+                    format!("{keys}: no key in COMMAND · i types into the pane")
+                } else {
+                    format!("{keys}: not a key in {}", mode.word)
+                });
                 return true;
             }
             Step::Act(act) => act,

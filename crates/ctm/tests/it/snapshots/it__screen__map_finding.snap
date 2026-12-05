@@ -2,7 +2,7 @@
 source: crates/ctm/tests/it/screen.rs
 expression: terminal.backend()
 ---
-"MENU  1  2:mail   COMMAND   11 · pane 1                                         "
+"MENU  1  2:mail   PROMPT   11 · pane 1                                          "
 " 1 ────────────────────────────────────┐ 1 ───────────────────────────────── 2 ┐"
 "Table 1                                │Table 2                                │"
 "  ┌ Map · every workspace ───────────────────────────────────────────────────┐ │"
@@ -14,7 +14,7 @@ expression: terminal.backend()
 "  │ Table 4                                       pane · table · workspace 2 │ │"
 "  │                                                                          │ │"
 "  └──────────────────────────────────────────────────────────────────────────┘ │"
-"                                       │                                       │"
+"                                       │ Table                                 │"
 "                                       │ 2 ────────────────────────────────────┐"
 "                                       │Table 3                                │"
 "                                       │                                       │"
@@ -25,4 +25,4 @@ expression: terminal.backend()
 "                                       │                                       │"
 "                                       │                                       │"
 "                                       │                                       │"
-"                                       │                                       │"
+" PROMPT                          Table │ Table                                 │"

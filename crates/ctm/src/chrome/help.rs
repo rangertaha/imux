@@ -2,7 +2,7 @@
 //! are, so it is never out of date.
 //!
 //! Tabs: This pane (the focused component's keys, its current mode
-//! first), Motions, Tree (`$mod`, MOVE, RESIZE), Leader, Commands, All.
+//! first), Motions, Tree (`$mod`, VISUAL, RESIZE), Leader, Commands, All.
 //! Typing finds across every tab; Enter on a command runs it, on a key
 //! says where it is bound; Esc closes.
 
@@ -131,17 +131,20 @@ pub(crate) fn rows<A: App>(manager: &Manager<A>, mode: &str) -> Vec<HelpRow> {
             }
         }
     };
-    bound(mode, mode, false);
+    // The mode on first, by its word (COMMAND, VISUAL); the `$mod` keys,
+    // COMMAND's from any mode; then every other mode's.
+    let word = crate::config::mode_word;
+    bound(&word(mode), mode, false);
     if mode != DEFAULT_MODE {
-        bound(mode, mode, true);
+        bound(&word(mode), mode, true);
     }
     bound("any mode", DEFAULT_MODE, true);
     for other in config
         .modes
         .keys()
-        .filter(|name| *name != DEFAULT_MODE && *name != mode)
+        .filter(|name| name.as_str() != mode && !name.contains(':'))
     {
-        bound(other, other, false);
+        bound(&word(other), other, false);
     }
     leader(&config.leader, "Space", &mut out);
     for text in super::picker::CATALOG {
@@ -317,7 +320,11 @@ impl<A: App> Overlay<A> for Help {
                 }
             })
             .collect();
-        let title = format!("Help · {} — {}", self.mode, tabs.join(" "));
+        let title = format!(
+            "Help · {} — {}",
+            crate::config::mode_word(&self.mode),
+            tabs.join(" ")
+        );
         let inner = list::frame(&title, area, theme, buf);
         let cursor = list::input(
             "find: ",
@@ -338,6 +345,6 @@ impl<A: App> Overlay<A> for Help {
     }
 
     fn chip(&self) -> &'static str {
-        "NORMAL"
+        "HELP"
     }
 }

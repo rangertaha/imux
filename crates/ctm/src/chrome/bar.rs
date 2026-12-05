@@ -1,6 +1,6 @@
 //! The bar: the workspace menu's name (`MENU`) at its left end, then the
 //! workspaces and the mode, and the host's status and the time at its
-//! right end. There is no status line.
+//! right end. Each pane's own status line is `statusline.rs`.
 
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
@@ -8,7 +8,6 @@ use ratatui::style::Modifier;
 use ratatui::text::{Line, Span};
 
 use crate::app::App;
-use crate::config::DEFAULT_MODE;
 use crate::manager::{Manager, Target};
 use crate::text::{cells, width};
 use crate::theme::Theme;
@@ -113,22 +112,28 @@ fn whereabouts<A: App>(manager: &Manager<A>) -> Option<String> {
     })
 }
 
-/// The mode's chip: the focused pane's mode as the bar names it (a
-/// terminal's first, where it takes every key, TERM), or the binding
-/// mode or overlay on, in its colour.
+/// The mode's chip ([`Manager::chip`]), in its colour: COMMAND as the
+/// focus is, INPUT, the prefix and an overlay as the indicator, any other
+/// in its own (`--colour`) or the modes' colour.
 fn mode_chip<A: App>(manager: &Manager<A>, theme: &Theme) -> Span<'static> {
-    let chip = manager.chip();
-    let word = if chip == "NORMAL" && manager.focused_takes_raw() {
-        "TERM".to_owned()
-    } else {
-        chip
-    };
-    let style = match word.as_str() {
-        "NORMAL" | "TERM" => Theme::chip(theme.focused),
-        "COMMAND" | "PREFIX" => Theme::chip(theme.indicator),
-        _ => Theme::chip(manager.mode_colour().unwrap_or(theme.mode)),
-    };
+    let word = manager.chip();
+    let style = mode_style(manager, &word, theme);
     Span::styled(format!(" {word} "), style)
+}
+
+/// The chip's style for the mode's `word`, on the bar and on a pane's
+/// status line alike: COMMAND in the accent, typing modes in the
+/// indicator, the rest in their own colour.
+pub(crate) fn mode_style<A: App>(
+    manager: &Manager<A>,
+    word: &str,
+    theme: &Theme,
+) -> ratatui::style::Style {
+    match word {
+        "COMMAND" => Theme::chip(theme.focused),
+        "INPUT" | "PREFIX" | "PROMPT" => Theme::chip(theme.indicator),
+        _ => Theme::chip(manager.mode_colour().unwrap_or(theme.mode)),
+    }
 }
 
 /// A workspace's chip: its number and name, and a dot when a pane on
@@ -146,9 +151,11 @@ fn chip_name<A: App>(manager: &Manager<A>, n: u16, name: &str) -> String {
     }
 }
 
-/// What the bar's chip says: the binding mode that is on, `PREFIX` while
-/// the prefix waits for its key, what the open overlay says, the focused
-/// pane's mode when it is not its default (`VISUAL`), or `NORMAL`.
+/// What the bar's chip says: `PREFIX` while the prefix waits for its
+/// key, what the open overlay says, else the mode that is on (`COMMAND`,
+/// `INPUT`, `VISUAL`, a config's own); the focused pane's mode when that
+/// is not the pane's first (a field's `INPUT`), under VISUAL for its
+/// reading mode: `VISUAL › SCROLL`.
 pub(crate) fn chip(
     mode: &str,
     prefix_pending: bool,
@@ -158,12 +165,15 @@ pub(crate) fn chip(
     if prefix_pending {
         return "PREFIX".to_owned();
     }
-    // COMMAND itself; a binding mode is under it: `COMMAND › RESIZE`.
-    if mode == crate::config::COMMAND_MODE {
-        return "COMMAND".to_owned();
+    if let Some(overlay) = overlay {
+        return overlay.to_owned();
     }
-    if mode != DEFAULT_MODE {
-        return format!("COMMAND › {}", mode.to_uppercase());
+    let word = crate::config::mode_word(mode);
+    match pane {
+        // A pane's reading mode, below VISUAL.
+        Some(pane) if mode == crate::config::VISUAL_MODE => format!("{word} › {pane}"),
+        // A pane in a mode of its own (a field taking text) says that.
+        Some(pane) => pane.to_owned(),
+        None => word,
     }
-    overlay.or(pane).unwrap_or("NORMAL").to_owned()
 }

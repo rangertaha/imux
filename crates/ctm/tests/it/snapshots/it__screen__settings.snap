@@ -2,7 +2,7 @@
 source: crates/ctm/tests/it/screen.rs
 expression: terminal.backend()
 ---
-"MENU  1   COMMAND   1                                                           "
+"MENU  1   PROMPT   1                                                            "
 " 1 ────────────────────────────────────┐ 2 ────────────────────────────────────┐"
 "Table 1                                │Table 2                                │"
 "                    ┌ Settings · [Node]  Colours · containe┐                   │"
@@ -25,4 +25,4 @@ expression: terminal.backend()
 "                    │                                      │                   │"
 "                    └──────────────────────────────────────┘                   │"
 "                                       │                                       │"
-"                                       │                                       │"
+" Table                                 │ PROMPT                          Table │"

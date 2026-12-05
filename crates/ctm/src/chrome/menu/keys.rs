@@ -1,15 +1,15 @@
 //! KEYS, the menu's list of every key there is, made from the config and
 //! the focused pane's keymaps as they are, so it is never short of one:
-//! each binding mode's keys (COMMAND's, TERM's `$mod` keys, MOVE,
-//! RESIZE, TREE, a config's own), the leader's, and the focused pane's
-//! own modes (a terminal's TERM, SCROLL inside it). A mode with many keys has them by
-//! task (Focus, Move, Workspaces, Layout, Panes, Modes, Tools, Session);
-//! a command several keys run is one item, its keys together.
+//! each mode's keys (COMMAND's with the leader's inside, INPUT's,
+//! VISUAL's with the pane's reading modes inside, RESIZE's, a config's
+//! own), then the focused pane's own keys. A mode with many keys has them
+//! by task (Focus, Move, Workspaces, Layout, Panes, Modes, Tools,
+//! Session); a command several keys run is one item, its keys together.
 
 use super::{Does, Item};
 use crate::app::App;
 use crate::command::Command;
-use crate::config::{COMMAND_MODE, DEFAULT_MODE, Leader};
+use crate::config::{DEFAULT_MODE, INPUT_MODE, Leader, VISUAL_MODE, mode_word};
 use crate::keys::Key;
 use crate::manager::Manager;
 
@@ -28,34 +28,28 @@ const TASKS: [&str; 8] = [
     "Session",
 ];
 
-/// KEYS: COMMAND's keys, its sub-modes (the modes it enters: MOVE,
-/// RESIZE, TREE) and the leader (its Space) inside it; TERM's `$mod`
-/// keys; any other mode; the pane's own modes.
+/// KEYS: every mode's keys, in order, each with the key into it from
+/// COMMAND; the leader (its Space) inside COMMAND, the focused pane's
+/// reading modes (a terminal's SCROLL) inside VISUAL; then the pane's
+/// own keys.
 pub(super) fn items<A: App>(manager: &Manager<A>) -> Vec<Item> {
     let config = manager.config();
+    let pane = manager.focused_keymaps();
     let mut out = Vec::new();
     for name in modes_in_order(config) {
-        if parent_of(config, name).is_some() {
-            continue;
-        }
-        let mut bound = mode_items(manager, name);
-        // Its sub-modes, each with the key into it, and the leader under
-        // COMMAND, whose Space it is.
-        for sub in modes_in_order(config) {
-            if parent_of(config, sub).as_deref() == Some(name.as_str()) {
-                let inside = mode_items(manager, sub);
-                let key = keys_into(manager, name, sub);
-                let label = format!("{} mode", sub.to_uppercase());
-                let mut entered = vec![Item::new(
-                    &format!("Enter {}", sub.to_uppercase()),
+        let mut bound = Vec::new();
+        if name != DEFAULT_MODE {
+            let key = keys_into(manager, DEFAULT_MODE, name);
+            if !key.is_empty() {
+                bound.push(Item::new(
+                    &format!("Enter {}", mode_word(name)),
                     key,
-                    Does::Run(Command::Mode(sub.clone())),
-                )];
-                entered.extend(inside);
-                bound.push(Item::new(&label, String::new(), Does::Open(entered)));
+                    Does::Run(Command::Mode(name.clone())),
+                ));
             }
         }
-        if name == COMMAND_MODE {
+        bound.extend(mode_items(manager, name));
+        if name == DEFAULT_MODE {
             let leader = leader_items(&config.leader, "Space");
             if !leader.is_empty() {
                 bound.push(Item::new(
@@ -65,31 +59,77 @@ pub(super) fn items<A: App>(manager: &Manager<A>) -> Vec<Item> {
                 ));
             }
         }
+        if name == VISUAL_MODE
+            && let Some((title, current, keymaps)) = &pane
+        {
+            bound.extend(reading_modes(manager, title, current, keymaps));
+        }
         if bound.is_empty() {
             continue;
         }
-        let title = if name == DEFAULT_MODE {
-            "TERM ($mod)".replace("$mod", &manager.show_keys("$mod"))
-        } else {
-            name.to_uppercase()
-        };
-        out.push(Item::new(&title, String::new(), Does::Open(bound)));
+        out.push(Item::new(
+            &mode_word(name),
+            String::new(),
+            Does::Open(bound),
+        ));
     }
-    // The pane's own modes: its default one (a terminal's TERM) with
-    // its keys, its other modes inside it as sub-modes (SCROLL), each
-    // with the key into it.
-    if let Some((title, current, keymaps)) = manager.focused_keymaps() {
-        let default = keymaps.default_mode().unwrap_or_default().to_owned();
-        let mut inside = Vec::new();
-        let mut own = Vec::new();
-        for mode in &keymaps.modes {
+    // The pane's own keys, in its first mode: COMMAND's plain keys give
+    // way to them (a terminal's `gt`).
+    if let Some((title, current, keymaps)) = &pane
+        && let Some(first) = keymaps.default_mode().and_then(|name| keymaps.mode(name))
+    {
+        let keys = pane_mode_items(first, first.name == *current);
+        if !keys.is_empty() {
+            out.push(Item::new(
+                &format!("{} ({title})", first.word),
+                String::new(),
+                Does::Open(keys),
+            ));
+        }
+    }
+    // The keys and commands bound for the pane (`bind`, `define`, its
+    // kind's `pane` block), before COMMAND's.
+    let (keys, commands) = manager.pane_owns();
+    let mut owned: Vec<Item> = keys
+        .into_iter()
+        .map(|(chord, command)| {
+            Item::new(&command.to_string(), chord.to_string(), Does::Run(command))
+        })
+        .collect();
+    owned.extend(commands.into_iter().map(|(name, command)| {
+        Item::new(
+            &format!(":{name} · {command}"),
+            String::new(),
+            Does::Run(command),
+        )
+    }));
+    if !owned.is_empty() {
+        out.push(Item::new(
+            "This pane's own",
+            String::new(),
+            Does::Open(owned),
+        ));
+    }
+    out
+}
+
+/// The focused pane's reading modes, below VISUAL: each mode not its
+/// first nor taking text, with its keys and the key into it.
+fn reading_modes<A: App>(
+    manager: &Manager<A>,
+    title: &str,
+    current: &str,
+    keymaps: &crate::keymap::Keymaps,
+) -> Vec<Item> {
+    let first = keymaps.default_mode().unwrap_or_default();
+    keymaps
+        .modes
+        .iter()
+        .filter(|mode| mode.name != first && !mode.text)
+        .filter_map(|mode| {
             let mut keys = pane_mode_items(mode, mode.name == current);
-            if mode.name == default {
-                own = keys;
-                continue;
-            }
             if keys.is_empty() {
-                continue;
+                return None;
             }
             let command = Command::Pane(mode.name.clone());
             if let Some(key) = manager.key_of(&command) {
@@ -98,32 +138,19 @@ pub(super) fn items<A: App>(manager: &Manager<A>) -> Vec<Item> {
                     Item::new(&format!("Enter {}", mode.word), key, Does::Run(command)),
                 );
             }
-            inside.push(Item::new(
-                &format!("{} mode", mode.word),
+            Some(Item::new(
+                &format!("{} ({title})", mode.word),
                 String::new(),
                 Does::Open(keys),
-            ));
-        }
-        own.extend(inside);
-        if !own.is_empty() {
-            let word = keymaps
-                .mode(&default)
-                .map_or_else(|| default.clone(), |mode| mode.word.clone());
-            out.push(Item::new(
-                &format!("{word} ({title})"),
-                String::new(),
-                Does::Open(own),
-            ));
-        }
-    }
-    out
+            ))
+        })
+        .collect()
 }
 
-/// The binding modes, COMMAND, TERM's, MOVE, RESIZE and TREE first,
-/// then the rest by name; a container's own keys (`layout:tabbed`) are
-/// no mode.
+/// The modes, COMMAND, INPUT, VISUAL and RESIZE first, then the rest by
+/// name; a container's own keys (`layout:tabbed`) are no mode.
 pub(super) fn modes_in_order(config: &crate::config::Config) -> Vec<&String> {
-    let first = [COMMAND_MODE, DEFAULT_MODE, "move", "resize", "tree"];
+    let first = [DEFAULT_MODE, INPUT_MODE, VISUAL_MODE, "resize"];
     let mut names: Vec<&String> = config
         .modes
         .keys()
@@ -141,27 +168,6 @@ pub(super) fn modes_in_order(config: &crate::config::Config) -> Vec<&String> {
     names
 }
 
-/// The mode mode `name` is a sub-mode of: the first, TERM's aside,
-/// with a key that enters it (RESIZE is COMMAND's `r`). None: a mode of
-/// its own (COMMAND, which TERM enters).
-pub(super) fn parent_of(config: &crate::config::Config, name: &str) -> Option<String> {
-    if name == DEFAULT_MODE {
-        return None;
-    }
-    modes_in_order(config)
-        .into_iter()
-        .filter(|parent| *parent != DEFAULT_MODE && parent.as_str() != name)
-        .find(|parent| {
-            config
-                .modes
-                .get(parent.as_str())
-                .into_iter()
-                .flatten()
-                .any(|(_, command)| enters(command, name))
-        })
-        .cloned()
-}
-
 /// Whether `command` enters mode `name`, alone or in a chain.
 fn enters(command: &Command, name: &str) -> bool {
     match command {
@@ -172,7 +178,7 @@ fn enters(command: &Command, name: &str) -> bool {
 }
 
 /// The keys of mode `parent` into mode `sub`, together.
-fn keys_into<A: App>(manager: &Manager<A>, parent: &str, sub: &str) -> String {
+pub(super) fn keys_into<A: App>(manager: &Manager<A>, parent: &str, sub: &str) -> String {
     manager
         .config()
         .modes
@@ -188,19 +194,43 @@ fn keys_into<A: App>(manager: &Manager<A>, parent: &str, sub: &str) -> String {
 /// Mode `name`'s keys, one item a command (its keys together), by task
 /// when there are many.
 fn mode_items<A: App>(manager: &Manager<A>, name: &str) -> Vec<Item> {
-    let mut items: Vec<(Command, Item)> = Vec::new();
+    // Each command's keys: those that run it where the focus is, and
+    // COMMAND's plain keys that give way to the focused pane there (a
+    // list's own `j`): shown only when no other key runs it, and dimmed.
+    let mut keyed: Vec<(Command, Vec<String>, Vec<String>)> = Vec::new();
     for (chord, command) in manager.config().modes.get(name).into_iter().flatten() {
         if *command == Command::Nop {
             continue;
         }
         let key = manager.show_chord(*chord);
-        if let Some((_, item)) = items.iter_mut().find(|(was, _)| was == command) {
-            item.key = format!("{}, {key}", item.key);
-            continue;
+        let gives_way = name == DEFAULT_MODE && manager.gives_way(*chord);
+        let at = if let Some(at) = keyed.iter().position(|(was, ..)| was == command) {
+            at
+        } else {
+            keyed.push((command.clone(), Vec::new(), Vec::new()));
+            keyed.len() - 1
+        };
+        if gives_way {
+            keyed[at].2.push(key);
+        } else {
+            keyed[at].1.push(key);
         }
-        let item = Item::new(&label(command), key, Does::Run(command.clone()));
-        items.push((command.clone(), item));
     }
+    let items: Vec<(Command, Item)> = keyed
+        .into_iter()
+        .map(|(command, live, given)| {
+            let item = if live.is_empty() {
+                Item::new(&label(&command), given.join(", "), Does::Dimmed)
+            } else {
+                Item::new(
+                    &label(&command),
+                    live.join(", "),
+                    Does::Run(command.clone()),
+                )
+            };
+            (command, item)
+        })
+        .collect();
     if items.len() <= FLAT {
         return items.into_iter().map(|(_, item)| item).collect();
     }
@@ -239,8 +269,8 @@ fn leader_items(keys: &std::collections::BTreeMap<Key, Leader>, path: &str) -> V
 /// writes it, capitalised; a mode by its word.
 fn label(command: &Command) -> String {
     match command {
-        Command::Mode(name) if name == DEFAULT_MODE => "Back to TERM".to_owned(),
-        Command::Mode(name) => format!("{} mode", name.to_uppercase()),
+        Command::Mode(name) if name == DEFAULT_MODE => "Back to COMMAND".to_owned(),
+        Command::Mode(name) => format!("{} mode", mode_word(name)),
         command => capitalised(&command.to_string()),
     }
 }
@@ -278,7 +308,11 @@ fn task(command: &Command) -> &'static str {
         | Command::Lock
         | Command::StatusBar
         | Command::Pane(_)
-        | Command::PaneCommandLine(_) => "Panes",
+        | Command::PaneCommandLine(_)
+        | Command::Yank
+        | Command::Delete
+        | Command::Put(_)
+        | Command::Scroll(..) => "Panes",
         Command::Mode(_) => "Modes",
         Command::Host(_) | Command::Exit => "Session",
         _ => "Tools",

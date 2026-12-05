@@ -355,6 +355,7 @@ fn part_view<'a>(view: &PaneView<'a>, focused: bool) -> PaneView<'a> {
         stats: view.stats,
         metrics: view.metrics,
         sizes: view.sizes,
+        numbers: view.numbers,
     }
 }
 
@@ -876,6 +877,7 @@ mod tests {
             stats: &[],
             metrics: &book,
             sizes: true,
+            numbers: false,
         };
         let (mut message, mut mode) = (None, "normal".to_owned());
         let mut ctx = PaneCtx {

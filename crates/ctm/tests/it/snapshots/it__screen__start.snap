@@ -2,7 +2,7 @@
 source: crates/ctm/tests/it/screen.rs
 expression: terminal.backend()
 ---
-"MENU  1   COMMAND                                                               "
+"MENU  1   PROMPT                                                                "
 "                                                                                "
 "                                                                                "
 "  ┌ Picker ──────────────────────────────────────────────────────────────────┐  "
@@ -25,4 +25,4 @@ expression: terminal.backend()
 "                                                                                "
 "                                                                                "
 "                                                                                "
-" Alt+; commands · ? help · click MENU for the menu                              "
+" i types into the pane · ? help · click MENU for the menu                       "
