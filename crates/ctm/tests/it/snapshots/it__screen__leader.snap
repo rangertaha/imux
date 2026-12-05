@@ -2,7 +2,7 @@
 source: crates/ctm/tests/it/screen.rs
 expression: terminal.backend()
 ---
-"MENU  1   COMMAND                                                               "
+"MENU  1   COMMAND   11 · pane 1                                                 "
 "─ SPC · [Actions] App · Tab · Esc cancels · Backspace back ─────────────────────"
 " x ask for kill                 y ask the host for a command                    "
 " i take text                    Tab the predicted row                           "

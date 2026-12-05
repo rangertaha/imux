@@ -88,8 +88,29 @@ pub(crate) fn draw<A: App>(
     // The mode the focused pane is in, after the workspaces.
     spans.push(Span::raw(" "));
     spans.push(mode_chip(manager, theme));
+    // Where the focus is: its node's id, the digits COMMAND goes to it
+    // by (`1234`), and the focused pane's session number, the one the
+    // command line and `imux -p` take: the titles show only a node's
+    // place in its container.
+    if let Some(at) = whereabouts(manager) {
+        spans.push(Span::styled(format!("  {at}"), theme.on_bar()));
+    }
     crate::text::put_line(buf, room.x, room.y, &Line::from(spans), room.width);
     chips
+}
+
+/// The focus's node id and pane number, for the bar: `1234 · pane 7`
+/// (a focused container's id alone; a floating pane's number alone).
+fn whereabouts<A: App>(manager: &Manager<A>) -> Option<String> {
+    let tree = manager.tree();
+    let pane = tree.focused()?;
+    let path = tree.scope_node().and_then(|node| tree.path_of(node));
+    let container = tree.scoped_container().is_some();
+    Some(match (path, container) {
+        (Some(path), true) => path.to_string(),
+        (Some(path), false) => format!("{path} · pane {}", pane.get()),
+        (None, _) => format!("pane {}", pane.get()),
+    })
 }
 
 /// The mode's chip: the focused pane's mode as the bar names it (a

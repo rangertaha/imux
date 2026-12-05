@@ -2,7 +2,7 @@
 source: crates/ctm-app/tests/gallery.rs
 expression: drawn(name)
 ---
-MENU  1   NORMAL
+MENU  1   NORMAL   11 · pane 1
  1 ────────────────────────────────────────────────────────────────────┐
                                                                        │
                                                                        │

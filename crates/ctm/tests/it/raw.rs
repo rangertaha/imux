@@ -144,8 +144,8 @@ fn the_bar_says_term_the_idle_command_line_is_hidden_and_the_mouse_is_the_pane_s
     let drawn = screen(&mut m, 60, 12);
     let bar = drawn.lines().next().unwrap_or_default();
     assert!(
-        bar.trim_end().ends_with(" TERM"),
-        "the mode on the bar: {drawn}"
+        bar.contains(" TERM ") && bar.trim_end().ends_with("11 · pane 1"),
+        "the mode on the bar, then where the focus is: {drawn}"
     );
     let last = drawn.lines().last().unwrap_or_default();
     assert!(!last.starts_with(':'), "no idle command line: {drawn}");

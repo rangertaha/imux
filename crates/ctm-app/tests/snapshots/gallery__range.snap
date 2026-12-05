@@ -2,7 +2,7 @@
 source: crates/ctm-app/tests/gallery.rs
 expression: drawn(name)
 ---
-MENU  1   NORMAL
+MENU  1   NORMAL   11 · pane 1
  1 ────────────────────────────────────────────────────────────────────┐
    December 2026           January 2027                                │
 Mo Tu We Th Fr Sa Su   Mo Tu We Th Fr Sa Su                            │
