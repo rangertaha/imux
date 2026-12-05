@@ -2318,8 +2318,17 @@ impl Session {
         let began = self.metrics.phases.start();
         let mut dirty = self.tick();
         self.metrics.phases.add("tick", began);
+        // Two phases: the panes ended now, then what their programs told
+        // before they were seen to end (a terminal queues its exit before
+        // it says it ended), heard while they are still there, then those
+        // panes closed. A program ending between a drain and a reap
+        // closed its pane first, its exit told with no pane to name.
         let began = self.metrics.phases.start();
-        let reaped = self.manager.reap();
+        let ended = self.manager.ended_panes();
+        if !ended.is_empty() {
+            self.scripts(shell);
+        }
+        let reaped = self.manager.reap_these(ended);
         self.metrics.phases.add("reap", began);
         if reaped {
             dirty = true;
@@ -2555,11 +2564,20 @@ fn connect_stream(
     let Some(shell) = shell.get().map(Arc::clone) else {
         return;
     };
+    let streams = &shell.streams;
+    // A split pane's stdout or stderr, written by its wrapper: held open
+    // past the pane's end until this writer ends, taken before it is
+    // answered, so nothing it sends is lost to its program ending.
+    let split = send && matches!(name, "stdout" | "stderr");
+    let writing = if split {
+        streams.writer(terminal, name)
+    } else {
+        None
+    };
     let hello = serde_json::json!({ "pane": pane, "terminal": terminal, "stream": name });
     if proto::send_reply(&mut writer, &Reply::Control(Ok(hello))).is_err() {
         return;
     }
-    let streams = &shell.streams;
     // Every stream but `input` is read: its bytes sent as they come.
     let mut sender = None;
     let reading = (name != crate::streams::INPUT && !send).then(|| {
@@ -2592,7 +2610,9 @@ fn connect_stream(
             crate::streams::OUTPUT | crate::streams::EVENTS => {}
             _ => streams.publish(terminal, name, chunk, reading),
         }
-        streams.has(terminal)
+        // A split stream's writer is read to its end; the rest stop
+        // with their pane.
+        writing.is_some() || streams.has(terminal)
     });
     // Writing ended, reading goes on: until the pane goes or the reader.
     if let Some(sender) = sender
@@ -2605,9 +2625,10 @@ fn connect_stream(
     }
     // A split pane's stdout or stderr ends when its writer (the wrapper)
     // does: after the last of it, as this thread published it.
-    if send && matches!(name, "stdout" | "stderr") {
+    if split {
         streams.close(terminal, name);
     }
+    drop(writing);
     let _ = reader.shutdown(std::net::Shutdown::Both);
 }
 

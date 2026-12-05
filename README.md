@@ -7,9 +7,10 @@ programs and AI agents drive it from the outside.
 
 ![imux: three terminals tiled](docs/img/hero.svg)
 
-- **Tiling as i3 does it.** `$mod+Return` opens a terminal, `$mod+hjkl`
-  moves, `$mod+1…0` switches workspaces; COMMAND mode (`$mod+Space`)
-  has the rest, and none of it takes a key your shell or Neovim uses.
+- **Tiling as i3 does it.** COMMAND mode (`$mod+Space`) holds i3's
+  keys without `$mod`: `Return` opens a terminal, `j k l ;` move the
+  focus, `1…0` switch workspaces. The terminal keeps every key your
+  shell or Neovim uses.
 - **Sessions that last.** Detach, reattach, survive a crash or a reboot
   with the layout and each pane's directory brought back. Each client
   can have a view of its own.
@@ -50,8 +51,8 @@ $ imux attach -t work      # back to it after $mod+Shift+d detaches
 $ imux ls                  # the sessions
 ```
 
-Inside, `$mod` is Alt: `$mod+Return` opens a terminal, `$mod+v` splits
-below, `$mod+Space` enters COMMAND mode, `$mod+?` shows every key, and a
+Inside, `$mod` is Alt: `$mod+Space` enters COMMAND mode, where `Return`
+opens a terminal and `v` splits below, `$mod+?` shows every key, and a
 click on `IMUX` opens the menu.
 
 ## Docs

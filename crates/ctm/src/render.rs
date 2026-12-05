@@ -226,11 +226,7 @@ impl<A: App> Manager<A> {
             }
             // Its status bar, on its last line, when it shows: what it
             // says, and the keys likely next.
-            let shows = inner.height > 2
-                && self
-                    .panes
-                    .get(&placed.pane)
-                    .is_some_and(|pane| self.statusbars.shows(pane.bar, is_focused));
+            let shows = inner.height > 2 && self.bar_shows(placed.pane, is_focused);
             let hints = if shows {
                 self.hints_for(placed.pane)
             } else {
@@ -272,6 +268,8 @@ impl<A: App> Manager<A> {
         }
         if !outlined {
             self.draw_outline(&placement, area, theme, buf);
+        } else if self.shows.outline == crate::chrome::frame::Outline::All {
+            self.draw_labels_alone(&placement, theme, buf);
         }
         // A pane not drawn this frame keeps nothing.
         self.kept
@@ -460,12 +458,12 @@ impl<A: App> Manager<A> {
         }
     }
 
-    /// Outlines the selected node over the tiled panes' faint lines: the
-    /// focused tiled pane, or the focused container (its panes' area as
-    /// one). The outline takes the cells the lines take already: the
-    /// node's top row and right column, and its neighbours' right column
-    /// to its left and top row below it; each line there recoloured in
-    /// the accent (a container's, the scope's colour), its weight kept.
+    /// Outlines what the focus is on: the focused pane in the accent, or
+    /// the focused container round its whole area in the scope's colour.
+    /// Every container round it is outlined too, each a shade fainter
+    /// the farther out, so where the focus sits in the tree shows in the
+    /// lines' colours. Drawn outermost first: where two outlines
+    /// share a line it is one line, the inner one's colour.
     fn draw_outline(
         &self,
         placement: &crate::layout::Placement,
@@ -473,18 +471,20 @@ impl<A: App> Manager<A> {
         theme: &Theme,
         buf: &mut Buffer,
     ) {
+        let tree = self.tree();
+        let tiled = |panes: &[PaneId]| tiled_area(placement, panes);
+        let pane = tree.focused().and_then(|focused| {
+            placement
+                .panes
+                .iter()
+                .find(|placed| placed.pane == focused && !placed.floating)
+        });
         let scoped: Vec<Rect> = placement
             .panes
             .iter()
             .filter(|placed| !placed.floating && placed.scoped)
             .map(|placed| placed.area)
             .collect();
-        let pane = self.tree().focused().and_then(|focused| {
-            placement
-                .panes
-                .iter()
-                .find(|placed| placed.pane == focused && !placed.floating)
-        });
         let (area, colour) = if scoped.is_empty() {
             let Some(placed) = pane else {
                 return;
@@ -498,42 +498,115 @@ impl<A: App> Manager<A> {
                 .unwrap_or_default();
             (area, theme.scope)
         };
-        let style = Theme::coloured(colour);
-        // The outline's path: its top row and right column, and where
-        // there are neighbours, their right column to its left and top
-        // row below it.
-        let right = area.right().saturating_sub(1);
-        let left = area.x.checked_sub(1).filter(|x| *x >= tiling.x);
-        let below = Some(area.bottom()).filter(|y| *y < tiling.bottom());
-        let (x0, y1) = (
-            left.unwrap_or(area.x),
-            below.unwrap_or(area.bottom().saturating_sub(1)),
-        );
-        let mut path = std::collections::BTreeSet::new();
-        for x in x0..=right {
-            path.insert((x, area.y));
-            if below.is_some() {
-                path.insert((x, y1));
+        // The containers round the focused node, the nearest first; the
+        // workspace's root, round the whole tiling, left out.
+        let mut around: Vec<(crate::tree::NodeId, Rect)> = Vec::new();
+        if let Some(node) = tree.scope_node() {
+            let mut ancestors = tree.ancestors(node);
+            ancestors.pop();
+            for ancestor in ancestors {
+                if let Some(outer) = tiled(&tree.panes_under(ancestor))
+                    && outer != area
+                    && around.last().is_none_or(|(_, last)| *last != outer)
+                {
+                    around.push((ancestor, outer));
+                }
             }
         }
-        for y in area.y..=y1 {
-            path.insert((right, y));
-            if left.is_some() {
-                path.insert((x0, y));
+        let levels = around.len();
+        let mut colours = std::collections::HashMap::new();
+        for (level, (id, outer)) in around.iter().enumerate().rev() {
+            // Nearest the scope's colour, farther the faint lines'.
+            let shade = shade(theme.scope, theme.unfocused, level + 1, levels + 1);
+            colours.insert(*id, shade);
+            for (x, y) in outline_path(*outer, tiling) {
+                recolour(buf, x, y, Theme::coloured(shade));
             }
         }
-        // Each line on it recoloured, its shape kept (a mode's double or
-        // rounded line still shows the mode); a title's letter as it is.
-        for (x, y) in path {
-            if let Some(cell) = buf.cell_mut((x, y))
-                && is_line(cell.symbol())
-            {
-                cell.set_style(style);
-            }
+        if let Some(focused) = tree.scoped_container() {
+            colours.insert(focused, colour);
         }
+        for (x, y) in outline_path(area, tiling) {
+            recolour(buf, x, y, Theme::coloured(colour));
+        }
+        self.draw_container_labels(&tiled, &colours, theme, buf);
         // The edge the next pane opens at, over the outline.
         if let Some(placed) = pane.filter(|_| scoped.is_empty()) {
             self.draw_indicator(placed, theme, buf);
+        }
+    }
+
+    /// With every pane's lines as its mode draws them (`:set borders
+    /// all`), no outline: the containers' labels still on them, a focused
+    /// one's in the scope's colour.
+    fn draw_labels_alone(
+        &self,
+        placement: &crate::layout::Placement,
+        theme: &Theme,
+        buf: &mut Buffer,
+    ) {
+        let tiled = |panes: &[PaneId]| tiled_area(placement, panes);
+        let colours: std::collections::HashMap<_, _> = self
+            .tree()
+            .scoped_container()
+            .map(|focused| (focused, theme.scope))
+            .into_iter()
+            .collect();
+        self.draw_container_labels(&tiled, &colours, theme, buf);
+    }
+
+    /// Each container's label, its place among its parent's children
+    /// (the last step of its path: `4` for `1234`, the digits COMMAND
+    /// goes to it by), at the right end of its top line, in its outline's
+    /// colour (`colours`; faint for one round nothing focused). Two that
+    /// end at the same corner stand side by side, the outer to the left,
+    /// so they read down the tree. The workspace's root is the bar's
+    /// number.
+    fn draw_container_labels(
+        &self,
+        tiled: &dyn Fn(&[PaneId]) -> Option<Rect>,
+        colours: &std::collections::HashMap<crate::tree::NodeId, ratatui::style::Color>,
+        theme: &Theme,
+        buf: &mut Buffer,
+    ) {
+        let tree = self.tree();
+        let current = tree.current();
+        let mut labelled: Vec<(usize, crate::tree::NodeId, Rect, u16)> = tree
+            .containers()
+            .into_iter()
+            .filter(|id| tree.parent(*id).is_some() && tree.workspace_of_node(*id) == Some(current))
+            .filter_map(|id| {
+                let area = tiled(&tree.panes_under(id))?;
+                let label = tree.path_of(id)?.label();
+                Some((tree.ancestors(id).len(), id, area, label))
+            })
+            .collect();
+        // The deepest first, next to the corner; the outer ones left of it.
+        labelled.sort_by_key(|(depth, ..)| std::cmp::Reverse(*depth));
+        let mut taken: std::collections::HashMap<(u16, u16), u16> =
+            std::collections::HashMap::new();
+        for (_, id, area, label) in labelled {
+            let text = format!(" {label} ");
+            let wide = cells(crate::text::width(&text));
+            let corner = (area.right().saturating_sub(1), area.y);
+            let used = taken.entry(corner).or_insert(0);
+            let Some(x) = corner.0.checked_sub(*used + wide) else {
+                continue;
+            };
+            // Room for the pane's own title at the line's left.
+            if x < area.x.saturating_add(8) {
+                continue;
+            }
+            *used += wide;
+            let colour = colours.get(&id).copied().unwrap_or(theme.unfocused);
+            crate::text::put(
+                buf,
+                x,
+                area.y,
+                &text,
+                usize::from(wide),
+                Theme::coloured(colour).add_modifier(Modifier::BOLD),
+            );
         }
     }
 
@@ -597,12 +670,18 @@ impl<A: App> Manager<A> {
             }
             let index = row;
             row += 1;
-            // Named by its first pane: a detail opened inside a tab
+            // Numbered by its place among the tabs (a container's tab by
+            // its own, not its first pane's); a pane's tab named as the
+            // pane is, by its first pane: a detail opened inside a tab
             // leaves the tab's name as it was.
-            let name = panes
-                .first()
-                .map(|pane| self.pane_caption(*pane))
-                .unwrap_or_default();
+            let container = node.filter(|node| self.tree().container(*node).is_some());
+            let name = match container.and_then(|node| self.tree().path_of(node)) {
+                Some(path) => path.label().to_string(),
+                None => panes
+                    .first()
+                    .map(|pane| self.pane_caption(*pane))
+                    .unwrap_or_default(),
+            };
             // A tab locked in its place: the lock's mark before its name.
             let locked = panes.len() == 1
                 && panes
@@ -752,4 +831,76 @@ fn is_line(symbol: &str) -> bool {
         .chars()
         .next()
         .is_some_and(|c| ('\u{2500}'..='\u{257f}').contains(&c))
+}
+
+/// The cells of `area`'s outline within `tiling`: its top row and right
+/// column, and where there are neighbours, their right column to its
+/// left and top row below it (a pane draws only its top and right).
+fn outline_path(area: Rect, tiling: Rect) -> std::collections::BTreeSet<(u16, u16)> {
+    let right = area.right().saturating_sub(1);
+    let left = area.x.checked_sub(1).filter(|x| *x >= tiling.x);
+    let below = Some(area.bottom()).filter(|y| *y < tiling.bottom());
+    let (x0, y1) = (
+        left.unwrap_or(area.x),
+        below.unwrap_or(area.bottom().saturating_sub(1)),
+    );
+    let mut path = std::collections::BTreeSet::new();
+    for x in x0..=right {
+        path.insert((x, area.y));
+        if below.is_some() {
+            path.insert((x, y1));
+        }
+    }
+    for y in area.y..=y1 {
+        path.insert((right, y));
+        if left.is_some() {
+            path.insert((x0, y));
+        }
+    }
+    path
+}
+
+/// A line's cell recoloured, its shape kept (a mode's double or rounded
+/// line still shows the mode); a title's letter as it is.
+fn recolour(buf: &mut Buffer, x: u16, y: u16, style: Style) {
+    if let Some(cell) = buf.cell_mut((x, y))
+        && is_line(cell.symbol())
+    {
+        cell.set_style(style);
+    }
+}
+
+/// The colour `step` of `steps` from `near` to `far`: a container's
+/// outline, fainter the farther it is from the focus. Colours that are
+/// not RGB stay `near`.
+fn shade(
+    near: ratatui::style::Color,
+    far: ratatui::style::Color,
+    step: usize,
+    steps: usize,
+) -> ratatui::style::Color {
+    use ratatui::style::Color;
+    let (Color::Rgb(r0, g0, b0), Color::Rgb(r1, g1, b1)) = (near, far) else {
+        return near;
+    };
+    let mix = |a: u8, b: u8| -> u8 {
+        let (a, b) = (i64::from(a), i64::from(b));
+        let (step, steps) = (
+            i64::try_from(step).unwrap_or(0),
+            i64::try_from(steps).unwrap_or(1).max(1),
+        );
+        u8::try_from(a + (b - a) * step / (steps + 1)).unwrap_or(0)
+    };
+    Color::Rgb(mix(r0, r1), mix(g0, g1), mix(b0, b1))
+}
+
+/// The area the tiled panes of `panes` take in `placement`, as one: a
+/// container's, drawn (a tab not shown takes none).
+fn tiled_area(placement: &crate::layout::Placement, panes: &[PaneId]) -> Option<Rect> {
+    placement
+        .panes
+        .iter()
+        .filter(|placed| !placed.floating && panes.contains(&placed.pane))
+        .map(|placed| placed.area)
+        .reduce(Rect::union)
 }

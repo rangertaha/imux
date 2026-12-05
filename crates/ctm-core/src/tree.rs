@@ -29,6 +29,39 @@ slotmap::new_key_type! {
     pub struct NodeId;
 }
 
+/// A node's place in the tree, by number: its workspace, then its place
+/// (from 1) among its parent's children at each level down. Written out,
+/// `1234` (workspace 1, its child 2, that one's 3, that one's 4), it is
+/// the node's id, the digits typed in COMMAND to go to it; its label, on
+/// its title or its outline, is its last step, `4`.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct NodePath(Vec<u16>);
+
+impl NodePath {
+    /// Its steps: the workspace first.
+    #[must_use]
+    pub fn steps(&self) -> &[u16] {
+        &self.0
+    }
+
+    /// What the node shows: its place among its parent's children (a
+    /// workspace's root, its number).
+    #[must_use]
+    pub fn label(&self) -> u16 {
+        self.0.last().copied().unwrap_or_default()
+    }
+}
+
+impl std::fmt::Display for NodePath {
+    /// Its digits run together (`1234`); split by `/` when a step has two
+    /// digits or more, so none is read as two.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let wide = self.0.iter().any(|step| *step > 9);
+        let parts: Vec<String> = self.0.iter().map(ToString::to_string).collect();
+        f.write_str(&parts.join(if wide { "/" } else { "" }))
+    }
+}
+
 impl NodeId {
     /// The node's number: what the model's tables and a stored session
     /// name it by. A node keeps it for as long as it lives, and no later
@@ -675,6 +708,36 @@ impl Tree {
         }
     }
 
+    /// Node `id`'s path: its workspace, then its place among its
+    /// parent's children at each level down. None for a node in no
+    /// workspace's tree (a floating pane has no leaf).
+    #[must_use]
+    pub fn path_of(&self, id: NodeId) -> Option<NodePath> {
+        let workspace = self.workspace_of_node(id)?;
+        let mut steps = Vec::new();
+        let mut at = id;
+        while let Some((parent, index)) = self.place(at) {
+            steps.push(u16::try_from(index + 1).unwrap_or(u16::MAX));
+            at = parent;
+        }
+        steps.push(workspace);
+        steps.reverse();
+        Some(NodePath(steps))
+    }
+
+    /// The node at `path`: a workspace's root, then child `n` (from 1) at
+    /// each level down. None where a step names no child.
+    #[must_use]
+    pub fn node_at(&self, path: &[u16]) -> Option<NodeId> {
+        let (workspace, down) = path.split_first()?;
+        let mut at = self.workspace(*workspace)?.root;
+        for step in down {
+            let index = usize::from(step.checked_sub(1)?);
+            at = *self.container(at)?.children.get(index)?;
+        }
+        Some(at)
+    }
+
     /// Every container, a workspace after the other, each before what it
     /// holds.
     #[must_use]
@@ -1286,5 +1349,33 @@ mod tests {
         tree.forget_pane(panes[0]);
         assert_eq!(tree.focused(), Some(panes[2]));
         assert!(tree.check().is_ok(), "{:?}", tree.check());
+    }
+
+    #[test]
+    fn a_node_s_path_is_its_place_at_each_level_and_leads_back_to_it() {
+        let mut tree = Tree::new();
+        let panes: Vec<PaneId> = (0..3)
+            .map(|_| {
+                let pane = tree.new_pane();
+                tree.insert_pane(pane);
+                pane
+            })
+            .collect();
+        for (at, pane) in panes.iter().enumerate() {
+            let Some(leaf) = tree.leaf(*pane) else {
+                panic!("a leaf for {pane:?}");
+            };
+            let Some(path) = tree.path_of(leaf) else {
+                panic!("a path for {pane:?}");
+            };
+            let place = u16::try_from(at + 1).unwrap_or_default();
+            assert_eq!(path.steps(), [1, place]);
+            assert_eq!(path.label(), place);
+            assert_eq!(path.to_string(), format!("1{place}"));
+            assert_eq!(tree.node_at(path.steps()), Some(leaf));
+        }
+        assert_eq!(tree.node_at(&[1, 4]), None, "no fourth child");
+        assert_eq!(tree.node_at(&[2]), None, "no workspace 2");
+        assert_eq!(NodePath(vec![1, 12, 3]).to_string(), "1/12/3");
     }
 }

@@ -163,8 +163,9 @@ fn a_resize_or_a_pane_past_the_minimum_is_refused() {
     let _ = screen(&mut m, 8, 8);
     press(&mut m, "$mod+r");
     // Each step grows the weight a fifth; 3:1 still leaves three cells.
+    // i3's resize keys: ; grows the width.
     for _ in 0..40 {
-        press(&mut m, "l");
+        press(&mut m, "semicolon");
     }
     assert_eq!(m.message(), Some("refused: no room"));
     press(&mut m, "Escape");

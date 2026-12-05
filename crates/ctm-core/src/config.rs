@@ -845,27 +845,30 @@ mod tests {
         assert_eq!(config.extend(DEFAULT_CONFIG), Ok(()));
         assert_eq!(config, Config::default());
         assert_eq!(config.modkey, ModKey::Alt);
-        for (keys, command) in [
-            ("$mod+h", "focus left"),
-            ("$mod+Shift+l", "move right"),
-            ("$mod+Return", "open"),
-            ("$mod+3", "workspace 3"),
-            ("$mod+Shift+0", "move container to workspace 10"),
-            ("$mod+space", "mode command"),
-            ("$mod+semicolon", "mode command"),
-            ("$mod+z", "fullscreen toggle"),
-            ("$mod+Shift+space", "floating toggle"),
-            ("$mod+g", "map"),
-            ("colon", "pane-cmdline"),
-            ("space", "leader"),
-            ("question", "help"),
+        for (mode, keys, command) in [
+            (DEFAULT_MODE, "$mod+space", "mode command"),
+            (DEFAULT_MODE, "$mod+semicolon", "mode command"),
+            (DEFAULT_MODE, "$mod+g", "map"),
+            (DEFAULT_MODE, "colon", "pane-cmdline"),
+            (DEFAULT_MODE, "space", "leader"),
+            (DEFAULT_MODE, "question", "help"),
+            // i3's keys are COMMAND mode's, without $mod.
+            (COMMAND_MODE, "j", "focus left"),
+            (COMMAND_MODE, "semicolon", "focus right"),
+            (COMMAND_MODE, "Shift+Right", "move right"),
+            (COMMAND_MODE, "Return", "open; mode default"),
+            (COMMAND_MODE, "3", "workspace 3"),
+            (COMMAND_MODE, "Shift+0", "move container to workspace 10"),
+            (COMMAND_MODE, "z", "fullscreen toggle"),
+            (COMMAND_MODE, "Shift+space", "floating toggle"),
         ] {
-            let bound = config
-                .binding(DEFAULT_MODE, &chord(keys))
-                .map(ToString::to_string);
+            let bound = config.binding(mode, &chord(keys)).map(ToString::to_string);
             assert_eq!(bound.as_deref(), Some(command), "{keys}");
         }
-        let in_move = config.binding("move", &chord("h"));
+        for keys in ["$mod+j", "$mod+Return", "$mod+3", "$mod+Shift+q"] {
+            assert_eq!(config.binding(DEFAULT_MODE, &chord(keys)), None, "{keys}");
+        }
+        let in_move = config.binding("move", &chord("j"));
         assert_eq!(in_move, Some(&Command::Move(Direction::Left)));
         assert_eq!(
             config.binding("resize", &chord("Escape")),
@@ -910,10 +913,11 @@ mod tests {
         );
         assert_eq!(
             config
-                .binding(DEFAULT_MODE, &chord("$mod+j"))
+                .binding(COMMAND_MODE, &chord("k"))
                 .map(ToString::to_string)
                 .as_deref(),
-            Some("focus down")
+            Some("focus down"),
+            "the default's other keys stay"
         );
         assert_eq!(
             config.workspaces.get(&2).map(String::as_str),
@@ -1005,7 +1009,13 @@ mod tests {
             .iter()
             .map(ToString::to_string)
             .collect();
-        assert_eq!(chords, ["$mod+Shift+q"]);
+        assert_eq!(chords, Vec::<String>::new(), "kill is COMMAND mode's");
+        let in_command: Vec<String> = config
+            .chords_in(COMMAND_MODE, &Command::Kill)
+            .iter()
+            .map(ToString::to_string)
+            .collect();
+        assert_eq!(in_command, ["Shift+q"]);
         assert_eq!(config.chords_of(&Command::Restore), Vec::new());
     }
 

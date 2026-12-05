@@ -20,8 +20,9 @@ $ imux attach -t work           # back to one
 $ imux kill -t work             # end one
 ```
 
-Inside: `$mod+Return` opens a terminal, `$mod+h/j/k/l` moves the focus,
-`$mod+1…0` switches workspaces, `$mod+Space` enters COMMAND mode,
+Inside: `$mod+Space` enters COMMAND mode, where i3's keys work without
+`$mod`: `Return` opens a terminal, `j k l ;` move the focus, `1…0`
+switch workspaces;
 `$mod+Shift+d` detaches, `$mod+?` shows help, and `IMUX` at the bar's
 left end (or a right-click on a pane) opens the menu, which says each
 command's key as you pick it.

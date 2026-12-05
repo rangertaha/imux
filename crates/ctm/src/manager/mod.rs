@@ -826,7 +826,7 @@ impl<A: App> crate::layout::Sizes for Manager<A> {
         let found = self.panes.get(&pane)?;
         let wanted = found.instance.wanted_height()?;
         let focused = self.tree.focused() == Some(pane);
-        Some(wanted.saturating_add(u16::from(self.statusbars.shows(found.bar, focused))))
+        Some(wanted.saturating_add(u16::from(self.bar_shows(pane, focused))))
     }
 
     fn caption_width(&self, pane: PaneId) -> u16 {
@@ -1103,10 +1103,22 @@ impl<A: App> Manager<A> {
     /// (`2 · build logs`). The program's own title is not shown.
     #[must_use]
     pub fn pane_caption(&self, id: PaneId) -> String {
+        let number = self.node_label(id);
         match self.panes.get(&id).and_then(|pane| pane.label.as_ref()) {
-            Some(label) => format!("{} · {label}", id.get()),
-            None => id.get().to_string(),
+            Some(label) => format!("{number} · {label}"),
+            None => number,
         }
+    }
+
+    /// What pane `id`'s title numbers it by: its place among its
+    /// parent's children, the last step of its path (`4` for `1234`, the
+    /// digits that go to it); a floating pane, in no container, its own
+    /// number.
+    fn node_label(&self, id: PaneId) -> String {
+        self.tree
+            .leaf(id)
+            .and_then(|leaf| self.tree.path_of(leaf))
+            .map_or_else(|| id.get().to_string(), |path| path.label().to_string())
     }
 
     /// The name of the component pane `id` holds.
@@ -1338,6 +1350,18 @@ impl<A: App> Manager<A> {
         self.follow(pane, outcome);
     }
 
+    /// Whether pane `pane` gives its last line to a status bar: the one
+    /// test, for drawing it and for sizing what the pane holds. A bar
+    /// shows when the `statusbars` setting (or `zS`) says so and the
+    /// component has something to say: one whose `status` is none (a
+    /// terminal) has no bar, its program keeping the line.
+    pub(crate) fn bar_shows(&self, pane: PaneId, focused: bool) -> bool {
+        self.panes.get(&pane).is_some_and(|found| {
+            self.statusbars.shows(found.bar, focused)
+                && (found.bar == Some(true) || found.instance.status().is_some())
+        })
+    }
+
     /// When panes show their status bars (`:set statusbars`).
     pub const fn set_statusbars(&mut self, bars: crate::chrome::frame::Bars) {
         self.statusbars = bars;
@@ -1360,9 +1384,8 @@ impl<A: App> Manager<A> {
         let Some(pane) = self.tree.focused() else {
             return;
         };
-        let statusbars = self.statusbars;
+        let shown = self.bar_shows(pane, true);
         if let Some(found) = self.panes.get_mut(&pane) {
-            let shown = statusbars.shows(found.bar, true);
             found.bar = Some(!shown);
             self.message = Some(
                 if shown {
@@ -1729,19 +1752,7 @@ impl<A: App> Manager<A> {
                         && !self.focused_binds_first(chord)) =>
             {
                 self.reader.reset();
-                // `$mod+1 1 1`: the workspace, then soon after, a level
-                // down each: its container 1, that one's child 1.
-                if chord.modifier
-                    && let Command::Workspace(crate::command::WorkspaceArg::Number(n)) = command
-                {
-                    if self.path_step(n) {
-                        return true;
-                    }
-                    self.run(&command);
-                    self.path = self
-                        .tree
-                        .workspace(n)
-                        .map(|ws| (std::time::Instant::now(), ws.root));
+                if chord.modifier && self.path_digit(&command) {
                     return true;
                 }
                 self.path = None;
@@ -1815,7 +1826,11 @@ impl<A: App> Manager<A> {
             self.action = Some("mode");
         }
         match bound {
-            Some(command) => self.run(&command),
+            Some(command) if self.path_digit(&command) => {}
+            Some(command) => {
+                self.path = None;
+                self.run(&command);
+            }
             // Something happened: the key did nothing here. `?` has the keys.
             None => {
                 self.message = Some(format!(
@@ -1869,12 +1884,26 @@ impl<A: App> Manager<A> {
     /// ([`crate::Component::ended`]), the focus kept where it was when
     /// that pane stays: whether any closed.
     pub fn reap(&mut self) -> bool {
-        let ended: Vec<PaneId> = self
-            .panes
+        let ended = self.ended_panes();
+        self.reap_these(ended)
+    }
+
+    /// The panes whose component has ended, as they are now: the first
+    /// half of a reap, for a host that tells of their end (what their
+    /// components queued before they were seen to end) before
+    /// [`Self::reap_these`] closes them.
+    #[must_use]
+    pub fn ended_panes(&self) -> Vec<PaneId> {
+        self.panes
             .iter()
             .filter(|(_, pane)| pane.instance.ended())
             .map(|(id, _)| *id)
-            .collect();
+            .collect()
+    }
+
+    /// Closes the panes of `ended` ([`Self::ended_panes`]), the focus
+    /// kept where it was when that pane stays: whether any closed.
+    pub fn reap_these(&mut self, ended: Vec<PaneId>) -> bool {
         if ended.is_empty() {
             return false;
         }
@@ -2675,7 +2704,27 @@ impl<A: App> Manager<A> {
     /// than to a workspace.
     const PATH_WAIT: std::time::Duration = std::time::Duration::from_millis(1000);
 
-    /// A `$mod` digit soon after another: child `n` of the node the path
+    /// A key bound to `workspace N` (COMMAND's digits, `$mod+1`): typed
+    /// alone, workspace N; soon after another, child N of the node the
+    /// path is at, a level down each: `1 2 3 4` goes to the node whose
+    /// path is `1234` (its label `4`), a way to a node besides the focus
+    /// keys. False for any other command.
+    fn path_digit(&mut self, command: &Command) -> bool {
+        let Command::Workspace(crate::command::WorkspaceArg::Number(n)) = *command else {
+            return false;
+        };
+        if self.path_step(n) {
+            return true;
+        }
+        self.run(command);
+        self.path = self
+            .tree
+            .workspace(n)
+            .map(|ws| (std::time::Instant::now(), ws.root));
+        true
+    }
+
+    /// A digit soon after another: child `n` of the node the path
     /// is at, focused, the path there now. False when the path has
     /// lapsed or there is no such child.
     fn path_step(&mut self, n: u16) -> bool {

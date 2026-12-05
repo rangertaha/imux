@@ -29,10 +29,10 @@ fn mod1_binding_fires_when_mod_is_mod1() {
 // Shift, so it silently replaces the lower-case binding.
 #[test]
 fn upper_case_key_does_not_replace_the_lower_case_binding() {
-    let Ok(config) = Config::parse("bindsym $mod+H kill\n") else {
+    let Ok(config) = Config::parse("bindsym $mod+G kill\n") else {
         panic!("reads");
     };
-    assert_eq!(bound(&config, "$mod+h").as_deref(), Some("focus left"));
+    assert_eq!(bound(&config, "$mod+g").as_deref(), Some("map"));
 }
 
 #[test]

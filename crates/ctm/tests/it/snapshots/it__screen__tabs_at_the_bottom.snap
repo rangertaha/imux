@@ -2,7 +2,7 @@
 source: crates/ctm/tests/it/screen.rs
 expression: terminal.backend()
 ---
-"MENU  1   NORMAL                                                                "
+"MENU  1   NORMAL   13 · pane 3                                                  "
 "───────────────────────────────────────────────────────────────────────────────┐"
 "Table 3                                                                        │"
 "                                                                               │"

@@ -6,7 +6,7 @@ use ctm::Theme;
 use ratatui::layout::Rect;
 use ratatui::style::Color;
 
-use crate::support::{manager, manager_with, press, screen, terminal, type_in};
+use crate::support::{manager, manager_with, ok, press, screen, terminal, type_in};
 
 /// Draws `m` at 80 by 24 and holds the screen to the snapshot `name`.
 fn snapshot(name: &str, m: &mut ctm::Manager) {
@@ -470,4 +470,105 @@ fn the_tour_goes_a_step_at_a_time_as_each_is_done() {
     assert_eq!(m.tour(), None, "done");
     let done = line(&mut m);
     assert!(done.contains("tour done"), "{done}");
+}
+
+/// The height a `rows` pane was handed, as it wrote it.
+fn rows_drawn(m: &mut ctm::Manager) -> Option<u16> {
+    let drawn = screen(m, 80, 24);
+    let at = drawn.find("rows:")?;
+    drawn[at + 5..]
+        .split(|c: char| !c.is_ascii_digit())
+        .next()?
+        .parse()
+        .ok()
+}
+
+#[test]
+fn a_pane_with_nothing_to_say_keeps_its_last_line_from_a_status_bar() {
+    // A terminal's status is none: the line a bar took was left blank,
+    // the program a line short whenever the pane had the focus.
+    let mut quiet = manager();
+    ok(quiet.command("open rows"), "a quiet pane");
+    let mut saying = manager();
+    ok(saying.command("open rows-saying"), "a pane with a status");
+    let (Some(quiet_rows), Some(saying_rows)) = (rows_drawn(&mut quiet), rows_drawn(&mut saying))
+    else {
+        panic!("both panes drew");
+    };
+    assert_eq!(
+        quiet_rows,
+        saying_rows + 1,
+        "the bar takes a line only when it says something"
+    );
+}
+
+#[test]
+fn each_container_round_the_focus_is_outlined_a_shade_fainter() {
+    let theme = Theme::default();
+    let mut m = manager();
+    // h[1 v[2 h[3 4*]]]: pane 4 in the accent, h[3 4] round it, v[2 …]
+    // round that, each fainter.
+    press(
+        &mut m,
+        "$mod+Return $mod+Return $mod+v $mod+Return $mod+b $mod+Return",
+    );
+    assert_ne!(
+        colour_at(&mut m, 60, 1),
+        Some(theme.unfocused),
+        "in TERM too"
+    );
+    // In COMMAND, where it climbs (`a`), the same.
+    press(&mut m, "$mod+semicolon");
+    let shown = screen(&mut m, 80, 24);
+    let four = colour_at(&mut m, 70, 13);
+    let inner = colour_at(&mut m, 45, 13);
+    let outer = colour_at(&mut m, 60, 1);
+    assert_eq!(four, Some(theme.focused), "pane 4: {shown}");
+    assert_ne!(inner, Some(theme.unfocused), "h[3 4]: {shown}");
+    assert_ne!(outer, Some(theme.unfocused), "v[2 …]: {shown}");
+    assert_ne!(inner, outer, "a shade a level: {shown}");
+    assert_eq!(
+        colour_at(&mut m, 20, 1),
+        Some(theme.unfocused),
+        "pane 1, round nothing focused: {shown}"
+    );
+    // Climbing: the focused container in the scope's colour, its own
+    // container round it still a shade.
+    press(&mut m, "a");
+    assert_eq!(
+        colour_at(&mut m, 45, 13),
+        Some(theme.scope),
+        "h[3 4] focused"
+    );
+    assert_ne!(
+        colour_at(&mut m, 60, 1),
+        Some(theme.unfocused),
+        "v[2 …] round it"
+    );
+}
+
+#[test]
+fn a_layout_takes_the_container_in_scope_only() {
+    // h[1 v[2 3]]: a carousel set from pane 3 is the v container's, in
+    // its half; pane 1 stays as it was, beside it.
+    let mut m = manager();
+    press(&mut m, "$mod+Return $mod+Return $mod+v $mod+Return");
+    let before = screen(&mut m, 80, 24);
+    ok(m.command("layout carousel"), "a carousel");
+    let after = screen(&mut m, 80, 24);
+    let left = |shown: &str| -> Vec<String> {
+        shown
+            .lines()
+            .skip(1)
+            .take(22)
+            .map(|line| line.chars().take(40).collect())
+            .collect()
+    };
+    assert_eq!(left(&before), left(&after), "pane 1's half: {after}");
+    assert_ne!(before, after, "the right half changed: {after}");
+    // Climbed to the h container: the carousel there takes the whole.
+    press(&mut m, "$mod+a $mod+a");
+    ok(m.command("layout carousel"), "a carousel of the whole");
+    let whole = screen(&mut m, 80, 24);
+    assert_ne!(left(&after), left(&whole), "now pane 1's half too: {whole}");
 }

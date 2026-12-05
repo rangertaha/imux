@@ -324,7 +324,7 @@ fn the_bar_s_menu_lists_the_binding_modes_and_enters_one() {
     ] {
         let line = shown
             .lines()
-            .find(|line| line.contains(&format!("  {mode} ")))
+            .find(|line| line.contains(&format!(" {mode} ")))
             .unwrap_or_else(|| panic!("{mode}: {shown}"));
         assert!(line.contains(key), "{mode} {key}: {shown}");
     }
@@ -341,7 +341,7 @@ fn the_bar_s_menu_lists_the_binding_modes_and_enters_one() {
     let (x, y) = find(&shown, "MODES");
     click(&mut m, x + 1, y);
     let shown = crate::support::screen(&mut m, 80, 24);
-    assert!(shown.contains("● RESIZE"), "{shown}");
+    assert!(shown.contains("● COMMAND › RESIZE"), "{shown}");
 }
 
 #[test]
@@ -466,4 +466,63 @@ fn the_menu_is_searched_with_a_slash_and_enter_runs_the_one_found() {
     );
     press(&mut m, "Escape");
     assert!(m.overlay_open(), "back at the menu");
+}
+
+#[test]
+fn the_menu_s_keys_list_every_key_by_mode_and_task() {
+    let mut m = crate::support::plain_manager();
+    assert!(m.command("open").is_ok());
+    let _ = crate::support::screen(&mut m, 100, 40);
+    click(&mut m, 1, 0);
+    let mut shown = crate::support::screen(&mut m, 100, 40);
+    // KEYS on the bar, then COMMAND, then its Focus: i3's keys, a
+    // command's keys together.
+    for step in ["KEYS", "COMMAND", "Focus"] {
+        let (x, y) = find(&shown, step);
+        click(&mut m, x + 1, y);
+        shown = crate::support::screen(&mut m, 100, 40);
+    }
+    let line = shown
+        .lines()
+        .find(|line| line.contains("Focus left"))
+        .unwrap_or_else(|| panic!("focus left: {shown}"));
+    assert!(line.contains("j, Left"), "{shown}");
+    // The modes of their own on KEYS; MOVE, RESIZE and TREE, entered
+    // from COMMAND, inside it, and the leader, COMMAND's Space.
+    click(&mut m, 1, 0);
+    click(&mut m, 1, 0);
+    shown = crate::support::screen(&mut m, 100, 40);
+    let (x, y) = find(&shown, "KEYS");
+    click(&mut m, x + 1, y);
+    shown = crate::support::screen(&mut m, 100, 40);
+    assert!(shown.contains("COMMAND"), "{shown}");
+    assert!(shown.contains("TERM (Alt)"), "{shown}");
+    assert!(
+        !shown.contains("RESIZE"),
+        "a sub-mode is COMMAND's: {shown}"
+    );
+    let (x, y) = find(&shown, "COMMAND");
+    click(&mut m, x + 1, y);
+    shown = crate::support::screen(&mut m, 100, 40);
+    for sub in ["MOVE mode", "RESIZE mode", "TREE mode", "Leader (Space)"] {
+        assert!(shown.contains(sub), "{sub}: {shown}");
+    }
+}
+
+#[test]
+fn a_pane_s_other_modes_are_sub_modes_of_its_first_with_the_key_into_each() {
+    // As a terminal's SCROLL is TERM's, entered by `pane scroll`.
+    let mut m = crate::support::manager_with("bindsym $mod+y pane input\n");
+    press(&mut m, "$mod+Return");
+    let _ = crate::support::screen(&mut m, 100, 40);
+    click(&mut m, 1, 0);
+    let shown = crate::support::screen(&mut m, 100, 40);
+    let (x, y) = find(&shown, "MODES");
+    click(&mut m, x + 1, y);
+    let shown = crate::support::screen(&mut m, 100, 40);
+    let line = shown
+        .lines()
+        .find(|line| line.contains("NORMAL › INPUT"))
+        .unwrap_or_else(|| panic!("INPUT under NORMAL: {shown}"));
+    assert!(line.contains("Alt+y"), "{shown}");
 }

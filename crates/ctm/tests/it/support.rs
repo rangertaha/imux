@@ -303,6 +303,11 @@ impl Components for Registry {
         if name == "still" {
             return Some(Box::new(Still::default()));
         }
+        if let Some(says) = name.strip_prefix("rows") {
+            return Some(Box::new(Rows {
+                says: (says == "-saying").then(|| "said".to_owned()),
+            }));
+        }
         if name == "list" {
             return Some(Box::new(List {
                 items: vec![('a', false), ('b', false), ('c', false)],
@@ -372,6 +377,33 @@ impl Component for Still {
     }
 }
 
+/// A pane that writes the height it is given, `rows:<n>`, on its
+/// first line: `rows` says nothing for a status bar, `rows-saying` says
+/// `said`.
+struct Rows {
+    says: Option<String>,
+}
+
+impl Component for Rows {
+    fn title(&self) -> Cow<'_, str> {
+        Cow::Borrowed("Rows")
+    }
+
+    fn render(&mut self, area: Rect, buf: &mut Buffer, _pane: &PaneView<'_>) {
+        buf.set_stringn(
+            area.x,
+            area.y,
+            format!("rows:{}", area.height),
+            usize::from(area.width),
+            ratatui::style::Style::default(),
+        );
+    }
+
+    fn status(&self) -> Option<String> {
+        self.says.clone()
+    }
+}
+
 /// Three parts side by side, `one` `two` `three`, as a pane.
 pub(crate) fn stack() -> ctm::widget::WidgetPane<ctm::widget::Stack> {
     use ctm::widget::{Axis, Stack, Text, WidgetPane};
@@ -389,7 +421,9 @@ pub(crate) fn manager() -> Manager {
     manager_with("")
 }
 
-/// The `$mod` keys TERM gave up to COMMAND mode (docs/keys.md), bound
+/// The `$mod` keys TERM gave up to COMMAND mode (docs/keys.md): the
+/// shell's, and every i3 key (focus, move, workspaces, splits, layouts,
+/// fullscreen, floating, kill, exit, the binding modes), bound
 /// again for the tests of what they run: those test the commands, and
 /// `command_mode.rs` the keys.
 const OFF_TERM: &str = "\
@@ -409,6 +443,49 @@ bindsym $mod+Right focus right
 bindsym $mod+Up focus up
 bindsym $mod+Down focus down
 bindsym $mod+space focus mode_toggle
+bindsym $mod+Return open
+bindsym $mod+h focus left
+bindsym $mod+j focus down
+bindsym $mod+k focus up
+bindsym $mod+l focus right
+bindsym $mod+a focus parent
+bindsym $mod+Shift+a focus child
+bindsym $mod+t mode \"tree\"
+bindsym $mod+o focus back
+bindsym $mod+i focus forward
+bindsym $mod+Shift+h move left
+bindsym $mod+Shift+j move down
+bindsym $mod+Shift+k move up
+bindsym $mod+Shift+l move right
+bindsym $mod+1 workspace 1
+bindsym $mod+2 workspace 2
+bindsym $mod+3 workspace 3
+bindsym $mod+4 workspace 4
+bindsym $mod+5 workspace 5
+bindsym $mod+6 workspace 6
+bindsym $mod+7 workspace 7
+bindsym $mod+8 workspace 8
+bindsym $mod+9 workspace 9
+bindsym $mod+0 workspace 10
+bindsym $mod+Shift+1 move container to workspace 1
+bindsym $mod+Shift+2 move container to workspace 2
+bindsym $mod+Shift+3 move container to workspace 3
+bindsym $mod+Shift+4 move container to workspace 4
+bindsym $mod+Shift+5 move container to workspace 5
+bindsym $mod+Shift+6 move container to workspace 6
+bindsym $mod+Shift+7 move container to workspace 7
+bindsym $mod+Shift+8 move container to workspace 8
+bindsym $mod+Shift+9 move container to workspace 9
+bindsym $mod+Shift+0 move container to workspace 10
+bindsym $mod+v split v
+bindsym $mod+w layout tabbed
+bindsym $mod+Shift+w layout tabbed v
+bindsym $mod+z fullscreen toggle
+bindsym $mod+Shift+space floating toggle
+bindsym $mod+Shift+q kill
+bindsym $mod+Shift+e exit
+bindsym $mod+m mode \"move\"
+bindsym $mod+r mode \"resize\"
 ";
 
 /// A manager over the default config with `config` read over it.

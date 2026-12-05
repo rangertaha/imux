@@ -303,7 +303,7 @@ fn help_lists_the_keys_of_the_config_the_leader_and_the_component() {
     assert!(
         m.help()
             .iter()
-            .any(|row| row.place == "move" && row.keys == "h" && row.does == "move left")
+            .any(|row| row.place == "move" && row.keys == "j" && row.does == "move left")
     );
 }
 
