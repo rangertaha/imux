@@ -670,6 +670,13 @@ impl Screen {
         self.grid().visible_cell(crate::grid::Pos { row, col })
     }
 
+    /// The visible rows' cells, top to bottom, each row left to right:
+    /// a whole screen walked once, not found again for each cell as
+    /// `cell` does (imux's patch).
+    pub fn visible_cells(&self) -> impl Iterator<Item = &[crate::Cell]> {
+        self.grid().visible_rows().map(crate::row::Row::cell_slice)
+    }
+
     /// Returns whether the text in row `row` should wrap to the next line.
     #[must_use]
     pub fn row_wrapped(&self, row: u16) -> bool {

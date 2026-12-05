@@ -327,8 +327,9 @@ struct Search {
 impl Search {
     /// Reads again each pane that wrote since it was last read, embeds
     /// its new chunks and forgets those gone; forgets panes gone. What it
-    /// read, by pane, for a search to show without reading it again.
-    fn index(&mut self) -> Result<HashMap<u32, String>, String> {
+    /// read, by pane, as its chunks by hash, for a search to show
+    /// without reading or cutting it again.
+    fn index(&mut self) -> Result<HashMap<u32, HashMap<u64, String>>, String> {
         let mut read_now = HashMap::new();
         let metrics = self.session.call("session.metrics", json!({}))?;
         // A reply with no panes listed is no list: nothing is forgotten
@@ -359,11 +360,10 @@ impl Search {
                 continue;
             };
             // A reply with no text is no reading: what was indexed stays.
-            let Some(text) = read["text"].as_str().map(str::to_owned) else {
+            let Some(text) = read["text"].as_str() else {
                 continue;
             };
-            let now = chunks(&text);
-            read_now.insert(number, text);
+            let now = chunks(text);
             let indexed = self.panes.entry(number).or_default();
             indexed.bytes = bytes;
             // Each new chunk once, though the pane shows it twice.
@@ -383,6 +383,12 @@ impl Search {
                     .chunks
                     .insert(chunk.hash, Kept::new(&chunk.text, vector));
             }
+            read_now.insert(
+                number,
+                now.into_iter()
+                    .map(|chunk| (chunk.hash, chunk.text))
+                    .collect(),
+            );
         }
         self.panes.retain(|pane, _| alive.contains(pane));
         Ok(read_now)
@@ -408,7 +414,7 @@ impl Search {
         if text.trim().is_empty() {
             return Err("search what?".to_owned());
         }
-        let read_now = self.index()?;
+        let mut read_now = self.index()?;
         let query = self
             .embedder
             .embed(&[text.to_owned()])
@@ -463,30 +469,29 @@ impl Search {
                 // A pane closed since it was indexed: its chunks are
                 // left out, the search goes on. One still open that
                 // cannot be read is an error.
-                let text = match read_now.get(&pane) {
-                    Some(text) => text.clone(),
+                let found = match read_now.remove(&pane) {
+                    Some(found) => found,
                     None => match self.session.call(
                         "pane.read",
                         json!({ "pane": pane, "scrollback": SCROLLBACK }),
                     ) {
                         // Its hits cannot be shown without the text (the
                         // index keeps none): an error, not hits gone.
-                        Ok(read) => read["text"]
-                            .as_str()
-                            .ok_or_else(|| format!("pane {pane}: read with no text"))?
-                            .to_owned(),
-                        Err(err) if self.still_open(pane) => {
-                            return Err(format!("pane {pane}: {err}"));
-                        }
-                        Err(_) => String::new(),
-                    },
-                };
-                slot.insert(
-                    chunks(&text)
+                        Ok(read) => chunks(
+                            read["text"]
+                                .as_str()
+                                .ok_or_else(|| format!("pane {pane}: read with no text"))?,
+                        )
                         .into_iter()
                         .map(|chunk| (chunk.hash, chunk.text))
                         .collect(),
-                );
+                        Err(err) if self.still_open(pane) => {
+                            return Err(format!("pane {pane}: {err}"));
+                        }
+                        Err(_) => HashMap::new(),
+                    },
+                };
+                slot.insert(found);
             }
             if let Some(text) = shown.get(&pane).and_then(|chunks| chunks.get(&hash)) {
                 let round = |x: f32| (f64::from(x) * 1000.0).round() / 1000.0;

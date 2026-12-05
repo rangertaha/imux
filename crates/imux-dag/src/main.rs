@@ -488,7 +488,59 @@ impl Run {
         );
     }
 
+    /// Runs the plan, its end told whatever it comes to: done, failed,
+    /// or the session gone; never left `running`.
     fn run(&mut self) -> Result<bool, String> {
+        let result = self.run_tasks();
+        let succeeded = matches!(result, Ok(true));
+        let _ = self.session.publish(
+            "dag.run",
+            json!({
+                "run": self.id,
+                "plan": self.title,
+                "state": if succeeded { "done" } else { "failed" },
+            }),
+        );
+        result
+    }
+
+    /// Starts `group` (one task or tasks joined by pipes), or asks for
+    /// its approvals: a task that cannot start fails, its dependents
+    /// skipped, and the plan runs on; only the session gone ends it.
+    fn launch(&mut self, name: &str, group: &[String]) -> Result<(), String> {
+        let asking: Vec<String> = group
+            .iter()
+            .filter(|member| self.scheduler.needs_approval(member))
+            .cloned()
+            .collect();
+        let started = if !asking.is_empty() {
+            asking.iter().try_for_each(|member| self.ask(member))
+        } else if group.len() == 1 && !self.piped(name) {
+            self.start(name, false).map(drop)
+        } else {
+            self.start_group(group)
+        };
+        let Err(err) = started else {
+            return Ok(());
+        };
+        if self.session.gone() {
+            return Err(err);
+        }
+        for member in group {
+            say(&format!("FAIL  {member}: not started: {err}"));
+            let skipped = self.scheduler.not_started(member);
+            publish(
+                &mut self.session,
+                &self.id,
+                member,
+                "failed",
+                &json!({ "why": err, "skipped": skipped }),
+            );
+        }
+        Ok(())
+    }
+
+    fn run_tasks(&mut self) -> Result<bool, String> {
         self.announce();
         if let Some(n) = self.scheduler.plan().settings.workspace {
             self.session
@@ -509,20 +561,7 @@ impl Run {
                     .filter(|member| ready.contains(member))
                     .collect();
                 handled.extend(group.iter().cloned());
-                let asking: Vec<String> = group
-                    .iter()
-                    .filter(|member| self.scheduler.needs_approval(member))
-                    .cloned()
-                    .collect();
-                if !asking.is_empty() {
-                    for member in asking {
-                        self.ask(&member)?;
-                    }
-                } else if group.len() == 1 && !self.piped(name) {
-                    self.start(name, false)?;
-                } else {
-                    self.start_group(&group)?;
-                }
+                self.launch(name, &group)?;
             }
             if self.scheduler.over() {
                 break;
@@ -572,16 +611,7 @@ impl Run {
         for plumbing in &mut self.plumbing {
             plumbing.finish(GRACE);
         }
-        let succeeded = self.scheduler.succeeded();
-        let _ = self.session.publish(
-            "dag.run",
-            json!({
-                "run": self.id,
-                "plan": self.title,
-                "state": if succeeded { "done" } else { "failed" },
-            }),
-        );
-        Ok(succeeded)
+        Ok(self.scheduler.succeeded())
     }
 
     /// The run's end, a line a task.

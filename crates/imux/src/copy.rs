@@ -155,8 +155,13 @@ impl<'a, C: vt100::Callbacks> Lines<'a, C> {
         let row = u16::try_from(line + isize::try_from(back).unwrap_or(0)).unwrap_or(0);
         let screen = self.parser.screen();
         let cols = screen.size().1.get();
-        let cells = (0..cols)
-            .map(|col| match screen.cell(row, col) {
+        // The row found once, not again for each of its cells.
+        let found = screen
+            .visible_cells()
+            .nth(usize::from(row))
+            .unwrap_or_default();
+        let cells = (0..usize::from(cols))
+            .map(|col| match found.get(col) {
                 Some(cell) if cell.is_wide_continuation() => String::new(),
                 Some(cell) if cell.has_contents() => cell.contents().to_owned(),
                 _ => " ".to_owned(),

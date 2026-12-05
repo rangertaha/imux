@@ -39,6 +39,8 @@ pub(crate) struct Seen {
     panes: BTreeMap<u32, String>,
     /// The pane focused in each view, by the view's name.
     focused: BTreeMap<String, u32>,
+    /// The session's retitle count when the titles were last compared.
+    retitled: u64,
 }
 
 /// What a pane is, for the events.
@@ -51,10 +53,13 @@ pub(crate) struct Now {
 impl Seen {
     /// Publishes what changed since the last look: the panes `now`, the
     /// one `focused` in view `view`. Nothing is compared when no one
-    /// listens.
+    /// listens, and the panes only when one opened or closed (`panes`,
+    /// their numbers in order) or a program retitled one (`retitled`,
+    /// the count read before the titles): an idle turn reads no title.
     pub(crate) fn observe(
         &mut self,
         kernel: &mut Kernel,
+        (panes, retitled): (&[u32], u64),
         now: impl FnOnce() -> Vec<Now>,
         (view, focused): (&str, Option<u32>),
     ) {
@@ -65,7 +70,24 @@ impl Seen {
         {
             return;
         }
-        let now = now();
+        if retitled != self.retitled || !self.panes.keys().eq(panes) {
+            self.retitled = retitled;
+            self.compare(kernel, now());
+        }
+        if let Some(pane) = focused
+            && self.focused.get(view) != Some(&pane)
+        {
+            kernel.publish(
+                "pane.focused",
+                json!({ "pane": pane, "title": self.panes.get(&pane), "view": view }),
+            );
+            self.focused.insert(view.to_owned(), pane);
+        }
+    }
+
+    /// Publishes the panes opened, retitled and closed since the last
+    /// look, `now` the panes as they are.
+    fn compare(&mut self, kernel: &mut Kernel, now: Vec<Now>) {
         let mut panes = BTreeMap::new();
         for pane in now {
             match self.panes.get(&pane.pane) {
@@ -83,15 +105,6 @@ impl Seen {
         }
         for gone in self.panes.keys().filter(|pane| !panes.contains_key(pane)) {
             kernel.publish("pane.closed", json!({ "pane": gone }));
-        }
-        if let Some(pane) = focused
-            && self.focused.get(view) != Some(&pane)
-        {
-            kernel.publish(
-                "pane.focused",
-                json!({ "pane": pane, "title": panes.get(&pane), "view": view }),
-            );
-            self.focused.insert(view.to_owned(), pane);
         }
         self.panes = panes;
     }
@@ -136,7 +149,7 @@ pub(crate) fn control_of(method: &str, params: &Value) -> Result<Control, String
             split: flag("split")?,
             gate: flag("gate")?,
             no_echo: flag("no_echo")?,
-            size: crate::term::size_of(params.get("size")),
+            size: params::given(params, "size", crate::term::SIZE, crate::term::size_of)?,
             kind: text("kind")?,
         },
         "pane.popup" => Control::Popup {
@@ -222,21 +235,40 @@ mod tests {
         let mut kernel = Kernel::new("s");
         let mut seen = Seen::default();
         // No one listens: the panes are not even looked at.
-        seen.observe(&mut kernel, || unreachable!("not asked"), ("v", Some(1)));
+        seen.observe(
+            &mut kernel,
+            (&[1], 0),
+            || unreachable!("not asked"),
+            ("v", Some(1)),
+        );
         let heard = Arc::new(Mutex::new(Vec::new()));
         let made = Arc::clone(&heard);
         kernel.add_local(Box::new(move || Box::new(Listener(Arc::clone(&made)))));
         seen.observe(
             &mut kernel,
+            (&[1, 2], 0),
             || vec![pane(1, "sh"), pane(2, "vim")],
+            ("v", Some(1)),
+        );
+        // Nothing opened, closed or retitled: no title is read.
+        seen.observe(
+            &mut kernel,
+            (&[1, 2], 0),
+            || unreachable!("not asked"),
             ("v", Some(1)),
         );
         seen.observe(
             &mut kernel,
+            (&[1, 2], 1),
             || vec![pane(1, "make"), pane(2, "vim")],
             ("v", Some(2)),
         );
-        seen.observe(&mut kernel, || vec![pane(2, "vim")], ("v", Some(2)));
+        seen.observe(
+            &mut kernel,
+            (&[2], 1),
+            || vec![pane(2, "vim")],
+            ("v", Some(2)),
+        );
         let heard = heard.lock().map(|heard| heard.clone()).unwrap_or_default();
         assert_eq!(
             heard,

@@ -37,6 +37,19 @@ const ON_A_PANE: [&str; 5] = [
 /// a clock may run.
 pub const MOST_AGE: u64 = 30_000;
 
+/// Whether a request made at `at_ms` (a peer's word, any number) is
+/// fresh at `now_ms`: the one check of a request's age, done without
+/// arithmetic a peer's number could overflow.
+pub fn fresh(at_ms: u64, now_ms: u64) -> Result<(), &'static str> {
+    if at_ms.abs_diff(now_ms) <= MOST_AGE {
+        Ok(())
+    } else if at_ms < now_ms {
+        Err("stale: made more than 30 s ago")
+    } else {
+        Err("made more than 30 s from now: check the clocks")
+    }
+}
+
 /// A peer's allowance of requests: it fills at `rate` a second, to
 /// `burst`.
 #[derive(Debug, Clone)]
@@ -181,12 +194,7 @@ impl Guard {
         if request.id.len() != 16 {
             return Err("a request's id is 16 bytes".to_owned());
         }
-        if request.at_ms + MOST_AGE < now_ms {
-            return Err("stale: made more than 30 s ago".to_owned());
-        }
-        if request.at_ms > now_ms + MOST_AGE {
-            return Err("made more than 30 s from now: check the clocks".to_owned());
-        }
+        fresh(request.at_ms, now_ms)?;
         if request.method.starts_with("mesh.") {
             return Err(format!(
                 "{}: a node does not act for another node",
@@ -210,7 +218,7 @@ impl Guard {
         self.seen.insert(key, request.at_ms);
         if now_ms.saturating_sub(self.pruned_ms) >= 1000 {
             // Older than this is refused as stale anyway.
-            self.seen.retain(|_, at| *at + MOST_AGE >= now_ms);
+            self.seen.retain(|_, at| fresh(*at, now_ms).is_ok());
             self.pruned_ms = now_ms;
         }
         let method = request.method.as_str();
@@ -385,6 +393,18 @@ mod tests {
                 .unwrap_err()
                 .contains("clocks")
         );
+        // A peer's number at either end is refused, never overflowed.
+        assert!(
+            check(&mut guard, &viewer, &request(5, u64::MAX), NOW)
+                .unwrap_err()
+                .contains("clocks")
+        );
+        assert!(
+            check(&mut guard, &viewer, &request(6, 0), NOW)
+                .unwrap_err()
+                .starts_with("stale")
+        );
+        assert_eq!(super::fresh(u64::MAX, u64::MAX), Ok(()));
         let mut short = request(4, NOW);
         short.id.truncate(8);
         assert!(check(&mut guard, &viewer, &short, NOW).is_err());

@@ -28,6 +28,7 @@
 
 pub mod client;
 pub mod dirs;
+pub mod duration;
 pub mod params;
 pub mod process;
 pub mod read;

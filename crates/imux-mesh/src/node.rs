@@ -183,8 +183,9 @@ impl Audit {
 
     fn write(&mut self, entry: &Value) {
         if let Some(file) = &mut self.file {
-            // The log is not worth stopping for: a full disk shows here.
-            if let Err(err) = writeln!(file, "{entry}") {
+            // One write a line, never torn into pieces. The log is not
+            // worth stopping for: a full disk shows here.
+            if let Err(err) = file.write_all(format!("{entry}\n").as_bytes()) {
                 eprintln!("imux-mesh: the audit log: {err}");
             }
         }
@@ -887,15 +888,14 @@ impl Node {
     /// Does `then` once this node's chain was presented to `peer` (at
     /// once when it has none, or did already).
     fn present(&mut self, peer: PeerId, then: Pending) {
-        let chain = match &self.config.ca {
-            Some(ca) if !ca.chain.is_empty() => ca.chain.clone(),
-            _ => return then(self),
+        let Some(ca) = self.config.ca.as_ref().filter(|ca| !ca.chain.is_empty()) else {
+            return then(self);
         };
         match self.presented.get_mut(&peer) {
             Some(None) => then(self),
             Some(Some(waiting)) => waiting.push(then),
             None => {
-                let text: String = chain.iter().map(|cert| cert.to_text() + "\n").collect();
+                let text: String = ca.chain.iter().map(|cert| cert.to_text() + "\n").collect();
                 let id = self
                     .swarm
                     .behaviour_mut()
@@ -1411,15 +1411,12 @@ impl Node {
     /// A peer presented its chain: admitted when it checks out, this
     /// node's own chain the answer.
     fn cert_asked(&mut self, peer: PeerId, request: &Request) -> Response {
-        let fresh = request.at_ms + crate::guard::MOST_AGE >= now_ms()
-            && request.at_ms <= now_ms() + crate::guard::MOST_AGE;
-        let admitted = if fresh {
-            serde_json::from_str::<String>(&request.params)
-                .map_err(|err| err.to_string())
-                .and_then(|text| self.admit(peer, &text))
-        } else {
-            Err("stale".to_owned())
-        };
+        let admitted = crate::guard::fresh(request.at_ms, now_ms())
+            .map_err(str::to_owned)
+            .and_then(|()| {
+                serde_json::from_str::<String>(&request.params).map_err(|err| err.to_string())
+            })
+            .and_then(|text| self.admit(peer, &text));
         match admitted {
             Ok(_) => {
                 let ours: String = self

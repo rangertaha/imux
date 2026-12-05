@@ -200,24 +200,9 @@ impl Task {
     }
 }
 
-/// `90s`, `10m`, `1h`, `500ms`, or a number of seconds, as a duration.
-pub fn duration(text: &str) -> Result<Duration, String> {
-    let text = text.trim();
-    let (number, unit) = text
-        .find(|c: char| !c.is_ascii_digit() && c != '.')
-        .map_or((text, "s"), |at| text.split_at(at));
-    let number: f64 = number
-        .parse()
-        .map_err(|_| format!("{text:?} is no duration (90s, 10m, 1h)"))?;
-    let seconds = match unit.trim() {
-        "ms" => number / 1000.0,
-        "s" | "" => number,
-        "m" => number * 60.0,
-        "h" => number * 3600.0,
-        _ => return Err(format!("{text:?} is no duration (90s, 10m, 1h)")),
-    };
-    Duration::try_from_secs_f64(seconds).map_err(|_| format!("{text:?} is no duration"))
-}
+/// `90s`, `10m`, `1h`, `500ms`, or a number of seconds, as a duration:
+/// read as everywhere in imux.
+pub use imux_kernel::duration::parse as duration;
 
 /// A DAG of tasks, checked: every need names a task, no task needs itself
 /// through others.
@@ -546,6 +531,16 @@ impl Scheduler {
         self.fail(name, None)
     }
 
+    /// Task `name` could not start (its folder, its node, a pane the
+    /// session would not open): it fails, its dependents skipped, the
+    /// rest of the plan run on; a task already running is left to end.
+    pub fn not_started(&mut self, name: &str) -> Vec<String> {
+        if matches!(self.states.get(name), Some(State::Running { .. })) {
+            return Vec::new();
+        }
+        self.fail(name, None)
+    }
+
     /// Task `name` started in pane `pane`.
     pub fn started(&mut self, name: &str, pane: u32) {
         let attempt = match self.states.get(name) {
@@ -763,6 +758,25 @@ mod tests {
     }
 
     #[test]
+    fn a_task_that_cannot_start_fails_and_the_rest_runs_on() {
+        let Ok(plan) = Plan::load(
+            "[settings]\non_failure = \"continue\"\n\
+             [task.a]\nrun = \"x\"\n[task.b]\nrun = \"y\"\nneeds = [\"a\"]\n[task.c]\nrun = \"z\"\n",
+        ) else {
+            panic!("the plan reads");
+        };
+        let mut run = Scheduler::new(plan);
+        assert_eq!(run.not_started("a"), ["b"]);
+        assert_eq!(run.states()["a"], State::Failed(None));
+        assert_eq!(run.states()["b"], State::Skipped);
+        assert_eq!(run.ready(), ["c"]);
+        // One already running is left to end as it does.
+        run.started("c", 3);
+        assert_eq!(run.not_started("c"), Vec::<String>::new());
+        assert!(matches!(run.states()["c"], State::Running { .. }));
+    }
+
+    #[test]
     fn a_failure_skips_its_dependents_and_stops_the_rest() {
         let mut run = Scheduler::new(plan());
         run.started("fetch", 1);
@@ -886,15 +900,5 @@ mod tests {
         assert!(refused("from = \"z.output\"\nto = \"-\"").contains("no task z"));
         assert!(refused("from = \"-\"\nto = \"b.input\"").contains("reads a task's stream"));
         assert!(refused("from = \"aoutput\"\nto = \"-\"").contains("TASK.STREAM"));
-    }
-
-    #[test]
-    fn durations_read() {
-        assert_eq!(duration("90s"), Ok(Duration::from_secs(90)));
-        assert_eq!(duration("10m"), Ok(Duration::from_mins(10)));
-        assert_eq!(duration("1.5h"), Ok(Duration::from_mins(90)));
-        assert_eq!(duration("250ms"), Ok(Duration::from_millis(250)));
-        assert_eq!(duration("30"), Ok(Duration::from_secs(30)));
-        assert!(duration("x").is_err());
     }
 }

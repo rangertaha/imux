@@ -143,22 +143,9 @@ pub fn built_in(name: &str) -> Option<Profile> {
     })
 }
 
-/// `90s`, `30m`, `2h` or seconds, as a duration.
-pub fn duration(text: &str) -> Result<Duration, String> {
-    let text = text.trim();
-    let (number, unit) = text
-        .find(|c: char| !c.is_ascii_digit())
-        .map_or((text, "s"), |at| text.split_at(at));
-    let n: u64 = number
-        .parse()
-        .map_err(|_| format!("{text:?} is no duration (90s, 30m, 2h)"))?;
-    Ok(Duration::from_secs(match unit {
-        "s" => n,
-        "m" => n * 60,
-        "h" => n * 3600,
-        _ => return Err(format!("{text:?} is no duration (90s, 30m, 2h)")),
-    }))
-}
+/// `90s`, `30m`, `2h` or seconds, as a duration: read as everywhere in
+/// imux.
+pub use imux_kernel::duration::parse as duration;
 
 /// The command starting `profile` with `prompt`.
 #[must_use]

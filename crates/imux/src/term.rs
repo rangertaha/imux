@@ -41,15 +41,19 @@ const TERMINAL: &str = "terminal";
 const SCROLL: &str = "scroll";
 
 /// A size as `[rows, columns]`, each 1 to 1000.
-pub(crate) fn size_of(value: Option<&serde_json::Value>) -> Option<(u16, u16)> {
-    let pair = value?.as_array()?;
-    let part = |at: usize| {
-        pair.get(at)?
-            .as_u64()
+pub(crate) const SIZE: &str = "[rows, columns], each 1 to 1000";
+
+/// The size `value` holds, as [`SIZE`] says, if it is one.
+pub(crate) fn size_of(value: &serde_json::Value) -> Option<(u16, u16)> {
+    let part = |n: &serde_json::Value| {
+        n.as_u64()
             .and_then(|n| u16::try_from(n).ok())
             .filter(|n| (1..=1000).contains(n))
     };
-    Some((part(0)?, part(1)?))
+    match value.as_array()?.as_slice() {
+        [rows, cols] => Some((part(rows)?, part(cols)?)),
+        _ => None,
+    }
 }
 
 /// What a terminal pane runs, and where: kept with the layout.
@@ -138,7 +142,7 @@ impl Spawn {
             split: flag("split"),
             gate: flag("gate"),
             no_echo: flag("no_echo"),
-            size: size_of(saved.get("size")),
+            size: saved.get("size").and_then(size_of),
         }
     }
 
@@ -267,6 +271,9 @@ struct Shared {
     code: Mutex<Option<u32>>,
     /// A held pane was closed by a key after its program ended.
     closed: AtomicBool,
+    /// The title the program last set, kept apart from the screen so
+    /// that reading it never waits on the parser.
+    title: Mutex<Option<String>>,
 }
 
 impl Shared {
@@ -406,6 +413,7 @@ impl Terminal {
             child: Mutex::new(child),
             code: Mutex::new(None),
             closed: AtomicBool::new(false),
+            title: Mutex::new(None),
         });
         read_output(
             Reader {
@@ -882,7 +890,6 @@ impl Drop for Terminal {
             let _ = child.try_wait();
         }
         self.shell.streams.remove_terminal(self.id);
-        self.shell.forget_partial(self.id);
     }
 }
 
@@ -903,93 +910,133 @@ fn read_output(reading: Reader, mut reader: Box<dyn Read + Send>) {
         // Its terminal read to the end: a signal's interruption read
         // again, never the end of a pane's output.
         // Its error is how a terminal ends (EIO once its program goes):
-        // not worth telling.
-        let _ = imux_kernel::read::each_chunk(&mut reader, 64 * 1024, |chunk| {
-            let n = chunk.len();
-            let (replies, title, rang) = {
-                let mut parser = reading.shared.parser();
-                let bells = parser.callbacks().bells;
-                let parsing = std::time::Instant::now();
-                parser.process(chunk);
-                let took = u64::try_from(parsing.elapsed().as_nanos()).unwrap_or(u64::MAX);
-                reading.shared.parse_ns.fetch_add(took, Ordering::Relaxed);
-                reading.shared.bytes.fetch_add(n as u64, Ordering::Relaxed);
-                let events = parser.callbacks_mut();
-                let changed = std::mem::take(&mut events.titled)
-                    .then(|| events.title.clone())
-                    .flatten();
-                (
-                    std::mem::take(&mut events.replies),
-                    changed,
-                    events.bells != bells,
-                )
-            };
-            let streams = &reading.shell.streams;
-            streams.publish(reading.id, crate::streams::OUTPUT, chunk, None);
-            if let Some(title) = title {
-                streams.event(
-                    reading.id,
-                    &serde_json::json!({ "event": "title", "title": title }),
-                );
-            }
-            if rang {
-                streams.event(reading.id, &serde_json::json!({ "event": "bell" }));
-            }
-            if !replies.is_empty() {
-                write_all(&reading.writer, &replies);
-            }
-            reading.shell.scan(reading.id, &reading.program, chunk);
-            reading.shared.wrote.store(now_ms(), Ordering::Relaxed);
-            // One wake a frame: a pane already due to draw needs no more.
-            if !reading.shared.dirty.swap(true, Ordering::AcqRel) {
-                reading.shell.waker.wake();
-            }
-            true
-        });
-        // How it ended: its output may end a moment before it does.
-        let mut code = None;
-        for _ in 0..500 {
-            let waited = reading
+        // not worth telling. A panic here is caught, so that how the
+        // pane ended is told below whatever happened while it ran.
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            read_chunks(&reading, &mut reader);
+        }));
+        pane_ended(reading);
+    });
+}
+
+/// A fault in the terminal parser (any program's output might find
+/// one) costs the pane its screen, never its life: the pane goes on
+/// reading, on a blank screen of the same size.
+fn process_guarded(parser: &mut vt100::Parser<Events>, chunk: &[u8], scrollback: usize) {
+    let processed =
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| parser.process(chunk)));
+    if processed.is_err() {
+        let (rows, cols) = parser.screen().size();
+        let events = std::mem::take(parser.callbacks_mut());
+        *parser = vt100::Parser::new_with_callbacks(rows, cols, scrollback, events);
+    }
+}
+
+/// The program's output, read into the screen chunk by chunk until it
+/// ends.
+fn read_chunks(reading: &Reader, reader: &mut Box<dyn Read + Send>) {
+    // The line unended at the last read, for the watched patterns.
+    let mut partial = Vec::new();
+    let _ = imux_kernel::read::each_chunk(reader, 64 * 1024, |chunk| {
+        let n = chunk.len();
+        let (replies, title, rang) = {
+            let mut parser = reading.shared.parser();
+            let bells = parser.callbacks().bells;
+            let parsing = std::time::Instant::now();
+            process_guarded(&mut parser, chunk, reading.shell.scrollback);
+            let took = u64::try_from(parsing.elapsed().as_nanos()).unwrap_or(u64::MAX);
+            reading.shared.parse_ns.fetch_add(took, Ordering::Relaxed);
+            reading.shared.bytes.fetch_add(n as u64, Ordering::Relaxed);
+            let events = parser.callbacks_mut();
+            let changed = std::mem::take(&mut events.titled)
+                .then(|| events.title.clone())
+                .flatten();
+            (
+                std::mem::take(&mut events.replies),
+                changed,
+                events.bells != bells,
+            )
+        };
+        let streams = &reading.shell.streams;
+        streams.publish(reading.id, crate::streams::OUTPUT, chunk, None);
+        if let Some(title) = title {
+            // Kept, then counted: a session that sees the count move
+            // finds the new title.
+            *reading
                 .shared
-                .child
+                .title
                 .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .try_wait();
-            match waited {
-                Ok(Some(status)) => {
-                    code = Some(status.exit_code());
-                    break;
-                }
-                Ok(None) => std::thread::sleep(std::time::Duration::from_millis(10)),
-                Err(_) => break,
-            }
+                .unwrap_or_else(PoisonError::into_inner) = Some(title.clone());
+            reading.shell.retitled.fetch_add(1, Ordering::Release);
+            streams.event(
+                reading.id,
+                &serde_json::json!({ "event": "title", "title": title }),
+            );
         }
-        *reading
-            .shared
-            .code
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner) = code;
-        reading.shell.streams.event(
-            reading.id,
-            &serde_json::json!({ "event": "exit", "code": code }),
-        );
-        // What it wrote ends with it, though a held pane stays (its
-        // stdout and stderr, when apart, end as their writer does).
+        if rang {
+            streams.event(reading.id, &serde_json::json!({ "event": "bell" }));
+        }
+        if !replies.is_empty() {
+            write_all(&reading.writer, &replies);
+        }
         reading
             .shell
-            .streams
-            .close(reading.id, crate::streams::OUTPUT);
-        // Told before it is seen to have ended: the session hears of it
-        // while the pane is still there.
-        reading.shell.push(TermEvent::Exited {
-            id: reading.id,
-            program: reading.program,
-            code,
-        });
-        reading.shared.dirty.store(true, Ordering::Release);
-        reading.shared.exited.store(true, Ordering::Release);
-        reading.shell.waker.wake();
+            .scan(reading.id, &reading.program, &mut partial, chunk);
+        reading.shared.wrote.store(now_ms(), Ordering::Relaxed);
+        // One wake a frame: a pane already due to draw needs no more.
+        if !reading.shared.dirty.swap(true, Ordering::AcqRel) {
+            reading.shell.waker.wake();
+        }
+        true
     });
+}
+
+/// How the pane's program ended, told: its code kept, its exit event
+/// and the end of its output sent, the session woken.
+fn pane_ended(reading: Reader) {
+    // How it ended: its output may end a moment before it does.
+    let mut code = None;
+    for _ in 0..500 {
+        let waited = reading
+            .shared
+            .child
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .try_wait();
+        match waited {
+            Ok(Some(status)) => {
+                code = Some(status.exit_code());
+                break;
+            }
+            Ok(None) => std::thread::sleep(std::time::Duration::from_millis(10)),
+            Err(_) => break,
+        }
+    }
+    *reading
+        .shared
+        .code
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner) = code;
+    reading.shell.streams.event(
+        reading.id,
+        &serde_json::json!({ "event": "exit", "code": code }),
+    );
+    // What it wrote ends with it, though a held pane stays (its
+    // stdout and stderr, when apart, end as their writer does).
+    reading
+        .shell
+        .streams
+        .close(reading.id, crate::streams::OUTPUT);
+    // Told before it is seen to have ended: the session hears of it
+    // while the pane is still there.
+    reading.shell.push(TermEvent::Exited {
+        id: reading.id,
+        program: reading.program,
+        code,
+    });
+    reading.shared.dirty.store(true, Ordering::Release);
+    reading.shared.exited.store(true, Ordering::Release);
+    reading.shell.waker.wake();
 }
 
 /// The command a pane of `spawn` runs: its program, or the shell, or
@@ -1135,11 +1182,10 @@ fn color(color: vt100::Color) -> Color {
 
 /// Draws `screen` into `area` of `buf`.
 pub(crate) fn draw_screen(screen: &vt100::Screen, area: Rect, buf: &mut Buffer) {
-    for row in 0..area.height {
-        for col in 0..area.width {
-            let Some(cell) = screen.cell(row, col) else {
-                continue;
-            };
+    // Row by row, each found once (finding each cell by its place
+    // walked the rows again for every cell: five times the cost).
+    for (row, cells) in (0..area.height).zip(screen.visible_cells()) {
+        for (col, cell) in (0..area.width).zip(cells) {
             if cell.is_wide_continuation() {
                 continue;
             }
@@ -1228,8 +1274,12 @@ impl Component for Terminal {
         if let Some(name) = &self.spawn.name {
             return Cow::Owned(name.clone());
         }
-        let parser = self.shared.parser();
-        match parser.callbacks().title.as_deref() {
+        let title = self
+            .shared
+            .title
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        match title.as_deref() {
             Some(title) if !title.trim().is_empty() => Cow::Owned(title.to_owned()),
             _ => Cow::Owned(self.spawn.program()),
         }

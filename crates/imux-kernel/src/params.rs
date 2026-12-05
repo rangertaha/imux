@@ -20,8 +20,10 @@ pub fn pane(value: Option<&Value>) -> Result<Option<u32>, String> {
 }
 
 /// What `params[key]` holds, read by `read`: none when it is not given
-/// (or null); an error naming the key when it is the wrong type.
-fn given<T>(
+/// (or null); an error naming the key when it is the wrong type, said
+/// to be `what`. The one way a parameter of a type of its own (a size,
+/// say) is read: never a value of the wrong type taken as none.
+pub fn given<T>(
     params: &Value,
     key: &str,
     what: &str,

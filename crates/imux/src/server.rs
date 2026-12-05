@@ -600,6 +600,20 @@ impl Session {
         });
     }
 
+    /// The view a call names (`view`) entered, for it to act in: one
+    /// that is not there is an error, never the call acted out in
+    /// another.
+    fn enter_named(&mut self, params: &serde_json::Value) -> Result<(), String> {
+        match imux_kernel::params::text(params, VIEW)? {
+            None => Ok(()),
+            Some(view) if self.active == view || self.views.contains_key(&view) => {
+                self.enter(&view);
+                Ok(())
+            }
+            Some(view) => Err(format!("{view}: no such view")),
+        }
+    }
+
     /// Puts view `name` in the manager (made, empty, if new), the one there
     /// kept by its name.
     fn enter(&mut self, name: &str) {
@@ -1766,8 +1780,17 @@ impl Session {
     fn kernel_turn(&mut self) {
         let manager = &self.manager;
         let focused = manager.tree().focused().map(ctm::PaneId::get);
+        // The count first: a title set after it is found next turn.
+        let retitled = self.shell.retitled.load(Ordering::Acquire);
+        let mut panes: Vec<u32> = manager
+            .all_panes()
+            .into_iter()
+            .map(ctm::PaneId::get)
+            .collect();
+        panes.sort_unstable();
         self.seen.observe(
             &mut self.kernel,
+            (&panes, retitled),
             || {
                 manager
                     .all_panes()
@@ -1788,27 +1811,22 @@ impl Session {
                 break;
             }
             for call in calls {
-                // A call may name the view it acts in.
-                if let Some(view) = call.params["view"].as_str()
-                    && (self.active == view || self.views.contains_key(view))
-                {
-                    let view = view.to_owned();
-                    self.enter(&view);
-                }
-                let answer = crate::api::allowed(&call.method, call.role).and_then(|()| match self
-                    .extension_method(&call)
-                {
-                    Some(answer) => answer,
-                    None => {
-                        crate::host::control_of(&call.method, &call.params).and_then(|control| {
-                            // A command line it runs is held to its role.
-                            self.caller = Some(call.role);
-                            let answer = self.control(control);
-                            self.caller = None;
-                            self.refused.take().map_or(answer, Err)
-                        })
-                    }
-                });
+                let answer = crate::api::allowed(&call.method, call.role)
+                    .and_then(|()| self.enter_named(&call.params))
+                    .and_then(|()| match self.extension_method(&call) {
+                        Some(answer) => answer,
+                        None => {
+                            crate::host::control_of(&call.method, &call.params).and_then(
+                                |control| {
+                                    // A command line it runs is held to its role.
+                                    self.caller = Some(call.role);
+                                    let answer = self.control(control);
+                                    self.caller = None;
+                                    self.refused.take().map_or(answer, Err)
+                                },
+                            )
+                        }
+                    });
                 self.kernel.answer(&call, answer);
             }
         }
@@ -2467,8 +2485,17 @@ fn connect_service(
     };
     std::thread::spawn(move || {
         let mut writer = io::BufWriter::new(writer);
-        for message in outbox {
-            if imux_kernel::wire::write(&mut writer, &*message).is_err() {
+        // What waits goes out together: one write a burst, not a
+        // message.
+        'writing: for message in &outbox {
+            let mut message = Some(message);
+            while let Some(next) = message {
+                if imux_kernel::wire::put(&mut writer, &*next).is_err() {
+                    break 'writing;
+                }
+                message = outbox.try_recv().ok();
+            }
+            if writer.flush().is_err() {
                 break;
             }
         }

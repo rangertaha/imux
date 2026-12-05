@@ -53,12 +53,14 @@ pub(crate) struct Shell {
     pub(crate) scrollback: usize,
     /// Substrings a line of output is watched for.
     pub(crate) patterns: RwLock<Vec<String>>,
-    /// Each pane's last line, unfinished: the next read finishes it.
-    partial: Mutex<std::collections::HashMap<u64, Vec<u8>>>,
     /// What happened, for the loop to take.
     events: Mutex<Vec<TermEvent>>,
     /// The last pane number given.
     next: AtomicU64,
+    /// How many times a program has retitled its pane: the session
+    /// compares the panes' titles only when this has moved (a title is
+    /// the only thing about a pane that changes on its own).
+    pub(crate) retitled: AtomicU64,
     /// What copy mode copied, the newest first: the paste buffers.
     buffers: Mutex<Vec<String>>,
     /// Each terminal's named streams, for programs outside.
@@ -173,57 +175,55 @@ impl Shell {
         }
     }
 
-    /// Forgets pane `id`'s unfinished line: it ended.
-    pub(crate) fn forget_partial(&self, id: u64) {
-        self.partial
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .remove(&id);
-    }
-
     /// Tells the scripts of the lines in `bytes`, pane `id`'s output,
-    /// that hold a watched pattern.
-    pub(crate) fn scan(&self, id: u64, program: &str, bytes: &[u8]) {
-        let found: Vec<TermEvent> = {
-            let patterns = self.patterns.read().unwrap_or_else(PoisonError::into_inner);
-            if patterns.is_empty() {
-                return;
+    /// that hold a watched pattern. `partial` is the pane's own line
+    /// unended at its last read (its reader keeps it: no session-wide
+    /// lock a chunk), finished by this one: a line or a character cut
+    /// between two reads is matched once it ends, one past
+    /// [`PARTIAL_MOST`] unended as it stands. Whole lines read at once
+    /// are matched where they lie, not copied.
+    pub(crate) fn scan(&self, id: u64, program: &str, partial: &mut Vec<u8>, bytes: &[u8]) {
+        let patterns = self.patterns.read().unwrap_or_else(PoisonError::into_inner);
+        if patterns.is_empty() {
+            return;
+        }
+        let ended = bytes
+            .iter()
+            .rposition(|&byte| byte == b'\n')
+            .map_or(0, |at| at + 1);
+        let (lines, rest) = bytes.split_at(ended);
+        let mut found = Vec::new();
+        let mut watch = |text: &[u8]| {
+            let text = plain(&String::from_utf8_lossy(text));
+            for line in text.lines() {
+                for pattern in patterns
+                    .iter()
+                    .filter(|pattern| line.contains(pattern.as_str()))
+                {
+                    found.push(TermEvent::Output {
+                        id,
+                        program: program.to_owned(),
+                        pattern: pattern.clone(),
+                        line: line.trim_end().to_owned(),
+                    });
+                }
             }
-            // Whole lines only: a line (or a character) cut between two
-            // reads is matched once it ends; one past PARTIAL_MOST
-            // unended is matched as it stands.
-            let mut partial = self.partial.lock().unwrap_or_else(PoisonError::into_inner);
-            let mut pending = partial.remove(&id).unwrap_or_default();
-            pending.extend_from_slice(bytes);
-            let ended = pending
-                .iter()
-                .rposition(|&byte| byte == b'\n')
-                .map_or(0, |at| at + 1);
-            let whole = if pending.len() - ended > PARTIAL_MOST {
-                std::mem::take(&mut pending)
-            } else {
-                let rest = pending.split_off(ended);
-                std::mem::replace(&mut pending, rest)
-            };
-            if !pending.is_empty() {
-                partial.insert(id, pending);
-            }
-            drop(partial);
-            let text = plain(&String::from_utf8_lossy(&whole));
-            text.lines()
-                .flat_map(|line| {
-                    patterns
-                        .iter()
-                        .filter(|pattern| line.contains(pattern.as_str()))
-                        .map(|pattern| TermEvent::Output {
-                            id,
-                            program: program.to_owned(),
-                            pattern: pattern.clone(),
-                            line: line.trim_end().to_owned(),
-                        })
-                })
-                .collect()
         };
+        if !lines.is_empty() {
+            if partial.is_empty() {
+                watch(lines);
+            } else {
+                partial.extend_from_slice(lines);
+                watch(partial);
+                partial.clear();
+            }
+        }
+        partial.extend_from_slice(rest);
+        if partial.len() > PARTIAL_MOST {
+            watch(partial);
+            partial.clear();
+        }
+        drop(patterns);
         if found.is_empty() {
             return;
         }
@@ -368,12 +368,16 @@ mod tests {
         let shell = Shell::default();
         shell.watch("build ok".to_owned());
         shell.watch("é".to_owned());
-        shell.scan(1, "sh", b"build");
-        shell.scan(2, "sh", b"other pane\n");
+        let (mut one, mut two) = (Vec::new(), Vec::new());
+        shell.scan(1, "sh", &mut one, b"build");
+        shell.scan(2, "sh", &mut two, b"other pane\n");
         assert_eq!(shell.take_events(), Vec::new());
-        shell.scan(1, "sh", b" ok\n");
-        shell.scan(1, "sh", &[b'x', 0xc3]);
-        shell.scan(1, "sh", &[0xa9, b'\n']);
+        shell.scan(1, "sh", &mut one, b" ok\n");
+        shell.scan(1, "sh", &mut one, &[b'x', 0xc3]);
+        shell.scan(1, "sh", &mut one, &[0xa9, b'\n']);
+        // An unended line too long to wait for, matched as it stands.
+        shell.scan(1, "sh", &mut one, b"build ok");
+        shell.scan(1, "sh", &mut one, &[b'.'; PARTIAL_MOST]);
         let lines: Vec<String> = shell
             .take_events()
             .into_iter()
@@ -382,16 +386,30 @@ mod tests {
                 _ => None,
             })
             .collect();
-        assert_eq!(lines, ["build ok", "xé"]);
+        assert_eq!(
+            lines,
+            [
+                "build ok",
+                "xé",
+                &format!("build ok{}", ".".repeat(PARTIAL_MOST))
+            ]
+        );
+        assert_eq!(one, Vec::<u8>::new());
     }
 
     #[test]
     fn watched_lines_are_told() {
         let shell = Shell::default();
-        shell.scan(1, "sh", b"error: nothing watched\n");
+        let mut partial = Vec::new();
+        shell.scan(1, "sh", &mut partial, b"error: nothing watched\n");
         assert_eq!(shell.take_events(), Vec::new());
         shell.watch("error".to_owned());
-        shell.scan(1, "sh", b"ok\n\x1b[31merror\x1b[0m: disk full\r\n");
+        shell.scan(
+            1,
+            "sh",
+            &mut partial,
+            b"ok\n\x1b[31merror\x1b[0m: disk full\r\n",
+        );
         assert_eq!(
             shell.take_events(),
             [TermEvent::Output {

@@ -23,13 +23,26 @@ pub fn program_path() -> Result<PathBuf, String> {
         .get_or_init(|| {
             let path =
                 std::env::current_exe().map_err(|err| format!("this program's path: {err}"))?;
-            // Asked too late, its file replaced: the path it was at.
-            let text = path.to_string_lossy();
-            Ok(text
-                .strip_suffix(" (deleted)")
-                .map_or_else(|| path.clone(), PathBuf::from))
+            Ok(undeleted(path))
         })
         .clone()
+}
+
+/// `path` as it was before its file was replaced, when asked too late:
+/// Linux then adds ` (deleted)`. Taken off the bytes, never a lossy copy
+/// (a path need not be UTF-8), and only when the path as given is not a
+/// file (one may be named so).
+fn undeleted(path: PathBuf) -> PathBuf {
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStrExt as _;
+        if !path.exists()
+            && let Some(was) = path.as_os_str().as_bytes().strip_suffix(b" (deleted)")
+        {
+            return PathBuf::from(std::ffi::OsStr::from_bytes(was));
+        }
+    }
+    path
 }
 
 /// What a child of this process runs to run this program again (`imux
@@ -69,4 +82,21 @@ pub fn stop_group(child: &mut Child) -> std::io::Result<()> {
     let _ = child.kill();
     let _ = child.wait();
     stopped
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    use std::os::unix::ffi::OsStrExt as _;
+
+    #[test]
+    fn a_replaced_binarys_path_is_the_one_it_was_at_bytes_and_all() {
+        let gone = PathBuf::from(std::ffi::OsStr::from_bytes(b"/nowhere/im\xffux (deleted)"));
+        assert_eq!(undeleted(gone).as_os_str().as_bytes(), b"/nowhere/im\xffux");
+        // A file named so is that file.
+        let named = std::env::temp_dir().join(format!("imux-{} (deleted)", std::process::id()));
+        let _ = std::fs::write(&named, b"");
+        assert_eq!(undeleted(named.clone()), named);
+        let _ = std::fs::remove_file(&named);
+    }
 }

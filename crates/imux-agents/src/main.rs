@@ -444,6 +444,10 @@ impl Agents {
     /// Looks at every agent still running: its state, answers it by the
     /// settings, stops it past its budget, and tells of changes.
     fn watch(&mut self) {
+        // None running: nothing to look at, no call made.
+        if self.known.values().all(|agent| agent.exit.is_some()) {
+            return;
+        }
         let Ok(panes) = self.session.call("pane.list", json!({})) else {
             return;
         };

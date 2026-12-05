@@ -11,12 +11,74 @@ use surrealdb::engine::local::{Db, SurrealKv};
 
 /// SurrealDB embedded, on SurrealKV, and the runtime it runs on.
 pub(crate) struct Database {
-    runtime: tokio::runtime::Runtime,
-    db: Surreal<Db>,
+    /// Held for the database's task, which runs on it, and stopped
+    /// with the store.
+    _runtime: tokio::runtime::Runtime,
+    /// Every query and write, done in the order given by one task on
+    /// the runtime: a write is queued and nobody waits for it (an
+    /// event kept costs the store's thread no round trip), and a query
+    /// waits only for what was queued before it, so it reads every
+    /// write made before it was asked.
+    jobs: tokio::sync::mpsc::Sender<Job>,
     /// The next archive row's place: rows are ordered by it, never by
     /// the clock (rows of one batch share a time; "the oldest" by time
     /// would be any of them).
     next_seq: std::sync::atomic::AtomicU64,
+}
+
+/// What the database's task is given to do.
+enum Job {
+    /// Written; its failure told on stderr.
+    Write { query: String, params: Value },
+    /// Run, its results given back.
+    Query {
+        query: String,
+        params: Value,
+        answer: tokio::sync::oneshot::Sender<Result<Vec<Value>, String>>,
+    },
+}
+
+/// The most writes queued: a store that falls this far behind waits
+/// for the database, never holds more.
+const MOST_QUEUED: usize = 4096;
+
+/// Runs SurrealQL `query` with `params` bound: its results, as JSON, a
+/// list a statement.
+async fn run(db: &Surreal<Db>, query: &str, params: Value) -> Result<Vec<Value>, String> {
+    let mut request = db.query(query);
+    if let Value::Object(params) = params {
+        for (key, value) in params {
+            request = request.bind((key, value));
+        }
+    }
+    let mut response = request.await.map_err(|err| err.to_string())?;
+    let mut results = Vec::new();
+    for at in 0..response.num_statements() {
+        let found: surrealdb::types::Value = response.take(at).map_err(|err| err.to_string())?;
+        results.push(found.into_json_value());
+    }
+    Ok(results)
+}
+
+/// The database's task: each job in turn, until the store lets go.
+async fn work(db: Surreal<Db>, mut jobs: tokio::sync::mpsc::Receiver<Job>) {
+    while let Some(job) = jobs.recv().await {
+        match job {
+            Job::Write { query, params } => {
+                if let Err(err) = run(&db, &query, params).await {
+                    let what: Vec<&str> = query.split_whitespace().take(2).collect();
+                    eprintln!("imux-store: {}: {err}", what.join(" "));
+                }
+            }
+            Job::Query {
+                query,
+                params,
+                answer,
+            } => {
+                let _ = answer.send(run(&db, &query, params).await);
+            }
+        }
+    }
 }
 
 impl Database {
@@ -37,9 +99,11 @@ impl Database {
                 .map_err(|err| err.to_string())?;
             Ok::<_, String>(db)
         })?;
+        let (jobs, queued) = tokio::sync::mpsc::channel(MOST_QUEUED);
+        runtime.spawn(work(db, queued));
         let database = Self {
-            runtime,
-            db,
+            _runtime: runtime,
+            jobs,
             next_seq: std::sync::atomic::AtomicU64::new(0),
         };
         database.define()?;
@@ -51,37 +115,31 @@ impl Database {
         Ok(database)
     }
 
-    /// Runs SurrealQL `query` with `params` bound: its results, as JSON,
-    /// a list a statement.
+    /// Runs SurrealQL `query` with `params` bound, once what was queued
+    /// before it is done: its results, as JSON, a list a statement.
     pub(crate) fn query(&self, query: &str, params: Value) -> Result<Vec<Value>, String> {
-        self.runtime.block_on(async {
-            let mut request = self.db.query(query);
-            if let Value::Object(params) = params {
-                for (key, value) in params {
-                    request = request.bind((key, value));
-                }
-            }
-            let mut response = request.await.map_err(|err| err.to_string())?;
-            let mut results = Vec::new();
-            for at in 0..response.num_statements() {
-                let found: surrealdb::types::Value =
-                    response.take(at).map_err(|err| err.to_string())?;
-                results.push(found.into_json_value());
-            }
-            Ok(results)
-        })
+        let (answer, answered) = tokio::sync::oneshot::channel();
+        self.jobs
+            .blocking_send(Job::Query {
+                query: query.to_owned(),
+                params,
+                answer,
+            })
+            .map_err(|_| "the database stopped".to_owned())?;
+        answered
+            .blocking_recv()
+            .map_err(|_| "the database stopped".to_owned())?
     }
 
     /// A write whose result nothing waits on (an event kept, a run's
-    /// state): whether it was written, its failure told on stderr.
-    pub(crate) fn write(&self, query: &str, params: Value) -> bool {
-        match self.query(query, params) {
-            Ok(_) => true,
-            Err(err) => {
-                let what: Vec<&str> = query.split_whitespace().take(2).collect();
-                eprintln!("imux-store: {}: {err}", what.join(" "));
-                false
-            }
+    /// state): queued, done in its turn, its failure told on stderr.
+    pub(crate) fn write(&self, query: &str, params: Value) {
+        let job = Job::Write {
+            query: query.to_owned(),
+            params,
+        };
+        if self.jobs.blocking_send(job).is_err() {
+            eprintln!("imux-store: the database stopped: a write lost");
         }
     }
 
@@ -193,6 +251,14 @@ impl Database {
     }
 }
 
+impl Drop for Database {
+    /// What was queued written before the runtime stops: a store let
+    /// go loses no event it was told.
+    fn drop(&mut self) {
+        let _ = self.query("RETURN NONE", Value::Null);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -265,10 +331,10 @@ mod tests {
     fn a_run_heard_of_late_is_kept_as_its_state_comes() {
         with_database("upsert", |dir| {
             let database = Database::open(dir).unwrap_or_else(|err| panic!("open: {err}"));
-            assert!(database.write(
+            database.write(
                 "UPSERT type::record('dag_run', $run) MERGE { state: $state }",
                 json!({ "run": "r1", "state": "done" }),
-            ));
+            );
             let state = database
                 .query(
                     "SELECT VALUE state FROM type::record('dag_run', 'r1')",

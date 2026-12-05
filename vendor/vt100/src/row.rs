@@ -47,6 +47,11 @@ impl Row {
         self.cells.iter()
     }
 
+    /// Its cells, left to right, as a slice (imux's patch).
+    pub fn cell_slice(&self) -> &[crate::Cell] {
+        &self.cells
+    }
+
     pub fn get(&self, col: u16) -> Option<&crate::Cell> {
         self.cells.get(usize::from(col))
     }

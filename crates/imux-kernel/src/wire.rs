@@ -10,7 +10,18 @@ use std::io::{self, BufRead, Write};
 
 use crate::{FromKernel, ToKernel};
 
-/// Writes `message` as a line.
+/// Writes `message` as a line into `out`, a buffered writer, without
+/// flushing it: a burst of messages put, then flushed once, goes out in
+/// one write, not one each.
+pub fn put<W: Write, M: serde::Serialize>(
+    out: &mut io::BufWriter<W>,
+    message: &M,
+) -> io::Result<()> {
+    serde_json::to_writer(&mut *out, message).map_err(io::Error::other)?;
+    out.write_all(b"\n")
+}
+
+/// Writes `message` as a line, at once.
 pub fn write<W: Write, M: serde::Serialize>(out: &mut W, message: &M) -> io::Result<()> {
     let mut line = serde_json::to_vec(message).map_err(io::Error::other)?;
     line.push(b'\n');

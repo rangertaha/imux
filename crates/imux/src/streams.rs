@@ -98,7 +98,10 @@ pub(crate) struct Hub {
     /// Whether anyone reads any stream: output pours past unlooked at
     /// while no one does.
     any: AtomicBool,
-    readers: Mutex<HashMap<(u64, String), Vec<Reader>>>,
+    /// Each terminal's streams' readers, by the terminal, then the
+    /// stream's name: a chunk published finds its readers by a borrowed
+    /// name, nothing allocated.
+    readers: Mutex<HashMap<u64, HashMap<String, Vec<Reader>>>>,
     inputs: Mutex<HashMap<u64, Writer>>,
     next: AtomicU64,
 }
@@ -119,7 +122,7 @@ impl Hub {
             .unwrap_or_else(PoisonError::into_inner)
             .remove(&term);
         let mut readers = self.readers.lock().unwrap_or_else(PoisonError::into_inner);
-        readers.retain(|(of, _), _| *of != term);
+        readers.remove(&term);
         self.any.store(!readers.is_empty(), Ordering::Relaxed);
     }
 
@@ -127,7 +130,12 @@ impl Hub {
     /// connections close, as at the end of a file.
     pub(crate) fn close(&self, term: u64, name: &str) {
         let mut readers = self.readers.lock().unwrap_or_else(PoisonError::into_inner);
-        readers.remove(&(term, name.to_owned()));
+        if let Some(names) = readers.get_mut(&term) {
+            names.remove(name);
+            if names.is_empty() {
+                readers.remove(&term);
+            }
+        }
         self.any.store(!readers.is_empty(), Ordering::Relaxed);
     }
 
@@ -147,7 +155,9 @@ impl Hub {
         self.readers
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .entry((term, name.to_owned()))
+            .entry(term)
+            .or_default()
+            .entry(name.to_owned())
             .or_default()
             .push(Reader { conn, tx });
         self.any.store(true, Ordering::Relaxed);
@@ -157,11 +167,15 @@ impl Hub {
     /// Reader `conn` of terminal `term`'s stream `name` is gone.
     pub(crate) fn unsubscribe(&self, term: u64, name: &str, conn: u64) {
         let mut readers = self.readers.lock().unwrap_or_else(PoisonError::into_inner);
-        let key = (term, name.to_owned());
-        if let Some(list) = readers.get_mut(&key) {
-            list.retain(|reader| reader.conn != conn);
-            if list.is_empty() {
-                readers.remove(&key);
+        if let Some(names) = readers.get_mut(&term) {
+            if let Some(list) = names.get_mut(name) {
+                list.retain(|reader| reader.conn != conn);
+                if list.is_empty() {
+                    names.remove(name);
+                }
+            }
+            if names.is_empty() {
+                readers.remove(&term);
             }
         }
         self.any.store(!readers.is_empty(), Ordering::Relaxed);
@@ -175,7 +189,7 @@ impl Hub {
             return;
         }
         let mut readers = self.readers.lock().unwrap_or_else(PoisonError::into_inner);
-        let Some(list) = readers.get_mut(&(term, name.to_owned())) else {
+        let Some(list) = readers.get_mut(&term).and_then(|names| names.get_mut(name)) else {
             return;
         };
         let chunk: Arc<[u8]> = Arc::from(bytes);
@@ -222,9 +236,10 @@ impl Hub {
     pub(crate) fn names(&self, term: u64) -> Vec<(String, usize)> {
         let readers = self.readers.lock().unwrap_or_else(PoisonError::into_inner);
         let mut names: Vec<(String, usize)> = readers
-            .iter()
-            .filter(|((of, _), _)| *of == term)
-            .map(|((_, name), list)| (name.clone(), list.len()))
+            .get(&term)
+            .into_iter()
+            .flatten()
+            .map(|(name, list)| (name.clone(), list.len()))
             .collect();
         names.sort();
         names

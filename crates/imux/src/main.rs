@@ -620,20 +620,8 @@ fn config(named: Option<&PathBuf>) -> Result<Settings, String> {
 /// A time as a config writes it (`90s`, `10m`, `24h`, `7d`, seconds):
 /// none for `0`, for ever.
 fn duration(text: &str) -> Result<Option<std::time::Duration>, String> {
-    let (number, unit) = text
-        .find(|c: char| !c.is_ascii_digit())
-        .map_or((text, "s"), |at| text.split_at(at));
-    let n: u64 = number
-        .parse()
-        .map_err(|_| format!("{text:?} is no time (90s, 10m, 24h, 7d)"))?;
-    let seconds = match unit {
-        "s" => n,
-        "m" => n * 60,
-        "h" => n * 3600,
-        "d" => n * 86_400,
-        _ => return Err(format!("{text:?} is no time (90s, 10m, 24h, 7d)")),
-    };
-    Ok((seconds > 0).then(|| std::time::Duration::from_secs(seconds)))
+    let time = imux_kernel::duration::parse(text)?;
+    Ok((!time.is_zero()).then_some(time))
 }
 
 /// The value the last `set NAME value` of `text` gives variable `name`.
