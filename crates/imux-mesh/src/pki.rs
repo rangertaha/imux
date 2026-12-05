@@ -189,7 +189,6 @@ pub(crate) fn ca(what: &Ca, dir: &Path, token: &TokenArgs) -> Result<String, Str
             };
             let body = cert::body(Kind::Ca, "fleet", &ca.public(), "admin", now(), 5 * 365);
             let ca_cert = Cert::sign(&body, root.as_ref())?;
-            std::fs::create_dir_all(dir).map_err(|err| format!("{}: {err}", dir.display()))?;
             write(&dir.join("ca.cert"), &(ca_cert.to_text() + "\n"))?;
             Ok(format!(
                 "# In every node's mesh.toml; keep the root ({}) offline.\n[ca]\nroot = \"{}\"\n",
@@ -401,15 +400,7 @@ fn shown(body: &cert::Body) -> Value {
 /// Writes a new file only its owner may read.
 fn write(path: &Path, text: &str) -> Result<(), String> {
     use std::io::Write as _;
-    if let Some(dir) = path.parent() {
-        std::fs::create_dir_all(dir).map_err(|err| format!("{}: {err}", dir.display()))?;
-    }
-    let mut options = std::fs::OpenOptions::new();
-    options.write(true).create_new(true);
-    #[cfg(unix)]
-    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
-    options
-        .open(path)
+    imux_kernel::dirs::private_file(path, imux_kernel::dirs::Private::New)
         .and_then(|mut file| file.write_all(text.as_bytes()))
         .map_err(|err| format!("{}: {err}", path.display()))
 }

@@ -342,11 +342,8 @@ fn history_files() -> Vec<PathBuf> {
         }
     }
     // PowerShell's, on Windows.
-    if let Some(appdata) = std::env::var_os("APPDATA") {
-        files.push(
-            PathBuf::from(appdata)
-                .join("Microsoft/Windows/PowerShell/PSReadLine/ConsoleHost_history.txt"),
-        );
+    if let Some(appdata) = imux_kernel::dirs::folder_var("APPDATA") {
+        files.push(appdata.join("Microsoft/Windows/PowerShell/PSReadLine/ConsoleHost_history.txt"));
     }
     let mut seen = Vec::new();
     files.retain(|file| {

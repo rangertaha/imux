@@ -466,9 +466,6 @@ pub fn key_of_kind(path: &Path, ecdsa: bool) -> Result<Keypair, String> {
             let bytes = key
                 .to_protobuf_encoding()
                 .map_err(|err| format!("{shown}: {err}"))?;
-            if let Some(dir) = path.parent() {
-                std::fs::create_dir_all(dir).map_err(|err| format!("{}: {err}", dir.display()))?;
-            }
             write_private(path, &bytes).map_err(|err| format!("{shown}: {err}"))?;
             Ok(key)
         }
@@ -505,11 +502,7 @@ fn refuse_open(_: &Path) -> Result<(), String> {
 /// Writes a new file only its owner may read.
 pub(crate) fn write_private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     use std::io::Write as _;
-    let mut options = std::fs::OpenOptions::new();
-    options.write(true).create_new(true);
-    #[cfg(unix)]
-    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
-    options.open(path)?.write_all(bytes)
+    imux_kernel::dirs::private_file(path, imux_kernel::dirs::Private::New)?.write_all(bytes)
 }
 
 #[cfg(test)]

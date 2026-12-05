@@ -91,7 +91,7 @@ fn search_query(words: &[&str], limit: u64) -> (String, Value) {
     bound.insert("limit".to_owned(), Value::from(limit));
     (
         format!(
-            "SELECT pane, title, at, text FROM archive WHERE {} ORDER BY at DESC LIMIT $limit",
+            "SELECT pane, title, at, text, seq FROM archive WHERE {} ORDER BY seq DESC LIMIT $limit",
             wheres.join(" AND ")
         ),
         Value::Object(bound),
@@ -174,13 +174,13 @@ impl Store {
             "dag.run" if data["tasks"].is_array() => self.run_graph(data),
             "dag.run" => {
                 self.db.write(
-                    "UPDATE type::record('dag_run', $run) MERGE { state: $state, ended: time::now() }",
+                    "UPSERT type::record('dag_run', $run) MERGE { state: $state, ended: time::now() }",
                     json!({ "run": data["run"], "state": data["state"] }),
                 );
             }
             "dag.task" => {
                 self.db.write(
-                    "UPDATE type::record('dag_task', [$run, $task]) MERGE { state: $state, pane: $pane, code: $code, at: time::now() }",
+                    "UPSERT type::record('dag_task', [$run, $task]) MERGE { state: $state, pane: $pane, code: $code, at: time::now() }",
                     json!({
                         "run": data["run"], "task": data["task"], "state": data["state"],
                         "pane": data["pane"], "code": data["code"],
@@ -196,7 +196,7 @@ impl Store {
                         data["run"].as_str().unwrap_or_default(),
                         data["task"].as_str().unwrap_or_default()
                     );
-                    self.watch(pane, &title);
+                    self.watch_told(pane, &title);
                 }
             }
             "agent.spawned" => {
@@ -204,7 +204,7 @@ impl Store {
                     .as_u64()
                     .and_then(|pane| u32::try_from(pane).ok())
                 {
-                    self.watch(
+                    self.watch_told(
                         pane,
                         &format!("agent {}", data["agent"].as_str().unwrap_or_default()),
                     );
@@ -261,28 +261,37 @@ impl Store {
         }
     }
 
-    /// Archives pane `pane`'s output from now on, under `title`.
-    fn watch(&mut self, pane: u32, title: &str) {
+    /// [`Store::watch`] for an event, which nobody waits on: a failure
+    /// told on stderr, as a database write's is.
+    fn watch_told(&mut self, pane: u32, title: &str) {
+        if let Err(err) = self.watch(pane, title) {
+            eprintln!("imux-store: archiving {title}: {err}");
+        }
+    }
+
+    /// Archives pane `pane`'s output from now on, under `title`: an
+    /// error when its stream cannot be opened, for the caller to answer
+    /// with or tell.
+    fn watch(&mut self, pane: u32, title: &str) -> Result<(), String> {
         if self.watched.contains_key(&pane) {
-            return;
+            return Ok(());
         }
         let mut stream = Command::new(&self.imux);
         stream.arg("stream");
         if let Some(target) = &self.target {
             stream.args(["-t", target]);
         }
-        let Ok(mut child) = stream
+        let mut child = stream
             .args(["-p", &pane.to_string(), "output"])
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
             .spawn()
-        else {
-            return;
-        };
-        let Some(mut out) = child.stdout.take() else {
-            return;
-        };
+            .map_err(|err| format!("pane {pane}'s stream: {err}"))?;
+        let mut out = child
+            .stdout
+            .take()
+            .ok_or_else(|| format!("pane {pane}'s stream: no output"))?;
         let feed = self.feed.clone();
         // What the pane shows already, with its scrollback: the stream,
         // open before it, holds what comes after (a line may be kept twice,
@@ -315,6 +324,7 @@ impl Store {
             let _ = child.wait();
         });
         self.watched.insert(pane, Pane::new(title, Instant::now()));
+        Ok(())
     }
 
     /// Writes what the watched panes wrote, a chunk at a time, and drops
@@ -432,7 +442,7 @@ impl Store {
                 let pane = imux_kernel::params::pane(params.get("pane"))?
                     .ok_or("store.watch: which pane?")?;
                 let title = params["title"].as_str().map_or_else(|| format!("pane {pane}"), str::to_owned);
-                self.watch(pane, &title);
+                self.watch(pane, &title)?;
                 Ok(json!({ "pane": pane }))
             }
             "store.query" => {

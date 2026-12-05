@@ -13,6 +13,10 @@ use surrealdb::engine::local::{Db, SurrealKv};
 pub(crate) struct Database {
     runtime: tokio::runtime::Runtime,
     db: Surreal<Db>,
+    /// The next archive row's place: rows are ordered by it, never by
+    /// the clock (rows of one batch share a time; "the oldest" by time
+    /// would be any of them).
+    next_seq: std::sync::atomic::AtomicU64,
 }
 
 impl Database {
@@ -33,8 +37,17 @@ impl Database {
                 .map_err(|err| err.to_string())?;
             Ok::<_, String>(db)
         })?;
-        let database = Self { runtime, db };
+        let database = Self {
+            runtime,
+            db,
+            next_seq: std::sync::atomic::AtomicU64::new(0),
+        };
         database.define()?;
+        let last = database.last_seq()?;
+        database.next_seq.store(
+            last.map_or(0, |last| last + 1),
+            std::sync::atomic::Ordering::Relaxed,
+        );
         Ok(database)
     }
 
@@ -79,6 +92,7 @@ impl Database {
              DEFINE INDEX IF NOT EXISTS event_at ON event FIELDS at;
              DEFINE TABLE IF NOT EXISTS archive SCHEMALESS;
              DEFINE INDEX IF NOT EXISTS archive_at ON archive FIELDS at;
+             DEFINE INDEX IF NOT EXISTS archive_seq ON archive FIELDS seq;
              DEFINE TABLE IF NOT EXISTS dag_run SCHEMALESS;
              DEFINE TABLE IF NOT EXISTS dag_task SCHEMALESS;
              DEFINE TABLE IF NOT EXISTS metric SCHEMALESS;
@@ -87,6 +101,19 @@ impl Database {
             Value::Null,
         )
         .map(drop)
+    }
+
+    /// The last archive row's place, if any (rows from before places,
+    /// with none, come first, as the oldest).
+    fn last_seq(&self) -> Result<Option<u64>, String> {
+        Ok(self
+            .query(
+                "RETURN math::max(SELECT VALUE seq FROM archive WHERE seq != NONE)",
+                Value::Null,
+            )?
+            .into_iter()
+            .next()
+            .and_then(|last| last.as_u64()))
     }
 
     /// How many rows the archive holds.
@@ -101,17 +128,21 @@ impl Database {
 
     /// A row of what pane `pane` wrote.
     pub(crate) fn add_row(&self, pane: u32, title: &str, text: &str) -> Result<(), String> {
+        let seq = self.next_seq.load(std::sync::atomic::Ordering::Relaxed);
         self.query(
-            "CREATE archive CONTENT { pane: $pane, title: $title, text: $text, at: time::now() } RETURN NONE",
-            json!({ "pane": pane, "title": title, "text": text }),
-        )
-        .map(drop)
+            "CREATE archive CONTENT { seq: $seq, pane: $pane, title: $title, text: $text, at: time::now() } RETURN NONE",
+            json!({ "seq": seq, "pane": pane, "title": title, "text": text }),
+        )?;
+        // Taken only once written: a failed row leaves no gap.
+        self.next_seq
+            .store(seq + 1, std::sync::atomic::Ordering::Relaxed);
+        Ok(())
     }
 
     /// The archive's `over` oldest rows, dropped.
     pub(crate) fn drop_oldest(&self, over: usize) -> Result<(), String> {
         self.query(
-            "DELETE (SELECT id, at FROM archive ORDER BY at ASC LIMIT $over) RETURN NONE",
+            "DELETE (SELECT id, seq FROM archive ORDER BY seq ASC LIMIT $over) RETURN NONE",
             json!({ "over": over }),
         )
         .map(drop)
@@ -122,30 +153,59 @@ impl Database {
 mod tests {
     use super::*;
 
+    /// A database in a folder of its own, given to `test`, then taken
+    /// away.
+    fn with_database(name: &str, test: impl FnOnce(&Path)) {
+        let dir = std::env::temp_dir().join(format!("imux-store-{name}-{}", std::process::id()));
+        test(&dir);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn texts(database: &Database) -> Value {
+        database
+            .query(
+                "SELECT VALUE text FROM archive ORDER BY seq ASC",
+                Value::Null,
+            )
+            .unwrap_or_default()
+            .into_iter()
+            .next()
+            .unwrap_or_default()
+    }
+
     #[test]
-    fn the_archive_drops_its_oldest_rows_and_keeps_its_count() {
-        let dir = std::env::temp_dir().join(format!("imux-store-db-{}", std::process::id()));
-        let database = Database::open(&dir);
-        let rows = database.as_ref().map_err(String::clone).map(|database| {
+    fn the_archive_drops_its_oldest_rows_by_place_not_by_clock() {
+        with_database("drop", |dir| {
+            let database = Database::open(dir).unwrap_or_else(|err| panic!("open: {err}"));
+            assert_eq!(database.last_seq(), Ok(None));
+            // Written at once: one time, maybe, each its own place.
             for n in 0..5 {
                 assert_eq!(database.add_row(1, "t", &format!("row {n}\n")), Ok(()));
-                // Each its own time, for the oldest to be the first.
-                std::thread::sleep(std::time::Duration::from_millis(5));
             }
             assert_eq!(database.archive_rows(), Ok(5));
             assert_eq!(database.drop_oldest(2), Ok(()));
-            let left = database
+            assert_eq!(database.archive_rows(), Ok(3));
+            assert_eq!(texts(&database), json!(["row 2\n", "row 3\n", "row 4\n"]));
+            // What a database opened again goes on after.
+            assert_eq!(database.last_seq(), Ok(Some(4)));
+        });
+    }
+
+    #[test]
+    fn a_run_heard_of_late_is_kept_as_its_state_comes() {
+        with_database("upsert", |dir| {
+            let database = Database::open(dir).unwrap_or_else(|err| panic!("open: {err}"));
+            assert!(database.write(
+                "UPSERT type::record('dag_run', $run) MERGE { state: $state }",
+                json!({ "run": "r1", "state": "done" }),
+            ));
+            let state = database
                 .query(
-                    "SELECT VALUE text FROM archive ORDER BY at ASC",
+                    "SELECT VALUE state FROM type::record('dag_run', 'r1')",
                     Value::Null,
                 )
                 .unwrap_or_default();
-            (database.archive_rows(), left)
+            assert_eq!(state, [json!(["done"])]);
         });
-        drop(database);
-        let _ = std::fs::remove_dir_all(&dir);
-        let (count, left) = rows.unwrap_or_else(|err| panic!("open: {err}"));
-        assert_eq!(count, Ok(3));
-        assert_eq!(left, [json!(["row 2\n", "row 3\n", "row 4\n"])]);
     }
 }

@@ -29,6 +29,59 @@ pub fn state_home() -> Option<PathBuf> {
     state_home_in(&system)
 }
 
+/// The runtime folder (sockets): `$XDG_RUNTIME_DIR`.
+#[must_use]
+pub fn runtime_dir() -> Option<PathBuf> {
+    folder_var("XDG_RUNTIME_DIR")
+}
+
+/// A folder environment variable `name` names (imux's own, `IMUX_DIR`;
+/// Windows', `APPDATA`), by the same rule: none when it is unset, empty
+/// or not absolute. The one way a folder is read from the environment
+/// outside this module (a test fails on another).
+#[must_use]
+pub fn folder_var(name: &str) -> Option<PathBuf> {
+    absolute(&system, name)
+}
+
+/// How [`private_file`] opens a file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Private {
+    /// A new file: an error when one is there (a key, a certificate).
+    New,
+    /// Written to its end, made when missing (a log).
+    Append,
+    /// Written over, made when missing (a list kept whole).
+    Replace,
+}
+
+/// File `path`, opened as `how` says: made its owner's alone (0600),
+/// and the folders above it it needs made so too (0700), those already
+/// there left as they are (a folder the person named keeps its mode).
+/// The one way a private file is written: no call site picks a mode.
+pub fn private_file(path: &std::path::Path, how: Private) -> std::io::Result<std::fs::File> {
+    if let Some(parent) = path
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        && !parent.exists()
+    {
+        let mut builder = std::fs::DirBuilder::new();
+        builder.recursive(true);
+        #[cfg(unix)]
+        std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+        builder.create(parent)?;
+    }
+    let mut options = std::fs::OpenOptions::new();
+    match how {
+        Private::New => options.write(true).create_new(true),
+        Private::Append => options.append(true).create(true),
+        Private::Replace => options.write(true).create(true).truncate(true),
+    };
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    options.open(path)
+}
+
 /// `path` with a leading `~` (`~`, `~/x`) the home folder, as it is
 /// otherwise: none when it has one and there is no home folder (never
 /// `~/x` taken as a folder named `~` where the program runs).
@@ -174,6 +227,34 @@ mod tests {
             expand_home_in("/abs", &homeless),
             Some(PathBuf::from("/abs"))
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_private_file_is_its_owners_alone_and_so_are_the_folders_made_for_it() {
+        use std::io::Write as _;
+        use std::os::unix::fs::PermissionsExt;
+        let base = std::env::temp_dir().join(format!("imux-private-{}", std::process::id()));
+        let path = base.join("made/key");
+        let mode = |path: &std::path::Path| {
+            std::fs::metadata(path).map_or(0, |meta| meta.permissions().mode() & 0o777)
+        };
+        assert!(private_file(&path, Private::New).is_ok());
+        assert_eq!(mode(&path), 0o600);
+        assert_eq!(mode(&base.join("made")), 0o700);
+        assert!(
+            private_file(&path, Private::New).is_err(),
+            "a new file is new"
+        );
+        for how in [Private::Append, Private::Append] {
+            let wrote = private_file(&path, how).and_then(|mut file| file.write_all(b"x"));
+            assert!(wrote.is_ok());
+        }
+        assert_eq!(std::fs::read(&path).unwrap_or_default(), b"xx");
+        let wrote = private_file(&path, Private::Replace).and_then(|mut file| file.write_all(b"y"));
+        assert!(wrote.is_ok());
+        assert_eq!(std::fs::read(&path).unwrap_or_default(), b"y");
+        let _ = std::fs::remove_dir_all(&base);
     }
 
     #[cfg(unix)]

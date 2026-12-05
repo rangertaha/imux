@@ -10,20 +10,16 @@ pub(crate) const DEFAULT_SESSION: &str = "0";
 /// The folder of sockets: `$IMUX_DIR`, else `$XDG_RUNTIME_DIR/imux`, else
 /// `/tmp/imux-$USER`; made, readable by its owner alone, when missing.
 pub(crate) fn socket_dir() -> io::Result<PathBuf> {
-    let dir = std::env::var_os("IMUX_DIR").map_or_else(
-        || {
-            std::env::var_os("XDG_RUNTIME_DIR").map_or_else(
-                || {
-                    let user = std::env::var("USER")
-                        .or_else(|_| std::env::var("USERNAME"))
-                        .unwrap_or_else(|_| "user".to_owned());
-                    std::env::temp_dir().join(format!("imux-{user}"))
-                },
-                |runtime| PathBuf::from(runtime).join("imux"),
-            )
-        },
-        PathBuf::from,
-    );
+    // Each by the XDG rule: one empty or relative is as if unset, never
+    // a folder named `imux` where imux runs.
+    let dir = imux_kernel::dirs::folder_var("IMUX_DIR")
+        .or_else(|| imux_kernel::dirs::runtime_dir().map(|runtime| runtime.join("imux")))
+        .unwrap_or_else(|| {
+            let user = std::env::var("USER")
+                .or_else(|_| std::env::var("USERNAME"))
+                .unwrap_or_else(|_| "user".to_owned());
+            std::env::temp_dir().join(format!("imux-{user}"))
+        });
     imux_kernel::dirs::private_dir(&dir)?;
     Ok(dir)
 }

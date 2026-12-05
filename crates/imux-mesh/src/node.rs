@@ -176,15 +176,7 @@ impl Audit {
         let Some(path) = path else {
             return Ok(Self { file: None });
         };
-        if let Some(dir) = path.parent() {
-            std::fs::create_dir_all(dir).map_err(|err| format!("{}: {err}", dir.display()))?;
-        }
-        let mut options = std::fs::OpenOptions::new();
-        options.append(true).create(true);
-        #[cfg(unix)]
-        std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
-        let file = options
-            .open(path)
+        let file = imux_kernel::dirs::private_file(path, imux_kernel::dirs::Private::Append)
             .map_err(|err| format!("{}: {err}", path.display()))?;
         Ok(Self { file: Some(file) })
     }
@@ -1269,8 +1261,11 @@ impl Node {
         }
         self.crl = list;
         if let Some(dir) = &self.here.state {
-            let kept = std::fs::create_dir_all(dir)
-                .and_then(|()| std::fs::write(dir.join("revocations"), text));
+            let kept = imux_kernel::dirs::private_file(
+                &dir.join("revocations"),
+                imux_kernel::dirs::Private::Replace,
+            )
+            .and_then(|mut file| std::io::Write::write_all(&mut file, text.as_bytes()));
             if let Err(err) = kept {
                 eprintln!("imux-mesh: keeping the revocation list: {err}");
             }
@@ -1318,13 +1313,11 @@ impl Node {
         if self.revoked.insert(peer)
             && let Some(dir) = &self.here.state
         {
-            let kept = std::fs::create_dir_all(dir).and_then(|()| {
-                let mut file = std::fs::OpenOptions::new()
-                    .append(true)
-                    .create(true)
-                    .open(dir.join("revoked"))?;
-                writeln!(file, "{peer}")
-            });
+            let kept = imux_kernel::dirs::private_file(
+                &dir.join("revoked"),
+                imux_kernel::dirs::Private::Append,
+            )
+            .and_then(|mut file| writeln!(file, "{peer}"));
             if let Err(err) = kept {
                 eprintln!("imux-mesh: keeping a revocation: {err}");
             }

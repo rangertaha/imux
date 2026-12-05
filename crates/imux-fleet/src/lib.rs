@@ -37,21 +37,77 @@ use std::collections::BTreeMap;
 
 use serde::Deserialize;
 
+/// A word passed to `ssh`, `kubectl`, `docker` or `imux-mesh` as an
+/// argument of its own (a host, a pod, a context, a container, a peer):
+/// made only by [`Word::new`], which refuses one that is empty, has
+/// spaces around it or a control character, or starts with `-` (taken
+/// for an option: `-oProxyCommand=...`). Every such field is a `Word`, so
+/// none reaches a program unchecked, whatever its source.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(try_from = "String")]
+pub struct Word(String);
+
+impl Word {
+    /// `word`, checked.
+    pub fn new(word: impl Into<String>) -> Result<Self, String> {
+        let word = word.into();
+        if word.trim().is_empty() {
+            Err("an empty name".to_owned())
+        } else if word.trim().len() != word.len() {
+            Err(format!("{word:?}: spaces around a name"))
+        } else if word.chars().any(char::is_control) {
+            Err(format!("{word:?}: a control character in a name"))
+        } else if word.starts_with('-') {
+            Err(format!("{word}: not a name (it starts with -)"))
+        } else {
+            Ok(Self(word))
+        }
+    }
+}
+
+impl TryFrom<String> for Word {
+    type Error = String;
+
+    fn try_from(word: String) -> Result<Self, String> {
+        Self::new(word)
+    }
+}
+
+impl std::ops::Deref for Word {
+    type Target = str;
+
+    fn deref(&self) -> &str {
+        &self.0
+    }
+}
+
+impl AsRef<str> for Word {
+    fn as_ref(&self) -> &str {
+        &self.0
+    }
+}
+
+impl std::fmt::Display for Word {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
 /// A Kubernetes pod.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Kube {
     /// The pod.
-    pub pod: String,
+    pub pod: Word,
     /// The kubeconfig context [default: the current one].
     #[serde(default)]
-    pub context: Option<String>,
+    pub context: Option<Word>,
     /// Its namespace [default: the context's].
     #[serde(default)]
-    pub namespace: Option<String>,
+    pub namespace: Option<Word>,
     /// The container [default: the pod's first].
     #[serde(default)]
-    pub container: Option<String>,
+    pub container: Option<Word>,
 }
 
 /// A machine: one of `ssh`, `kube`, `docker`, `mesh` says how it is
@@ -61,16 +117,16 @@ pub struct Kube {
 pub struct Node {
     /// What `ssh` takes to reach it.
     #[serde(default)]
-    pub ssh: Option<String>,
+    pub ssh: Option<Word>,
     /// The pod it is.
     #[serde(default)]
     pub kube: Option<Kube>,
     /// The container it is, by name.
     #[serde(default)]
-    pub docker: Option<String>,
+    pub docker: Option<Word>,
     /// The mesh peer it is, by its name in mesh.toml (`imux-mesh run`).
     #[serde(default)]
-    pub mesh: Option<String>,
+    pub mesh: Option<Word>,
     /// Its tags.
     #[serde(default)]
     pub tags: Vec<String>,
@@ -83,8 +139,7 @@ pub struct Node {
 impl Node {
     /// The one door every node comes in by, from the inventory and from
     /// each source alike: a name a selector can give, and one way only
-    /// to reach it (ssh, kube, docker or mesh), by a word never taken
-    /// for an option.
+    /// to reach it (ssh, kube, docker or mesh).
     fn check(&self, name: &str) -> Result<(), String> {
         if name.trim().is_empty() {
             return Err("a node with no name".to_owned());
@@ -96,28 +151,12 @@ impl Node {
                 "node {name:?}: not a name a selector can give (a comma, spaces around it, all or tag:)"
             ));
         }
-        // Each way's word (the host, pod, container, peer): set and not
-        // empty, never one read as an option (`-oProxyCommand=...`).
-        let given = |word: Option<&String>| -> Result<bool, String> {
-            let Some(word) = word.filter(|word| !word.trim().is_empty()) else {
-                return Ok(false);
-            };
-            if word.trim().len() != word.len() {
-                // Passed on as written: not trimmed there, so not here.
-                Err(format!("node {name}: {word:?}: spaces around a name"))
-            } else if word.starts_with('-') {
-                Err(format!(
-                    "node {name}: {word}: not a name (it starts with -)"
-                ))
-            } else {
-                Ok(true)
-            }
-        };
+        // Each way's words are `Word`s, checked as they were read.
         let ways = [
-            given(self.ssh.as_ref())?,
-            given(self.kube.as_ref().map(|kube| &kube.pod))?,
-            given(self.docker.as_ref())?,
-            given(self.mesh.as_ref())?,
+            self.ssh.is_some(),
+            self.kube.is_some(),
+            self.docker.is_some(),
+            self.mesh.is_some(),
         ];
         match ways.iter().filter(|&&way| way).count() {
             0 => Err(format!("node {name}: no ssh, kube, docker or mesh")),
@@ -130,7 +169,7 @@ impl Node {
     #[must_use]
     pub fn via(&self) -> (&'static str, String) {
         if let Some(kube) = &self.kube {
-            let mut at = kube.pod.clone();
+            let mut at = kube.pod.to_string();
             if let Some(namespace) = &kube.namespace {
                 at = format!("{namespace}/{at}");
             }
@@ -139,11 +178,14 @@ impl Node {
             }
             ("kube", at)
         } else if let Some(docker) = &self.docker {
-            ("docker", docker.clone())
+            ("docker", docker.to_string())
         } else if let Some(peer) = &self.mesh {
-            ("mesh", peer.clone())
+            ("mesh", peer.to_string())
         } else {
-            ("ssh", self.ssh.clone().unwrap_or_default())
+            (
+                "ssh",
+                self.ssh.as_ref().map(Word::to_string).unwrap_or_default(),
+            )
         }
     }
 }
@@ -166,16 +208,16 @@ pub struct SshSource {
 pub struct KubeSource {
     /// The kubeconfig context [default: the current one].
     #[serde(default)]
-    pub context: Option<String>,
+    pub context: Option<Word>,
     /// The namespace [default: the context's].
     #[serde(default)]
-    pub namespace: Option<String>,
+    pub namespace: Option<Word>,
     /// A label selector (`app=api`).
     #[serde(default)]
     pub selector: Option<String>,
     /// The container each pod's node reaches [default: the pod's first].
     #[serde(default)]
-    pub container: Option<String>,
+    pub container: Option<Word>,
     /// Tags each pod gets, with `kube` and the source's name.
     #[serde(default)]
     pub tags: Vec<String>,
@@ -216,13 +258,13 @@ pub struct CommandSource {
 struct Printed {
     node: String,
     #[serde(default)]
-    ssh: Option<String>,
+    ssh: Option<Word>,
     #[serde(default)]
     kube: Option<Kube>,
     #[serde(default)]
-    docker: Option<String>,
+    docker: Option<Word>,
     #[serde(default)]
-    mesh: Option<String>,
+    mesh: Option<Word>,
     #[serde(default)]
     tags: Vec<String>,
 }
@@ -294,7 +336,7 @@ impl Fleet {
     pub fn find(&mut self, ssh_config: Option<&str>, run: Runner<'_>) -> Vec<String> {
         // What each source found, by the source: every one let in by the
         // one door below, as the inventory's nodes are.
-        let mut found: Vec<(String, String, Node)> = Vec::new();
+        let mut found: Vec<(String, String, Found)> = Vec::new();
         let mut said = Vec::new();
         if let (Some(source), Some(config)) = (&self.sources.ssh, ssh_config) {
             let tags = source
@@ -302,15 +344,12 @@ impl Fleet {
                 .clone()
                 .unwrap_or_else(|| vec!["ssh".to_owned()]);
             for host in ssh_hosts(config) {
-                found.push((
-                    "ssh".to_owned(),
-                    host.clone(),
-                    Node {
-                        ssh: Some(host),
-                        tags: tags.clone(),
-                        ..Node::default()
-                    },
-                ));
+                let node = Word::new(host.clone()).map(|word| Node {
+                    ssh: Some(word),
+                    tags: tags.clone(),
+                    ..Node::default()
+                });
+                found.push(("ssh".to_owned(), host, node));
             }
         }
         for (name, source) in &self.sources.kube {
@@ -332,15 +371,12 @@ impl Fleet {
                     for container in names.lines().map(str::trim).filter(|n| !n.is_empty()) {
                         let mut tags = vec!["docker".to_owned()];
                         tags.extend(source.tags.iter().cloned());
-                        found.push((
-                            "docker".to_owned(),
-                            format!("docker/{container}"),
-                            Node {
-                                docker: Some(container.to_owned()),
-                                tags,
-                                ..Node::default()
-                            },
-                        ));
+                        let node = Word::new(container).map(|word| Node {
+                            docker: Some(word),
+                            tags,
+                            ..Node::default()
+                        });
+                        found.push(("docker".to_owned(), format!("docker/{container}"), node));
                     }
                 }
                 Err(err) => said.push(format!("source docker: {err}")),
@@ -355,7 +391,7 @@ impl Fleet {
                                 let (id, mut rest) = printed.into_node();
                                 rest.tags.push(name.clone());
                                 rest.tags.extend(source.tags.iter().cloned());
-                                found.push((format!("command.{name}"), id, rest));
+                                found.push((format!("command.{name}"), id, Ok(rest)));
                             }
                             Err(err) => said.push(format!("source command.{name}: {err}: {line}")),
                         }
@@ -368,9 +404,17 @@ impl Fleet {
         // wrote it. A name two sources found: the first's, and told.
         let mut by: BTreeMap<String, String> = BTreeMap::new();
         for (source, name, node) in found {
-            if let Err(err) = node.check(&name) {
-                said.push(format!("source {source}: {err}"));
-            } else if let Some(first) = by.get(&name) {
+            let node = node
+                .map_err(|err| format!("node {name}: {err}"))
+                .and_then(|node| node.check(&name).map(|()| node));
+            let node = match node {
+                Ok(node) => node,
+                Err(err) => {
+                    said.push(format!("source {source}: {err}"));
+                    continue;
+                }
+            };
+            if let Some(first) = by.get(&name) {
                 said.push(format!(
                     "source {source}: node {name}: found by source {first} too, kept as it found it"
                 ));
@@ -458,7 +502,7 @@ impl Fleet {
             let mut words = vec!["kubectl".to_owned()];
             push_flag(&mut words, "--context", kube.context.as_ref());
             push_flag(&mut words, "-n", kube.namespace.as_ref());
-            words.extend(["exec".to_owned(), interactive, kube.pod.clone()]);
+            words.extend(["exec".to_owned(), interactive, kube.pod.to_string()]);
             push_flag(&mut words, "-c", kube.container.as_ref());
             words.extend(node.options.iter().cloned());
             words.push("--".to_owned());
@@ -468,7 +512,7 @@ impl Fleet {
         if let Some(container) = &node.docker {
             let mut words = vec!["docker".to_owned(), "exec".to_owned(), interactive];
             words.extend(node.options.iter().cloned());
-            words.push(container.clone());
+            words.push(container.to_string());
             words.extend(shell_line());
             return Ok(words);
         }
@@ -479,7 +523,7 @@ impl Fleet {
                 words.push("--tty".to_owned());
             }
             words.extend(node.options.iter().cloned());
-            words.extend([peer.clone(), "--".to_owned()]);
+            words.extend([peer.to_string(), "--".to_owned()]);
             words.extend(shell_line());
             return Ok(words);
         }
@@ -490,7 +534,7 @@ impl Fleet {
         ssh.extend(node.options.iter().cloned());
         // The destination after `--`: never taken for an option.
         ssh.push("--".to_owned());
-        ssh.push(node.ssh.clone().unwrap_or_default());
+        ssh.push(node.ssh.as_ref().map(Word::to_string).unwrap_or_default());
         if let Some(command) = command {
             ssh.push(command.to_owned());
         }
@@ -517,50 +561,79 @@ impl Fleet {
     }
 }
 
-fn push_flag(words: &mut Vec<String>, flag: &str, value: Option<&String>) {
+fn push_flag<T: AsRef<str>>(words: &mut Vec<String>, flag: &str, value: Option<&T>) {
     if let Some(value) = value {
         words.push(flag.to_owned());
-        words.push(value.clone());
+        words.push(value.as_ref().to_owned());
     }
 }
 
 /// The hosts an SSH config names: each `Host` alias that is not a
-/// pattern (`*`, `?`, `!`).
+/// pattern (`*`, `?`, `!`), read by [`ssh_line`] as ssh reads them.
 #[must_use]
 pub fn ssh_hosts(config: &str) -> Vec<String> {
-    let mut hosts = Vec::new();
-    for line in config.lines() {
-        // The keyword, then its words after spaces, an `=` or both
-        // (`Host web1`, `Host=web1`, `Host = web1`).
-        let line = line.trim();
-        let end = line
-            .find(|c: char| c.is_whitespace() || c == '=')
-            .unwrap_or(line.len());
-        if !line[..end].eq_ignore_ascii_case("host") {
+    let mut hosts: Vec<String> = Vec::new();
+    for (keyword, words) in config.lines().filter_map(ssh_line) {
+        if !keyword.eq_ignore_ascii_case("host") {
             continue;
         }
-        let rest = line[end..].trim_start();
-        let rest = rest.strip_prefix('=').unwrap_or(rest);
-        for host in rest.split_whitespace() {
-            let host = host.trim_matches('"');
-            if !host.is_empty()
-                && !host.starts_with('-')
-                && !host.contains(['*', '?', '!'])
-                && !hosts.iter().any(|known| known == host)
-            {
-                hosts.push(host.to_owned());
+        for host in words {
+            if !host.contains(['*', '?', '!']) && !hosts.contains(&host) {
+                hosts.push(host);
             }
         }
     }
     hosts
 }
 
+/// A line of an SSH config as OpenSSH reads it: its keyword, then its
+/// words, after spaces, an `=` or both (`Host web1`, `Host = web1`); a
+/// word in double quotes keeps its spaces; a `#` that begins a word
+/// begins a comment, to the line's end. None for a blank line or a
+/// comment.
+fn ssh_line(line: &str) -> Option<(String, Vec<String>)> {
+    let line = line.trim_start();
+    if line.is_empty() || line.starts_with('#') {
+        return None;
+    }
+    let end = line
+        .find(|c: char| c.is_whitespace() || c == '=')
+        .unwrap_or(line.len());
+    let keyword = line[..end].to_owned();
+    let rest = line[end..].trim_start();
+    let rest = rest.strip_prefix('=').unwrap_or(rest);
+    let mut words = Vec::new();
+    let mut chars = rest.chars().peekable();
+    loop {
+        while chars.next_if(|c| c.is_whitespace()).is_some() {}
+        match chars.peek() {
+            None | Some('#') => break,
+            Some('"') => {
+                chars.next();
+                words.push(chars.by_ref().take_while(|&c| c != '"').collect());
+            }
+            Some(_) => {
+                let mut word = String::new();
+                while let Some(c) = chars.next_if(|c| !c.is_whitespace()) {
+                    word.push(c);
+                }
+                words.push(word);
+            }
+        }
+    }
+    Some((keyword, words))
+}
+
+/// A node a source found, or why what it found is not one (a word
+/// [`Word::new`] refused): told at the door.
+type Found = Result<Node, String>;
+
 /// The running pods kube source `name` finds, as nodes.
 fn kube_pods(
     name: &str,
     source: &KubeSource,
     run: Runner<'_>,
-) -> Result<Vec<(String, Node)>, String> {
+) -> Result<Vec<(String, Found)>, String> {
     let mut words = vec!["kubectl".to_owned()];
     push_flag(&mut words, "--context", source.context.as_ref());
     push_flag(&mut words, "-n", source.namespace.as_ref());
@@ -579,19 +652,17 @@ fn kube_pods(
         .map(|pod| {
             let mut tags = vec!["kube".to_owned(), name.to_owned()];
             tags.extend(source.tags.iter().cloned());
-            (
-                format!("{name}/{pod}"),
-                Node {
-                    kube: Some(Kube {
-                        pod: pod.to_owned(),
-                        context: source.context.clone(),
-                        namespace: source.namespace.clone(),
-                        container: source.container.clone(),
-                    }),
-                    tags,
-                    ..Node::default()
-                },
-            )
+            let node = Word::new(pod).map(|pod| Node {
+                kube: Some(Kube {
+                    pod,
+                    context: source.context.clone(),
+                    namespace: source.namespace.clone(),
+                    container: source.container.clone(),
+                }),
+                tags,
+                ..Node::default()
+            });
+            (format!("{name}/{pod}"), node)
         })
         .collect())
 }
@@ -1018,10 +1089,18 @@ mod tests {
         let read = |text: &str| Fleet::read(text).err().unwrap_or_default();
         assert!(read("[node.x]\nssh = \"-oProxyCommand=touch /tmp/x\"").contains("starts with -"));
         assert!(read("[node.x]\ndocker = \"-v\"").contains("starts with -"));
-        assert!(read("[node.x]\ndocker = \"\"").contains("no ssh"));
-        assert!(read("[node.x]\nkube = { pod = \" \" }").contains("no ssh"));
+        assert!(read("[node.x]\ndocker = \"\"").contains("an empty name"));
+        assert!(read("[node.x]\nkube = { pod = \" \" }").contains("an empty name"));
         assert!(read("[node.x]\nssh = \" web1\"").contains("spaces"));
-        assert!(!ssh_hosts("Host -oProxyCommand=x ok\n").contains(&"-oProxyCommand=x".to_owned()));
+        // An SSH config's host like an option: read, then refused at
+        // the door, and told.
+        let mut fleet = Fleet::read("[source.ssh]\n").unwrap_or_default();
+        let said = fleet.find(Some("Host -oProxyCommand=x ok\n"), &|_| Err(String::new()));
+        assert_eq!(fleet.nodes.keys().collect::<Vec<_>>(), ["ok"]);
+        assert!(
+            said.iter().any(|said| said.contains("starts with -")),
+            "{said:?}"
+        );
         let fleet = Fleet::read(FLEET).unwrap_or_default();
         let words = fleet.reach("web1", None, false).unwrap_or_default();
         assert_eq!(words[words.len() - 2..], ["--", "deploy@web1"]);
@@ -1057,6 +1136,49 @@ mod tests {
     }
 
     #[test]
+    fn an_ssh_config_is_read_as_ssh_reads_it() {
+        assert_eq!(
+            ssh_line("Host web1 # the prod box"),
+            Some(("Host".to_owned(), vec!["web1".to_owned()]))
+        );
+        assert_eq!(
+            ssh_line("  Host=web1"),
+            Some(("Host".to_owned(), vec!["web1".to_owned()]))
+        );
+        assert_eq!(
+            ssh_line("Host = a b"),
+            Some(("Host".to_owned(), vec!["a".to_owned(), "b".to_owned()]))
+        );
+        assert_eq!(
+            ssh_line("Host \"my box\" x#y"),
+            Some((
+                "Host".to_owned(),
+                vec!["my box".to_owned(), "x#y".to_owned()]
+            ))
+        );
+        assert_eq!(ssh_line("# all comment"), None);
+        assert_eq!(ssh_line("   "), None);
+        assert_eq!(
+            ssh_hosts(
+                "Host web1 # prod\nHost *.internal db1\n  HostName 10.0.0.1\nhost web1 lower\n"
+            ),
+            ["web1", "db1", "lower"]
+        );
+    }
+
+    #[test]
+    fn every_word_given_to_a_program_is_checked_whatever_its_field() {
+        // A context, a namespace, a container: Words too.
+        let read = |text: &str| Fleet::read(text).err().unwrap_or_default();
+        assert!(read("[node.x]\nkube = { pod = \"p\", context = \"\" }").contains("an empty name"));
+        assert!(
+            read("[node.x]\nkube = { pod = \"p\", namespace = \"-n\" }").contains("starts with -")
+        );
+        assert!(read("[source.kube.k]\ncontainer = \" c\"\n").contains("spaces around"));
+        assert!(Fleet::read("[node.x]\nkube = { pod = \"p\", context = \"prod\" }").is_ok());
+    }
+
+    #[test]
     fn every_source_comes_in_by_the_one_door() {
         let mut fleet = Fleet::read("[source.docker]\n").unwrap_or_default();
         let run = |_: &[String]| -> Result<String, String> { Ok("web\n-v\n".to_owned()) };
@@ -1073,7 +1195,7 @@ mod tests {
     fn a_name_no_selector_can_give_is_refused() {
         let named = |name: &str| {
             Node {
-                ssh: Some("h".to_owned()),
+                ssh: Word::new("h").ok(),
                 ..Node::default()
             }
             .check(name)
