@@ -435,6 +435,9 @@ pub struct Manager<A: App = NoApp> {
     pane_modes: HashMap<PaneId, String>,
     /// The pane the mode that is on is that of.
     mode_pane: Option<PaneId>,
+    /// What the command line's row says to someone new: the start hint,
+    /// the tour's step, or nothing.
+    pub(crate) guide: crate::tour::Guide,
     pending_since: Option<std::time::Instant>,
     /// When the mode that is on last took a key (or was entered): one
     /// with a `--timeout` ends that long after.
@@ -511,6 +514,7 @@ impl<A: App> Manager<A> {
             path: None,
             pane_modes: HashMap::new(),
             mode_pane: None,
+            guide: crate::tour::Guide::Greeting,
             mode_since: std::time::Instant::now(),
             histories: BTreeMap::new(),
             beside: BTreeMap::new(),
@@ -1118,6 +1122,9 @@ impl<A: App> Manager<A> {
             Event::Mouse(mouse) => self.mouse(mouse),
             Event::Paste(text) => self.paste(&text),
         }
+        if self.overlay.is_some() {
+            self.guide.greeted();
+        }
         std::mem::take(&mut self.effects)
     }
 
@@ -1507,6 +1514,9 @@ impl<A: App> Manager<A> {
         let Some(chord) = self.resolve_mod(raw) else {
             return;
         };
+        if chord.modifier {
+            self.guide.greeted();
+        }
         self.message = None;
         // The focus may have moved since the last key (a click, the host):
         // the mode is the pane's it is on now.

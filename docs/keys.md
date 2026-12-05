@@ -1,10 +1,10 @@
 # Keys: conflicts and a pattern
 
-Status: the keys are built as below (the owner chose every
-recommendation). The one menu is built: `IMUX` on the bar, the active
-pane's items first, a right-click on a pane, and the command line's row
-saying what the item chosen runs and its key. Type-to-search, the
-cheat sheet, the tour and the start hint are still to come. It audits imux's default keys against the
+Status: built as below; the owner chose every recommendation (the
+decisions are at the end). The one menu is built: `IMUX` on the bar, the
+active pane's items first, a right-click on a pane, the command line's
+row saying what the item chosen runs and its key, `/` to search it, a
+tour, and a hint at start. It audits imux's default keys against the
 tools that sit around and inside it (the desktop, the terminal emulator,
 shells, Neovim, tmux, i3 and the like) and proposes one pattern: familiar
 from those tools, modal and motion-driven like Neovim, and conflict-free
@@ -206,9 +206,12 @@ It is made to help someone who knows none of the keys:
 
 - **Every item shows its key and its command:** `Split below   $mod+v
   :split v`. Using the menu teaches the key and the command line at once.
-- **Type to search,** as a command palette: `spl` narrows to the splits,
-  `detach` finds Detach. It searches the commands too, not only the
-  labels, so `:` lines can be found by meaning.
+- **Type to search,** as a command palette: `/` in the menu (or HELP's
+  "Find in this menu"), then `spl` narrows to the splits, `detach` finds
+  Detach. It searches every item at any depth, by its label, where it is
+  (`PANE › Layout`), its command and its key; Enter runs the one on, Esc
+  goes back to the menu. (The menu's own letters still jump to an item,
+  so search starts with `/` rather than at the first letter typed.)
 - **Ordered by task,** each heading a question:
   - **This pane:** split, zoom, float, rename, close, send to a
     workspace, copy mode, its own keys and modes (a terminal's TERM and
@@ -218,21 +221,27 @@ It is made to help someone who knows none of the keys:
   - **Workspaces:** each one, new, rename, close, save and load layouts.
   - **Modes:** every mode and the key into it (as now).
   - **Session:** detach, sessions, kill.
-  - **Help:** "Keys at a glance" (a one-page cheat sheet of the
-    pattern), "Learn: your first five minutes" (a short guided tour:
-    open, split, move, workspace, detach), "Search commands" (the
-    palette), and "Key conflicts?" (the setup notes above).
-- **A hint for newcomers:** while no key has been pressed with `$mod`
-  yet, the command line row shows once, at start: `$mod+Space commands ·
-  $mod+? help · click IMUX for the menu`; `:set hints off` silences it.
+  - **Help:** "Learn: a five-minute tour" (`:tour`), "Keys and
+    commands" (every key, by tab), "Search commands" (the picker),
+    "Command line", "COMMAND mode", the leader's keys, and "Find in this
+    menu".
+- **A tour:** `:tour` puts five steps on the command line's row, one at
+  a time, each with the key as it is bound and the command it runs:
+  open a terminal, split, move the focus, go to a workspace, COMMAND
+  mode. A step moves on when its kind of command runs, however it was
+  run; `:tour stop` ends it.
+- **A hint for newcomers:** until a first `$mod` key or the menu, the
+  command line's row says, at start, `$mod+Space commands · $mod+? help ·
+  click IMUX for the menu`, with the keys as they are bound. `hints off`
+  in the config silences it.
 
-## Decisions for the owner
+## Decisions the owner made
 
-1. Move the conflicting chords to COMMAND only (the list above), or keep
-   some on TERM for i3 habit (`$mod+d`, `$mod+f`, `$mod+b`)?
-2. `$mod+Space` for COMMAND (the desktop takes it on GNOME and Windows),
-   with `$mod+;` beside it: or `$mod+;` alone?
-3. In COMMAND, `d` is i3's launcher and `D` detaches; the tmux preset
-   swaps them. Is i3 the right default, or tmux?
-4. One menu in place of each pane's: yes or no; and the right-click.
-5. The newcomer's hint at start: on by default?
+1. The chords that clash with shells and Neovim moved to COMMAND only.
+2. `$mod+Space` enters COMMAND, with `$mod+;` beside it for desktops
+   that take `$mod+Space`; Esc or `i` goes back to TERM.
+3. i3's letters are the default in COMMAND (`d` the launcher, `D`
+   detaches); tmux's are the `keys tmux` preset.
+4. One menu in place of each pane's, a right-click on a pane opening it
+   there.
+5. The newcomer's hint is on by default (`hints off` to silence it).

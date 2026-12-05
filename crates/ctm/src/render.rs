@@ -225,7 +225,7 @@ impl<A: App> Manager<A> {
                 continue;
             }
             // Its status bar, on its last line, when it shows: what it
-            // says, the keys likely next, its menu's `MENU`.
+            // says, and the keys likely next.
             let shows = inner.height > 2
                 && self
                     .panes
@@ -690,12 +690,36 @@ impl<A: App> Manager<A> {
         let (text, style) = match self.message() {
             Some(message) => (message.to_owned(), Style::default().fg(theme.text)),
             None if !pending.is_empty() => (format!("{pending}…"), theme.plain()),
-            None => return,
+            None => match self.tour_line() {
+                Some(step) => (step, Style::default().fg(theme.focused)),
+                None => match self.start_hint() {
+                    Some(hint) => (hint, theme.dim()),
+                    None => return,
+                },
+            },
         };
         crate::text::clear(buf, area);
         buf.set_style(area, theme.plain());
         let line = Line::from(Span::styled(fit(&text, usize::from(area.width)), style));
         crate::text::put_line(buf, area.x, area.y, &line, area.width);
+    }
+
+    /// What the command line says to someone new, until a first `$mod`
+    /// key or the menu: the keys to begin with, as they are bound.
+    fn start_hint(&self) -> Option<String> {
+        if self.guide != crate::tour::Guide::Greeting || !self.config().hints {
+            return None;
+        }
+        let mut said: Vec<String> = Vec::new();
+        let command_mode = crate::command::Command::Mode(crate::config::COMMAND_MODE.to_owned());
+        if let Some(key) = self.key_of(&command_mode) {
+            said.push(format!("{key} commands"));
+        }
+        if let Some(key) = self.key_of(&crate::command::Command::Help) {
+            said.push(format!("{key} help"));
+        }
+        said.push("click IMUX for the menu".to_owned());
+        Some(format!(" {}", said.join(" · ")))
     }
 
     /// The panes shown on a screen of `area`, each with where it is, the

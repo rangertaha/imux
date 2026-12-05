@@ -27,6 +27,7 @@ impl<A: App> Manager<A> {
         if self.action.is_none() {
             self.action = Some(command.action());
         }
+        self.tour_step(command);
         if !matches!(
             command,
             Command::Leader | Command::CommandLine(_) | Command::PaneCommandLine(_) | Command::Nop
@@ -171,6 +172,16 @@ impl<A: App> Manager<A> {
                     settings.editing_label(self)
                 };
                 self.overlay = Some(Box::new(settings));
+            }
+            Command::Tour(on) => {
+                self.guide = if *on {
+                    crate::tour::Guide::Touring(0)
+                } else {
+                    crate::tour::Guide::Quiet
+                };
+                if !on {
+                    self.message = Some("tour stopped".to_owned());
+                }
             }
             Command::Help => {
                 let has_pane = self.tree.focused().is_some();

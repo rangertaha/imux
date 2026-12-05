@@ -427,3 +427,36 @@ fn right_on_a_menu_item_moves_to_the_next_menu_and_never_runs_it() {
     let shown = crate::support::screen(&mut m, 80, 24);
     assert!(shown.contains("RESIZE"), "MODES dropped down: {shown}");
 }
+
+#[test]
+fn the_menu_is_searched_with_a_slash_and_enter_runs_the_one_found() {
+    let mut m = manager();
+    press(&mut m, "$mod+Return");
+    let _ = crate::support::screen(&mut m, 100, 30);
+    click(&mut m, 1, 0);
+    crate::support::type_in(&mut m, "/split down");
+    let shown = crate::support::screen(&mut m, 100, 30);
+    // Found at any depth, with where it is and what it runs.
+    assert!(shown.contains("Split down"), "{shown}");
+    assert!(shown.contains("PANE"), "where it is: {shown}");
+    assert!(shown.contains("/ split down"), "the query: {shown}");
+    assert!(shown.contains(":split v"), "what it runs: {shown}");
+    // Another: Float, found by its command's words.
+    for _ in 0.."split down".len() {
+        press(&mut m, "BackSpace");
+    }
+    crate::support::type_in(&mut m, "floating");
+    let shown = crate::support::screen(&mut m, 100, 30);
+    assert!(shown.contains(":floating toggle"), "{shown}");
+    press(&mut m, "Return");
+    assert!(!m.overlay_open(), "it ran and closed");
+    let pane = crate::support::some(m.tree().focused(), "a focused pane");
+    assert!(m.tree().float(pane).is_some(), "floating");
+    // Esc goes back to the menu, not out of it.
+    click(&mut m, 1, 0);
+    crate::support::type_in(&mut m, "/zzzz");
+    let shown = crate::support::screen(&mut m, 100, 30);
+    assert!(shown.contains("nothing found"), "{shown}");
+    press(&mut m, "Escape");
+    assert!(m.overlay_open(), "back at the menu");
+}

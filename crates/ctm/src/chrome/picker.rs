@@ -25,6 +25,7 @@ use crate::tree::PaneId;
 pub(crate) const CATALOG: &[&str] = &[
     "settings",
     "help",
+    "tour",
     "map",
     "stats",
     "undo",

@@ -215,7 +215,14 @@ bar reads `COMMAND › RESIZE` in one); the one on is marked; and
 SESSION: Detach, and Kill session, which ends every program in it (as
 `imux kill -t NAME` does from outside); and HELP. The item chosen says
 on the bottom row what it runs (`:split v`) and its key, so the menu
-teaches both.
+teaches both. `/` searches the whole menu, as a command palette: `spl`
+finds the splits wherever they are, by label, place, command or key;
+Enter runs the one on, Esc goes back.
+
+New to it? Until a first `$mod` key, the bottom row says the keys to
+begin with (`hints off` in the config silences it), and `:tour` (HELP ›
+Learn) walks through five steps a key at a time: open a terminal, split,
+move the focus, go to a workspace, COMMAND mode.
 
 The mouse goes to a program that asked for it (vim, htop, less with
 `--mouse`); hold Shift for imux's own (focus, tabs). Otherwise the wheel

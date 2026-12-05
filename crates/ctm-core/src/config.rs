@@ -268,6 +268,9 @@ pub struct Config {
     pub timeoutlen: u64,
     /// The timer's defaults.
     pub timer: TimerConfig,
+    /// Whether the command line greets someone new at start with the
+    /// keys to begin with, until a first `$mod` key (`hints off`).
+    pub hints: bool,
 }
 
 /// The timer's defaults, from the config's `timer { … }` block (or
@@ -385,6 +388,7 @@ impl Config {
             maps: Vec::new(),
             timeoutlen: 400,
             timer: TimerConfig::default(),
+            hints: true,
         }
     }
 
@@ -440,6 +444,7 @@ impl Config {
     }
 
     /// Reads one line in `block`, and gives the block the next line is in.
+    #[expect(clippy::too_many_lines, reason = "one arm a kind of line")]
     fn line(
         &mut self,
         block: Block,
@@ -509,6 +514,10 @@ impl Config {
                     )
                 })?;
                 self.workspaces.insert(n, name.join(" "));
+                Ok(Block::Top)
+            }
+            (Block::Top, ["hints", on @ ("on" | "off")]) => {
+                self.hints = *on == "on";
                 Ok(Block::Top)
             }
             (Block::Top, ["timeoutlen", ms]) => {

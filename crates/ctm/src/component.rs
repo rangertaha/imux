@@ -756,8 +756,8 @@ pub trait Components<A: App = NoApp> {
         Vec::new()
     }
 
-    /// The name the workspace menu goes by at the bar's right end, where
-    /// a click opens it: `MENU` by default (imux's: `IMUX`).
+    /// The name the menu goes by at the bar's left end, where a click
+    /// opens it: `MENU` by default (imux's: `IMUX`).
     fn menu_name(&self) -> String {
         "MENU".to_owned()
     }

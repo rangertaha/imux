@@ -399,3 +399,63 @@ fn the_explorer_shows_a_tree_and_offers_a_files_path_to_insert() {
     assert!(!m.overlay_open());
     let _ = std::fs::remove_dir_all(&root);
 }
+
+#[test]
+fn the_start_hint_greets_until_a_first_mod_key_and_hints_off_silences_it() {
+    let mut m = crate::support::manager();
+    let first = crate::support::screen(&mut m, 80, 24);
+    let last = first.lines().last().unwrap_or_default().to_owned();
+    assert!(
+        last.contains("commands") && last.contains("IMUX"),
+        "{first}"
+    );
+    crate::support::press(&mut m, "$mod+Return");
+    let after = crate::support::screen(&mut m, 80, 24);
+    assert!(
+        !after.contains("click IMUX"),
+        "gone after a $mod key: {after}"
+    );
+
+    let mut quiet = crate::support::manager_with("hints off\n");
+    let shown = crate::support::screen(&mut quiet, 80, 24);
+    assert!(!shown.contains("click IMUX"), "{shown}");
+}
+
+#[test]
+fn the_tour_goes_a_step_at_a_time_as_each_is_done() {
+    let mut m = manager();
+    press(&mut m, "$mod+Return");
+    // Started from the command line, as from HELP's item.
+    press(&mut m, "$mod+colon");
+    type_in(&mut m, "tour");
+    press(&mut m, "Return");
+    let line = |m: &mut ctm::Manager| {
+        screen(m, 100, 24)
+            .lines()
+            .last()
+            .unwrap_or_default()
+            .to_owned()
+    };
+    let first = line(&mut m);
+    assert!(
+        first.contains("tour 1/5") && first.contains(":open"),
+        "{first}"
+    );
+    // A key that is not the step leaves it where it is.
+    press(&mut m, "$mod+2 $mod+1");
+    assert!(line(&mut m).contains("tour 1/5"));
+    assert_eq!(m.tour(), Some(0));
+    for (keys, next) in [
+        ("$mod+Return", 1),
+        ("$mod+v", 2),
+        ("$mod+k", 3),
+        ("$mod+2", 4),
+    ] {
+        press(&mut m, keys);
+        assert_eq!(m.tour(), Some(next), "{keys}");
+    }
+    press(&mut m, "$mod+semicolon");
+    assert_eq!(m.tour(), None, "done");
+    let done = line(&mut m);
+    assert!(done.contains("tour done"), "{done}");
+}

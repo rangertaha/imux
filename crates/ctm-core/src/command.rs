@@ -244,6 +244,9 @@ pub enum Command {
     Settings,
     /// `help`: lists the keys.
     Help,
+    /// `tour`: a short guided tour of the keys, a step at a time on the
+    /// command line; `tour stop` ends it.
+    Tour(bool),
     /// `stats`: opens the model in a floating pane.
     Stats,
     /// `metrics`: opens the debug metrics in a floating pane, recording
@@ -254,10 +257,11 @@ pub enum Command {
     /// `cmdline [text]`: starts typing a command on the global command
     /// line, `text` (and a space) typed already: `cmdline layout save`.
     CommandLine(String),
-    /// `menu`: opens the focused pane's menu (as a click on its `MENU`).
+    /// `menu`: opens the menu, the one there is, on the focused pane (as
+    /// a right-click on it).
     Menu,
-    /// `menu workspace`: opens the workspace menu (as a click on the bar's
-    /// `MENU`).
+    /// `menu workspace`: opens the same menu, as a click on its name at
+    /// the bar's left end does; kept for configs that name it.
     WorkspaceMenu,
     /// `close workspace`: closes every pane of the workspace showing.
     CloseWorkspace,
@@ -413,6 +417,8 @@ fn vim(words: &[&str]) -> Option<Command> {
         ["tabc" | "tabclose"] => Command::CloseWorkspace,
         ["term" | "terminal" | "ter"] => Command::Open(None),
         ["h" | "help"] => Command::Help,
+        ["tour"] => Command::Tour(true),
+        ["tour", "stop"] => Command::Tour(false),
         ["ls" | "buffers" | "files"] => Command::Host("panes".to_owned()),
         _ => return None,
     })
@@ -643,6 +649,8 @@ impl fmt::Display for Command {
             Self::Explore => f.write_str("explore"),
             Self::Settings => f.write_str("settings"),
             Self::Help => f.write_str("help"),
+            Self::Tour(true) => f.write_str("tour"),
+            Self::Tour(false) => f.write_str("tour stop"),
             Self::Stats => f.write_str("stats"),
             Self::Metrics => f.write_str("metrics"),
             Self::Lock => f.write_str("lock"),
@@ -717,6 +725,7 @@ impl Command {
             | Self::Map
             | Self::Settings
             | Self::Help
+            | Self::Tour(_)
             | Self::Stats
             | Self::Metrics
             | Self::Lock
@@ -848,6 +857,8 @@ mod tests {
         "explore",
         "settings",
         "help",
+        "tour",
+        "tour stop",
         "stats",
         "metrics",
         "lock",
