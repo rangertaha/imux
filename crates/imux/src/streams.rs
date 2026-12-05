@@ -105,7 +105,60 @@ pub(crate) struct Hub {
     /// name, nothing allocated.
     readers: Mutex<HashMap<u64, HashMap<String, Vec<Reader>>>>,
     inputs: Mutex<HashMap<u64, Writer>>,
+    /// The writers still connected to each terminal's split streams
+    /// (`stdout`, `stderr`, the wrapper's): a terminal gone leaves those
+    /// streams' readers until the last writer ends, so what it sent
+    /// before its program ended is heard. Locked after `readers`.
+    writing: Mutex<HashMap<(u64, String), usize>>,
     next: AtomicU64,
+}
+
+/// A writer of a terminal's split stream, connected ([`Hub::writer`]):
+/// the stream outlives its terminal while one is; the last one dropped
+/// after its terminal is gone ends it.
+pub(crate) struct Writing<'a> {
+    hub: &'a Hub,
+    term: u64,
+    name: String,
+}
+
+impl Drop for Writing<'_> {
+    fn drop(&mut self) {
+        // The one lock order: inputs, readers, writing.
+        let inputs = self
+            .hub
+            .inputs
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let mut readers = self
+            .hub
+            .readers
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let mut writing = self
+            .hub
+            .writing
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let key = (self.term, self.name.clone());
+        let left = writing.get_mut(&key).map_or(0, |count| {
+            *count = count.saturating_sub(1);
+            *count
+        });
+        if left > 0 {
+            return;
+        }
+        writing.remove(&key);
+        if !inputs.contains_key(&self.term)
+            && let Some(names) = readers.get_mut(&self.term)
+        {
+            names.remove(&self.name);
+            if names.is_empty() {
+                readers.remove(&self.term);
+            }
+        }
+        self.hub.any.store(!readers.is_empty(), Ordering::Relaxed);
+    }
 }
 
 impl Hub {
@@ -118,16 +171,46 @@ impl Hub {
     }
 
     /// Terminal `term` is gone: its streams end, every reader let go.
+    /// A split stream still written to (its writer connected) stays,
+    /// its readers with it, until that writer ends ([`Writing`]).
     pub(crate) fn remove_terminal(&self, term: u64) {
         // Its input and its readers taken in one step, under the locks
-        // in the one order (inputs, then readers): a reader joins a
+        // in the one order (inputs, readers, writing): a reader joins a
         // terminal that is there, or one already ended, never one half
         // gone that nothing will end again.
         let mut inputs = self.inputs.lock().unwrap_or_else(PoisonError::into_inner);
         inputs.remove(&term);
         let mut readers = self.readers.lock().unwrap_or_else(PoisonError::into_inner);
-        readers.remove(&term);
+        let writing = self.writing.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(names) = readers.get_mut(&term) {
+            names.retain(|name, _| writing.contains_key(&(term, name.clone())));
+            if names.is_empty() {
+                readers.remove(&term);
+            }
+        }
         self.any.store(!readers.is_empty(), Ordering::Relaxed);
+    }
+
+    /// A writer of terminal `term`'s split stream `name` connects: none
+    /// when the terminal is gone. Taken before the writer is answered,
+    /// so a program's end can never come between its writer's last bytes
+    /// and their readers.
+    pub(crate) fn writer(&self, term: u64, name: &str) -> Option<Writing<'_>> {
+        let inputs = self.inputs.lock().unwrap_or_else(PoisonError::into_inner);
+        if !inputs.contains_key(&term) {
+            return None;
+        }
+        *self
+            .writing
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .entry((term, name.to_owned()))
+            .or_insert(0) += 1;
+        Some(Writing {
+            hub: self,
+            term,
+            name: name.to_owned(),
+        })
     }
 
     /// Ends terminal `term`'s stream `name` for its readers: their
@@ -336,5 +419,28 @@ mod tests {
         let (_, late) = hub.subscribe(3, OUTPUT);
         assert!(late.recv().is_err());
         assert_eq!(hub.names(3), []);
+    }
+
+    #[test]
+    fn a_split_stream_still_written_outlives_its_terminal_till_its_writer_ends() {
+        // The wrapper's stdout: what it sent before its program ended,
+        // read by the server after the pane went, still reaches readers.
+        let hub = Hub::default();
+        let sink: Writer = Arc::new(Mutex::new(Box::new(Vec::new())));
+        hub.add_terminal(3, sink);
+        let (_, stdout) = hub.subscribe(3, "stdout");
+        let (_, output) = hub.subscribe(3, OUTPUT);
+        let writing = hub.writer(3, "stdout");
+        assert!(writing.is_some());
+        hub.remove_terminal(3);
+        assert!(output.recv().is_err(), "the rest end with it");
+        hub.publish(3, "stdout", b"line-first\n", None);
+        assert_eq!(stdout.recv().as_deref(), Ok(&b"line-first\n"[..]));
+        drop(writing);
+        assert!(stdout.recv().is_err(), "its writer gone, it ends");
+        assert!(
+            hub.writer(3, "stdout").is_none(),
+            "none joins a terminal gone"
+        );
     }
 }
