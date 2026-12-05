@@ -101,13 +101,15 @@ Four rules:
 
 ### TERM: the safe chords
 
-TERM holds no i3 key: every key for moving the focus, moving panes,
-workspaces, splits and layouts is in COMMAND, without `$mod`.
+TERM holds no i3 key but two: `$mod+h` and `$mod+v` open a terminal
+beside or below. Every key for moving the focus, moving panes,
+workspaces and layouts is in COMMAND, without `$mod`.
 
 | keys | does | familiar from |
 |---|---|---|
 | `$mod+Space`, `$mod+;` | COMMAND mode | |
 | `$mod+:` | the command line | Neovim `:`, tmux `prefix :` |
+| `$mod+h`, `$mod+v` | a new terminal beside, below (`split h; open`) | i3's splits |
 | `$mod+y`, `$mod+PageUp`, `$mod+/` | SCROLL (copy) mode, searching up | tmux copy mode |
 | `$mod+-` | hide the pane from this view | sway's scratchpad |
 | `$mod+\` | the explorer | |
@@ -120,7 +122,7 @@ workspaces, splits and layouts is in COMMAND, without `$mod`.
 
 In COMMAND only: every i3 key (`$mod+Return`, `$mod+j/k/l/;` and the
 arrows, `$mod+Shift+…` to move, `$mod+1`…`0` and `$mod+Shift+1`…`0`,
-`$mod+h/v`, `$mod+f/s/w/e`, `$mod+a`, `$mod+Shift+space`,
+`$mod+f/s/w/e`, `$mod+a`, `$mod+Shift+space`,
 `$mod+Shift+q`, `$mod+Shift+e`, `$mod+r`, `$mod+d`), and imux's own that
 clashed with the shells: `$mod+b`, `$mod+.`, `$mod+c`, `$mod+u`,
 `$mod+p`, `$mod+n`, `$mod+x`, `$mod+z`, `$mod+,`, `$mod+o`, `$mod+i`,

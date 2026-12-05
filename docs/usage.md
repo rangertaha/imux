@@ -97,6 +97,7 @@ with elsewhere: [docs/keys.md](keys.md).
 | in TERM                | does                                        |
 |------------------------|---------------------------------------------|
 | `$mod+Space`, `$mod+;`  | COMMAND mode (below); Escape or `i` back    |
+| `$mod+h`, `$mod+v`      | a new terminal beside (to the right), below  |
 | `$mod+\`, `:Ex`         | the explorer: the files under the pane's directory as a tree (as snacks.nvim's); `j`/`k`, `l` opens, `h` closes, `-` goes up, `/` filters; Enter on a file offers its name, its path (from here, from home), its URI, typed into the terminal |
 | `$mod+y`, `$mod+PageUp`  | SCROLL (copy) mode, below                   |
 | `$mod+/`                | copy mode, searching up                     |

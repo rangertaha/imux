@@ -50,7 +50,6 @@ fn every_i3_key_is_off_term_and_on_command() {
     let config = m.config();
     // TERM keeps no i3 key, nor a shell's: they reach the program.
     for key in [
-        "h",
         "j",
         "k",
         "l",
@@ -59,7 +58,6 @@ fn every_i3_key_is_off_term_and_on_command() {
         "1",
         "Shift+1",
         "Return",
-        "v",
         "w",
         "z",
         "f",
@@ -87,6 +85,13 @@ fn every_i3_key_is_off_term_and_on_command() {
             None,
             "$mod+{key} reaches the program"
         );
+    }
+    // But for the owner's two: a new terminal beside, or below.
+    for (key, command) in [("h", "split h; open"), ("v", "split v; open")] {
+        let bound = config
+            .binding(DEFAULT_MODE, &chord(&format!("$mod+{key}")))
+            .map(ToString::to_string);
+        assert_eq!(bound.as_deref(), Some(command), "$mod+{key}");
     }
     for (key, command) in [
         ("j", "focus left"),
@@ -152,4 +157,15 @@ fn a_node_s_path_typed_in_command_mode_goes_to_it_and_its_label_is_its_last_step
         m.tree().scoped_container().is_some(),
         "the container: {shown}"
     );
+}
+
+#[test]
+fn mod_h_and_mod_v_open_a_terminal_beside_and_below() {
+    let mut m = plain_manager();
+    assert!(m.command("open").is_ok());
+    press(&mut m, "$mod+h");
+    assert_eq!(m.tree().panes().len(), 2, "beside");
+    press(&mut m, "$mod+v");
+    assert_eq!(m.tree().panes().len(), 3, "below");
+    assert_eq!(m.mode(), DEFAULT_MODE, "still TERM");
 }

@@ -865,7 +865,7 @@ mod tests {
             let bound = config.binding(mode, &chord(keys)).map(ToString::to_string);
             assert_eq!(bound.as_deref(), Some(command), "{keys}");
         }
-        for keys in ["$mod+h", "$mod+j", "$mod+Return", "$mod+3", "$mod+Shift+q"] {
+        for keys in ["$mod+j", "$mod+Return", "$mod+3", "$mod+Shift+q"] {
             assert_eq!(config.binding(DEFAULT_MODE, &chord(keys)), None, "{keys}");
         }
         let in_move = config.binding("move", &chord("j"));
