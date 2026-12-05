@@ -87,13 +87,22 @@ impl Node {
         if name.trim().is_empty() {
             return Err("a node with no name".to_owned());
         }
+        // Each way's word (the host, pod, container, peer): set and not
+        // empty, never one read as an option (`-oProxyCommand=...`).
+        let given = |word: Option<&String>| -> Result<bool, String> {
+            match word.map(|word| word.trim()) {
+                None | Some("") => Ok(false),
+                Some(word) if word.starts_with('-') => Err(format!(
+                    "node {name}: {word}: not a name (it starts with -)"
+                )),
+                Some(_) => Ok(true),
+            }
+        };
         let ways = [
-            self.ssh.as_ref().is_some_and(|ssh| !ssh.trim().is_empty()),
-            self.kube.is_some(),
-            self.docker.is_some(),
-            self.mesh
-                .as_ref()
-                .is_some_and(|peer| !peer.trim().is_empty()),
+            given(self.ssh.as_ref())?,
+            given(self.kube.as_ref().map(|kube| &kube.pod))?,
+            given(self.docker.as_ref())?,
+            given(self.mesh.as_ref())?,
         ];
         match ways.iter().filter(|&&way| way).count() {
             0 => Err(format!("node {name}: no ssh, kube, docker or mesh")),
@@ -445,6 +454,8 @@ impl Fleet {
             ssh.push("-t".to_owned());
         }
         ssh.extend(node.options.iter().cloned());
+        // The destination after `--`: never taken for an option.
+        ssh.push("--".to_owned());
         ssh.push(node.ssh.clone().unwrap_or_default());
         if let Some(command) = command {
             ssh.push(command.to_owned());
@@ -499,6 +510,7 @@ pub fn ssh_hosts(config: &str) -> Vec<String> {
         for host in rest.split_whitespace() {
             let host = host.trim_matches('"');
             if !host.is_empty()
+                && !host.starts_with('-')
                 && !host.contains(['*', '?', '!'])
                 && !hosts.iter().any(|known| known == host)
             {
@@ -518,20 +530,55 @@ pub fn run_program(words: &[String]) -> Result<String, String> {
         (Some(rest), Some(home)) => std::path::PathBuf::from(home).join(rest),
         _ => std::path::PathBuf::from(program),
     };
-    let out = std::process::Command::new(path)
+    let mut child = std::process::Command::new(path)
         .args(args)
         .stdin(std::process::Stdio::null())
-        .output()
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
         .map_err(|err| format!("{program}: {err}"))?;
-    if out.status.success() {
-        Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+    // Read as it is written (a full pipe would stop it), on threads.
+    let drain = |pipe: Option<Box<dyn std::io::Read + Send>>| {
+        std::thread::spawn(move || {
+            let mut bytes = Vec::new();
+            if let Some(mut pipe) = pipe {
+                let _ = pipe.read_to_end(&mut bytes);
+            }
+            String::from_utf8_lossy(&bytes).into_owned()
+        })
+    };
+    let stdout = drain(child.stdout.take().map(|pipe| Box::new(pipe) as _));
+    let stderr = drain(child.stderr.take().map(|pipe| Box::new(pipe) as _));
+    // A cluster that does not answer holds nothing up past SOURCE_WAIT.
+    let started = std::time::Instant::now();
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) if started.elapsed() < SOURCE_WAIT => {
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            Ok(None) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(format!(
+                    "{program}: no answer in {}s",
+                    SOURCE_WAIT.as_secs()
+                ));
+            }
+            Err(err) => return Err(format!("{program}: {err}")),
+        }
+    };
+    let stdout = stdout.join().unwrap_or_default();
+    let stderr = stderr.join().unwrap_or_default();
+    if status.success() {
+        Ok(stdout)
     } else {
-        Err(format!(
-            "{program}: {}",
-            String::from_utf8_lossy(&out.stderr).trim()
-        ))
+        Err(format!("{program}: {}", stderr.trim()))
     }
 }
+
+/// How long a source's program (`kubectl`, `docker`, an inventory) has.
+const SOURCE_WAIT: std::time::Duration = std::time::Duration::from_secs(20);
 
 /// The SSH config's text, where the source says or `~/.ssh/config`.
 fn ssh_config(fleet: &Fleet) -> Option<String> {
@@ -663,11 +710,11 @@ mod tests {
         let fleet = fleet();
         assert_eq!(
             fleet.reach("web2", Some("uptime"), false),
-            Ok(words(&["ssh", "-p", "2222", "web2", "uptime"]))
+            Ok(words(&["ssh", "-p", "2222", "--", "web2", "uptime"]))
         );
         assert_eq!(
             fleet.reach("web1", None, true),
-            Ok(words(&["ssh", "-t", "deploy@web1"]))
+            Ok(words(&["ssh", "-t", "--", "deploy@web1"]))
         );
         assert_eq!(
             fleet.reach("api", Some("uptime"), true),
@@ -793,7 +840,7 @@ mod tests {
         assert_eq!(fleet.nodes["ec2-a"].tags, ["eu", "aws", "cloud"]);
         assert_eq!(
             fleet.reach("ec2-a", Some("uptime"), false),
-            Ok(words(&["ssh", "ec2-user@10.0.0.5", "uptime"]))
+            Ok(words(&["ssh", "--", "ec2-user@10.0.0.5", "uptime"]))
         );
         assert_eq!(fleet.nodes["bastion"].tags, ["mine"], "written wins");
         assert_eq!(fleet.nodes["build1"].tags, ["ssh"]);
@@ -821,5 +868,26 @@ mod tests {
     fn a_word_with_an_equals_sign_is_quoted_so_it_runs_as_a_program() {
         assert_eq!(quote("FOO=1"), "'FOO=1'");
         assert_eq!(quote("--x"), "--x");
+    }
+
+    #[test]
+    fn a_node_named_like_an_option_or_reached_by_nothing_is_refused() {
+        let read = |text: &str| Fleet::read(text).err().unwrap_or_default();
+        assert!(read("[node.x]\nssh = \"-oProxyCommand=touch /tmp/x\"").contains("starts with -"));
+        assert!(read("[node.x]\ndocker = \"-v\"").contains("starts with -"));
+        assert!(read("[node.x]\ndocker = \"\"").contains("no ssh"));
+        assert!(read("[node.x]\nkube = { pod = \" \" }").contains("no ssh"));
+        assert!(!ssh_hosts("Host -oProxyCommand=x ok\n").contains(&"-oProxyCommand=x".to_owned()));
+        let fleet = Fleet::read(FLEET).unwrap_or_default();
+        let words = fleet.reach("web1", None, false).unwrap_or_default();
+        assert_eq!(words[words.len() - 2..], ["--", "deploy@web1"]);
+    }
+
+    #[test]
+    fn a_source_that_does_not_answer_is_stopped() {
+        let words = ["sh", "-c", "echo hi"].map(str::to_owned);
+        assert_eq!(run_program(&words), Ok("hi\n".to_owned()));
+        let words = ["sh", "-c", "echo no >&2; exit 3"].map(str::to_owned);
+        assert_eq!(run_program(&words), Err("sh: no".to_owned()));
     }
 }

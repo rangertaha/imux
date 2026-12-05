@@ -241,6 +241,32 @@ struct Watched {
     /// An escape sequence the last read ended inside of.
     unfinished: String,
     since: Instant,
+    /// When the line `pending` ends inside of began; none when it ends
+    /// a line.
+    line_since: Option<Instant>,
+}
+
+/// `text` in rows of a chunk at most: each cut after its last line's end
+/// within a chunk, else at a character's.
+fn pieces(text: &str) -> Vec<&str> {
+    let mut pieces = Vec::new();
+    let mut rest = text;
+    while rest.len() > CHUNK {
+        let mut cut = CHUNK;
+        while !rest.is_char_boundary(cut) {
+            cut -= 1;
+        }
+        if let Some(end) = rest[..cut].rfind('\n') {
+            cut = end + 1;
+        }
+        let (piece, after) = rest.split_at(cut);
+        pieces.push(piece);
+        rest = after;
+    }
+    if !rest.is_empty() {
+        pieces.push(rest);
+    }
+    pieces
 }
 
 /// When the archive writes what panes wrote.
@@ -505,6 +531,7 @@ impl Store {
                 pending: String::new(),
                 unfinished: String::new(),
                 since: Instant::now(),
+                line_since: None,
             },
         );
     }
@@ -516,8 +543,16 @@ impl Store {
             if let Some(watched) = self.watched.get_mut(&pane) {
                 let joined = std::mem::take(&mut watched.unfinished) + &text;
                 let (whole, unfinished) = split_unfinished(&joined);
-                watched.pending.push_str(&plain(whole));
+                let added = plain(whole);
+                watched.pending.push_str(&added);
                 unfinished.clone_into(&mut watched.unfinished);
+                // When the line being written began: now, for one begun
+                // by this text.
+                if added.contains('\n') || watched.line_since.is_none() {
+                    watched.line_since = (!watched.pending.is_empty()
+                        && !watched.pending.ends_with('\n'))
+                    .then(Instant::now);
+                }
             }
         }
         let due: Vec<(u32, String, String)> = self
@@ -533,13 +568,20 @@ impl Store {
                 let mut upto = to_write(&watched.pending, flush);
                 // A line left unfinished that long (a prompt, a bar) is
                 // not going to be finished: written as it is.
-                if upto == 0 && watched.since.elapsed() >= UNFINISHED {
+                if upto == 0
+                    && watched
+                        .line_since
+                        .is_some_and(|since| since.elapsed() >= UNFINISHED)
+                {
                     upto = watched.pending.len();
                 }
                 if upto == 0 {
                     return None;
                 }
                 watched.since = Instant::now();
+                if upto == watched.pending.len() {
+                    watched.line_since = None;
+                }
                 let rest = watched.pending.split_off(upto);
                 let text = std::mem::replace(&mut watched.pending, rest);
                 Some((*pane, watched.title.clone(), text))
@@ -558,6 +600,14 @@ impl Store {
                 .and_then(|count| usize::try_from(count).ok())
                 .unwrap_or(0),
         };
+        // No row over a chunk, so that the cap, in chunks, holds the
+        // archive to its megabytes.
+        let due = due.into_iter().flat_map(|(pane, title, text)| {
+            pieces(&text)
+                .into_iter()
+                .map(move |piece| (pane, title.clone(), piece.to_owned()))
+                .collect::<Vec<_>>()
+        });
         for (pane, title, text) in due {
             if self
                 .query(
@@ -835,6 +885,23 @@ mod tests {
         assert_eq!(plain("\x1b#8x"), "x");
         assert_eq!(split_unfinished("ok\x1b("), ("ok", "\x1b("));
         assert_eq!(split_unfinished("ok\x1b(B"), ("ok\x1b(B", ""));
+    }
+
+    #[test]
+    fn no_row_is_over_a_chunk() {
+        let lines = "line of text\n".repeat(2 * CHUNK / 13 + 7);
+        let cut = pieces(&lines);
+        assert!(
+            cut.iter()
+                .all(|piece| piece.len() <= CHUNK && piece.ends_with('\n'))
+        );
+        assert_eq!(cut.concat(), lines);
+        let wide = "é".repeat(CHUNK);
+        let cut = pieces(&wide);
+        assert!(cut.iter().all(|piece| piece.len() <= CHUNK));
+        assert_eq!(cut.concat(), wide);
+        assert_eq!(pieces("short"), ["short"]);
+        assert_eq!(pieces(""), Vec::<&str>::new());
     }
 
     #[test]

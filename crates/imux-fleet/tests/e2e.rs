@@ -16,7 +16,7 @@ fn a_command_runs_across_tagged_nodes_and_their_exit_codes_are_summed_up() {
     let ssh = dir.join("bin/ssh");
     std::fs::write(
         &ssh,
-        "#!/bin/sh\nwhile [ $# -gt 0 ]; do case \"$1\" in -t) shift;; -p) shift 2;; *) break;; esac; done\nhost=\"$1\"; shift\ncase \"$host\" in *broken*) sh -c \"$*\"; exit 3;; *) exec sh -c \"$*\";; esac\n",
+        "#!/bin/sh\nwhile [ $# -gt 0 ]; do case \"$1\" in -t) shift;; -p) shift 2;; --) shift; break;; *) break;; esac; done\nhost=\"$1\"; shift\ncase \"$host\" in *broken*) sh -c \"$*\"; exit 3;; *) exec sh -c \"$*\";; esac\n",
     )
     .unwrap();
     std::fs::set_permissions(&ssh, std::fs::Permissions::from_mode(0o755)).unwrap();

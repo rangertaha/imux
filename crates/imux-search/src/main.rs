@@ -362,7 +362,10 @@ impl Search {
             ) else {
                 continue;
             };
-            let text = read["text"].as_str().unwrap_or_default().to_owned();
+            // A reply with no text is no reading: what was indexed stays.
+            let Some(text) = read["text"].as_str().map(str::to_owned) else {
+                continue;
+            };
             let now = chunks(&text);
             read_now.insert(number, text);
             let indexed = self.panes.entry(number).or_default();
@@ -434,10 +437,11 @@ impl Search {
         // the one pane asked for kept.
         let mut found = rank(&query, &terms(text), &kept);
         found.retain(|ranked| only.is_none_or(|only| only == ranked.key.0));
-        found.truncate(limit);
+        // The titles only name the hits: without them, the search goes on.
         let titles: HashMap<u64, Value> = self
             .session
-            .call("pane.list", json!({}))?
+            .call("pane.list", json!({}))
+            .unwrap_or_default()
             .as_array()
             .into_iter()
             .flatten()
@@ -447,6 +451,8 @@ impl Search {
         // else read once a pane; a chunk gone since is left out.
         let mut shown: HashMap<u32, HashMap<u64, String>> = HashMap::new();
         let mut hits = Vec::new();
+        // Best first, to `limit` of those still shown: a chunk gone from
+        // its pane makes room for the next.
         for Ranked {
             key: (pane, hash),
             score,
@@ -454,6 +460,9 @@ impl Search {
             near,
         } in found
         {
+            if hits.len() >= limit {
+                break;
+            }
             if let std::collections::hash_map::Entry::Vacant(slot) = shown.entry(pane) {
                 // A pane closed since it was indexed: its chunks are
                 // left out, the search goes on. One still open that
