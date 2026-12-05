@@ -7,10 +7,16 @@
 //! Keys: j / k (↓ / ↑) move, l / Enter open a folder (or a file's list),
 //! h closes one or goes to its folder, - goes up a directory, g / G the
 //! first and last, / filters (typing, Enter or Esc back to the list),
-//! Esc or q leaves.
+//! Ctrl+r reads the disk again, Esc or q leaves.
+//!
+//! The disk is read once: each folder's listing when first shown, and
+//! the files a filter searches when it is first typed; a filter that
+//! only grows searches what the last one found.
 
-use std::collections::HashSet;
+use std::cell::RefCell;
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 
 use ratatui::buffer::Buffer;
 use ratatui::layout::{Alignment, Position, Rect};
@@ -60,6 +66,9 @@ const FORMS: [&str; 7] = [
     "URI",
 ];
 
+/// A folder's entries as read: each path, and whether a folder.
+type Listing = Rc<[(PathBuf, bool)]>;
+
 /// The explorer.
 pub(crate) struct Explorer {
     root: PathBuf,
@@ -77,6 +86,13 @@ pub(crate) struct Explorer {
     choosing: Option<(PathBuf, usize)>,
     /// How many a filter searched: what it found is of these.
     searched: usize,
+    /// Each folder's entries, as read.
+    listings: RefCell<HashMap<PathBuf, Listing>>,
+    /// Everything a filter searches under the root: its path from the
+    /// root, the path, whether a folder. Read at the first filter.
+    index: Option<Vec<(String, PathBuf, bool)>>,
+    /// The last filter, and the places in the index it found.
+    last: Option<(String, Vec<usize>)>,
 }
 
 impl Explorer {
@@ -93,9 +109,31 @@ impl Explorer {
             rows: Vec::new(),
             choosing: None,
             searched: 0,
+            listings: RefCell::new(HashMap::new()),
+            index: None,
+            last: None,
         };
         explorer.refresh();
         explorer
+    }
+
+    /// The folder's entries, read once.
+    fn listing(&self, dir: &Path) -> Listing {
+        if let Some(kept) = self.listings.borrow().get(dir) {
+            return Rc::clone(kept);
+        }
+        let read: Listing = Self::entries(dir).into();
+        self.listings
+            .borrow_mut()
+            .insert(dir.to_path_buf(), Rc::clone(&read));
+        read
+    }
+
+    /// Forgets what was read: the next rows read the disk again.
+    fn forget(&mut self) {
+        self.listings.borrow_mut().clear();
+        self.index = None;
+        self.last = None;
     }
 
     /// The folder's entries, folders first, each by name.
@@ -145,9 +183,10 @@ impl Explorer {
     }
 
     fn walk(&self, dir: &Path, depth: usize, above: &[bool], rows: &mut Vec<Node>) {
-        let entries = Self::entries(dir);
+        let entries = self.listing(dir);
         let count = entries.len();
-        for (at, (path, is_dir)) in entries.into_iter().enumerate() {
+        for (at, (path, is_dir)) in entries.iter().enumerate() {
+            let (path, is_dir) = (path.clone(), *is_dir);
             let last = at + 1 == count;
             let open = is_dir && self.open.contains(&path);
             rows.push(Node {
@@ -169,38 +208,61 @@ impl Explorer {
     /// The files and folders under the root whose path from it matches
     /// `query`, the best first.
     fn found(&mut self, query: &str) -> Vec<Node> {
+        let index = self.index.take().unwrap_or_else(|| self.read_index());
+        self.searched = index.len();
+        // A filter that only grew finds a part of what the last one did.
+        let among: Vec<(usize, &str)> = match &self.last {
+            Some((was, places)) if query.starts_with(was.as_str()) => places
+                .iter()
+                .map(|at| (*at, index[*at].0.as_str()))
+                .collect(),
+            _ => index
+                .iter()
+                .enumerate()
+                .map(|(at, (text, _, _))| (at, text.as_str()))
+                .collect(),
+        };
+        let found = fuzzy::filter(query, among, |(_, text)| text);
+        self.last = Some((
+            query.to_owned(),
+            found.iter().map(|((at, _), _)| *at).collect(),
+        ));
+        let rows = found
+            .into_iter()
+            .map(|((at, _), matched)| Node {
+                path: index[at].1.clone(),
+                dir: index[at].2,
+                depth: 0,
+                last: false,
+                above: Vec::new(),
+                hits: matched.hits,
+            })
+            .collect();
+        self.index = Some(index);
+        rows
+    }
+
+    /// The files and folders a filter searches: breadth first, so that
+    /// what is nearest the root is kept when there are more than
+    /// [`MOST`].
+    fn read_index(&self) -> Vec<(String, PathBuf, bool)> {
         let mut all = Vec::new();
-        let mut stack = vec![(self.root.clone(), 0)];
-        while let Some((dir, depth)) = stack.pop() {
-            for (path, is_dir) in Self::entries(&dir) {
+        let mut queue = VecDeque::from([(self.root.clone(), 0)]);
+        'reading: while let Some((dir, depth)) = queue.pop_front() {
+            for (path, is_dir) in self.listing(&dir).iter() {
                 if all.len() >= MOST {
-                    break;
+                    break 'reading;
                 }
                 let skipped = path
                     .file_name()
                     .is_some_and(|name| SKIPPED.contains(&name.to_string_lossy().as_ref()));
-                if is_dir && depth < DEEP && !skipped {
-                    stack.push((path.clone(), depth + 1));
+                if *is_dir && depth < DEEP && !skipped {
+                    queue.push_back((path.clone(), depth + 1));
                 }
-                all.push((path, is_dir));
+                all.push((self.relative(path), path.clone(), *is_dir));
             }
         }
-        self.searched = all.len();
-        let relative: Vec<(String, PathBuf, bool)> = all
-            .into_iter()
-            .map(|(path, dir)| (self.relative(&path), path, dir))
-            .collect();
-        fuzzy::filter(query, relative, |(text, _, _)| text)
-            .into_iter()
-            .map(|((_, path, dir), found)| Node {
-                path,
-                dir,
-                depth: 0,
-                last: false,
-                above: Vec::new(),
-                hits: found.hits,
-            })
-            .collect()
+        all
     }
 
     /// `path` from the root.
@@ -450,11 +512,17 @@ impl<A: App> Overlay<A> for Explorer {
             (Key::Char('g') | Key::Home, false) => self.on = 0,
             (Key::Char('G') | Key::End, false) => self.on = last,
             (Key::Char('/'), false) => self.filtering = true,
+            (Key::Char('r'), true) => {
+                self.forget();
+                self.refresh();
+            }
             (Key::Char('-') | Key::Backspace, false) => {
                 if let Some(up) = self.root.parent().map(Path::to_path_buf) {
                     self.open.insert(up.clone());
                     self.root = up;
                     self.on = 0;
+                    self.index = None;
+                    self.last = None;
                     self.refresh();
                 }
             }
@@ -574,5 +642,38 @@ mod tests {
         assert_eq!(quoted("my notes.txt", false), "'my notes.txt'");
         assert_eq!(quoted("it's", false), r"'it'\''s'");
         assert_eq!(quoted("~/my dir/a", true), "~/'my dir/a'");
+    }
+
+    #[test]
+    fn the_disk_is_read_once_until_ctrl_r_and_a_growing_filter_narrows() {
+        let Ok(dir) = tempfile::tempdir() else {
+            return;
+        };
+        let root = dir.path().to_path_buf();
+        let touch = |name: &str| {
+            let path = root.join(name);
+            if let Some(parent) = path.parent() {
+                let _ = std::fs::create_dir_all(parent);
+            }
+            let _ = std::fs::write(path, "");
+        };
+        touch("src/main.rs");
+        touch("src/lib.rs");
+        touch("README.md");
+        let mut explorer = Explorer::new(root.clone(), root.clone(), None);
+        let names = |explorer: &mut Explorer, query: &str| -> Vec<String> {
+            explorer
+                .found(query)
+                .iter()
+                .map(|node| explorer.relative(&node.path))
+                .collect()
+        };
+        assert_eq!(names(&mut explorer, "rs").len(), 2);
+        assert_eq!(names(&mut explorer, "rs mai"), ["src/main.rs"]);
+        // A file made since is not seen until the disk is read again.
+        touch("src/new.rs");
+        assert_eq!(names(&mut explorer, "rs").len(), 2);
+        explorer.forget();
+        assert_eq!(names(&mut explorer, "rs").len(), 3);
     }
 }

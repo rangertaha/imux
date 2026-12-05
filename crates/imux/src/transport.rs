@@ -29,10 +29,22 @@ mod imp {
         UnixListener::bind(socket).map(Listener)
     }
 
+    /// A connection taken, not yet let in.
+    pub(crate) struct Incoming(UnixStream);
+
     impl Listener {
         /// The next connection.
-        pub(crate) fn accept(&self) -> io::Result<Stream> {
-            self.0.accept().map(|(stream, _)| stream)
+        pub(crate) fn accept(&self) -> io::Result<Incoming> {
+            self.0.accept().map(|(stream, _)| Incoming(stream))
+        }
+    }
+
+    impl Incoming {
+        /// The connection: the socket's permissions already let only its
+        /// owner reach it.
+        #[expect(clippy::unnecessary_wraps, reason = "Windows' can fail")]
+        pub(crate) fn admit(self) -> io::Result<Stream> {
+            Ok(self.0)
         }
     }
 }
@@ -40,9 +52,10 @@ mod imp {
 #[cfg(not(unix))]
 mod imp {
     use std::hash::{BuildHasher, Hasher};
-    use std::io::{self, BufRead, BufReader, Write};
+    use std::io::{self, Write};
     use std::net::{Ipv4Addr, TcpListener, TcpStream};
     use std::path::Path;
+    use std::sync::Arc;
     use std::time::Duration;
 
     /// A connection to a session.
@@ -51,7 +64,13 @@ mod imp {
     /// A session's listening port, and the secret a client must send.
     pub(crate) struct Listener {
         inner: TcpListener,
-        secret: String,
+        secret: Arc<str>,
+    }
+
+    /// A connection taken, its secret not yet read.
+    pub(crate) struct Incoming {
+        stream: TcpStream,
+        secret: Arc<str>,
     }
 
     /// A secret no one guesses: four hashes seeded at random.
@@ -92,33 +111,73 @@ mod imp {
         let secret = secret();
         let port = inner.local_addr()?.port();
         std::fs::write(socket, format!("{port} {secret}\n"))?;
-        Ok(Listener { inner, secret })
+        Ok(Listener {
+            inner,
+            secret: secret.into(),
+        })
     }
 
     impl Listener {
-        /// The next connection, if it knows the secret.
-        pub(crate) fn accept(&self) -> io::Result<Stream> {
+        /// The next connection; its secret is read by [`Incoming::admit`],
+        /// on its own thread, so one that sends nothing holds up no other.
+        pub(crate) fn accept(&self) -> io::Result<Incoming> {
             let (stream, _) = self.inner.accept()?;
-            let checked = (|| {
-                stream.set_read_timeout(Some(Duration::from_secs(5)))?;
-                let mut line = String::new();
-                // One byte at a time: what follows the secret is the
-                // session's, not to be read ahead into a buffer here.
-                let mut reader = BufReader::with_capacity(1, &stream);
-                reader.read_line(&mut line)?;
-                if line.trim_end() != self.secret {
-                    return Err(io::Error::other("a wrong secret"));
-                }
-                stream.set_read_timeout(None)?;
-                stream.set_nodelay(true)?;
-                Ok(())
-            })();
-            checked.map(|()| stream)
+            Ok(Incoming {
+                stream,
+                secret: Arc::clone(&self.secret),
+            })
+        }
+    }
+
+    impl Incoming {
+        /// The connection, if it sends the secret and a newline within
+        /// five seconds; nothing past the newline is read.
+        pub(crate) fn admit(self) -> io::Result<Stream> {
+            let Self { stream, secret } = self;
+            stream.set_read_timeout(Some(Duration::from_secs(5)))?;
+            super::read_secret(&mut &stream, &secret)?;
+            stream.set_read_timeout(None)?;
+            stream.set_nodelay(true)?;
+            Ok(stream)
         }
     }
 }
 
 pub(crate) use imp::{Listener, Stream};
+
+/// Reads a secret's line from `input` and checks it is `secret`: a byte
+/// at a time and no further than the newline, as what follows is the
+/// session's; a line longer than the secret is refused before it ends.
+#[cfg(any(not(unix), test))]
+fn read_secret(input: &mut impl io::Read, secret: &str) -> io::Result<()> {
+    let mut line = Vec::with_capacity(secret.len() + 2);
+    let mut byte = [0; 1];
+    loop {
+        input.read_exact(&mut byte)?;
+        if byte[0] == b'\n' {
+            break;
+        }
+        if line.len() > secret.len() {
+            return Err(io::Error::other("a wrong secret"));
+        }
+        line.push(byte[0]);
+    }
+    if line.last() == Some(&b'\r') {
+        line.pop();
+    }
+    if same(&line, secret.as_bytes()) {
+        Ok(())
+    } else {
+        Err(io::Error::other("a wrong secret"))
+    }
+}
+
+/// Whether `a` and `b` are the same bytes, in a time that does not say
+/// how much of them matched.
+#[cfg(any(not(unix), test))]
+fn same(a: &[u8], b: &[u8]) -> bool {
+    a.len() == b.len() && a.iter().zip(b).fold(0, |diff, (x, y)| diff | (x ^ y)) == 0
+}
 
 /// Connects to the session at `socket`.
 pub(crate) fn connect(socket: &Path) -> io::Result<Stream> {
@@ -138,4 +197,31 @@ pub(crate) fn bind(socket: &Path) -> io::Result<Listener> {
         std::fs::remove_file(socket)?;
     }
     imp::listen(socket)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_secret_is_read_to_its_newline_and_no_further() {
+        let mut input: &[u8] = b"abc123\nsession bytes";
+        assert!(read_secret(&mut input, "abc123").is_ok());
+        assert_eq!(input, b"session bytes", "nothing past the newline read");
+        let mut crlf: &[u8] = b"abc123\r\n";
+        assert!(read_secret(&mut crlf, "abc123").is_ok());
+    }
+
+    #[test]
+    fn a_wrong_long_or_unended_secret_is_refused() {
+        assert!(read_secret(&mut &b"abc124\n"[..], "abc123").is_err());
+        assert!(read_secret(&mut &b"abc\n"[..], "abc123").is_err());
+        let mut endless: &[u8] = &[b'a'; 4096];
+        assert!(read_secret(&mut endless, "abc123").is_err());
+        assert!(endless.len() > 4000, "refused long before its end");
+        assert!(
+            read_secret(&mut &b"abc123"[..], "abc123").is_err(),
+            "no newline"
+        );
+    }
 }

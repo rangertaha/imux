@@ -1,7 +1,7 @@
 //! What is drawn around a pane's content, the component's own drawing:
-//! its status bar (what it says about itself, the keys likely next, and
-//! the `MENU` that opens its menu from the bar). One place draws it for
-//! every pane, so a component draws its content and nothing else.
+//! its status bar (what it says about itself, and the keys likely next).
+//! One place draws it for every pane, so a component draws its content
+//! and nothing else.
 
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;

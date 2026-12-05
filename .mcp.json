@@ -1,0 +1,5 @@
+{
+  "mcpServers": {
+    "imux": { "command": "imux", "args": ["mcp"] }
+  }
+}

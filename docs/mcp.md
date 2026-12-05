@@ -31,3 +31,153 @@ or `claude mcp add imux -- imux mcp`.
 
 A pane is named by its number; left out, the focused one. A session left
 out is the only one running.
+
+With [imux-agents](extensions.md#agents-imux-agents) in the session, an
+agent can run other agents, each in a pane (and a git worktree) of its
+own:
+
+| tool            | what it does                                                     |
+|-----------------|------------------------------------------------------------------|
+| `spawn_agent`   | an agent CLI on a task (`prompt`, `cli`: claude, codex, aider, gemini, or `command` with the `waiting` text it shows when it asks; `cwd`, `worktree`, `node` for a fleet node) |
+| `list_agents`   | the agents and their state: working, waiting for an answer, done |
+| `read_agent`    | what an agent's pane shows                                       |
+| `answer_agent`  | answers what it asks (`text`, Return after)                      |
+| `agent_result`, `stop_agent`, `remove_agent` | its outcome; stop it; remove it and its worktree |
+
+## Orchestrating a crew
+
+A lead agent hands out work a pane each and waits on one place for the
+answers, rather than polling every pane: each worker ends by publishing
+how it went (`imux pub crew.done "name exit 0"`), and a board pane
+prints the topic (`imux sub 'crew.*'`). The lead waits on the board
+(`wait_for` with `fresh`), then reads only the panes of those that
+failed. You watch the whole crew live with `imux attach -t crew -r`.
+
+[`examples/mcp/crew.py`](https://github.com/rangertaha/imux/blob/main/examples/mcp/crew.py)
+does it as a plain MCP client, so each step is a tool call an agent
+makes:
+
+```console
+$ examples/mcp/crew.py                                   # three test runs
+$ examples/mcp/crew.py 'lint=cargo clippy -q' 'doc=cargo doc -q'
+$ examples/mcp/crew.py --agent claude --prompt 'fix the failing test'
+lead: session crew started; watch it: imux attach -t crew -r
+lead: kernel: pane 2: cargo test -q --offline -p imux-kernel
+...
+lead: kernel reported exit 0
+lead: all passed
+```
+
+Asked in Claude Code, with imux's MCP server added, the same goes as:
+"start a session crew, open a pane per crate running its tests, each
+publishing `crew.done` when it ends, and tell me which failed and why".
+
+### Across containers
+
+A worker or an agent can run in a container of its own image, while its
+pane, the board and the lead stay on the host: the pane runs
+`docker run` (or `docker compose exec`), and publishes how it went
+when the container is done. A task written `NAME@IMAGE=COMMAND` runs in a
+new container of that image with this folder at `/work`; with
+`--compose`, `NAME@SERVICE=COMMAND` runs in that service, kept running
+for the crew.
+[`examples/mcp/compose.yaml`](https://github.com/rangertaha/imux/blob/main/examples/mcp/compose.yaml)
+has four: `rust`, `python`, `node` and `alpine`.
+
+```console
+$ examples/mcp/crew.py 'py@python:3.13-slim=python -V' 'os@alpine:3=cat /etc/os-release'
+$ examples/mcp/crew.py --compose examples/mcp/compose.yaml \
+    'kernel@rust=cargo test -q --locked -p imux-kernel' \
+    'docs@alpine=ls docs/*.md | wc -l' \
+    --agent claude --agent-in node --prompt 'list the docs that need updating'
+```
+
+`--agent-in` runs the agent CLI inside the service
+(`docker compose exec -it node claude "…"`), so it sees only that
+container's files and tools; it needs to be installed there, and its key
+given to the service's environment. `--waiting TEXT` is what it shows
+when it asks something (`spawn_agent`'s `waiting`), for the lead to see
+it waiting and answer.
+
+A run across the four images, each worker in its own container and an
+agent in the alpine one:
+
+```console
+lead: kernel: pane 2: docker compose … exec -T rust sh -c 'cargo test -q --locked -p imux-kernel …'
+lead: shots: pane 3: docker compose … exec -T python sh -c 'python -m py_compile docs/shots/shoot.py …'
+lead: site: pane 4: docker compose … exec -T node sh -c 'node --version && …'
+lead: docs: pane 5: docker compose … exec -T alpine sh -c 'grep -L "^title:" docs/*.md …'
+lead: docs reported exit 0
+lead: site reported exit 0
+lead: shots reported exit 0
+lead: kernel reported exit 0
+lead: agent waiting on '> 1. Yes'
+lead: answered it: 1
+lead: all passed
+```
+
+### Claude Code agents in a container
+
+The `claude` service (`examples/mcp/claude.Dockerfile`, under the
+`agents` profile) is Claude Code run as an unprivileged user, the
+repository mounted read-only: an agent there reads and reports, and
+changes nothing. Its credential is a token from `claude setup-token`,
+kept in a file of yours and handed to the container through its
+environment only (`--token-file`), never written into the repository or
+the image. Several agents run at once, a pane each:
+
+```console
+$ examples/mcp/crew.py --compose examples/mcp/compose.yaml --profile agents \
+    --token-file ~/.config/claude-crew/token 'docs@alpine=ls docs/*.md | wc -l' \
+    --agent claude --agent-in claude \
+    --agent-args '-p --model claude-haiku-5-5 --allowedTools Read,Grep,Glob --max-turns 20' \
+    --agent-task 'kernel=Review the routing in crates/imux-kernel/src/lib.rs; at most 5 findings, file:line' \
+    --agent-task 'docs=Where do README.md and docs/usage.md disagree? At most 5, file:line'
+```
+
+The lead spawns them all, answers any that asks, waits for each to end,
+and prints what each found (`agent_result`).
+
+### Across a cluster
+
+With a cluster from `make cluster` ([mesh](mesh.md#a-cluster-in-containers)),
+`--cluster` runs the crew in the cluster's host session, and a task
+`NAME@NODE=COMMAND` runs in that container over the mesh (`imux-mesh
+run`). Each such worker says it is done from inside its container
+(`imux pub crew.done` there); the lead's board, on this machine, hears
+it only through that node's `crew.*` channel, a QUIC stream of its own:
+
+```console
+$ make cluster
+$ examples/mcp/crew.py --cluster target/cluster \
+    'a@node1=hostname; nproc' 'b@node2=ls /opt/imux | head -3' 'c@node3=uname -sr' \
+    'here=echo on the host'
+lead: crew in session cluster; watch it: imux attach -t cluster -r
+lead: here reported exit 0
+lead: a reported exit 0
+lead: b reported exit 0
+lead: c reported exit 0
+lead: all passed
+$ make cluster-down
+```
+
+The crew's panes are closed at the end; the cluster's session stays.
+
+Claude Code agents run across it too. `make cluster CLAUDE=1
+TOKEN_FILE=~/.config/claude-crew/token` puts Claude Code in the nodes and
+the repository at `/work` (read-only), the token handed to them through
+compose's environment only. An agent task `NAME@NODE=PROMPT` then runs
+in that node: imux-agents in the host session spawns and watches it (its
+pane here, over `imux-mesh run`), and it says it is done from the node
+(`crew.agent`), heard here over the node's channel:
+
+```console
+$ examples/mcp/crew.py --cluster target/cluster --agent claude \
+    --agent-args '-p --model claude-haiku-5-5 --allowedTools Read,Grep,Glob --max-turns 20' \
+    --agent-task 'store@node1=Review crates/imux-store/src/main.rs for bugs; at most 3 findings' \
+    --agent-task 'search@node2=Review crates/imux-search/src/main.rs for bugs; at most 3 findings' \
+    --agent-task 'fleet@node3=Review crates/imux-fleet/src/lib.rs for bugs; at most 3 findings'
+lead: heard over the nodes' channels: fleet exit 0; search exit 0; store exit 0
+lead: store done after 42s (exit 0): …
+lead: all passed
+```

@@ -43,6 +43,7 @@ pub mod state;
 pub mod text;
 pub mod theme;
 pub mod time;
+mod tour;
 pub mod widget;
 
 pub use crate::app::{App, NoApp};

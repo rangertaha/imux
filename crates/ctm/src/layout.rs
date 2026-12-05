@@ -87,9 +87,6 @@ pub(crate) struct Tabs {
     pub(crate) column: bool,
     /// Titles of a deck of cards: each drawn as a card's top edge.
     pub(crate) cards: bool,
-    /// A carousel's side: its titles point the way it turns to them, `‹`
-    /// before each on the left, `›` after each on the right.
-    pub(crate) arrow: Option<char>,
     /// Each child's panes, to name it by, and whether it is the one
     /// shown.
     pub(crate) children: Vec<(Vec<PaneId>, bool)>,
@@ -488,7 +485,6 @@ fn node(
         axis: con.layout.axis(),
         column: false,
         cards: false,
-        arrow: None,
         children,
         nodes: con.children.clone(),
         scoped,
@@ -528,7 +524,6 @@ fn tabs_beside(
         axis: Axis::Vertical,
         column: true,
         cards: false,
-        arrow: None,
         children,
         nodes: con.children.clone(),
         scoped,
@@ -574,7 +569,6 @@ fn cards(
         axis: Axis::Vertical,
         column: false,
         cards: true,
-        arrow: None,
         children: children[range.clone()].to_vec(),
         nodes: con.children[range].to_vec(),
         scoped,
@@ -739,9 +733,6 @@ fn cells_of(share: f32) -> u16 {
     whole
 }
 
-/// The box in the middle of `area` with a tenth of the height clear
-/// above and below it and a quarter of the width at either side: where
-/// help and settings go. At least one cell.
 /// A floating pane's place in `area` (the whole screen): four fifths of
 /// it, centred, at most 120 columns wide and never less than what fits.
 pub(crate) fn floating(area: Rect) -> Rect {
@@ -761,6 +752,9 @@ pub(crate) fn floating(area: Rect) -> Rect {
     )
 }
 
+/// The box in the middle of `area` with a tenth of the height clear
+/// above and below it and a quarter of the width at either side: where
+/// help and settings go. At least one cell.
 pub(crate) fn centred(area: Rect) -> Rect {
     let margin_x = area.width / 4;
     let margin_y = area.height / 10;

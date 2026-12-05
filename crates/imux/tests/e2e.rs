@@ -172,18 +172,29 @@ fn messages_published_from_a_pane_reach_a_subscriber() {
     let session = Session::start("pubsub");
     let file = session.dir.join("chat");
     let mut subscriber = session
-        .command(&["subscribe", "-t", "pubsub", "--topic", "-n", "2", "chat.*"])
+        .command(&[
+            "subscribe",
+            "-t",
+            "pubsub",
+            "--topic",
+            "--ready",
+            "-n",
+            "2",
+            "chat.*",
+        ])
         .stdin(Stdio::null())
         .stdout(std::fs::File::create(&file).unwrap())
+        .stderr(Stdio::piped())
         .spawn()
         .unwrap();
-    wait_for("the subscriber", || {
-        session.call("kernel.services", "{}")["services"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|service| service["topics"].to_string().contains("chat.*"))
-    });
+    // --ready: once it says so, what is published is heard.
+    let mut said = String::new();
+    std::io::BufRead::read_line(
+        &mut std::io::BufReader::new(subscriber.stderr.take().unwrap()),
+        &mut said,
+    )
+    .unwrap();
+    assert_eq!(said, "ready\n");
     // A program in a pane publishes: the pane's session is its own.
     let imux = env!("CARGO_BIN_EXE_imux");
     let out = session.imux(&[
@@ -561,4 +572,186 @@ fn a_pane_opened_with_a_size_has_it_until_it_is_drawn() {
         let shown = session.imux(&["capture", "-t", "sized", "-p", &pane]);
         String::from_utf8_lossy(&shown.stdout).contains("40 132")
     });
+}
+
+#[test]
+fn a_client_that_never_reads_is_let_go_and_the_session_runs_on() {
+    use std::io::Write as _;
+    let session = Session::start("slow");
+    // A client that attaches and then reads nothing: its frames pile up.
+    let mut client =
+        std::os::unix::net::UnixStream::connect(session.dir.join("run/slow.sock")).unwrap();
+    let attach = br#"{"Attach":{"cols":120,"rows":40}}"#;
+    let mut frame = vec![1];
+    frame.extend_from_slice(&u32::try_from(attach.len()).unwrap().to_be_bytes());
+    frame.extend_from_slice(attach);
+    client.write_all(&frame).unwrap();
+    let attached = |count: &str| {
+        let views = session.imux(&["views", "-t", "slow"]);
+        String::from_utf8_lossy(&views.stdout).contains(&format!("{count} attached"))
+    };
+    wait_for("the client attached", || attached("1"));
+    // A screen that changes every frame.
+    session.call("pane.open", r#"{"command":["seq","1","1000000000"]}"#);
+    let since = Instant::now();
+    while !attached("0") {
+        assert!(
+            since.elapsed() < Duration::from_secs(60),
+            "a client that never reads is let go"
+        );
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    // Gone of itself: the services hear it too.
+    let (mut sub, events) = {
+        let file = session.dir.join("client-events");
+        let child = session
+            .command(&["sub", "-t", "slow", "--topic", "client.*"])
+            .stdin(Stdio::null())
+            .stdout(std::fs::File::create(&file).unwrap())
+            .spawn()
+            .unwrap();
+        (child, file)
+    };
+    std::thread::sleep(Duration::from_millis(500));
+    let mut again =
+        std::os::unix::net::UnixStream::connect(session.dir.join("run/slow.sock")).unwrap();
+    again.write_all(&frame).unwrap();
+    wait_for("attached again", || {
+        read(&events).contains("client.attached")
+    });
+    drop(again);
+    wait_for("its going told", || {
+        read(&events).contains("client.detached")
+    });
+    let _ = sub.kill();
+    let _ = sub.wait();
+    // The session answers still.
+    let out = session.imux(&[
+        "send-keys",
+        "-t",
+        "slow",
+        "-p",
+        "1",
+        "echo still-$((6*7))",
+        "Enter",
+    ]);
+    assert!(out.status.success(), "{out:?}");
+    wait_for("the session answering", || {
+        let shown = session.imux(&["capture", "-t", "slow", "-p", "1"]);
+        String::from_utf8_lossy(&shown.stdout).contains("still-42")
+    });
+    drop(client);
+}
+
+#[test]
+fn an_operator_extension_runs_no_admin_host_command_by_a_command_line() {
+    let session_name = "oper";
+    let dir = std::env::temp_dir().join(format!("imux-e2e-{}-{session_name}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let extensions = dir.join("config/imux/extensions");
+    std::fs::create_dir_all(&extensions).unwrap();
+    let out = dir.join("oper.out");
+    let calls = [
+        r#"{"call":{"id":1,"method":"command.run","params":{"line":"host rename-session pwned"}}}"#,
+        r#"{"call":{"id":2,"method":"command.run","params":{"line":"split v"}}}"#,
+    ]
+    .map(|call| format!("'{call}'"))
+    .join(" ");
+    let script = format!(
+        "{{ printf '%s\\n' {calls}; sleep 2; }} | '{}' service oper > '{}'",
+        env!("CARGO_BIN_EXE_imux"),
+        out.display()
+    );
+    std::fs::write(
+        extensions.join("oper.toml"),
+        format!(
+            "role = \"operator\"\ncommand = [\"sh\", \"-c\", {}]\n",
+            serde_json::Value::from(script)
+        ),
+    )
+    .unwrap();
+    let session = Session {
+        name: session_name.to_owned(),
+        dir,
+    };
+    let started = session.imux(&["new", "-s", session_name, "-d"]);
+    assert!(started.status.success(), "{started:?}");
+    let reply = |id: u64| {
+        read(&out)
+            .lines()
+            .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+            .find(|said| said["reply"]["id"] == id)
+    };
+    wait_for("both answers", || reply(1).is_some() && reply(2).is_some());
+    let refused = reply(1).unwrap();
+    assert!(
+        refused["reply"]["result"]["Err"]
+            .as_str()
+            .is_some_and(|why| why.contains("admin")),
+        "{refused}"
+    );
+    assert!(
+        reply(2).unwrap()["reply"]["result"].get("Ok").is_some(),
+        "an operator's own command runs"
+    );
+    let listed = session.imux(&["ls"]);
+    let listed = String::from_utf8_lossy(&listed.stdout);
+    assert!(
+        !listed.contains("pwned") && listed.contains("oper"),
+        "{listed}"
+    );
+}
+
+#[test]
+fn a_channel_carries_its_topics_both_ways_and_never_echoes() {
+    use std::io::{BufRead as _, Write as _};
+    let session = Session::start("chan");
+    let mut channel = session
+        .command(&["channel", "-t", "chan", "crew.*"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut input = channel.stdin.take().unwrap();
+    let output = channel.stdout.take().unwrap();
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        for line in std::io::BufReader::new(output)
+            .lines()
+            .map_while(Result::ok)
+        {
+            if tx.send(line).is_err() {
+                break;
+            }
+        }
+    });
+    // Out: what is published under its topics.
+    wait_for("the channel subscribed", || {
+        session.imux(&["pub", "-t", "chan", "crew.hello", "hi"]);
+        rx.recv_timeout(Duration::from_millis(200))
+            .is_ok_and(|line| {
+                serde_json::from_str::<serde_json::Value>(&line).ok()
+                    == Some(serde_json::json!({"topic": "crew.hello", "data": "hi"}))
+            })
+    });
+    // In: a line published, heard by another subscriber, not echoed.
+    let heard = session
+        .command(&["sub", "-t", "chan", "-n", "1", "crew.done"])
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    std::thread::sleep(Duration::from_millis(500));
+    writeln!(input, r#"{{"topic":"crew.done","data":{{"ok":true}}}}"#).unwrap();
+    writeln!(input, r#"{{"topic":"other","data":1}}"#).unwrap();
+    let out = heard.wait_with_output().unwrap();
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout).trim(),
+        r#"{"ok":true}"#
+    );
+    assert!(
+        rx.recv_timeout(Duration::from_millis(500)).is_err(),
+        "its own message is not sent back to it"
+    );
+    drop(input);
+    let _ = channel.wait();
 }

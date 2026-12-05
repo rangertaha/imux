@@ -15,6 +15,45 @@ pub const PROTOCOL: StreamProtocol = StreamProtocol::new("/imux/mesh/call/0");
 /// then the stream's bytes as they are.
 pub const STREAM: StreamProtocol = StreamProtocol::new("/imux/mesh/stream/0");
 
+/// Each kind of pane stream's own protocol, so each can be limited and
+/// versioned on its own: the header names the same kind.
+pub const STREAM_OUTPUT: StreamProtocol = StreamProtocol::new("/imux/mesh/stream/output/1");
+/// A pane's events (its program's exit), as JSON lines.
+pub const STREAM_EVENTS: StreamProtocol = StreamProtocol::new("/imux/mesh/stream/events/1");
+/// Typing into a pane: an operator's.
+pub const STREAM_INPUT: StreamProtocol = StreamProtocol::new("/imux/mesh/stream/input/1");
+/// Opening a gated pane's program.
+pub const STREAM_GATE: StreamProtocol = StreamProtocol::new("/imux/mesh/stream/gate/1");
+
+/// The protocol a channel is opened over: a [`Request`] (`channel`,
+/// `{"topics": […]}`), a [`Response`], then JSON lines both ways
+/// (`{"topic", "data"}`): a QUIC stream of its own for each channel.
+pub const CHANNEL: StreamProtocol = StreamProtocol::new("/imux/mesh/channel/1");
+
+/// The longest line a channel takes from a peer.
+pub const MOST_LINE: usize = 1 << 20;
+
+/// The protocol stream `kind` is opened over: none for no such kind.
+#[must_use]
+pub fn stream_protocol(kind: &str) -> Option<StreamProtocol> {
+    Some(match kind {
+        "output" => STREAM_OUTPUT,
+        "events" => STREAM_EVENTS,
+        "input" => STREAM_INPUT,
+        "gate" => STREAM_GATE,
+        _ => return None,
+    })
+}
+
+/// The kind of pane stream protocol `protocol` is for: none for the
+/// older protocol shared by all ([`STREAM`]) or any other.
+#[must_use]
+pub fn stream_kind(protocol: &StreamProtocol) -> Option<&'static str> {
+    ["output", "events", "input", "gate"]
+        .into_iter()
+        .find(|kind| stream_protocol(kind).as_ref() == Some(protocol))
+}
+
 /// The largest request read: a method's parameters are small.
 pub const MOST_REQUEST: usize = 1 << 20;
 /// The largest answer read: a pane's screen and scrollback.

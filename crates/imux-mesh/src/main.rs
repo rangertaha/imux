@@ -95,6 +95,17 @@ enum Command {
         #[arg(short = 'p', long)]
         pane: Option<u64>,
     },
+    /// Connect stdin and stdout to a channel on another node: a stream of
+    /// its own, JSON lines both ways (`{"topic": …, "data": …}`): what is
+    /// published there under the topics comes out; each line in is
+    /// published there, as far as that node lets this one publish
+    Channel {
+        /// The node: a peer's name in mesh.toml
+        node: String,
+        /// The topics (`crew.*`)
+        #[arg(required = true)]
+        topics: Vec<String>,
+    },
     /// Run a command on another node, as ssh runs one: in a pane of its
     /// own there, its output here, its exit code this one's
     Run {
@@ -589,9 +600,27 @@ fn run(cli: &Cli) -> Result<(), String> {
         .clone()
         .or_else(config::default_path)
         .ok_or_else(|| "neither XDG_CONFIG_HOME nor HOME is set".to_owned())?;
-    if let Some(Command::Stream { node, kind, pane }) = &cli.command {
-        return remote::stream(key, &path, node, kind, *pane);
+    match &cli.command {
+        Some(Command::Stream { node, kind, pane }) => {
+            return remote::stream(key, &path, node, kind, *pane);
+        }
+        Some(Command::Channel { node, topics }) => {
+            return remote::channel(key, &path, node, topics);
+        }
+        _ => {}
     }
+    extension(cli, key, id, path)
+}
+
+/// The node as its session's extension: started with the configuration
+/// at `path` (off, saying so, when there is none), answering until the
+/// session ends.
+fn extension(
+    cli: &Cli,
+    key: libp2p::identity::Keypair,
+    id: String,
+    path: PathBuf,
+) -> Result<(), String> {
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
         .enable_all()
@@ -621,9 +650,14 @@ fn run(cli: &Cli) -> Result<(), String> {
                 imux: Some(imux.clone()),
                 state: config::state_dir(),
             };
+            let bridged = bridged(&config);
             let started = runtime.block_on(Node::start(config, key, here, to_session, audit))?;
             for addr in &started.listening {
                 eprintln!("imux-mesh: {id} listening on {addr}");
+            }
+            for (peer, topics, publish) in bridged {
+                let (asks, imux, name) = (started.asks.clone(), imux.clone(), session.name.clone());
+                runtime.spawn(keep_channel(asks, imux, name, peer, topics, publish));
             }
             (Some(started.asks), String::new())
         }
@@ -645,6 +679,54 @@ fn run(cli: &Cli) -> Result<(), String> {
         fetched: std_mpsc::channel(),
     }
     .serve(local)
+}
+
+/// The peers to keep channels open to, bridged to this session: each
+/// one's name, its channels' topics, and what it may publish here.
+fn bridged(config: &Config) -> Vec<(String, Vec<String>, Vec<String>)> {
+    config
+        .peers
+        .iter()
+        .filter(|(_, peer)| !peer.channels.is_empty())
+        .map(|(name, peer)| (name.clone(), peer.channels.clone(), peer.publish.clone()))
+        .collect()
+}
+
+/// Keeps a channel of `topics` open to `peer`, bridged to session
+/// `session`: opened again, a little later each time, whenever it ends
+/// (the peer not up yet, restarted, the link lost). What `peer` sends is
+/// published here only where its `publish` lets it.
+async fn keep_channel(
+    asks: tokio::sync::mpsc::Sender<imux_mesh::Ask>,
+    imux: PathBuf,
+    session: String,
+    peer: String,
+    topics: Vec<String>,
+    publish: Vec<String>,
+) {
+    let mut wait = Duration::from_secs(1);
+    loop {
+        let bridged = async {
+            let stream = remote::open_channel(&asks, &peer, &topics).await?;
+            eprintln!("imux-mesh: channel {} to {peer} open", topics.join(" "));
+            let child = imux_mesh::node::channel_child(&imux, &session, &topics)?;
+            imux_mesh::node::bridge(child, stream, &publish).await
+        };
+        let began = Instant::now();
+        if let Err(err) = bridged.await {
+            eprintln!("imux-mesh: channel {} to {peer}: {err}", topics.join(" "));
+        }
+        if asks.is_closed() {
+            return;
+        }
+        // Up a good while: it was the link, not the peer; at once again.
+        wait = if began.elapsed() > Duration::from_secs(30) {
+            Duration::from_secs(1)
+        } else {
+            (wait * 2).min(Duration::from_secs(30))
+        };
+        tokio::time::sleep(wait).await;
+    }
 }
 
 /// `imux-mesh run`: its command's exit code.

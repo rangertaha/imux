@@ -2,12 +2,17 @@
 //! by the words alone ("the build broke" finds `error[E0308]: mismatched
 //! types`).
 //!
-//! What it keeps is vectors, never the text: each pane's screen and
-//! scrollback is cut into chunks of lines where their content says
-//! (so a chunk is the same chunk when the scrollback moves), and each
-//! chunk kept as its hash and its embedding, in memory. A search reads
-//! the panes it found again and shows the chunk's lines as they are now:
-//! a chunk gone from the scrollback is gone from the index.
+//! What it keeps is vectors and hashed words, never the text: each
+//! pane's screen and scrollback is cut into chunks of lines where their
+//! content says (so a chunk is the same chunk when the scrollback moves),
+//! and each chunk kept as its hash, its embedding, and its words hashed
+//! with how often each comes, in memory. A search ranks the chunks by
+//! meaning (the embeddings) and by the words (BM25) and fuses the two
+//! rankings by reciprocal rank: a chunk with the very words comes up
+//! even when a model ranks it low, and one only like the query in
+//! meaning must be near enough ([`NEAR`]). It shows each chunk's lines as
+//! the pane shows them now: a chunk gone from the scrollback is gone from
+//! the index.
 //!
 //! Embeddings come from a Model2Vec model run here (default
 //! `minishlab/potion-base-8M`, fetched once into the Hugging Face cache,
@@ -33,6 +38,19 @@ const SCROLLBACK: usize = 5000;
 
 /// The most lines a chunk holds; it ends sooner where its content says.
 const MOST: usize = 12;
+
+/// How near in meaning a chunk with none of the query's words must be
+/// to be found at all (the cosine of their vectors).
+const NEAR: f32 = 0.25;
+
+/// BM25's saturation of a word's count, and its weight of a chunk's
+/// length.
+const K1: f32 = 1.2;
+const B: f32 = 0.75;
+
+/// Reciprocal rank fusion's constant: how much the first few places of
+/// each ranking count above the rest.
+const FUSE: f32 = 60.0;
 
 /// Search what imux panes show by meaning, keeping only vectors
 #[derive(Debug, Parser)]
@@ -164,12 +182,134 @@ fn chunks(text: &str) -> Vec<Chunk> {
     found
 }
 
-/// A pane's chunks: each one's hash and vector, never its text.
+/// `text`'s words, lower case and hashed, with how often each comes.
+fn terms(text: &str) -> HashMap<u64, u32> {
+    let mut counts = HashMap::new();
+    for word in text
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|word| !word.is_empty())
+    {
+        *counts.entry(hash_of(&word.to_lowercase())).or_insert(0) += 1;
+    }
+    counts
+}
+
+/// A chunk as kept: its vector, and its words hashed with their counts.
+struct Kept {
+    vector: Vec<f32>,
+    terms: HashMap<u64, u32>,
+    /// Its words, counted.
+    length: u32,
+}
+
+impl Kept {
+    fn new(text: &str, vector: Vec<f32>) -> Self {
+        let terms = terms(text);
+        let length = terms.values().sum();
+        Self {
+            vector,
+            terms,
+            length,
+        }
+    }
+}
+
+/// A found chunk: its key, the fused score, whether it holds a word of
+/// the query, and its cosine.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Ranked<K> {
+    key: K,
+    score: f32,
+    words: bool,
+    near: f32,
+}
+
+/// `kept` ranked for a query (its vector, its words hashed): by meaning
+/// and by BM25 over the query's words, the two places fused by
+/// reciprocal rank; a chunk with none of the words and not [`NEAR`] is
+/// left out.
+fn rank<K: Copy>(vector: &[f32], words: &HashMap<u64, u32>, kept: &[(K, &Kept)]) -> Vec<Ranked<K>> {
+    #[expect(clippy::cast_precision_loss, reason = "counts as weights")]
+    let count = kept.len() as f32;
+    if kept.is_empty() {
+        return Vec::new();
+    }
+    #[expect(clippy::cast_precision_loss, reason = "counts as weights")]
+    let average = kept
+        .iter()
+        .map(|(_, chunk)| chunk.length as f32)
+        .sum::<f32>()
+        / count;
+    let rarity: Vec<(u64, f32)> = words
+        .keys()
+        .map(|word| {
+            #[expect(clippy::cast_precision_loss, reason = "counts as weights")]
+            let holding = kept
+                .iter()
+                .filter(|(_, chunk)| chunk.terms.contains_key(word))
+                .count() as f32;
+            (
+                *word,
+                (1.0 + (count - holding + 0.5) / (holding + 0.5)).ln(),
+            )
+        })
+        .collect();
+    let scored: Vec<(f32, f32)> = kept
+        .iter()
+        .map(|(_, chunk)| {
+            #[expect(clippy::cast_precision_loss, reason = "counts as weights")]
+            let length = chunk.length as f32 / average.max(1.0);
+            let bm25 = rarity
+                .iter()
+                .filter_map(|(word, rare)| {
+                    #[expect(clippy::cast_precision_loss, reason = "counts as weights")]
+                    let times = *chunk.terms.get(word)? as f32;
+                    Some(rare * times * (K1 + 1.0) / (times + K1 * (1.0 - B + B * length)))
+                })
+                .sum::<f32>();
+            let near = chunk.vector.iter().zip(vector).map(|(a, b)| a * b).sum();
+            (bm25, near)
+        })
+        .collect();
+    let places = |key: &dyn Fn(usize) -> Option<f32>| -> HashMap<usize, usize> {
+        let mut order: Vec<(usize, f32)> = (0..kept.len())
+            .filter_map(|at| Some((at, key(at)?)))
+            .collect();
+        order.sort_by(|a, b| b.1.total_cmp(&a.1));
+        order
+            .into_iter()
+            .enumerate()
+            .map(|(place, (at, _))| (at, place))
+            .collect()
+    };
+    let by_words = places(&|at| Some(scored[at].0).filter(|bm25| *bm25 > 0.0));
+    let by_meaning = places(&|at| {
+        let (bm25, near) = scored[at];
+        Some(near).filter(|near| *near >= NEAR || (bm25 > 0.0 && *near > 0.0))
+    });
+    #[expect(clippy::cast_precision_loss, reason = "places as weights")]
+    let fused =
+        |place: Option<&usize>| place.map_or(0.0, |place| 1.0 / (FUSE + 1.0 + *place as f32));
+    let mut found: Vec<Ranked<K>> = (0..kept.len())
+        .filter(|at| by_words.contains_key(at) || by_meaning.contains_key(at))
+        .map(|at| Ranked {
+            key: kept[at].0,
+            score: fused(by_words.get(&at)) + fused(by_meaning.get(&at)),
+            words: by_words.contains_key(&at),
+            near: scored[at].1,
+        })
+        .collect();
+    found.sort_by(|a, b| b.score.total_cmp(&a.score));
+    found
+}
+
+/// A pane's chunks: each one's hash, vector and hashed words, never its
+/// text.
 #[derive(Default)]
 struct Indexed {
     /// The bytes it had written when it was last read.
     bytes: u64,
-    vectors: HashMap<u64, Vec<f32>>,
+    chunks: HashMap<u64, Kept>,
 }
 
 /// The extension.
@@ -182,8 +322,10 @@ struct Search {
 
 impl Search {
     /// Reads again each pane that wrote since it was last read, embeds
-    /// its new chunks and forgets those gone; forgets panes gone.
-    fn index(&mut self) -> Result<(), String> {
+    /// its new chunks and forgets those gone; forgets panes gone. What it
+    /// read, by pane, for a search to show without reading it again.
+    fn index(&mut self) -> Result<HashMap<u32, String>, String> {
+        let mut read_now = HashMap::new();
         let metrics = self.session.call("session.metrics", json!({}))?;
         let mut alive = HashSet::new();
         for pane in metrics["panes"].as_array().into_iter().flatten() {
@@ -207,51 +349,55 @@ impl Search {
             ) else {
                 continue;
             };
-            let now = chunks(read["text"].as_str().unwrap_or_default());
+            let text = read["text"].as_str().unwrap_or_default().to_owned();
+            let now = chunks(&text);
+            read_now.insert(number, text);
             let indexed = self.panes.entry(number).or_default();
             indexed.bytes = bytes;
             let new: Vec<&Chunk> = now
                 .iter()
-                .filter(|chunk| !indexed.vectors.contains_key(&chunk.hash))
+                .filter(|chunk| !indexed.chunks.contains_key(&chunk.hash))
                 .collect();
             let texts: Vec<String> = new.iter().map(|chunk| chunk.text.clone()).collect();
             let vectors = self.embedder.embed(&texts);
             let keep: HashSet<u64> = now.iter().map(|chunk| chunk.hash).collect();
-            indexed.vectors.retain(|hash, _| keep.contains(hash));
+            indexed.chunks.retain(|hash, _| keep.contains(hash));
             for (chunk, vector) in new.into_iter().zip(vectors) {
-                indexed.vectors.insert(chunk.hash, vector);
+                indexed
+                    .chunks
+                    .insert(chunk.hash, Kept::new(&chunk.text, vector));
             }
         }
         self.panes.retain(|pane, _| alive.contains(pane));
-        Ok(())
+        Ok(read_now)
     }
 
-    /// The chunks nearest `text` in meaning, best first: each with its
-    /// pane, title, score and lines as the pane shows them now.
+    /// The chunks best for `text`, by meaning and by its words, best
+    /// first: each with its pane, title, score, whether it holds a word
+    /// of the query, and its lines as the pane shows them now.
     fn search(&mut self, text: &str, limit: usize, only: Option<u32>) -> Result<Value, String> {
         if text.trim().is_empty() {
             return Err("search what?".to_owned());
         }
-        self.index()?;
+        let read_now = self.index()?;
         let query = self
             .embedder
             .embed(&[text.to_owned()])
             .pop()
             .unwrap_or_default();
-        let mut scored: Vec<(f32, u32, u64)> = self
+        let kept: Vec<((u32, u64), &Kept)> = self
             .panes
             .iter()
             .filter(|(pane, _)| only.is_none_or(|only| only == **pane))
             .flat_map(|(pane, indexed)| {
-                indexed.vectors.iter().map(|(hash, vector)| {
-                    let score = vector.iter().zip(&query).map(|(a, b)| a * b).sum();
-                    (score, *pane, *hash)
-                })
+                indexed
+                    .chunks
+                    .iter()
+                    .map(|(hash, chunk)| ((*pane, *hash), chunk))
             })
-            .filter(|(score, _, _)| *score > 0.0)
             .collect();
-        scored.sort_by(|a, b| b.0.total_cmp(&a.0));
-        scored.truncate(limit);
+        let mut found = rank(&query, &terms(text), &kept);
+        found.truncate(limit);
         let titles: HashMap<u64, Value> = self
             .session
             .call("pane.list", json!({}))?
@@ -260,27 +406,43 @@ impl Search {
             .flatten()
             .filter_map(|pane| Some((pane["pane"].as_u64()?, pane["title"].clone())))
             .collect();
-        // The lines, read now: a chunk gone since is left out.
+        // The lines as the pane shows them now: what indexing just read,
+        // else read once a pane; a chunk gone since is left out.
         let mut shown: HashMap<u32, HashMap<u64, String>> = HashMap::new();
         let mut hits = Vec::new();
-        for (score, pane, hash) in scored {
+        for Ranked {
+            key: (pane, hash),
+            score,
+            words,
+            near,
+        } in found
+        {
             if let std::collections::hash_map::Entry::Vacant(slot) = shown.entry(pane) {
-                let read = self.session.call(
-                    "pane.read",
-                    json!({ "pane": pane, "scrollback": SCROLLBACK }),
-                )?;
+                let text = match read_now.get(&pane) {
+                    Some(text) => text.clone(),
+                    None => self.session.call(
+                        "pane.read",
+                        json!({ "pane": pane, "scrollback": SCROLLBACK }),
+                    )?["text"]
+                        .as_str()
+                        .unwrap_or_default()
+                        .to_owned(),
+                };
                 slot.insert(
-                    chunks(read["text"].as_str().unwrap_or_default())
+                    chunks(&text)
                         .into_iter()
                         .map(|chunk| (chunk.hash, chunk.text))
                         .collect(),
                 );
             }
             if let Some(text) = shown.get(&pane).and_then(|chunks| chunks.get(&hash)) {
+                let round = |x: f32| (f64::from(x) * 1000.0).round() / 1000.0;
                 hits.push(json!({
                     "pane": pane,
                     "title": titles.get(&u64::from(pane)).cloned().unwrap_or(Value::Null),
-                    "score": (f64::from(score) * 1000.0).round() / 1000.0,
+                    "score": round(score),
+                    "words": words,
+                    "near": round(near),
                     "lines": text.lines().collect::<Vec<_>>(),
                 }));
             }
@@ -305,7 +467,7 @@ impl Search {
                     Embedder::Hash => "hash",
                 },
                 "panes": self.panes.len(),
-                "chunks": self.panes.values().map(|pane| pane.vectors.len()).sum::<usize>(),
+                "chunks": self.panes.values().map(|pane| pane.chunks.len()).sum::<usize>(),
             })),
             "command.like" => {
                 let text = params["args"].as_str().unwrap_or_default();
@@ -436,6 +598,44 @@ mod tests {
             chunks(&lines.join("\n"))
                 .iter()
                 .all(|chunk| chunk.text.lines().count() <= MOST)
+        );
+    }
+
+    #[test]
+    fn the_very_words_and_the_meaning_both_rank_and_far_chunks_are_left_out() {
+        let embedder = Embedder::Hash;
+        let texts = [
+            "error[E0308]: mismatched types in src/parser.rs",
+            "compiling serde v1.0 finished in 2.3s",
+            "the weather today is sunny and warm",
+            "error: could not compile imux due to 2 previous errors",
+        ];
+        let vectors = embedder.embed(&texts.map(str::to_owned));
+        let kept: Vec<Kept> = texts
+            .iter()
+            .zip(vectors)
+            .map(|(text, vector)| Kept::new(text, vector))
+            .collect();
+        let keyed: Vec<(usize, &Kept)> = kept.iter().enumerate().collect();
+        let ask = |query: &str| {
+            let vector = embedder.embed(&[query.to_owned()]).remove(0);
+            rank(&vector, &terms(query), &keyed)
+        };
+        let found = ask("compile error");
+        assert_eq!(found[0].key, 3, "both words: first {found:?}");
+        assert!(found[0].words);
+        assert!(
+            found.iter().any(|hit| hit.key == 0),
+            "error alone: found too"
+        );
+        assert!(
+            found.iter().all(|hit| hit.key != 2),
+            "nothing like it: left out"
+        );
+        assert_eq!(ask("zebra"), Vec::new(), "no word, nothing near: nothing");
+        assert_eq!(
+            rank(&[], &HashMap::new(), &Vec::<(usize, &Kept)>::new()),
+            Vec::new()
         );
     }
 

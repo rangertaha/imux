@@ -36,6 +36,9 @@ const FRAME: Duration = Duration::from_millis(16);
 const SAVE: Duration = Duration::from_secs(2);
 /// How many frames a client may fall behind before it is let go.
 const BACKLOG: usize = 512;
+/// The most messages waiting for the loop; a thread sending one more
+/// waits for room.
+const QUEUE: usize = 1024;
 
 /// The host commands imux answers: words the command line hands over.
 const DETACH: &str = "detach";
@@ -54,6 +57,8 @@ const HIDE: &str = "hide";
 const REVEAL: &str = "reveal";
 /// i3's `exec` in a binding: the line run in a pane of its own.
 const EXEC: &str = "exec";
+/// Host commands a service's command line runs only as an admin.
+const ADMIN_ONLY: [&str; 6] = [KILL_SESSION, RELOAD, RENAME, NEW_SESSION, SWITCH, DETACH];
 
 /// What a session starts with.
 pub(crate) struct Options {
@@ -299,7 +304,7 @@ enum Msg {
         name: String,
         /// An extension's token: its manifest's role.
         token: Option<String>,
-        link: mpsc::SyncSender<imux_kernel::FromKernel>,
+        link: mpsc::SyncSender<Arc<imux_kernel::FromKernel>>,
         id: mpsc::SyncSender<imux_kernel::ServiceId>,
     },
     /// Service `id` says `message`.
@@ -309,6 +314,27 @@ enum Msg {
     },
     /// Service `id`'s connection closed.
     Left { id: imux_kernel::ServiceId },
+}
+
+impl Msg {
+    /// Whether handling it may change what clients see: a question that
+    /// only reads (the panes, a pane's text, the views, metrics) does
+    /// not, so a program polling the session does not redraw it.
+    const fn changes_the_screen(&self) -> bool {
+        !matches!(
+            self,
+            Self::Info { .. }
+                | Self::Control {
+                    control: Control::Panes
+                        | Control::Read { .. }
+                        | Control::Views
+                        | Control::Services
+                        | Control::Metrics
+                        | Control::Streams { .. },
+                    ..
+                }
+        )
+    }
 }
 
 /// The running sessions, to choose one to switch to; typing a name no
@@ -467,6 +493,11 @@ struct Session {
     metrics: crate::metrics::Metrics,
     started: u64,
     ending: Option<String>,
+    /// The role of the service whose call runs now; none: a person.
+    caller: Option<imux_kernel::Role>,
+    /// Why the call running now was refused part way (a host command
+    /// above its caller's role).
+    refused: Option<String>,
     /// Where its layout is saved, and what was written there last.
     saved: Option<PathBuf>,
     last_saved: String,
@@ -755,16 +786,28 @@ impl Session {
 
     /// Lets client `id` go, telling it why.
     fn detach(&mut self, id: u64, why: &str) {
-        if let Some(client) = self.clients.remove(&id) {
-            let _ = client.send(Reply::Exit(why.to_owned()));
-            script::emit("detach", &self.clients.len().to_string());
-            if self.kernel.heard("client.detached") {
-                let clients = self.clients.len();
-                self.kernel
-                    .publish("client.detached", serde_json::json!({ "clients": clients }));
-            }
-        }
+        self.let_go(id, Some(Reply::Exit(why.to_owned())));
         self.fit();
+    }
+
+    /// Takes client `id` away, sending it `last` first, and tells the
+    /// scripts and the services: however it goes (detached, gone of
+    /// itself, switched to another session). Whether it was there.
+    fn let_go(&mut self, id: u64, last: Option<Reply>) -> bool {
+        self.pending.remove(&id);
+        let Some(client) = self.clients.remove(&id) else {
+            return false;
+        };
+        if let Some(last) = last {
+            let _ = client.send(last);
+        }
+        script::emit("detach", &self.clients.len().to_string());
+        if self.kernel.heard("client.detached") {
+            let clients = self.clients.len();
+            self.kernel
+                .publish("client.detached", serde_json::json!({ "clients": clients }));
+        }
+        true
     }
 
     /// Hands `event` from client `id` to the tree.
@@ -848,6 +891,17 @@ impl Session {
     /// Runs one of imux's own commands, typed by client `by` (none: every
     /// client is meant).
     fn host(&mut self, by: Option<u64>, line: &str) {
+        // What only an admin's call does (`session.rename`, `.reload`),
+        // a service below it does not do by a command line either.
+        let word = line.split_whitespace().next().unwrap_or_default();
+        if self
+            .caller
+            .is_some_and(|role| role < imux_kernel::Role::Admin)
+            && ADMIN_ONLY.contains(&word)
+        {
+            self.refused = Some(format!("host {word} needs the admin role"));
+            return;
+        }
         if script::host(line) || self.extension_command(line) {
             return;
         }
@@ -1103,10 +1157,7 @@ impl Session {
             None => self.clients.keys().copied().collect(),
         };
         for id in ids {
-            if let Some(client) = self.clients.remove(&id) {
-                let _ = client.send(Reply::Switch(to.to_owned()));
-                script::emit("detach", &self.clients.len().to_string());
-            }
+            self.let_go(id, Some(Reply::Switch(to.to_owned())));
         }
         self.fit();
         Ok(String::new())
@@ -1645,9 +1696,7 @@ impl Session {
             } => self.attach(id, (cols, rows), (read_only, view), caps, replies),
             Msg::Event { id, event } => self.event(id, event),
             Msg::Gone { id } => {
-                if self.clients.remove(&id).is_some() {
-                    script::emit("detach", &self.clients.len().to_string());
-                }
+                self.let_go(id, None);
                 self.fit();
             }
             Msg::Info { replies } => {
@@ -1736,8 +1785,15 @@ impl Session {
                     .extension_method(&call)
                 {
                     Some(answer) => answer,
-                    None => crate::host::control_of(&call.method, &call.params)
-                        .and_then(|control| self.control(control)),
+                    None => {
+                        crate::host::control_of(&call.method, &call.params).and_then(|control| {
+                            // A command line it runs is held to its role.
+                            self.caller = Some(call.role);
+                            let answer = self.control(control);
+                            self.caller = None;
+                            self.refused.take().map_or(answer, Err)
+                        })
+                    }
                 });
                 self.kernel.answer(&call, answer);
             }
@@ -2093,7 +2149,7 @@ impl Session {
 
 /// Serves connection `stream` as client `id`: its replies written on a
 /// thread of their own, its requests read here and handed to the loop.
-fn serve(id: u64, stream: Stream, msgs: &mpsc::Sender<Msg>, shell: &Shared) {
+fn serve(id: u64, stream: Stream, msgs: &mpsc::SyncSender<Msg>, shell: &Shared) {
     let mut reader = stream;
     // A stream's connection is the stream's from its first request on.
     let first = match proto::read_request(&mut reader) {
@@ -2186,7 +2242,7 @@ fn connect_stream(
     stream: Stream,
     (pane, terminal, send): (Option<u32>, Option<u64>, bool),
     name: &str,
-    msgs: &mpsc::Sender<Msg>,
+    msgs: &mpsc::SyncSender<Msg>,
     shell: &Shared,
 ) {
     use std::io::Read as _;
@@ -2293,7 +2349,12 @@ fn connect_stream(
 
 /// Serves a service in another process: it joins the kernel, then its
 /// messages are a JSON object a line each way until either side ends.
-fn connect_service(stream: Stream, name: String, token: Option<String>, msgs: &mpsc::Sender<Msg>) {
+fn connect_service(
+    stream: Stream,
+    name: String,
+    token: Option<String>,
+    msgs: &mpsc::SyncSender<Msg>,
+) {
     let Ok(writer) = stream.try_clone() else {
         return;
     };
@@ -2316,7 +2377,7 @@ fn connect_service(stream: Stream, name: String, token: Option<String>, msgs: &m
     std::thread::spawn(move || {
         let mut writer = io::BufWriter::new(writer);
         for message in outbox {
-            if imux_kernel::wire::write(&mut writer, &message).is_err() {
+            if imux_kernel::wire::write(&mut writer, &*message).is_err() {
                 break;
             }
         }
@@ -2333,26 +2394,26 @@ fn connect_service(stream: Stream, name: String, token: Option<String>, msgs: &m
 }
 
 /// Takes connections on `listener`, each served on a thread of its own.
-fn accept(listener: Listener, msgs: mpsc::Sender<Msg>, shell: Shared) {
+fn accept(listener: Listener, msgs: mpsc::SyncSender<Msg>, shell: Shared) {
     std::thread::spawn(move || {
         let mut next = 0;
         loop {
-            let stream = match listener.accept() {
-                Ok(stream) => stream,
-                Err(err) => {
-                    // A connection that failed, or a wrong secret: the
-                    // next, after a breath should listening itself fail.
-                    if err.kind() != io::ErrorKind::Other {
-                        std::thread::sleep(Duration::from_millis(10));
-                    }
-                    continue;
-                }
+            let Ok(incoming) = listener.accept() else {
+                // A connection that failed: the next, after a breath
+                // should listening itself fail.
+                std::thread::sleep(Duration::from_millis(10));
+                continue;
             };
             next += 1;
             let id = next;
             let msgs = msgs.clone();
             let shell = Arc::clone(&shell);
-            std::thread::spawn(move || serve(id, stream, &msgs, &shell));
+            // Let in (on Windows, its secret read) on its own thread.
+            std::thread::spawn(move || {
+                if let Ok(stream) = incoming.admit() {
+                    serve(id, stream, &msgs, &shell);
+                }
+            });
         }
     });
 }
@@ -2485,6 +2546,8 @@ fn start(options: Options, waker: Waker) -> io::Result<(Session, Arc<Shell>)> {
             .duration_since(UNIX_EPOCH)
             .map_or(0, |since| since.as_secs()),
         ending: None,
+        caller: None,
+        refused: None,
         saved: options.saved,
         last_saved: String::new(),
         keep: false,
@@ -2535,6 +2598,25 @@ fn open_first(session: &mut Session, first: &Spawn) -> io::Result<()> {
 
 /// Runs the session until it ends: its last pane closed, `exit`, `imux
 /// kill`, or a signal to end.
+/// What programs' output wakes the loop with, and whether a wake waits:
+/// one [`Msg::Data`] at most however often they write before the loop
+/// looks, not one a read. The loop clears the flag as it takes it, and
+/// takes it set as output come.
+fn data_waker(msgs: mpsc::SyncSender<Msg>) -> (Waker, Arc<AtomicBool>) {
+    let waker = Waker::default();
+    let data_waiting = Arc::new(AtomicBool::new(false));
+    let waiting = Arc::clone(&data_waiting);
+    waker.set(move || {
+        // Never waits: it may be the loop's own thread that wakes it. A
+        // full queue wakes the loop anyway, and the flag it finds set
+        // stands for the message that did not fit.
+        if !waiting.swap(true, Ordering::AcqRel) {
+            let _ = msgs.try_send(Msg::Data);
+        }
+    });
+    (waker, data_waiting)
+}
+
 pub(crate) fn run(options: Options, listener: Listener) -> io::Result<()> {
     let mut bound = Bound(options.socket.clone());
     let stop = Arc::new(AtomicBool::new(false));
@@ -2548,14 +2630,10 @@ pub(crate) fn run(options: Options, listener: Listener) -> io::Result<()> {
         Arc::new(AtomicBool::new(false)),
     )?;
 
-    let (msgs, inbox) = mpsc::channel();
-    let waker = Waker::default();
-    {
-        let msgs = msgs.clone();
-        waker.set(move || {
-            let _ = msgs.send(Msg::Data);
-        });
-    }
+    // Bounded: a client that sends faster than the loop takes waits on
+    // its own thread, not the server's memory.
+    let (msgs, inbox) = mpsc::sync_channel(QUEUE);
+    let (waker, data_waiting) = data_waker(msgs.clone());
     let shared: Shared = Arc::default();
     accept(listener, msgs, Arc::clone(&shared));
 
@@ -2617,7 +2695,15 @@ pub(crate) fn run(options: Options, listener: Listener) -> io::Result<()> {
                 .then(|| inbox.try_recv().ok())
                 .flatten()
         })) {
+            if matches!(msg, Msg::Data) {
+                // Output after this wakes the loop again.
+                data_waiting.store(false, Ordering::Release);
+            }
+            dirty |= msg.changes_the_screen();
             session.handle(msg);
+        }
+        // Output whose wake did not fit in a full queue.
+        if data_waiting.swap(false, Ordering::AcqRel) {
             dirty = true;
         }
         session.scripts(&shell);
@@ -2647,4 +2733,48 @@ pub(crate) fn run(options: Options, listener: Listener) -> io::Result<()> {
     // The writers send the last word before the server goes.
     std::thread::sleep(Duration::from_millis(100));
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn output_wakes_the_loop_once_until_it_looks() {
+        let (msgs, inbox) = mpsc::sync_channel(QUEUE);
+        let (waker, waiting) = data_waker(msgs);
+        for _ in 0..1000 {
+            waker.wake();
+        }
+        assert_eq!(inbox.try_iter().count(), 1, "one wake for many writes");
+        waiting.store(false, Ordering::Release);
+        waker.wake();
+        assert_eq!(inbox.try_iter().count(), 1, "and again once it looked");
+    }
+
+    #[test]
+    fn a_question_that_only_reads_does_not_redraw() {
+        let (replies, _answers) = mpsc::sync_channel(1);
+        let read = Msg::Control {
+            control: Control::Panes,
+            replies: replies.clone(),
+        };
+        assert!(!read.changes_the_screen());
+        let split = Msg::Control {
+            control: Control::Command("split v".to_owned()),
+            replies,
+        };
+        assert!(split.changes_the_screen());
+        assert!(Msg::Data.changes_the_screen());
+    }
+
+    #[test]
+    fn a_wake_never_waits_on_a_full_queue() {
+        let (msgs, inbox) = mpsc::sync_channel(1);
+        assert!(msgs.try_send(Msg::Kill).is_ok());
+        let (waker, waiting) = data_waker(msgs);
+        waker.wake();
+        assert!(waiting.load(Ordering::Acquire), "the flag stands for it");
+        assert_eq!(inbox.try_iter().count(), 1, "only what was there");
+    }
 }

@@ -1,0 +1,54 @@
+# A crew's workshop: a service an image, each kept running so that
+# crew.py's workers and agents `docker compose exec` into it. This
+# repository is at /work in each; cargo builds outside it, and python
+# writes no bytecode, so as not to leave root-owned files in it. A task
+# that writes into /work writes as root.
+#
+#   examples/mcp/crew.py --compose examples/mcp/compose.yaml \
+#     'kernel@rust=cargo test -q --locked -p imux-kernel' \
+#     'shots@python=python -m py_compile docs/shots/shoot.py' \
+#     'site@node=npx --yes markdown-link-check -q README.md' \
+#     'docs@alpine=ls docs/*.md | wc -l'
+name: imux-crew
+
+x-workshop: &workshop
+  command: ["sleep", "infinity"]
+  init: true
+  working_dir: /work
+  volumes:
+    - ../..:/work
+
+services:
+  rust:
+    <<: *workshop
+    image: rust:1-slim
+    environment:
+      CARGO_TARGET_DIR: /tmp/target
+  python:
+    <<: *workshop
+    image: python:3.13-slim
+    environment:
+      # No __pycache__ left in the repository, owned by root.
+      PYTHONDONTWRITEBYTECODE: "1"
+  node:
+    <<: *workshop
+    image: node:22-alpine
+  alpine:
+    <<: *workshop
+    image: alpine:3
+  # Claude Code agents, under the `agents` profile (crew.py --profile
+  # agents): the repository read-only, so an agent reads and reports but
+  # changes nothing; the token from crew.py's environment.
+  claude:
+    profiles: [agents]
+    build:
+      context: .
+      dockerfile: claude.Dockerfile
+    image: imux-crew-claude
+    command: ["sleep", "infinity"]
+    init: true
+    working_dir: /work
+    volumes:
+      - ../..:/work:ro
+    environment:
+      CLAUDE_CODE_OAUTH_TOKEN: ${CLAUDE_CODE_OAUTH_TOKEN:-}

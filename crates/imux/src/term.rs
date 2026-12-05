@@ -434,15 +434,20 @@ impl Terminal {
             return;
         }
         self.size = (rows, cols);
+        // The screen first, and held while the program is told: what it
+        // draws for the new size is never read at the old one.
+        let mut parser = self.shared.parser();
+        parser.set_size(
+            std::num::NonZeroU16::MIN.saturating_add(rows - 1),
+            std::num::NonZeroU16::MIN.saturating_add(cols - 1),
+        );
         let _ = self.master.resize(PtySize {
             rows,
             cols,
             pixel_width: 0,
             pixel_height: 0,
         });
-        let rows = std::num::NonZeroU16::MIN.saturating_add(rows - 1);
-        let cols = std::num::NonZeroU16::MIN.saturating_add(cols - 1);
-        self.shared.parser().set_size(rows, cols);
+        drop(parser);
     }
 
     /// Writes `bytes` to the program, back at the live screen.
@@ -810,7 +815,7 @@ impl Terminal {
 
     /// The whole scrollback and screen, in `$EDITOR` in a pane of its own.
     fn edit(&self) -> Outcome {
-        let text = text_of(&mut self.shared.parser(), usize::MAX, self.offset);
+        let text = text_of(&mut self.shared.parser(), usize::MAX);
         let path = std::env::temp_dir().join(format!(
             "imux-{}-{}.txt",
             std::process::id(),
@@ -866,6 +871,7 @@ impl Drop for Terminal {
             let _ = child.try_wait();
         }
         self.shell.streams.remove_terminal(self.id);
+        self.shell.forget_partial(self.id);
     }
 }
 
@@ -1091,6 +1097,7 @@ fn host_of(dest: &str) -> String {
 }
 
 /// The name of process `pid`'s program, where the system tells.
+#[cfg_attr(not(unix), expect(dead_code, reason = "asked only on unix"))]
 fn program_of(pid: u32) -> Option<String> {
     if let Ok(name) = std::fs::read_to_string(format!("/proc/{pid}/comm")) {
         return Some(name.trim().to_owned());
@@ -1160,11 +1167,10 @@ fn style(cell: &vt100::Cell) -> Style {
 /// line the terminal wrapped onto the next row is one line again, so a
 /// search or a wait finds what crosses the pane's edge, and a resize
 /// does not change the text.
-fn text_of<C: vt100::Callbacks>(
-    parser: &mut vt100::Parser<C>,
-    scrollback: usize,
-    offset: usize,
-) -> String {
+fn text_of<C: vt100::Callbacks>(parser: &mut vt100::Parser<C>, scrollback: usize) -> String {
+    // The person's place as it is now (output moves it on), put back
+    // as it was found.
+    let was = parser.screen().scrollback();
     let (rows, cols) = parser.screen().size();
     let (height, cols) = (usize::from(rows.get()), cols.get());
     // Each row, and whether it goes on into the next.
@@ -1189,7 +1195,7 @@ fn text_of<C: vt100::Callbacks>(
     }
     parser.screen_mut().set_scrollback(0);
     window(parser, height, &mut lines);
-    parser.screen_mut().set_scrollback(offset);
+    parser.screen_mut().set_scrollback(was);
     while lines.last().is_some_and(|(line, _)| line.trim().is_empty()) {
         lines.pop();
     }
@@ -1638,7 +1644,7 @@ impl Component for Terminal {
     }
 
     fn text(&self, scrollback: usize) -> Option<String> {
-        Some(text_of(&mut self.shared.parser(), scrollback, self.offset))
+        Some(text_of(&mut self.shared.parser(), scrollback))
     }
 
     fn focus_lost(&mut self) {
@@ -1797,13 +1803,27 @@ mod tests {
     }
 
     #[test]
+    fn reading_a_pane_leaves_the_person_where_they_scrolled_to() {
+        let mut screen = parser(5, 20, 100);
+        for n in 0..40 {
+            screen.process(format!("line {n}\r\n").as_bytes());
+        }
+        screen.screen_mut().set_scrollback(10);
+        // Output since: their place moves on with it.
+        screen.process(b"a\r\nb\r\nc\r\n");
+        let place = screen.screen().scrollback();
+        let _ = text_of(&mut screen, 10);
+        assert_eq!(screen.screen().scrollback(), place);
+    }
+
+    #[test]
     fn the_scrollback_keeps_the_last_lines_in_order() {
         // Far more lines than the scrollback holds: its rows are recycled.
         let mut screen = parser(10, 20, 100);
         for n in 1..=5000 {
             screen.process(format!("{n}\r\n").as_bytes());
         }
-        let text = text_of(&mut screen, usize::MAX, 0);
+        let text = text_of(&mut screen, usize::MAX);
         let lines: Vec<&str> = text.lines().collect();
         let expected: Vec<String> = (4892..=5000).map(|n| n.to_string()).collect();
         assert_eq!(lines, expected);
@@ -1814,14 +1834,14 @@ mod tests {
     fn a_line_wrapped_at_the_edge_reads_as_one_line() {
         let mut screen = parser(5, 10, 10);
         screen.process(b"error: mismatched types\r\nok\r\n");
-        assert_eq!(text_of(&mut screen, 10, 0), "error: mismatched types\nok\n");
+        assert_eq!(text_of(&mut screen, 10), "error: mismatched types\nok\n");
     }
 
     #[test]
     fn recycled_rows_come_back_blank_and_full_width() {
         let mut screen = parser(3, 10, 2);
         screen.process(b"\x1b[41mAAAAAAAAAA\x1b[0m\r\nb\r\nc\r\nd\r\ne\r\nf");
-        let text = text_of(&mut screen, 10, 0);
+        let text = text_of(&mut screen, 10);
         // Three rows on the screen, two kept above: "A…" fell off the end.
         assert_eq!(text, "b\nc\nd\ne\nf\n");
         let cell = screen.screen().cell(2, 9);

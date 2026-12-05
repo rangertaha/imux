@@ -237,14 +237,13 @@ pub fn look(
             because: None,
         };
     }
-    // The last lines say what it waits for.
+    // The last lines say what it waits for; `tail[0]` is the last.
     let tail: Vec<&str> = screen
         .lines()
         .rev()
         .filter(|line| !line.trim().is_empty())
         .take(8)
         .collect();
-    let shows = |text: &str| tail.iter().any(|line| line.contains(text));
     let working = Look {
         state: State::Working,
         answer: None,
@@ -253,10 +252,61 @@ pub fn look(
     if quiet < QUIET {
         return working;
     }
+    // A line of the prompt itself, below its question: an option, a
+    // border, a hint the profile knows (`Esc to cancel`).
+    let of_prompt = |line: &str| {
+        let bare = line.trim_start_matches(|c: char| c.is_whitespace() || "❯›>│┃|".contains(c));
+        let mut chars = bare.chars();
+        let numbered = chars.next().is_some_and(|c| c.is_ascii_digit())
+            && chars.next().is_some_and(|c| c == '.' || c == ')');
+        numbered
+            || bare
+                .chars()
+                .all(|c| c.is_whitespace() || ('\u{2500}'..='\u{257f}').contains(&c))
+            || profile
+                .waiting
+                .iter()
+                .any(|waiting| line.contains(waiting.as_str()))
+    };
+    // A prompt is the screen's still when at most one line below it (a
+    // footer) is not its own: one the agent went on past is not asked.
+    let current = |at: usize| tail[..at].iter().filter(|line| !of_prompt(line)).count() <= 1;
+    let found = |text: &str| {
+        (0..tail.len())
+            .rev()
+            .find(|&at| tail[at].contains(text) && current(at))
+    };
+    let prompt = settings
+        .auto
+        .iter()
+        .find_map(|auto| {
+            found(&auto.when).map(|at| (at, 4, Some(auto.answer.clone()), auto.when.clone()))
+        })
+        .or_else(|| {
+            profile
+                .waiting
+                .iter()
+                .find_map(|waiting| found(waiting).map(|at| (at, 4, None, waiting.clone())))
+        })
+        .or_else(|| {
+            // No profile word: a question or a prompt on the last line.
+            let last = tail.first().map_or("", |line| line.trim_end());
+            (last.ends_with('?')
+                || last.ends_with("(y/n)")
+                || last.ends_with("> ")
+                || last.ends_with('>'))
+            .then(|| (0, 1, None, last.to_owned()))
+        });
+    let Some((at, above, answer, because)) = prompt else {
+        return working;
+    };
+    // What it asks to do, a person decides: looked for in the prompt and
+    // the lines just above it (the command it shows), not all it said.
+    let asks = &tail[..tail.len().min(at + above + 1)];
     if let Some(escalate) = settings
         .escalate
         .iter()
-        .find(|escalate| shows(&escalate.when))
+        .find(|escalate| asks.iter().any(|line| line.contains(&escalate.when)))
     {
         return Look {
             state: State::NeedsPerson,
@@ -264,31 +314,11 @@ pub fn look(
             because: Some(escalate.when.clone()),
         };
     }
-    if let Some(auto) = settings.auto.iter().find(|auto| shows(&auto.when)) {
-        return Look {
-            state: State::Waiting,
-            answer: Some(auto.answer.clone()),
-            because: Some(auto.when.clone()),
-        };
+    Look {
+        state: State::Waiting,
+        answer,
+        because: Some(because),
     }
-    if let Some(waiting) = profile.waiting.iter().find(|waiting| shows(waiting)) {
-        return Look {
-            state: State::Waiting,
-            answer: None,
-            because: Some(waiting.clone()),
-        };
-    }
-    // No profile word: a question or a prompt on the last line.
-    let last = tail.first().map_or("", |line| line.trim_end());
-    if last.ends_with('?') || last.ends_with("(y/n)") || last.ends_with("> ") || last.ends_with('>')
-    {
-        return Look {
-            state: State::Waiting,
-            answer: None,
-            because: Some(last.to_owned()),
-        };
-    }
-    working
 }
 
 #[cfg(test)]
@@ -366,6 +396,46 @@ mod tests {
         assert_eq!(
             (ended(Some(0)), ended(Some(1)), ended(None)),
             (State::Done, State::Failed, State::Failed)
+        );
+    }
+
+    #[test]
+    fn a_prompt_the_agent_went_on_past_is_not_asked_again() {
+        let settings = Settings {
+            auto: vec![Auto {
+                when: "Do you want".to_owned(),
+                answer: "1".to_owned(),
+            }],
+            ..Settings::default()
+        };
+        let quiet = Duration::from_secs(3);
+        let past = "Do you want to make this edit?\n❯ 1. Yes\n  2. No\nEdited main.rs\n● Running tests\n  all 12 passed";
+        let seen = look(&settings, &claude(), past, quiet, None);
+        assert_eq!((seen.state, seen.answer), (State::Working, None));
+        let asking = "Do you want to make this edit?\n❯ 1. Yes\n  2. No\n\nEsc to cancel";
+        let seen = look(&settings, &claude(), asking, quiet, None);
+        assert_eq!(
+            seen.answer.as_deref(),
+            Some("1"),
+            "the prompt at the bottom"
+        );
+    }
+
+    #[test]
+    fn a_risky_word_in_what_it_said_before_is_not_a_risky_prompt() {
+        let settings = Settings::default();
+        let quiet = Duration::from_secs(3);
+        let state = |screen: &str| look(&settings, &claude(), screen, quiet, None).state;
+        assert_eq!(
+            state("I ran: git push origin main\nPushed.\nWhat next?"),
+            State::Waiting
+        );
+        // Claude's own dialog: the command shown above its question.
+        assert_eq!(
+            state(
+                "Bash command\n  git push origin main\n  Push to remote\nDo you want to proceed?\n❯ 1. Yes\n  2. No\nEsc to cancel"
+            ),
+            State::NeedsPerson
         );
     }
 }

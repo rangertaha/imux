@@ -13,6 +13,11 @@
 //! (Move, Modes, Actions), what the component adds of its own
 //! ([`crate::Component::menu`]: its subject's actions), and Pane, ctm's
 //! commands for the pane. Each item shows its key.
+//!
+//! `/` searches it, as a command palette: every item at any depth, by its
+//! label, where it is (`PANE › Layout`), its command and its key, so
+//! `spl` finds the splits and `detach` finds Detach; Enter runs the one
+//! on, Esc goes back to the menu.
 
 use ratatui::buffer::Buffer;
 use ratatui::layout::{Position, Rect};
@@ -44,6 +49,17 @@ enum Does {
     /// A mode no key of this mode enters (something else opens it):
     /// listed dimmed, not chosen.
     Dimmed,
+    /// Searches the menu (`/`).
+    Find,
+}
+
+/// The menu searched: what is typed, the items found (where each is,
+/// and the item), and the one on.
+#[derive(Debug, Default)]
+struct Finding {
+    query: String,
+    found: Vec<(String, Item)>,
+    on: usize,
 }
 
 /// An item: what it says, its key, what it does.
@@ -104,6 +120,10 @@ pub(crate) struct Menu {
     open: Vec<usize>,
     /// Where each item was drawn, by its path: what a click chooses.
     drawn: Vec<(Rect, Vec<usize>)>,
+    /// Searching it (`/`).
+    finding: Option<Finding>,
+    /// Where each item found was drawn: what a click runs.
+    drawn_found: Vec<(Rect, usize)>,
 }
 
 impl Menu {
@@ -200,8 +220,29 @@ impl Menu {
         items.push(Item::new("MODES", String::new(), Does::Open(modes)));
         // The host's own (SESSION), after them.
         items.extend(groups(manager, manager.host_menu()));
-        // For someone who knows none of the keys yet.
-        let help = vec![
+        items.push(Item::new(
+            "HELP",
+            String::new(),
+            Does::Open(Self::help(manager)),
+        ));
+        Self {
+            pane: focused,
+            items,
+            open: vec![0, 0],
+            drawn: Vec::new(),
+            finding: None,
+            drawn_found: Vec::new(),
+        }
+    }
+
+    /// HELP: for someone who knows none of the keys yet.
+    fn help<A: App>(manager: &Manager<A>) -> Vec<Item> {
+        let run = |label: &str, command: Command| {
+            let key = manager.key_of(&command).unwrap_or_default();
+            Item::new(label, key, Does::Run(command))
+        };
+        vec![
+            run("Learn: a five-minute tour", Command::Tour(true)),
             run("Keys and commands", Command::Help),
             run(
                 "Search commands",
@@ -213,14 +254,231 @@ impl Menu {
                 Command::Mode(crate::config::COMMAND_MODE.to_owned()),
             ),
             run("The leader's keys", Command::Leader),
-        ];
-        items.push(Item::new("HELP", String::new(), Does::Open(help)));
-        Self {
-            pane: focused,
-            items,
-            open: vec![0, 0],
-            drawn: Vec::new(),
+            Item::new("Find in this menu", "/".to_owned(), Does::Find),
+        ]
+    }
+
+    /// Every item that does something, at any depth, with where it is:
+    /// `PANE › Layout`.
+    fn leaves(&self) -> Vec<(String, Item)> {
+        fn walk(items: &[Item], path: &str, out: &mut Vec<(String, Item)>) {
+            for item in items {
+                match &item.does {
+                    Does::Open(inside) => {
+                        let deeper = if path.is_empty() {
+                            item.label.clone()
+                        } else {
+                            format!("{path} › {}", item.label)
+                        };
+                        walk(inside, &deeper, out);
+                    }
+                    Does::Run(_) | Does::Act(_) => out.push((path.to_owned(), item.clone())),
+                    Does::Here | Does::Dimmed | Does::Find => {}
+                }
+            }
         }
+        let mut out = Vec::new();
+        walk(&self.items, "", &mut out);
+        out
+    }
+
+    /// The items found for the query, the best first: by the label, where
+    /// it is, its command and its key.
+    fn find(&mut self) {
+        let leaves = self.leaves();
+        let Some(finding) = self.finding.as_mut() else {
+            return;
+        };
+        finding.on = 0;
+        if finding.query.trim().is_empty() {
+            finding.found = leaves;
+            return;
+        }
+        let searched: Vec<((String, Item), String)> = leaves
+            .into_iter()
+            .map(|(path, item)| {
+                let command = match &item.does {
+                    Does::Run(command) => command.to_string(),
+                    Does::Act(action) => action.clone(),
+                    _ => String::new(),
+                };
+                let text = format!("{} · {path} · {command} · {}", item.label, item.key);
+                ((path, item), text)
+            })
+            .collect();
+        finding.found = super::fuzzy::filter(&finding.query, searched, |(_, text)| text.as_str())
+            .into_iter()
+            .map(|((found, _), _)| found)
+            .collect();
+    }
+
+    /// Runs `item`: its command, or its action on the pane.
+    fn run<A: App>(&self, item: Item, manager: &mut Manager<A>) -> Flow {
+        match item.does {
+            Does::Run(command) => Flow::Run(command),
+            Does::Act(action) => {
+                // The bar's menu has no pane: the focused one's.
+                if let Some(pane) = self.pane.or_else(|| manager.tree().focused()) {
+                    manager.act_on_pane(pane, &action);
+                }
+                Flow::Close
+            }
+            Does::Open(_) | Does::Here | Does::Dimmed | Does::Find => Flow::Stay,
+        }
+    }
+
+    /// Starts searching it.
+    fn start_finding(&mut self) {
+        self.finding = Some(Finding::default());
+        self.find();
+    }
+
+    /// A key while searching it.
+    fn finding_key<A: App>(&mut self, chord: Chord, manager: &mut Manager<A>) -> Flow {
+        let Some(finding) = self.finding.as_mut() else {
+            return Flow::Stay;
+        };
+        let count = finding.found.len().max(1);
+        match chord.key {
+            Key::Esc => self.finding = None,
+            Key::Enter => {
+                if let Some((_, item)) = finding.found.get(finding.on).cloned() {
+                    return self.run(item, manager);
+                }
+            }
+            Key::Tab if chord.shift => finding.on = (finding.on + count - 1) % count,
+            Key::Down | Key::Tab => finding.on = (finding.on + 1) % count,
+            Key::Up => finding.on = (finding.on + count - 1) % count,
+            Key::Char('n') if chord.ctrl => finding.on = (finding.on + 1) % count,
+            Key::Char('p') if chord.ctrl => finding.on = (finding.on + count - 1) % count,
+            Key::Backspace => {
+                finding.query.pop();
+                self.find();
+            }
+            Key::Char(c) if !chord.ctrl && !chord.alt && !chord.modifier => {
+                finding.query.push(c);
+                self.find();
+            }
+            Key::Space if !chord.ctrl && !chord.alt && !chord.modifier => {
+                finding.query.push(' ');
+                self.find();
+            }
+            _ => {}
+        }
+        Flow::Stay
+    }
+
+    /// The items found, in a list below the bar from `x`; the query and
+    /// what the one on runs on the command line's row, where the cursor
+    /// goes.
+    fn draw_finding(
+        &mut self,
+        screen: &Screen,
+        (x, below): (u16, bool),
+        theme: &Theme,
+        buf: &mut Buffer,
+    ) -> Option<Position> {
+        self.drawn_found.clear();
+        let finding = self.finding.as_ref()?;
+        let tiling = screen.tiling;
+        let wide = tiling.width.clamp(6, 64);
+        let x = x
+            .min((tiling.x + tiling.width).saturating_sub(wide))
+            .max(tiling.x);
+        let room = if below {
+            (tiling.y + tiling.height).saturating_sub(screen.bar.y + 1)
+        } else {
+            screen.bar.y.saturating_sub(tiling.y)
+        };
+        let shown = u16::try_from(finding.found.len().max(1))
+            .unwrap_or(u16::MAX)
+            .min(room);
+        let top = if below {
+            screen.bar.y + 1
+        } else {
+            screen.bar.y.saturating_sub(shown)
+        };
+        let area = Rect::new(x, top, wide, shown).intersection(buf.area);
+        if area.height == 0 {
+            return None;
+        }
+        crate::text::clear(buf, area);
+        let band = Self::band(theme);
+        buf.set_style(area, band);
+        if finding.found.is_empty() {
+            buf.set_stringn(
+                area.x + 1,
+                area.y,
+                "nothing found",
+                usize::from(wide - 1),
+                band,
+            );
+        }
+        let room = usize::from(area.height);
+        let first = finding.on.saturating_sub(room - 1);
+        let mut found = Vec::new();
+        for (at, (path, item)) in finding.found.iter().enumerate().skip(first).take(room) {
+            let y = area.y + cells(at - first);
+            let (label_style, dim_style, key_style) = if at == finding.on {
+                let on = Theme::chip(theme.focused).add_modifier(Modifier::BOLD);
+                (on, on, on)
+            } else {
+                (
+                    band.fg(theme.text),
+                    band.fg(theme.muted),
+                    band.fg(theme.focused),
+                )
+            };
+            buf.set_style(Rect::new(area.x, y, area.width, 1), label_style);
+            let total = usize::from(area.width);
+            let key = fit(&item.key, total / 3);
+            let key_x = area.x + area.width.saturating_sub(cells(width(&key) + 1));
+            let label = fit(&item.label, total.saturating_sub(width(&key) + 3));
+            buf.set_string(area.x + 1, y, &label, label_style);
+            // Where it is, after the label, as room allows.
+            let after = area.x + 1 + cells(width(&label) + 2);
+            let left = key_x.saturating_sub(after + 1);
+            if left > 3 && !path.is_empty() {
+                buf.set_string(after, y, fit(path, usize::from(left)), dim_style);
+            }
+            buf.set_string(key_x, y, &key, key_style);
+            found.push((Rect::new(area.x, y, area.width, 1), at));
+        }
+        self.drawn_found = found;
+        // The query, and what the one on runs, where the command line is.
+        let line = screen.line;
+        if line.is_empty() {
+            return None;
+        }
+        let teaching = finding
+            .found
+            .get(finding.on)
+            .map(|(_, item)| match &item.does {
+                Does::Run(command) => format!(":{command}"),
+                Does::Act(action) => action.clone(),
+                _ => String::new(),
+            })
+            .unwrap_or_default();
+        let head = format!(" / {}", finding.query);
+        let text = format!("{head}    {teaching}   ↑↓ Enter runs · Esc back");
+        buf.set_style(line, theme.dim());
+        for column in line.x..line.x + line.width {
+            buf[(column, line.y)].set_symbol(" ");
+        }
+        buf.set_string(
+            line.x,
+            line.y,
+            fit(&text, usize::from(line.width)),
+            theme.dim(),
+        );
+        buf.set_string(
+            line.x,
+            line.y,
+            fit(&head, usize::from(line.width)),
+            theme.plain(),
+        );
+        let cursor = line.x + cells(width(&head)).min(line.width.saturating_sub(1));
+        Some(Position::new(cursor, line.y))
     }
 
     /// The PANE drop-down for pane `pane` (the focused one): its
@@ -264,7 +522,20 @@ impl Menu {
         let run = |label: &str, text: &str| -> Option<Item> {
             let command: Command = text.parse().ok()?;
             let key = if command == Command::StatusBar {
-                "zS".to_owned()
+                // A pane key, not a chord: `zS` unless the component
+                // took `g` or a `map` line moved it.
+                manager
+                    .focused_keymaps()
+                    .and_then(|(_, _, keymaps)| {
+                        keymaps.modes.first().and_then(|first| {
+                            first
+                                .binds
+                                .iter()
+                                .find(|bind| bind.action == "status-bar")
+                                .map(crate::keymap::Bind::keys_text)
+                        })
+                    })
+                    .unwrap_or_default()
             } else {
                 manager.key_of(&command).unwrap_or_default()
             };
@@ -315,6 +586,7 @@ impl Menu {
             Does::Open(items) => format!("{} items  →", items.len()),
             Does::Here => "the mode the pane is in".to_owned(),
             Does::Dimmed => "no key of this mode enters it".to_owned(),
+            Does::Find => "type to find any item, its command or its key".to_owned(),
         };
         let key = if item.key.is_empty() {
             match &item.does {
@@ -380,15 +652,11 @@ impl Menu {
                 self.open.push(0);
                 Flow::Stay
             }
-            Does::Open(_) | Does::Here | Does::Dimmed => Flow::Stay,
-            Does::Run(command) => Flow::Run(command),
-            Does::Act(action) => {
-                // The bar's menu has no pane: the focused one's.
-                if let Some(pane) = self.pane.or_else(|| manager.tree().focused()) {
-                    manager.act_on_pane(pane, &action);
-                }
-                Flow::Close
+            Does::Find => {
+                self.start_finding();
+                Flow::Stay
             }
+            _ => self.run(item, manager),
         }
     }
 
@@ -548,6 +816,13 @@ fn box_width(items: &[Item], most: u16) -> u16 {
 
 impl<A: App> Overlay<A> for Menu {
     fn key(&mut self, chord: Chord, manager: &mut Manager<A>) -> Flow {
+        if self.finding.is_some() {
+            return self.finding_key(chord, manager);
+        }
+        if chord.key == Key::Char('/') && !chord.ctrl && !chord.alt {
+            self.start_finding();
+            return Flow::Stay;
+        }
         let depth = self.open.len() - 1;
         let count = self.level(depth).len().max(1);
         let on = self.open[depth];
@@ -591,7 +866,8 @@ impl<A: App> Overlay<A> for Menu {
             }
             Key::Down | Key::Char('j') => self.open[depth] = (on + 1) % count,
             Key::Up | Key::Char('k') => self.open[depth] = (on + count - 1) % count,
-            Key::Char(c) => {
+            // A plain letter: `$mod`+x and Ctrl+x are not its letter.
+            Key::Char(c) if !chord.ctrl && !chord.alt && !chord.modifier => {
                 let letters = Self::letters(self.level(depth));
                 if let Some(at) = letters
                     .iter()
@@ -607,6 +883,19 @@ impl<A: App> Overlay<A> for Menu {
     }
 
     fn click(&mut self, at: Position, manager: &mut Manager<A>) -> Flow {
+        if let Some(finding) = &self.finding {
+            let Some(item) = self
+                .drawn_found
+                .iter()
+                .find(|(area, _)| area.contains(at))
+                .and_then(|(_, at)| finding.found.get(*at))
+                .map(|(_, item)| item.clone())
+            else {
+                self.finding = None;
+                return Flow::Stay;
+            };
+            return self.run(item, manager);
+        }
         let Some(path) = self
             .drawn
             .iter()
@@ -671,6 +960,9 @@ impl<A: App> Overlay<A> for Menu {
             );
             self.drawn.push((Rect::new(x, y, wide, 1), vec![at]));
             x += wide;
+        }
+        if self.finding.is_some() {
+            return self.draw_finding(screen, (start, !up), theme, buf);
         }
         // The drop-downs, each below or beside the one before.
         let mut parent: Option<(Rect, usize)> = None;

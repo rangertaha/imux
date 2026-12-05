@@ -39,6 +39,9 @@ pub(crate) enum TermEvent {
     },
 }
 
+/// The longest unended line kept for the next read to finish.
+const PARTIAL_MOST: usize = 4096;
+
 /// The session's side of its terminals.
 #[derive(Default)]
 pub(crate) struct Shell {
@@ -50,6 +53,8 @@ pub(crate) struct Shell {
     pub(crate) scrollback: usize,
     /// Substrings a line of output is watched for.
     pub(crate) patterns: RwLock<Vec<String>>,
+    /// Each pane's last line, unfinished: the next read finishes it.
+    partial: Mutex<std::collections::HashMap<u64, Vec<u8>>>,
     /// What happened, for the loop to take.
     events: Mutex<Vec<TermEvent>>,
     /// The last pane number given.
@@ -168,6 +173,14 @@ impl Shell {
         }
     }
 
+    /// Forgets pane `id`'s unfinished line: it ended.
+    pub(crate) fn forget_partial(&self, id: u64) {
+        self.partial
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(&id);
+    }
+
     /// Tells the scripts of the lines in `bytes`, pane `id`'s output,
     /// that hold a watched pattern.
     pub(crate) fn scan(&self, id: u64, program: &str, bytes: &[u8]) {
@@ -176,7 +189,27 @@ impl Shell {
             if patterns.is_empty() {
                 return;
             }
-            let text = plain(&String::from_utf8_lossy(bytes));
+            // Whole lines only: a line (or a character) cut between two
+            // reads is matched once it ends; one past PARTIAL_MOST
+            // unended is matched as it stands.
+            let mut partial = self.partial.lock().unwrap_or_else(PoisonError::into_inner);
+            let mut pending = partial.remove(&id).unwrap_or_default();
+            pending.extend_from_slice(bytes);
+            let ended = pending
+                .iter()
+                .rposition(|&byte| byte == b'\n')
+                .map_or(0, |at| at + 1);
+            let whole = if pending.len() - ended > PARTIAL_MOST {
+                std::mem::take(&mut pending)
+            } else {
+                let rest = pending.split_off(ended);
+                std::mem::replace(&mut pending, rest)
+            };
+            if !pending.is_empty() {
+                partial.insert(id, pending);
+            }
+            drop(partial);
+            let text = plain(&String::from_utf8_lossy(&whole));
             text.lines()
                 .flat_map(|line| {
                     patterns
@@ -328,6 +361,28 @@ mod tests {
     fn plain_text_has_no_escapes() {
         assert_eq!(plain("\x1b[1;31merror\x1b[0m: no"), "error: no");
         assert_eq!(plain("\x1b]0;title\x07ok\r\n"), "ok\n");
+    }
+
+    #[test]
+    fn a_watched_line_cut_between_reads_is_told_once_it_ends() {
+        let shell = Shell::default();
+        shell.watch("build ok".to_owned());
+        shell.watch("é".to_owned());
+        shell.scan(1, "sh", b"build");
+        shell.scan(2, "sh", b"other pane\n");
+        assert_eq!(shell.take_events(), Vec::new());
+        shell.scan(1, "sh", b" ok\n");
+        shell.scan(1, "sh", &[b'x', 0xc3]);
+        shell.scan(1, "sh", &[0xa9, b'\n']);
+        let lines: Vec<String> = shell
+            .take_events()
+            .into_iter()
+            .filter_map(|event| match event {
+                TermEvent::Output { line, .. } => Some(line),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(lines, ["build ok", "xé"]);
     }
 
     #[test]

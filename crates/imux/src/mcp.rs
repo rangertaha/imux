@@ -178,6 +178,7 @@ fn agent_tools(session: &Value) -> Vec<Value> {
                 "prompt": { "type": "string", "description": "What the agent is to do" },
                 "cli": { "type": "string", "description": "claude (default), codex, aider, gemini" },
                 "command": { "type": "array", "items": { "type": "string" }, "description": "Another agent program; {prompt} is replaced" },
+                "waiting": { "type": "array", "items": { "type": "string" }, "description": "With command: text on its last lines when it waits for an answer" },
                 "args": { "type": "array", "items": { "type": "string" }, "description": "More arguments for the CLI (a model, --max-turns)" },
                 "cwd": { "type": "string", "description": "The repository or folder it works in" },
                 "node": { "type": "string", "description": "A fleet node to run it on, over ssh (fleet.toml); here when left out" },
@@ -387,11 +388,7 @@ fn agent_call(dir: &Path, name: &str, args: &Value) -> Result<String, String> {
 fn pane_call(dir: &Path, name: &str, args: &Value) -> Result<String, String> {
     let text = |key: &str| args.get(key).and_then(Value::as_str);
     let number = |key: &str| args.get(key).and_then(Value::as_u64);
-    let pane = || {
-        number("pane")
-            .map(|n| u32::try_from(n).map_err(|_| format!("no pane {n}")))
-            .transpose()
-    };
+    let pane = || crate::host::pane_number(args.get("pane"));
     let shown = |value: Value| serde_json::to_string_pretty(&value).unwrap_or_default();
     match name {
         "list_panes" => Ok(shown(control(dir, args, Control::Panes)?)),
@@ -571,6 +568,11 @@ fn wait(dir: &Path, args: &Value, pane: Option<u32>) -> Result<String, String> {
         .and_then(Value::as_u64)
         .map_or(0, saturate);
     let wanted = args.get("text").and_then(Value::as_str);
+    if wanted == Some("") {
+        return Err(
+            "\"text\" to wait for is empty: leave it out to wait for a quiet screen".to_owned(),
+        );
+    }
     let fresh = args.get("fresh").and_then(Value::as_bool).unwrap_or(false);
     let socket = socket(dir, args)?;
     let since = Instant::now();

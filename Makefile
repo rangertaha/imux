@@ -16,7 +16,7 @@ PROGRAMS := imux imux-dag imux-agents imux-fleet imux-store imux-search imux-mes
 
 .DEFAULT_GOAL := help
 .PHONY: help casts shots build release systemd example examples-list run attach ls test test-imux clippy fmt fmt-check bench \
-        check doc deny install uninstall examples clean dist
+        check doc deny install uninstall examples clean dist cluster cluster-test cluster-down
 
 ##@ General
 
@@ -95,6 +95,19 @@ shots: ## Take the docs' screenshots again, docs/img/*.svg (needs tmux)
 perf-gate: ## Performance gates CI runs: idle CPU, a flood, draw and key-to-frame times, memory
 	$(CARGO) build --release -p imux
 	python3 bench/gate.py $(abspath $(BIN))
+
+##@ Cluster
+
+NODES ?= 3
+
+cluster: ## A cluster of NODES containers (default 3), each an imux mesh node joined over QUIC to session `cluster` here
+	examples/cluster/cluster.sh up $(NODES)
+
+cluster-test: ## Channels both ways and commands across the running cluster
+	examples/cluster/cluster.sh test
+
+cluster-down: ## Stop the cluster and its host session
+	examples/cluster/cluster.sh down
 
 ##@ Install
 

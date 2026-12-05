@@ -302,7 +302,23 @@ enum Command {
         /// Stop after this many messages
         #[arg(short = 'n', long)]
         count: Option<usize>,
+        /// Say `ready` on stderr once subscribed: what is published after
+        /// it is heard
+        #[arg(long)]
+        ready: bool,
         /// The topics
+        #[arg(required = true)]
+        topics: Vec<String>,
+    },
+    /// A channel both ways, as JSON lines: what is published under the
+    /// topics comes out (`{"topic": …, "data": …}`), and each such line
+    /// read in is published (its topic one of the channel's); what it
+    /// publishes itself does not come back
+    Channel {
+        /// The session [default: this one, else 0]
+        #[arg(short = 't', long = "target")]
+        name: Option<String>,
+        /// The topics (`crew.*`)
         #[arg(required = true)]
         topics: Vec<String>,
     },
@@ -1061,6 +1077,7 @@ fn messages(dir: &Path, command: Command) -> Result<(), String> {
             json,
             topic,
             count,
+            ready,
             topics,
         } => {
             let socket = paths::socket(dir, &target(name)?);
@@ -1071,7 +1088,7 @@ fn messages(dir: &Path, command: Command) -> Result<(), String> {
             } else {
                 client::Printed::Data
             };
-            client::subscribe(&socket, &topics, how, count)
+            client::subscribe(&socket, &topics, how, count, ready)
         }
         _ => Ok(()),
     }
@@ -1144,6 +1161,10 @@ fn remote(dir: &Path, command: Command) -> Result<(), String> {
             Ok(())
         }
         command @ (Command::Publish { .. } | Command::Subscribe { .. }) => messages(dir, command),
+        Command::Channel { name, topics } => {
+            let socket = paths::socket(dir, &target(name)?);
+            client::channel(&socket, &topics)
+        }
         Command::Service { name, service } => {
             let socket = paths::socket(dir, &target(name)?);
             client::service(&socket, &service)
@@ -1232,6 +1253,7 @@ fn run(cli: Cli) -> Result<(), String> {
             | Command::Service { .. }
             | Command::Publish { .. }
             | Command::Subscribe { .. }
+            | Command::Channel { .. }
             | Command::Streams { .. }
             | Command::Pane { .. }
             | Command::Reload { .. }),
