@@ -218,7 +218,12 @@ It is made to help someone who knows none of the keys:
   - **Panes:** focus, move, layouts (tabbed, stacked, cards, carousel),
     find, bring, hide.
   - **Workspaces:** each one, new, rename, close, save and load layouts.
-  - **Modes:** every mode and the key into it (as now).
+  - **Modes:** every mode and the key into it; a sub-mode under the
+    mode it is entered from (`COMMAND › RESIZE`).
+  - **Keys:** every key there is, made from the config: COMMAND's by
+    task (Focus, Move, Workspaces, Layout, Panes, Modes, Tools,
+    Session) with its sub-modes MOVE, RESIZE, TREE and the leader
+    inside it, TERM's `$mod` keys, and the pane's own modes (SCROLL).
   - **Session:** detach, sessions, kill.
   - **Help:** "Learn: a five-minute tour" (`:tour`), "Keys and
     commands" (every key, by tab), "Search commands" (the picker),

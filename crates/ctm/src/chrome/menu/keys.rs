@@ -28,28 +28,43 @@ const TASKS: [&str; 8] = [
     "Session",
 ];
 
-/// KEYS: a submenu a mode, the leader, and the pane's own modes.
+/// KEYS: COMMAND's keys, its sub-modes (the modes it enters: MOVE,
+/// RESIZE, TREE) and the leader (its Space) inside it; TERM's `$mod`
+/// keys; any other mode; the pane's own modes.
 pub(super) fn items<A: App>(manager: &Manager<A>) -> Vec<Item> {
     let config = manager.config();
     let mut out = Vec::new();
-    let mut names: Vec<&String> = config
-        .modes
-        .keys()
-        // A container's own keys (`layout:tabbed`) are no mode.
-        .filter(|name| !name.contains(':'))
-        .collect();
-    let first = [COMMAND_MODE, DEFAULT_MODE, "move", "resize", "tree"];
-    names.sort_by_key(|name| {
-        (
-            first
-                .iter()
-                .position(|it| it == name)
-                .unwrap_or(first.len()),
-            (*name).clone(),
-        )
-    });
-    for name in names {
-        let bound = mode_items(manager, name);
+    for name in modes_in_order(config) {
+        if parent_of(config, name).is_some() {
+            continue;
+        }
+        let mut bound = mode_items(manager, name);
+        // Its sub-modes, each with the key into it, and the leader under
+        // COMMAND, whose Space it is.
+        for sub in modes_in_order(config) {
+            if parent_of(config, sub).as_deref() == Some(name.as_str()) {
+                let inside = mode_items(manager, sub);
+                let key = keys_into(manager, name, sub);
+                let label = format!("{} mode", sub.to_uppercase());
+                let mut entered = vec![Item::new(
+                    &format!("Enter {}", sub.to_uppercase()),
+                    key,
+                    Does::Run(Command::Mode(sub.clone())),
+                )];
+                entered.extend(inside);
+                bound.push(Item::new(&label, String::new(), Does::Open(entered)));
+            }
+        }
+        if name == COMMAND_MODE {
+            let leader = leader_items(&config.leader, "Space");
+            if !leader.is_empty() {
+                bound.push(Item::new(
+                    "Leader (Space)",
+                    String::new(),
+                    Does::Open(leader),
+                ));
+            }
+        }
         if bound.is_empty() {
             continue;
         }
@@ -59,14 +74,6 @@ pub(super) fn items<A: App>(manager: &Manager<A>) -> Vec<Item> {
             name.to_uppercase()
         };
         out.push(Item::new(&title, String::new(), Does::Open(bound)));
-    }
-    let leader = leader_items(&config.leader, "Space");
-    if !leader.is_empty() {
-        out.push(Item::new(
-            "LEADER (Space)",
-            String::new(),
-            Does::Open(leader),
-        ));
     }
     if let Some((title, current, keymaps)) = manager.focused_keymaps() {
         for mode in &keymaps.modes {
@@ -97,6 +104,72 @@ pub(super) fn items<A: App>(manager: &Manager<A>) -> Vec<Item> {
         }
     }
     out
+}
+
+/// The binding modes, COMMAND, TERM's, MOVE, RESIZE and TREE first,
+/// then the rest by name; a container's own keys (`layout:tabbed`) are
+/// no mode.
+pub(super) fn modes_in_order(config: &crate::config::Config) -> Vec<&String> {
+    let first = [COMMAND_MODE, DEFAULT_MODE, "move", "resize", "tree"];
+    let mut names: Vec<&String> = config
+        .modes
+        .keys()
+        .filter(|name| !name.contains(':'))
+        .collect();
+    names.sort_by_key(|name| {
+        (
+            first
+                .iter()
+                .position(|it| it == name)
+                .unwrap_or(first.len()),
+            (*name).clone(),
+        )
+    });
+    names
+}
+
+/// The mode mode `name` is a sub-mode of: the first, TERM's aside,
+/// with a key that enters it (RESIZE is COMMAND's `r`). None: a mode of
+/// its own (COMMAND, which TERM enters).
+pub(super) fn parent_of(config: &crate::config::Config, name: &str) -> Option<String> {
+    if name == DEFAULT_MODE {
+        return None;
+    }
+    modes_in_order(config)
+        .into_iter()
+        .filter(|parent| *parent != DEFAULT_MODE && parent.as_str() != name)
+        .find(|parent| {
+            config
+                .modes
+                .get(parent.as_str())
+                .into_iter()
+                .flatten()
+                .any(|(_, command)| enters(command, name))
+        })
+        .cloned()
+}
+
+/// Whether `command` enters mode `name`, alone or in a chain.
+fn enters(command: &Command, name: &str) -> bool {
+    match command {
+        Command::Mode(mode) => mode == name,
+        Command::Chain(commands) => commands.iter().any(|command| enters(command, name)),
+        _ => false,
+    }
+}
+
+/// The keys of mode `parent` into mode `sub`, together.
+fn keys_into<A: App>(manager: &Manager<A>, parent: &str, sub: &str) -> String {
+    manager
+        .config()
+        .modes
+        .get(parent)
+        .into_iter()
+        .flatten()
+        .filter(|(_, command)| enters(command, sub))
+        .map(|(chord, _)| manager.show_chord(*chord))
+        .collect::<Vec<_>>()
+        .join(", ")
 }
 
 /// Mode `name`'s keys, one item a command (its keys together), by task

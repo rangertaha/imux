@@ -324,7 +324,7 @@ fn the_bar_s_menu_lists_the_binding_modes_and_enters_one() {
     ] {
         let line = shown
             .lines()
-            .find(|line| line.contains(&format!("  {mode} ")))
+            .find(|line| line.contains(&format!(" {mode} ")))
             .unwrap_or_else(|| panic!("{mode}: {shown}"));
         assert!(line.contains(key), "{mode} {key}: {shown}");
     }
@@ -341,7 +341,7 @@ fn the_bar_s_menu_lists_the_binding_modes_and_enters_one() {
     let (x, y) = find(&shown, "MODES");
     click(&mut m, x + 1, y);
     let shown = crate::support::screen(&mut m, 80, 24);
-    assert!(shown.contains("● RESIZE"), "{shown}");
+    assert!(shown.contains("● COMMAND › RESIZE"), "{shown}");
 }
 
 #[test]
@@ -487,21 +487,24 @@ fn the_menu_s_keys_list_every_key_by_mode_and_task() {
         .find(|line| line.contains("Focus left"))
         .unwrap_or_else(|| panic!("focus left: {shown}"));
     assert!(line.contains("j, Left"), "{shown}");
-    // Every mode is there, and the leader's and the pane's own.
+    // The modes of their own on KEYS; MOVE, RESIZE and TREE, entered
+    // from COMMAND, inside it, and the leader, COMMAND's Space.
     click(&mut m, 1, 0);
     click(&mut m, 1, 0);
     shown = crate::support::screen(&mut m, 100, 40);
     let (x, y) = find(&shown, "KEYS");
     click(&mut m, x + 1, y);
     shown = crate::support::screen(&mut m, 100, 40);
-    for mode in [
-        "COMMAND",
-        "TERM (Alt)",
-        "MOVE",
-        "RESIZE",
-        "TREE",
-        "LEADER (Space)",
-    ] {
-        assert!(shown.contains(mode), "{mode}: {shown}");
+    assert!(shown.contains("COMMAND"), "{shown}");
+    assert!(shown.contains("TERM (Alt)"), "{shown}");
+    assert!(
+        !shown.contains("RESIZE"),
+        "a sub-mode is COMMAND's: {shown}"
+    );
+    let (x, y) = find(&shown, "COMMAND");
+    click(&mut m, x + 1, y);
+    shown = crate::support::screen(&mut m, 100, 40);
+    for sub in ["MOVE mode", "RESIZE mode", "TREE mode", "Leader (Space)"] {
+        assert!(shown.contains(sub), "{sub}: {shown}");
     }
 }

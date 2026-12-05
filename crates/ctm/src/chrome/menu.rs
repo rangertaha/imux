@@ -198,12 +198,17 @@ impl Menu {
                 modes.push(item);
             }
         }
-        for name in manager.config().modes.keys() {
-            // A container's own keys (`layout:tabbed`) are no mode to enter.
-            if name == crate::config::DEFAULT_MODE || name.contains(':') {
+        // COMMAND, then its sub-modes, then any other: a container's own
+        // keys (`layout:tabbed`) are no mode to enter.
+        for name in keys::modes_in_order(manager.config()) {
+            if name == crate::config::DEFAULT_MODE {
                 continue;
             }
-            let word = name.to_uppercase();
+            // A sub-mode under the mode it is entered from: COMMAND › RESIZE.
+            let word = match keys::parent_of(manager.config(), name) {
+                Some(parent) => format!("{} › {}", parent.to_uppercase(), name.to_uppercase()),
+                None => name.to_uppercase(),
+            };
             modes.push(if name == on {
                 Item::new(&format!("● {word}"), String::new(), Does::Here)
             } else {
