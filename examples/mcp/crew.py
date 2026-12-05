@@ -117,7 +117,7 @@ def run_crew(mcp, session, tasks, cwd, timeout):
     panes = {}
     for name, command in tasks:
         # A worker's line: its task, then what it says on the crew's topic.
-        line = (f"{command}; code=$?; imux pub crew.done \"{name} exit $code\"; "
+        line = (f"{command}; code=$?; imux pub crew.done {shlex.quote(name + ' exit ')}\"$code\"; "
                 "echo; echo \"[$code] done\"; exec sh")
         opened = mcp.call("open_pane", session=session, command=["sh", "-c", line], cwd=cwd)
         panes[name] = int(re.search(r"\d+", opened).group())
@@ -177,14 +177,19 @@ def run_agents(mcp, session, agents, cwd, timeout, cli=None, command=None, waiti
         now = states()
         for name in names:
             agent = now.get(name, {})
-            if agent.get("state") == "waiting" and name not in answered:
+            if agent.get("state") != "waiting":
+                answered.discard(name)  # it went on: its next question is new
+            elif name not in answered:
                 # A real lead would decide from what it asks; this one says yes.
                 mcp.call("answer_agent", session=session, agent=name, text="1")
                 answered.add(name)
                 say(f"{name} asked {agent.get('because')!r}: answered 1")
         if all(now.get(name, {}).get("state") in ("done", "failed") for name in names):
             break
-        mcp.call("wait_for", session=session, timeout_ms=1000)
+        try:
+            mcp.call("wait_for", session=session, timeout_ms=1000)
+        except RuntimeError:
+            pass  # a screen that never settles (a spinner): look again
     else:
         say("timed out waiting for the agents")
     failed = []

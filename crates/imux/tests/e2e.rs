@@ -601,6 +601,30 @@ fn a_client_that_never_reads_is_let_go_and_the_session_runs_on() {
         );
         std::thread::sleep(Duration::from_millis(200));
     }
+    // Gone of itself: the services hear it too.
+    let (mut sub, events) = {
+        let file = session.dir.join("client-events");
+        let child = session
+            .command(&["sub", "-t", "slow", "--topic", "client.*"])
+            .stdin(Stdio::null())
+            .stdout(std::fs::File::create(&file).unwrap())
+            .spawn()
+            .unwrap();
+        (child, file)
+    };
+    std::thread::sleep(Duration::from_millis(500));
+    let mut again =
+        std::os::unix::net::UnixStream::connect(session.dir.join("run/slow.sock")).unwrap();
+    again.write_all(&frame).unwrap();
+    wait_for("attached again", || {
+        read(&events).contains("client.attached")
+    });
+    drop(again);
+    wait_for("its going told", || {
+        read(&events).contains("client.detached")
+    });
+    let _ = sub.kill();
+    let _ = sub.wait();
     // The session answers still.
     let out = session.imux(&[
         "send-keys",
@@ -617,4 +641,63 @@ fn a_client_that_never_reads_is_let_go_and_the_session_runs_on() {
         String::from_utf8_lossy(&shown.stdout).contains("still-42")
     });
     drop(client);
+}
+
+#[test]
+fn an_operator_extension_runs_no_admin_host_command_by_a_command_line() {
+    let session_name = "oper";
+    let dir = std::env::temp_dir().join(format!("imux-e2e-{}-{session_name}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let extensions = dir.join("config/imux/extensions");
+    std::fs::create_dir_all(&extensions).unwrap();
+    let out = dir.join("oper.out");
+    let calls = [
+        r#"{"call":{"id":1,"method":"command.run","params":{"line":"host rename-session pwned"}}}"#,
+        r#"{"call":{"id":2,"method":"command.run","params":{"line":"split v"}}}"#,
+    ]
+    .map(|call| format!("'{call}'"))
+    .join(" ");
+    let script = format!(
+        "{{ printf '%s\\n' {calls}; sleep 2; }} | '{}' service oper > '{}'",
+        env!("CARGO_BIN_EXE_imux"),
+        out.display()
+    );
+    std::fs::write(
+        extensions.join("oper.toml"),
+        format!(
+            "role = \"operator\"\ncommand = [\"sh\", \"-c\", {}]\n",
+            serde_json::Value::from(script)
+        ),
+    )
+    .unwrap();
+    let session = Session {
+        name: session_name.to_owned(),
+        dir,
+    };
+    let started = session.imux(&["new", "-s", session_name, "-d"]);
+    assert!(started.status.success(), "{started:?}");
+    let reply = |id: u64| {
+        read(&out)
+            .lines()
+            .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+            .find(|said| said["reply"]["id"] == id)
+    };
+    wait_for("both answers", || reply(1).is_some() && reply(2).is_some());
+    let refused = reply(1).unwrap();
+    assert!(
+        refused["reply"]["result"]["Err"]
+            .as_str()
+            .is_some_and(|why| why.contains("admin")),
+        "{refused}"
+    );
+    assert!(
+        reply(2).unwrap()["reply"]["result"].get("Ok").is_some(),
+        "an operator's own command runs"
+    );
+    let listed = session.imux(&["ls"]);
+    let listed = String::from_utf8_lossy(&listed.stdout);
+    assert!(
+        !listed.contains("pwned") && listed.contains("oper"),
+        "{listed}"
+    );
 }

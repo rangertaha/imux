@@ -355,11 +355,11 @@ impl Menu {
                 finding.query.pop();
                 self.find();
             }
-            Key::Char(c) if !chord.ctrl && !chord.alt => {
+            Key::Char(c) if !chord.ctrl && !chord.alt && !chord.modifier => {
                 finding.query.push(c);
                 self.find();
             }
-            Key::Space if !chord.ctrl && !chord.alt => {
+            Key::Space if !chord.ctrl && !chord.alt && !chord.modifier => {
                 finding.query.push(' ');
                 self.find();
             }
@@ -866,7 +866,8 @@ impl<A: App> Overlay<A> for Menu {
             }
             Key::Down | Key::Char('j') => self.open[depth] = (on + 1) % count,
             Key::Up | Key::Char('k') => self.open[depth] = (on + count - 1) % count,
-            Key::Char(c) => {
+            // A plain letter: `$mod`+x and Ctrl+x are not its letter.
+            Key::Char(c) if !chord.ctrl && !chord.alt && !chord.modifier => {
                 let letters = Self::letters(self.level(depth));
                 if let Some(at) = letters
                     .iter()

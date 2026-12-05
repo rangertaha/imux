@@ -338,8 +338,6 @@ pub struct Kernel {
     topics: Vec<(ServiceId, String)>,
     /// Who provides each method.
     methods: BTreeMap<String, ServiceId>,
-    /// Calls brought to a provider, by the number given them there: the
-    /// caller and its own number.
     /// Calls routed to a provider, by the kernel's number for them: the
     /// caller, the caller's number, and the provider that must answer.
     waiting: HashMap<u64, (ServiceId, u64, ServiceId)>,
@@ -518,12 +516,15 @@ impl Kernel {
         self.host_methods = methods.into_iter().collect();
     }
 
-    /// Service `id`'s role; the host's is admin.
+    /// Service `id`'s role; the host's is admin, one gone a viewer's.
     #[must_use]
     pub fn role_of(&self, id: ServiceId) -> Role {
+        if id == HOST {
+            return Role::Admin;
+        }
         self.services
             .get(&id)
-            .map_or(Role::Admin, |known| known.role)
+            .map_or(Role::Viewer, |known| known.role)
     }
 
     /// Whether `role` may do `what` (a message's kind): refused with why.
@@ -702,6 +703,11 @@ impl Kernel {
     }
 
     fn route(&mut self, from: ServiceId, message: ToKernel) {
+        // What a service said before it went (a panic, its link lost)
+        // goes with it: no subscription or method of one gone is kept.
+        if from != HOST && !self.services.contains_key(&from) {
+            return;
+        }
         let role = self.role_of(from);
         let refused = self.refusal(role, &message);
         if let Err(message) = refused {
@@ -806,7 +812,10 @@ impl Kernel {
     /// Service `from` calls `method`: to its provider, or to the host.
     fn route_call(&mut self, from: ServiceId, role: Role, id: u64, method: String, params: Value) {
         match self.methods.get(&method) {
-            Some(&provider) if provider != from => {
+            Some(&provider) if provider == from && from != HOST => {
+                self.reply_to(from, id, Err(format!("{method} is this service's own")));
+            }
+            Some(&provider) if provider != from && self.services.contains_key(&provider) => {
                 self.next_call = self.next_call.wrapping_add(1);
                 let call = self.next_call;
                 self.waiting.insert(call, (from, id, provider));
@@ -843,8 +852,6 @@ impl Kernel {
         }
     }
 
-    /// Sends `message` to service `id`: a local one's answer queued, a
-    /// remote one gone removed.
     /// Delivers `event`, shared: a remote service's link is lent it, a
     /// local one, which takes its messages whole, a copy.
     fn deliver_shared(&mut self, id: ServiceId, event: &Arc<FromKernel>) {
@@ -860,6 +867,8 @@ impl Kernel {
         self.deliver(id, FromKernel::clone(event));
     }
 
+    /// Sends `message` to service `id`: a local one's answer queued, a
+    /// remote one gone removed.
     fn deliver(&mut self, id: ServiceId, message: FromKernel) {
         let Some(known) = self.services.get_mut(&id) else {
             return;
@@ -1362,5 +1371,51 @@ mod tests {
             .unwrap_or_default();
         assert_eq!(events.len(), 2, "both hear it");
         assert!(Arc::ptr_eq(&events[0], &events[1]), "one event, shared");
+    }
+
+    /// A service that, told of a pane, asks for what it should not get,
+    /// then more, and panics at the refusal.
+    struct AsksWrong;
+
+    impl Service for AsksWrong {
+        fn name(&self) -> &str {
+            "asks-wrong"
+        }
+
+        fn start(&mut self) -> Vec<ToKernel> {
+            vec![ToKernel::Subscribe {
+                topics: vec!["pane.*".to_owned()],
+            }]
+        }
+
+        fn receive(&mut self, message: FromKernel) -> Vec<ToKernel> {
+            match message {
+                FromKernel::Refused { .. } => panic!("refused"),
+                FromKernel::Event { .. } => vec![
+                    ToKernel::Subscribe {
+                        topics: vec!["bad*".to_owned()],
+                    },
+                    ToKernel::Subscribe {
+                        topics: vec!["leak.*".to_owned()],
+                    },
+                    ToKernel::Provide {
+                        methods: vec!["ghost".to_owned()],
+                    },
+                ],
+                _ => Vec::new(),
+            }
+        }
+    }
+
+    #[test]
+    fn what_a_service_said_before_it_failed_goes_with_it() {
+        let mut kernel = Kernel::new("s");
+        kernel.add_local(Box::new(|| Box::new(AsksWrong)));
+        kernel.publish("pane.opened", serde_json::json!({}));
+        assert!(!kernel.heard("leak.x"), "no subscription of one gone");
+        assert!(
+            !kernel.call(1, "ghost", Value::Null),
+            "no method of one gone"
+        );
     }
 }

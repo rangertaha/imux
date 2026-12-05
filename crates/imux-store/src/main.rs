@@ -82,6 +82,10 @@ fn default_db() -> PathBuf {
 /// `text` with an escape sequence it ends inside of cut off: what is
 /// whole now, and the start of the sequence, to go before what comes
 /// next (a read may end in the middle of one).
+/// What follows ESC in a sequence of three characters (`ESC ( B`, a
+/// character set; `ESC # 8`), not two.
+const CHARSET: [char; 8] = ['(', ')', '*', '+', '-', '.', '/', '#'];
+
 fn split_unfinished(text: &str) -> (&str, &str) {
     let Some(at) = text.rfind('\x1b') else {
         return (text, "");
@@ -91,6 +95,8 @@ fn split_unfinished(text: &str) -> (&str, &str) {
         None => false,
         Some('[') => after[1..].chars().any(|c| ('@'..='~').contains(&c)),
         Some(']') => after.contains('\x07') || after.contains("\x1b\\"),
+        // A character set's (`ESC ( B`): one character more.
+        Some(c) if CHARSET.contains(&c) => after.chars().nth(1).is_some(),
         Some(_) => true,
     };
     // Past a screenful, it was never going to finish: let it go.
@@ -104,12 +110,24 @@ fn split_unfinished(text: &str) -> (&str, &str) {
 /// The longest whole UTF-8 of `bytes`, taken out of it; a character cut
 /// at its end stays, for the next read to finish.
 fn take_utf8(bytes: &mut Vec<u8>) -> String {
-    // Cut in a character at its end: up to it. Whole, or not UTF-8 at
-    // all (not just cut): as it is, lossily.
-    let whole = match std::str::from_utf8(bytes) {
-        Err(err) if err.error_len().is_none() => err.valid_up_to(),
-        _ => bytes.len(),
-    };
+    // Past each byte that is not UTF-8 (kept, lossily), to a character
+    // cut at the end: up to it.
+    let mut whole = 0;
+    loop {
+        match std::str::from_utf8(&bytes[whole..]) {
+            Ok(_) => {
+                whole = bytes.len();
+                break;
+            }
+            Err(err) => {
+                whole += err.valid_up_to();
+                let Some(bad) = err.error_len() else {
+                    break;
+                };
+                whole += bad;
+            }
+        }
+    }
     let rest = bytes.split_off(whole);
     let text = String::from_utf8_lossy(bytes).into_owned();
     *bytes = rest;
@@ -138,6 +156,10 @@ fn plain(text: &str) -> String {
                             break;
                         }
                     }
+                }
+                // A character set's: its one character more.
+                Some(c) if CHARSET.contains(&c) => {
+                    chars.next();
                 }
                 _ => {}
             },
@@ -740,5 +762,23 @@ mod tests {
             matching_lines(chunk, "cargo error", &["cargo", "error"]),
             ["error: cargo failed", "cargo build", "error[E0308]"]
         );
+    }
+
+    #[test]
+    fn a_character_set_sequence_leaves_nothing_behind() {
+        assert_eq!(plain("\x1b(B\x1b[mhello\n"), "hello\n");
+        assert_eq!(plain("\x1b#8x"), "x");
+        assert_eq!(split_unfinished("ok\x1b("), ("ok", "\x1b("));
+        assert_eq!(split_unfinished("ok\x1b(B"), ("ok\x1b(B", ""));
+    }
+
+    #[test]
+    fn a_bad_byte_does_not_lose_a_character_cut_at_the_end() {
+        let mut bytes = vec![0xff, b'a', 0xc3];
+        assert_eq!(take_utf8(&mut bytes), "\u{FFFD}a");
+        assert_eq!(bytes, vec![0xc3], "the cut character kept");
+        bytes.push(0xa9);
+        assert_eq!(take_utf8(&mut bytes), "é");
+        assert_eq!(bytes, Vec::<u8>::new());
     }
 }

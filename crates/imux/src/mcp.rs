@@ -388,11 +388,7 @@ fn agent_call(dir: &Path, name: &str, args: &Value) -> Result<String, String> {
 fn pane_call(dir: &Path, name: &str, args: &Value) -> Result<String, String> {
     let text = |key: &str| args.get(key).and_then(Value::as_str);
     let number = |key: &str| args.get(key).and_then(Value::as_u64);
-    let pane = || {
-        number("pane")
-            .map(|n| u32::try_from(n).map_err(|_| format!("no pane {n}")))
-            .transpose()
-    };
+    let pane = || crate::host::pane_number(args.get("pane"));
     let shown = |value: Value| serde_json::to_string_pretty(&value).unwrap_or_default();
     match name {
         "list_panes" => Ok(shown(control(dir, args, Control::Panes)?)),
@@ -572,6 +568,11 @@ fn wait(dir: &Path, args: &Value, pane: Option<u32>) -> Result<String, String> {
         .and_then(Value::as_u64)
         .map_or(0, saturate);
     let wanted = args.get("text").and_then(Value::as_str);
+    if wanted == Some("") {
+        return Err(
+            "\"text\" to wait for is empty: leave it out to wait for a quiet screen".to_owned(),
+        );
+    }
     let fresh = args.get("fresh").and_then(Value::as_bool).unwrap_or(false);
     let socket = socket(dir, args)?;
     let since = Instant::now();

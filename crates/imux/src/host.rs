@@ -97,10 +97,24 @@ impl Seen {
     }
 }
 
+/// A pane's number given as `value`: none when it is not given (the
+/// focused pane, mostly); an error, not the focused pane, when it is not
+/// a pane's number (`"2"`, `-1`, `2.5`).
+pub(crate) fn pane_number(value: Option<&Value>) -> Result<Option<u32>, String> {
+    match value {
+        None | Some(Value::Null) => Ok(None),
+        Some(given) => given
+            .as_u64()
+            .and_then(|n| u32::try_from(n).ok())
+            .map(Some)
+            .ok_or_else(|| format!("a pane is a number, not {given}")),
+    }
+}
+
 /// The host's method `method` as the control request it comes to, with
 /// `params`: none for a method the host does not have.
 pub(crate) fn control_of(method: &str, params: &Value) -> Result<Control, String> {
-    let pane = || params["pane"].as_u64().and_then(|n| u32::try_from(n).ok());
+    let pane = || pane_number(params.get("pane"));
     let text = |key: &str| params[key].as_str().map(str::to_owned);
     let words = |key: &str| -> Vec<String> {
         params[key]
@@ -115,22 +129,22 @@ pub(crate) fn control_of(method: &str, params: &Value) -> Result<Control, String
     };
     let needs =
         |what: Option<String>, key: &str| what.ok_or_else(|| format!("{method} needs \"{key}\""));
-    let needs_pane = || pane().ok_or_else(|| format!("{method} needs \"pane\""));
+    let needs_pane = || pane()?.ok_or_else(|| format!("{method} needs \"pane\""));
     Ok(match method {
         "pane.list" => Control::Panes,
         "pane.read" => Control::Read {
-            pane: pane(),
+            pane: pane()?,
             scrollback: params["scrollback"]
                 .as_u64()
                 .and_then(|n| usize::try_from(n).ok())
                 .unwrap_or(0),
         },
         "pane.type" => Control::Type {
-            pane: pane(),
+            pane: pane()?,
             text: needs(text("text"), "text")?,
         },
         "pane.keys" => Control::Keys {
-            pane: pane(),
+            pane: pane()?,
             keys: words("keys"),
         },
         "pane.open" => Control::Open {
@@ -147,9 +161,7 @@ pub(crate) fn control_of(method: &str, params: &Value) -> Result<Control, String
                 })
                 .unwrap_or_default(),
             hold: params["hold"].as_bool().unwrap_or(false),
-            beside: params["beside"]
-                .as_u64()
-                .and_then(|n| u32::try_from(n).ok()),
+            beside: pane_number(params.get("beside"))?,
             name: text("name"),
             split: params["split"].as_bool().unwrap_or(false),
             gate: params["gate"].as_bool().unwrap_or(false),
@@ -168,10 +180,10 @@ pub(crate) fn control_of(method: &str, params: &Value) -> Result<Control, String
             pane: needs_pane()?,
         },
         "pane.run" => Control::Pane {
-            pane: pane(),
+            pane: pane()?,
             line: needs(text("line"), "line")?,
         },
-        "pane.streams" => Control::Streams { pane: pane() },
+        "pane.streams" => Control::Streams { pane: pane()? },
         "command.run" => Control::Command(needs(text("line"), "line")?),
         "session.rename" => Control::Rename(needs(text("name"), "name")?),
         "session.reload" => Control::Reload,
@@ -189,6 +201,17 @@ pub(crate) fn control_of(method: &str, params: &Value) -> Result<Control, String
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_pane_not_a_number_is_an_error_not_the_focused_one() {
+        assert_eq!(pane_number(None), Ok(None));
+        assert_eq!(pane_number(Some(&Value::Null)), Ok(None));
+        assert_eq!(pane_number(Some(&json!(3))), Ok(Some(3)));
+        for wrong in [json!("99"), json!(-1), json!(2.5), json!(u64::MAX)] {
+            assert!(pane_number(Some(&wrong)).is_err(), "{wrong}");
+        }
+        assert!(control_of("pane.type", &json!({"pane": "99", "text": "x"})).is_err());
+    }
     use imux_kernel::{Service, ToKernel};
     use std::sync::{Arc, Mutex};
 

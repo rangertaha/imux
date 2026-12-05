@@ -457,6 +457,13 @@ fn the_menu_is_searched_with_a_slash_and_enter_runs_the_one_found() {
     crate::support::type_in(&mut m, "/zzzz");
     let shown = crate::support::screen(&mut m, 100, 30);
     assert!(shown.contains("nothing found"), "{shown}");
+    // A $mod key is not a letter of the search.
+    press(&mut m, "$mod+x");
+    let shown = crate::support::screen(&mut m, 100, 30);
+    assert!(
+        shown.contains("/ zzzz ") && !shown.contains("/ zzzzx"),
+        "{shown}"
+    );
     press(&mut m, "Escape");
     assert!(m.overlay_open(), "back at the menu");
 }

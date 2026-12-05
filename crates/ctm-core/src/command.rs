@@ -350,11 +350,16 @@ impl FromStr for Command {
                 .map_or_else(Vec::new, |one| one.split_whitespace().collect());
             return parse(&words).ok_or_else(|| CommandError(text.trim().to_owned()));
         }
-        parts
-            .iter()
-            .map(|part| part.parse())
-            .collect::<Result<Vec<_>, _>>()
-            .map(Command::Chain)
+        // A part that is a chain itself (`vs`: split, then open) is laid
+        // in this one, as its text reads back.
+        let mut commands = Vec::new();
+        for part in &parts {
+            match part.parse()? {
+                Command::Chain(inner) => commands.extend(inner),
+                command => commands.push(command),
+            }
+        }
+        Ok(Command::Chain(commands))
     }
 }
 
@@ -635,6 +640,8 @@ impl fmt::Display for Command {
             Self::ResizeEven => f.write_str("resize even"),
             Self::FloatingToggle => f.write_str("floating toggle"),
             Self::FullscreenToggle => f.write_str("fullscreen toggle"),
+            // In quotes where a `;` would cut it from what follows.
+            Self::Mode(name) if name.contains(';') => write!(f, "mode \"{name}\""),
             Self::Mode(name) => write!(f, "mode {name}"),
             Self::Open(None) => f.write_str("open"),
             Self::Open(Some(component)) => write!(f, "open {component}"),
@@ -671,7 +678,16 @@ impl fmt::Display for Command {
                     write!(f, " {span}")?;
                 }
                 if let Some(exec) = exec {
-                    write!(f, " {exec}")?;
+                    // In quotes where it would not read back as the line
+                    // it is: cut at a `;`, taken for a span or for cancel.
+                    let bare = !exec.contains(';')
+                        && !exec.starts_with(['+', '-'])
+                        && !matches!(exec.as_str(), "cancel" | "stop");
+                    if bare {
+                        write!(f, " {exec}")?;
+                    } else {
+                        write!(f, " \"{exec}\"")?;
+                    }
                 }
                 Ok(())
             }
@@ -794,6 +810,26 @@ mod tests {
             .to_string(),
             "timer -1h30m30s ./a.sh"
         );
+    }
+
+    #[test]
+    fn a_command_written_out_reads_back_as_itself() {
+        for text in [
+            "timer -5m \"make; make test\"",
+            "timer \"cancel\"",
+            "timer \"+5m\"",
+            "mode \"a;b\"",
+            "vs; label code",
+            "sp; vs",
+        ] {
+            let command: Command = text.parse().unwrap_or(Command::Nop);
+            assert_ne!(command, Command::Nop, "{text}");
+            assert_eq!(
+                command.to_string().parse::<Command>().as_ref(),
+                Ok(&command),
+                "{text} written {command}"
+            );
+        }
     }
 
     /// One of every command, by its canonical text.

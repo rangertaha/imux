@@ -66,10 +66,16 @@ impl<A: App> Manager<A> {
         let Some(step) = self.tour() else {
             return;
         };
-        if STEPS
-            .get(step)
-            .is_none_or(|(_, _, action)| command.action() != *action)
-        {
+        // A step is done by its kind of command (any focus, any
+        // workspace), but a mode only by that mode: RESIZE is not COMMAND.
+        let done = STEPS.get(step).is_some_and(|(_, text, action)| {
+            command.action() == *action
+                && (!matches!(command, Command::Mode(_))
+                    || text
+                        .parse::<Command>()
+                        .is_ok_and(|wanted| wanted == *command))
+        });
+        if !done {
             return;
         }
         if step + 1 < STEPS.len() {
@@ -80,7 +86,8 @@ impl<A: App> Manager<A> {
                 .key_of(&Command::Help)
                 .unwrap_or_else(|| ":help".to_owned());
             self.message = Some(format!(
-                "tour done: {help} lists every key, IMUX on the bar is the menu"
+                "tour done: {help} lists every key, {} on the bar is the menu",
+                self.menu_name()
             ));
         }
     }

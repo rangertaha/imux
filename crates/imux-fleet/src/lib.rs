@@ -445,7 +445,7 @@ impl Fleet {
             .collect::<Vec<_>>()
             .join(" ");
         if let Some(cwd) = cwd {
-            line = format!("cd {} && {line}", quote(cwd));
+            line = format!("cd {} && {line}", quote_dir(cwd));
         }
         self.reach(name, Some(&line), true)
     }
@@ -555,6 +555,16 @@ pub fn load_default() -> Result<Fleet, String> {
     load(default_path().as_deref()).map(|(fleet, _)| fleet)
 }
 
+/// `dir` quoted for a remote shell's `cd`, its leading `~` (the remote
+/// user's home) left for that shell to expand.
+fn quote_dir(dir: &str) -> String {
+    match dir.strip_prefix('~') {
+        Some("") => "~".to_owned(),
+        Some(rest) if rest.starts_with('/') => format!("~/{}", quote(&rest[1..])),
+        _ => quote(dir),
+    }
+}
+
 /// Quotes `word` for a POSIX shell: as it is when it needs nothing.
 #[must_use]
 pub fn quote(word: &str) -> String {
@@ -571,6 +581,15 @@ pub fn quote(word: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_remote_folder_under_home_is_left_for_its_shell_to_expand() {
+        assert_eq!(quote_dir("~/src/app"), "~/src/app");
+        assert_eq!(quote_dir("~/my app"), "~/'my app'");
+        assert_eq!(quote_dir("~"), "~");
+        assert_eq!(quote_dir("~other/x"), "'~other/x'");
+        assert_eq!(quote_dir("/srv/x y"), "'/srv/x y'");
+    }
 
     const FLEET: &str = r#"
         [node.web1]

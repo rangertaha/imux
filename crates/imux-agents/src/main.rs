@@ -61,6 +61,28 @@ struct Agents {
     next: u32,
 }
 
+/// Why an agent stopped by its time budget failed.
+const OVER_BUDGET: &str = "over its time budget";
+
+/// Whether `name` does for an agent: a folder's name and a branch's.
+fn check_name(name: &str) -> Result<(), String> {
+    let fine = !name.is_empty()
+        && name.len() <= 64
+        && !name.starts_with(['.', '-'])
+        && !name.contains("..")
+        && !name.to_ascii_lowercase().ends_with(".lock")
+        && name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || "-_.".contains(c));
+    if fine {
+        Ok(())
+    } else {
+        Err(format!(
+            "an agent's name is letters, digits, - _ and . (not {name:?})"
+        ))
+    }
+}
+
 /// `git -C dir ARGS`: its output, or why not.
 fn git(dir: &Path, args: &[&str]) -> Result<String, String> {
     let out = Command::new("git")
@@ -144,6 +166,7 @@ impl Agents {
     }
 
     /// `agent.spawn`: an agent in a pane (and a worktree) of its own.
+    #[expect(clippy::too_many_lines, reason = "one spawn, step by step")]
     fn spawn(&mut self, params: &Value) -> Result<Value, String> {
         let running = self
             .known
@@ -169,10 +192,12 @@ impl Agents {
         if run.is_empty() {
             return Err("nothing to run".to_owned());
         }
+        let named = params["name"].as_str();
+        if let Some(name) = named {
+            check_name(name)?;
+        }
         self.next += 1;
-        let name = params["name"]
-            .as_str()
-            .map_or_else(|| format!("{cli}-{}", self.next), str::to_owned);
+        let mut name = named.map_or_else(|| format!("{cli}-{}", self.next), str::to_owned);
         if self.known.contains_key(&name) {
             return Err(format!("there is an agent {name} already"));
         }
@@ -187,12 +212,30 @@ impl Agents {
             || std::env::current_dir().unwrap_or_default(),
             PathBuf::from,
         );
-        let worktree = if !remote
-            && params["worktree"]
-                .as_bool()
-                .unwrap_or(self.settings.worktrees)
-        {
-            Self::worktree(&cwd, &name).ok()
+        // Asked for, a worktree that cannot be made is an error, not the
+        // agent run in the person's own checkout; by the settings, only
+        // where there is a repository.
+        let asked = params["worktree"].as_bool();
+        let wanted = !remote
+            && asked.unwrap_or(self.settings.worktrees)
+            && (asked.is_some() || git(&cwd, &["rev-parse", "--show-toplevel"]).is_ok());
+        let worktree = if wanted {
+            loop {
+                match Self::worktree(&cwd, &name) {
+                    Ok(made) => break Some(made),
+                    // A name of its own choosing, left from an earlier run
+                    // (its branch kept): the next number.
+                    Err(err)
+                        if named.is_none()
+                            && err.contains("already exists")
+                            && self.next < 1000 =>
+                    {
+                        self.next += 1;
+                        name = format!("{cli}-{}", self.next);
+                    }
+                    Err(err) => return Err(format!("no worktree for {name}: {err}")),
+                }
+            }
         } else {
             None
         };
@@ -206,7 +249,17 @@ impl Agents {
                 "hold": true,
                 "env": { "IMUX_AGENT": name },
             }),
-        )?;
+        );
+        let opened = match opened {
+            Ok(opened) => opened,
+            Err(err) => {
+                // Nothing runs in it: it goes.
+                if let Some((path, repo, _)) = &worktree {
+                    Self::drop_worktree(repo, path, &name);
+                }
+                return Err(err);
+            }
+        };
         let pane = opened["pane"]
             .as_u64()
             .and_then(|pane| u32::try_from(pane).ok())
@@ -260,6 +313,16 @@ impl Agents {
             ],
         )?;
         Ok((path, repo, base))
+    }
+
+    /// Takes away agent `name`'s worktree at `path` of `repo`, and its
+    /// branch, as far as it can.
+    fn drop_worktree(repo: &Path, path: &Path, name: &str) {
+        let _ = git(
+            repo,
+            &["worktree", "remove", "--force", &path.display().to_string()],
+        );
+        let _ = git(repo, &["branch", "-D", &format!("imux/agent/{name}")]);
     }
 
     /// The agent named in `params`.
@@ -360,6 +423,8 @@ impl Agents {
                         repo,
                         &["worktree", "remove", "--force", &path.display().to_string()],
                     )?;
+                    // Its branch too: the name can be used again.
+                    let _ = git(repo, &["branch", "-D", &format!("imux/agent/{name}")]);
                 }
                 self.known.remove(&name);
                 self.bar();
@@ -429,18 +494,28 @@ impl Agents {
             };
             let seen = look(&self.settings, &agent.profile, &screen, quiet, exit);
             agent.exit = exit;
-            // Past its budget: stopped, a failure.
-            if exit.is_none()
-                && let Some(budget) = budget
-                && agent.started.elapsed() >= budget
+            // Past its budget: a failure, told once, and stopped: Ctrl+c
+            // each look until its program ends (some CLIs want two), still
+            // counted as running until then.
+            let over = agent.because.as_deref() == Some(OVER_BUDGET);
+            if over
+                || (exit.is_none()
+                    && budget.is_some_and(|budget| agent.started.elapsed() >= budget))
             {
-                let _ = self
-                    .session
-                    .call("pane.keys", json!({ "pane": pane, "keys": ["Ctrl+c"] }));
-                agent.exit = Some(Exit(None));
-                agent.state = State::Failed;
-                agent.because = Some("over its time budget".to_owned());
-                changed = true;
+                if exit.is_none() {
+                    let _ = self
+                        .session
+                        .call("pane.keys", json!({ "pane": pane, "keys": ["Ctrl+c"] }));
+                }
+                if !over {
+                    agent.state = State::Failed;
+                    agent.because = Some(OVER_BUDGET.to_owned());
+                    changed = true;
+                    let _ = self.session.publish(
+                        "agent.failed",
+                        json!({ "agent": name, "pane": pane, "because": OVER_BUDGET }),
+                    );
+                }
                 continue;
             }
             // Answered by the settings, once a screen.
@@ -574,6 +649,21 @@ fn main() -> ExitCode {
         Err(err) => {
             eprintln!("imux-agents: {err}");
             ExitCode::FAILURE
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_agents_name_is_a_folders_and_a_branchs() {
+        for good in ["claude-1", "fix_tests", "v2.1"] {
+            assert!(check_name(good).is_ok(), "{good}");
+        }
+        for bad in ["", "a b", "../x", "a/b", ".hidden", "-x", "x.lock", "a..b"] {
+            assert!(check_name(bad).is_err(), "{bad:?}");
         }
     }
 }

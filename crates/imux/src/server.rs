@@ -57,6 +57,8 @@ const HIDE: &str = "hide";
 const REVEAL: &str = "reveal";
 /// i3's `exec` in a binding: the line run in a pane of its own.
 const EXEC: &str = "exec";
+/// Host commands a service's command line runs only as an admin.
+const ADMIN_ONLY: [&str; 6] = [KILL_SESSION, RELOAD, RENAME, NEW_SESSION, SWITCH, DETACH];
 
 /// What a session starts with.
 pub(crate) struct Options {
@@ -491,6 +493,11 @@ struct Session {
     metrics: crate::metrics::Metrics,
     started: u64,
     ending: Option<String>,
+    /// The role of the service whose call runs now; none: a person.
+    caller: Option<imux_kernel::Role>,
+    /// Why the call running now was refused part way (a host command
+    /// above its caller's role).
+    refused: Option<String>,
     /// Where its layout is saved, and what was written there last.
     saved: Option<PathBuf>,
     last_saved: String,
@@ -779,16 +786,28 @@ impl Session {
 
     /// Lets client `id` go, telling it why.
     fn detach(&mut self, id: u64, why: &str) {
-        if let Some(client) = self.clients.remove(&id) {
-            let _ = client.send(Reply::Exit(why.to_owned()));
-            script::emit("detach", &self.clients.len().to_string());
-            if self.kernel.heard("client.detached") {
-                let clients = self.clients.len();
-                self.kernel
-                    .publish("client.detached", serde_json::json!({ "clients": clients }));
-            }
-        }
+        self.let_go(id, Some(Reply::Exit(why.to_owned())));
         self.fit();
+    }
+
+    /// Takes client `id` away, sending it `last` first, and tells the
+    /// scripts and the services: however it goes (detached, gone of
+    /// itself, switched to another session). Whether it was there.
+    fn let_go(&mut self, id: u64, last: Option<Reply>) -> bool {
+        self.pending.remove(&id);
+        let Some(client) = self.clients.remove(&id) else {
+            return false;
+        };
+        if let Some(last) = last {
+            let _ = client.send(last);
+        }
+        script::emit("detach", &self.clients.len().to_string());
+        if self.kernel.heard("client.detached") {
+            let clients = self.clients.len();
+            self.kernel
+                .publish("client.detached", serde_json::json!({ "clients": clients }));
+        }
+        true
     }
 
     /// Hands `event` from client `id` to the tree.
@@ -872,6 +891,17 @@ impl Session {
     /// Runs one of imux's own commands, typed by client `by` (none: every
     /// client is meant).
     fn host(&mut self, by: Option<u64>, line: &str) {
+        // What only an admin's call does (`session.rename`, `.reload`),
+        // a service below it does not do by a command line either.
+        let word = line.split_whitespace().next().unwrap_or_default();
+        if self
+            .caller
+            .is_some_and(|role| role < imux_kernel::Role::Admin)
+            && ADMIN_ONLY.contains(&word)
+        {
+            self.refused = Some(format!("host {word} needs the admin role"));
+            return;
+        }
         if script::host(line) || self.extension_command(line) {
             return;
         }
@@ -1127,10 +1157,7 @@ impl Session {
             None => self.clients.keys().copied().collect(),
         };
         for id in ids {
-            if let Some(client) = self.clients.remove(&id) {
-                let _ = client.send(Reply::Switch(to.to_owned()));
-                script::emit("detach", &self.clients.len().to_string());
-            }
+            self.let_go(id, Some(Reply::Switch(to.to_owned())));
         }
         self.fit();
         Ok(String::new())
@@ -1669,9 +1696,7 @@ impl Session {
             } => self.attach(id, (cols, rows), (read_only, view), caps, replies),
             Msg::Event { id, event } => self.event(id, event),
             Msg::Gone { id } => {
-                if self.clients.remove(&id).is_some() {
-                    script::emit("detach", &self.clients.len().to_string());
-                }
+                self.let_go(id, None);
                 self.fit();
             }
             Msg::Info { replies } => {
@@ -1760,8 +1785,15 @@ impl Session {
                     .extension_method(&call)
                 {
                     Some(answer) => answer,
-                    None => crate::host::control_of(&call.method, &call.params)
-                        .and_then(|control| self.control(control)),
+                    None => {
+                        crate::host::control_of(&call.method, &call.params).and_then(|control| {
+                            // A command line it runs is held to its role.
+                            self.caller = Some(call.role);
+                            let answer = self.control(control);
+                            self.caller = None;
+                            self.refused.take().map_or(answer, Err)
+                        })
+                    }
                 });
                 self.kernel.answer(&call, answer);
             }
@@ -2514,6 +2546,8 @@ fn start(options: Options, waker: Waker) -> io::Result<(Session, Arc<Shell>)> {
             .duration_since(UNIX_EPOCH)
             .map_or(0, |since| since.as_secs()),
         ending: None,
+        caller: None,
+        refused: None,
         saved: options.saved,
         last_saved: String::new(),
         keep: false,

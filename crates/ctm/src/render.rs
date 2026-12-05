@@ -712,7 +712,7 @@ impl<A: App> Manager<A> {
         if let Some(key) = self.key_of(&crate::command::Command::Help) {
             said.push(format!("{key} help"));
         }
-        said.push("click IMUX for the menu".to_owned());
+        said.push(format!("click {} for the menu", self.menu_name()));
         Some(format!(" {}", said.join(" · ")))
     }
 
