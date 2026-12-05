@@ -115,6 +115,16 @@ def on_node(name, node, command, cluster, mesh):
             f"sh -c {shlex.quote(there)}")
 
 
+def agent_on_node(name, node, cli, args, cluster, mesh):
+    """Agent CLI `cli` run on cluster node `node` over the mesh, in the
+    repository there (/work), saying it is done from there as a worker
+    does (crew.done, back over the node's channel)."""
+    there = 'name=$1; shift; "$@"; code=$?; imux pub crew.agent "$name exit $code"; exit $code'
+    return [mesh, "--config", os.path.join(cluster, "host/mesh.toml"),
+            "--key", os.path.join(cluster, "host/key"), "run", node, "--cwd", "/work", "--",
+            "sh", "-c", there, "sh", name, cli, "{prompt}", *args]
+
+
 def in_container(where, command, cwd, compose, docker):
     """`command` as the pane runs it: in its shell, or in a container."""
     if not where:
@@ -141,7 +151,7 @@ def run_crew(mcp, session, tasks, cwd, timeout, joined=False, imux="imux"):
     own, or, `joined`, in one running already (a cluster's). The panes it
     opened, and its failed workers' names."""
     imux = shlex.quote(imux)
-    board = f"echo 'the board: the crew reports here'; {imux} sub -n {len(tasks)} 'crew.*'; exec sh"
+    board = f"echo 'the board: the crew reports here'; {imux} sub -n {len(tasks)} crew.done; exec sh"
     if joined:
         opened = mcp.call("open_pane", session=session, command=["sh", "-c", board], cwd=cwd)
         board_pane = int(re.search(r"\d+", opened).group())
@@ -194,18 +204,29 @@ def run_crew(mcp, session, tasks, cwd, timeout, joined=False, imux="imux"):
     return [board_pane, *panes.values()], failed + missing
 
 
-def run_agents(mcp, session, agents, cwd, timeout, cli=None, command=None, waiting=()):
+def run_agents(mcp, session, agents, cwd, timeout, cli=None, command=None, waiting=(),
+               commands=None):
     """Spawns each of `agents` (NAME, PROMPT) at once, waits for them all
     to finish, answering any that asks with 1, and says what each found.
-    Its failed agents' names."""
+    `commands` gives an agent a command of its own (one on a cluster's
+    node), else `command`, else `cli`. Its failed agents' names."""
     if "spawn_agent" not in mcp.tools:
         say("no agent tools: this imux has no MCP agent tools")
         return [name for name, _ in agents]
+    commands = commands or {}
+    heard = None
+    if commands:
+        # What the agents on nodes say as they end, over their channels.
+        line = f"echo 'the agents report here'; imux sub crew.agent; exec sh"
+        opened = mcp.call("open_pane", session=session, command=["sh", "-c", line], cwd=cwd)
+        heard = int(re.search(r"\d+", opened).group())
+        mcp.call("wait_for", session=session, pane=heard, text="report here", timeout_ms=10_000)
     for name, prompt in agents:
-        how = {"command": command, "waiting": list(waiting)} if command else {"cli": cli}
+        own = commands.get(name, command)
+        how = {"command": own, "waiting": list(waiting)} if own else {"cli": cli}
         try:
             spawned = json.loads(mcp.call("spawn_agent", session=session, prompt=prompt, cwd=cwd,
-                                          name=name, worktree=not command, **how))
+                                          name=name, worktree=not own, **how))
         except RuntimeError as err:
             say(f"no agent {name}: {err} (imux-agents in the session's extensions?)")
             return [name for name, _ in agents]
@@ -235,6 +256,10 @@ def run_agents(mcp, session, agents, cwd, timeout, cli=None, command=None, waiti
             pass  # a screen that never settles (a spinner): look again
     else:
         say("timed out waiting for the agents")
+    if heard is not None:
+        text = mcp.call("read_pane", session=session, pane=heard, scrollback=200)
+        said = [line for line in text.splitlines() if re.search(r" exit \d+\s*$", line)]
+        say("heard over the nodes' channels: " + ("; ".join(said) or "nothing"))
     failed = []
     for name in names:
         result = json.loads(mcp.call("agent_result", session=session, agent=name))
@@ -313,8 +338,20 @@ def main():
             agents = [task.split("=", 1) for task in args.agent_task] or [["helper", args.prompt]]
             if any(len(agent) != 2 for agent in agents):
                 sys.exit("an agent task is NAME=PROMPT")
+            # On a cluster, NAME@NODE=PROMPT: the agent in that node.
+            commands = {}
+            if args.cluster:
+                mesh = mesh_program(args.imux)
+                for agent in agents:
+                    name, _, node = agent[0].partition("@")
+                    if node:
+                        agent[0] = name
+                        commands[name] = agent_on_node(name, node, args.agent,
+                                                       shlex.split(args.agent_args),
+                                                       args.cluster, mesh)
             failed += run_agents(mcp, args.session, agents, args.cwd, args.timeout,
-                                 cli=args.agent, command=command, waiting=args.waiting)
+                                 cli=args.agent, command=command, waiting=args.waiting,
+                                 commands=commands)
         say("all passed" if not failed else f"failed: {', '.join(failed)}")
     finally:
         if args.keep:

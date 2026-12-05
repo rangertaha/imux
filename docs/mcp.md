@@ -162,3 +162,22 @@ $ make cluster-down
 ```
 
 The crew's panes are closed at the end; the cluster's session stays.
+
+Claude Code agents run across it too. `make cluster CLAUDE=1
+TOKEN_FILE=~/.config/claude-crew/token` puts Claude Code in the nodes and
+the repository at `/work` (read-only), the token handed to them through
+compose's environment only. An agent task `NAME@NODE=PROMPT` then runs
+in that node: imux-agents in the host session spawns and watches it (its
+pane here, over `imux-mesh run`), and it says it is done from the node
+(`crew.agent`), heard here over the node's channel:
+
+```console
+$ examples/mcp/crew.py --cluster target/cluster --agent claude \
+    --agent-args '-p --model claude-haiku-5-5 --allowedTools Read,Grep,Glob --max-turns 20' \
+    --agent-task 'store@node1=Review crates/imux-store/src/main.rs for bugs; at most 3 findings' \
+    --agent-task 'search@node2=Review crates/imux-search/src/main.rs for bugs; at most 3 findings' \
+    --agent-task 'fleet@node3=Review crates/imux-fleet/src/lib.rs for bugs; at most 3 findings'
+lead: heard over the nodes' channels: fleet exit 0; search exit 0; store exit 0
+lead: store done after 42s (exit 0): …
+lead: all passed
+```

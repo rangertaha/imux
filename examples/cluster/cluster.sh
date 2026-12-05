@@ -12,6 +12,12 @@
 # a node is heard by `imux sub 'crew.*'` here, and back. Keys and configs
 # are this cluster's own, in $CLUSTER (target/cluster): nothing of the
 # person's mesh is used.
+#
+# CLAUDE=1 puts Claude Code in the nodes and the repository at /work
+# (read-only); TOKEN_FILE names a file holding a `claude setup-token`
+# token, handed to the nodes through compose's environment only (never
+# written into $CLUSTER or the image). The host session runs imux-agents,
+# so crew.py --cluster runs agents in the nodes (NAME@NODE=PROMPT).
 set -eu
 cd "$(dirname "$0")/../.."
 ROOT=$PWD
@@ -27,8 +33,13 @@ id_of() { "$BIN/imux-mesh" --key "$1/key" id; }
 
 up() {
     nodes=${1:-3}
-    cargo build -q -p imux -p imux-mesh
+    cargo build -q -p imux -p imux-mesh -p imux-agents
     rm -rf "$CLUSTER" && mkdir -p "$CLUSTER/host/config/imux/extensions"
+    if [ -n "${TOKEN_FILE:-}" ]; then
+        # Into compose's environment only: never printed, never a file here.
+        CLAUDE_CODE_OAUTH_TOKEN=$(tr -d '[:space:]' < "$TOKEN_FILE")
+        export CLAUDE_CODE_OAUTH_TOKEN
+    fi
     host_id=$(id_of "$CLUSTER/host")
     # The host: each node a peer it reaches at its address, an operator
     # (it runs commands there), allowed to publish crew.* here.
@@ -48,6 +59,9 @@ up() {
     printf 'command = ["%s", "--config", "%s", "--key", "%s"]\nrole = "admin"\n' \
         "$BIN/imux-mesh" "$CLUSTER/host/mesh.toml" "$CLUSTER/host/key" \
         > "$CLUSTER/host/config/imux/extensions/mesh.toml"
+    # Agents in the nodes are spawned and watched from here.
+    printf 'command = ["%s"]\nrole = "operator"\n' "$BIN/imux-agents" \
+        > "$CLUSTER/host/config/imux/extensions/agents.toml"
     # Each node: the host its one peer, an operator there too, a channel
     # of crew.* kept open to it.
     {
@@ -71,8 +85,8 @@ TOML
                 "$n" "$n" > "$dir/config/imux/extensions/mesh.toml"
             cat <<YAML
   node$n:
-    build: $ROOT/examples/cluster
-    image: imux-cluster-node
+    build: {context: $ROOT/examples/cluster, args: {CLAUDE: "${CLAUDE:-0}"}}
+    image: imux-cluster-node:$( [ "${CLAUDE:-0}" = 1 ] && echo claude || echo plain )
     hostname: node$n
     user: "$(id -u):$(id -g)"
     init: true
@@ -80,9 +94,11 @@ TOML
     environment:
       XDG_CONFIG_HOME: /cluster/node$n/config
       XDG_STATE_HOME: /tmp/state
+      CLAUDE_CODE_OAUTH_TOKEN: \${CLAUDE_CODE_OAUTH_TOKEN:-}
     volumes:
       - $BIN:/opt/imux:ro
       - $CLUSTER:/cluster:ro
+      - $ROOT:/work:ro
     networks:
       mesh: {ipv4_address: $NET.$((10 + n))}
 YAML
