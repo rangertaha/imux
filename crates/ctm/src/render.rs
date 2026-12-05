@@ -226,11 +226,7 @@ impl<A: App> Manager<A> {
             }
             // Its status bar, on its last line, when it shows: what it
             // says, and the keys likely next.
-            let shows = inner.height > 2
-                && self
-                    .panes
-                    .get(&placed.pane)
-                    .is_some_and(|pane| self.statusbars.shows(pane.bar, is_focused));
+            let shows = inner.height > 2 && self.bar_shows(placed.pane, is_focused);
             let hints = if shows {
                 self.hints_for(placed.pane)
             } else {

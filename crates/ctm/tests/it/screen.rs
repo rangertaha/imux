@@ -6,7 +6,7 @@ use ctm::Theme;
 use ratatui::layout::Rect;
 use ratatui::style::Color;
 
-use crate::support::{manager, manager_with, press, screen, terminal, type_in};
+use crate::support::{manager, manager_with, ok, press, screen, terminal, type_in};
 
 /// Draws `m` at 80 by 24 and holds the screen to the snapshot `name`.
 fn snapshot(name: &str, m: &mut ctm::Manager) {
@@ -470,4 +470,34 @@ fn the_tour_goes_a_step_at_a_time_as_each_is_done() {
     assert_eq!(m.tour(), None, "done");
     let done = line(&mut m);
     assert!(done.contains("tour done"), "{done}");
+}
+
+/// The height a `rows` pane was handed, as it wrote it.
+fn rows_drawn(m: &mut ctm::Manager) -> Option<u16> {
+    let drawn = screen(m, 80, 24);
+    let at = drawn.find("rows:")?;
+    drawn[at + 5..]
+        .split(|c: char| !c.is_ascii_digit())
+        .next()?
+        .parse()
+        .ok()
+}
+
+#[test]
+fn a_pane_with_nothing_to_say_keeps_its_last_line_from_a_status_bar() {
+    // A terminal's status is none: the line a bar took was left blank,
+    // the program a line short whenever the pane had the focus.
+    let mut quiet = manager();
+    ok(quiet.command("open rows"), "a quiet pane");
+    let mut saying = manager();
+    ok(saying.command("open rows-saying"), "a pane with a status");
+    let (Some(quiet_rows), Some(saying_rows)) = (rows_drawn(&mut quiet), rows_drawn(&mut saying))
+    else {
+        panic!("both panes drew");
+    };
+    assert_eq!(
+        quiet_rows,
+        saying_rows + 1,
+        "the bar takes a line only when it says something"
+    );
 }

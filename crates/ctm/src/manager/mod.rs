@@ -826,7 +826,7 @@ impl<A: App> crate::layout::Sizes for Manager<A> {
         let found = self.panes.get(&pane)?;
         let wanted = found.instance.wanted_height()?;
         let focused = self.tree.focused() == Some(pane);
-        Some(wanted.saturating_add(u16::from(self.statusbars.shows(found.bar, focused))))
+        Some(wanted.saturating_add(u16::from(self.bar_shows(pane, focused))))
     }
 
     fn caption_width(&self, pane: PaneId) -> u16 {
@@ -1338,6 +1338,18 @@ impl<A: App> Manager<A> {
         self.follow(pane, outcome);
     }
 
+    /// Whether pane `pane` gives its last line to a status bar: the one
+    /// test, for drawing it and for sizing what the pane holds. A bar
+    /// shows when the `statusbars` setting (or `zS`) says so and the
+    /// component has something to say: one whose `status` is none (a
+    /// terminal) has no bar, its program keeping the line.
+    pub(crate) fn bar_shows(&self, pane: PaneId, focused: bool) -> bool {
+        self.panes.get(&pane).is_some_and(|found| {
+            self.statusbars.shows(found.bar, focused)
+                && (found.bar == Some(true) || found.instance.status().is_some())
+        })
+    }
+
     /// When panes show their status bars (`:set statusbars`).
     pub const fn set_statusbars(&mut self, bars: crate::chrome::frame::Bars) {
         self.statusbars = bars;
@@ -1360,9 +1372,8 @@ impl<A: App> Manager<A> {
         let Some(pane) = self.tree.focused() else {
             return;
         };
-        let statusbars = self.statusbars;
+        let shown = self.bar_shows(pane, true);
         if let Some(found) = self.panes.get_mut(&pane) {
-            let shown = statusbars.shows(found.bar, true);
             found.bar = Some(!shown);
             self.message = Some(
                 if shown {

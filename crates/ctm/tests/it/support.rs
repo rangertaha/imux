@@ -303,6 +303,11 @@ impl Components for Registry {
         if name == "still" {
             return Some(Box::new(Still::default()));
         }
+        if let Some(says) = name.strip_prefix("rows") {
+            return Some(Box::new(Rows {
+                says: (says == "-saying").then(|| "said".to_owned()),
+            }));
+        }
         if name == "list" {
             return Some(Box::new(List {
                 items: vec![('a', false), ('b', false), ('c', false)],
@@ -369,6 +374,33 @@ impl Component for Still {
 
     fn drawn_key(&self) -> Option<u64> {
         Some(self.version)
+    }
+}
+
+/// A pane that writes the height it is given, `rows:<n>`, on its
+/// first line: `rows` says nothing for a status bar, `rows-saying` says
+/// `said`.
+struct Rows {
+    says: Option<String>,
+}
+
+impl Component for Rows {
+    fn title(&self) -> Cow<'_, str> {
+        Cow::Borrowed("Rows")
+    }
+
+    fn render(&mut self, area: Rect, buf: &mut Buffer, _pane: &PaneView<'_>) {
+        buf.set_stringn(
+            area.x,
+            area.y,
+            format!("rows:{}", area.height),
+            usize::from(area.width),
+            ratatui::style::Style::default(),
+        );
+    }
+
+    fn status(&self) -> Option<String> {
+        self.says.clone()
     }
 }
 
