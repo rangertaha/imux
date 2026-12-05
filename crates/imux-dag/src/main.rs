@@ -5,6 +5,10 @@
 //! service (through `imux service`), opens the tasks' panes, hears their
 //! programs end (`pane.exited`), and publishes each task's state as
 //! `dag.task` for other services to follow.
+#![cfg_attr(
+    test,
+    allow(clippy::disallowed_methods, reason = "tests write as they like")
+)]
 
 use std::collections::{BTreeMap, HashMap};
 use std::io::Write;
@@ -131,7 +135,7 @@ impl Run {
             .plan()
             .pipes
             .iter()
-            .any(|pipe| pipe.to == format!("{name}.input"));
+            .any(|pipe| pipe.to.is(name, "input"));
         let run = task.run.clone();
         // On a fleet node: over ssh, in its folder there.
         let command = match &task.node {
@@ -207,11 +211,10 @@ impl Run {
             .pipes
             .iter()
             .filter(|pipe| {
-                let task_of = |end: &str| end.split_once('.').map(|(task, _)| task.to_owned());
-                [task_of(&pipe.from), task_of(&pipe.to)]
-                    .iter()
+                [pipe.from.task(), pipe.to.task()]
+                    .into_iter()
                     .flatten()
-                    .any(|task| group.contains(task))
+                    .any(|task| group.iter().any(|name| name == task))
             })
             .cloned()
             .collect();
@@ -221,10 +224,10 @@ impl Run {
         // Every gate waited at, every source read, before any opens.
         let mut sources: HashMap<u32, Vec<String>> = HashMap::new();
         for pipe in &pipes {
-            if let Some((task, stream)) = pipe.from.split_once('.')
+            if let imux_dag::End::Task { task, stream } = &pipe.from
                 && let Some(&pane) = panes.get(task)
             {
-                sources.entry(pane).or_default().push(stream.to_owned());
+                sources.entry(pane).or_default().push(stream.clone());
             }
         }
         let since = Instant::now();
@@ -273,12 +276,11 @@ impl Run {
 
     /// Whether task `name` has pipes into or out of it.
     fn piped(&self, name: &str) -> bool {
-        let prefix = format!("{name}.");
         self.scheduler
             .plan()
             .pipes
             .iter()
-            .any(|pipe| pipe.from.starts_with(&prefix) || pipe.to.starts_with(&prefix))
+            .any(|pipe| pipe.from.task() == Some(name) || pipe.to.task() == Some(name))
     }
 
     /// Asks a person whether task `name` may start, in a pane of its own.
@@ -456,7 +458,13 @@ impl Run {
         let pipes: Vec<Value> = plan
             .pipes
             .iter()
-            .map(|pipe| json!({ "from": pipe.from, "to": pipe.to }))
+            .map(|pipe| {
+                // Each end as read: the store takes the task from here,
+                // never by reading the text again.
+                let end =
+                    |end: &imux_dag::End| json!({ "task": end.task(), "text": end.to_string() });
+                json!({ "from": end(&pipe.from), "to": end(&pipe.to) })
+            })
             .collect();
         let _ = self.session.publish(
             "dag.run",

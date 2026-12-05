@@ -25,6 +25,10 @@
 //!
 //! ctm depends on no application crate and no runtime: its host owns
 //! the terminal and the loop.
+#![cfg_attr(
+    test,
+    allow(clippy::disallowed_methods, reason = "tests write as they like")
+)]
 
 pub mod actions;
 pub mod app;

@@ -6,6 +6,10 @@
 //! together. `Space :` then `q` quits; the session is kept as in step 7.
 //!
 //! `docs/ui-tutorial.rst` walks through it, a step a file.
+#![allow(
+    clippy::disallowed_methods,
+    reason = "tests and examples write as they like"
+)]
 
 use std::borrow::Cow;
 use std::cell::Cell;

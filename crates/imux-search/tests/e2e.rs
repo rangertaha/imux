@@ -1,5 +1,9 @@
 //! End to end: the search extension in a session, finding what panes
 //! show (hashed words: no model, offline), and forgetting what is gone.
+#![allow(
+    clippy::disallowed_methods,
+    reason = "tests and examples write as they like"
+)]
 #![cfg(unix)]
 #![expect(clippy::unwrap_used, reason = "tests")]
 

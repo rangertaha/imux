@@ -1,5 +1,9 @@
 //! The CA's commands, as a person runs them: a CA made, a node's
 //! certificate signed and shown, its chain checking out for that node.
+#![allow(
+    clippy::disallowed_methods,
+    reason = "tests and examples write as they like"
+)]
 #![expect(clippy::unwrap_used, reason = "tests")]
 
 use std::process::Command;

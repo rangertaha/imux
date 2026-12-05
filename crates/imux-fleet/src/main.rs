@@ -3,6 +3,10 @@
 //! node's shell in a pane, a command across tagged nodes (a held pane a
 //! node, as cards, their exit codes summed up), and a node's own imux
 //! session attached in a pane.
+#![cfg_attr(
+    test,
+    allow(clippy::disallowed_methods, reason = "tests write as they like")
+)]
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;

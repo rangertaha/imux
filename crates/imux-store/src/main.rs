@@ -15,11 +15,14 @@
 //!
 //! Methods: `store.search`, `store.events`, `store.runs`, `store.run`,
 //! `store.watch`, `store.query` (SurrealQL, for an admin); `:history TEXT`.
+#![cfg_attr(
+    test,
+    allow(clippy::disallowed_methods, reason = "tests write as they like")
+)]
 
 mod database;
 mod pane;
 
-use std::io::Read;
 use std::path::PathBuf;
 use std::process::{Command, ExitCode, Stdio};
 use std::sync::mpsc;
@@ -247,15 +250,14 @@ impl Store {
                 );
             }
         }
+        // Each end as imux-dag read it: its task (none for `-` or a
+        // file) and its text, never read again here.
         for pipe in data["pipes"].as_array().into_iter().flatten() {
-            let task = |end: &str| end.split_once('.').map(|(task, _)| task.to_owned());
-            if let (Some(from), Some(to)) = (
-                pipe["from"].as_str().and_then(task),
-                pipe["to"].as_str().and_then(task),
-            ) {
+            let (from, to) = (&pipe["from"], &pipe["to"]);
+            if let (Some(from_task), Some(to_task)) = (from["task"].as_str(), to["task"].as_str()) {
                 self.db.write(
                     "RELATE (type::record('dag_task', [$run, $from]))->pipe->(type::record('dag_task', [$run, $to])) CONTENT { from: $from_end, to: $to_end }",
-                    json!({ "run": run, "from": from, "to": to, "from_end": pipe["from"], "to_end": pipe["to"] }),
+                    json!({ "run": run, "from": from_task, "to": to_task, "from_end": from["text"], "to_end": to["text"] }),
                 );
             }
         }
@@ -315,11 +317,11 @@ impl Store {
                 }
             }
             // The bytes as they come: the pane's parser makes them text.
-            let mut buf = vec![0; 16 * 1024];
-            while let Ok(n @ 1..) = out.read(&mut buf) {
-                if feed.send((pane, buf[..n].to_vec())).is_err() {
-                    break;
-                }
+            let read = imux_kernel::read::each_chunk(&mut out, 16 * 1024, |chunk| {
+                feed.send((pane, chunk.to_vec())).is_ok()
+            });
+            if let Err(err) = read {
+                eprintln!("imux-store: pane {pane}'s stream: {err}");
             }
             let _ = child.wait();
         });
@@ -338,10 +340,10 @@ impl Store {
         }
         let due: Vec<(u32, String, String)> = self
             .watched
-            .iter()
+            .iter_mut()
             .filter_map(|(pane, watched)| {
-                let text = watched.due(flush, now)?;
-                Some((*pane, watched.title.clone(), text.to_owned()))
+                let text = watched.due(flush, now)?.to_owned();
+                Some((*pane, watched.title.clone(), text))
             })
             .collect();
         if !due.is_empty() {

@@ -1,5 +1,9 @@
 //! End to end (use cases U3, U5): a command across tagged nodes, through
 //! a stand-in for ssh that runs it here.
+#![allow(
+    clippy::disallowed_methods,
+    reason = "tests and examples write as they like"
+)]
 #![cfg(unix)]
 #![expect(clippy::unwrap_used, reason = "tests")]
 

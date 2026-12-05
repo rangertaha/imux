@@ -118,6 +118,10 @@ impl Plumbing {
             (End::Print, _) => (Box::new(std::io::stdout()), false),
             (End::File(path), _) => (
                 Box::new(
+                    #[expect(
+                        clippy::disallowed_methods,
+                        reason = "a file the plan names, the person's, its mode theirs: not private"
+                    )]
                     std::fs::OpenOptions::new()
                         .create(true)
                         .append(true)
@@ -155,17 +159,16 @@ impl Plumbing {
         pipes: &[Pipe],
         panes: &HashMap<String, u32>,
     ) -> Result<(), String> {
-        let mut targets: HashMap<String, Arc<Target>> = HashMap::new();
+        let mut targets: HashMap<End, Arc<Target>> = HashMap::new();
         let mut plumbed = Vec::new();
         for pipe in pipes {
-            let (from, to) = pipe.ends()?;
-            let End::Task { task, stream } = from else {
+            let End::Task { task, stream } = &pipe.from else {
                 continue;
             };
-            let Some(&source) = panes.get(&task) else {
+            let Some(&source) = panes.get(task) else {
                 continue;
             };
-            let target_end = match &to {
+            let target_end = match &pipe.to {
                 End::Task { task, stream } => match panes.get(task) {
                     Some(&pane) => Some((pane, stream.clone())),
                     None => continue,
@@ -175,7 +178,7 @@ impl Plumbing {
             let sink = if let Some(sink) = targets.get(&pipe.to) {
                 Arc::clone(sink)
             } else {
-                let sink = Arc::new(self.open(imux, target, &to, target_end.as_ref())?);
+                let sink = Arc::new(self.open(imux, target, &pipe.to, target_end.as_ref())?);
                 targets.insert(pipe.to.clone(), Arc::clone(&sink));
                 sink
             };
@@ -183,7 +186,7 @@ impl Plumbing {
             if pipe.eof {
                 sink.eof.store(true, Ordering::Release);
             }
-            plumbed.push((source, stream, pipe.clone(), sink));
+            plumbed.push((source, stream.clone(), pipe.clone(), sink));
         }
         for (source, stream, pipe, sink) in plumbed {
             let mut reader = Self::stream(imux, target, source, &stream, false)
@@ -222,16 +225,10 @@ fn copy(from: impl Read, to: &Target, filter: Option<&str>) {
         }
     } else {
         let mut from = from;
-        let mut buf = vec![0; 16 * 1024];
-        loop {
-            match from.read(&mut buf) {
-                Ok(0) | Err(_) => break,
-                Ok(n) => {
-                    if !to.write(&buf[..n]) {
-                        break;
-                    }
-                }
-            }
+        if let Err(err) =
+            imux_kernel::read::each_chunk(&mut from, 16 * 1024, |chunk| to.write(chunk))
+        {
+            eprintln!("imux-dag: a pipe's reading: {err}");
         }
     }
     to.ended();

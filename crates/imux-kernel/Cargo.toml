@@ -12,5 +12,11 @@ authors.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 
+# System calls without `unsafe` in imux (the workspace forbids it): a
+# process group stopped, a file opened without following a link, its
+# owner checked, its mode set on what was opened.
+[target.'cfg(unix)'.dependencies]
+rustix = { version = "1", features = ["fs", "process", "std"] }
+
 [lints]
 workspace = true

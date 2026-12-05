@@ -7,6 +7,10 @@
 //! Dates: `h l j k` days and weeks, `H` / `L` months, `t` today, `i` to
 //! type one; the range: Space its ends, `1` `7` `3` the last 24 hours,
 //! 7 days, 30 days. `$mod+hjkl` between panes; `:q` quits.
+#![allow(
+    clippy::disallowed_methods,
+    reason = "tests and examples write as they like"
+)]
 
 #[path = "support/mod.rs"]
 mod support;

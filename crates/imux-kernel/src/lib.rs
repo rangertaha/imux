@@ -21,10 +21,16 @@
 //!
 //! [`Supervisor`] starts services' programs and starts them again when
 //! they end, waiting longer each time.
+#![cfg_attr(
+    test,
+    allow(clippy::disallowed_methods, reason = "tests write as they like")
+)]
 
 pub mod client;
 pub mod dirs;
 pub mod params;
+pub mod process;
+pub mod read;
 pub mod supervisor;
 pub mod wire;
 

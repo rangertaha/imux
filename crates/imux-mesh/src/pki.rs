@@ -287,10 +287,16 @@ fn revoke(dir: &Path, items: &[String], token: &TokenArgs) -> Result<String, Str
         }
     }
     let text = cert::sign_revocations(&list, ca.as_ref(), &ca_cert)?;
-    std::fs::write(&listed, revoked.join("\n") + "\n")
-        .map_err(|err| format!("{}: {err}", listed.display()))?;
+    // The list is the CA's own record: its owner's alone. The signed
+    // revocations are for every node, but kept as the CA's files are.
+    let replace = |path: &Path, text: &str| {
+        imux_kernel::dirs::private_file(path, imux_kernel::dirs::Private::Replace)
+            .and_then(|mut file| std::io::Write::write_all(&mut file, text.as_bytes()))
+            .map_err(|err| format!("{}: {err}", path.display()))
+    };
+    replace(&listed, &(revoked.join("\n") + "\n"))?;
     let out = dir.join("revocations");
-    std::fs::write(&out, &text).map_err(|err| format!("{}: {err}", out.display()))?;
+    replace(&out, &text)?;
     Ok(format!(
         "{} revoked; give every node {}: imux call mesh.revocations \"$(jq -Rs '{{text: .}}' {})\"",
         revoked.len(),

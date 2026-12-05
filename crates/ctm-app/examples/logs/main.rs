@@ -6,6 +6,10 @@
 //! errors, warnings, info, debug, `f` follows the end. In the timeline:
 //! `Tab` card to card, `+` / `-` zoom. `$mod+hjkl` between panes. `:q`
 //! quits.
+#![allow(
+    clippy::disallowed_methods,
+    reason = "tests and examples write as they like"
+)]
 
 #[path = "../support/mod.rs"]
 mod support;

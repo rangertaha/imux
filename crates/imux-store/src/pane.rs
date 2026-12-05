@@ -1,7 +1,10 @@
 //! A watched pane's output on its way to the archive: the bytes it wrote
 //! read as a terminal reads them (the `vte` state machine: every escape
 //! sequence, string and UTF-8 character, however a read cuts it), the
-//! text kept, and when it is written.
+//! line being written kept as a terminal keeps it ([`Line`]: a carriage
+//! return, a backspace, an erase or a cursor move acts on it, so that a
+//! progress bar is archived as it last looked, not as every frame), and
+//! when it is written.
 //!
 //! Nothing here reads a clock: each call is given `now`, so that when a
 //! line is written can be tested as it is.
@@ -67,6 +70,7 @@ impl Pane {
     /// Whether it can be forgotten: closed a while, all it wrote taken.
     pub(crate) fn done(&self, now: Instant) -> bool {
         self.text.pending.is_empty()
+            && self.text.line.len() == 0
             && self
                 .closed
                 .is_some_and(|closed| now.saturating_duration_since(closed) >= CLOSED_LINGER)
@@ -80,30 +84,32 @@ impl Pane {
     /// Nothing is taken away here: what is due stays until
     /// [`Pane::written`] says it is in the archive, so a write that
     /// fails loses nothing.
-    pub(crate) fn due(&self, flush: Flush, now: Instant) -> Option<&str> {
-        let pending = &self.text.pending;
-        if pending.is_empty() {
+    ///
+    /// The line being written is kept apart, as cells, till it ends: when
+    /// it is to be written unended, it is ended here, as it looks now,
+    /// and what comes after it begins a line of its own.
+    pub(crate) fn due(&mut self, flush: Flush, now: Instant) -> Option<&str> {
+        let text = &mut self.text;
+        let line = text.line.len();
+        if text.pending.is_empty() && line == 0 {
             return None;
         }
         let all = flush == Flush::All || self.closed.is_some();
         let due = flush != Flush::Due
             || all
-            || pending.len() >= CHUNK
+            || text.pending.len() + line >= CHUNK
             || now.saturating_duration_since(self.written) >= FLUSH;
         if !due {
             return None;
         }
-        let stale = self
-            .text
+        let stale = text
             .line_since
             .is_some_and(|since| now.saturating_duration_since(since) >= UNFINISHED);
-        let upto = match pending.rfind('\n') {
-            _ if all || stale => pending.len(),
-            Some(at) => at + 1,
-            None if pending.len() >= 4 * CHUNK => pending.len(),
-            None => return None,
-        };
-        Some(&pending[..upto])
+        if line > 0 && (all || stale || line >= 4 * CHUNK) {
+            text.line.end_into(&mut text.pending);
+            text.line_since = None;
+        }
+        (!text.pending.is_empty()).then_some(text.pending.as_str())
     }
 
     /// The first `len` bytes of what was due are in the archive: taken
@@ -116,9 +122,6 @@ impl Pane {
             len -= 1;
         }
         self.text.pending.drain(..len);
-        if self.text.pending.is_empty() {
-            self.text.line_since = None;
-        }
     }
 
     /// What is due, taken away as written.
@@ -130,14 +133,17 @@ impl Pane {
     }
 }
 
-/// What the terminal state machine leaves of a pane's output: the
-/// characters it prints, its line and tab ends; carriage returns, bells,
-/// backspaces and every sequence let go.
+/// What the terminal state machine leaves of a pane's output: whole
+/// lines, and the line being written; bells and every other sequence
+/// let go.
 #[derive(Default)]
 struct Text {
+    /// Lines ended, each with its `\n` (or ended by [`Pane::due`]), not
+    /// yet written.
     pending: String,
-    /// When the line `pending` ends inside of began; none when it ends
-    /// a line.
+    /// The line being written.
+    line: Line,
+    /// When the line being written began; none when there is none.
     line_since: Option<Instant>,
     /// The time of the bytes being read.
     now: Option<Instant>,
@@ -147,13 +153,82 @@ struct Text {
 }
 
 impl Text {
-    fn push(&mut self, c: char) {
-        if c == '\n' {
-            self.line_since = None;
-        } else if self.line_since.is_none() {
+    /// `c` written at the cursor.
+    fn put(&mut self, c: char) {
+        if self.line_since.is_none() {
             self.line_since = self.now;
         }
-        self.pending.push(c);
+        self.line.put(c);
+    }
+
+    /// The line ended (`\n`): kept as it looks, to be written.
+    fn end_line(&mut self) {
+        self.line.end_into(&mut self.pending);
+        self.pending.push('\n');
+        self.line_since = None;
+    }
+}
+
+/// The line being written, as a terminal holds it: a cell a character
+/// and a cursor, which a carriage return, a backspace, an erase or a
+/// cursor move acts on. A character is one cell (a wide one is two on a
+/// screen: near enough for an archive).
+#[derive(Default)]
+struct Line {
+    /// A cell a character, none for a blank no character was written to
+    /// (passed over, or erased).
+    cells: Vec<Option<char>>,
+    cursor: usize,
+}
+
+impl Line {
+    /// How many cells it has.
+    const fn len(&self) -> usize {
+        self.cells.len()
+    }
+
+    /// `c` at the cursor, over what was there; blanks up to it if it is
+    /// past the end.
+    fn put(&mut self, c: char) {
+        if self.cursor < self.cells.len() {
+            self.cells[self.cursor] = Some(c);
+        } else {
+            self.cells.resize(self.cursor, None);
+            self.cells.push(Some(c));
+        }
+        self.cursor += 1;
+    }
+
+    /// The cursor to cell `at`, on the line or past its end.
+    fn to(&mut self, at: usize) {
+        self.cursor = at.min(4 * CHUNK);
+    }
+
+    /// `CSI K`: 0 from the cursor to the end, 1 from the start to the
+    /// cursor, 2 all of it.
+    fn erase(&mut self, how: u16) {
+        match how {
+            0 => self.cells.truncate(self.cursor),
+            1 => {
+                let upto = (self.cursor + 1).min(self.cells.len());
+                self.cells[..upto].fill(None);
+            }
+            2 => self.cells.clear(),
+            _ => {}
+        }
+    }
+
+    /// Its text added to `text` (a blank a space, those at its end
+    /// dropped), and the line begun again.
+    fn end_into(&mut self, text: &mut String) {
+        let end = self
+            .cells
+            .iter()
+            .rposition(Option::is_some)
+            .map_or(0, |at| at + 1);
+        text.extend(self.cells[..end].iter().map(|c| c.unwrap_or(' ')));
+        self.cells.clear();
+        self.cursor = 0;
     }
 }
 
@@ -162,14 +237,17 @@ impl vte::Perform for Text {
         if std::mem::take(&mut self.shifted) {
             return;
         }
-        self.push(c);
+        self.put(c);
     }
 
     fn execute(&mut self, byte: u8) {
         self.shifted = false;
         match byte {
-            b'\n' => self.push('\n'),
-            b'\t' => self.push('\t'),
+            // LF, VT, FF: a line ended, as a terminal moves down a line.
+            b'\n' | 0x0b | 0x0c => self.end_line(),
+            b'\r' => self.line.to(0),
+            0x08 => self.line.to(self.line.cursor.saturating_sub(1)),
+            b'\t' => self.put('\t'),
             _ => {}
         }
     }
@@ -180,8 +258,27 @@ impl vte::Perform for Text {
 
     // Any other sequence ends a single shift too: the flag is the next
     // character's only when the next thing is a character.
-    fn csi_dispatch(&mut self, _: &vte::Params, _: &[u8], _: bool, _: char) {
+    // What moves along the line, or erases it, acts on it; any other
+    // sequence (colours, the screen's other lines) leaves it be.
+    fn csi_dispatch(&mut self, params: &vte::Params, intermediates: &[u8], _: bool, action: char) {
         self.shifted = false;
+        if !intermediates.is_empty() {
+            return;
+        }
+        let first = params
+            .iter()
+            .next()
+            .and_then(|param| param.first().copied())
+            .unwrap_or(0);
+        let count = usize::from(first.max(1));
+        let line = &mut self.line;
+        match action {
+            'K' => line.erase(first),
+            'C' => line.to(line.cursor.saturating_add(count)),
+            'D' => line.to(line.cursor.saturating_sub(count)),
+            'G' => line.to(count - 1),
+            _ => {}
+        }
     }
 
     fn osc_dispatch(&mut self, _: &[&[u8]], _: bool) {
@@ -246,7 +343,7 @@ mod tests {
         assert_eq!(plain(b"\x1b]8;;https://x\x1b\\link"), "link");
         assert_eq!(plain(b"\x1b(B\x1b[mhello\n"), "hello\n");
         assert_eq!(plain(b"\x1b#8x"), "x");
-        assert_eq!(plain(b"a\tb\x08\x07c"), "a\tbc");
+        assert_eq!(plain(b"a\tb\x08\x07c"), "a\tc");
     }
 
     #[test]
@@ -276,6 +373,27 @@ mod tests {
         // A stray single shift, then a string: the next character is text.
         assert_eq!(plain(b"\x1bO\x1b]0;t\x07x"), "x");
         assert_eq!(plain(b"\x1bO\x1bPq\x1b\\x"), "x");
+    }
+
+    #[test]
+    fn the_line_is_kept_as_it_last_looked() {
+        // A progress bar, redrawn by carriage returns: its last frame.
+        assert_eq!(plain(b" 10%\r 50%\r100% done\n"), "100% done\n");
+        // Shorter over longer: the rest erased, or left as it was.
+        assert_eq!(plain(b"downloading\r\x1b[Kok\n"), "ok\n");
+        assert_eq!(plain(b"downloading\rok\n"), "okwnloading\n");
+        // Typed and erased, as a shell echoes it (a space over the
+        // letter: written, so kept).
+        assert_eq!(plain(b"$ lss\x08 \x08\n"), "$ ls \n");
+        assert_eq!(plain(b"$ lss\x08\x1b[K\n"), "$ ls\n");
+        // Moved along: back, forward, to a column; erased before.
+        assert_eq!(plain(b"abcdef\x1b[3Dx\n"), "abcxef\n");
+        assert_eq!(plain(b"ab\x1b[2Cx\n"), "ab  x\n");
+        assert_eq!(plain(b"abcdef\x1b[2Gx\n"), "axcdef\n");
+        assert_eq!(plain(b"abcdef\x1b[3D\x1b[1K\n"), "    ef\n");
+        assert_eq!(plain(b"abc\x1b[2Kx\n"), "   x\n");
+        // VT and FF end a line, as LF does.
+        assert_eq!(plain(b"a\x0bb\x0cc"), "a\nb\nc");
     }
 
     #[test]

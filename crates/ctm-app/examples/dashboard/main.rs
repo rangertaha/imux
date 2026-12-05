@@ -6,6 +6,10 @@
 //! In the charts: `h` / `l` a point, `+` / `-` zoom, `b` bars. In the
 //! processes: `j` / `k`, `h` / `l` columns, `s` sorts. `$mod+hjkl` between
 //! panes; `:q` quits.
+#![allow(
+    clippy::disallowed_methods,
+    reason = "tests and examples write as they like"
+)]
 
 #[path = "../support/mod.rs"]
 mod support;

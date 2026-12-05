@@ -821,7 +821,11 @@ impl Terminal {
             std::process::id(),
             self.shell.next_id()
         ));
-        if std::fs::write(&path, text).is_err() {
+        // The scrollback may hold anything typed or shown: its owner's
+        // alone, in the shared temp folder.
+        let written = imux_kernel::dirs::private_file(&path, imux_kernel::dirs::Private::New)
+            .and_then(|mut file| std::io::Write::write_all(&mut file, text.as_bytes()));
+        if written.is_err() {
             return Outcome::Handled;
         }
         let editor = std::env::var("VISUAL")
@@ -889,12 +893,12 @@ struct Reader {
 /// waking the loop, until it ends.
 fn read_output(reading: Reader, mut reader: Box<dyn Read + Send>) {
     std::thread::spawn(move || {
-        let mut buf = vec![0; 64 * 1024];
-        loop {
-            let n = match reader.read(&mut buf) {
-                Ok(0) | Err(_) => break,
-                Ok(n) => n,
-            };
+        // Its terminal read to the end: a signal's interruption read
+        // again, never the end of a pane's output.
+        // Its error is how a terminal ends (EIO once its program goes):
+        // not worth telling.
+        let _ = imux_kernel::read::each_chunk(&mut reader, 64 * 1024, |chunk| {
+            let n = chunk.len();
             let (replies, title, rang) = {
                 let mut parser = reading.shared.parser();
                 let (title, bells) = {
@@ -902,7 +906,7 @@ fn read_output(reading: Reader, mut reader: Box<dyn Read + Send>) {
                     (events.title.clone(), events.bells)
                 };
                 let parsing = std::time::Instant::now();
-                parser.process(&buf[..n]);
+                parser.process(chunk);
                 let took = u64::try_from(parsing.elapsed().as_nanos()).unwrap_or(u64::MAX);
                 reading.shared.parse_ns.fetch_add(took, Ordering::Relaxed);
                 reading.shared.bytes.fetch_add(n as u64, Ordering::Relaxed);
@@ -917,7 +921,7 @@ fn read_output(reading: Reader, mut reader: Box<dyn Read + Send>) {
                 )
             };
             let streams = &reading.shell.streams;
-            streams.publish(reading.id, crate::streams::OUTPUT, &buf[..n], None);
+            streams.publish(reading.id, crate::streams::OUTPUT, chunk, None);
             if let Some(title) = title {
                 streams.event(
                     reading.id,
@@ -930,13 +934,14 @@ fn read_output(reading: Reader, mut reader: Box<dyn Read + Send>) {
             if !replies.is_empty() {
                 write_all(&reading.writer, &replies);
             }
-            reading.shell.scan(reading.id, &reading.program, &buf[..n]);
+            reading.shell.scan(reading.id, &reading.program, chunk);
             reading.shared.wrote.store(now_ms(), Ordering::Relaxed);
             // One wake a frame: a pane already due to draw needs no more.
             if !reading.shared.dirty.swap(true, Ordering::AcqRel) {
                 reading.shell.waker.wake();
             }
-        }
+            true
+        });
         // How it ended: its output may end a moment before it does.
         let mut code = None;
         for _ in 0..500 {

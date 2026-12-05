@@ -5,6 +5,10 @@
 //! stopped, and its result collected (its output, its diff). People watch
 //! the agents in their panes; an orchestrating agent (Claude, through
 //! `imux mcp`) drives them.
+#![cfg_attr(
+    test,
+    allow(clippy::disallowed_methods, reason = "tests write as they like")
+)]
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};

@@ -7,6 +7,10 @@
 //!
 //! the region markers left out of both. A block that no longer reads as
 //! its source fails here, so the page cannot drift from the code.
+#![allow(
+    clippy::disallowed_methods,
+    reason = "tests and examples write as they like"
+)]
 
 use std::path::{Path, PathBuf};
 

@@ -2,6 +2,10 @@
 //! loopback. One is an operator on the other, which is a viewer back:
 //! the operator types into the other's pane; the viewer reads, and its
 //! typing is refused by the session itself; both are audited.
+#![allow(
+    clippy::disallowed_methods,
+    reason = "tests and examples write as they like"
+)]
 #![cfg(unix)]
 #![expect(
     clippy::unwrap_used,

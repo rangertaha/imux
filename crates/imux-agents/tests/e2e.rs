@@ -1,5 +1,9 @@
 //! End to end (use case U4): agents in a session's panes, spawned in
 //! worktrees, watched, answered, their results collected.
+#![allow(
+    clippy::disallowed_methods,
+    reason = "tests and examples write as they like"
+)]
 #![cfg(unix)]
 #![expect(clippy::unwrap_used, reason = "tests")]
 

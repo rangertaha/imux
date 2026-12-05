@@ -3477,6 +3477,7 @@ dependencies = [
 name = "imux-kernel"
 version = "0.0.1"
 dependencies = [
+ "rustix 1.1.6",
  "serde",
  "serde_json",
 ]

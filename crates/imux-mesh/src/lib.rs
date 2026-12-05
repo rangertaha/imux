@@ -5,6 +5,10 @@
 //! answers is audited. The design and threat model are in
 //! `docs/mesh.md`; this is its first step: identity, the allow list,
 //! roles, the audit log, and calls between static peers.
+#![cfg_attr(
+    test,
+    allow(clippy::disallowed_methods, reason = "tests write as they like")
+)]
 
 pub mod cert;
 pub mod config;

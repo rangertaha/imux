@@ -4,6 +4,10 @@
 //! `make example-gallery`, or `TAB=tree make example-gallery` to open on
 //! one. The tabs run down the left: `$mod+j` / `$mod+k` tab to tab;
 //! each part's own keys inside it (`?` lists them). `:q` quits.
+#![allow(
+    clippy::disallowed_methods,
+    reason = "tests and examples write as they like"
+)]
 
 #[path = "../support/mod.rs"]
 mod support;

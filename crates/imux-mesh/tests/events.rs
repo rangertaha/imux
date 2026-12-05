@@ -1,6 +1,10 @@
 //! Events across the mesh: a message from a peer allowed to publish it
 //! taken; one from a peer not allowed dropped; a revocation from a peer
 //! allowed to revoke ending the revoked peer's access, for good.
+#![allow(
+    clippy::disallowed_methods,
+    reason = "tests and examples write as they like"
+)]
 #![expect(clippy::unwrap_used, reason = "tests")]
 
 use std::sync::{Arc, Mutex};

@@ -7,6 +7,10 @@
 //! The list: `j` / `k`, `h` / `l` columns, `s` sorts by the cursor's
 //! column. The inspector: `l` / `h` open and close, `y` copies a value,
 //! `Y` its path. `$mod+hjkl` between panes; `:q` quits.
+#![allow(
+    clippy::disallowed_methods,
+    reason = "tests and examples write as they like"
+)]
 
 #[path = "../support/mod.rs"]
 mod support;

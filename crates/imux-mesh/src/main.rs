@@ -7,6 +7,10 @@
 //! peers) and `mesh.call {node, method, params}` (a method of another
 //! node, with at most the caller's role). `imux-mesh id` prints this
 //! machine's peer ID, the key made when there is none.
+#![cfg_attr(
+    test,
+    allow(clippy::disallowed_methods, reason = "tests write as they like")
+)]
 
 use std::path::PathBuf;
 use std::process::ExitCode;

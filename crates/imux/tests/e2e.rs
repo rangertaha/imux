@@ -1,5 +1,9 @@
 //! End to end: a real session in a folder of its own, driven only through
 //! the `imux` command line, as a person's scripts or an extension would.
+#![allow(
+    clippy::disallowed_methods,
+    reason = "tests and examples write as they like"
+)]
 #![cfg(unix)]
 #![expect(clippy::unwrap_used, reason = "tests")]
 

@@ -22,6 +22,10 @@
 //!
 //! [`Plan::load`] reads and checks one; [`Scheduler`] says what to start
 //! and takes what ended, a pure state machine the runner drives.
+#![cfg_attr(
+    test,
+    allow(clippy::disallowed_methods, reason = "tests write as they like")
+)]
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
@@ -102,7 +106,9 @@ pub struct Task {
 }
 
 /// One end of a pipe: a task's stream, this program's stdout, or a file.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// Read once, as the plan is: nothing matches a pipe's end as text.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Deserialize)]
+#[serde(try_from = "String")]
 pub enum End {
     /// Stream `stream` of task `task`.
     Task {
@@ -135,6 +141,39 @@ impl End {
             stream: stream.to_owned(),
         })
     }
+
+    /// The task it is a stream of, if it is one.
+    #[must_use]
+    pub fn task(&self) -> Option<&str> {
+        match self {
+            Self::Task { task, .. } => Some(task),
+            Self::Print | Self::File(_) => None,
+        }
+    }
+
+    /// Whether it is stream `stream` of task `task`.
+    #[must_use]
+    pub fn is(&self, task: &str, stream: &str) -> bool {
+        matches!(self, Self::Task { task: t, stream: s } if t == task && s == stream)
+    }
+}
+
+impl TryFrom<String> for End {
+    type Error = String;
+
+    fn try_from(text: String) -> Result<Self, String> {
+        Self::read(&text)
+    }
+}
+
+impl std::fmt::Display for End {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Task { task, stream } => write!(f, "{task}.{stream}"),
+            Self::Print => f.write_str("-"),
+            Self::File(path) => write!(f, "file:{path}"),
+        }
+    }
 }
 
 /// A pipe: one task's stream into another's (or printed, or a file).
@@ -143,22 +182,15 @@ impl End {
 pub struct Pipe {
     /// Where it reads: `TASK.output`, `TASK.stdout`, `TASK.stderr`,
     /// `TASK.events`, `TASK.CHANNEL`.
-    pub from: String,
+    pub from: End,
     /// Where it writes: `TASK.input`, `TASK.CHANNEL`, `-`, `file:PATH`.
-    pub to: String,
+    pub to: End,
     /// Only the lines holding this.
     #[serde(default, rename = "match")]
     pub filter: Option<String>,
     /// When what it reads ends, so does the target's input (Ctrl+D).
     #[serde(default)]
     pub eof: bool,
-}
-
-impl Pipe {
-    /// Its ends, read.
-    pub fn ends(&self) -> Result<(End, End), String> {
-        Ok((End::read(&self.from)?, End::read(&self.to)?))
-    }
 }
 
 impl Task {
@@ -233,8 +265,7 @@ impl Plan {
                 .map_err(|err| format!("task {name}: {err}"))?;
         }
         for pipe in &self.pipes {
-            let (from, to) = pipe.ends()?;
-            let End::Task { task, stream } = &from else {
+            let End::Task { task, stream } = &pipe.from else {
                 return Err(format!("pipe from {}: it reads a task's stream", pipe.from));
             };
             if !self.tasks.contains_key(task) {
@@ -246,7 +277,7 @@ impl Plan {
                     pipe.from
                 ));
             }
-            if let End::Task { task, stream } = &to {
+            if let End::Task { task, stream } = &pipe.to {
                 if !self.tasks.contains_key(task) {
                     return Err(format!("pipe to {}: no task {task}", pipe.to));
                 }
@@ -269,28 +300,25 @@ impl Plan {
     #[must_use]
     pub fn splits(&self, name: &str) -> bool {
         self.tasks.get(name).is_some_and(|task| task.split)
-            || self.pipes.iter().any(|pipe| {
-                pipe.from == format!("{name}.stdout") || pipe.from == format!("{name}.stderr")
-            })
+            || self
+                .pipes
+                .iter()
+                .any(|pipe| pipe.from.is(name, "stdout") || pipe.from.is(name, "stderr"))
     }
 
     /// The group task `name` starts with: every task joined to it by
     /// pipes, itself included, in order.
     #[must_use]
     pub fn group(&self, name: &str) -> Vec<String> {
-        let task_of = |text: &str| match End::read(text) {
-            Ok(End::Task { task, .. }) => Some(task),
-            _ => None,
-        };
         let mut group = BTreeSet::from([name.to_owned()]);
         loop {
             let before = group.len();
             for pipe in &self.pipes {
-                let (from, to) = (task_of(&pipe.from), task_of(&pipe.to));
-                let joined = |end: &Option<String>| end.as_ref().is_some_and(|t| group.contains(t));
-                if joined(&from) || joined(&to) {
-                    group.extend(from.clone());
-                    group.extend(to.clone());
+                let (from, to) = (pipe.from.task(), pipe.to.task());
+                let joined = |end: Option<&str>| end.is_some_and(|task| group.contains(task));
+                if joined(from) || joined(to) {
+                    group.extend(from.map(str::to_owned));
+                    group.extend(to.map(str::to_owned));
                 }
             }
             if group.len() == before {

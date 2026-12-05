@@ -1,4 +1,8 @@
 //! End to end: plans run by `imux-dag` in a real session (use case U1).
+#![allow(
+    clippy::disallowed_methods,
+    reason = "tests and examples write as they like"
+)]
 #![cfg(unix)]
 #![expect(clippy::unwrap_used, reason = "tests")]
 

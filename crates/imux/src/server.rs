@@ -2245,7 +2245,6 @@ fn connect_stream(
     msgs: &mpsc::SyncSender<Msg>,
     shell: &Shared,
 ) {
-    use std::io::Read as _;
     let found = if let Some(terminal) = terminal {
         // Named by its terminal: no pane to look up.
         if shell.get().is_some_and(|shell| shell.streams.has(terminal)) {
@@ -2309,27 +2308,20 @@ fn connect_stream(
         conn
     });
     let mut reader = stream;
-    let mut buf = vec![0; 16 * 1024];
-    loop {
-        let n = match reader.read(&mut buf) {
-            Ok(0) | Err(_) => break,
-            Ok(n) => n,
-        };
+    let _ = imux_kernel::read::each_chunk(&mut reader, 16 * 1024, |chunk| {
         match name {
             // A feed pane's screen is what its input draws.
             crate::streams::INPUT | "feed" => {
-                if !streams.input(terminal, &buf[..n]) {
-                    break;
+                if !streams.input(terminal, chunk) {
+                    return false;
                 }
             }
             // What the program writes, and what happens: not written to.
             crate::streams::OUTPUT | crate::streams::EVENTS => {}
-            _ => streams.publish(terminal, name, &buf[..n], reading),
+            _ => streams.publish(terminal, name, chunk, reading),
         }
-        if !streams.has(terminal) {
-            break;
-        }
-    }
+        streams.has(terminal)
+    });
     // Writing ended, reading goes on: until the pane goes or the reader.
     if let Some(sender) = sender
         && streams.has(terminal)

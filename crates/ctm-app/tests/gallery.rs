@@ -1,7 +1,10 @@
 //! The gallery's parts drawn, each alone, as snapshots: a widget that
 //! draws otherwise than it did shows in its diff. The spinner, whose
 //! frame is the time's, is left out.
-
+#![allow(
+    clippy::disallowed_methods,
+    reason = "tests and examples write as they like"
+)]
 #![allow(dead_code, unreachable_pub)]
 
 #[path = "../examples/gallery/parts.rs"]

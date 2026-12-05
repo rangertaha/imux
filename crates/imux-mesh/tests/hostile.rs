@@ -2,6 +2,10 @@
 //! answers as the real one does for roles: what a stranger, a viewer
 //! typing, a replayed or stale request and a flood get, and what the
 //! audit log keeps (never what was typed).
+#![allow(
+    clippy::disallowed_methods,
+    reason = "tests and examples write as they like"
+)]
 #![expect(
     clippy::unwrap_used,
     clippy::too_many_lines,

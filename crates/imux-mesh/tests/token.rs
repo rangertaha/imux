@@ -3,6 +3,10 @@
 //! out up to the root. Runs where a token is given: `IMUX_TEST_PKCS11`
 //! (the module, `SoftHSM`'s in CI), `IMUX_TEST_PKCS11_PIN`, and a P-256 key
 //! with ID 02 on it (as `libykcs11` gives PIV slot 9c).
+#![allow(
+    clippy::disallowed_methods,
+    reason = "tests and examples write as they like"
+)]
 #![expect(clippy::unwrap_used, reason = "tests")]
 
 use imux_mesh::cert::{self, Cert, Kind, Signer as _};

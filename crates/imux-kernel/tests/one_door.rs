@@ -1,12 +1,21 @@
-//! Folders and private files are reached one way, by `imux_kernel::dirs`:
-//! this test reads every crate's code and fails on another way, so that
-//! a new writer cannot read a folder variable raw (an empty or relative
-//! one is the folder it runs in) or make a folder with whatever mode the
-//! umask gives.
+//! Folders and private files are reached one way, by `imux_kernel::dirs`.
+//!
+//! Clippy holds most of the rule, by type: clippy.toml's
+//! `disallowed-methods` refuses writing a file, making a folder, picking
+//! a mode, a raw `Read::read` and a process group outside the kernel,
+//! an exception stated at its call with `#[expect(..., reason)]`. What
+//! clippy cannot see is which variable `var_os` reads: this test reads
+//! every crate's code and fails on a folder variable read raw (an empty
+//! or relative one is the folder a program runs in), and, as a second
+//! net, on `create_dir_all(` or a mode picked at a call site.
 //!
 //! Code past a file's first `#[cfg(test)]` (its tests) is not read. The
 //! `ctm` crates, the UI below imux that takes no kernel, are not either:
 //! they read `HOME` only to show a path as `~/…`.
+#![allow(
+    clippy::disallowed_methods,
+    reason = "tests and examples write as they like"
+)]
 
 use std::path::{Path, PathBuf};
 

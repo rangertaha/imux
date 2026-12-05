@@ -18,6 +18,10 @@
 //! `minishlab/potion-base-8M`, fetched once into the Hugging Face cache,
 //! or a local folder: `--model DIR`); `--model hash` uses hashed words
 //! and no model at all. Nothing is sent anywhere.
+#![cfg_attr(
+    test,
+    allow(clippy::disallowed_methods, reason = "tests write as they like")
+)]
 
 use std::collections::{HashMap, HashSet};
 use std::hash::{DefaultHasher, Hash, Hasher};

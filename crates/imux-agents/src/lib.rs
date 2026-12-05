@@ -20,6 +20,10 @@
 //! [[escalate]]            # never answered for a person: they decide
 //! when = "git push"
 //! ```
+#![cfg_attr(
+    test,
+    allow(clippy::disallowed_methods, reason = "tests write as they like")
+)]
 
 use std::collections::BTreeMap;
 use std::time::Duration;

@@ -5,6 +5,10 @@
 //! `s` sorts by the cursor's column (up, down, off); `$mod+h` / `$mod+l`
 //! walk the columns as items and `$mod+Shift+h` / `l` move one. `:q`
 //! quits.
+#![allow(
+    clippy::disallowed_methods,
+    reason = "tests and examples write as they like"
+)]
 
 #[path = "support/mod.rs"]
 mod support;

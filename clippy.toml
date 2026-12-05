@@ -1,3 +1,20 @@
 # Product names doc comments say as names, not as code: clippy's
 # doc_markdown would want them in backticks. ".." keeps clippy's own list.
 doc-valid-idents = ["..", "SurrealDB", "SurrealKV", "SurrealQL", "Model2Vec"]
+
+# One way to each of these, by type, not by spelling (a test cannot be
+# fooled by a renamed import): reach for what the reason says, or say,
+# in an `#[expect(clippy::disallowed_methods, reason = "...")]` at the
+# call, why this one is not private. Tests may write as they like.
+disallowed-methods = [
+  { path = "std::io::Read::read", reason = "imux_kernel::read::each_chunk (or Drained): an interrupted read is read again, not taken for the end" },
+  { path = "std::fs::write", reason = "a private file is imux_kernel::dirs::private_file" },
+  { path = "std::fs::File::create", reason = "a private file is imux_kernel::dirs::private_file" },
+  { path = "std::fs::OpenOptions::new", reason = "a private file is imux_kernel::dirs::private_file" },
+  { path = "std::fs::create_dir", reason = "imux_kernel::dirs::private_dir (imux's own) or own_dir (one the person named)" },
+  { path = "std::fs::create_dir_all", reason = "imux_kernel::dirs::private_dir (imux's own) or own_dir (one the person named)" },
+  { path = "std::fs::DirBuilder::new", reason = "imux_kernel::dirs::private_dir (imux's own) or own_dir (one the person named)" },
+  { path = "std::os::unix::fs::OpenOptionsExt::mode", reason = "a mode is imux_kernel::dirs's to pick", allow-invalid = true },
+  { path = "std::os::unix::fs::DirBuilderExt::mode", reason = "a mode is imux_kernel::dirs's to pick", allow-invalid = true },
+  { path = "std::os::unix::process::CommandExt::process_group", reason = "imux_kernel::process::own_group, stopped by stop_group", allow-invalid = true },
+]
