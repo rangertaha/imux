@@ -46,6 +46,8 @@ const TOPICS: [&str; 10] = [
 /// How much archived text is written at once, and how often.
 const CHUNK: usize = 8 * 1024;
 const FLUSH: Duration = Duration::from_secs(2);
+/// How long a closed pane is kept for what it wrote still on its way.
+const CLOSED_LINGER: Duration = Duration::from_secs(3);
 /// How long a line with no end waits before it is written as it is.
 const UNFINISHED: Duration = Duration::from_secs(30);
 
@@ -162,6 +164,8 @@ fn plain(text: &str) -> String {
     let mut chars = text.chars().peekable();
     while let Some(c) = chars.next() {
         match c {
+            // ESC ESC: the first let go, the second the sequence's start.
+            '\x1b' if chars.peek() == Some(&'\x1b') => {}
             '\x1b' => match chars.next() {
                 // CSI: to its final byte.
                 Some('[') => {
@@ -261,9 +265,9 @@ struct Watched {
     /// When the line `pending` ends inside of began; none when it ends
     /// a line.
     line_since: Option<Instant>,
-    /// The pane closed: what it wrote is written, all of it, and the
-    /// pane forgotten.
-    closed: bool,
+    /// When the pane closed: what it wrote is written as it comes, all
+    /// of it, and the pane forgotten [`CLOSED_LINGER`] after.
+    closed: Option<Instant>,
 }
 
 /// `text` in rows of a chunk at most: each cut after its last line's end
@@ -453,7 +457,7 @@ impl Store {
                     .and_then(|pane| u32::try_from(pane).ok())
                     .and_then(|pane| self.watched.get_mut(&pane))
                 {
-                    watched.closed = true;
+                    watched.closed.get_or_insert_with(Instant::now);
                     self.archive(Flush::Due);
                 }
             }
@@ -563,7 +567,7 @@ impl Store {
                 unfinished: String::new(),
                 since: Instant::now(),
                 line_since: None,
-                closed: false,
+                closed: None,
             },
         );
     }
@@ -593,14 +597,18 @@ impl Store {
             .filter(|(_, watched)| {
                 !watched.pending.is_empty()
                     && (flush != Flush::Due
-                        || watched.closed
+                        || watched.closed.is_some()
                         || watched.pending.len() >= CHUNK
                         || watched.since.elapsed() >= FLUSH)
             })
             .filter_map(|(pane, watched)| {
                 let mut upto = to_write(
                     &watched.pending,
-                    if watched.closed { Flush::All } else { flush },
+                    if watched.closed.is_some() {
+                        Flush::All
+                    } else {
+                        flush
+                    },
                 );
                 // A line left unfinished that long (a prompt, a bar) is
                 // not going to be finished: written as it is.
@@ -623,8 +631,14 @@ impl Store {
                 Some((*pane, watched.title.clone(), text))
             })
             .collect();
-        // A pane closed, all it wrote taken: forgotten.
-        self.watched.retain(|_, watched| !watched.closed);
+        // A pane closed a while (what was still on its way to here come
+        // in and written), all it wrote taken: forgotten.
+        self.watched.retain(|_, watched| {
+            !watched.pending.is_empty()
+                || watched
+                    .closed
+                    .is_none_or(|closed| closed.elapsed() < CLOSED_LINGER)
+        });
         if due.is_empty() {
             return;
         }
@@ -931,6 +945,7 @@ mod tests {
         assert_eq!(plain("a\x1b]0;t\x18b"), "ab");
         assert_eq!(plain("a\x1b]0;t\x1b\\b"), "ab");
         assert_eq!(plain("key \x1bOA up \x1bNx"), "key  up ");
+        assert_eq!(plain("a\x1b\x1b[31mb"), "ab");
         assert_eq!(split_unfinished("ok\x1bO"), ("ok", "\x1bO"));
     }
 

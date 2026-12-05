@@ -87,6 +87,13 @@ impl Node {
         if name.trim().is_empty() {
             return Err("a node with no name".to_owned());
         }
+        // A name a selector can give: `select` splits on commas and
+        // trims, and takes `all` and `tag:` for itself.
+        if name.contains(',') || name.trim() != name || name == "all" || name.starts_with("tag:") {
+            return Err(format!(
+                "node {name:?}: not a name a selector can give (a comma, spaces around it, all or tag:)"
+            ));
+        }
         // Each way's word (the host, pod, container, peer): set and not
         // empty, never one read as an option (`-oProxyCommand=...`).
         let given = |word: Option<&String>| -> Result<bool, String> {
@@ -553,9 +560,17 @@ pub fn run_program(words: &[String]) -> Result<String, String> {
         std::thread::spawn(move || {
             if let Some(mut pipe) = pipe {
                 let mut buffer = [0; 8192];
-                while let Ok(n @ 1..) = pipe.read(&mut buffer) {
-                    if let Ok(mut read) = into.lock() {
-                        read.extend_from_slice(&buffer[..n]);
+                loop {
+                    match pipe.read(&mut buffer) {
+                        Ok(0) => break,
+                        Ok(n) => {
+                            if let Ok(mut read) = into.lock() {
+                                read.extend_from_slice(&buffer[..n]);
+                            }
+                        }
+                        // A signal came: read again, not an end.
+                        Err(err) if err.kind() == std::io::ErrorKind::Interrupted => {}
+                        Err(_) => break,
                     }
                 }
             }
@@ -618,17 +633,26 @@ fn folder_of(name: &str) -> Option<std::path::PathBuf> {
 /// How long a source's program (`kubectl`, `docker`, an inventory) has.
 const SOURCE_WAIT: std::time::Duration = std::time::Duration::from_secs(20);
 
-/// The SSH config's text, where the source says or `~/.ssh/config`.
-fn ssh_config(fleet: &Fleet) -> Option<String> {
-    let source = fleet.sources.ssh.as_ref()?;
-    let path = match &source.config {
-        Some(path) => match path.strip_prefix("~/") {
-            Some(rest) => folder_of("HOME")?.join(rest),
-            None => std::path::PathBuf::from(path),
-        },
-        None => folder_of("HOME")?.join(".ssh/config"),
+/// The SSH config's text, where the source says or `~/.ssh/config`:
+/// none with no ssh source, or no `~/.ssh/config`; an error when a
+/// config there is cannot be read.
+fn ssh_config(fleet: &Fleet) -> Result<Option<String>, String> {
+    let Some(source) = fleet.sources.ssh.as_ref() else {
+        return Ok(None);
     };
-    std::fs::read_to_string(path).ok()
+    let home = || folder_of("HOME").ok_or("source ssh: no HOME".to_owned());
+    let (path, given) = match &source.config {
+        Some(path) => match path.strip_prefix("~/") {
+            Some(rest) => (home()?.join(rest), true),
+            None => (std::path::PathBuf::from(path), true),
+        },
+        None => (home()?.join(".ssh/config"), false),
+    };
+    match std::fs::read_to_string(&path) {
+        Ok(text) => Ok(Some(text)),
+        Err(err) if !given && err.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(err) => Err(format!("source ssh: {}: {err}", path.display())),
+    }
 }
 
 /// The inventory at `path`, its sources' nodes found, and what they could
@@ -640,8 +664,11 @@ pub fn load(path: Option<&std::path::Path>) -> Result<(Fleet, Vec<String>), Stri
     let mut fleet = std::fs::read_to_string(path)
         .map_err(|err| format!("{}: {err}", path.display()))
         .and_then(|text| Fleet::read(&text).map_err(|err| format!("{}: {err}", path.display())))?;
-    let config = ssh_config(&fleet);
-    let said = fleet.find(config.as_deref(), &run_program);
+    let (config, mut said) = match ssh_config(&fleet) {
+        Ok(config) => (config, Vec::new()),
+        Err(err) => (None, vec![err]),
+    };
+    said.extend(fleet.find(config.as_deref(), &run_program));
     Ok((fleet, said))
 }
 
@@ -917,6 +944,41 @@ mod tests {
         let fleet = Fleet::read(FLEET).unwrap_or_default();
         let words = fleet.reach("web1", None, false).unwrap_or_default();
         assert_eq!(words[words.len() - 2..], ["--", "deploy@web1"]);
+    }
+
+    #[test]
+    fn a_name_no_selector_can_give_is_refused() {
+        let named = |name: &str| {
+            Node {
+                ssh: Some("h".to_owned()),
+                ..Node::default()
+            }
+            .reached_one_way(name)
+        };
+        assert!(named("web1").is_ok());
+        assert!(named("prod/api-0").is_ok());
+        for bad in ["a,b", " web", "all", "tag:web"] {
+            assert!(named(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn an_ssh_config_that_cannot_be_read_is_told() {
+        let dir = std::env::temp_dir().join(format!("imux-fleet-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap_or_default();
+        let inventory = dir.join("fleet.toml");
+        std::fs::write(
+            &inventory,
+            "[source.ssh]\nconfig = \"/nonexistent/ssh_config\"\n",
+        )
+        .unwrap_or_default();
+        let (_, said) = load(Some(&inventory)).unwrap_or_default();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(said.len(), 1, "{said:?}");
+        assert!(
+            said[0].starts_with("source ssh: /nonexistent/ssh_config: "),
+            "{said:?}"
+        );
     }
 
     #[test]

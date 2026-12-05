@@ -340,8 +340,13 @@ impl Search {
     fn index(&mut self) -> Result<HashMap<u32, String>, String> {
         let mut read_now = HashMap::new();
         let metrics = self.session.call("session.metrics", json!({}))?;
+        // A reply with no panes listed is no list: nothing is forgotten
+        // for it (an empty list forgets every pane).
+        let Some(listed) = metrics["panes"].as_array() else {
+            return Ok(read_now);
+        };
         let mut alive = HashSet::new();
-        for pane in metrics["panes"].as_array().into_iter().flatten() {
+        for pane in listed {
             let (Some(number), Some(bytes)) = (
                 pane["pane"].as_u64().and_then(|n| u32::try_from(n).ok()),
                 pane["bytes_in"].as_u64(),
