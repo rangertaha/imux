@@ -470,6 +470,20 @@ pub enum State {
     Skipped,
 }
 
+impl State {
+    /// Whether the task is yet to start (again): waiting, to be tried
+    /// again, or put to a person. The one list of these states: a plan
+    /// that ends or a need that fails takes every one of them, none
+    /// missed.
+    #[must_use]
+    pub const fn pending(&self) -> bool {
+        matches!(
+            self,
+            Self::Waiting | Self::Retrying { .. } | Self::Approving { .. }
+        )
+    }
+}
+
 /// What a task's end comes to.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Ended {
@@ -721,10 +735,7 @@ impl Scheduler {
         self.states.insert(name.to_owned(), State::Failed(code));
         let mut skipped = Vec::new();
         for dependent in self.plan.dependents(name) {
-            if matches!(
-                self.states.get(&dependent),
-                Some(State::Waiting | State::Approving { .. })
-            ) {
+            if self.states.get(&dependent).is_some_and(State::pending) {
                 self.states.insert(dependent.clone(), State::Skipped);
                 skipped.push(dependent);
             }
@@ -736,7 +747,8 @@ impl Scheduler {
     }
 
     /// Whether the plan is over: nothing runs, and nothing more will
-    /// start. What never started is then skipped.
+    /// start. What is yet to start ([`State::pending`]: waiting, or to be
+    /// tried again when the plan stopped) is then skipped.
     pub fn over(&mut self) -> bool {
         let approving = self
             .states
@@ -746,7 +758,7 @@ impl Scheduler {
             return false;
         }
         for state in self.states.values_mut() {
-            if *state == State::Waiting {
+            if state.pending() {
                 *state = State::Skipped;
             }
         }
@@ -942,6 +954,21 @@ mod tests {
         assert!(!run.succeeded());
         assert_eq!(run.states()["build"], State::Failed(Some(2)));
         assert_eq!(run.states()["ship"], State::Skipped);
+    }
+
+    #[test]
+    fn a_task_to_try_again_when_the_plan_stops_is_skipped_never_left_pending() {
+        let mut run = Scheduler::new(plan());
+        run.started("fetch", 1);
+        run.ended(1, Some(0));
+        run.started("build", 2);
+        run.started("lint", 3);
+        // Both end before the runner asks what is ready.
+        run.ended(2, Some(1));
+        run.ended(3, Some(1));
+        assert!(run.over());
+        assert_eq!(run.states()["build"], State::Skipped);
+        assert!(run.states().values().all(|state| !state.pending()));
     }
 
     #[test]

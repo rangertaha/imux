@@ -257,19 +257,68 @@ impl Plumbing {
     }
 }
 
+/// Which pieces of a pipe's lines to pass: those of lines holding a
+/// filter. A line too long to hold is read in pieces: each is matched
+/// with the end of the one before it (a match across the cut found),
+/// and a line any piece of which was passed is ended, its `\n` written
+/// though its last piece was not.
+struct Matcher<'a> {
+    filter: &'a [u8],
+    /// The end of the line's pieces so far, `filter`'s length less one.
+    tail: Vec<u8>,
+    /// Whether a piece of this line was passed.
+    passed: bool,
+}
+
+impl<'a> Matcher<'a> {
+    const fn new(filter: &'a str) -> Self {
+        Self {
+            filter: filter.as_bytes(),
+            tail: Vec::new(),
+            passed: false,
+        }
+    }
+
+    /// What to write of `piece`, a whole line (`ended`) or its piece.
+    fn take<'p>(&mut self, piece: &'p [u8], ended: bool) -> std::borrow::Cow<'p, [u8]> {
+        let mut seen = std::mem::take(&mut self.tail);
+        seen.extend_from_slice(piece);
+        let holds = self.filter.is_empty()
+            || seen
+                .windows(self.filter.len())
+                .any(|window| window == self.filter);
+        let out = if holds {
+            self.passed = true;
+            std::borrow::Cow::Borrowed(piece)
+        } else if ended && self.passed && piece.ends_with(b"\n") {
+            std::borrow::Cow::Borrowed(&b"\n"[..])
+        } else {
+            std::borrow::Cow::Borrowed(&b""[..])
+        };
+        if ended {
+            self.passed = false;
+        } else {
+            let keep = self.filter.len().saturating_sub(1).min(seen.len());
+            self.tail = seen.split_off(seen.len() - keep);
+        }
+        out
+    }
+}
+
 /// Copies `from` to `to`, only lines holding `filter` when set.
 fn copy(from: impl Read, to: &Target, filter: Option<&str>) {
     if let Some(filter) = filter {
         let mut lines = BufReader::new(from);
         let mut line = Vec::new();
+        let mut matcher = Matcher::new(filter);
         loop {
             // A line past its most is matched in pieces: never all of
             // a line with no end held.
             match imux_kernel::read::line(&mut lines, &mut line, imux_kernel::read::MOST_LINE) {
                 Ok(None) | Err(_) => break,
-                Ok(Some(_)) => {
-                    let text = String::from_utf8_lossy(&line);
-                    if text.contains(filter) && !to.write(&line) {
+                Ok(Some(ended)) => {
+                    let out = matcher.take(&line, ended);
+                    if !out.is_empty() && !to.write(&out) {
                         break;
                     }
                 }
@@ -282,5 +331,20 @@ fn copy(from: impl Read, to: &Target, filter: Option<&str>) {
         {
             eprintln!("imux-dag: a pipe's reading: {err}");
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Matcher;
+
+    #[test]
+    fn a_line_in_pieces_matches_across_the_cut_and_is_ended() {
+        let mut matcher = Matcher::new("77");
+        assert_eq!(&*matcher.take(b"a7", false), b"", "not yet");
+        assert_eq!(&*matcher.take(b"7b", false), b"7b", "found across the cut");
+        assert_eq!(&*matcher.take(b"c\n", true), b"\n", "its end written");
+        assert_eq!(&*matcher.take(b"x7\n", true), b"", "a new line, afresh");
+        assert_eq!(&*matcher.take(b"77\n", true), b"77\n");
     }
 }

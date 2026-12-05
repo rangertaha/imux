@@ -328,7 +328,10 @@ fn swarm(config: &Config, key: Keypair) -> Result<Swarm<Behaviour>, String> {
 /// `swarm` set up for `config`: its peers allowed and where they are,
 /// its bootstrap nodes and relays, where it listens, what it subscribes
 /// to.
-fn prepare(swarm: &mut Swarm<Behaviour>, config: &Config) -> Result<(), String> {
+fn prepare(
+    swarm: &mut Swarm<Behaviour>,
+    config: &Config,
+) -> Result<HashSet<libp2p::core::transport::ListenerId>, String> {
     for peer in config.peers.values() {
         allow(swarm, peer.id);
         for addr in &peer.addrs {
@@ -342,10 +345,13 @@ fn prepare(swarm: &mut Swarm<Behaviour>, config: &Config) -> Result<(), String> 
         swarm.behaviour_mut().kad.add_address(id, addr.clone());
         swarm.add_peer_address(*id, addr.clone());
     }
+    let mut listeners = HashSet::new();
     for addr in &config.listen {
-        swarm
-            .listen_on(addr.clone())
-            .map_err(|err| format!("listen {addr}: {err}"))?;
+        listeners.insert(
+            swarm
+                .listen_on(addr.clone())
+                .map_err(|err| format!("listen {addr}: {err}"))?,
+        );
     }
     for (id, addr) in &config.relays {
         // Reachable through it: a reservation, kept up.
@@ -377,7 +383,7 @@ fn prepare(swarm: &mut Swarm<Behaviour>, config: &Config) -> Result<(), String> 
         // Known to the bootstrap nodes, so others find it.
         let _ = swarm.behaviour_mut().kad.bootstrap();
     }
-    Ok(())
+    Ok(listeners)
 }
 
 /// Allows `peer` through the allow list, when there is one.
@@ -519,6 +525,8 @@ pub struct Node {
     presenting: HashMap<OutboundRequestId, PeerId>,
     /// Peers connected that are not allowed yet: when they connected.
     unproven: HashMap<PeerId, Instant>,
+    /// Its own listeners (mesh.toml's `listen`, not a relay's circuit).
+    listeners: HashSet<libp2p::core::transport::ListenerId>,
     /// The CA's revocation list held: the newest that checked out.
     crl: crate::cert::Revocations,
     /// The serials of each admitted peer's chain: revoking any ends it.
@@ -547,17 +555,26 @@ impl Node {
         local: mpsc::Sender<Local>,
         audit: Audit,
     ) -> Result<Started, String> {
-        let revoked = load_revoked(here.state.as_deref());
+        let revoked = load_revoked(here.state.as_deref())?;
         let config = without(config, |id| revoked.contains(id));
         let mut swarm = swarm(&config, key)?;
-        prepare(&mut swarm, &config)?;
+        let listeners = prepare(&mut swarm, &config)?;
         // Where it listens (a port of 0 is chosen now): known before
-        // anyone is told.
+        // anyone is told, each listener up (by its id: a wildcard gives
+        // an address an interface, a relay's circuit is not its own).
+        // Its addresses after these are taken as they come (the swarm's `NewListenAddr`).
         let mut listening = Vec::new();
+        let mut up = HashSet::new();
         let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
-        while listening.len() < config.listen.len() {
+        while up.len() < listeners.len() {
             match tokio::time::timeout_at(deadline, swarm.select_next_some()).await {
-                Ok(SwarmEvent::NewListenAddr { address, .. }) => listening.push(address),
+                Ok(SwarmEvent::NewListenAddr {
+                    listener_id,
+                    address,
+                }) if listeners.contains(&listener_id) => {
+                    up.insert(listener_id);
+                    listening.push(address);
+                }
                 Ok(SwarmEvent::ListenerError { error, .. }) => return Err(error.to_string()),
                 Ok(_) => {}
                 Err(_) => return Err("no address to listen on came up".to_owned()),
@@ -594,6 +611,7 @@ impl Node {
             presented: HashMap::new(),
             presenting: HashMap::new(),
             unproven: HashMap::new(),
+            listeners,
             crl: crate::cert::Revocations::default(),
             chains: HashMap::new(),
             queued: HashMap::new(),
@@ -612,7 +630,13 @@ impl Node {
             .here
             .state
             .as_ref()
-            .and_then(|dir| std::fs::read_to_string(dir.join("revocations")).ok());
+            .map(|dir| {
+                let path = dir.join("revocations");
+                imux_kernel::dirs::read_kept(&path)
+                    .map_err(|err| format!("{}: {err}", path.display()))
+            })
+            .transpose()?
+            .filter(|text| !text.trim().is_empty());
         let named = node
             .config
             .ca
@@ -1102,6 +1126,17 @@ impl Node {
                 self.connected(peer_id, true);
                 return;
             }
+            SwarmEvent::NewListenAddr {
+                listener_id,
+                address,
+            } => {
+                // An address of its own come up since it started (another
+                // interface of a wildcard): a relay tells its clients.
+                if self.config.relay && self.listeners.contains(&listener_id) {
+                    self.swarm.add_external_address(address);
+                }
+                return;
+            }
             SwarmEvent::ConnectionClosed {
                 peer_id,
                 num_established: 0,
@@ -1295,11 +1330,7 @@ impl Node {
         }
         self.crl = list;
         if let Some(dir) = &self.here.state {
-            let kept = imux_kernel::dirs::private_file(
-                &dir.join("revocations"),
-                imux_kernel::dirs::Private::Replace,
-            )
-            .and_then(|mut file| std::io::Write::write_all(&mut file, text.as_bytes()));
+            let kept = imux_kernel::dirs::write_whole(&dir.join("revocations"), text.as_bytes());
             if let Err(err) = kept {
                 eprintln!("imux-mesh: keeping the revocation list: {err}");
             }
@@ -1333,11 +1364,14 @@ impl Node {
         if self.revoked.insert(peer)
             && let Some(dir) = &self.here.state
         {
-            let kept = imux_kernel::dirs::private_file(
+            // Written whole, every revocation: a write cut short leaves
+            // the record as it was, never a line run into the next.
+            let mut all: Vec<String> = self.revoked.iter().map(ToString::to_string).collect();
+            all.sort();
+            let kept = imux_kernel::dirs::write_whole(
                 &dir.join("revoked"),
-                imux_kernel::dirs::Private::Append,
-            )
-            .and_then(|mut file| writeln!(file, "{peer}"));
+                (all.join("\n") + "\n").as_bytes(),
+            );
             if let Err(err) = kept {
                 eprintln!("imux-mesh: keeping a revocation: {err}");
             }
@@ -1377,10 +1411,16 @@ impl Node {
             } else if self.config.ca.is_some() && !self.known(&peer) {
                 self.unproven.entry(peer).or_insert_with(Instant::now);
             }
-        } else if matches!(self.presented.get(&peer), Some(None)) {
-            // Presented to a connection now gone: presented again to the
-            // next (what is under way finishes or fails itself).
-            self.presented.remove(&peer);
+        } else {
+            // What belongs to the peer's connections goes with the last
+            // of them, all of it here: its time to prove itself (the
+            // next connection's own, from when it comes), and a
+            // presentation made to it (made again to the next; what is
+            // under way finishes or fails itself).
+            self.unproven.remove(&peer);
+            if matches!(self.presented.get(&peer), Some(None)) {
+                self.presented.remove(&peer);
+            }
         }
     }
 
@@ -1995,14 +2035,23 @@ async fn pipe(
 }
 
 /// The peers revoked, kept in `dir`'s `revoked`.
-fn load_revoked(dir: Option<&Path>) -> HashSet<PeerId> {
-    dir.and_then(|dir| std::fs::read_to_string(dir.join("revoked")).ok())
-        .map(|text| {
-            text.lines()
-                .filter_map(|line| line.trim().parse().ok())
-                .collect()
+/// The peers revoked here, kept in the state folder: read strictly (one
+/// unreadable, or a line no peer ID, refuses the node's start, never
+/// taken for fewer revocations: revoked peers let in again).
+fn load_revoked(dir: Option<&Path>) -> Result<HashSet<PeerId>, String> {
+    let Some(path) = dir.map(|dir| dir.join("revoked")) else {
+        return Ok(HashSet::new());
+    };
+    let text =
+        imux_kernel::dirs::read_kept(&path).map_err(|err| format!("{}: {err}", path.display()))?;
+    text.lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .map(|line| {
+            line.parse()
+                .map_err(|_| format!("{}: {line:?} is no peer ID: mend it first", path.display()))
         })
-        .unwrap_or_default()
+        .collect()
 }
 
 /// What bars a peer from this node: revoked here, or by the CA's list
@@ -2114,6 +2163,23 @@ mod tests {
             tags: Vec::new(),
             until: Some(100),
         }
+    }
+
+    #[test]
+    #[expect(clippy::unwrap_used, reason = "tests")]
+    fn the_revoked_record_is_read_strictly_and_written_whole() {
+        let dir = std::env::temp_dir().join(format!("imux-mesh-revoked-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(load_revoked(Some(&dir)).unwrap().is_empty(), "none yet");
+        let (one, two) = (PeerId::random(), PeerId::random());
+        imux_kernel::dirs::write_whole(&dir.join("revoked"), format!("{one}\n{two}\n").as_bytes())
+            .unwrap();
+        assert_eq!(load_revoked(Some(&dir)).unwrap(), HashSet::from([one, two]));
+        // A line run into the next (an append cut short): refused, never
+        // read as fewer revocations.
+        std::fs::write(dir.join("revoked"), format!("{one}{two}\n")).unwrap();
+        assert!(load_revoked(Some(&dir)).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

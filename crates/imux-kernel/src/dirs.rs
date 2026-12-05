@@ -115,6 +115,39 @@ pub fn private_file(path: &std::path::Path, how: Private) -> std::io::Result<std
     open_private(path, how)
 }
 
+/// Writes `bytes` as private file `path`, whole or not at all: written
+/// beside it, then moved over it, so a write cut short (a full disk, a
+/// kill) leaves the record as it was, never half of it. The one way a
+/// kept record (a revocation list) is written.
+pub fn write_whole(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
+    let mut beside = path.as_os_str().to_owned();
+    beside.push(format!(".new-{}", std::process::id()));
+    let beside = std::path::PathBuf::from(beside);
+    let _ = std::fs::remove_file(&beside);
+    let written = private_file(&beside, Private::New).and_then(|mut file| {
+        std::io::Write::write_all(&mut file, bytes)?;
+        file.sync_all()
+    });
+    match written.and_then(|()| std::fs::rename(&beside, path)) {
+        Ok(()) => Ok(()),
+        Err(err) => {
+            let _ = std::fs::remove_file(&beside);
+            Err(err)
+        }
+    }
+}
+
+/// Kept record `path`'s text: none yet is empty; one unreadable is an
+/// error, never taken for an empty record (what it held lost). The one
+/// way a kept record is read; its lines are its reader's to check, each,
+/// strictly.
+pub fn read_kept(path: &std::path::Path) -> std::io::Result<String> {
+    match std::fs::read_to_string(path) {
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(String::new()),
+        read => read,
+    }
+}
+
 /// What [`folder_check`] does with a folder others can open.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Fix {
