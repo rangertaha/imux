@@ -279,3 +279,89 @@ mod tests {
         });
     }
 }
+
+#[cfg(test)]
+mod bench {
+    use super::*;
+
+    /// `cargo test -p imux-store --release -- --ignored --nocapture
+    /// search_costs`: what a search of a full archive costs, each way.
+    #[test]
+    #[ignore = "a benchmark"]
+    fn search_costs() {
+        let dir = std::env::temp_dir().join(format!("imux-store-bench-{}", std::process::id()));
+        let database = Database::open(&dir).unwrap_or_else(|err| panic!("open: {err}"));
+        let line = "INFO 2026-12-05 request served path=/api/items status=200 took=12ms\n";
+        let chunk = line.repeat(8 * 1024 / line.len());
+        let rows: Vec<String> = (0..5000)
+            .map(|n| format!("{chunk}build {n} done\n"))
+            .collect();
+        let began = std::time::Instant::now();
+        for batch in rows.chunks(100) {
+            let batch: Vec<&str> = batch.iter().map(String::as_str).collect();
+            database
+                .add_rows(1, "t", &batch)
+                .unwrap_or_else(|err| panic!("{err}"));
+        }
+        println!("filled 5000 rows in {:?}", began.elapsed());
+        database
+            .query(
+                "UPDATE archive SET lower = string::lowercase(text)",
+                Value::Null,
+            )
+            .unwrap_or_else(|err| panic!("{err}"));
+        for (name, query) in [
+            (
+                "lowercase each row",
+                "SELECT pane, seq FROM archive WHERE string::contains(string::lowercase(text), $w) ORDER BY seq DESC LIMIT 5",
+            ),
+            (
+                "lower kept",
+                "SELECT pane, seq FROM archive WHERE string::contains(lower, $w) ORDER BY seq DESC LIMIT 5",
+            ),
+            (
+                "page by seq",
+                "SELECT pane, seq, text FROM archive WHERE seq >= $from ORDER BY seq DESC",
+            ),
+        ] {
+            for word in ["build 4999", "build 10 "] {
+                let began = std::time::Instant::now();
+                let found = if name == "page by seq" {
+                    // Newest first, 500 rows a page, until 5 are found.
+                    let mut found = 0;
+                    let mut top = 5000u64;
+                    while found < 5 && top > 0 {
+                        let from = top.saturating_sub(500);
+                        let page = database
+                            .query(query, json!({ "from": from }))
+                            .unwrap_or_default();
+                        let rows = page.into_iter().next().unwrap_or_default();
+                        found += rows
+                            .as_array()
+                            .into_iter()
+                            .flatten()
+                            .filter(|row| {
+                                row["seq"].as_u64().is_some_and(|seq| seq < top)
+                                    && row["text"]
+                                        .as_str()
+                                        .is_some_and(|text| text.to_lowercase().contains(word))
+                            })
+                            .count();
+                        top = from;
+                    }
+                    found
+                } else {
+                    database
+                        .query(query, json!({ "w": word }))
+                        .unwrap_or_default()
+                        .into_iter()
+                        .next()
+                        .and_then(|rows| rows.as_array().map(Vec::len))
+                        .unwrap_or_default()
+                };
+                println!("{name:<20} {word:<12} found {found}: {:?}", began.elapsed());
+            }
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
