@@ -445,10 +445,10 @@ and other programs do not link it.
 `imux-search` (`crates/imux-search`) finds what panes show by meaning,
 not only by their words: "the build failed with a type error" finds
 `error[E0308]: mismatched types`, "web server requests" finds an access
-log. It keeps vectors and hashed words, never the text: each pane's
-screen and scrollback is cut into chunks where their content says (so a
-chunk stays the same as the scrollback moves), each kept in memory as
-its hash, its embedding and its words hashed. A search ranks the chunks
+log. Each pane's screen and scrollback is cut into chunks where their
+content says (so a chunk stays the same as the scrollback moves), each
+kept in memory only, never written down, as its hash, its embedding,
+its words hashed and its lines as last read (what a hit shows). A search ranks the chunks
 twice, by meaning and by the words (BM25), and fuses the two by
 reciprocal rank: the very words come up even where the model ranks them
 low, and a chunk with none of them must be near in meaning to be found

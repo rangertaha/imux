@@ -125,8 +125,50 @@ fn matching_lines<'a>(chunk: &'a str, text: &str, words: &[&str]) -> Vec<&'a str
     scored.into_iter().map(|(_, _, line)| line).collect()
 }
 
-/// How many events are kept between takings away of the old ones.
+/// How many rows are written between takings away of the old ones.
 const PRUNE_EVERY: u32 = 500;
+
+/// A table whose rows are kept for a while: written to one at a time,
+/// its old rows taken away once every [`PRUNE_EVERY`] writes, never at
+/// each. Every kept-for-a-while table goes through one.
+struct Retention {
+    /// The table (`event`, `metric`).
+    table: &'static str,
+    /// How long its rows are kept, as SurrealQL takes it (`30d`).
+    kept: String,
+    /// Rows written since the old ones were last taken away.
+    since: u32,
+}
+
+impl Retention {
+    fn new(table: &'static str, kept: String) -> Self {
+        Self {
+            table,
+            kept,
+            since: 0,
+        }
+    }
+
+    /// A row of `content` (a SurrealQL object, its values bound from
+    /// `params`) written, the old taken away when it is time.
+    fn write(&mut self, db: &database::Database, content: &str, params: Value) {
+        db.write(
+            &format!("CREATE {} CONTENT {content} RETURN NONE", self.table),
+            params,
+        );
+        self.since += 1;
+        if self.since >= PRUNE_EVERY {
+            self.since = 0;
+            db.write(
+                &format!(
+                    "DELETE {} WHERE at < time::now() - <duration>$kept",
+                    self.table
+                ),
+                json!({ "kept": self.kept }),
+            );
+        }
+    }
+}
 
 /// The extension.
 struct Store {
@@ -143,12 +185,10 @@ struct Store {
     /// The chunks archived, counted once and then kept: no count of the
     /// table at each write.
     archived: Option<usize>,
-    /// How long metrics samples are kept, as SurrealQL takes it (`7d`).
-    metrics_kept: String,
-    /// How long events are kept (`30d`), and how many were kept since
-    /// the old ones were last taken away.
-    events_kept: String,
-    events_since_pruned: u32,
+    /// The metrics samples, kept `--metrics-days`.
+    metrics: Retention,
+    /// The events, kept `--event-days`.
+    events: Retention,
 }
 
 impl Store {
@@ -157,26 +197,15 @@ impl Store {
     fn keep(&mut self, topic: &str, data: &Value) {
         if topic == "metrics.sample" {
             // A series of its own, kept for a while: not an event.
-            self.db.write(
-                "CREATE metric CONTENT $data RETURN NONE;
-                 DELETE metric WHERE at < time::now() - <duration>$kept;",
-                json!({ "data": data, "kept": self.metrics_kept }),
-            );
+            self.metrics
+                .write(&self.db, "$data", json!({ "data": data }));
             return;
         }
-        self.db.write(
-            "CREATE event CONTENT { topic: $topic, data: $data, at: time::now() }",
+        self.events.write(
+            &self.db,
+            "{ topic: $topic, data: $data, at: time::now() }",
             json!({ "topic": topic, "data": data }),
         );
-        // Older than `event_days`: taken away, once every so many.
-        self.events_since_pruned += 1;
-        if self.events_since_pruned >= PRUNE_EVERY {
-            self.events_since_pruned = 0;
-            self.db.write(
-                "DELETE event WHERE at < time::now() - <duration>$kept;",
-                json!({ "kept": self.events_kept }),
-            );
-        }
         match topic {
             "dag.run" if data["tasks"].is_array() => self.run_graph(data),
             "dag.run" => {
@@ -556,9 +585,8 @@ fn main() -> ExitCode {
             target,
             cap: cli.archive_mb * 1024 * 1024 / CHUNK,
             archived: None,
-            metrics_kept: format!("{}d", cli.metrics_days),
-            events_kept: format!("{}d", cli.event_days),
-            events_since_pruned: 0,
+            metrics: Retention::new("metric", format!("{}d", cli.metrics_days)),
+            events: Retention::new("event", format!("{}d", cli.event_days)),
         };
         store.serve()
     };

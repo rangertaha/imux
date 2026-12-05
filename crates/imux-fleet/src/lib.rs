@@ -366,7 +366,16 @@ pub struct Fleet {
 }
 
 /// Runs a program (its words) and gives what it printed.
-pub type Runner<'a> = &'a dyn Fn(&[String]) -> Result<String, String>;
+/// What a source's thread found: its error when the thread panicked.
+fn joined<T>(handle: std::thread::ScopedJoinHandle<'_, Result<T, String>>) -> Result<T, String> {
+    handle
+        .join()
+        .unwrap_or_else(|_| Err("its thread panicked".to_owned()))
+}
+
+/// Runs a source's program: shared by the sources' threads, each asked
+/// at once (one that hangs costs the others nothing).
+pub type Runner<'a> = &'a (dyn Fn(&[String]) -> Result<String, String> + Sync);
 
 impl Fleet {
     /// Reads an inventory written in TOML.
@@ -376,6 +385,51 @@ impl Fleet {
             Node::check(name)?;
         }
         Ok(fleet)
+    }
+
+    /// What every source (kube, docker, command) said: each asked at
+    /// once, on a thread of its own, so the slowest decides how long
+    /// finding takes, not their sum.
+    #[expect(clippy::type_complexity, reason = "each kind of source's answers")]
+    fn ask_sources(
+        &self,
+        run: Runner<'_>,
+    ) -> (
+        Vec<Result<Vec<(String, Found)>, String>>,
+        Option<Result<String, String>>,
+        Vec<Result<String, String>>,
+    ) {
+        // Every source asked at once, each on a thread of its own: the
+        // slowest decides how long finding takes, not their sum.
+        let docker_words = self.sources.docker.as_ref().map(|source| {
+            let mut words: Vec<String> = ["docker", "ps", "--format", "{{.Names}}"]
+                .map(str::to_owned)
+                .to_vec();
+            push_flag(&mut words, "--filter", source.filter.as_ref());
+            words
+        });
+        std::thread::scope(|scope| {
+            let kube: Vec<_> = self
+                .sources
+                .kube
+                .iter()
+                .map(|(name, source)| scope.spawn(move || kube_pods(name, source, run)))
+                .collect();
+            let docker = docker_words
+                .as_ref()
+                .map(|words| scope.spawn(move || run(words)));
+            let commands: Vec<_> = self
+                .sources
+                .command
+                .values()
+                .map(|source| scope.spawn(move || run(&source.command)))
+                .collect();
+            (
+                kube.into_iter().map(joined).collect::<Vec<_>>(),
+                docker.map(joined),
+                commands.into_iter().map(joined).collect::<Vec<_>>(),
+            )
+        })
     }
 
     /// Adds the nodes the sources find: `ssh_config` is the SSH config's
@@ -398,8 +452,9 @@ impl Fleet {
                 found.push(("ssh".to_owned(), host, node));
             }
         }
-        for (name, source) in &self.sources.kube {
-            match kube_pods(name, source, run) {
+        let (kube, docker, commands) = self.ask_sources(run);
+        for ((name, _), pods) in self.sources.kube.iter().zip(kube) {
+            match pods {
                 Ok(pods) => found.extend(
                     pods.into_iter()
                         .map(|(pod, node)| (format!("kube.{name}"), pod, node)),
@@ -407,12 +462,8 @@ impl Fleet {
                 Err(err) => said.push(format!("source kube.{name}: {err}")),
             }
         }
-        if let Some(source) = &self.sources.docker {
-            let mut words: Vec<String> = ["docker", "ps", "--format", "{{.Names}}"]
-                .map(str::to_owned)
-                .to_vec();
-            push_flag(&mut words, "--filter", source.filter.as_ref());
-            match run(&words) {
+        if let (Some(source), Some(names)) = (&self.sources.docker, docker) {
+            match names {
                 Ok(names) => {
                     for container in names.lines().map(str::trim).filter(|n| !n.is_empty()) {
                         let mut tags = vec!["docker".to_owned()];
@@ -425,8 +476,8 @@ impl Fleet {
                 Err(err) => said.push(format!("source docker: {err}")),
             }
         }
-        for (name, source) in &self.sources.command {
-            match run(&source.command) {
+        for ((name, source), printed) in self.sources.command.iter().zip(commands) {
+            match printed {
                 Ok(printed) => {
                     for line in printed.lines().filter(|line| !line.trim().is_empty()) {
                         match serde_json::from_str::<Printed>(line) {

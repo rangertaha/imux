@@ -2,11 +2,12 @@
 //! by the words alone ("the build broke" finds `error[E0308]: mismatched
 //! types`).
 //!
-//! What it keeps is vectors and hashed words, never the text: each
-//! pane's screen and scrollback is cut into chunks of lines where their
-//! content says (so a chunk is the same chunk when the scrollback moves),
-//! and each chunk kept as its hash, its embedding, and its words hashed
-//! with how often each comes, in memory. A search ranks the chunks by
+//! Each pane's screen and scrollback is cut into chunks of lines where
+//! their content says (so a chunk is the same chunk when the scrollback
+//! moves), and each chunk kept in memory, nowhere else, as its hash, its
+//! embedding, its words hashed with how often each comes, and its lines
+//! as last read (what a hit shows: a pane's scrollback at most, never
+//! written down). A search ranks the chunks by
 //! meaning (the embeddings) and by the words (BM25) and fuses the two
 //! rankings by reciprocal rank: a chunk with the very words comes up
 //! even when a model ranks it low, and one only like the query in
@@ -110,6 +111,7 @@ impl Embedder {
 /// dimensions with a sign each.
 fn hashed(text: &str) -> Vec<f32> {
     let mut vector = vec![0.0; HASHED];
+    let (mut chars, mut gram): (Vec<char>, String) = (Vec::new(), String::new());
     let mut add = |feature: &str, weight: f32| {
         let hash = hash_of(feature);
         #[expect(clippy::cast_possible_truncation, reason = "a bucket")]
@@ -126,9 +128,16 @@ fn hashed(text: &str) -> Vec<f32> {
     {
         let word = word.to_lowercase();
         add(&word, 1.0);
-        let chars: Vec<char> = format!(" {word} ").chars().collect();
-        for gram in chars.windows(3) {
-            add(&gram.iter().collect::<String>(), 0.3);
+        // Its trigrams, the word set off by spaces, each built in one
+        // buffer: no string a trigram.
+        chars.clear();
+        chars.push(' ');
+        chars.extend(word.chars());
+        chars.push(' ');
+        for window in chars.windows(3) {
+            gram.clear();
+            gram.extend(window);
+            add(&gram, 0.3);
         }
     }
     vector

@@ -205,8 +205,6 @@ struct Events {
     /// The title changed since the reader last looked: told as it
     /// happens, not found by keeping a copy to compare each read.
     titled: bool,
-    /// The bell rang since the pane was last seen.
-    bell: bool,
     /// How many times it rang.
     bells: u64,
     /// Bytes owed to the program: answers to its queries.
@@ -215,7 +213,6 @@ struct Events {
 
 impl vt100::Callbacks for Events {
     fn audible_bell(&mut self, _: &mut vt100::Screen) {
-        self.bell = true;
         self.bells += 1;
     }
 
@@ -274,6 +271,9 @@ struct Shared {
     /// The title the program last set, kept apart from the screen so
     /// that reading it never waits on the parser.
     title: Mutex<Option<String>>,
+    /// The bell rang since the pane was last seen focused: kept apart
+    /// from the screen too, read by every frame's badge.
+    bell: AtomicBool,
 }
 
 impl Shared {
@@ -417,6 +417,7 @@ impl Terminal {
             code: Mutex::new(None),
             closed: AtomicBool::new(false),
             title: Mutex::new(None),
+            bell: AtomicBool::new(false),
         });
         read_output(
             Reader {
@@ -990,6 +991,7 @@ fn read_chunks(reading: &Reader, reader: &mut Box<dyn Read + Send>) {
             );
         }
         if rang {
+            reading.shared.bell.store(true, Ordering::Release);
             streams.event(reading.id, &serde_json::json!({ "event": "bell" }));
         }
         if !replies.is_empty() {
@@ -1314,10 +1316,10 @@ impl Component for Terminal {
             }
         }
         self.shared.dirty.store(false, Ordering::Release);
-        let mut parser = self.shared.parser();
         if pane.focused {
-            parser.callbacks_mut().bell = false;
+            self.shared.bell.store(false, Ordering::Release);
         }
+        let mut parser = self.shared.parser();
         let screen = parser.screen();
         draw_screen(screen, area, buf);
         self.cursor = None;
@@ -1736,9 +1738,8 @@ impl Component for Terminal {
 
     fn badge(&self) -> Option<(String, bool)> {
         self.shared
-            .parser()
-            .callbacks()
             .bell
+            .load(Ordering::Acquire)
             .then(|| ("🔔".to_owned(), true))
     }
 
@@ -1773,10 +1774,8 @@ impl Component for Terminal {
         #[cfg(not(unix))]
         let foreground: Option<String> = None;
         let wrote = self.shared.wrote.load(Ordering::Relaxed);
-        let (bell, lines) = {
-            let parser = self.shared.parser();
-            (parser.callbacks().bell, parser.screen().scrollback_len())
-        };
+        let bell = self.shared.bell.load(Ordering::Acquire);
+        let lines = self.shared.parser().screen().scrollback_len();
         Some(serde_json::json!({
             "terminal": self.id,
             "program": self.spawn.program(),

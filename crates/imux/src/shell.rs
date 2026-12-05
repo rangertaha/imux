@@ -175,6 +175,10 @@ impl Shell {
 
     /// Watches output for `pattern` too.
     pub(crate) fn watch(&self, pattern: String) {
+        // The empty text is in every line: never a pattern.
+        if pattern.trim().is_empty() {
+            return;
+        }
         let mut patterns = self
             .patterns
             .write()
@@ -292,14 +296,22 @@ pub(crate) fn plain(text: &str) -> String {
                         }
                     }
                 }
-                // OSC: to BEL or ST.
-                Some(']') => {
+                // A string (OSC, DCS, APC, PM, SOS: a title, graphics
+                // data): to its end, ST (or BEL, as programs end OSC).
+                Some(']' | 'P' | '_' | '^' | 'X') => {
                     while let Some(c) = chars.next() {
                         if c == '\x07' || (c == '\x1b' && chars.next_if_eq(&'\\').is_some()) {
                             break;
                         }
                     }
                 }
+                // Intermediate bytes, then one final (`ESC ( B`, a
+                // character set; `ESC # 8`).
+                Some(' '..='/') => {
+                    while chars.next_if(|c| (' '..='/').contains(c)).is_some() {}
+                    chars.next();
+                }
+                // One byte (`ESC 7`, `ESC =`), or none at the end.
                 _ => {}
             },
             '\n' | '\t' => out.push(c),
@@ -370,6 +382,9 @@ mod tests {
     fn plain_text_has_no_escapes() {
         assert_eq!(plain("\x1b[1;31merror\x1b[0m: no"), "error: no");
         assert_eq!(plain("\x1b]0;title\x07ok\r\n"), "ok\n");
+        assert_eq!(plain("\x1b(Berror\n"), "error\n");
+        assert_eq!(plain("\x1b_Gf=100;AAAA\x1b\\done"), "done");
+        assert_eq!(plain("\x1bPq#0;2;0\x1b\\ok\x1b7"), "ok");
     }
 
     #[test]

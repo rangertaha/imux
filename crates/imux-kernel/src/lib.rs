@@ -245,6 +245,12 @@ pub trait Link {
     fn send_shared(&mut self, message: &Arc<FromKernel>) -> bool {
         self.send(message)
     }
+
+    /// Sends it a message the kernel will not use again (a reply, a
+    /// refusal): a link that queues messages keeps it, not a copy.
+    fn send_owned(&mut self, message: FromKernel) -> bool {
+        self.send(&message)
+    }
 }
 
 /// A call of a method the host answers.
@@ -927,7 +933,7 @@ impl Kernel {
                 }
             }
             End::Remote(link) => {
-                if !link.send(&message) {
+                if !link.send_owned(message) {
                     self.remove(id);
                 }
             }

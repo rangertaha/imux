@@ -30,6 +30,10 @@ impl Link for Remote {
     fn send_shared(&mut self, message: &Arc<FromKernel>) -> bool {
         self.0.try_send(Arc::clone(message)).is_ok()
     }
+
+    fn send_owned(&mut self, message: FromKernel) -> bool {
+        self.0.try_send(Arc::new(message)).is_ok()
+    }
 }
 
 /// How the session was at the last look: what the events are found from.
@@ -54,12 +58,13 @@ impl Seen {
     /// Publishes what changed since the last look: the panes `now`, the
     /// one `focused` in view `view`. Nothing is compared when no one
     /// listens, and the panes only when one opened or closed (`panes`,
-    /// their numbers in order) or a program retitled one (`retitled`,
-    /// the count read before the titles): an idle turn reads no title.
+    /// their numbers in order, asked only when someone listens) or a
+    /// program retitled one (`retitled`, the count read before the
+    /// titles): an idle turn reads no title.
     pub(crate) fn observe(
         &mut self,
         kernel: &mut Kernel,
-        (panes, retitled): (&[u32], u64),
+        (panes, retitled): (impl FnOnce() -> Vec<u32>, u64),
         now: impl FnOnce() -> Vec<Now>,
         (view, focused): (&str, Option<u32>),
     ) {
@@ -68,9 +73,12 @@ impl Seen {
             && !kernel.heard("pane.title")
             && !kernel.heard("pane.focused")
         {
+            // Nothing kept from before: the next listener hears every
+            // pane opened, never one closed it was not told of.
+            *self = Self::default();
             return;
         }
-        if retitled != self.retitled || !self.panes.keys().eq(panes) {
+        if retitled != self.retitled || !self.panes.keys().eq(panes().iter()) {
             self.retitled = retitled;
             self.compare(kernel, now());
         }
@@ -237,7 +245,7 @@ mod tests {
         // No one listens: the panes are not even looked at.
         seen.observe(
             &mut kernel,
-            (&[1], 0),
+            (|| vec![1], 0),
             || unreachable!("not asked"),
             ("v", Some(1)),
         );
@@ -246,26 +254,26 @@ mod tests {
         kernel.add_local(Box::new(move || Box::new(Listener(Arc::clone(&made)))));
         seen.observe(
             &mut kernel,
-            (&[1, 2], 0),
+            (|| vec![1, 2], 0),
             || vec![pane(1, "sh"), pane(2, "vim")],
             ("v", Some(1)),
         );
         // Nothing opened, closed or retitled: no title is read.
         seen.observe(
             &mut kernel,
-            (&[1, 2], 0),
+            (|| vec![1, 2], 0),
             || unreachable!("not asked"),
             ("v", Some(1)),
         );
         seen.observe(
             &mut kernel,
-            (&[1, 2], 1),
+            (|| vec![1, 2], 1),
             || vec![pane(1, "make"), pane(2, "vim")],
             ("v", Some(2)),
         );
         seen.observe(
             &mut kernel,
-            (&[2], 1),
+            (|| vec![2], 1),
             || vec![pane(2, "vim")],
             ("v", Some(2)),
         );

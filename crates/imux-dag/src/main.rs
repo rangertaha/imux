@@ -117,9 +117,19 @@ struct Run {
 }
 
 impl Run {
-    /// Opens task `name`'s pane and starts it (at a gate, when `gated`):
-    /// its pane.
-    fn start(&mut self, name: &str, gated: bool) -> Result<u32, String> {
+    /// Opens task `name`'s pane and starts it, the scheduler told: its
+    /// pane.
+    fn start(&mut self, name: &str) -> Result<u32, String> {
+        let pane = self.open(name, false)?;
+        self.started(name, pane);
+        Ok(pane)
+    }
+
+    /// Opens task `name`'s pane (its program waiting at a gate, when
+    /// `gated`), the scheduler not yet told: a group's members are all
+    /// opened, then all told, so a member that cannot open leaves none
+    /// recorded as running.
+    fn open(&mut self, name: &str, gated: bool) -> Result<u32, String> {
         let split = self.scheduler.plan().splits(name);
         let task = self.scheduler.plan().tasks[name].clone();
         let keep = self.scheduler.plan().settings.keep;
@@ -183,6 +193,13 @@ impl Run {
                 .session
                 .call("command.run", json!({ "line": format!("layout {layout}") }));
         }
+        Ok(pane)
+    }
+
+    /// Task `name` runs in pane `pane`: the scheduler told, and whoever
+    /// listens.
+    fn started(&mut self, name: &str, pane: u32) {
+        let run = self.scheduler.plan().tasks[name].run.clone();
         self.scheduler.started(name, pane);
         self.clocks.insert(name.to_owned(), (Instant::now(), None));
         let attempt = match self.scheduler.states().get(name) {
@@ -194,7 +211,7 @@ impl Run {
         } else {
             String::new()
         };
-        say(&format!("start {name} in pane {pane}{again}: {}", task.run));
+        say(&format!("start {name} in pane {pane}{again}: {run}"));
         publish(
             &mut self.session,
             &self.id,
@@ -202,16 +219,70 @@ impl Run {
             "running",
             &json!({ "pane": pane, "attempt": attempt }),
         );
-        Ok(pane)
     }
 
     /// Starts `group` (tasks joined by pipes) together: each opened at a
     /// gate, the pipes connected, then every gate opened once its readers
     /// listen, so no output is lost.
+    /// Nothing is recorded until every pane is open and every pipe
+    /// connected: one that fails closes the panes opened, and the group
+    /// is left as it was, to fail as a group not started (no gated pane
+    /// left waiting for ever, the run with it).
     fn start_group(&mut self, group: &[String]) -> Result<(), String> {
         let mut panes = HashMap::new();
+        let prepared = self.prepare_group(group, &mut panes);
+        if let Err(err) = prepared {
+            for pane in panes.values() {
+                let _ = self.session.call("pane.close", json!({ "pane": pane }));
+            }
+            return Err(err);
+        }
+        for (name, &pane) in &panes {
+            self.started(name, pane);
+        }
+        // The one step that cannot fail: the gates opened.
+        for &pane in panes.values() {
+            let mut gate = Command::new(&self.imux);
+            gate.arg("stream").arg("--send");
+            if let Some(target) = &self.target {
+                gate.args(["-t", target]);
+            }
+            let gate = gate
+                .args(["-p", &pane.to_string(), "gate"])
+                .stdin(Stdio::piped())
+                .stdout(Stdio::null())
+                .spawn();
+            match gate {
+                Ok(mut gate) => {
+                    if let Some(mut stdin) = gate.stdin.take() {
+                        let _ = stdin.write_all(b"go\n");
+                    }
+                    let _ = gate.wait();
+                }
+                // Its pane closed: the task ends, as one that failed.
+                Err(err) => {
+                    say(&format!(
+                        "FAIL  pane {pane}'s gate: {}: {err}",
+                        self.imux.display()
+                    ));
+                    let _ = self.session.call("pane.close", json!({ "pane": pane }));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Opens `group`'s panes at their gates (into `panes`, as each
+    /// opens) and connects its pipes, every source and gate read before
+    /// it returns: nothing told to the scheduler.
+    fn prepare_group(
+        &mut self,
+        group: &[String],
+        panes: &mut HashMap<String, u32>,
+    ) -> Result<(), String> {
         for name in group {
-            panes.insert(name.clone(), self.start(name, true)?);
+            let pane = self.open(name, true)?;
+            panes.insert(name.clone(), pane);
         }
         // The pipes join them to the tasks running already too (the rest
         // of a group one of which is tried again).
@@ -269,23 +340,6 @@ impl Run {
                 }
                 std::thread::sleep(Duration::from_millis(20));
             }
-        }
-        for &pane in panes.values() {
-            let mut gate = Command::new(&self.imux);
-            gate.arg("stream").arg("--send");
-            if let Some(target) = &self.target {
-                gate.args(["-t", target]);
-            }
-            let mut gate = gate
-                .args(["-p", &pane.to_string(), "gate"])
-                .stdin(Stdio::piped())
-                .stdout(Stdio::null())
-                .spawn()
-                .map_err(|err| format!("{}: {err}", self.imux.display()))?;
-            if let Some(mut stdin) = gate.stdin.take() {
-                let _ = stdin.write_all(b"go\n");
-            }
-            let _ = gate.wait();
         }
         Ok(())
     }
@@ -516,7 +570,7 @@ impl Run {
         let started = if !asking.is_empty() {
             asking.iter().try_for_each(|member| self.ask(member))
         } else if group.len() == 1 && !self.piped(name) {
-            self.start(name, false).map(drop)
+            self.start(name).map(drop)
         } else {
             self.start_group(group)
         };

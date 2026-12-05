@@ -170,7 +170,15 @@ fn on(event: &str, f: Function) {
 }
 
 fn on_output(pattern: &str, f: Function) {
-    with(|r| r.watches.push((pattern.to_owned(), Rc::new(f))));
+    with(|r| {
+        // Every line holds the empty text: it would tell of all output.
+        if pattern.trim().is_empty() {
+            r.errors
+                .push("imux::on_output(\"\"): a pattern is some text to find".to_owned());
+        } else {
+            r.watches.push((pattern.to_owned(), Rc::new(f)));
+        }
+    });
 }
 
 /// The field `key` of `object`, as `T`.

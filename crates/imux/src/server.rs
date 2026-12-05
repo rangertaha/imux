@@ -1797,15 +1797,18 @@ impl Session {
         let focused = manager.tree().focused().map(ctm::PaneId::get);
         // The count first: a title set after it is found next turn.
         let retitled = self.shell.retitled.load(Ordering::Acquire);
-        let mut panes: Vec<u32> = manager
-            .all_panes()
-            .into_iter()
-            .map(ctm::PaneId::get)
-            .collect();
-        panes.sort_unstable();
+        let panes = || {
+            let mut panes: Vec<u32> = manager
+                .all_panes()
+                .into_iter()
+                .map(ctm::PaneId::get)
+                .collect();
+            panes.sort_unstable();
+            panes
+        };
         self.seen.observe(
             &mut self.kernel,
-            (&panes, retitled),
+            (panes, retitled),
             || {
                 manager
                     .all_panes()
@@ -2249,9 +2252,13 @@ impl Session {
             .collect();
         views.sort();
         views.dedup();
-        // The view in the manager first: one swap fewer.
-        if let Some(at) = views.iter().position(|view| *view == self.active) {
-            views.swap(0, at);
+        // Drawing is no use of a view: the view used last stays the one
+        // a call without a view acts in. Drawn last, it is back in the
+        // manager with no swap more.
+        let was = self.active.clone();
+        if let Some(at) = views.iter().position(|view| *view == was) {
+            let last = views.len() - 1;
+            views.swap(last, at);
         }
         let mut behind = Vec::new();
         for view in views {
@@ -2282,6 +2289,9 @@ impl Session {
                     behind.push(*id);
                 }
             }
+        }
+        if self.active != was {
+            self.enter(&was);
         }
         self.metrics.drawn(began, sent);
         for id in behind {

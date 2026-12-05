@@ -146,6 +146,13 @@ impl Agents {
             .is_some_and(|command| !command.is_null());
         let cli = params::text(params, "cli")?
             .unwrap_or_else(|| if given { "command" } else { "claude" }.to_owned());
+        // An agent is named after its CLI when not named (`claude-3`):
+        // the CLI's name is held to the rule for names, so every name
+        // made from it keeps it too.
+        check_name(&cli).map_err(|err| format!("\"cli\": {err}"))?;
+        if cli.len() > 58 {
+            return Err(format!("\"cli\": {cli:?} is too long for a name"));
+        }
         let profile = if given {
             // A command of its own: run as given, `{prompt}` replaced, with
             // the text it shows when it waits for an answer, if given.
