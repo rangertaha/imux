@@ -109,16 +109,22 @@ impl Line {
         u16::try_from(first.unwrap_or(0)).unwrap_or(u16::MAX)
     }
 
-    /// What kind of character is at `col`: 0 a blank, 1 a word's, 2 any
-    /// other.
-    fn class(&self, col: u16) -> u8 {
-        // A wide character's right half is that character: its class
-        // is the one to its left, so no motion stops on half of it.
+    /// The first column of the character at `col`: `col`, or the one a
+    /// wide character on its left starts at (its right half is that
+    /// character). Every place copy mode moves to is put here.
+    pub(crate) fn char_start(&self, col: u16) -> u16 {
         let mut col = usize::from(col);
         while col > 0 && self.cell(col).is_empty() {
             col -= 1;
         }
-        match self.cell(col).chars().next() {
+        u16::try_from(col).unwrap_or(u16::MAX)
+    }
+
+    /// What kind of character is at `col`: 0 a blank, 1 a word's, 2 any
+    /// other.
+    fn class(&self, col: u16) -> u8 {
+        // A wide character's right half is that character.
+        match self.cell(usize::from(self.char_start(col))).chars().next() {
             None => 1,
             Some(c) if c.is_whitespace() => 0,
             Some(c) if c.is_alphanumeric() || c == '_' => 1,
@@ -501,6 +507,14 @@ mod tests {
             lines.between(At { line: 0, col: 0 }, At { line: 2, col: 4 }, false),
             "abcdefgh\nij"
         );
+    }
+
+    #[test]
+    fn no_place_is_a_wide_characters_right_half() {
+        let line = Line::new(["a", "😀", "", "b"], false);
+        assert_eq!(line.char_start(2), 1, "its right half is the character");
+        assert_eq!(line.char_start(1), 1);
+        assert_eq!(line.char_start(3), 3);
     }
 
     #[test]

@@ -117,12 +117,22 @@ impl Supervisor {
                 let Some((program, args)) = kept.command.split_first() else {
                     continue;
                 };
-                let (out, err) = match kept.log.as_ref().and_then(|log| {
-                    // What an extension says may be anything: its owner's alone.
-                    let file = crate::dirs::private_file(log, crate::dirs::Private::Append).ok()?;
-                    Some((Stdio::from(file.try_clone().ok()?), Stdio::from(file)))
-                }) {
-                    Some(files) => files,
+                // What an extension says may be anything: its owner's alone.
+                // A log it cannot have is said, never output lost unsaid.
+                let logged = kept.log.as_ref().map(|log| {
+                    crate::dirs::private_file(log, crate::dirs::Private::Append)
+                        .and_then(|file| Ok((Stdio::from(file.try_clone()?), Stdio::from(file))))
+                        .map_err(|err| format!("{}: {err}", log.display()))
+                });
+                let (out, err) = match logged {
+                    Some(Ok(files)) => files,
+                    Some(Err(why)) => {
+                        said.push(format!(
+                            "service {}: its log is refused ({why}); its output goes nowhere",
+                            kept.name
+                        ));
+                        (Stdio::null(), Stdio::null())
+                    }
                     None => (Stdio::null(), Stdio::null()),
                 };
                 // In a group of its own: stopping it stops all it started.

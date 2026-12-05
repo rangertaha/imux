@@ -84,6 +84,21 @@ pub fn stop_group(child: &mut Child) -> std::io::Result<()> {
     stopped
 }
 
+/// Hangs up process group `leader` (a pane's program, which leads its
+/// own), as closing its terminal would: what it started there ends with
+/// it, what was made to outlive a hang-up (`nohup`) runs on.
+pub fn hang_up_group(leader: u32) {
+    #[cfg(unix)]
+    if let Some(pid) = i32::try_from(leader)
+        .ok()
+        .and_then(rustix::process::Pid::from_raw)
+    {
+        let _ = rustix::process::kill_process_group(pid, rustix::process::Signal::HUP);
+    }
+    #[cfg(not(unix))]
+    let _ = leader;
+}
+
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;

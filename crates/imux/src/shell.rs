@@ -165,7 +165,15 @@ impl Shell {
     /// Holds file `path`, made for a pane to come: the token that pane
     /// takes it by ([`Self::take_scratch`]).
     pub(crate) fn hold_scratch(&self, scratch: Scratch) -> u64 {
-        let token = self.next_id();
+        // A token no one guesses: it travels in the pane's spawn, where
+        // a request or a layout could name one, so only the one handed
+        // out takes the file (never another pane's, by its number).
+        let token = {
+            use std::hash::{BuildHasher as _, Hasher as _};
+            let mut hasher = std::collections::hash_map::RandomState::new().build_hasher();
+            hasher.write_u64(self.next_id());
+            hasher.finish()
+        };
         self.scratch
             .lock()
             .unwrap_or_else(PoisonError::into_inner)

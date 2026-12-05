@@ -143,14 +143,34 @@ pub fn write_whole(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> 
     }
 }
 
+/// Adds `bytes` to kept record `path`, after what it holds, the whole
+/// written again ([`write_whole`]). What it holds read strictly first
+/// ([`read_kept`]): one unreadable refuses the write, never taken for an
+/// empty record and written over (what it held lost).
+pub fn append_whole(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
+    let mut all = read_kept(path)?.into_bytes();
+    if !all.is_empty() && !all.ends_with(b"\n") {
+        all.push(b'\n');
+    }
+    all.extend_from_slice(bytes);
+    write_whole(path, &all)
+}
+
 /// Kept record `path`'s text: none yet is empty; one unreadable is an
 /// error, never taken for an empty record (what it held lost). The one
 /// way a kept record is read; its lines are its reader's to check, each,
 /// strictly.
+/// Read as a private file is written: a link at `path` refused, not
+/// followed, and only its owner's file read (never a FIFO waited on).
 pub fn read_kept(path: &std::path::Path) -> std::io::Result<String> {
-    match std::fs::read_to_string(path) {
+    match open_read(path) {
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(String::new()),
-        read => read,
+        Err(err) => Err(err),
+        Ok(mut file) => {
+            let mut text = String::new();
+            std::io::Read::read_to_string(&mut file, &mut text)?;
+            Ok(text)
+        }
     }
 }
 
@@ -216,18 +236,21 @@ fn folder_check(dir: &std::path::Path, _: Fix) -> std::io::Result<()> {
     }
 }
 
+/// Opens `path` as `flags` say, the one way a private file is opened: a
+/// link refused, not followed; opened without waiting (a FIFO there is
+/// refused, never waited on for a reader or writer), then found to be a
+/// regular file of this user's before anything is done with it.
 #[cfg(unix)]
-fn open_private(path: &std::path::Path, how: Private) -> std::io::Result<std::fs::File> {
+fn open_checked(
+    path: &std::path::Path,
+    flags: rustix::fs::OFlags,
+) -> std::io::Result<(rustix::fd::OwnedFd, rustix::fs::Stat)> {
     use rustix::fs::{FileType, Mode, OFlags};
-    let flags = OFlags::WRONLY
-        | OFlags::NOFOLLOW
-        | OFlags::CLOEXEC
-        | match how {
-            Private::New => OFlags::CREATE | OFlags::EXCL,
-            Private::Append => OFlags::CREATE | OFlags::APPEND,
-            Private::Replace => OFlags::CREATE,
-        };
-    let fd = rustix::fs::open(path, flags, Mode::from_raw_mode(0o600))?;
+    let fd = rustix::fs::open(
+        path,
+        flags | OFlags::NOFOLLOW | OFlags::CLOEXEC | OFlags::NONBLOCK,
+        Mode::from_raw_mode(0o600),
+    )?;
     let stat = rustix::fs::fstat(&fd)?;
     let refused = |why: &str| std::io::Error::other(format!("{}: {why}", path.display()));
     if FileType::from_raw_mode(stat.st_mode) != FileType::RegularFile {
@@ -236,6 +259,30 @@ fn open_private(path: &std::path::Path, how: Private) -> std::io::Result<std::fs
     if stat.st_uid != rustix::process::getuid().as_raw() {
         return Err(refused("not this user's"));
     }
+    rustix::fs::fcntl_setfl(&fd, rustix::fs::fcntl_getfl(&fd)? - OFlags::NONBLOCK)?;
+    Ok((fd, stat))
+}
+
+#[cfg(unix)]
+fn open_read(path: &std::path::Path) -> std::io::Result<std::fs::File> {
+    open_checked(path, rustix::fs::OFlags::RDONLY).map(|(fd, _)| std::fs::File::from(fd))
+}
+
+#[cfg(not(unix))]
+fn open_read(path: &std::path::Path) -> std::io::Result<std::fs::File> {
+    std::fs::File::open(path)
+}
+
+#[cfg(unix)]
+fn open_private(path: &std::path::Path, how: Private) -> std::io::Result<std::fs::File> {
+    use rustix::fs::{Mode, OFlags};
+    let flags = OFlags::WRONLY
+        | match how {
+            Private::New => OFlags::CREATE | OFlags::EXCL,
+            Private::Append => OFlags::CREATE | OFlags::APPEND,
+            Private::Replace => OFlags::CREATE,
+        };
+    let (fd, stat) = open_checked(path, flags)?;
     if stat.st_mode & 0o077 != 0 {
         rustix::fs::fchmod(&fd, Mode::from_raw_mode(0o600))?;
     }
@@ -318,6 +365,24 @@ mod tests {
     }
 
     #[cfg(unix)]
+    #[test]
+    #[expect(clippy::unwrap_used, reason = "tests")]
+    fn a_kept_record_is_read_as_it_is_written_no_link_followed() {
+        let dir = std::env::temp_dir().join(format!("imux-kept-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        private_dir(&dir).unwrap();
+        let record = dir.join("record");
+        assert_eq!(read_kept(&record).unwrap(), "", "none yet");
+        write_whole(&record, b"one\n").unwrap();
+        assert_eq!(read_kept(&record).unwrap(), "one\n");
+        let elsewhere = dir.join("elsewhere");
+        std::fs::write(&elsewhere, b"not the record\n").unwrap();
+        let link = dir.join("link");
+        std::os::unix::fs::symlink(&elsewhere, &link).unwrap();
+        assert!(read_kept(&link).is_err(), "a link refused, not followed");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn a_variable_empty_or_relative_is_as_if_unset() {
         let set = env(&[("HOME", "/home/a"), ("XDG_CONFIG_HOME", "/cfg")]);

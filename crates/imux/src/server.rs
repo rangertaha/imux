@@ -2504,11 +2504,15 @@ fn serve(id: u64, stream: Stream, msgs: &mpsc::SyncSender<Msg>, shell: &Shared) 
                 }
             }
             Ok(Some(Request::Event(event))) if attached => Msg::Event { id, event },
-            Ok(Some(Request::Info)) => Msg::Info {
+            // A question and its answer are a connection of their own (the
+            // answer its last word, closing it): one asked on an attached
+            // connection is not taken, never answered by cutting the
+            // client off.
+            Ok(Some(Request::Info)) if !attached => Msg::Info {
                 replies: replies.clone(),
             },
             Ok(Some(Request::Kill)) => Msg::Kill,
-            Ok(Some(Request::Control(control))) => Msg::Control {
+            Ok(Some(Request::Control(control))) if !attached => Msg::Control {
                 control,
                 replies: replies.clone(),
             },
@@ -2585,14 +2589,18 @@ fn connect_stream(
     } else {
         None
     };
+    // Every stream but `input` is read: its reader claimed before it is
+    // answered (as a writer is), so nothing published between the answer
+    // and the claim is lost, nor the stream's end.
+    let subscribed =
+        (name != crate::streams::INPUT && !send).then(|| streams.subscribe(terminal, name));
     let hello = serde_json::json!({ "pane": pane, "terminal": terminal, "stream": name });
     if proto::send_reply(&mut writer, &Reply::Control(Ok(hello))).is_err() {
         return;
     }
-    // Every stream but `input` is read: its bytes sent as they come.
+    // Its bytes sent as they come.
     let mut sender = None;
-    let mut reading = (name != crate::streams::INPUT && !send).then(|| {
-        let (reading, chunks) = streams.subscribe(terminal, name);
+    let mut reading = subscribed.map(|(reading, chunks)| {
         let mut writer = writer;
         sender = Some(std::thread::spawn(move || {
             for chunk in chunks {

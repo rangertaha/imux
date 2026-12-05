@@ -262,6 +262,9 @@ struct Events {
     bells: u64,
     /// Bytes owed to the program: answers to its queries.
     replies: Vec<u8>,
+    /// How many times the screen was made anew (a chunk it could not
+    /// take): its lines' numbering starts again each time.
+    resets: u64,
 }
 
 impl vt100::Callbacks for Events {
@@ -372,6 +375,8 @@ pub(crate) struct Terminal {
     /// The screen's count of rows scrolled up, when last looked at:
     /// how far output has moved the lines since.
     scrolled: u64,
+    /// The screen's resets, when last looked at ([`Events::resets`]).
+    resets: u64,
     /// Copy mode's cursor, selection and search.
     copy: Copy,
     /// The program's directory as last asked, and when: asked at most
@@ -501,6 +506,7 @@ impl Terminal {
             scrolling: false,
             offset: 0,
             scrolled: 0,
+            resets: 0,
             copy: Copy::default(),
             cwd: std::cell::RefCell::new(None),
             host: std::cell::RefCell::new(None),
@@ -596,12 +602,25 @@ impl Terminal {
     /// a full scrollback lets its oldest line go and keeps the offset,
     /// though the lines under the view moved.
     fn sync(&mut self) {
-        let (now, scrolled, first) = {
+        let (now, scrolled, first, resets) = {
             let mut parser = self.shared.parser();
+            let resets = parser.callbacks().resets;
             let screen = parser.screen();
             let (now, scrolled) = (screen.scrollback(), screen.scrolled());
-            (now, scrolled, Lines::new(&mut parser).first())
+            (now, scrolled, Lines::new(&mut parser).first(), resets)
         };
+        // The screen made anew: its numbering started again, so places
+        // kept in the old one mean nothing in it. The selection is
+        // dropped and the cursor put on the screen, never moved by a
+        // count compared across the two numberings.
+        if resets != self.resets {
+            self.resets = resets;
+            self.scrolled = scrolled;
+            self.offset = now;
+            self.copy.anchor = None;
+            self.copy.cursor.line = self.copy.cursor.line.max(first);
+            return;
+        }
         let moved = scrolled.wrapping_sub(self.scrolled);
         self.scrolled = scrolled;
         self.offset = now;
@@ -639,7 +658,11 @@ impl Terminal {
             (lines.first(), lines.last())
         };
         let line = at.line.clamp(first, last);
-        let col = at.col.min(self.size.1.saturating_sub(1));
+        // Never on a wide character's right half, whichever motion led
+        // here: one rule, here, for every move.
+        let col = self
+            .line(line)
+            .char_start(at.col.min(self.size.1.saturating_sub(1)));
         self.copy.cursor = At { line, col };
         let (top, bottom) = self.view();
         if line < top {
@@ -1002,6 +1025,11 @@ impl Drop for Terminal {
             // Its own status says whether it is gone: its output ending
             // (`exited`) is not its end (a program may close its output
             // and run on).
+            // Its group hung up, as a terminal closing does: what it
+            // started in the background ends too, not only its own pid.
+            if let Some(leader) = self.pid {
+                imux_kernel::process::hang_up_group(leader);
+            }
             if !matches!(child.try_wait(), Ok(Some(_))) {
                 let _ = child.kill();
                 let _ = child.try_wait();
@@ -1045,7 +1073,8 @@ fn process_guarded(parser: &mut vt100::Parser<Events>, chunk: &[u8], scrollback:
         std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| parser.process(chunk)));
     if processed.is_err() {
         let (rows, cols) = parser.screen().size();
-        let events = std::mem::take(parser.callbacks_mut());
+        let mut events = std::mem::take(parser.callbacks_mut());
+        events.resets += 1;
         *parser = vt100::Parser::new_with_callbacks(rows, cols, scrollback, events);
     }
 }
