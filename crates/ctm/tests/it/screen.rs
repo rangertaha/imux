@@ -501,3 +501,48 @@ fn a_pane_with_nothing_to_say_keeps_its_last_line_from_a_status_bar() {
         "the bar takes a line only when it says something"
     );
 }
+
+#[test]
+fn each_container_round_the_focus_is_outlined_a_shade_fainter() {
+    let theme = Theme::default();
+    let mut m = manager();
+    // h[1 v[2 h[3 4*]]]: pane 4 in the accent, h[3 4] round it, v[2 …]
+    // round that, each fainter.
+    press(
+        &mut m,
+        "$mod+Return $mod+Return $mod+v $mod+Return $mod+b $mod+Return",
+    );
+    assert_ne!(
+        colour_at(&mut m, 60, 1),
+        Some(theme.unfocused),
+        "in TERM too"
+    );
+    // In COMMAND, where it climbs (`a`), the same.
+    press(&mut m, "$mod+semicolon");
+    let shown = screen(&mut m, 80, 24);
+    let four = colour_at(&mut m, 70, 13);
+    let inner = colour_at(&mut m, 45, 13);
+    let outer = colour_at(&mut m, 60, 1);
+    assert_eq!(four, Some(theme.focused), "pane 4: {shown}");
+    assert_ne!(inner, Some(theme.unfocused), "h[3 4]: {shown}");
+    assert_ne!(outer, Some(theme.unfocused), "v[2 …]: {shown}");
+    assert_ne!(inner, outer, "a shade a level: {shown}");
+    assert_eq!(
+        colour_at(&mut m, 20, 1),
+        Some(theme.unfocused),
+        "pane 1, round nothing focused: {shown}"
+    );
+    // Climbing: the focused container in the scope's colour, its own
+    // container round it still a shade.
+    press(&mut m, "a");
+    assert_eq!(
+        colour_at(&mut m, 45, 13),
+        Some(theme.scope),
+        "h[3 4] focused"
+    );
+    assert_ne!(
+        colour_at(&mut m, 60, 1),
+        Some(theme.unfocused),
+        "v[2 …] round it"
+    );
+}

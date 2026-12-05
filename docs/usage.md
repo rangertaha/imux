@@ -142,6 +142,13 @@ with elsewhere: [docs/keys.md](keys.md).
 
 ## Layouts
 
+The lines show where the focus is: the focused pane's outline in the
+accent, a focused container's (`a` in COMMAND climbs to it) round its
+whole area in the scope's colour. Every container round the focus is
+outlined too, in any mode, each a shade fainter the
+farther out, so the tree shows in the lines' colours; where two
+outlines meet they are one line, the inner one's colour.
+
 A container is split (horizontal or vertical), tabbed, stacked, or a
 **carousel**: the open pane in front, the two before and after it as
 cards behind it, smaller the farther; a click on a card turns it
