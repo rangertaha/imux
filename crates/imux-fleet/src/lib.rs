@@ -81,6 +81,23 @@ pub struct Node {
 }
 
 impl Node {
+    /// Whether it is reached one way only: ssh, kube, docker or mesh.
+    fn reached_one_way(&self, name: &str) -> Result<(), String> {
+        let ways = [
+            self.ssh.as_ref().is_some_and(|ssh| !ssh.trim().is_empty()),
+            self.kube.is_some(),
+            self.docker.is_some(),
+            self.mesh
+                .as_ref()
+                .is_some_and(|peer| !peer.trim().is_empty()),
+        ];
+        match ways.iter().filter(|&&way| way).count() {
+            0 => Err(format!("node {name}: no ssh, kube, docker or mesh")),
+            1 => Ok(()),
+            _ => Err(format!("node {name}: one of ssh, kube, docker, mesh")),
+        }
+    }
+
     /// How it is reached: `ssh`, `kube` or `docker`, and where.
     #[must_use]
     pub fn via(&self) -> (&'static str, String) {
@@ -207,19 +224,7 @@ impl Fleet {
     pub fn read(text: &str) -> Result<Self, String> {
         let fleet: Self = toml::from_str(text).map_err(|err| err.to_string())?;
         for (name, node) in &fleet.nodes {
-            let ways = [
-                node.ssh.as_ref().is_some_and(|ssh| !ssh.trim().is_empty()),
-                node.kube.is_some(),
-                node.docker.is_some(),
-                node.mesh
-                    .as_ref()
-                    .is_some_and(|peer| !peer.trim().is_empty()),
-            ];
-            match ways.iter().filter(|&&way| way).count() {
-                0 => return Err(format!("node {name}: no ssh, kube, docker or mesh")),
-                1 => {}
-                _ => return Err(format!("node {name}: one of ssh, kube, docker, mesh")),
-            }
+            node.reached_one_way(name)?;
         }
         Ok(fleet)
     }
@@ -310,6 +315,11 @@ impl Fleet {
                     for line in printed.lines().filter(|line| !line.trim().is_empty()) {
                         match serde_json::from_str::<Printed>(line) {
                             Ok(Printed { node: id, mut rest }) => {
+                                // Checked as a node in the inventory is.
+                                if let Err(err) = rest.reached_one_way(&id) {
+                                    said.push(format!("source command.{name}: {err}"));
+                                    continue;
+                                }
                                 rest.tags.push(name.clone());
                                 rest.tags.extend(source.tags.iter().cloned());
                                 found.push((id, rest));
@@ -350,7 +360,7 @@ impl Fleet {
             }
             return Ok(found);
         }
-        selector
+        let named: Vec<String> = selector
             .split(',')
             .map(str::trim)
             .filter(|name| !name.is_empty())
@@ -361,7 +371,11 @@ impl Fleet {
                     Err(format!("no node {name}"))
                 }
             })
-            .collect()
+            .collect::<Result<_, _>>()?;
+        if named.is_empty() {
+            return Err("no node named: give names, tag:TAG or all".to_owned());
+        }
+        Ok(named)
     }
 
     /// The command reaching node `name`: with a terminal (`tty`) for a
@@ -565,13 +579,15 @@ fn quote_dir(dir: &str) -> String {
     }
 }
 
-/// Quotes `word` for a POSIX shell: as it is when it needs nothing.
+/// Quotes `word` for a POSIX shell: as it is when it needs nothing. A
+/// word with `=` is quoted: first on a line it would be an assignment
+/// (`FOO=1`), not a program.
 #[must_use]
 pub fn quote(word: &str) -> String {
     if !word.is_empty()
         && word
             .chars()
-            .all(|c| c.is_ascii_alphanumeric() || "-_./=:,@%+".contains(c))
+            .all(|c| c.is_ascii_alphanumeric() || "-_./:,@%+".contains(c))
     {
         return word.to_owned();
     }
@@ -736,15 +752,21 @@ mod tests {
                 "inventory" => Ok(concat!(
                     r#"{"node": "ec2-a", "ssh": "ec2-user@10.0.0.5", "tags": ["eu"]}"#,
                     "\nnot json\n",
+                    r#"{"node": "both", "ssh": "x", "docker": "y"}"#,
+                    "\n",
                 )
                 .to_owned()),
                 _ => Err("docker: not running".to_owned()),
             }
         };
         let said = fleet.find(Some(config), &run);
-        assert_eq!(said.len(), 2, "{said:?}");
+        assert_eq!(said.len(), 3, "{said:?}");
         assert_eq!(said[0], "source docker: docker: not running");
         assert!(said[1].starts_with("source command.aws: "), "{said:?}");
+        assert_eq!(
+            said[2],
+            "source command.aws: node both: one of ssh, kube, docker, mesh"
+        );
         assert_eq!(
             fleet.nodes.keys().collect::<Vec<_>>(),
             [
@@ -773,5 +795,19 @@ mod tests {
         assert_eq!(quote("work"), "work");
         assert_eq!(quote("it's here"), "'it'\\''s here'");
         assert_eq!(quote(""), "''");
+    }
+
+    #[test]
+    fn an_empty_selector_names_no_node_and_is_an_error() {
+        let fleet = Fleet::read(FLEET).unwrap_or_default();
+        assert!(fleet.select("").is_err());
+        assert!(fleet.select(" , ").is_err());
+        assert_eq!(fleet.select("web1"), Ok(vec!["web1".to_owned()]));
+    }
+
+    #[test]
+    fn a_word_with_an_equals_sign_is_quoted_so_it_runs_as_a_program() {
+        assert_eq!(quote("FOO=1"), "'FOO=1'");
+        assert_eq!(quote("--x"), "--x");
     }
 }

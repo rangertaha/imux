@@ -64,6 +64,9 @@ struct Cli {
     /// How many days of metrics samples are kept
     #[arg(long, default_value_t = 7)]
     metrics_days: u32,
+    /// How many days of events are kept
+    #[arg(long, default_value_t = 30)]
+    event_days: u32,
     /// The imux program [default: beside this one, else imux on PATH]
     #[arg(long, env = "IMUX_BIN")]
     imux: Option<PathBuf>,
@@ -71,9 +74,16 @@ struct Cli {
 
 /// The database's folder by default.
 fn default_db() -> PathBuf {
+    // XDG: a value empty or relative is as if unset.
     std::env::var_os("XDG_STATE_HOME")
         .map(PathBuf::from)
-        .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".local/state")))
+        .filter(|dir| dir.is_absolute())
+        .or_else(|| {
+            std::env::var_os("HOME")
+                .map(PathBuf::from)
+                .filter(|home| home.is_absolute())
+                .map(|home| home.join(".local/state"))
+        })
         .unwrap_or_else(std::env::temp_dir)
         .join("imux/db")
 }
@@ -221,11 +231,26 @@ struct Watched {
     since: Instant,
 }
 
+/// When the archive writes what panes wrote.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Flush {
+    /// What is due: a chunk's worth, or what waited past FLUSH.
+    Due,
+    /// Every whole line now (before a search): a line still being
+    /// written waits, never cut between two chunks.
+    Lines,
+    /// All of it (the session ending).
+    All,
+}
+
+/// How many events are kept between takings away of the old ones.
+const PRUNE_EVERY: u32 = 500;
+
 /// How much of `pending` to write now: up to its last line's end, so a
-/// line is never cut between two chunks; all of it when `all`, or when
-/// it has grown past four chunks with no line ending.
-fn to_write(pending: &str, all: bool) -> usize {
-    if all {
+/// line is never cut between two chunks; all of it with [`Flush::All`],
+/// or when it has grown past four chunks with no line ending.
+fn to_write(pending: &str, flush: Flush) -> usize {
+    if flush == Flush::All {
         return pending.len();
     }
     match pending.rfind('\n') {
@@ -253,6 +278,10 @@ struct Store {
     archived: Option<usize>,
     /// How long metrics samples are kept, as SurrealQL takes it (`7d`).
     metrics_kept: String,
+    /// How long events are kept (`30d`), and how many were kept since
+    /// the old ones were last taken away.
+    events_kept: String,
+    events_since_pruned: u32,
 }
 
 impl Store {
@@ -310,6 +339,15 @@ impl Store {
             "CREATE event CONTENT { topic: $topic, data: $data, at: time::now() }",
             json!({ "topic": topic, "data": data }),
         );
+        // Older than `event_days`: taken away, once every so many.
+        self.events_since_pruned += 1;
+        if self.events_since_pruned >= PRUNE_EVERY {
+            self.events_since_pruned = 0;
+            let _ = self.query(
+                "DELETE event WHERE at < time::now() - <duration>$kept;",
+                json!({ "kept": self.events_kept }),
+            );
+        }
         match topic {
             "dag.run" if data["tasks"].is_array() => self.run_graph(data),
             "dag.run" => {
@@ -461,7 +499,7 @@ impl Store {
 
     /// Writes what the watched panes wrote, a chunk at a time, and drops
     /// the oldest chunks past the cap.
-    fn archive(&mut self, all: bool) {
+    fn archive(&mut self, flush: Flush) {
         while let Ok((pane, text)) = self.text.try_recv() {
             if let Some(watched) = self.watched.get_mut(&pane) {
                 let joined = std::mem::take(&mut watched.unfinished) + &text;
@@ -475,10 +513,12 @@ impl Store {
             .iter_mut()
             .filter(|(_, watched)| {
                 !watched.pending.is_empty()
-                    && (all || watched.pending.len() >= CHUNK || watched.since.elapsed() >= FLUSH)
+                    && (flush != Flush::Due
+                        || watched.pending.len() >= CHUNK
+                        || watched.since.elapsed() >= FLUSH)
             })
             .filter_map(|(pane, watched)| {
-                let upto = to_write(&watched.pending, all);
+                let upto = to_write(&watched.pending, flush);
                 if upto == 0 {
                     return None;
                 }
@@ -528,7 +568,7 @@ impl Store {
         let first = |results: Vec<Value>| results.into_iter().next().unwrap_or(Value::Null);
         match method {
             "store.search" => {
-                self.archive(true);
+                self.archive(Flush::Lines);
                 let text = params["text"].as_str().unwrap_or_default().to_lowercase();
                 let words: Vec<&str> = text.split_whitespace().collect();
                 if words.is_empty() {
@@ -645,12 +685,12 @@ impl Store {
                 Some(_) => {}
                 None => {
                     if self.session.gone() {
-                        self.archive(true);
+                        self.archive(Flush::All);
                         return Err("the session ended".to_owned());
                     }
                 }
             }
-            self.archive(false);
+            self.archive(Flush::Due);
         }
     }
 }
@@ -694,6 +734,8 @@ fn main() -> ExitCode {
             cap: cli.archive_mb * 1024 * 1024 / CHUNK,
             archived: None,
             metrics_kept: format!("{}d", cli.metrics_days),
+            events_kept: format!("{}d", cli.event_days),
+            events_since_pruned: 0,
         };
         store.define()?;
         store.serve()
@@ -741,11 +783,17 @@ mod tests {
 
     #[test]
     fn a_line_is_never_cut_between_chunks() {
-        assert_eq!(to_write("one\ntwo\nthr", false), "one\ntwo\n".len());
-        assert_eq!(to_write("no end yet", false), 0);
-        assert_eq!(to_write("no end yet", true), "no end yet".len());
+        assert_eq!(to_write("one\ntwo\nthr", Flush::Due), "one\ntwo\n".len());
+        assert_eq!(to_write("no end yet", Flush::Due), 0);
+        assert_eq!(to_write("no end yet", Flush::All), "no end yet".len());
         let long = "x".repeat(4 * CHUNK);
-        assert_eq!(to_write(&long, false), long.len());
+        assert_eq!(to_write(&long, Flush::Due), long.len());
+    }
+
+    #[test]
+    fn a_search_writes_whole_lines_and_leaves_the_one_being_written() {
+        assert_eq!(to_write("one\ntwo\nthr", Flush::Lines), "one\ntwo\n".len());
+        assert_eq!(to_write("no end yet", Flush::Lines), 0);
     }
 
     #[test]

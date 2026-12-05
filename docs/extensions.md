@@ -400,7 +400,7 @@ imux enforces time.
 `imux-store` (`crates/imux-store`) keeps a session's history in an
 embedded SurrealDB (SurrealKV, at `$XDG_STATE_HOME/imux/db`): every event
 of plans, agents, the fleet, panes and clients (the history and audit
-log), each `imux-dag` run as a graph (its tasks, `needs` and `pipe`
+log, a month of it: `--event-days 30`), each `imux-dag` run as a graph (its tasks, `needs` and `pipe`
 edges, each task's state and exit code), and an archive of what panes
 wrote, searchable: every plan task's and agent's pane, any pane asked for
 (`store.watch`), within a size cap (`--archive-mb 200`), the oldest
