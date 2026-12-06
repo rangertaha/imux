@@ -472,7 +472,7 @@ fn the_tour_goes_a_step_at_a_time_as_each_is_done() {
     assert_eq!(m.tour(), Some(4), "nor going back to COMMAND");
     // The way back from INPUT named as bound there: a key, never `:`.
     let step = line(&mut m);
-    assert!(step.contains("Alt+i back to COMMAND"), "{step}");
+    assert!(step.contains("Alt+Escape back to COMMAND"), "{step}");
     press(&mut m, "i");
     assert_eq!(m.tour(), None, "done");
     let done = line(&mut m);
@@ -644,5 +644,18 @@ fn an_overlay_over_an_empty_workspace_is_drawn_inside_a_smaller_screen() {
     assert!(
         shown.lines().count() <= 10,
         "drawn within the screen: {shown}"
+    );
+}
+
+#[test]
+fn in_input_the_start_hint_says_the_way_back_not_the_way_in() {
+    let mut m = crate::support::manager();
+    crate::support::press(&mut m, "i");
+    assert_eq!(m.mode(), ctm::INPUT_MODE);
+    let shown = crate::support::screen(&mut m, 80, 24);
+    let last = shown.lines().last().unwrap_or_default().to_owned();
+    assert!(
+        !last.contains("types into the pane") && last.contains("back to COMMAND"),
+        "{shown}"
     );
 }

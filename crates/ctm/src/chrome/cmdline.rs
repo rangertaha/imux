@@ -45,8 +45,9 @@ impl CmdLine {
         if typed.is_empty() {
             return Self::default();
         }
+        // One space after it, to go on typing: never a second.
         Self {
-            text: super::Input::of(&format!("{typed} ")),
+            text: super::Input::of(&format!("{} ", typed.trim_end())),
             ..Self::default()
         }
     }
@@ -81,7 +82,7 @@ impl CmdLine {
                 .collect();
         if query.is_empty() {
             found.sort_by(|a, b| b.2.total_cmp(&a.2));
-        } else if let Ok(command) = query.parse::<Command>()
+        } else if let Ok(command) = manager.resolve(query)
             && !found
                 .iter()
                 .any(|(item, _, _)| item.does == Does::Run(command.clone()))
@@ -193,11 +194,10 @@ impl<A: App> Overlay<A> for CmdLine {
                     manager.host_command(&line);
                     return Flow::Close;
                 }
-                Some(command @ Command::Chain(_)) => return Flow::Run(command),
-                Some(command) if manager.pane_command(typed).is_some() => {
-                    return Flow::Run(command);
-                }
-                _ => {}
+                // A whole line read: run as read, never a fuzzy row in
+                // its place (the pane's `search foo`, ctm's `split v`).
+                Some(command) => return Flow::Run(command),
+                None => {}
             }
             let row = if picked { self.on } else { 0 };
             return match matches.get(row) {

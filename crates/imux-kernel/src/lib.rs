@@ -117,7 +117,7 @@ impl std::str::FromStr for Role {
 /// The topics only the host (or an admin) publishes: what the session
 /// says of itself, every event it lists (imux's `api::EVENTS`, a test
 /// holding them in step), so none can be passed off as the session's.
-pub const HOST_TOPICS: [&str; 11] = [
+pub const HOST_TOPICS: [&str; 12] = [
     "session.",
     "client.",
     "pane.",
@@ -129,6 +129,7 @@ pub const HOST_TOPICS: [&str; 11] = [
     "metrics.",
     "usage.",
     "operator.",
+    "perf.",
 ];
 
 /// What a service tells the kernel.
@@ -157,10 +158,16 @@ pub enum ToKernel {
         /// The topics.
         topics: Vec<String>,
     },
-    /// It answers these methods: their calls come to it.
+    /// It answers these methods: their calls come to it, each from a
+    /// caller of at least the role `roles` gives it (an operator when it
+    /// names none), refused by the kernel otherwise.
     Provide {
         /// The methods.
         methods: Vec<String>,
+        /// The least role a caller of each needs: `viewer` for one that
+        /// only reads; an operator's when not named.
+        #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+        roles: BTreeMap<String, Role>,
     },
     /// An event, for whoever subscribes to `topic`.
     Publish {
@@ -399,6 +406,8 @@ pub struct Kernel {
     topics: Vec<(ServiceId, String)>,
     /// Who provides each method.
     methods: BTreeMap<String, ServiceId>,
+    /// The least role a caller of each provided method needs.
+    needs: BTreeMap<String, Role>,
     /// Calls routed to a provider, by the kernel's number for them:
     /// each ends answered, its provider gone, or past its deadline, so
     /// none is held for ever.
@@ -428,6 +437,7 @@ impl Kernel {
             next: HOST,
             topics: Vec::new(),
             methods: BTreeMap::new(),
+            needs: BTreeMap::new(),
             waiting: HashMap::new(),
             next_call: 0,
             queue: VecDeque::new(),
@@ -706,6 +716,14 @@ impl Kernel {
     /// The host calls `method`, as number `id`: false when no service
     /// provides it. The answer comes in [`Kernel::take_host_replies`].
     pub fn call(&mut self, id: u64, method: &str, params: Value) -> bool {
+        self.call_as(id, method, params, None)
+    }
+
+    /// As [`Self::call`], with at most role `role` (none: the host's
+    /// own): for the host acting for a caller who may do less (a command
+    /// line a service had it run), held to the method's least role and
+    /// told to its provider as that caller's.
+    pub fn call_as(&mut self, id: u64, method: &str, params: Value, role: Option<Role>) -> bool {
         if !self.methods.contains_key(method) {
             return false;
         }
@@ -715,7 +733,7 @@ impl Kernel {
                 id,
                 method: method.to_owned(),
                 params,
-                role: None,
+                role,
             },
         );
         true
@@ -794,7 +812,7 @@ impl Kernel {
                     ))
                 }
             }),
-            ToKernel::Provide { methods } => methods.iter().try_for_each(|method| {
+            ToKernel::Provide { methods, .. } => methods.iter().try_for_each(|method| {
                 let needs = if self.host_methods.contains(method) {
                     Role::Admin
                 } else {
@@ -857,7 +875,7 @@ impl Kernel {
                 self.topics
                     .retain(|(of, topic)| *of != from || !topics.contains(topic));
             }
-            ToKernel::Provide { methods } => self.provide(from, role, methods),
+            ToKernel::Provide { methods, roles } => self.provide(from, role, methods, &roles),
             ToKernel::Publish { topic, data } => {
                 let to: Vec<ServiceId> = self
                     .topics
@@ -902,7 +920,13 @@ impl Kernel {
     /// Service `from` (of role `role`) provides `methods`: a method
     /// another service provides stays its own, unless an admin takes it
     /// ([`may_claim`]).
-    fn provide(&mut self, from: ServiceId, role: Role, methods: Vec<String>) {
+    fn provide(
+        &mut self,
+        from: ServiceId,
+        role: Role,
+        methods: Vec<String>,
+        roles: &BTreeMap<String, Role>,
+    ) {
         let taken: Vec<&String> = methods
             .iter()
             .filter(|method| {
@@ -917,6 +941,8 @@ impl Kernel {
             return;
         }
         for method in methods {
+            let needs = roles.get(&method).copied().unwrap_or(Role::Operator);
+            self.needs.insert(method.clone(), needs);
             self.methods.insert(method, from);
         }
     }
@@ -926,6 +952,16 @@ impl Kernel {
         match self.methods.get(&method) {
             Some(&provider) if provider == from && from != HOST => {
                 self.reply_to(from, id, Err(format!("{method} is this service's own")));
+            }
+            // Refused here, as the host refuses its own methods: no
+            // provider need check its caller's role itself.
+            Some(&provider)
+                if provider != from
+                    && role < self.needs.get(&method).copied().unwrap_or(Role::Operator) =>
+            {
+                let needs = self.needs.get(&method).copied().unwrap_or(Role::Operator);
+                let result = Self::allowed(role, needs, &format!("calling {method}"));
+                self.reply_to(from, id, result.map(|()| Value::Null));
             }
             Some(&provider) if provider != from && self.services.contains_key(&provider) => {
                 self.next_call = self.next_call.wrapping_add(1);
@@ -1057,6 +1093,7 @@ mod tests {
                 },
                 ToKernel::Provide {
                     methods: vec!["echo".to_owned()],
+                    roles: BTreeMap::new(),
                 },
             ]
         }
@@ -1234,6 +1271,7 @@ mod tests {
             provider,
             ToKernel::Provide {
                 methods: vec!["sum".to_owned()],
+                roles: BTreeMap::new(),
             },
         );
         // Another operator may not take the method over.
@@ -1241,6 +1279,7 @@ mod tests {
             forger,
             ToKernel::Provide {
                 methods: vec!["sum".to_owned()],
+                roles: BTreeMap::new(),
             },
         );
         assert!(matches!(
@@ -1301,7 +1340,8 @@ mod tests {
         assert!(refused(
             &mut kernel,
             ToKernel::Provide {
-                methods: vec!["mine".to_owned()]
+                methods: vec!["mine".to_owned()],
+                roles: BTreeMap::from([("mine".to_owned(), Role::Viewer)]),
             }
         ));
         assert!(refused(
@@ -1326,6 +1366,7 @@ mod tests {
             operator,
             ToKernel::Provide {
                 methods: vec!["mine".to_owned()],
+                roles: BTreeMap::from([("mine".to_owned(), Role::Viewer)]),
             },
         );
         assert!(sent(&op_wire).is_empty(), "its own method");
@@ -1333,6 +1374,7 @@ mod tests {
             operator,
             ToKernel::Provide {
                 methods: vec!["pane.type".to_owned()],
+                roles: BTreeMap::new(),
             },
         );
         assert!(matches!(
@@ -1385,6 +1427,55 @@ mod tests {
     }
 
     #[test]
+    fn a_method_naming_no_least_role_is_an_operators_to_call() {
+        let mut kernel = Kernel::new("s");
+        let wire = |kernel: &mut Kernel, role| {
+            let wire = Arc::new(Mutex::new(Vec::new()));
+            let id = kernel.add_remote("w", Box::new(Wire(Arc::clone(&wire))), role);
+            sent(&wire);
+            (id, wire)
+        };
+        let (provider, provider_wire) = wire(&mut kernel, Role::Operator);
+        let (viewer, viewer_wire) = wire(&mut kernel, Role::Viewer);
+        kernel.take(
+            provider,
+            ToKernel::Provide {
+                methods: vec!["acts".to_owned(), "reads".to_owned()],
+                roles: BTreeMap::from([("reads".to_owned(), Role::Viewer)]),
+            },
+        );
+        for (id, method) in [(1, "acts"), (2, "reads")] {
+            kernel.take(
+                viewer,
+                ToKernel::Call {
+                    id,
+                    method: method.to_owned(),
+                    params: Value::Null,
+                    role: None,
+                },
+            );
+        }
+        // The kernel refuses the viewer's call of acts: only reads reaches
+        // the provider.
+        assert!(matches!(
+            sent(&provider_wire).as_slice(),
+            [FromKernel::Call { method, .. }] if method == "reads"
+        ));
+        assert!(matches!(
+            sent(&viewer_wire).as_slice(),
+            [FromKernel::Reply { id: 1, result: Err(why) }] if why.contains("needs the operator role")
+        ));
+        // The host acting for a viewer (a command line it had run) is held
+        // to the viewer's role; acting for itself, it calls.
+        assert!(kernel.call_as(3, "acts", Value::Null, Some(Role::Viewer)));
+        assert!(sent(&provider_wire).is_empty(), "refused for the viewer");
+        assert!(kernel.call(4, "acts", Value::Null));
+        assert!(matches!(
+            sent(&provider_wire).as_slice(),
+            [FromKernel::Call { method, .. }] if method == "acts"
+        ));
+    }
+    #[test]
     fn a_role_asked_for_is_a_ceiling() {
         let mut kernel = Kernel::new("s");
         kernel.set_host_methods(["pane.type".to_owned()]);
@@ -1430,6 +1521,7 @@ mod tests {
             provider,
             ToKernel::Provide {
                 methods: vec!["slow".to_owned()],
+                roles: BTreeMap::from([("slow".to_owned(), Role::Viewer)]),
             },
         );
         let caller_wire = Arc::new(Mutex::new(Vec::new()));
@@ -1473,6 +1565,7 @@ mod tests {
             provider,
             ToKernel::Provide {
                 methods: vec!["slow".to_owned()],
+                roles: BTreeMap::from([("slow".to_owned(), Role::Viewer)]),
             },
         );
         let caller_wire = Arc::new(Mutex::new(Vec::new()));
@@ -1581,6 +1674,7 @@ mod tests {
                     },
                     ToKernel::Provide {
                         methods: vec!["ghost".to_owned()],
+                        roles: BTreeMap::new(),
                     },
                 ],
                 _ => Vec::new(),

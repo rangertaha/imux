@@ -13,8 +13,10 @@
 //!   and agent's pane, and any pane asked for (`store.watch`), within a
 //!   size cap, the oldest dropped first.
 //!
-//! Methods: `store.search`, `store.events`, `store.runs`, `store.run`,
-//! `store.watch`, `store.query` (SurrealQL, for an admin); `:output TEXT`.
+//! Methods: `store.search`, `store.typed`, `store.notes`, `store.chat`,
+//! `store.events`, `store.runs`, `store.run`, `store.watch`,
+//! `store.metrics`, `store.query` (SurrealQL, for an admin), `command.output`
+//! (`:output TEXT`); `perf.graph`, `perf.hot` and `perf.compare`.
 #![cfg_attr(
     test,
     allow(clippy::disallowed_methods, reason = "tests write as they like")
@@ -41,12 +43,11 @@ use pane::{CHUNK, Flush, Pane, pieces};
 /// memory whole (an archive row up to 8 KiB).
 const MOST_ROWS: usize = 1000;
 
-const TOPICS: [&str; 19] = [
+const TOPICS: [&str; 18] = [
     "perf.spans",
     "chat.say",
     "note.saved",
     "note.deleted",
-    "note.all",
     "input.history",
     "usage.panes",
     "operator.events",
@@ -265,13 +266,6 @@ impl Store {
         if topic == "perf.spans" {
             // Spans and the graph they grow: not an event each.
             self.perf.keep(&self.db, data);
-            return;
-        }
-        if topic == "note.all" {
-            // Every note there is: one taken away while no store ran
-            // goes now.
-            let (query, params) = database::notes_only(data);
-            self.db.write(query, params);
             return;
         }
         if topic == "note.saved" || topic == "note.deleted" {
@@ -624,6 +618,26 @@ impl Store {
         }
     }
 
+    /// Every note there is, read when it comes (its changes come after as
+    /// note.saved and note.deleted): one taken away while no store ran
+    /// goes now. Unread (the folder unreadable), the notes kept stay.
+    fn keep_notes(&mut self) {
+        let Ok(all) = self
+            .session
+            .call("note.list", json!({ "whole": true, "limit": u64::MAX }))
+        else {
+            return;
+        };
+        let notes = all["notes"].as_array().cloned().unwrap_or_default();
+        let ids: Vec<Value> = notes.iter().map(|note| note["id"].clone()).collect();
+        let (query, params) = database::notes_only(&json!({ "ids": ids }));
+        self.db.write(query, params);
+        for note in &notes {
+            let (query, params) = database::note_row(true, note);
+            self.db.write(query, params);
+        }
+    }
+
     /// Serves calls, keeps events and archives until the session ends.
     fn serve(&mut self) -> Result<(), String> {
         let methods = [
@@ -642,13 +656,27 @@ impl Store {
             "perf.hot",
             "perf.compare",
         ];
+        // Searching a viewer may; watching a pane needs an operator, a
+        // query of its own an admin.
         self.session.send(&ToKernel::Provide {
             methods: methods.iter().map(|&method| method.to_owned()).collect(),
+            roles: methods
+                .iter()
+                .map(|&method| {
+                    let role = match method {
+                        "store.watch" => Role::Operator,
+                        "store.query" => Role::Admin,
+                        _ => Role::Viewer,
+                    };
+                    (method.to_owned(), role)
+                })
+                .collect(),
         })?;
         self.session.call(
             "command.register",
             json!({ "name": "output", "help": "searches the archive of panes' output: output TEXT" }),
         )?;
+        self.keep_notes();
         loop {
             match self.session.next(Duration::from_millis(500)) {
                 Some(FromKernel::Call {

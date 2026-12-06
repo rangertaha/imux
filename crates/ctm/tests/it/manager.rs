@@ -110,7 +110,7 @@ fn a_binding_mode_reads_its_own_keys_and_the_mod_keys() {
     press(&mut m, "z");
     assert_eq!(
         m.message(),
-        Some("z is no key in RESIZE · ? shows them"),
+        Some("z is no key in RESIZE · Alt+? shows them"),
         "a key the mode does not bind says so"
     );
     assert_eq!(
@@ -932,4 +932,67 @@ fn inside_a_locked_group_collapse_expand_and_put_leave_it_as_it_is() {
     let _ = m.command("yank");
     let _ = m.command("put");
     assert_eq!(now(m.tree()), "h[1 v[2 3] v[4* 5]]");
+}
+
+#[test]
+fn undo_puts_a_pane_back_in_the_split_it_was_in_beside_either_neighbour_and_outside_a_lock() {
+    let run = |lines: &[&str]| {
+        let mut m = manager();
+        for line in lines {
+            let _ = m.command(line);
+        }
+        now(m.tree())
+    };
+    // The split its going dissolved, made again.
+    assert_eq!(
+        run(&["open", "open", "split v", "open", "kill", "undo"]),
+        "h[1 v[2 3*]]"
+    );
+    assert_eq!(
+        run(&[
+            "open",
+            "open",
+            "split v",
+            "open",
+            "split h",
+            "open",
+            "focus parent",
+            "kill",
+            "undo"
+        ]),
+        "h[1 v[2 ^h[3 4*]]]"
+    );
+    // A workspace's only pane: the pane comes back focused, not its root.
+    assert_eq!(run(&["open", "kill", "undo"]), "h[1*]");
+    // The pane before it gone since: beside the one after.
+    assert_eq!(
+        run(&[
+            "open",
+            "open",
+            "open",
+            "focus left",
+            "kill",
+            "focus left",
+            "floating toggle",
+            "undo"
+        ]),
+        "h[2* 3] ~1"
+    );
+    // Its neighbour locked in a group since: beside the group.
+    assert_eq!(
+        run(&[
+            "open",
+            "open",
+            "open",
+            "focus left",
+            "kill",
+            "focus left",
+            "split v",
+            "open",
+            "focus parent",
+            "lock",
+            "undo"
+        ]),
+        "h[v[1 4] 2* 3]"
+    );
 }

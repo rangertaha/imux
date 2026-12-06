@@ -34,7 +34,7 @@ Cert {
   key          the subject's public key (node, session: its libp2p key)
   role         none | viewer | operator | admin
   tags         nodes it applies to (["web"]: nodes tagged web); empty: all
-  sessions, open, publish, typing     as in mesh.toml
+  sessions, open, publish            as in mesh.toml
   not_before, not_after               seconds since the epoch
   issuer       the issuer's key, by its hash
 }
@@ -76,8 +76,8 @@ most = "operator"         # the most any certificate gets here
 peers it calls; `wait`: seconds a stranger has, default 10), a peer not
 on the allow list may connect. Then:
 
-- It must present a chain on `/imux/mesh/cert/0` within 10 s, or its
-  connection is closed.
+- It must present a chain (a `mesh.cert` call on the call protocol)
+  within 10 s, or its connection is closed.
 - Until a chain checks out, the guard has no entry for it, so its calls
   are refused.
 - A chain that checks out gives the peer the certificate's role (at most
@@ -91,13 +91,13 @@ reach it should also use `pnet`.
 ## Revocation, expiry, renewal
 
 - **Revocation** (T5): the fleet CA signs a revocation list (serials and
-  keys). It is gossiped on the mesh's `revoke` topic, now taken only when
-  the CA signed it, and kept as a file each node loads at start.
-  `mesh.revoke` stays for peers on allow lists.
+  keys). It is gossiped on the mesh's `revocations` topic, taken only
+  when the CA signed it, and kept as a file each node loads at start.
+  `mesh.revoke` (gossiped on `revoke`) stays for peers on allow lists.
 - **Expiry**: node certificates last 90 days, user certificates a year,
   session certificates 8 hours.
-  - `imux-mesh cert renew` asks the CA for a new node certificate (a
-    touch on the CA's YubiKey).
+  - A node certificate is renewed by signing it again (`imux-mesh ca
+    sign node`, a touch on the CA's YubiKey) and `mesh.reload`.
   - `imux-mesh login` makes a new session certificate (a touch on the
     person's).
 

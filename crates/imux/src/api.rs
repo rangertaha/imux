@@ -108,8 +108,8 @@ pub(crate) const METHODS: &[Method] = &[
         "pane.errors",
         Viewer,
         r#"{"pane"?}"#,
-        r#"{"panes": [{"pane", "errors", "matches", "workspace"}], "total"}"#,
-        "the panes whose programs failed since they were last cleared (a hooked shell's commands, a program's exit), and those with lines matching the watch (:/ PATTERN) not yet seen: one pane's, when given; total counts the errors",
+        r#"{"panes": [{"pane", "errors", "notices", "matches", "workspace"}], "total"}"#,
+        "the panes whose programs failed since they were last cleared (a hooked shell's commands, a program's exit), those a warning or error told about weighs on (its weight in notices, until seen), and those with lines matching the watch (:/ PATTERN) not yet seen: one pane's, when given; total counts the errors",
     ),
     method(
         "usage.read",
@@ -170,9 +170,9 @@ pub(crate) const METHODS: &[Method] = &[
     method(
         "note.list",
         Viewer,
-        r#"{"text"?, "limit"?}"#,
+        r#"{"text"?, "limit"?, "whole"?}"#,
         r#"{"notes": [{"id", "title", "at_ms", "lines"}]}"#,
-        "the person's notes holding every word of text (case ignored), the newest saved first (default 100)",
+        "the person's notes holding every word of text (case ignored), the newest saved first (default 100); whole: each as note.read gives it",
     ),
     method(
         "note.read",
@@ -256,7 +256,7 @@ pub(crate) const METHODS: &[Method] = &[
         Operator,
         r#"{"name", "help"?, "method"?}"#,
         r#"{"command", "method"}"#,
-        "adds a command to the command line; running it calls `method` (default `command.NAME`, which the extension provides) with `{\"args\"}`, its answer said",
+        "adds a command to the command line; running it calls `method` (default `command.NAME`, which the extension provides) with `{\"args\", \"cwd\"}` (the words after the name, and the folder of the pane it was typed in, when known), its answer said",
     ),
     method(
         "keys.bind",
@@ -377,17 +377,12 @@ pub(crate) const EVENTS: &[Event] = &[
     Event {
         topic: "note.saved",
         data: r#"{"id", "title", "text", "at_ms"}"#,
-        about: "a note was saved (in the editor, or by note.save), looked for each second; every note when a listener comes",
+        about: "a note was saved (in the editor, or by note.save), looked for each second (a store reads every note when it comes: note.list whole)",
     },
     Event {
         topic: "note.deleted",
         data: r#"{"id"}"#,
         about: "a note was taken away",
-    },
-    Event {
-        topic: "note.all",
-        data: r#"{"ids": [...]}"#,
-        about: "every note's id, when a listener comes (before each note.saved): one not named was taken away while none listened",
     },
     Event {
         topic: "chat.say",
@@ -404,6 +399,11 @@ pub(crate) const EVENTS: &[Event] = &[
         data: r#"{"id", "level", "title", "text", "pane", "pane_title", "from", "at_ms"}"#,
         about: "a notice was posted: by notify (from command), imux notify (cli), a service (service), a program's OSC 9 or 777 (osc), or a command of ten seconds or more ending (shell)",
     },
+    Event {
+        topic: "perf.spans",
+        data: r#"{"session", "spans": [{"sid", "parent", "node", "parent_node", "path", "detail", "at_us", "took_us", "thread"}], "dropped"}"#,
+        about: "the spans timed since the last batch, each few seconds while :instrument is on",
+    },
 ];
 
 /// The method namespaces kept for extensions to come, and what each is
@@ -412,6 +412,7 @@ pub(crate) const RESERVED: &[(&str, &str)] = &[
     ("store.", "store"),
     ("fleet.", "fleet"),
     ("agent.", "agents"),
+    ("perf.", "store"),
 ];
 
 /// What extension a reserved method `name` waits for, if it is one.
@@ -503,6 +504,36 @@ mod tests {
                 event.topic
             );
         }
+    }
+
+    /// Every topic a literal names in the host's `publish(` calls is a
+    /// listed event, so none goes unlisted and unguarded.
+    #[test]
+    fn every_topic_the_host_publishes_is_listed() {
+        let sources = [
+            include_str!("server.rs"),
+            include_str!("host.rs"),
+            include_str!("chat.rs"),
+        ];
+        let mut seen = 0;
+        for (source, needle) in sources
+            .iter()
+            .flat_map(|source| [(source, "publish("), (source, "Publish(")])
+        {
+            for (at, _) in source.match_indices(needle) {
+                let rest = source[at + needle.len()..].trim_start();
+                let Some(rest) = rest.strip_prefix('"') else {
+                    continue;
+                };
+                let topic = &rest[..rest.find('"').unwrap_or(0)];
+                seen += 1;
+                assert!(
+                    EVENTS.iter().any(|event| event.topic == topic),
+                    "{topic} is published but not in EVENTS"
+                );
+            }
+        }
+        assert!(seen > 10, "the publish calls were found ({seen})");
     }
 
     #[test]

@@ -93,7 +93,11 @@ pub(super) fn items<A: App>(manager: &Manager<A>) -> Vec<Item> {
     let mut owned: Vec<Item> = keys
         .into_iter()
         .map(|(chord, command)| {
-            Item::new(&command.to_string(), chord.to_string(), Does::Run(command))
+            Item::new(
+                &command.to_string(),
+                manager.show_chord(chord),
+                Does::Run(command),
+            )
         })
         .collect();
     owned.extend(commands.into_iter().map(|(name, command)| {

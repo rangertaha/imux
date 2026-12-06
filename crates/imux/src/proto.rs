@@ -13,6 +13,31 @@ use serde::{Deserialize, Serialize};
 /// The largest payload either side takes: a frame past it is an error.
 const MAX: u32 = 64 * 1024 * 1024;
 
+/// The most a paste carries, its controls dropped: well under [`MAX`]
+/// however JSON escapes it (a `"` or `\` doubled).
+pub(crate) const PASTE_MOST: usize = 16 * 1024 * 1024;
+
+/// What a paste of `text` from the person's terminal is sent as: its
+/// text alone (every control but a tab and a line's end dropped, as the
+/// pane would drop them), or, past [`PASTE_MOST`], what to tell the
+/// person instead. Never cut short: half a paste could run half a
+/// command.
+pub(crate) fn paste_request(text: &str) -> Request {
+    let text: String = text
+        .chars()
+        .filter(|c| matches!(c, '\t' | '\n' | '\r') || !c.is_control())
+        .collect();
+    if text.len() > PASTE_MOST {
+        Request::Said(format!(
+            "nothing pasted: {} MiB, past the {} MiB a paste may be",
+            text.len().div_ceil(1024 * 1024),
+            PASTE_MOST / (1024 * 1024)
+        ))
+    } else {
+        Request::Event(Event::Paste(text))
+    }
+}
+
 /// What a client sends.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub(crate) enum Request {
@@ -35,6 +60,9 @@ pub(crate) enum Request {
     },
     /// A key, the mouse, a paste or a resize.
     Event(Event),
+    /// What the client has to tell its person (a paste too large to
+    /// send): said on its view's command line.
+    Said(String),
     /// What the session is: answered with [`Reply::Info`], then closed.
     Info,
     /// End the session, every program in it.
@@ -199,6 +227,8 @@ pub(crate) enum Control {
         text: String,
         /// How many at most.
         limit: usize,
+        /// Each note whole (its text too).
+        whole: bool,
     },
     /// Note `id`, whole.
     NoteRead {
@@ -434,6 +464,7 @@ mod tests {
                 KeyModifiers::CONTROL,
             ))),
             Request::Event(Event::Paste("a\nb".to_owned())),
+            Request::Said("said".to_owned()),
             Request::Info,
             Request::Control(Control::Keys {
                 pane: Some(2),
@@ -474,5 +505,30 @@ mod tests {
         for reply in &replies {
             assert_eq!(read_reply(&mut input).ok().flatten().as_ref(), Some(reply));
         }
+    }
+
+    #[test]
+    fn a_paste_goes_whole_its_controls_dropped_or_is_told_too_large() {
+        assert_eq!(
+            paste_request("ls\x1b[201~\x01 -l\n"),
+            Request::Event(Event::Paste("ls[201~ -l\n".to_owned()))
+        );
+        // Controls JSON writes six bytes each: dropped, so they never
+        // make a frame too large.
+        let controls = "\x01".repeat(PASTE_MOST + 1);
+        assert_eq!(
+            paste_request(&controls),
+            Request::Event(Event::Paste(String::new()))
+        );
+        let large = "\"".repeat(PASTE_MOST + 1);
+        let Request::Said(said) = paste_request(&large) else {
+            panic!("a paste past the most is told, not sent");
+        };
+        assert!(said.starts_with("nothing pasted"), "{said}");
+        let most = "\"".repeat(PASTE_MOST);
+        assert!(
+            send_request(&mut Vec::new(), &paste_request(&most)).is_ok(),
+            "the most fits a frame"
+        );
     }
 }

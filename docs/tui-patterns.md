@@ -21,9 +21,9 @@ own (`mode "x" --colour`). *Why:* a key means one thing in one mode, and
 the screen always says which. `crates/ctm-core/src/modes.config`,
 `chrome/bar.rs::mode_style`.
 
-**Esc comes back.** Esc leaves every mode for COMMAND; `$mod+i` leaves
-INPUT, where Esc is the program's (`$mod+Esc` reaches imux only in the
-terminals that send it as itself). *Why:* one way back from anywhere.
+**Esc comes back.** Esc leaves every mode for COMMAND; `$mod+Esc` leaves
+INPUT, where Esc is the program's (`$mod+i` too, for the terminals that
+send `$mod+Esc` as two Escapes). *Why:* one way back from anywhere.
 
 **`$mod` falls through.** Any `$mod` key is COMMAND's key without `$mod`,
 from any mode, unless the mode binds it itself (`Config::mode_binding`).

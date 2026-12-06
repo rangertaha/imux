@@ -274,20 +274,39 @@ struct Events {
     oscs: Vec<crate::osc::Osc>,
 }
 
+impl Events {
+    /// The program's title is now `title`.
+    fn retitle(&mut self, title: &str) {
+        if self.title.as_deref() != Some(title) {
+            self.title = Some(title.to_owned());
+            self.titled = true;
+        }
+    }
+}
+
 impl vt100::Callbacks for Events {
     fn audible_bell(&mut self, _: &mut vt100::Screen) {
         self.bells += 1;
     }
 
     fn set_window_title(&mut self, _: &mut vt100::Screen, title: &[u8]) {
-        let title = String::from_utf8_lossy(title);
-        if self.title.as_deref() != Some(&*title) {
-            self.title = Some(title.into_owned());
-            self.titled = true;
-        }
+        self.retitle(&String::from_utf8_lossy(title));
     }
 
     fn unhandled_osc(&mut self, _: &mut vt100::Screen, params: &[&[u8]]) {
+        // A title holding `;` (`make; make install`, a folder `a;b`) is
+        // split as any escape is, so vt100 leaves it: put back whole, as
+        // xterm takes it.
+        if let [b"0" | b"2", title @ ..] = params
+            && title.len() > 1
+        {
+            let title: Vec<_> = title
+                .iter()
+                .map(|part| String::from_utf8_lossy(part))
+                .collect();
+            self.retitle(&title.join(";"));
+            return;
+        }
         if let Some(osc) = crate::osc::parse(params) {
             self.oscs.push(osc);
         }
@@ -321,6 +340,9 @@ impl vt100::Callbacks for Events {
 struct Shared {
     /// The screen the program draws.
     parser: Mutex<vt100::Parser<Events>>,
+    /// The lines of scrollback it keeps, as the config said when it
+    /// opened.
+    scrollback: usize,
     /// The screen changed since the pane last drew.
     dirty: AtomicBool,
     /// The program's output ended: it has exited.
@@ -513,13 +535,15 @@ impl Terminal {
         // (and whatever it started on the terminal) has gone.
         drop(pair.slave);
         let (rows, cols) = (size.rows(), size.cols());
+        let scrollback = shell.scrollback.load(Ordering::Relaxed);
         let shared = Arc::new(Shared {
             parser: Mutex::new(vt100::Parser::new_with_callbacks(
                 rows,
                 cols,
-                shell.scrollback,
+                scrollback,
                 Events::default(),
             )),
+            scrollback,
             dirty: AtomicBool::new(true),
             exited: AtomicBool::new(false),
             wrote: std::sync::atomic::AtomicU64::new(now_ms()),
@@ -574,7 +598,7 @@ impl Terminal {
     /// screen of `rows` and its scrollback hold, and a space, so it never
     /// widens (resizing the program) as the scrollback fills.
     fn gutter_width(&self, rows: u16) -> u16 {
-        let most = self.shell.scrollback.saturating_add(usize::from(rows));
+        let most = self.shared.scrollback.saturating_add(usize::from(rows));
         u16::try_from(most.to_string().len().max(3) + 1).unwrap_or(u16::MAX)
     }
 
@@ -1280,7 +1304,7 @@ fn read_chunks(reading: &Reader, reader: &mut Box<dyn Read + Send>) {
             let span = ctm::trace::span_with("imux.term.parse", || {
                 format!("{} ({n} bytes)", reading.program)
             });
-            process_guarded(&mut parser, chunk, reading.shell.scrollback);
+            process_guarded(&mut parser, chunk, reading.shared.scrollback);
             drop(span);
             let took = u64::try_from(parsing.elapsed().as_nanos()).unwrap_or(u64::MAX);
             reading.shared.parse_ns.fetch_add(took, Ordering::Relaxed);
@@ -1387,24 +1411,19 @@ fn told(reading: &Reader, osc: crate::osc::Osc) {
         }
         Osc::Started(cmdline) => {
             *lock(&shared.running_since) = Some(std::time::Instant::now());
-            if let Some(cmdline) = cmdline {
-                reading
-                    .shell
-                    .typed()
-                    .command(reading.id, &cmdline, now_ms());
-            }
+            reading
+                .shell
+                .typed()
+                .started(reading.id, cmdline.as_deref(), now_ms());
         }
         Osc::Ended(code, cmdline) => {
             let began = lock(&shared.running_since).take();
-            {
-                let mut typed = reading.shell.typed();
-                if let Some(cmdline) = cmdline {
-                    typed.command(reading.id, &cmdline, now_ms());
-                }
-                let took = began
-                    .map(|began| u64::try_from(began.elapsed().as_millis()).unwrap_or(u64::MAX));
-                typed.ended(reading.id, code, took);
-            }
+            let took =
+                began.map(|began| u64::try_from(began.elapsed().as_millis()).unwrap_or(u64::MAX));
+            reading
+                .shell
+                .typed()
+                .finished(reading.id, cmdline.as_deref(), code, took, now_ms());
             if code != 0 {
                 failed(reading, code, "shell");
             }
@@ -2216,11 +2235,18 @@ impl Component for Terminal {
         self.remote_now().map(|remote| remote.connect)
     }
 
+    /// Text put in by a command, a script, an extension or a pick: typed
+    /// into the program, never kept as the person's own.
     fn paste(&mut self, text: &str) {
-        self.shell.typed().paste(self.id, text, now_ms());
         let bracketed = self.shared.parser().screen().bracketed_paste();
         // A paste a program does not read: the person sees it untaken.
         let _ = self.send(&pasted(text, bracketed));
+    }
+
+    /// The person's own paste: kept in the input history, then typed in.
+    fn person_pasted(&mut self, text: &str) {
+        self.shell.typed().paste(self.id, text, now_ms());
+        self.paste(text);
     }
 
     fn mouse(&mut self, mut mouse: ratatui::crossterm::event::MouseEvent) -> bool {
@@ -2669,6 +2695,33 @@ mod tests {
         assert_eq!(number(1, 1, -2, 4), ("4    ".to_owned(), true));
         assert_eq!(number(-1, 1, -2, 4), ("   2 ".to_owned(), false));
         assert_eq!(number(3, 1, -2, 4), ("   2 ".to_owned(), false));
+    }
+
+    #[test]
+    fn a_wide_character_that_does_not_fit_the_last_column_goes_on_the_same_line() {
+        let mut screen = parser(3, 10, 10);
+        // Nine columns written, the tenth too narrow for 漢.
+        screen.process("123456789漢字x\r\n".as_bytes());
+        assert_eq!(text_of(&mut screen, 10), "123456789漢字x\n");
+        // Put there by moving the cursor, it is no line going on.
+        let mut moved = parser(3, 10, 10);
+        moved.process("\x1b[1;10H漢".as_bytes());
+        assert_eq!(text_of(&mut moved, 10), "\n漢\n");
+    }
+
+    #[test]
+    fn a_title_holding_a_semicolon_is_taken_whole() {
+        let size = |n: u16| std::num::NonZeroU16::new(n).unwrap_or(std::num::NonZeroU16::MIN);
+        let mut parser = vt100::Parser::new_with_callbacks(size(2), size(10), 0, Events::default());
+        parser.process(b"\x1b]2;plain\x07");
+        assert_eq!(parser.callbacks().title.as_deref(), Some("plain"));
+        parser.process(b"\x1b]2;make; make install\x07");
+        assert_eq!(
+            parser.callbacks().title.as_deref(),
+            Some("make; make install")
+        );
+        parser.process(b"\x1b]0;~/a;b\x07");
+        assert_eq!(parser.callbacks().title.as_deref(), Some("~/a;b"));
     }
 
     #[test]

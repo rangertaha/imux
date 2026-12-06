@@ -187,6 +187,18 @@ fn vouched(key: &str, peer: &str) -> String {
     format!("{peer}:{key}")
 }
 
+/// The one person a message is for, as `:msg`, `/msg` and `chat.send`
+/// all name them: an `@` before the name dropped, the name as every name
+/// is kept ([`short`]); none left is refused, never taken for a message
+/// to everyone.
+fn recipient(to: &str) -> Result<String, String> {
+    let name = short(to.trim().trim_start_matches('@'));
+    if name.is_empty() {
+        return Err(format!("{to:?} names no one: msg NAME TEXT"));
+    }
+    Ok(name)
+}
+
 fn short(word: &str) -> String {
     word.chars()
         .filter(|c| !c.is_control())
@@ -359,6 +371,7 @@ impl Chat {
         if text.is_empty() {
             return Err("nothing to say".to_owned());
         }
+        let to = to.map(recipient).transpose()?;
         self.next += 1;
         let (from, name) = match agent {
             Some(agent) => (
@@ -373,7 +386,7 @@ impl Chat {
             name,
             text: text.chars().take(4000).collect(),
             me,
-            to: to.map(short).filter(|to| !to.is_empty()),
+            to,
             at_ms: now,
             agent: agent.is_some(),
             system: false,
@@ -481,7 +494,7 @@ impl Chat {
             "/me" => self.send(rest, true, None, None, now),
             "/msg" => {
                 let (to, text) = rest.trim().split_once(' ').ok_or("/msg NAME TEXT")?;
-                self.send(text, false, Some(to.trim_start_matches('@')), None, now)
+                self.send(text, false, Some(to), None, now)
             }
             "/uname" | "/nick" => self.rename(rest, now),
             "/status" => self.set_status(rest, now),
@@ -1038,6 +1051,34 @@ mod tests {
             .collect();
         assert_eq!(notices, ["@bob can you look?", "psst"]);
         assert_eq!(bob.who(2000).iter().filter(|m| m.name == "ann").count(), 1);
+    }
+
+    #[test]
+    fn a_message_for_one_names_someone_and_never_goes_to_everyone() {
+        let mut ann = Chat::as_who("a", "ann");
+        for nobody in ["", "   ", "@", " @ "] {
+            assert!(
+                ann.send("secret plan", false, Some(nobody), None, 1000)
+                    .is_err(),
+                "{nobody:?}"
+            );
+        }
+        // Its presence may be said; no message is.
+        assert!(
+            !ann.take_out()
+                .iter()
+                .any(|out| matches!(out, Out::Publish("chat.say", _)))
+        );
+        assert!(ann.send("psst", false, Some("@bob"), None, 1001).is_ok());
+        let sent: Vec<Value> = ann
+            .take_out()
+            .into_iter()
+            .filter_map(|out| match out {
+                Out::Publish("chat.say", data) => Some(data),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(sent[0]["to"], "bob");
     }
 
     #[test]

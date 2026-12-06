@@ -121,12 +121,18 @@ impl Seen {
 /// A pane's number given as `value`: as every extension reads it.
 pub(crate) use imux_kernel::params::pane as pane_number;
 
-/// A note's id, as a string or a number.
-fn note_id(params: &Value) -> Option<String> {
-    let id = params.get("id")?;
-    id.as_str()
-        .map(str::to_owned)
-        .or_else(|| id.as_u64().map(|n| n.to_string()))
+/// A note's id, as a string or a whole number; none when absent or
+/// null. Any other value is refused, never taken for none given (which
+/// `note.save` reads as "make a new note").
+fn note_id(params: &Value) -> Result<Option<String>, String> {
+    match params.get("id") {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(id)) => Ok(Some(id.clone())),
+        Some(id) => id
+            .as_u64()
+            .map(|n| Some(n.to_string()))
+            .ok_or_else(|| format!("\"id\" is a note's id (a string or a whole number), not {id}")),
+    }
 }
 
 /// The `notice.*`, `input.*`, `note.*` and `chat.*` methods as the control
@@ -141,7 +147,7 @@ fn told_of(method: &str, params: &Value) -> Option<Result<Control, String>> {
             usize::try_from(n).map_err(|_| "\"limit\": too many".to_owned())
         })
     };
-    let needs_id = || note_id(params).ok_or_else(|| format!("{method} needs \"id\""));
+    let needs_id = || note_id(params)?.ok_or_else(|| format!("{method} needs \"id\""));
     let told = || -> Result<Option<Control>, String> {
         Ok(Some(match method {
             "notice.send" => Control::Notify {
@@ -168,10 +174,11 @@ fn told_of(method: &str, params: &Value) -> Option<Result<Control, String>> {
             "note.list" => Control::NoteList {
                 text: text("text")?.unwrap_or_default(),
                 limit: limit(100)?,
+                whole: params::flag(params, "whole")?,
             },
             "note.read" => Control::NoteRead { id: needs_id()? },
             "note.save" => Control::NoteSave {
-                id: note_id(params),
+                id: note_id(params)?,
                 text: needs("text")?,
             },
             "note.delete" => Control::NoteDelete { id: needs_id()? },
@@ -277,6 +284,28 @@ mod tests {
             assert!(pane_number(Some(&wrong)).is_err(), "{wrong}");
         }
         assert!(control_of("pane.type", &json!({"pane": "99", "text": "x"})).is_err());
+    }
+
+    #[test]
+    fn a_note_id_of_the_wrong_type_is_refused_not_a_new_note() {
+        for wrong in [json!(1.0e3), json!(true), json!(-4), json!(["1"])] {
+            assert!(
+                control_of("note.save", &json!({"id": wrong, "text": "x"})).is_err(),
+                "{wrong}"
+            );
+            assert!(
+                control_of("note.read", &json!({"id": wrong})).is_err(),
+                "{wrong}"
+            );
+        }
+        assert!(matches!(
+            control_of("note.save", &json!({"id": null, "text": "x"})),
+            Ok(Control::NoteSave { id: None, .. })
+        ));
+        assert!(matches!(
+            control_of("note.save", &json!({"id": 1000, "text": "x"})),
+            Ok(Control::NoteSave { id: Some(_), .. })
+        ));
     }
     use imux_kernel::{Service, ToKernel};
     use std::sync::{Arc, Mutex};

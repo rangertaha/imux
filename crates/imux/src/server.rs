@@ -231,6 +231,10 @@ pub(crate) struct Reloaded {
     pub(crate) extensions: Vec<crate::ext::Manifest>,
     /// The built-ins switched off.
     pub(crate) off: Vec<String>,
+    /// The lines of scrollback a terminal opened from now on keeps.
+    pub(crate) scrollback: usize,
+    /// How long a pane no view shows is kept.
+    pub(crate) unshown_ttl: Option<Duration>,
 }
 
 /// The components a session opens: terminals, and the scripts' panes.
@@ -485,6 +489,8 @@ enum Msg {
     },
     /// A client's terminal sent an event.
     Event { id: u64, event: Event },
+    /// What client `id` has to tell its person.
+    Said { id: u64, text: String },
     /// A client went.
     Gone { id: u64 },
     /// Someone asked what the session is.
@@ -596,7 +602,11 @@ impl ctm::ChooserSource for Sessions {
             Some(ctm::Choice {
                 id: name.clone(),
                 label: name,
-                note: format!("{} panes{attached}", info.panes),
+                note: format!(
+                    "{} {}{attached}",
+                    info.panes,
+                    if info.panes == 1 { "pane" } else { "panes" }
+                ),
                 ticked: false,
             })
         })
@@ -719,6 +729,8 @@ struct Session {
     views: HashMap<String, ctm::View>,
     /// The view in the manager now.
     active: String,
+    /// The view an attach naming none comes to: the starter's.
+    home: String,
     /// The view each pane was last focused or typed in: the one its
     /// program's size follows.
     owners: HashMap<ctm::PaneId, String>,
@@ -737,15 +749,15 @@ struct Session {
     /// The notes' folder, and when it was last looked at.
     notes: crate::notes::Notes,
     notes_at: Instant,
-    /// Who heard `note.saved` when it was last looked at: each that
-    /// comes (a store started late, or again) is told every note, though
-    /// another listened already.
-    notes_heard: std::collections::BTreeSet<imux_kernel::ServiceId>,
     /// What `find` lists, kept while the same, made early when `find`
     /// is likely.
     find: crate::prefetch::Find,
     started: u64,
     ending: Option<String>,
+    /// Whether a pane was open at the last turn: the session ends when
+    /// the last goes, however it went (its program ended, kill, :q, the
+    /// unshown panes' sweep).
+    had_panes: bool,
     /// The role of the service whose call runs now; none: a person.
     caller: Option<imux_kernel::Role>,
     /// Why the call running now was refused part way (a host command
@@ -825,19 +837,20 @@ impl Session {
                 self.areas.insert(view, area);
             }
         }
-        // Each client draws at the size of the view it shows: a follower
-        // at its followed view's, else its own size.
+        // Each client draws at the size of the view it shows, cropped to
+        // its own (a follower smaller than the view it follows sees its
+        // top left, never frames bigger than its terminal).
         // One whose terminal cannot be made at its size is let go as any
         // client goes (told, the scripts and services too): a client is
         // taken away only by let_go.
         let mut failed = Vec::new();
         for (id, client) in &mut self.clients {
             let (cols, rows) = client.size;
+            let own = Rect::new(0, 0, cols.max(1), rows.max(1));
             let area = self
                 .areas
                 .get(client.shown())
-                .copied()
-                .unwrap_or_else(|| Rect::new(0, 0, cols.max(1), rows.max(1)));
+                .map_or(own, |area| area.intersection(own));
             if area == client.area {
                 continue;
             }
@@ -1033,10 +1046,27 @@ impl Session {
         caps: crate::caps::Caps,
         (replies, closer): (mpsc::SyncSender<Reply>, crate::transport::Stream),
     ) {
-        let view = view.unwrap_or_else(|| self.active.clone());
+        let view = view.unwrap_or_else(|| self.home.clone());
+        let known = view == self.active || self.views.contains_key(&view);
+        // A new view's name is a word the :view commands can name (one a
+        // saved layout already has, from an older build, is let be); one
+        // only watching changes nothing, so makes no view.
+        let refused = if !known && !crate::paths::valid_name(&view) {
+            Some(format!(
+                "view {view:?}: a name is letters, digits, -, _ and ., up to 64"
+            ))
+        } else if read_only && !known {
+            Some(format!("no view {view} to watch: `imux views` lists them"))
+        } else {
+            None
+        };
+        if let Some(why) = refused {
+            let _ = replies.try_send(Reply::Exit(why));
+            return;
+        }
         // A view new to the session starts with a shell of its own; the
         // other views' panes are a search away.
-        if view != self.active && !self.views.contains_key(&view) {
+        if !known {
             self.enter(&view);
             let _ = self
                 .manager
@@ -1612,22 +1642,12 @@ impl Session {
         self.notes_at = Instant::now();
         self.shell
             .set_editor(self.manager.config().editor.as_deref());
-        let listeners = self.kernel.listeners("note.saved");
-        let heard = !listeners.is_empty();
-        if listeners.iter().any(|id| !self.notes_heard.contains(id)) {
-            self.notes.forget_told();
-            // Every note there is, first: a store takes away what was
-            // taken away while none listened.
-            if let Some(ids) = self.notes.all_ids() {
-                self.kernel
-                    .publish("note.all", serde_json::json!({ "ids": ids }));
-            }
-        }
-        self.notes_heard = listeners;
-        if !heard {
+        // The changes only: a store reads every note when it comes
+        // (note.list whole), so no one else is told them all again.
+        let (saved, gone) = self.notes.changes();
+        if !self.kernel.heard("note.saved") {
             return;
         }
-        let (saved, gone) = self.notes.changes();
         for note in saved {
             self.kernel.publish("note.saved", serde_json::json!(note));
         }
@@ -1653,7 +1673,7 @@ impl Session {
         let title = self
             .notes
             .read(id)
-            .map_or_else(|| "new note".to_owned(), |note| note.title);
+            .map_or_else(|_| "new note".to_owned(), |note| note.title);
         let editor = self.shell.editor();
         let shown = path.display().to_string();
         let command = if cfg!(windows) {
@@ -1690,9 +1710,7 @@ impl Session {
                 if id.is_empty() {
                     return Err("note open ID opens note ID".to_owned());
                 }
-                if self.notes.read(id).is_none() {
-                    return Err(format!("no note {id}"));
-                }
+                self.notes.read(id)?;
                 self.open_note(id)
             }
             // A title that starts with open or delete is made this way.
@@ -1704,7 +1722,7 @@ impl Session {
                 if id.trim().is_empty() {
                     return Err("note delete ID takes note ID away".to_owned());
                 }
-                let title = self.notes.read(id.trim()).map(|note| note.title);
+                let title = self.notes.read(id.trim()).ok().map(|note| note.title);
                 self.notes.delete(id.trim())?;
                 Ok(format!("note deleted: {}", title.unwrap_or_default()))
             }
@@ -1742,7 +1760,7 @@ impl Session {
                 .map(|_| String::new()),
             MSG => {
                 let (to, text) = rest.split_once(' ').ok_or("msg NAME TEXT")?;
-                chat.send(text, false, Some(to.trim_start_matches('@')), None, now)
+                chat.send(text, false, Some(to), None, now)
                     .map(|_| format!("to {to}: {}", text.trim()))
             }
             _ => chat
@@ -1798,7 +1816,12 @@ impl Session {
     fn control_notes(&mut self, control: Control) -> Result<serde_json::Value, String> {
         use serde_json::json;
         match control {
-            Control::NoteList { text, limit } => {
+            Control::NoteList { text, limit, whole } => {
+                // Whole, for a store to keep only these: never an empty
+                // list for a folder that cannot be read.
+                if whole && self.notes.all_ids().is_none() {
+                    return Err("the notes' folder cannot be read".to_owned());
+                }
                 let words: Vec<String> = text.split_whitespace().map(str::to_lowercase).collect();
                 let notes: Vec<serde_json::Value> = self
                     .notes
@@ -1810,16 +1833,18 @@ impl Session {
                     })
                     .take(limit)
                     .map(|note| {
-                        json!({ "id": note.id, "title": note.title, "at_ms": note.at_ms, "lines": note.text.lines().count() })
+                        let lines = note.text.lines().count();
+                        if whole {
+                            json!(note)
+                        } else {
+                            json!({ "id": note.id, "title": note.title, "at_ms": note.at_ms, "lines": lines })
+                        }
                     })
                     .collect();
                 Ok(json!({ "notes": notes }))
             }
             Control::NoteRead { id } => {
-                let note = self
-                    .notes
-                    .read(&id)
-                    .ok_or_else(|| format!("no note {id}"))?;
+                let note = self.notes.read(&id)?;
                 Ok(json!(note))
             }
             Control::NoteSave { id, text } => {
@@ -1861,17 +1886,46 @@ impl Session {
     /// `input`: the finder over the input history; `input paste N`:
     /// entry `N` pasted into the focused terminal, in INPUT, for Enter
     /// to run.
+    /// `text` put back on the focused terminal's prompt, the one way every
+    /// finder does it: a paste (bracketed where the program asks), so a
+    /// line in it is never run before Enter; then INPUT, to edit or run it.
+    fn put_back(&mut self, text: &str) -> Result<String, String> {
+        let pane = self
+            .manager
+            .tree()
+            .focused()
+            .filter(|pane| self.manager.pane_takes_raw(*pane))
+            .ok_or("no terminal has the focus to paste into")?;
+        self.manager.paste_into(pane, text);
+        self.command("mode input")?;
+        Ok(if text.contains('\n') {
+            format!("pasted {} lines", text.lines().count())
+        } else {
+            "pasted: Enter runs it".to_owned()
+        })
+    }
+
     fn typed_command(&mut self, rest: &str) -> Result<String, String> {
+        // `input put TEXT`, TEXT a JSON string: a finder's pick put back.
+        if let Some(text) = rest.trim_start().strip_prefix("put ") {
+            let text: String = serde_json::from_str(text.trim())
+                .map_err(|_| "input put takes its text as a JSON string".to_owned())?;
+            return self.put_back(&text);
+        }
         let words: Vec<&str> = rest.split_whitespace().collect();
         match words.as_slice() {
             [] => {
-                let entries: Vec<crate::typed::Entry> = self
-                    .shell
-                    .typed()
-                    .search("", None, usize::MAX)
-                    .into_iter()
-                    .cloned()
-                    .collect();
+                // Each text once in each tab, never hidden from one by a
+                // newer entry of another kind (a snippet pasted again).
+                let mut entries: Vec<crate::typed::Entry> = {
+                    let typed = self.shell.typed();
+                    crate::typed::Kind::ALL
+                        .iter()
+                        .flat_map(|kind| typed.search("", Some(*kind), usize::MAX))
+                        .cloned()
+                        .collect()
+                };
+                entries.sort_by_key(|entry| std::cmp::Reverse(entry.id));
                 if entries.is_empty() {
                     return Ok(if self.manager.config().input_history {
                         "nothing typed yet: i, and type into a terminal".to_owned()
@@ -1903,19 +1957,7 @@ impl Session {
                     .entry(id)
                     .map(|entry| entry.text.clone())
                     .ok_or_else(|| format!("no input history entry {id}"))?;
-                let pane = self
-                    .manager
-                    .tree()
-                    .focused()
-                    .filter(|pane| self.manager.pane_takes_raw(*pane))
-                    .ok_or("no terminal has the focus to paste into")?;
-                self.manager.paste_into(pane, &text);
-                self.command("mode input")?;
-                Ok(if text.contains('\n') {
-                    format!("pasted {} lines", text.lines().count())
-                } else {
-                    "pasted: Enter runs it".to_owned()
-                })
+                self.put_back(&text)
             }
             _ => Err("input opens the input history; input paste N pastes entry N".to_owned()),
         }
@@ -2030,6 +2072,12 @@ impl Session {
     fn new_session(&self, name: &str) -> Result<String, String> {
         let exe = imux_kernel::process::this_program()?;
         let mut command = std::process::Command::new(exe);
+        // With the config this session read (named, or the usual one).
+        if let Some((config, _)) = &self.watch
+            && config.is_file()
+        {
+            command.arg("--config").arg(config);
+        }
         command.args(["new", "-d"]);
         if !name.is_empty() {
             command.args(["-s", name]);
@@ -2042,7 +2090,10 @@ impl Session {
             .output()
             .map_err(|err| format!("new-session: {err}"))?;
         if !done.status.success() {
-            return Err(String::from_utf8_lossy(&done.stderr).trim().to_owned());
+            // Said as the session's own words, not the CLI's again.
+            let said = String::from_utf8_lossy(&done.stderr);
+            let said = said.trim();
+            return Err(said.strip_prefix("imux: ").unwrap_or(said).to_owned());
         }
         if !name.is_empty() {
             return Ok(name.to_owned());
@@ -2066,15 +2117,34 @@ impl Session {
             .ok_or_else(|| "the terminal did not open".to_owned())
     }
 
-    /// Reads the config again: keys, theme and workspace names change.
+    /// `config` the session's from now: every view's, not only the one
+    /// swapped in (another client's workspaces named, its mode checked).
+    fn apply_config(&mut self, config: ctm::Config) {
+        self.manager.set_config(config);
+        for view in self.views.values_mut() {
+            self.manager.reconfigure_view(view);
+        }
+    }
+
+    /// Reads the config again: keys, theme, workspace names, extensions,
+    /// built-ins and how long an unshown pane is kept change; terminals
+    /// opened from now on keep the scrollback it says.
     fn reload(&mut self) -> Result<(), String> {
         let reloaded = (self.reload)()?;
         let mut config = reloaded.config;
         for line in self.script_config.iter().chain(self.bound.values()) {
-            let _ = config.extend(line);
+            // Said, never dropped unsaid: what it bound is gone now.
+            if let Err(err) = config.extend(line) {
+                eprintln!("imux: {line:?} no longer reads: {err}");
+            }
         }
-        self.manager.set_config(config);
+        self.apply_config(config);
         self.off = reloaded.off;
+        self.unshown_ttl = reloaded.unshown_ttl;
+        // Terminals opened from now on: their scrollback as it says.
+        self.shell
+            .scrollback
+            .store(reloaded.scrollback, Ordering::Relaxed);
         // Shells opened from now on: hooked, or left as they are.
         self.shell
             .plain_shells
@@ -2224,7 +2294,19 @@ impl Session {
             io::ErrorKind::AlreadyExists => format!("there is a session {to} already"),
             _ => format!("rename: {err}"),
         })?;
+        // An ended session's log there goes, as a start writes over it;
+        // the extensions' logs move with the session's.
+        let _ = std::fs::remove_file(&to_files.log);
         let _ = crate::paths::move_new(&from.log, &to_files.log);
+        for (manifest, _) in &self.extensions {
+            let (was, now) = (
+                crate::paths::extension_log(&dir, &self.name, &manifest.name),
+                crate::paths::extension_log(&dir, to, &manifest.name),
+            );
+            let _ = std::fs::remove_file(&now);
+            let _ = crate::paths::move_new(&was, &now);
+            self.supervisor.set_log(&manifest.name, &now);
+        }
         // Moved whole, never deleted before its copy exists (a one-off:
         // a kill between the two lost it); written again at the next save.
         if let (Some(saved), Some(moved)) = (self.saved.clone(), to_files.saved)
@@ -2251,6 +2333,9 @@ impl Session {
         self.socket = socket;
         to.clone_into(&mut self.name);
         self.kernel.rename(to);
+        // The extensions took the old name at their start (dag, agents and
+        // mesh call the session by it): started again under the new one.
+        self.supervisor.restart_all();
         script::emit("rename", to);
         Ok(())
     }
@@ -2407,17 +2492,14 @@ impl Session {
                 };
                 let panes: Vec<serde_json::Value> = ids
                     .into_iter()
+                    // Every pane something weighs on, as its lines show it.
+                    .filter(|id| pane.is_some() || self.manager.pane_weighed(*id))
                     .map(|id| {
-                        let (errors, matches) =
-                            (self.manager.pane_errors(id), self.manager.pane_matches(id));
-                        (id, errors, matches)
-                    })
-                    .filter(|(_, errors, matches)| pane.is_some() || errors + matches > 0)
-                    .map(|(id, errors, matches)| {
                         json!({
                             "pane": id.get(),
-                            "errors": errors,
-                            "matches": matches,
+                            "errors": self.manager.pane_errors(id),
+                            "notices": self.manager.pane_notices(id),
+                            "matches": self.manager.pane_matches(id),
                             "workspace": self.manager.tree().workspace_of(id),
                         })
                     })
@@ -2603,6 +2685,24 @@ impl Session {
         self.manager.set_host_stats(levels);
     }
 
+    /// A notice posted however it is asked for (`notice.send`, a
+    /// script's `imux::notice`): its level named, its text not empty.
+    fn post_notice(
+        &mut self,
+        level: &str,
+        title: Option<String>,
+        text: &str,
+        pane: Option<ctm::PaneId>,
+        from: &str,
+    ) -> Result<u64, String> {
+        let level = ctm::Level::named(level)
+            .ok_or_else(|| format!("no level {level}: info, warn or error"))?;
+        if text.trim().is_empty() {
+            return Err("a notice needs its text".to_owned());
+        }
+        Ok(self.manager.notify(level, title, text, pane, from))
+    }
+
     /// `notice.send` and `notice.list`: a notice posted, or those kept.
     fn control_notices(&mut self, control: Control) -> Result<serde_json::Value, String> {
         use serde_json::json;
@@ -2614,11 +2714,6 @@ impl Session {
                 pane,
                 terminal,
             } => {
-                let level = ctm::Level::named(&level)
-                    .ok_or_else(|| format!("no level {level}: info, warn or error"))?;
-                if text.trim().is_empty() {
-                    return Err("a notice needs its text".to_owned());
-                }
                 let pane = match (pane, terminal) {
                     (Some(n), _) => Some(self.pane(Some(n))?),
                     (None, Some(terminal)) => self.pane_of_terminal(terminal),
@@ -2629,7 +2724,7 @@ impl Session {
                 } else {
                     "cli"
                 };
-                let id = self.manager.notify(level, title, &text, pane, from);
+                let id = self.post_notice(&level, title, &text, pane, from)?;
                 Ok(json!({ "id": id }))
             }
             Control::Notices => {
@@ -2811,6 +2906,7 @@ impl Session {
         let mut state = self.manager.state();
         // Every named view, the one in the manager among them.
         state.view = Some(self.active.clone());
+        state.home = Some(self.home.clone());
         state.views = self
             .views
             .iter()
@@ -2868,6 +2964,12 @@ impl Session {
                 closer,
             } => self.attach(id, (cols, rows), (read_only, view), caps, (replies, closer)),
             Msg::Event { id, event } => self.event(id, event),
+            Msg::Said { id, text } => {
+                if let Some(view) = self.clients.get(&id).map(|client| client.view.clone()) {
+                    self.enter(&view);
+                    self.manager.say(text);
+                }
+            }
             Msg::Gone { id } => {
                 self.let_go(id, None);
                 self.fit();
@@ -3053,27 +3155,26 @@ impl Session {
         if mode.as_deref().is_some_and(|mode| mode.contains('"')) {
             return Err("\"mode\": a quote in a mode's name".to_owned());
         }
-        let mode = mode.unwrap_or_else(|| "default".to_owned());
+        // As the config names it: `command` is `default`, so one key
+        // bound through either is one binding, the later winning.
+        let mode = match mode.as_deref() {
+            None | Some("command") => "default".to_owned(),
+            Some(mode) => mode.to_owned(),
+        };
         let line = if mode == "default" {
             format!("bindsym {keys} {command}")
         } else {
             format!("mode \"{mode}\" {{\nbindsym {keys} {command}\n}}")
         };
+        // Over the config as it is now, never read again from disk (a
+        // config file with an error since is no reason to refuse it);
+        // kept for the reloads after.
         let mut config = self.manager.config().clone();
         config
             .extend(&line)
-            .map_err(|err| format!("{line}: {err:?}"))?;
-        // Kept only when it took: a reload that failed leaves it
-        // out, not applied at some later reload.
-        let chord = (mode, keys.clone());
-        let was = self.bound.insert(chord.clone(), line);
-        if let Err(err) = self.reload() {
-            match was {
-                Some(was) => self.bound.insert(chord, was),
-                None => self.bound.remove(&chord),
-            };
-            return Err(err);
-        }
+            .map_err(|err| format!("{line}: {err}"))?;
+        self.bound.insert((mode, keys.clone()), line);
+        self.apply_config(config);
         Ok(serde_json::json!({ "keys": keys, "command": command }))
     }
 
@@ -3175,8 +3276,20 @@ impl Session {
         }
         self.next_call += 1;
         let id = self.next_call;
-        let params = serde_json::json!({ "args": rest.trim() });
-        if self.kernel.call(id, &registered.method, params) {
+        // The folder of the pane it was typed in, for what the words
+        // name (a plan's file, an agent's repository).
+        let cwd = self
+            .manager
+            .tree()
+            .focused()
+            .and_then(|pane| self.manager.pane_cwd(pane));
+        let params = serde_json::json!({ "args": rest.trim(), "cwd": cwd });
+        // Run for a service (`command.run`): with its role, never the
+        // host's, so a command is no way round a method's least role.
+        if self
+            .kernel
+            .call_as(id, &registered.method, params, self.caller)
+        {
             self.calls.insert(id, Pending::Command(registered.name));
         } else {
             self.manager.say(format!("{word}: its extension is gone"));
@@ -3411,6 +3524,11 @@ impl Session {
                     .command(&format!("pane send {}", shell::escape(&text)));
             }
             Action::Say(text) => self.manager.say(text),
+            Action::Notice(level, text) => {
+                if let Err(err) = self.post_notice(&level, None, &text, None, "script") {
+                    self.manager.say(format!("script: {err}"));
+                }
+            }
         }
     }
 
@@ -3502,10 +3620,12 @@ impl Session {
         self.metrics.phases.add(phase);
         if reaped {
             dirty = true;
-            if self.manager.all_panes().is_empty() {
-                self.ending = Some("the last pane closed".to_owned());
-            }
         }
+        let has_panes = !self.manager.all_panes().is_empty();
+        if self.had_panes && !has_panes && self.ending.is_none() {
+            self.ending = Some("the last pane closed".to_owned());
+        }
+        self.had_panes = has_panes;
         // In debug mode, where the time went, on the bar each second.
         if self.metrics.phases.shown() && profiled_at.elapsed() >= Duration::from_secs(1) {
             let line = self.metrics.phases.line(profiled_at.elapsed());
@@ -3559,6 +3679,7 @@ impl Session {
             self.enter(&view);
             let sizing = self.sizing();
             self.manager.set_sizing(Some(sizing));
+            let full = self.areas.get(&view).copied();
             let manager = &mut self.manager;
             let phases = &mut self.metrics.phases;
             for (id, client) in self
@@ -3569,7 +3690,10 @@ impl Session {
                 let caps = client.caps;
                 let phase = phases.start("imux.draw.render");
                 let drawn = client.terminal.draw(|frame| {
-                    manager.view(frame);
+                    match full.filter(|full| *full != frame.area()) {
+                        Some(full) => cropped(manager, full, frame),
+                        None => manager.view(frame),
+                    }
                     caps.fit(frame.buffer_mut());
                 });
                 phases.add(phase);
@@ -3591,6 +3715,26 @@ impl Session {
         for id in behind {
             self.detach(id, "the client fell behind");
         }
+    }
+}
+
+/// The view drawn at its size, `full`, and as much of it as `frame`
+/// holds shown: a client smaller than the view it shows (following)
+/// sees its top left, the panes sized as the view has them.
+fn cropped<A: ctm::App>(manager: &mut ctm::Manager<A>, full: Rect, frame: &mut ratatui::Frame<'_>) {
+    let mut whole = ratatui::buffer::Buffer::empty(full);
+    let cursor = manager.render(full, &mut whole);
+    let shown = frame.area();
+    let buf = frame.buffer_mut();
+    for y in shown.top()..shown.bottom() {
+        for x in shown.left()..shown.right() {
+            if let (Some(from), Some(to)) = (whole.cell((x, y)), buf.cell_mut((x, y))) {
+                *to = from.clone();
+            }
+        }
+    }
+    if let Some(cursor) = cursor.filter(|cursor| shown.contains(*cursor)) {
+        frame.set_cursor_position(cursor);
     }
 }
 
@@ -3663,6 +3807,7 @@ fn serve(id: u64, stream: Stream, msgs: &mpsc::SyncSender<Msg>, shell: &Shared) 
                 }
             }
             Ok(Some(Request::Event(event))) if attached => Msg::Event { id, event },
+            Ok(Some(Request::Said(text))) if attached => Msg::Said { id, text },
             // A question and its answer are a connection of their own (the
             // answer its last word, closing it): one asked on an attached
             // connection is not taken, never answered by cutting the
@@ -3961,10 +4106,15 @@ fn restore(session: &mut Session, state: ctm::State) {
     let panes = state.panes.len();
     let views = state.views.clone();
     let view = state.view.clone();
+    let home = state.home.clone();
     match session.manager.restore(state) {
         Ok(()) => {
             if let Some(view) = view {
+                session.home.clone_from(&view);
                 session.active = view;
+            }
+            if let Some(home) = home {
+                session.home = home;
             }
             for (name, tree) in views {
                 let view = session.manager.view_of(tree);
@@ -3982,6 +4132,22 @@ fn restore(session: &mut Session, state: ctm::State) {
             session.saved = None;
         }
     }
+}
+
+/// Session `name`'s kernel: chat's listener in it, the host's methods
+/// named.
+fn kernel_of(name: &str, shell: &Arc<Shell>) -> imux_kernel::Kernel {
+    let mut kernel = imux_kernel::Kernel::new(name);
+    let heard_by = Arc::clone(shell);
+    kernel.add_local(Box::new(move || {
+        Box::new(crate::chat::Listener(Arc::clone(&heard_by)))
+    }));
+    kernel.set_host_methods(
+        crate::api::METHODS
+            .iter()
+            .map(|method| method.name.to_owned()),
+    );
+    kernel
 }
 
 /// Makes the session: its scripts run, ctm made over their config, and
@@ -4006,7 +4172,7 @@ fn start(options: Options, waker: Waker) -> io::Result<(Session, Arc<Shell>)> {
     let script_config = script::start(&options.name, &options.scripts, restoring.is_some());
     for line in &script_config {
         if let Err(err) = config.extend(line) {
-            eprintln!("imux: a script's config {line:?}: {err:?}");
+            eprintln!("imux: a script's config {line:?}: {err}");
         }
     }
     let watch = options.watch.map(|path| {
@@ -4019,16 +4185,7 @@ fn start(options: Options, waker: Waker) -> io::Result<(Session, Arc<Shell>)> {
         shell: Arc::clone(&shell),
         warm: crate::speculate::Warm::default(),
     };
-    let mut kernel = imux_kernel::Kernel::new(&options.name);
-    let heard_by = Arc::clone(&shell);
-    kernel.add_local(Box::new(move || {
-        Box::new(crate::chat::Listener(Arc::clone(&heard_by)))
-    }));
-    kernel.set_host_methods(
-        crate::api::METHODS
-            .iter()
-            .map(|method| method.name.to_owned()),
-    );
+    let kernel = kernel_of(&options.name, &shell);
     let mut session = Session {
         name: options.name,
         manager: Manager::new(config, Box::new(parts)),
@@ -4037,6 +4194,7 @@ fn start(options: Options, waker: Waker) -> io::Result<(Session, Arc<Shell>)> {
         areas: HashMap::new(),
         views: HashMap::new(),
         active: options.view.clone(),
+        home: options.view.clone(),
         owners: HashMap::new(),
         pending: HashMap::new(),
         unshown: HashMap::new(),
@@ -4045,12 +4203,12 @@ fn start(options: Options, waker: Waker) -> io::Result<(Session, Arc<Shell>)> {
         desktop: crate::desktop::Desktop::default(),
         notes: crate::notes::Notes::default(),
         notes_at: Instant::now(),
-        notes_heard: std::collections::BTreeSet::new(),
         find: crate::prefetch::Find::default(),
         started: SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map_or(0, |since| since.as_secs()),
         ending: None,
+        had_panes: false,
         caller: None,
         refused: None,
         saved: options.saved,
@@ -4147,6 +4305,9 @@ pub(crate) fn run(options: Options, listener: Listener) -> io::Result<()> {
     accept(listener, msgs, Arc::clone(&shared));
 
     let (mut session, shell) = start(options, waker)?;
+    // Its first pane (or the layout's) open: closed before the first
+    // turn ends, the session ends too.
+    session.had_panes = !session.manager.all_panes().is_empty();
     // No client yet: no one there, until one comes.
     session.note_presence();
     let _ = shared.set(Arc::clone(&shell));
@@ -4331,5 +4492,58 @@ mod tests {
         waker.wake();
         assert!(waiting.load(Ordering::Acquire), "the flag stands for it");
         assert_eq!(inbox.try_iter().count(), 1, "only what was there");
+    }
+}
+
+#[cfg(test)]
+mod drawn {
+    use ratatui::buffer::Buffer;
+    use ratatui::layout::Rect;
+
+    struct Nothing;
+
+    impl ctm::Components for Nothing {
+        fn names(&self) -> Vec<String> {
+            Vec::new()
+        }
+        fn default_name(&self) -> String {
+            String::new()
+        }
+        fn title(&self, _: &str) -> Option<String> {
+            None
+        }
+        fn create(
+            &mut self,
+            _: &str,
+            _: Option<&serde_json::Value>,
+        ) -> Option<Box<dyn ctm::Component>> {
+            None
+        }
+    }
+
+    #[test]
+    fn a_client_smaller_than_its_view_sees_its_top_left_and_no_more() {
+        let mut manager: ctm::Manager =
+            ctm::Manager::new(ctm::Config::default(), Box::new(Nothing));
+        let full = Rect::new(0, 0, 60, 12);
+        let mut whole = Buffer::empty(full);
+        let _ = manager.render(full, &mut whole);
+        let small = Rect::new(0, 0, 25, 5);
+        let mut terminal = ratatui::Terminal::with_options(
+            ratatui::backend::TestBackend::new(25, 5),
+            ratatui::TerminalOptions {
+                viewport: ratatui::Viewport::Fixed(small),
+            },
+        )
+        .expect("a test terminal");
+        let drawn = terminal
+            .draw(|frame| super::cropped(&mut manager, full, frame))
+            .expect("drawn");
+        assert_eq!(drawn.buffer.area, small, "no bigger than the client");
+        for y in 0..5 {
+            for x in 0..25 {
+                assert_eq!(drawn.buffer.cell((x, y)), whole.cell((x, y)), "({x}, {y})");
+            }
+        }
     }
 }

@@ -1,13 +1,13 @@
-//! A pane's command box, as vim's command line but inside the pane: `:`
-//! in NORMAL types one of the pane's own commands on its last row, with
-//! completions above it.
+//! A pane's command box, as vim's command line but inside the pane:
+//! `pane-cmdline` types one of the pane's own commands on its last row,
+//! with completions above it (the command line runs them too).
 //!
 //! `Tab` takes the completion shown and moves on to the next, `Shift+Tab`
 //! the one before; `Up` and `Down` step through what was run in panes of
 //! its kind, as the command line's do; `Ctrl+r` puts in the value under
 //! the pane's cursor; `Enter` runs; `Esc`, `Ctrl+c`, or Backspace on
 //! nothing, closes. The app's commands are the global
-//! command line's (`Space :`).
+//! command line's (`:`).
 
 use ratatui::buffer::Buffer;
 use ratatui::layout::{Position, Rect};

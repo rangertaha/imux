@@ -18,7 +18,7 @@ or `claude mcp add imux -- imux mcp`.
 | tool            | what it does                                                     |
 |-----------------|------------------------------------------------------------------|
 | `list_sessions` | the running sessions                                             |
-| `start_session` | start one in the background (`session`, `command`, `cwd`)        |
+| `start_session` | start one in the background (`session`, `command`, `cwd`, `fresh`) |
 | `kill_session`  | end one                                                          |
 | `list_panes`    | a session's panes: number, workspace, title, focus               |
 | `read_pane`     | what a pane shows, as text (`scrollback` lines before it)        |

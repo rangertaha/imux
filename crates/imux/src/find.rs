@@ -207,17 +207,16 @@ impl ChooserSource for Finder {
         else {
             return Outcome::Handled;
         };
-        let line = match entry.found {
+        Outcome::Host(match entry.found {
             Found::Pane(pane) => format!("reveal {pane}"),
             Found::Output(pane) => format!("reveal {pane} {}", entry.text),
-            Found::History => format!("pane send {}", crate::shell::escape(&entry.text)),
-        };
-        if matches!(entry.found, Found::History) {
-            return line
-                .parse::<ctm::Command>()
-                .map_or(Outcome::Handled, Outcome::Run);
-        }
-        Outcome::Host(line)
+            // Put back on the prompt as `:input` puts it: pasted, so a
+            // line of a multi-line entry never runs before Enter.
+            Found::History => format!(
+                "input put {}",
+                serde_json::Value::String(entry.text.clone())
+            ),
+        })
     }
 }
 
@@ -453,7 +452,7 @@ fn commands_of(bytes: &[u8], name: &str) -> Vec<String> {
     commands
 }
 
-/// Whether history file `name` (its path) is zsh's: by its name (zsh's
+/// Whether history file `name` (its file name) is zsh's: by its name (zsh's
 /// own, `.histfile` as zsh-newuser-install names it, `.zhistory`), or by
 /// zsh's extended lines (`: 1700000000:0;ls`) where `$HISTFILE` names it
 /// anything.
@@ -509,6 +508,14 @@ fn fish_unescaped(command: &str) -> String {
     out
 }
 
+/// A history file's own name, its dot let go: what tells its shell,
+/// never its folders' names (a home named zshfan holds bash's history).
+fn name_of(file: &std::path::Path) -> String {
+    file.file_name()
+        .map(|name| name.to_string_lossy().trim_start_matches('.').to_owned())
+        .unwrap_or_default()
+}
+
 /// The shell's history, the newest first, each command once.
 pub(crate) fn history() -> Vec<Entry> {
     let mut entries: Vec<Entry> = Vec::new();
@@ -517,12 +524,8 @@ pub(crate) fn history() -> Vec<Entry> {
         let Ok(bytes) = std::fs::read(&file) else {
             continue;
         };
-        let name = file
-            .file_name()
-            .map(|name| name.to_string_lossy().trim_start_matches('.').to_owned())
-            .unwrap_or_default();
-        let kind = format!("{} {name}", file.display());
-        for command in commands_of(&bytes, &kind).iter().rev().take(HISTORY) {
+        let name = name_of(&file);
+        for command in commands_of(&bytes, &name).iter().rev().take(HISTORY) {
             if seen.insert(command.clone()) {
                 entries.push(Entry {
                     found: Found::History,
@@ -667,10 +670,12 @@ mod tests {
             finder.pick(vec![rows[0].id.clone()]),
             Outcome::Host(line) if line == "reveal 2 error: linking failed"
         ));
+        // A shell's history put back as a paste, its text whole (a
+        // multi-line entry never run line by line).
         let rows = finder.rows("cb");
         assert!(matches!(
             finder.pick(vec![rows[0].id.clone()]),
-            Outcome::Run(_)
+            Outcome::Host(line) if line == r#"input put "cargo build""#
         ));
     }
 
@@ -703,19 +708,16 @@ mod tests {
             ["printf 'a\nb' \\ x", "ls"]
         );
         // zsh's by its other names, or by its lines.
-        assert_eq!(
-            commands_of(b"a\\\nb\n", "/home/me/.histfile histfile"),
-            ["a\nb"]
-        );
-        assert_eq!(
-            commands_of(b": 1:0;a\\\nb\n", "/home/me/.cache/hist history"),
-            ["a\nb"]
-        );
-        // bash's lines are as they are.
+        assert_eq!(commands_of(b"a\\\nb\n", "histfile"), ["a\nb"]);
+        assert_eq!(commands_of(b": 1:0;a\\\nb\n", "history"), ["a\nb"]);
+        // bash's lines are as they are, wherever the file is.
         assert_eq!(
             commands_of(b"make \\\nls\n", "bash_history"),
             ["make \\", "ls"]
         );
+        let name = name_of(std::path::Path::new("/home/zshfan/fish/.bash_history"));
+        assert_eq!(name, "bash_history");
+        assert_eq!(commands_of("у \\\nls\n".as_bytes(), &name), ["у \\", "ls"]);
     }
 
     #[test]

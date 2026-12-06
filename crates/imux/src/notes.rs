@@ -122,12 +122,21 @@ impl Notes {
         })
     }
 
-    /// Note `id`, as it is now.
-    pub(crate) fn read(&self, id: &str) -> Option<Note> {
-        let path = self.path(id).ok()?;
-        let text = imux_kernel::dirs::read_kept(&path).ok()?;
-        let at = std::fs::metadata(&path).and_then(|m| m.modified()).ok()?;
-        Some(Note {
+    /// Note `id`, as it is now; "no note" only when it is not there, any
+    /// other failure said as it is. A note not in UTF-8 (written by
+    /// another editor) is read as near as it can be, never left out.
+    pub(crate) fn read(&self, id: &str) -> Result<Note, String> {
+        let path = self.path(id)?;
+        let told = |err: std::io::Error| match err.kind() {
+            std::io::ErrorKind::NotFound => format!("no note {id}"),
+            _ => format!("note {id}: {err}"),
+        };
+        let bytes = imux_kernel::dirs::read_private(&path).map_err(told)?;
+        let text = String::from_utf8_lossy(&bytes).into_owned();
+        let at = std::fs::metadata(&path)
+            .and_then(|m| m.modified())
+            .map_err(told)?;
+        Ok(Note {
             id: id.to_owned(),
             title: title_of(&text),
             text,
@@ -158,7 +167,7 @@ impl Notes {
         let mut notes: Vec<Note> = self
             .times()
             .into_iter()
-            .filter_map(|(id, _)| self.read(&id))
+            .filter_map(|(id, _)| self.read(&id).ok())
             .collect();
         notes.sort_by(|a, b| b.at_ms.cmp(&a.at_ms).then(b.id.cmp(&a.id)));
         notes
@@ -169,13 +178,18 @@ impl Notes {
     /// change, never lost between two readings, and a note that cannot
     /// be read now is tried again the next time.
     pub(crate) fn changes(&mut self) -> (Vec<Note>, Vec<String>) {
+        // A folder that cannot be read now (gone, swapped for a link) is
+        // no news: never every note taken away.
+        if self.all_ids().is_none() {
+            return (Vec::new(), Vec::new());
+        }
         let now = self.times();
         let mut saved = Vec::new();
         let mut told = std::collections::HashMap::new();
         for (id, at) in &now {
             if self.told.get(id) == Some(at) {
                 told.insert(id.clone(), *at);
-            } else if let Some(note) = self.read(id) {
+            } else if let Ok(note) = self.read(id) {
                 told.insert(id.clone(), *at);
                 saved.push(note);
             }
@@ -195,12 +209,6 @@ impl Notes {
     pub(crate) fn all_ids(&self) -> Option<Vec<String>> {
         std::fs::read_dir(self.dir().ok()?).ok()?;
         Some(self.times().into_iter().map(|(id, _)| id).collect())
-    }
-
-    /// Nothing told yet: every note is told again (to a store that has
-    /// just come).
-    pub(crate) fn forget_told(&mut self) {
-        self.told.clear();
     }
 }
 
@@ -329,10 +337,24 @@ mod tests {
     }
 
     #[test]
+    fn a_note_not_in_utf8_is_read_and_listed_not_lost() -> Result<(), String> {
+        let (n, dir) = notes("latin1");
+        let id = n.create("x")?;
+        let path = n.path(&id)?;
+        std::fs::write(&path, b"Caf\xe9 list\nbeans\n").map_err(|err| err.to_string())?;
+        let note = n.read(&id)?;
+        assert!(note.text.contains("beans") && note.title.starts_with("Caf"));
+        assert_eq!(n.all().len(), 1);
+        assert_eq!(n.read("3999").err().as_deref(), Some("no note 3999"));
+        let _ = std::fs::remove_dir_all(&dir);
+        Ok(())
+    }
+
+    #[test]
     fn a_note_made_saved_and_taken_away_is_told_once_each() {
         let (mut n, dir) = notes("told");
         let id = n.create("Ideas").unwrap_or_default();
-        assert_eq!(n.read(&id).map(|note| note.title), Some("Ideas".to_owned()));
+        assert_eq!(n.read(&id).map(|note| note.title), Ok("Ideas".to_owned()));
         let (saved, gone) = n.changes();
         assert_eq!(saved.len(), 1);
         assert_eq!(gone, Vec::<String>::new());
@@ -354,7 +376,17 @@ mod tests {
         assert_eq!(n.delete(&id), Ok(()));
         assert_eq!(n.changes(), (Vec::new(), vec![id]));
         assert!(n.path("../../etc/passwd").is_err());
+        // The folder unreadable (swapped for a file): no note taken away.
+        let kept = n.create("Kept").unwrap_or_default();
+        let _ = n.changes();
         let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::write(&dir, "not a folder");
+        assert_eq!(
+            n.changes(),
+            (Vec::new(), Vec::new()),
+            "{kept} not told gone"
+        );
+        let _ = std::fs::remove_file(&dir);
     }
 
     #[test]

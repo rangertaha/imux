@@ -126,8 +126,9 @@ pub(crate) fn panel(
 }
 
 impl WhichKey {
-    /// The panel over the focused pane's keys, its first tab showing; the
-    /// app's alone with no pane focused.
+    /// The panel over the focused pane's keys and the leader's, the
+    /// leader's (App) showing first: the same on every pane, the pane's
+    /// own a Tab away. The app's alone with no pane focused.
     pub(crate) fn of<A: App>(manager: &Manager<A>) -> Self {
         let Some((_, mode, keymaps)) = manager.focused_keymaps() else {
             return Self::default();
@@ -169,11 +170,12 @@ impl WhichKey {
                 key => key,
             })
             .collect();
+        let on = tabs.len();
         Self {
             path: Vec::new(),
             tabs,
             firsts,
-            on: 0,
+            on,
         }
     }
 

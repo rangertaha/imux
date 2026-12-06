@@ -82,3 +82,28 @@ fn notify_on_the_command_line_posts_one_at_its_level() {
     assert_eq!(notice.text, "the build broke");
     assert_eq!(notice.from, "command");
 }
+
+#[test]
+fn one_about_the_focused_pane_while_away_waits_for_the_person_back() {
+    let (mut m, _, second) = two();
+    m.set_away(true);
+    m.notify(Level::Warn, None, "build broke", Some(second), "osc");
+    assert_eq!(m.unseen_notices().0, 1, "no one looking: not seen");
+    let _ = screen(&mut m, 80, 6);
+    assert_eq!(m.unseen_notices().0, 1, "drawn while away: still not seen");
+    m.set_away(false);
+    let _ = screen(&mut m, 80, 6);
+    assert_eq!(m.unseen_notices().0, 0, "back and drawn: seen");
+}
+
+#[test]
+fn a_pane_a_notice_weighs_on_is_gone_to_by_errors_next_as_its_lines_show() {
+    let (mut m, first, _) = two();
+    m.notify(Level::Warn, None, "disk 90%", Some(first), "test");
+    assert_eq!(m.panes_with_errors(), vec![first]);
+    press(&mut m, "colon");
+    type_in(&mut m, "errors next");
+    press(&mut m, "Return");
+    assert_eq!(m.tree().focused(), Some(first));
+    assert!(some(m.message(), "a message").contains("disk 90%"));
+}

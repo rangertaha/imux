@@ -85,8 +85,9 @@ impl<A: App> Manager<A> {
             pane,
             from: from.to_owned(),
             at_ms: now_ms(),
-            // Told to someone looking at it: seen as it comes.
-            seen: pane.is_some() && pane == self.tree.focused(),
+            // Told to someone looking at it: seen as it comes. No one
+            // there (away), it waits, and the desktop is told.
+            seen: pane.is_some_and(|pane| self.looked_at(pane)),
         };
         if self.notices.len() == KEPT {
             self.notices.remove(0);
@@ -208,7 +209,10 @@ impl<A: App> Manager<A> {
                 for notice in &mut self.notices {
                     notice.seen = true;
                 }
-                self.message = Some(format!("{count} notices seen"));
+                self.message = Some(format!(
+                    "{count} notice{} seen",
+                    if count == 1 { "" } else { "s" }
+                ));
             }
             Some(NoticesArg::Go(n)) => {
                 let Some(notice) = self.notices.iter_mut().find(|notice| notice.id == n) else {

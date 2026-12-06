@@ -963,3 +963,15 @@ fn a_command_naming_what_is_not_there_fails_the_call() {
         );
     }
 }
+
+#[test]
+fn the_session_ends_with_its_last_pane_however_it_closed() {
+    let session = Session::start("lastq");
+    let out = session.imux(&["cmd", "-t", "lastq", "kill"]);
+    assert!(out.status.success(), "{out:?}");
+    // Ended, and forgotten: no session of no panes left running.
+    wait_for("the session's end", || {
+        let listed = session.imux(&["ls"]);
+        !String::from_utf8_lossy(&listed.stdout).contains("lastq")
+    });
+}

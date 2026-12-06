@@ -341,7 +341,7 @@ impl<A: App> Manager<A> {
     fn workspace_command(&mut self, command: &Command) {
         match command {
             Command::WorkspaceMenu => {
-                self.overlay = Some(Box::new(crate::chrome::menu::Menu::main(self)));
+                self.overlay = Some(Box::new(crate::chrome::menu::Menu::workspaces(self)));
             }
             _ => self.close_workspace(),
         }
@@ -385,6 +385,7 @@ impl<A: App> Manager<A> {
                 label: format!("close workspace {n}"),
                 state: before,
                 closed,
+                whole: true,
             });
             if self.undo.len() > Self::UNDO_DEPTH {
                 self.undo.remove(0);
@@ -886,6 +887,7 @@ impl<A: App> Manager<A> {
                 label,
                 state: before,
                 closed: panes.clone(),
+                whole: *container,
             });
             if self.undo.len() > Self::UNDO_DEPTH {
                 self.undo.remove(0);
@@ -900,28 +902,45 @@ impl<A: App> Manager<A> {
     /// its component, its model and its place hold now, and no pane id
     /// is given twice.
     fn undo(&mut self) {
-        let Some(Undo {
-            label,
-            state,
-            closed,
-        }) = self.undo.pop()
-        else {
+        let Some(undo) = self.undo.pop() else {
             self.message = Some("Nothing to undo".to_owned());
             return;
         };
-        let mut panes = std::mem::take(&mut self.panes);
+        match self.undo_this(&undo) {
+            Ok(()) => self.message = Some(format!("Undid: {}", undo.label)),
+            // Not done, nothing changed: kept for another try.
+            Err(why) => {
+                self.undo.push(undo);
+                self.message = Some(why);
+            }
+        }
+    }
+
+    /// Brings back what `undo` holds, or why not, nothing changed then:
+    /// only the panes it makes again are taken back, every other pane
+    /// left as it is.
+    fn undo_this(&mut self, undo: &Undo) -> Result<(), String> {
+        let Undo {
+            state,
+            closed,
+            whole,
+            ..
+        } = undo;
+        let mut made = Vec::new();
         for (id, stored) in &state.panes {
             // Only what the kill closed: a pane closed since another way
             // stays closed.
-            if panes.contains_key(id) || !closed.contains(id) {
+            if self.panes.contains_key(id) || !closed.contains(id) {
                 continue;
             }
             let Some(instance) = self.make(&stored.component, Some(&stored.state)) else {
-                self.panes = panes;
-                self.message = Some(format!("Cannot undo: no component {}", stored.component));
-                return;
+                for id in made {
+                    self.panes.remove(&id);
+                }
+                return Err(format!("Cannot undo: no component {}", stored.component));
             };
-            panes.insert(*id, Pane::restored(stored, instance));
+            self.panes.insert(*id, Pane::restored(stored, instance));
+            made.push(*id);
         }
         // Only what the kill closed goes back, where it was: beside the
         // pane it was beside, wherever that is now. The tree as it is
@@ -929,20 +948,24 @@ impl<A: App> Manager<A> {
         // and a pane only another view shows stays out of this one.
         let spots: Vec<ctm_core::ops::Spot> = state
             .tree
-            .spots_of(&closed)
+            .spots_of(closed, *whole)
             .iter()
             .filter_map(|spot| {
-                spot.keeping(&mut |pane| {
-                    closed.contains(&pane)
-                        && panes.contains_key(&pane)
-                        && !self.tree.panes().contains(&pane)
-                })
+                spot.keeping(&mut |pane| made.contains(&pane) && !self.tree.panes().contains(&pane))
             })
             .collect();
+        let tree = self.tree.clone();
         for spot in &spots {
             self.tree.put_back(spot);
         }
         self.tree.tidy();
+        if !self.fits() {
+            self.tree = tree;
+            for id in made {
+                self.panes.remove(&id);
+            }
+            return Err("refused: no room".to_owned());
+        }
         // The focus as it was, on a pane brought back; a container
         // closed whole is the focused node again, as it was to close.
         let was = state
@@ -952,15 +975,15 @@ impl<A: App> Manager<A> {
         if let Some(pane) = was.or_else(|| spots.first().and_then(|spot| spot.shape.first())) {
             self.tree.set_focus(pane);
         }
-        if let Some(spot) = spots.first()
+        if *whole
+            && let Some(spot) = spots.first()
             && matches!(spot.shape, ctm_core::ops::Shape::Container { .. })
             && let Some(node) = self.tree.node_of(&spot.shape.panes())
             && let Some(n) = self.tree.workspace_of_node(node)
         {
             self.tree.set_workspace_scope(n, Some(node));
         }
-        self.panes = panes;
-        self.message = Some(format!("Undid: {label}"));
+        Ok(())
     }
 
     /// Restores the offered session. One that cannot be restored stays

@@ -166,7 +166,15 @@ pub(crate) fn stream(
         let mut stream = open(&asks, node, kind, pane).await?;
         if matches!(kind, "input" | "gate") {
             copy_in(&mut stream).await?;
-            stream.close().await.map_err(|err| err.to_string())
+            stream.close().await.map_err(|err| err.to_string())?;
+            // Gone only once the node has closed its side, the pane given
+            // all of it: going at once could drop what the connection
+            // still held. Not waited for past a while (a node that never
+            // closes it).
+            let _ =
+                tokio::time::timeout(std::time::Duration::from_secs(10), stream.read(&mut [0; 1]))
+                    .await;
+            Ok(())
         } else {
             copy_out(&mut stream).await
         }

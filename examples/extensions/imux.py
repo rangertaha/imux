@@ -130,8 +130,9 @@ class Kernel:
                 if "Err" in result:
                     raise ImuxError(result["Err"])
                 return result["Ok"]
-            if "refused" in message:
-                raise ImuxError(message["refused"]["message"])
+            # A refusal has no id: it is of something sent before without
+            # waiting (provide, publish, subscribe), never this call's.
+            # Kept with the rest, it is said when they are handled.
             self.pending.append(message)
 
     def publish(self, topic, data=None):
@@ -143,12 +144,14 @@ class Kernel:
         self.handlers[topic] = handler
         self._send({"subscribe": {"topics": [topic]}})
 
-    def method(self, name):
-        """A decorator: `handler(params, role)` answers calls of `name`;
-        what it returns is the answer, what it raises the error."""
+    def method(self, name, role="operator"):
+        """A decorator: `handler(params, role)` answers calls of `name`,
+        from callers of at least `role` (`viewer` for one that only reads;
+        the kernel refuses less); what it returns is the answer, what it
+        raises the error."""
         def provide(handler):
             self.methods[name] = handler
-            self._send({"provide": {"methods": [name]}})
+            self._send({"provide": {"methods": [name], "roles": {name: role}}})
             return handler
         return provide
 

@@ -90,17 +90,31 @@ impl Shape {
 }
 
 /// Where a node sat, to put one like it back there (`undo`): its shape,
-/// its workspace, and its place by a pane beside it (that pane's node
-/// `up` levels up, the node put after it, or before it when `before`),
-/// or where it floated.
+/// its workspace, its place by the panes beside it (each [`Beside`], the
+/// one before it first), its weight, whether it sat inside a locked
+/// group, or where it floated.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Spot {
     /// What was there.
     pub shape: Shape,
     /// On which workspace.
     pub workspace: u16,
-    beside: Option<(PaneId, usize, bool)>,
+    beside: Vec<Beside>,
+    weight: f32,
+    locked: bool,
     float: Option<Float>,
+}
+
+/// A sibling of a node: a pane under it, how far that pane's node is
+/// below the sibling, whether the node came before the sibling, and the
+/// layout they shared when it was the sibling's only other (a split the
+/// node's going dissolves, made again beside it).
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Beside {
+    pane: PaneId,
+    up: usize,
+    before: bool,
+    pair: Option<Layout>,
 }
 
 impl Spot {
@@ -575,11 +589,12 @@ impl Tree {
 }
 
 impl Tree {
-    /// Where the nodes holding `panes` sit: each the largest node all of
-    /// whose panes are among them (a pane, a container, a workspace's
-    /// whole tiling), and each floating pane among them.
+    /// Where the nodes holding `panes` sit: each pane's own, or (`whole`:
+    /// containers were closed) the largest node all of whose panes are
+    /// among them (a container, a workspace's whole tiling); each
+    /// floating pane among them where it floated.
     #[must_use]
-    pub fn spots_of(&self, panes: &[PaneId]) -> Vec<Spot> {
+    pub fn spots_of(&self, panes: &[PaneId], whole: bool) -> Vec<Spot> {
         let mut spots = Vec::new();
         let mut taken: Vec<NodeId> = Vec::new();
         for &pane in panes {
@@ -587,7 +602,9 @@ impl Tree {
                 spots.push(Spot {
                     shape: Shape::Pane(pane),
                     workspace,
-                    beside: None,
+                    beside: Vec::new(),
+                    weight: 1.0,
+                    locked: false,
                     float: Some(*float),
                 });
                 continue;
@@ -595,7 +612,8 @@ impl Tree {
             let Some(mut node) = self.leaf(pane) else {
                 continue;
             };
-            while let Some(parent) = self.parent(node)
+            while whole
+                && let Some(parent) = self.parent(node)
                 && self.panes_under(parent).iter().all(|p| panes.contains(p))
             {
                 node = parent;
@@ -613,6 +631,10 @@ impl Tree {
                 shape,
                 workspace,
                 beside: self.beside_of(node),
+                weight: self.node(node).map_or(1.0, |it| it.weight),
+                locked: self
+                    .parent(node)
+                    .is_some_and(|parent| self.lock_of(parent).is_some()),
                 float: None,
             });
         }
@@ -632,23 +654,65 @@ impl Tree {
         Some(node)
     }
 
-    /// A pane beside node `id` among its siblings, how far its node is
-    /// below that sibling, and whether `id` comes before it.
-    fn beside_of(&self, id: NodeId) -> Option<(PaneId, usize, bool)> {
-        let (parent, index) = self.place(id)?;
-        let children = &self.container(parent)?.children;
-        let (sibling, before) = match index.checked_sub(1) {
-            Some(prev) => (*children.get(prev)?, false),
-            None => (*children.get(index + 1)?, true),
+    /// The siblings beside node `id`: the one before it, then the one
+    /// after.
+    fn beside_of(&self, id: NodeId) -> Vec<Beside> {
+        let Some((parent, index)) = self.place(id) else {
+            return Vec::new();
         };
-        let pane = *self.panes_under(sibling).first()?;
-        let leaf = self.leaf(pane)?;
-        let up = self
-            .ancestors(leaf)
-            .iter()
-            .position(|a| *a == sibling)
-            .map_or(0, |at| at + 1);
-        Some((pane, up, before))
+        let Some(con) = self.container(parent) else {
+            return Vec::new();
+        };
+        let pair = (con.children.len() == 2 && self.parent(parent).is_some()).then_some(con.layout);
+        let near = [
+            index.checked_sub(1).map(|prev| (prev, false)),
+            Some((index + 1, true)),
+        ];
+        near.into_iter()
+            .flatten()
+            .filter_map(|(at, before)| {
+                let sibling = *con.children.get(at)?;
+                let pane = *self.panes_under(sibling).first()?;
+                let leaf = self.leaf(pane)?;
+                let up = self
+                    .ancestors(leaf)
+                    .iter()
+                    .position(|a| *a == sibling)
+                    .map_or(0, |at| at + 1);
+                Some(Beside {
+                    pane,
+                    up,
+                    before,
+                    pair,
+                })
+            })
+            .collect()
+    }
+
+    /// Where a node goes beside `beside` now: the parent and index, the
+    /// split they shared made again when it went with the node; beside a
+    /// locked group, never into it, unless it sat in one (`locked`).
+    fn place_beside(&mut self, beside: Beside, locked: bool) -> Option<(NodeId, usize)> {
+        let mut sibling = self.leaf(beside.pane)?;
+        for _ in 0..beside.up {
+            // Not as deep now: beside what it is in.
+            match self.parent(sibling) {
+                Some(parent) if self.parent(parent).is_some() => sibling = parent,
+                _ => break,
+            }
+        }
+        if !locked && let Some(lock) = self.parent(sibling).and_then(|parent| self.lock_of(parent))
+        {
+            sibling = lock;
+        }
+        let (parent, index) = self.place(sibling)?;
+        if let Some(layout) = beside.pair
+            && self.container(parent)?.layout != layout
+        {
+            let wrap = self.wrap(sibling, layout)?;
+            return Some((wrap, usize::from(!beside.before)));
+        }
+        Some((parent, if beside.before { index } else { index + 1 }))
     }
 
     /// Puts `spot`'s shape back where it was: beside the pane it sat
@@ -668,7 +732,7 @@ impl Tree {
         }
         // A workspace's whole tiling, on one empty now: its root again.
         let root = self.ensure_workspace(spot.workspace);
-        if spot.beside.is_none()
+        if spot.beside.is_empty()
             && let Shape::Container {
                 layout,
                 parts,
@@ -691,20 +755,13 @@ impl Tree {
             return;
         }
         let top = self.build(&spot.shape);
-        let placed = spot.beside.and_then(|(pane, up, before)| {
-            let mut sibling = self.leaf(pane)?;
-            for _ in 0..up {
-                // Not as deep now: beside what it is in.
-                match self.parent(sibling) {
-                    Some(parent) if self.parent(parent).is_some() => sibling = parent,
-                    _ => break,
-                }
-            }
-            let (parent, index) = self.place(sibling)?;
-            Some((parent, if before { index } else { index + 1 }))
-        });
+        let placed = spot
+            .beside
+            .iter()
+            .find_map(|beside| self.place_beside(*beside, spot.locked));
         if let Some((parent, index)) = placed {
             self.attach(parent, index, top);
+            self.set_weight(top, spot.weight);
         } else {
             self.attach(root, usize::MAX, top);
         }

@@ -28,7 +28,7 @@ Versions compared: **imux 0.0.1**, **tmux 3.8** (2026-09-09)
 | | imux | tmux | zellij | GNU screen |
 |---|---|---|---|---|
 | **Model** | i3's tree: workspaces, nested split, tabbed and stacked containers, floating panes | Sessions, windows, panes in splits; floating panes since 3.7 | Sessions, tabs, tiled, floating and stacked panes | Sessions, windows, display regions |
-| **Keys** | One modifier, no prefix (`Alt`, as i3's `$mod`) | Prefix (`C-b`) | Modes (pane, tab, resize…) or locked-first preset | Prefix (`C-a`) |
+| **Keys** | One modifier (`Alt`, as i3's `$mod`), no prefix by default; a prefix with `set $mod Ctrl+a` | Prefix (`C-b`) | Modes (pane, tab, resize…) or locked-first preset | Prefix (`C-a`) |
 | **Extending it** | Rune scripts: commands, binds, hooks, panes | Command language, hooks, formats, shell plugins (TPM) | WASM plugins | screenrc commands |
 | **For AI agents** | Built-in MCP server (`imux mcp`) | Many third-party MCP servers | A few third-party MCP servers | One third-party |
 | **Survives a reboot** | Yes, built in (layout, commands, cwds) | With tmux-resurrect / continuum | Yes, built in | No |

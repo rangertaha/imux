@@ -140,6 +140,27 @@ impl Session {
         self.call_as(method, params, None)
     }
 
+    /// Sends a call of `method` (at most role `role`) and returns its id
+    /// without waiting: its [`FromKernel::Reply`] comes by [`Self::next`]
+    /// with that id, so a service answering many callers is never held up
+    /// by one slow method.
+    pub fn call_later(
+        &mut self,
+        method: &str,
+        params: Value,
+        role: Option<crate::Role>,
+    ) -> Result<u64, String> {
+        self.next += 1;
+        let id = self.next;
+        self.send(&ToKernel::Call {
+            id,
+            method: method.to_owned(),
+            params,
+            role,
+        })?;
+        Ok(id)
+    }
+
     /// Calls `method` with at most role `role` (the kernel takes the
     /// lower of it and this service's): for a service acting for someone
     /// who may do less.
@@ -149,14 +170,7 @@ impl Session {
         params: Value,
         role: Option<crate::Role>,
     ) -> Result<Value, String> {
-        self.next += 1;
-        let id = self.next;
-        self.send(&ToKernel::Call {
-            id,
-            method: method.to_owned(),
-            params,
-            role,
-        })?;
+        let id = self.call_later(method, params, role)?;
         let since = Instant::now();
         while let Some(left) = CALL.checked_sub(since.elapsed()) {
             match self.messages.recv_timeout(left) {

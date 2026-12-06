@@ -3,9 +3,9 @@
 //!
 //! `Enter` edits a role's hex, `t` cycles the named themes, `r` puts a
 //! role back to its theme's colour. Nothing is kept until `Ctrl+s`,
-//! which hands the host a `set theme` and a `set colour` per change (the
-//! host keeps them, as `:set` does); leaving any other way puts the
-//! colours back as they were.
+//! which keeps them for the session (over the config, read again or
+//! not) and says the config's lines that keep them for good; leaving any
+//! other way puts the colours back as they were.
 
 use std::collections::BTreeMap;
 
@@ -36,6 +36,9 @@ pub(crate) struct Colours {
     before: Theme,
     /// The theme `t` chose, when it did.
     theme: Option<&'static str>,
+    /// The colours the config gives (its theme and `client.*` lines): a
+    /// role reset (`r`) shows this, as `Ctrl+s` then keeps it.
+    configured: Theme,
     /// Each role changed: its colour, or none to reset it.
     changed: BTreeMap<Role, Option<Rgb>>,
     /// The role under the cursor.
@@ -63,6 +66,7 @@ impl Colours {
         Self {
             before: *manager.theme(),
             theme: None,
+            configured: Theme::of(manager.config()),
             changed: BTreeMap::new(),
             on: 0,
             editing: None,
@@ -83,11 +87,12 @@ impl Colours {
             .theme
             .and_then(Theme::named)
             .map_or(self.before, |named| named.with_glyphs(self.before.glyphs));
-        let named = self.theme.and_then(Theme::named).unwrap_or_default();
+        // A role reset is the theme `t` chose, else the config's.
+        let reset = self.theme.and_then(Theme::named).unwrap_or(self.configured);
         let mut theme = base;
         for (role, colour) in &self.changed {
             let Color::Rgb(r, g, b) =
-                colour.map_or_else(|| named.colour(*role), |Rgb(r, g, b)| Color::Rgb(r, g, b))
+                colour.map_or_else(|| reset.colour(*role), |Rgb(r, g, b)| Color::Rgb(r, g, b))
             else {
                 continue;
             };
@@ -169,14 +174,23 @@ impl Colours {
         Step::Stay
     }
 
-    /// Hands the host the changes to keep, as `:set` lines.
+    /// Keeps the changes for the session (a reload keeps them too), and
+    /// says the config's lines that keep them for good.
     fn keep<A: App>(&mut self, manager: &mut Manager<A>) {
-        if let Some(theme) = self.theme {
-            manager.host_command(&format!("set theme {theme}"));
-        }
-        for (role, colour) in &self.changed {
-            let value = colour.map_or_else(|| "reset".to_owned(), |rgb| rgb.to_string());
-            manager.host_command(&format!("set colour {} {value}", role.name()));
+        manager.keep_colours(self.theme, &self.changed);
+        let mut lines: Vec<String> = self
+            .theme
+            .map(|theme| format!("theme {theme}"))
+            .into_iter()
+            .collect();
+        lines.extend(self.changed.iter().filter_map(|(role, colour)| {
+            colour.map(|rgb| format!("client.{} {rgb}", role.name()))
+        }));
+        if !lines.is_empty() {
+            manager.say(format!(
+                "kept for this session; for good, in the config: {}",
+                lines.join(" · ")
+            ));
         }
         self.kept = true;
     }

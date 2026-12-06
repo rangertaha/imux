@@ -12,6 +12,7 @@
     allow(clippy::disallowed_methods, reason = "tests write as they like")
 )]
 
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::mpsc as std_mpsc;
@@ -161,6 +162,14 @@ struct Extension {
     tree: Option<tree::Tree>,
     /// Nodes' panes, as they answer, for the tree.
     fetched: (std_mpsc::Sender<Fetched>, std_mpsc::Receiver<Fetched>),
+    /// Peers' calls sent to the session and not yet answered, by id: the
+    /// method, where its answer goes, when it was sent. Answered as their
+    /// replies come, so one slow method holds up no other call.
+    asked: HashMap<u64, (String, oneshot::Sender<imux_mesh::Answer>, Instant)>,
+    /// The channels kept open to peers, by peer: one each, started for
+    /// every peer the configuration names channels of, at the start and
+    /// at each reload; each ends when its peer has none.
+    kept: HashMap<String, tokio::task::JoinHandle<()>>,
 }
 
 /// A node's panes, as it answered: for the tree.
@@ -327,10 +336,44 @@ impl Extension {
             topics: after.clone(),
         })?;
         self.share = after;
-        self.ask(|reply| Ask::Reload {
+        let changed = self.ask(|reply| Ask::Reload {
             config: Box::new(config),
             reply,
-        })
+        })?;
+        // The reload is made: a busy node here is said, not a failed reload
+        // (the next reload starts the channels left).
+        if let Err(err) = self.keep_channels() {
+            eprintln!("imux-mesh: the channels kept: {err}");
+        }
+        Ok(changed)
+    }
+
+    /// A channel kept open to every peer the node names channels of now
+    /// and none is kept to yet: those kept already take their peer's new
+    /// grant at their next link (a changed peer is disconnected), and end
+    /// when it has none.
+    fn keep_channels(&mut self) -> Result<(), String> {
+        if self.node.is_none() {
+            return Ok(());
+        }
+        let bridged = self.ask(|reply| Ask::Channels { reply })?;
+        self.kept.retain(|_, kept| !kept.is_finished());
+        for peer in bridged.into_keys() {
+            if self.kept.contains_key(&peer) {
+                continue;
+            }
+            let Some(asks) = self.node.clone() else {
+                break;
+            };
+            let task = keep_channel(
+                asks,
+                self.imux.clone(),
+                self.session.name.clone(),
+                peer.clone(),
+            );
+            self.kept.insert(peer, self.runtime.spawn(task));
+        }
+        Ok(())
     }
 
     fn call(&mut self, id: u64, method: &str, params: &Value, role: Role) -> Result<(), String> {
@@ -456,9 +499,14 @@ impl Extension {
                 params,
                 role,
                 reply,
-            } => {
-                let _ = reply.send(self.session.call_as(&method, params, Some(role)));
-            }
+            } => match self.session.call_later(&method, params, Some(role)) {
+                Ok(id) => {
+                    self.asked.insert(id, (method, reply, Instant::now()));
+                }
+                Err(err) => {
+                    let _ = reply.send(Err(err));
+                }
+            },
             Local::Audited(entry) => self.session.publish("mesh.audit", entry)?,
             Local::Typed { peer, pane } => {
                 // A person watching sees who types, and where.
@@ -493,11 +541,18 @@ impl Extension {
     fn serve(&mut self, mut local: mpsc::Receiver<Local>) -> Result<(), String> {
         self.session.send(&ToKernel::Provide {
             methods: METHODS.iter().map(|(name, _)| (*name).to_owned()).collect(),
+            roles: METHODS
+                .iter()
+                .map(|(name, role)| ((*name).to_owned(), *role))
+                .collect(),
         })?;
         self.session.call(
             "command.register",
             json!({ "name": "mesh", "help": "the mesh as a tree: its nodes, their panes" }),
         )?;
+        if let Err(err) = self.keep_channels() {
+            eprintln!("imux-mesh: the channels kept: {err}");
+        }
         loop {
             // Peers' calls, made of the session with their roles.
             while let Ok(asked) = local.try_recv() {
@@ -514,6 +569,18 @@ impl Extension {
                     .session
                     .call("bar.set", json!({"segment": "mesh", "text": ""}));
                 self.typed = None;
+            }
+            // A peer's call the session never answered.
+            let late: Vec<u64> = self
+                .asked
+                .iter()
+                .filter(|(_, (_, _, at))| at.elapsed() >= imux_kernel::client::CALL)
+                .map(|(id, _)| *id)
+                .collect();
+            for id in late {
+                if let Some((method, reply, _)) = self.asked.remove(&id) {
+                    let _ = reply.send(Err(format!("{method}: the session did not answer")));
+                }
             }
             while let Ok((id, result)) = self.answers.1.try_recv() {
                 self.session.send(&ToKernel::Reply { id, result })?;
@@ -535,6 +602,11 @@ impl Extension {
                     params,
                     role,
                 }) => self.call(id, &method, &params, role)?,
+                Some(FromKernel::Reply { id, result }) => {
+                    if let Some((method, reply, _)) = self.asked.remove(&id) {
+                        let _ = reply.send(result.map_err(|err| format!("{method}: {err}")));
+                    }
+                }
                 Some(FromKernel::Event { topic, data }) if topic == "pane.closed" => {
                     if let (Some(node), Some(pane)) = (&self.node, data["pane"].as_u64()) {
                         let _ = node.try_send(Ask::Closed { pane });
@@ -603,11 +675,7 @@ fn run(cli: &Cli) -> Result<(), String> {
         println!("{id}");
         return Ok(());
     }
-    let path = cli
-        .config
-        .clone()
-        .or_else(config::default_path)
-        .ok_or_else(|| "neither XDG_CONFIG_HOME nor HOME is set".to_owned())?;
+    let path = config_path(cli.config.clone())?;
     match &cli.command {
         Some(Command::Stream { node, kind, pane }) => {
             return remote::stream(key, &path, node, kind, *pane);
@@ -618,6 +686,17 @@ fn run(cli: &Cli) -> Result<(), String> {
         _ => {}
     }
     extension(cli, key, id, path)
+}
+
+/// The mesh's configuration: the one `given`, which must be there, else
+/// the usual one (its absence the mesh off).
+fn config_path(given: Option<PathBuf>) -> Result<PathBuf, String> {
+    match given {
+        Some(path) if !path.exists() => Err(format!("{}: no such file", path.display())),
+        Some(path) => Ok(path),
+        None => config::default_path()
+            .ok_or_else(|| "neither XDG_CONFIG_HOME nor HOME is set".to_owned()),
+    }
 }
 
 /// The node as its session's extension: started with the configuration
@@ -658,14 +737,9 @@ fn extension(
                 imux: Some(imux.clone()),
                 state: config::state_dir(),
             };
-            let bridged = bridged(&config);
             let started = runtime.block_on(Node::start(config, key, here, to_session, audit))?;
             for addr in &started.listening {
                 eprintln!("imux-mesh: {id} listening on {addr}");
-            }
-            for (peer, topics, publish) in bridged {
-                let (asks, imux, name) = (started.asks.clone(), imux.clone(), session.name.clone());
-                runtime.spawn(keep_channel(asks, imux, name, peer, topics, publish));
             }
             (Some(started.asks), String::new())
         }
@@ -685,46 +759,55 @@ fn extension(
         imux,
         tree: None,
         fetched: std_mpsc::channel(),
+        asked: HashMap::new(),
+        kept: HashMap::new(),
     }
     .serve(local)
 }
 
-/// The peers to keep channels open to, bridged to this session: each
-/// one's name, its channels' topics, and what it may publish here.
-fn bridged(config: &Config) -> Vec<(String, Vec<String>, Vec<String>)> {
-    config
-        .peers
-        .iter()
-        .filter(|(_, peer)| !peer.channels.is_empty())
-        .map(|(name, peer)| (name.clone(), peer.channels.clone(), peer.publish.clone()))
-        .collect()
-}
-
-/// Keeps a channel of `topics` open to `peer`, bridged to session
-/// `session`: opened again, a little later each time, whenever it ends
-/// (the peer not up yet, restarted, the link lost). What `peer` sends is
-/// published here only where its `publish` lets it.
+/// Keeps a channel open to `peer`, bridged to session `session`: opened
+/// again, a little later each time, whenever it ends (the peer not up
+/// yet, restarted, the link lost, its grant changed). Each link takes
+/// the peer's channels and what it may publish here as the node has them
+/// now (reloaded, revoked, narrowed); a peer left with no channels ends
+/// it.
 async fn keep_channel(
     asks: tokio::sync::mpsc::Sender<imux_mesh::Ask>,
     imux: PathBuf,
     session: String,
     peer: String,
-    topics: Vec<String>,
-    publish: Vec<String>,
 ) {
     let mut wait = Duration::from_secs(1);
     // The session's side, kept across links: what it publishes while
     // the link is down is sent when it is up again, not lost.
-    let mut held: Option<imux_mesh::node::Held> = None;
+    let mut held: Option<(Vec<String>, imux_mesh::node::Held)> = None;
     loop {
+        let (reply, answer) = oneshot::channel();
+        if asks.send(Ask::Channels { reply }).await.is_err() {
+            return;
+        }
+        let Ok(mut now) = answer.await else {
+            return;
+        };
+        let Some((topics, publish)) = now.remove(&peer) else {
+            eprintln!("imux-mesh: no channels to {peer} now: none kept");
+            return;
+        };
         let bridged = async {
-            if held.as_ref().is_none_or(imux_mesh::node::Held::ended) {
-                held = Some(imux_mesh::node::Held::start(&imux, &session, &topics)?);
+            // Its topics changed: the session's side heard afresh.
+            if held
+                .as_ref()
+                .is_none_or(|(heard, held)| *heard != topics || held.ended())
+            {
+                held = Some((
+                    topics.clone(),
+                    imux_mesh::node::Held::start(&imux, &session, &topics)?,
+                ));
             }
             let stream = remote::open_channel(&asks, &peer, &topics).await?;
             eprintln!("imux-mesh: channel {} to {peer} open", topics.join(" "));
             match held.as_mut() {
-                Some(held) => imux_mesh::node::bridge(held, stream, &publish).await,
+                Some((_, held)) => imux_mesh::node::bridge(held, stream, &publish).await,
                 None => Err("no session side".to_owned()),
             }
         };
@@ -784,5 +867,19 @@ fn main() -> ExitCode {
             eprintln!("imux-mesh: {err}");
             ExitCode::FAILURE
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_configuration_named_that_is_not_there_is_an_error() {
+        let missing = PathBuf::from("/nonexistent/imux/mesh.toml");
+        assert_eq!(
+            config_path(Some(missing)),
+            Err("/nonexistent/imux/mesh.toml: no such file".to_owned())
+        );
     }
 }

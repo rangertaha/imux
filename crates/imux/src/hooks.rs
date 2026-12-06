@@ -16,7 +16,7 @@
 //! files never written: zsh through `ZDOTDIR` (imux's `.zshenv` puts it
 //! back and reads theirs first), bash through `PROMPT_COMMAND`, fish
 //! through a `vendor_conf.d` on `XDG_DATA_DIRS` (put back as it loads).
-//! `shell-integration off` in the config leaves shells as they are.
+//! `service shell-integration off` in the config leaves shells as they are.
 
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
@@ -43,7 +43,12 @@ if [[ -o interactive ]]; then
     local s=$?
     (( ${_imux_ran:-0} )) && printf '\e]133;D;%d\a' $s
     _imux_ran=0
-    printf '\e]7;file://%s%s\a' "${HOST}" "${PWD}"
+    local d=${PWD//\%/%25}
+    d=${d//;/%3B}
+    d=${d//$'\n'/%0A}
+    d=${d//$'\e'/%1B}
+    d=${d//$'\a'/%07}
+    printf '\e]7;file://%s%s\a' "${HOST}" "$d"
   }
   autoload -Uz add-zsh-hook
   add-zsh-hook preexec _imux_preexec
@@ -58,7 +63,7 @@ fi
 /// command, from the history when it was kept there (`HISTCMD` moved: a
 /// line led by a space under `ignorespace` is not), the folder, and
 /// gives `$?` back for PS1.
-const BASH: &str = r#"_imux_s=$?; if [[ -n $_imux_ran ]]; then _imux_c=; if [[ $HISTCMD != "$_imux_h" ]]; then _imux_c=$(HISTTIMEFORMAT= builtin history 1); _imux_c=${_imux_c#*[0-9]  }; _imux_c=${_imux_c//\%/%25}; _imux_c=${_imux_c//;/%3B}; _imux_c=${_imux_c//$'\n'/%0A}; _imux_c=${_imux_c//$'\e'/%1B}; _imux_c=${_imux_c//$'\a'/%07}; fi; printf '\e]133;D;%d;cmdline_url=%s\a' "$_imux_s" "$_imux_c"; fi; _imux_h=$HISTCMD; _imux_ran=; [[ $PS0 == *'133;C'* ]] || PS0=$'\e]133;C;''${_imux_ran:=1}'$'\a'"$PS0"; printf '\e]7;file://%s%s\a' "$HOSTNAME" "$PWD"; (exit $_imux_s)"#;
+const BASH: &str = r#"_imux_s=$?; if [[ -n $_imux_ran ]]; then _imux_c=; if [[ $HISTCMD != "$_imux_h" ]]; then _imux_c=$(HISTTIMEFORMAT= builtin history 1); _imux_c=${_imux_c#*[0-9]  }; _imux_c=${_imux_c//\%/%25}; _imux_c=${_imux_c//;/%3B}; _imux_c=${_imux_c//$'\n'/%0A}; _imux_c=${_imux_c//$'\e'/%1B}; _imux_c=${_imux_c//$'\a'/%07}; fi; printf '\e]133;D;%d;cmdline_url=%s\a' "$_imux_s" "$_imux_c"; fi; _imux_h=$HISTCMD; _imux_ran=; [[ $PS0 == *'133;C'* ]] || PS0=$'\e]133;C;''${_imux_ran:=1}'$'\a'"$PS0"; _imux_d=${PWD//\%/%25}; _imux_d=${_imux_d//;/%3B}; _imux_d=${_imux_d//$'\n'/%0A}; _imux_d=${_imux_d//$'\e'/%1B}; _imux_d=${_imux_d//$'\a'/%07}; printf '\e]7;file://%s%s\a' "$HOSTNAME" "$_imux_d"; (exit $_imux_s)"#;
 
 /// fish's hook, a `vendor_conf.d` file: `fish_postexec` comes only after
 /// a command ran.
@@ -78,7 +83,7 @@ if status is-interactive
         printf '\e]133;D;%d\a' $status
     end
     function __imux_cwd --on-event fish_prompt
-        printf '\e]7;file://%s%s\a' (hostname) $PWD
+        printf '\e]7;file://%s%s\a' (hostname) (string escape --style=url -- $PWD)
     end
 end
 ";

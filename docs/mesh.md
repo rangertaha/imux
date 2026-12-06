@@ -83,10 +83,13 @@ refuses one older than 30 s or seen before.
 **T3. An allowed peer goes bad and spreads.** Answer: least privilege
 per peer, and no transitive trust.
 - Each peer gets a role on each node: `viewer` (list, read, stream
-  output), `operator` (type, open, close, run), `admin` (reload, manage
-  peers). Default: `viewer`.
+  output), `operator` (type, open, close, run), `admin` (every host method).
+  Default: `viewer`. A node's own `mesh.*` methods (reload, revoke,
+  peers) are never called from a peer: they are the node's person's.
 - Operator rights can be narrowed: to sessions (`sessions = ["build"]`),
-  to commands a pane may be opened with (`open = ["kubectl", "make"]`),
+  to commands a pane may be opened with (`open = ["kubectl get *",
+  "make test"]`: the words as written, more arguments only after a
+  last `*`),
   never to "everything" by accident.
 - A node never acts for a third node: a request names its caller, and
   the caller must be the peer on the connection. No forwarding, no
@@ -129,8 +132,8 @@ handlers it configured (no event runs an arbitrary command by itself).
 answers is written to its audit log (who, what method, what pane, the
 answer's status; never the text typed or the output read), and the
 store keeps it when `imux-store` runs. Typing into a pane from the mesh
-shows in that pane's status (`typed by peer web1`), so a person watching
-sees it.
+shows on the bar's `mesh` segment (who types where), so a person
+watching sees it.
 
 **T10. Secrets in output travel.** Answer: this is the purpose (reading
 output remotely), so it is bounded: viewers see only what roles allow,
@@ -171,7 +174,7 @@ rate = 20.0                                  # its requests a second; burst = 40
 id = "12D3KooWCi…"
 role = "operator"
 sessions = ["build"]
-open = ["make", "cargo"]
+open = ["make *", "cargo build *"]
 
 [peer.dash]
 id = "12D3KooWDash…"           # watches only
@@ -185,8 +188,9 @@ the lower of the two. The mesh (an admin) calls the session's methods
 with each peer's role that way, so the session's own check (T4) is the
 one that refuses a viewer's typing, for host methods and extensions'
 alike. Otherwise `imux-mesh` is an extension. It provides
-`mesh.*` (`mesh.peers`, `mesh.nodes`, `mesh.call` with a `node`, and
-`mesh.stream`), and the fleet's selectors reach mesh nodes as they reach
+`mesh.*` (`mesh.peers`, `mesh.call` with a `node`, `mesh.publish`,
+`mesh.say`, `mesh.revoke`, `mesh.revocations` and `mesh.reload`; a pane's
+stream is `imux-mesh stream`), and the fleet's selectors reach mesh nodes as they reach
 SSH ones (`node.via = "mesh"`), so `imux-dag` tasks and agents run on
 them unchanged. The reserved `fleet.*` namespace stays the fleet's.
 
@@ -203,7 +207,8 @@ them unchanged. The reserved `fleet.*` namespace stays the fleet's.
 2. Operator methods, narrowing (`sessions`, `open`), rate limits; pane
    streams. **Built**: `sessions` makes a peer a viewer
    outside the sessions named; `open` lets it open panes with the
-   programs named (argv[0] as written, no `env`, terminals only), type
+   command lines named (their words as written, more only after a last
+   `*`; no `env`, terminals only), type
    into, close and focus only the panes it opened (forgotten when they
    close), and call anything else as a viewer. Typing has a rate of its
    own (`typing`, bytes a second), and the bar shows who types where

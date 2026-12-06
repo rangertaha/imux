@@ -11,7 +11,7 @@ programs and AI agents drive it from the outside.
   mode, holds i3's keys without `$mod`: `Return` opens a terminal,
   `j k l ;` move the focus, `1…0` switch workspaces. `i` types into the
   terminal, which then keeps every key your shell or Neovim uses;
-  `$mod+i` comes back. VISUAL (`v`) yanks, deletes and puts panes
+  `$mod+Esc` comes back. VISUAL (`v`) yanks, deletes and puts panes
   across workspaces, and reads back the scrollback.
 - **Sessions that last.** Detach, reattach, survive a crash or a reboot
   with the layout and each pane's directory brought back. Each client
@@ -60,7 +60,7 @@ $ imux ls                  # the sessions
 ```
 
 Inside, `$mod` is Alt. You start in COMMAND, where `Return` opens a
-terminal, `s` splits below and `i` types into the terminal (`$mod+i`
+terminal, `s` splits below and `i` types into the terminal (`$mod+Esc`
 back); `?` shows every key, and a click on `IMUX` opens the menu.
 
 ## Docs

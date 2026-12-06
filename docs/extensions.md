@@ -14,7 +14,7 @@ service runs in imux's process or in a process of its own, the same
 messages either way; one in imux's process that fails is caught and
 started again, waiting longer each time.
 
-The session publishes `session.started`, `session.ending`,
+The session publishes `session.ending`,
 `client.attached`, `client.detached`, `pane.opened`, `pane.closed`,
 `pane.focused` and `pane.title` (each only made when someone listens), and
 answers `pane.list`, `pane.read`, `pane.type`, `pane.keys`, `pane.open`,
@@ -111,8 +111,10 @@ in red in its pane); a task fed by a pipe does not echo its input.
 
 The tasks' panes open beside each other as stacked cards named by their
 tasks; a task that fails skips what needs it, and the run exits 1. Each
-task's state is published on the kernel as `dag.task` (`running`, `done`,
-`failed`, `skipped`), and each task sees `IMUX_DAG_TASK`.
+task's state is published on the kernel as `dag.task` (`approving`,
+`running`, `retrying` with the failed attempt's `code`, `done`, `failed`,
+`skipped`; every task ends one of the last three), and each task sees
+`IMUX_DAG_TASK`.
 A task's pane that fails weighs on the tree as any failure does (its
 program's exit code, imux being its parent): the cards' container and
 the workspace take the weight's colour, and `]e` goes to it while its
@@ -437,7 +439,8 @@ pasted, the commands their shells ran, their snippets; a month of it,
 `--input-days 30`, searched with `store.typed` across sessions (one
 store holds the database at a time: another session's waits for it); see
 [input history](usage.md#input-history-what-you-typed-and-pasted)).
-The person's notes are kept too (`note.saved`: their title and text, for
+The person's notes are kept too (all of them read when it starts, then
+`note.saved`: their title and text, for
 good, until a note is taken away), searched with `store.notes`; and
 the chat's messages (`chat.say`, here and over the mesh, each kept once
 by its id; a month of them, `--chat-days 30`), searched with

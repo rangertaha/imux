@@ -111,13 +111,16 @@ impl<A: App> Manager<A> {
 
     /// The key that leaves INPUT for COMMAND: bound in INPUT alone, so
     /// looked for there (typed `:` would go to the pane).
-    fn input_way_back(&self) -> String {
+    pub(crate) fn input_way_back(&self) -> String {
         self.config()
             .chords_in(
                 crate::INPUT_MODE,
                 &Command::Mode(crate::DEFAULT_MODE.to_owned()),
             )
             .first()
-            .map_or_else(|| self.show_keys("$mod+i"), |chord| self.show_chord(*chord))
+            .map_or_else(
+                || self.show_keys("$mod+Escape"),
+                |chord| self.show_chord(*chord),
+            )
     }
 }

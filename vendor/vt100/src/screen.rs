@@ -939,6 +939,24 @@ impl Screen {
             if last_cell.has_contents() || last_cell.is_wide_continuation() {
                 wrap = true;
             }
+            // imux's patch: a wide character that text flowed up to the
+            // last column with (the one before it written) wraps there
+            // too, its row joined to the next as any wrapped row is; the
+            // last column stays blank. One logical line reads as one.
+            if pos.col == size.cols() - 1
+                && pos.col > 0
+                && self
+                    .grid()
+                    .drawing_cell(crate::grid::Pos {
+                        row: pos.row,
+                        col: pos.col - 1,
+                    })
+                    .is_some_and(|cell| {
+                        cell.has_contents() || cell.is_wide_continuation()
+                    })
+            {
+                wrap = true;
+            }
         }
 
         wrap

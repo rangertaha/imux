@@ -63,6 +63,10 @@ pub struct State {
     /// The name of the view `tree` is, where a host keeps several.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub view: Option<String>,
+    /// The view an attach naming none comes to, where a host keeps
+    /// several: its starter's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub home: Option<String>,
     /// The other views' arrangements, by name.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub views: BTreeMap<String, Tree>,

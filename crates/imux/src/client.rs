@@ -507,7 +507,11 @@ pub(crate) fn attach(socket: &Path, read_only: bool, view: Option<&str>) -> io::
                 {
                     continue;
                 }
-                if proto::send_request(&mut stream, &Request::Event(read)).is_err() {
+                let request = match read {
+                    Event::Paste(text) => proto::paste_request(&text),
+                    read => Request::Event(read),
+                };
+                if proto::send_request(&mut stream, &request).is_err() {
                     break;
                 }
             }

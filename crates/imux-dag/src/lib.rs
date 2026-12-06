@@ -295,6 +295,21 @@ impl Plan {
                         pipe.to
                     ));
                 }
+                // A terminal's output (its line ends \r\n, its colours)
+                // typed into another's terminal ends each line twice.
+                if let End::Task {
+                    task: from,
+                    stream: read,
+                } = &pipe.from
+                    && read == "output"
+                    && stream == "input"
+                {
+                    return Err(format!(
+                        "pipe from {}: a terminal's output typed into {} ends each line twice; \
+                         pipe {from}.stdout",
+                        pipe.from, pipe.to
+                    ));
+                }
             }
         }
         self.levels()?;
@@ -502,6 +517,10 @@ pub struct Scheduler {
     states: BTreeMap<String, State>,
     /// A failure stopped the plan: nothing more starts.
     stopped: bool,
+    /// The tasks the plan's end skipped, each with the pane that asked
+    /// for its approval, if one did: to be told, and the question
+    /// withdrawn.
+    left: Vec<(String, Option<u32>)>,
     /// The tasks a person approved.
     approved: BTreeSet<String>,
     /// Each task's group (the tasks pipes join to it, itself too), found
@@ -535,6 +554,7 @@ impl Scheduler {
             plan,
             states,
             stopped: false,
+            left: Vec::new(),
             approved: BTreeSet::new(),
             groups,
             waited_on,
@@ -754,22 +774,35 @@ impl Scheduler {
     }
 
     /// Whether the plan is over: nothing runs, and nothing more will
-    /// start. What is yet to start ([`State::pending`]: waiting, or to be
-    /// tried again when the plan stopped) is then skipped.
+    /// start (a question asked waits for its answer, unless the plan
+    /// stopped). What is yet to start ([`State::pending`]: waiting, asked
+    /// about, or to be tried again) is then skipped, and kept for
+    /// [`Scheduler::take_left`].
     pub fn over(&mut self) -> bool {
         let approving = self
             .states
             .values()
             .any(|state| matches!(state, State::Approving { .. }));
-        if self.running() > 0 || approving || !self.ready().is_empty() {
+        if self.running() > 0 || (approving && !self.stopped) || !self.ready().is_empty() {
             return false;
         }
-        for state in self.states.values_mut() {
+        for (name, state) in &mut self.states {
             if state.pending() {
+                let asked = match state {
+                    State::Approving { pane } => Some(*pane),
+                    _ => None,
+                };
+                self.left.push((name.clone(), asked));
                 *state = State::Skipped;
             }
         }
         true
+    }
+
+    /// The tasks the plan's end skipped, and the panes that asked about
+    /// them.
+    pub fn take_left(&mut self) -> Vec<(String, Option<u32>)> {
+        std::mem::take(&mut self.left)
     }
 
     /// Whether every task succeeded.
@@ -1071,6 +1104,23 @@ mod tests {
     }
 
     #[test]
+    fn a_stopped_plan_withdraws_its_questions_and_tells_what_it_skipped() {
+        let text = "[settings]\non_failure = \"stop\"\n[task.a]\nrun = \"false\"\n[task.b]\nrun = \"true\"\napprove = \"go?\"\n[task.c]\nrun = \"true\"\nneeds = [\"b\"]\n";
+        let Ok(plan) = Plan::load(text) else {
+            panic!("the plan reads");
+        };
+        let mut run = Scheduler::new(plan);
+        run.started("a", 1);
+        assert!(run.approving("b", 9));
+        run.ended(1, Some(1), false);
+        assert!(run.over(), "a question asked does not hold a stopped plan");
+        assert_eq!(
+            run.take_left(),
+            [("b".to_owned(), Some(9)), ("c".to_owned(), None)]
+        );
+    }
+
+    #[test]
     fn a_refused_approval_fails_the_task() {
         let text = "[task.deploy]\nrun = \"true\"\napprove = \"Deploy?\"\n[task.after]\nrun = \"true\"\nneeds = [\"deploy\"]\n";
         let Ok(plan) = Plan::load(text) else {
@@ -1099,6 +1149,7 @@ mod tests {
         assert!(refused("from = \"a.input\"\nto = \"b.input\"").contains("written, not read"));
         assert!(refused("from = \"a.output\"\nto = \"b.output\"").contains("read, not written"));
         assert!(refused("from = \"z.output\"\nto = \"-\"").contains("no task z"));
+        assert!(refused("from = \"a.output\"\nto = \"b.input\"").contains("pipe a.stdout"));
         assert!(refused("from = \"-\"\nto = \"b.input\"").contains("reads a task's stream"));
         assert!(refused("from = \"aoutput\"\nto = \"-\"").contains("TASK.STREAM"));
         // A task's name is read back as written: no `.` (a pipe's end
@@ -1118,7 +1169,7 @@ mod tests {
             Plan::load(
                 "[task.a]\nrun = \"x\"\nneeds = [\"b\"]\n[task.b]\nrun = \"y\"\n\
                  [task.c]\nrun = \"z\"\nneeds = [\"a\"]\n\
-                 [[pipe]]\nfrom = \"b.output\"\nto = \"c.input\"\n"
+                 [[pipe]]\nfrom = \"b.stdout\"\nto = \"c.input\"\n"
             )
             .err()
             .unwrap_or_default()
@@ -1128,7 +1179,7 @@ mod tests {
         assert!(
             Plan::load(
                 "[task.a]\nrun = \"x\"\n[task.b]\nrun = \"y\"\nneeds = [\"a\"]\n\
-                 [[pipe]]\nfrom = \"a.output\"\nto = \"b.input\"\n"
+                 [[pipe]]\nfrom = \"a.stdout\"\nto = \"b.input\"\n"
             )
             .err()
             .unwrap_or_default()

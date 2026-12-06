@@ -165,6 +165,15 @@ pub fn append_whole(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()>
     write_whole(path, &all)
 }
 
+/// Private file `path`'s bytes, opened as [`read_kept`] opens one (a
+/// link refused, only its owner's file read); one not there is an error
+/// (`NotFound`), told apart from one that cannot be read.
+pub fn read_private(path: &std::path::Path) -> std::io::Result<Vec<u8>> {
+    let mut bytes = Vec::new();
+    std::io::Read::read_to_end(&mut open_read(path)?, &mut bytes)?;
+    Ok(bytes)
+}
+
 /// Kept record `path`'s text: none yet is empty; one unreadable is an
 /// error, never taken for an empty record (what it held lost). The one
 /// way a kept record is read; its lines are its reader's to check, each,

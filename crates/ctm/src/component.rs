@@ -665,9 +665,11 @@ pub trait Component<A: App = NoApp> {
         Outcome::Ignored
     }
 
-    /// Its own commands, for its pane's command box (`:`): each its usage
-    /// (`sort <field> [desc]`, the first word its name) and what it
-    /// does. None by default: `:` then opens the global command line.
+    /// Its own commands, offered and run by the command line (`:`) while
+    /// its pane has the focus, and by its pane's box (`pane-cmdline`):
+    /// each its usage (`sort <field> [desc]`, the first word its name)
+    /// and what it does. A command of ctm's of the same name is ctm's.
+    /// None by default.
     fn commands(&self) -> Vec<(String, String)> {
         Vec::new()
     }
@@ -726,6 +728,13 @@ pub trait Component<A: App = NoApp> {
     /// keys. Ignored by default.
     fn paste(&mut self, text: &str) {
         let _ = text;
+    }
+
+    /// Takes text the person pasted (their terminal's paste, not text a
+    /// command, a script or a pick puts in): [`Self::paste`] by default;
+    /// a component keeping what the person types tells the two apart here.
+    fn person_pasted(&mut self, text: &str) {
+        self.paste(text);
     }
 
     /// The directory it works in (a terminal's program's): where the

@@ -107,21 +107,31 @@ pub(crate) fn parse(params: &[&[u8]]) -> Option<Osc> {
                 _ => None,
             }
         }
-        [b"7", url, ..] => {
-            let url = text(url);
+        // A `;` in the path splits it as any other: put back.
+        [b"7", parts @ ..] if !parts.is_empty() => {
+            let url = parts
+                .iter()
+                .map(|part| String::from_utf8_lossy(part))
+                .collect::<Vec<_>>()
+                .join(";");
+            let url = url.trim();
             let rest = url.strip_prefix("file://")?;
             // The host, then the path.
             let path = &rest[rest.find('/')?..];
             Some(Osc::Cwd(PathBuf::from(unescape(path, false))))
         }
-        [b"777", b"notify", title, body @ ..] => Some(Osc::Notify {
-            title: Some(text(title)).filter(|title| !title.is_empty()),
-            text: body
+        [b"777", b"notify", title, body @ ..] => {
+            let text = body
                 .iter()
                 .map(|part| text(part))
                 .collect::<Vec<_>>()
-                .join(";"),
-        }),
+                .join(";");
+            // Nothing told, nothing posted (as OSC 9's empty text).
+            (!text.trim().is_empty()).then(|| Osc::Notify {
+                title: Some(self::text(title)).filter(|title| !title.is_empty()),
+                text,
+            })
+        }
         [b"9", b"4", state, rest @ ..] => {
             let percent = rest
                 .first()
@@ -145,7 +155,7 @@ pub(crate) fn parse(params: &[&[u8]]) -> Option<Osc> {
                 .map(|part| text(part))
                 .collect::<Vec<_>>()
                 .join(";");
-            (!text.is_empty()).then_some(Osc::Notify { title: None, text })
+            (!text.trim().is_empty()).then_some(Osc::Notify { title: None, text })
         }
         _ => None,
     }
@@ -200,6 +210,16 @@ mod tests {
             Some(Osc::Cwd(PathBuf::from("/home/me/My Code")))
         );
         assert_eq!(osc("7;file:///tmp"), Some(Osc::Cwd(PathBuf::from("/tmp"))));
+        assert_eq!(
+            osc("7;file://box/tmp/a;b"),
+            Some(Osc::Cwd(PathBuf::from("/tmp/a;b"))),
+            "a ; in the path kept"
+        );
+        assert_eq!(
+            osc("7;file://box/tmp/a%3Bb%2541"),
+            Some(Osc::Cwd(PathBuf::from("/tmp/a;b%41"))),
+            "as the hooks encode it"
+        );
         assert_eq!(osc("7;http://x/y"), None);
     }
 
@@ -219,6 +239,9 @@ mod tests {
                 text: "tests passed".to_owned()
             })
         );
+        assert_eq!(osc("777;notify;CI;"), None, "nothing told");
+        assert_eq!(osc("777;notify;CI; "), None, "nothing told");
+        assert_eq!(osc("9; "), None, "nothing told");
         assert_eq!(
             osc("9;4;1;42"),
             Some(Osc::Progress(Some(ctm::Progress::Percent(42))))

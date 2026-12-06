@@ -150,11 +150,10 @@ fn with_nothing_typed_the_command_line_lists_what_usually_comes_next_first() {
 #[test]
 fn the_leader_reads_its_keys_and_says_when_one_is_not_bound() {
     let mut m = manager();
-    // With a pane focused its keys come first; Shift+Tab, the app's.
+    // The leader's own keys first, on every pane; the pane's a Tab away.
     press(&mut m, "$mod+Return Space");
-    assert!(screen(&mut m, 80, 24).contains("[Actions] App · Tab"));
-    press(&mut m, "Shift+Tab");
     let shown = screen(&mut m, 80, 24);
+    assert!(shown.contains("Actions [App] · Tab"), "{shown}");
     assert!(
         shown.contains("[App]") && shown.contains("+find") && shown.contains("s stats"),
         "{shown}"
@@ -167,7 +166,7 @@ fn the_leader_reads_its_keys_and_says_when_one_is_not_bound() {
         "Space f o is the picker's Open tab"
     );
     // On the App tab, a key the leader has not.
-    press(&mut m, "Escape Space Shift+Tab z");
+    press(&mut m, "Escape Space z");
     assert_eq!(m.message(), Some("SPC z: not bound"));
     assert!(!m.overlay_open());
     press(&mut m, "Space BackSpace");
@@ -188,7 +187,7 @@ fn the_leader_lists_the_likeliest_next_key_first() {
     let mut m = manager();
     press(&mut m, "$mod+Return");
     let order = |m: &mut ctm::Manager| {
-        press(m, "Space Shift+Tab");
+        press(m, "Space");
         let shown = screen(m, 80, 24);
         press(m, "Escape");
         (shown.find("s stats"), shown.find("? help"))
@@ -766,4 +765,56 @@ fn enter_with_rows_ticked_picks_them_though_what_is_typed_matches_none() {
     press(&mut m, "Return");
     assert!(!m.overlay_open());
     assert_eq!(m.pane_name(focused(&m)), "alpha");
+}
+
+#[test]
+fn colours_kept_stay_when_the_config_is_read_again() {
+    let mut m = manager();
+    press(&mut m, "$mod+Return $mod+comma Tab");
+    let shown = screen(&mut m, 120, 24);
+    assert!(shown.contains("Ctrl+s keeps"), "{shown}");
+    let before = *m.theme();
+    press(&mut m, "t Ctrl+s");
+    let kept = *m.theme();
+    assert_ne!(kept, before, "t chose another theme");
+    assert!(
+        m.message().is_some_and(|said| said.contains("theme ")),
+        "{:?}",
+        m.message()
+    );
+    m.set_config(ctm::Config::default());
+    assert_eq!(*m.theme(), kept, "a reload keeps it");
+}
+
+#[test]
+fn help_lists_the_key_sequences_and_the_containers_keys_too() {
+    let m = crate::support::manager_with(
+        "bindsym bracketright e errors next\ntabbed bindsym Left tab previous\n",
+    );
+    let rows = m.help();
+    let has = |place: &str, keys: &str, does: &str| {
+        rows.iter()
+            .any(|row| row.place == place && row.keys == keys && row.does == does)
+    };
+    assert!(has("COMMAND", "] e", "errors next"), "{rows:#?}");
+    assert!(
+        has("tabbed containers", "Left", "tab previous"),
+        "{rows:#?}"
+    );
+    let next = crate::support::some("errors next".parse().ok(), "a command");
+    assert_eq!(
+        m.key_of(&next).as_deref(),
+        Some("] e"),
+        "a command a sequence runs has a key"
+    );
+}
+
+#[test]
+fn a_colour_reset_shows_the_config_s_as_keeping_it_would() {
+    let mut m = crate::support::manager_with("theme amber\n");
+    let configured = *m.theme();
+    let first = crate::support::some(ctm::Role::all().next(), "a role");
+    // `r` on the first role: the config's amber shows, not tron's.
+    press(&mut m, "$mod+Return $mod+comma Tab r");
+    assert_eq!(m.theme().colour(first), configured.colour(first));
 }

@@ -68,7 +68,7 @@ To the kernel:
 | `{"hello":{"name","protocol","capabilities"}}` | introduces the service |
 | `{"subscribe":{"topics":["pane.*"]}}` | sends it events of these topics: exact, `prefix.*`, or `*` |
 | `{"unsubscribe":{"topics":[…]}}` | no longer |
-| `{"provide":{"methods":["build.status"]}}` | calls of these methods come to it |
+| `{"provide":{"methods":["build.status"],"roles"?:{"build.status":"viewer"}}}` | calls of these methods come to it, each from a caller of at least the role `roles` gives it (an `operator` when not named; the kernel refuses less) |
 | `{"publish":{"topic","data"}}` | an event, for whoever subscribes |
 | `{"call":{"id","method","params","role"?}}` | calls a method: a service's, else the session's; with `role`, as that role when it is below the service's own (for someone it acts for: the mesh, for a peer) |
 | `{"reply":{"id","result":{"Ok":…}}}` | answers a call brought to it (`{"Err":"why"}` for a failure) |
@@ -83,8 +83,10 @@ From the kernel:
 | `{"reply":{"id","result"}}` | the answer to its call, with the `id` it gave |
 | `{"refused":{"message"}}` | something it asked was not allowed |
 
-A method several services provide goes to the last to provide it; a
-service never receives its own calls or its own events.
+A method belongs to the first service to provide it: another that
+provides it too is refused while the first stays (an admin's excepted,
+which takes it over). A service never receives its own calls or its own
+events.
 
 ## Roles
 
@@ -94,12 +96,14 @@ Every service has a role; each allows what the one before does and more.
 |---|---|
 | `viewer` | subscribe; call methods that read (`pane.list`, `pane.read`) |
 | `operator` | also call methods that act (type, open, close, run commands); publish its own topics; provide methods of its own |
-| `admin` | also publish the session's topics (`session.*`, `client.*`, `pane.*`, `kernel.*`); provide, and so replace, the session's methods; rename and reload the session |
+| `admin` | also publish the session's topics (`session.*`, `client.*`, `pane.*`, `kernel.*`, `notice.*`, `input.*`, `chat.*`, `note.*`, `metrics.*`, `usage.*`, `operator.*`, `perf.*`); provide, and so replace, the session's methods; rename and reload the session |
 
 A program that joins through the session's socket is its owner's (the
 socket's folder is the owner's alone) and is an `admin`. The host refuses
-a call from a role below the method's; a provider sees its caller's role
-in each call and refuses what it will.
+a call from a role below the method's, and the kernel does the same for a
+service's method, by the least role it named when it provided it (an
+`operator`'s when it named none: name `viewer` for one that only reads);
+a provider sees its caller's role in each call and may refuse more.
 
 ## The host API
 
@@ -122,7 +126,7 @@ a shell.
 | `pane.keys` | operator | `{"pane"?, "keys": ["Ctrl+c", "Return"]}` | `{"pane"}` | presses keys in a pane's program, by name |
 | `pane.open` | operator | `{"kind"?, "command"?, "cwd"?, "env"?, "name"?, "hold"?, "split"?, "gate"?, "no_echo"?, "beside"?, "size"?}` | `{"pane"}` | opens a pane beside the focused one (or after `beside`, when it is tiled on the workspace showing, without going to it first): a terminal, or a `feed` pane an extension draws; `size` [rows, cols] until it is first drawn; `no_echo`: what is fed to its input not echoed (a program feeding it) |
 | `pane.popup` | operator | `{"command"?, "cwd"?}` | `{"pane"}` | opens a terminal floating over the tiling |
-| `pane.errors` | viewer | `{"pane"?}` | `{"panes": [{"pane", "errors", "matches", "workspace"}], "total"}` | the panes whose programs failed since they were last cleared (a hooked shell's commands, a program's exit), and those with lines matching the watch (:/ PATTERN) not yet seen: one pane's, when given; total counts the errors |
+| `pane.errors` | viewer | `{"pane"?}` | `{"panes": [{"pane", "errors", "notices", "matches", "workspace"}], "total"}` | the panes whose programs failed since they were last cleared (a hooked shell's commands, a program's exit), those a warning or error told about weighs on (its weight in notices, until seen), and those with lines matching the watch (:/ PATTERN) not yet seen: one pane's, when given; total counts the errors |
 | `usage.read` | viewer | `{}` | `{"panes": [{"pane", "name", "workspace", "score", "visits", "focus_ms", "keys"}], "keys": [{"name", "score", "uses"}], "commands": [...]}` | how each pane, key chord and command is used, as frecency (a score that halves every four hours unused), the most used first |
 | `operator.read` | viewer | `{}` | `{"on", "actions", "last", "next": {"hmm": [{"action", "p"}], "chain": [...]}, "accuracy": {"hmm", "chain"}, "hmm": {"states", "vocabulary", "transitions", "belief"}, "speculation": {"on", "trusted", "told", "right", "shells": {"started", "used", "wasted", "saved_ms", "held_off", "finds_prefetched", "finds", "finds_ms", "finds_ready", "lines_kept", "lines_read"}}, "via", "slow", "misses", "slips", "mouse", "travel", "wait_ms", "mode_ms"}` | what the person's own actions show (keys, the mouse, the menu, the command line; never what is typed into a program): the next action predicted by a hidden Markov model and by a Markov chain, how right each has been, what speculation did early and how it paid off, actions done the slow way, keys bound to nothing, slips, the mouse by target, waits and time in each mode |
 | `notice.send` | operator | `{"text", "level"?, "title"?, "pane"?}` | `{"id"}` | posts a notice (level info, warn or error): counted on the bar for every client, a warning or error weighing its pane until seen, told to the desktop when no one is looking |
@@ -131,7 +135,7 @@ a shell.
 | `input.read` | viewer | `{}` | `{"on", "kept", "wpm", "backspace_rate", "stats": {"keys", "chars", "backspaces", "typing_ms", "pauses", "pause_ms", "lines", "pastes", "pasted_chars", "commands", "failed", "snippets"}}` | how the person types: words a minute (pauses of two seconds or more left out), the share of keys that are backspaces, pauses, lines, pastes, commands |
 | `input.replay` | operator | `{"id", "pane"?}` | `{"pane", "text"}` | pastes an input history entry into a pane's program (the focused pane's by default), as a paste: not run until Enter |
 | `input.snippet` | operator | `{"text"}` | `{"id"}` | keeps text in the input history as a snippet |
-| `note.list` | viewer | `{"text"?, "limit"?}` | `{"notes": [{"id", "title", "at_ms", "lines"}]}` | the person's notes holding every word of text (case ignored), the newest saved first (default 100) |
+| `note.list` | viewer | `{"text"?, "limit"?, "whole"?}` | `{"notes": [{"id", "title", "at_ms", "lines"}]}` | the person's notes holding every word of text (case ignored), the newest saved first (default 100); whole: each as note.read gives it |
 | `note.read` | viewer | `{"id"}` | `{"id", "title", "text", "at_ms"}` | a note, whole: its first line is its title |
 | `note.save` | operator | `{"text", "id"?}` | `{"id", "title"}` | writes a note whole, a new one when no id is given: its first line is its title |
 | `note.delete` | operator | `{"id"}` | `{"id"}` | takes a note away |
@@ -143,7 +147,7 @@ a shell.
 | `pane.close` | operator | `{"pane"}` | `{"pane"}` | closes a pane, ending its program |
 | `pane.run` | operator | `{"pane"?, "line"}` | `{"pane", "said"}` | runs one of a terminal pane's commands (`clear`, `scroll`, `paste`) |
 | `command.run` | operator | `{"line"}` | `{"said"}` | runs a line of the command line (`split v`, `layout cards`, `workspace 2`) |
-| `command.register` | operator | `{"name", "help"?, "method"?}` | `{"command", "method"}` | adds a command to the command line; running it calls `method` (default `command.NAME`, which the extension provides) with `{"args"}`, its answer said |
+| `command.register` | operator | `{"name", "help"?, "method"?}` | `{"command", "method"}` | adds a command to the command line; running it calls `method` (default `command.NAME`, which the extension provides) with `{"args", "cwd"}` (the words after the name, and the folder of the pane it was typed in, when known), its answer said |
 | `keys.bind` | operator | `{"keys", "command", "mode"?}` | `{"keys", "command"}` | binds keys (`$mod+g`) to a line of the command line (`a; b` chained) or a registered command, in `mode` (made when there is none) or the default one |
 | `bar.set` | operator | `{"segment", "text"}` | `{"segment"}` | shows `text` at the bar's right end, before the clock; empty text removes it |
 | `session.rename` | admin | `{"name"}` | `{"session"}` | renames the session |
@@ -167,12 +171,12 @@ a shell.
 | `operator.events` | `{"events": [{"at_ms", "kind", "what", "how", "mode", "ms"}], "next", "accuracy"}` | every ten seconds, while heard and something happened: the person's actions since (kind action, miss, slip, mouse or wait; never what is typed into a program), with the next action predicted; off with operator off |
 | `pane.failed` | `{"pane", "terminal", "program", "code", "from", "errors", "workspace"}` | something a pane runs failed: a command its hooked shell said ended non-zero (from shell), or the program it was opened on (from exit); errors is the pane's weight now |
 | `input.history` | `{"session", "entries": [{"id", "at_ms", "terminal", "pane", "kind", "text", "status"?, "took_ms"?}]}` | each turn, while heard: the input history's entries added or changed (a command's end fills in its status); passwords typed at a prompt too; none with input-history off |
-| `note.saved` | `{"id", "title", "text", "at_ms"}` | a note was saved (in the editor, or by note.save), looked for each second; every note when a listener comes |
+| `note.saved` | `{"id", "title", "text", "at_ms"}` | a note was saved (in the editor, or by note.save), looked for each second (a store reads every note when it comes: note.list whole) |
 | `note.deleted` | `{"id"}` | a note was taken away |
-| `note.all` | `{"ids": [...]}` | every note's id, when a listener comes (before each note.saved): one not named was taken away while none listened |
 | `chat.say` | `{"id", "from", "name", "text", "me", "to"?, "at_ms", "agent"}` | a message said in the chat here (the pane, :me, :msg, chat.send); share chat.* over the mesh to reach other nodes, whose messages come as mesh.event.chat.say |
 | `chat.presence` | `{"key", "name", "status", "at_ms", "agent"}` | this session is in the chat: each minute once it is used there, and at each uname or status |
 | `notice.posted` | `{"id", "level", "title", "text", "pane", "pane_title", "from", "at_ms"}` | a notice was posted: by notify (from command), imux notify (cli), a service (service), a program's OSC 9 or 777 (osc), or a command of ten seconds or more ending (shell) |
+| `perf.spans` | `{"session", "spans": [{"sid", "parent", "node", "parent_node", "path", "detail", "at_us", "took_us", "thread"}], "dropped"}` | the spans timed since the last batch, each few seconds while :instrument is on |
 <!-- api:end -->
 
 ## Streams
@@ -231,7 +235,7 @@ text); `--topic` puts the topic and a space before it, `--json` prints
 and must not lose the first message. A topic is words with
 dots between them; a pattern is `*` (every topic) or a prefix and `.*` (`build.*`), quoted so the shell leaves it alone; any other `*` is refused. The session's own topics
 (`session.`, `client.`, `pane.`, `kernel.`, `notice.`, `input.`,
-`chat.`, `note.`, `metrics.`, `usage.`, `operator.`: every event it
+`chat.`, `note.`, `metrics.`, `usage.`, `operator.`, `perf.`: every event it
 lists) can be subscribed to, but published only by an admin service,
 never by `imux pub` or `imux channel` (a program in a pane joins as the
 owner: so it cannot pass off a message as the session's). The messages are the kernel's events, so services and
@@ -326,14 +330,15 @@ on or off.
 
 ## Reserved interfaces
 
-Three method namespaces are kept for extensions to come, so they slot in
-without changes to imux: whoever provides them is the session's store,
-fleet or agents (providing them needs an `operator`). Calling one while
+Four method namespaces are kept for the extensions that serve them, so
+another can slot in without changes to imux: whoever provides them is the
+session's store, fleet or agents (providing them needs an `operator`). Calling one while
 none is running answers `METHOD: no store extension is running`.
 
 | namespace | for | e.g. |
 |---|---|---|
-| `store.*` | history: past runs, an archive of panes' output, inventory, audit | `store.put`, `store.query`, `store.archive` |
+| `store.*` | history: past runs, an archive of panes' output, notes, chat, typing, metrics | `store.search`, `store.runs`, `store.query` |
+| `perf.*` | the store's instrumentation graph | `perf.graph`, `perf.hot`, `perf.compare` |
 | `fleet.*` | other machines: nodes, their sessions and panes | `fleet.nodes`, `fleet.run`, `fleet.attach` |
 | `agent.*` | AI agents in panes: spawn, watch, answer, collect | `agent.spawn`, `agent.list`, `agent.result` |
 

@@ -42,7 +42,11 @@ struct Fleet {
 
 impl Fleet {
     fn new() -> Self {
-        let dir = std::env::temp_dir().join(format!("imux-mesh-admission-{}", std::process::id()));
+        // One folder each: the tests run side by side.
+        static MADE: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+        let made = MADE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let dir =
+            std::env::temp_dir().join(format!("imux-mesh-admission-{}-{made}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let (root, ca) = (Keypair::generate_ecdsa(), Keypair::generate_ecdsa());
@@ -331,5 +335,62 @@ async fn certificates_admit_their_peers_and_nothing_else() {
     assert!(said("not for this node's tags") >= 1, "{audit:#?}");
     assert!(said("not signed") >= 1, "{audit:#?}");
     assert!(said("no certificate in time") >= 1, "{audit:#?}");
+    let _ = std::fs::remove_dir_all(&fleet.dir);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_reload_checks_every_admission_against_the_ca_anew() {
+    let fleet = Fleet::new();
+    let home_key = Keypair::generate_ed25519();
+    let home_chain = fleet.chain(
+        "home2.chain",
+        &[fleet.node("home", &home_key, "none", &["web"])],
+    );
+    let listen = "listen = [\"/ip4/127.0.0.1/udp/0/quic-v1\"]\n";
+    let home_config = |most: &str, tags: &[&str]| {
+        format!("{listen}{}", fleet.section(Some(&home_chain), tags))
+            .replace("most = \"operator\"", &format!("most = \"{most}\""))
+    };
+    let (home, _) = node(&home_config("operator", &["web"]), home_key).await;
+    let web = Keypair::generate_ed25519();
+    let chain = fleet.chain("w.chain", &[fleet.node("w", &web, "operator", &["web"])]);
+    let (web_node, _) = node(
+        &format!(
+            "{}[peer.home]\nid = \"{}\"\naddr = [\"{}\"]\nrole = \"none\"\n",
+            fleet.section(Some(&chain), &[]),
+            home.id,
+            home.listening[0]
+        ),
+        web,
+    )
+    .await;
+    assert_eq!(
+        call(&web_node, "pane.list", json!({})).await.unwrap()["role"],
+        "operator"
+    );
+    let reload = |config: String| {
+        let asks = home.asks.clone();
+        async move {
+            let (reply, answer) = oneshot::channel();
+            let config = Box::new(Config::parse(&config).unwrap());
+            asks.send(Ask::Reload { config, reply }).await.unwrap();
+            answer.await.unwrap()
+        }
+    };
+    // `most` lowered: the peer admitted before is capped by it now.
+    reload(home_config("viewer", &["web"])).await;
+    let mut role = Value::Null;
+    for _ in 0..50 {
+        if let Ok(answer) = call(&web_node, "pane.list", json!({})).await {
+            role = answer["role"].clone();
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert_eq!(role, "viewer");
+    // The node's tags changed: a certificate for web is not for it.
+    reload(home_config("viewer", &["db"])).await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert!(call(&web_node, "pane.list", json!({})).await.is_err());
     let _ = std::fs::remove_dir_all(&fleet.dir);
 }

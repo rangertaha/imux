@@ -70,6 +70,7 @@ pub use ctm_core::command::{
 pub use ctm_core::config::{
     BUILT_IN_CONFIG, BUILT_IN_MODES, BarPosition, Config, ConfigError, DEFAULT_CONFIG,
     DEFAULT_MODE, INPUT_MODE, Leader, Map, Rgb, Role, Segment, StatusLine, VISUAL_MODE, mode_word,
+    uncommented,
 };
 pub use ctm_core::keymap::{Act, Bind, Border, Keymaps, ModeMap, Motion};
 pub use ctm_core::keys::{Chord, Key, KeyError, ModKey};

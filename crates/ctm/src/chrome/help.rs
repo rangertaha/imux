@@ -119,12 +119,27 @@ pub(crate) fn rows<A: App>(manager: &Manager<A>, mode: &str) -> Vec<HelpRow> {
             });
         }
     }
+    // A mode's keys, and its sequences (`]e`) by the key they start with.
     let mut bound = |place: &str, of_mode: &str, with_mod: bool| {
         for (chord, command) in config.modes.get(of_mode).into_iter().flatten() {
             if chord.modifier == with_mod {
                 out.push(HelpRow {
                     place: place.to_owned(),
                     keys: manager.show_chord(*chord),
+                    does: command.to_string(),
+                    tab: HelpTab::Tree,
+                    action: command.to_string(),
+                });
+            }
+        }
+        for (chords, command) in config.sequences.get(of_mode).into_iter().flatten() {
+            if chords
+                .first()
+                .is_some_and(|first| first.modifier == with_mod)
+            {
+                out.push(HelpRow {
+                    place: place.to_owned(),
+                    keys: manager.show_sequence(chords),
                     does: command.to_string(),
                     tab: HelpTab::Tree,
                     action: command.to_string(),
@@ -146,6 +161,17 @@ pub(crate) fn rows<A: App>(manager: &Manager<A>, mode: &str) -> Vec<HelpRow> {
         .filter(|name| name.as_str() != mode && !name.contains(':'))
     {
         bound(&word(other), other, false);
+    }
+    // A kind of pane's keys (`pane "terminal" { … }`) and a container's
+    // (`tabbed bindsym Left …`), by where they work.
+    for block in config.modes.keys().filter(|name| name.contains(':')) {
+        let place = match block.split_once(':') {
+            Some(("pane", kind)) => format!("{kind} panes"),
+            Some(("layout", layout)) => format!("{layout} containers"),
+            _ => block.clone(),
+        };
+        bound(&place, block, false);
+        bound(&place, block, true);
     }
     leader(&config.leader, "Space", &mut out);
     for text in super::picker::CATALOG {

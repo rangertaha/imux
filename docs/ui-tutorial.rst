@@ -514,19 +514,22 @@ Step 6: commands
 ----------------
 
 .. image:: img/tutorial-6.svg
-   :alt: Step 6: ': set 42' in the counter goes through the pane box to
-         Counter::run; 'Space : greet Ada' on the global line is one of
+   :alt: Step 6: ': set 42' in the counter goes to Counter::run;
+         ': greet Ada' on the command line is one of
          the application's commands, comes back as Effect::Host, and
          Tutorial::event puts a notice over the bar.
 
-A pane may have **commands of its own**: ``:`` in it then opens its
-command box, which offers them and completes them.
+A pane may have **commands of its own**: the command line (``:``)
+offers and runs them while the pane has the focus, beside ctm's and the
+application's; ``:pane-cmdline`` opens the pane's own box, which offers
+only them and completes their arguments.
 
 .. from: crates/ctm-app/examples/tutorial-6.rs#pane-commands
 
 .. code-block:: rust
 
-   /// Its own commands: `:` in its pane opens a box that offers them.
+   /// Its own commands: the command line offers them while its pane has
+   /// the focus.
    fn commands(&self) -> Vec<(String, String)> {
        vec![
            ("set <n>".to_owned(), "set the count".to_owned()),

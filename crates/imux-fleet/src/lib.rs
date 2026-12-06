@@ -870,11 +870,15 @@ fn ssh_config(fleet: &Fleet) -> Result<Option<String>, String> {
 }
 
 /// The inventory at `path`, its sources' nodes found, and what they could
-/// not do; an empty fleet when there is no inventory.
+/// not do; an empty fleet when there is no inventory, or only the default
+/// one is missing (one named that is not there is an error).
 pub fn load(path: Option<&std::path::Path>) -> Result<(Fleet, Vec<String>), String> {
-    let Some(path) = path.filter(|path| path.is_file()) else {
+    let Some(path) = path else {
         return Ok((Fleet::default(), Vec::new()));
     };
+    if !path.exists() && default_path().as_deref() == Some(path) {
+        return Ok((Fleet::default(), Vec::new()));
+    }
     let mut fleet = std::fs::read_to_string(path)
         .map_err(|err| format!("{}: {err}", path.display()))
         .and_then(|text| Fleet::read(&text).map_err(|err| format!("{}: {err}", path.display())))?;
@@ -1273,6 +1277,14 @@ mod tests {
         for bad in ["a,b", " web", "all", "tag:web"] {
             assert!(named(bad).is_err(), "{bad}");
         }
+    }
+
+    #[test]
+    fn an_inventory_named_that_is_not_there_is_an_error() {
+        let missing = std::path::Path::new("/nonexistent/imux/fleet.toml");
+        let err = load(Some(missing)).err().unwrap_or_default();
+        assert!(err.starts_with("/nonexistent/imux/fleet.toml"), "{err}");
+        assert!(load(None).is_ok_and(|(fleet, _)| fleet == Fleet::default()));
     }
 
     #[test]

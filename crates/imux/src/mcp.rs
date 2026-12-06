@@ -40,7 +40,8 @@ a pane and a git worktree of its own; list_agents says which work, wait for an a
 an agent's output and its diff. Performance (when imux-store runs and `:instrument on` records): perf_graph gives the architecture's graph (each node's calls and time, each edge's), perf_hot the slowest spans with their paths, perf_compare each node's time now against an earlier window: what a change made faster or slower.";
 
 /// Starts a session detached: its name, its first command, where.
-pub(crate) type Starter<'a> = &'a dyn Fn(&str, &[String], Option<&Path>) -> Result<(), String>;
+pub(crate) type Starter<'a> =
+    &'a dyn Fn(&str, &[String], Option<&Path>, bool) -> Result<(), String>;
 
 /// Serves the protocol on stdin and stdout until stdin ends.
 pub(crate) fn serve(dir: &Path, start: Starter<'_>) -> io::Result<()> {
@@ -150,6 +151,7 @@ fn tools() -> Vec<Value> {
                 "session": { "type": "string", "description": "Its name, as every tool's session; the first free number when left out" },
                 "command": command,
                 "cwd": { "type": "string", "description": "Where its first pane starts" },
+                "fresh": { "type": "boolean", "description": "Start over a saved layout of that name rather than restore it (as imux new --fresh)" },
             }),
             &[],
         ),
@@ -431,17 +433,22 @@ fn pane_tools(session: &Value, pane: &Value, command: &Value) -> Vec<Value> {
 
 /// What tool `name` answers for `args`: its text, or why it failed.
 fn call(dir: &Path, start: Starter<'_>, name: &str, args: &Value) -> Result<String, String> {
-    let text = |key: &str| args.get(key).and_then(Value::as_str);
+    let text = |key: &str| imux_kernel::params::text(args, key);
     match name {
         "list_sessions" => Ok(serde_json::to_string_pretty(&sessions(dir)).unwrap_or_default()),
         "start_session" => {
             // `session` as in every other tool; `name` as it was first.
-            let name = match text("session").or_else(|| text("name")) {
-                Some(name) => crate::session_name(name)?.to_owned(),
-                None => free_name(dir),
+            let name = match text("session")?.or(text("name")?) {
+                Some(name) => crate::session_name(&name)?.to_owned(),
+                None => paths::free_name(dir),
             };
-            let cwd = text("cwd").map(PathBuf::from);
-            start(&name, &words(args, "command"), cwd.as_deref())?;
+            let cwd = text("cwd")?.map(PathBuf::from);
+            start(
+                &name,
+                &imux_kernel::params::words(args, "command")?,
+                cwd.as_deref(),
+                imux_kernel::params::flag(args, "fresh")?,
+            )?;
             Ok(format!(
                 "session {name} started; the person can watch with `imux attach -t {name}`"
             ))
@@ -449,7 +456,8 @@ fn call(dir: &Path, start: Starter<'_>, name: &str, args: &Value) -> Result<Stri
         "kill_session" => {
             // As `imux kill`: its words, and back once the session has
             // ended, so start_session after it starts it afresh.
-            let session = crate::session_name(text("session").ok_or("which session?")?)?;
+            let session = text("session")?.ok_or("which session?")?;
+            let session = crate::session_name(&session)?;
             crate::kill(dir, session)?;
             Ok(format!("session {session} ended"))
         }
@@ -518,7 +526,6 @@ fn agent_call(dir: &Path, name: &str, args: &Value) -> Result<String, String> {
 
 /// What tool `name`, one of a session's panes', answers for `args`.
 fn pane_call(dir: &Path, name: &str, args: &Value) -> Result<String, String> {
-    let text = |key: &str| args.get(key).and_then(Value::as_str);
     let pane = || crate::host::pane_number(args.get("pane"));
     let shown = |value: Value| serde_json::to_string_pretty(&value).unwrap_or_default();
     match name {
@@ -545,23 +552,7 @@ fn pane_call(dir: &Path, name: &str, args: &Value) -> Result<String, String> {
         }
         "wait_for" => wait(dir, args, pane()?),
         "open_pane" => {
-            let answer = control(
-                dir,
-                args,
-                Control::Open {
-                    command: words(args, "command"),
-                    cwd: text("cwd").map(str::to_owned),
-                    env: Vec::new(),
-                    hold: false,
-                    beside: None,
-                    name: None,
-                    split: false,
-                    gate: false,
-                    no_echo: false,
-                    size: None,
-                    kind: None,
-                },
-            )?;
+            let answer = control(dir, args, crate::host::control_of("pane.open", args)?)?;
             Ok(format!("opened pane {}", answer["pane"]))
         }
         "focus_pane" | "close_pane" => {
@@ -598,19 +589,6 @@ fn pane_call(dir: &Path, name: &str, args: &Value) -> Result<String, String> {
     }
 }
 
-/// The strings of array `key` in `args`.
-fn words(args: &Value, key: &str) -> Vec<String> {
-    args.get(key)
-        .and_then(Value::as_array)
-        .map(|items| {
-            items
-                .iter()
-                .filter_map(|item| item.as_str().map(str::to_owned))
-                .collect()
-        })
-        .unwrap_or_default()
-}
-
 fn saturate(n: u64) -> usize {
     usize::try_from(n).unwrap_or(usize::MAX)
 }
@@ -639,20 +617,10 @@ fn sessions(dir: &Path) -> Vec<Value> {
         })
         .collect()
 }
-
-/// The first number no running session is named.
-fn free_name(dir: &Path) -> String {
-    let running = paths::sessions(dir);
-    (0..10_000u32)
-        .map(|n| n.to_string())
-        .find(|name| !running.contains(name))
-        .unwrap_or_else(|| paths::DEFAULT_SESSION.to_owned())
-}
-
 /// The socket of the session `args` names, or of the only one running.
 fn socket(dir: &Path, args: &Value) -> Result<PathBuf, String> {
-    if let Some(name) = args.get("session").and_then(Value::as_str) {
-        return Ok(paths::socket(dir, crate::session_name(name)?));
+    if let Some(name) = imux_kernel::params::text(args, "session")? {
+        return Ok(paths::socket(dir, crate::session_name(&name)?));
     }
     let live: Vec<String> = sessions(dir)
         .into_iter()
@@ -671,22 +639,21 @@ fn control(dir: &Path, args: &Value, control: Control) -> Result<Value, String> 
 
 /// Waits as `wait_for` asks, reading pane `pane`.
 fn wait(dir: &Path, args: &Value, pane: Option<u32>) -> Result<String, String> {
+    use imux_kernel::params;
     let ms = |key: &str, default: u64| {
-        Duration::from_millis(args.get(key).and_then(Value::as_u64).unwrap_or(default))
+        params::count(args, key).map(|ms| Duration::from_millis(ms.unwrap_or(default)))
     };
-    let timeout = ms("timeout_ms", 10_000).min(LONGEST);
-    let quiet = ms("quiet_ms", 500);
-    let scrollback = args
-        .get("scrollback")
-        .and_then(Value::as_u64)
-        .map_or(0, saturate);
-    let wanted = args.get("text").and_then(Value::as_str);
+    let timeout = ms("timeout_ms", 10_000)?.min(LONGEST);
+    let quiet = ms("quiet_ms", 500)?;
+    let scrollback = params::count(args, "scrollback")?.map_or(0, saturate);
+    let wanted = params::text(args, "text")?;
+    let wanted = wanted.as_deref();
     if wanted == Some("") {
         return Err(
             "\"text\" to wait for is empty: leave it out to wait for a quiet screen".to_owned(),
         );
     }
-    let fresh = args.get("fresh").and_then(Value::as_bool).unwrap_or(false);
+    let fresh = params::flag(args, "fresh")?;
     let socket = socket(dir, args)?;
     let since = Instant::now();
     let mut last = String::new();
@@ -736,7 +703,7 @@ mod tests {
     use super::*;
 
     #[expect(clippy::unnecessary_wraps, reason = "a Starter's signature")]
-    fn nothing(_: &str, _: &[String], _: Option<&Path>) -> Result<(), String> {
+    fn nothing(_: &str, _: &[String], _: Option<&Path>, _: bool) -> Result<(), String> {
         Ok(())
     }
 
@@ -801,5 +768,11 @@ mod tests {
         assert!(said("type_text", json!({"text": "x", "enter": "yes"})).contains("enter"));
         assert!(said("press_keys", json!({"keys": ["Return", 5]})).contains("keys"));
         assert!(said("kill_session", json!({"session": "a/b"})).contains("letters, digits"));
+        assert!(said("open_pane", json!({"command": "top -b"})).contains("\"command\" is"));
+        assert!(said("open_pane", json!({"cwd": 5})).contains("\"cwd\" is"));
+        assert!(said("start_session", json!({"command": "sleep 100"})).contains("\"command\" is"));
+        assert!(said("wait_for", json!({"text": 5})).contains("\"text\" is"));
+        assert!(said("wait_for", json!({"timeout_ms": "1"})).contains("\"timeout_ms\" is"));
+        assert!(said("list_panes", json!({"session": 5})).contains("\"session\" is"));
     }
 }

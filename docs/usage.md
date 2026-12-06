@@ -12,7 +12,7 @@ title: Using imux
 $ imux                          # attach to session 0, starting it if needed
 $ imux new -s work              # a new session named work
 $ imux new -s logs -d -- htop   # started detached, running htop
-$ imux ls                       # the running sessions
+$ imux ls                       # the running sessions, and the saved ones
 $ imux attach -t work           # back to one (alias: a)
 $ imux attach -r -t work        # watch it: q or Escape detaches
 $ imux rename -t work dev       # rename one
@@ -97,8 +97,8 @@ A pane starts in **COMMAND**, which holds every i3 key without `$mod`:
 `j k l ;` move the focus (i3's `$mod+j` is `j`), `Shift` with them moves
 the pane, digits are workspaces, `Return` opens a pane. A terminal's
 program sees no key in COMMAND. **INPUT** (`i`) hands it every key but
-`$mod`'s, Escape included; `$mod+i` comes back (`$mod+Esc` too, in a
-terminal that sends it as itself), and so does moving the
+`$mod`'s, Escape included; `$mod+Esc` comes back (`$mod+i` too, for a
+terminal that sends `$mod+Esc` as two Escapes), and so does moving the
 focus. **VISUAL** (`v`) moves along the tree as Neovim moves along text,
 copies, deletes and puts its nodes, and goes into a terminal's
 scrollback. **RESIZE** (`r`) grows and shrinks the focused node; Escape,
@@ -152,7 +152,7 @@ closing it gives the focus back.
 
 | `$mod` keys, any mode  | does                                        |
 |------------------------|---------------------------------------------|
-| `$mod+i`, `$mod+Esc`    | back to COMMAND from INPUT                  |
+| `$mod+Esc`, `$mod+i`    | back to COMMAND from INPUT                  |
 | `$mod+h`                | focus left |
 | `$mod+b`, `$mod+v`      | the next pane opens beside, below (no pane opened) |
 | `$mod+\`, `:Ex`         | the explorer: the files under the pane's directory as a tree (as snacks.nvim's); `j`/`k`, `l` opens, `h` closes, `-` goes up, `/` filters; Enter on a file offers its name, its path (from here, from home), its URI, typed into the terminal |
@@ -300,7 +300,9 @@ you can see it from any workspace and follow it down to the pane.
   weights' colours, the heavier outer ones over the inner, so the lines
   join from the workspace's edge down to the pane that failed.
 - **Going there, clearing.** `]e` goes to the next pane with errors
-  (switching workspace), `[e` to the one before; `Shift+c` clears the
+  or a warning or error told about it not yet seen (switching
+  workspace; one weighed in colour is one gone to), `[e` to the one
+  before; `Shift+c` clears the
   focused pane's (`:errors next`, `:errors previous`, `:errors clear`).
 - **Watching for a line.** `:/ ERROR` watches every pane's output from
   now on (a regular expression, smart case, as `/` searches; `;` and
@@ -315,7 +317,7 @@ you can see it from any workspace and follow it down to the pane.
 - **For programs and agents.** `pane.failed` is published as a failure
   is seen (`{pane, code, from: "shell" | "exit", errors, workspace}`),
   and a pane's events stream gets `{"event": "failed", ...}`;
-  `pane.errors` lists the panes with errors or unseen matches,
+  `pane.errors` lists the panes with errors, unseen notices or unseen matches,
   `pane.clear_errors` clears one or all (`imux call pane.errors`).
 
 ## Notices, progress and running commands
@@ -726,9 +728,11 @@ reaches every attached terminal's clipboard. A pane closes when its program exit
 
 COMMAND, INPUT and VISUAL are built in; RESIZE is the default config's
 own, and a config defines more. The default config shows the built-in
-modes' keys commented out: copy a line into your config, inside its
+modes' keys commented out, as ctm has them (imux binds COMMAND's `p`,
+`/` and `Shift+e`, which detaches, and VISUAL's `Enter` and `/` over
+them): copy a line, not a whole block, into your config, inside its
 `mode` block (`mode "command"`, `mode "input"`, `mode "visual"`), and
-change it. A mode stays as the focus moves, but INPUT, which ends: the
+change it; `?` shows every key as bound. A mode stays as the focus moves, but INPUT, which ends: the
 pane the focus comes to starts in COMMAND.
 
 ```
@@ -781,7 +785,8 @@ A config in i3's grammar is read from `$XDG_CONFIG_HOME/imux/config`
 (`set $mod Ctrl+a` for a tmux-style prefix; `set $scrollback 5000` for
 more than the 2000 lines a terminal keeps by default). imux does not write
 one: without it, the defaults apply. A session reads it again when it
-changes, or on `:reload`.
+changes, or on `:reload`: everything in it applies at once, but
+`$scrollback`, which terminals opened from then on keep.
 
 A `bindsym` can bind a sequence of keys, as Neovim maps them: the keys
 are the words before the first that begins a command (`bindsym

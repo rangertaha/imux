@@ -1,9 +1,9 @@
 //! Tutorial, step 6: commands: a pane's own, and the application's.
 //!
-//! In the counter, `:` opens its command box: `set 5`, `reset`. `Space :`
-//! opens the global command line: ctm's commands (`q`, `split v`, `open
-//! people`) and the application's `greet NAME`. `$mod+j k l ;` moves the
-//! focus; `Space :` then `q` quits.
+//! `:` opens the command line: ctm's commands (`q`, `split v`, `open
+//! people`), the application's `greet NAME`, and, in the counter, its own
+//! (`set 5`, `reset`; `:pane-cmdline` opens its box of them alone).
+//! `$mod+j k l ;` moves the focus; `:` then `q` quits.
 //!
 //! `docs/ui-tutorial.rst` walks through it, a step a file.
 #![allow(
@@ -107,7 +107,8 @@ impl Component for Counter {
     }
 
     // [tutorial:pane-commands]
-    /// Its own commands: `:` in its pane opens a box that offers them.
+    /// Its own commands: the command line offers them while its pane has
+    /// the focus.
     fn commands(&self) -> Vec<(String, String)> {
         vec![
             ("set <n>".to_owned(), "set the count".to_owned()),

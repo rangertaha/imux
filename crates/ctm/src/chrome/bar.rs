@@ -125,10 +125,9 @@ pub(crate) fn draw<A: App>(
     let mut x = room.x;
     for (n, ws) in tree.workspaces() {
         let name = chip_name(manager, n, &ws.name);
-        // A workspace weighed by failures: its number in the weight's
+        // A workspace weighed by danger: its number in the weight's
         // colour, from anywhere.
-        let errors = manager.workspace_errors(n)
-            + manager.workspace_weight(n, crate::manager::Signal::Notices);
+        let errors = manager.workspace_danger(n);
         let matches = manager.workspace_weight(n, crate::manager::Signal::Matches);
         let weighed = if errors > 0 {
             theme.weighed(errors, crate::manager::FULL)

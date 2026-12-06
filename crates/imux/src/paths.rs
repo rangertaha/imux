@@ -122,17 +122,12 @@ impl Owned {
                 self.socket.display()
             ));
         }
-        if self.saved.as_ref().is_some_and(|saved| saved.exists()) {
-            return Some(format!(
-                "there is a saved session {name} (imux new -s {name} restores it)"
-            ));
-        }
-        self.log.exists().then(|| {
-            format!(
-                "an ended session {name}'s log is still there ({}): remove it, or name another",
-                self.log.display()
-            )
-        })
+        // An ended session's log takes no name: a session started or
+        // renamed to it writes over it.
+        self.saved
+            .as_ref()
+            .is_some_and(|saved| saved.exists())
+            .then(|| format!("there is a saved session {name} (imux new -s {name} restores it)"))
     }
 }
 
@@ -150,6 +145,20 @@ pub(crate) fn move_new(from: &Path, to: &Path) -> io::Result<()> {
 /// The names of the sockets in `dir`, sorted: sessions, live or not.
 pub(crate) fn sessions(dir: &Path) -> Vec<String> {
     with_suffix(dir, ".sock")
+}
+
+/// The first number no session has, running (its socket in `dir`) or
+/// saved: a session started with no name never takes a saved one's
+/// layout.
+pub(crate) fn free_name(dir: &Path) -> String {
+    let mut taken = sessions(dir);
+    if let Ok(state) = state_dir() {
+        taken.extend(saved_sessions(&state));
+    }
+    (0..10_000u32)
+        .map(|n| n.to_string())
+        .find(|name| !taken.contains(name))
+        .unwrap_or_else(|| DEFAULT_SESSION.to_owned())
 }
 
 /// The names of the files in `dir` ending in `suffix`, sorted.

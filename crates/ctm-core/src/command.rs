@@ -158,31 +158,22 @@ impl fmt::Display for TimerSpan {
     }
 }
 
-/// `1h30m`, `90s`, `10m`, `10` (minutes): seconds.
+/// `1h30m`, `90s`, `1.5h`, `10m`, `10` (minutes): whole seconds, read
+/// as every time a config holds is ([`crate::duration`]), but a number
+/// alone.
 fn span_secs(text: &str) -> Option<u64> {
     if text.is_empty() {
         return None;
     }
-    if text.bytes().all(|b| b.is_ascii_digit()) {
-        return text.parse::<u64>().ok()?.checked_mul(60);
-    }
-    let mut secs: u64 = 0;
-    let mut number = String::new();
-    for c in text.chars() {
-        if c.is_ascii_digit() {
-            number.push(c);
-            continue;
-        }
-        let unit = match c {
-            'h' => 3600,
-            'm' => 60,
-            's' => 1,
-            _ => return None,
-        };
-        let n: u64 = std::mem::take(&mut number).parse().ok()?;
-        secs = secs.checked_add(n.checked_mul(unit)?)?;
-    }
-    number.is_empty().then_some(secs)
+    // A number with no unit, whole or not, is minutes.
+    let text = if text.bytes().any(|b| b.is_ascii_alphabetic()) {
+        text.to_owned()
+    } else {
+        format!("{text}m")
+    };
+    crate::duration::parse(&text)
+        .ok()
+        .map(|time| time.as_secs())
 }
 
 /// How much a notice asks for attention.
@@ -1164,6 +1155,16 @@ mod tests {
             start(false, 90, Some("make test"))
         );
         assert_eq!(timer("timer -5"), start(false, 300, None), "minutes alone");
+        assert_eq!(
+            timer("timer -1.5h"),
+            start(false, 5400, None),
+            "as every time is read"
+        );
+        assert_eq!(
+            timer("timer -1.5"),
+            start(false, 90, None),
+            "minutes alone, whole or not"
+        );
         assert_eq!(
             timer("timer"),
             Some(Command::Timer(TimerArg::Start {

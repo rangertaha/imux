@@ -92,6 +92,7 @@ fn check_name(name: &str) -> Result<(), String> {
     let fine = !name.is_empty()
         && name.len() <= 64
         && !name.starts_with(['.', '-'])
+        && !name.ends_with('.')
         && !name.contains("..")
         && !name.to_ascii_lowercase().ends_with(".lock")
         && name
@@ -546,7 +547,8 @@ impl Agents {
                 if prompt.is_empty() {
                     return Ok(Value::from("agent PROMPT: starts a claude agent on PROMPT"));
                 }
-                let spawned = self.spawn(&json!({ "prompt": prompt }))?;
+                // In the folder of the pane it was typed in.
+                let spawned = self.spawn(&json!({ "prompt": prompt, "cwd": params["cwd"] }))?;
                 Ok(Value::from(format!(
                     "agent {} in pane {}",
                     spawned["agent"], spawned["pane"]
@@ -700,8 +702,14 @@ impl Agents {
             "agent.remove",
             "command.agent",
         ];
+        // Reading the agents a viewer may; starting, answering, stopping
+        // and removing them needs an operator (the kernel refuses less).
         self.session.send(&ToKernel::Provide {
             methods: methods.iter().map(|&method| method.to_owned()).collect(),
+            roles: ["agent.list", "agent.read", "agent.result"]
+                .into_iter()
+                .map(|method| (method.to_owned(), imux_kernel::Role::Viewer))
+                .collect(),
         })?;
         self.session.call(
             "command.register",
@@ -784,7 +792,9 @@ mod tests {
         for good in ["claude-1", "fix_tests", "v2.1"] {
             assert!(check_name(good).is_ok(), "{good}");
         }
-        for bad in ["", "a b", "../x", "a/b", ".hidden", "-x", "x.lock", "a..b"] {
+        for bad in [
+            "", "a b", "../x", "a/b", ".hidden", "-x", "x.lock", "a..b", "x.",
+        ] {
             assert!(check_name(bad).is_err(), "{bad:?}");
         }
     }

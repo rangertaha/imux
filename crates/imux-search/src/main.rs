@@ -519,10 +519,14 @@ impl Search {
 
     /// Serves calls and keeps the index until the session ends.
     fn serve(&mut self) -> Result<(), String> {
+        let methods = ["search.semantic", "search.status", "command.like"];
+        // Every one only reads.
         self.session.send(&ToKernel::Provide {
-            methods: ["search.semantic", "search.status", "command.like"]
-                .map(str::to_owned)
-                .to_vec(),
+            methods: methods.map(str::to_owned).to_vec(),
+            roles: methods
+                .iter()
+                .map(|&method| (method.to_owned(), Role::Viewer))
+                .collect(),
         })?;
         self.session.call(
             "command.register",

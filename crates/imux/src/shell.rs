@@ -91,8 +91,9 @@ pub(crate) struct Shell {
     pub(crate) find_likely: std::sync::atomic::AtomicBool,
     /// Added to each program's environment.
     pub(crate) env: RwLock<Vec<(String, String)>>,
-    /// The lines of scrollback each terminal keeps.
-    pub(crate) scrollback: usize,
+    /// The lines of scrollback each terminal opened from now on keeps
+    /// (`set $scrollback`, read again at a reload).
+    pub(crate) scrollback: std::sync::atomic::AtomicUsize,
     /// Shells left as they are, not hooked to say how each command
     /// ended (`shell-integration off`).
     pub(crate) plain_shells: std::sync::atomic::AtomicBool,
@@ -193,7 +194,7 @@ impl Shell {
         Self {
             waker,
             env: RwLock::new(env),
-            scrollback,
+            scrollback: std::sync::atomic::AtomicUsize::new(scrollback),
             ..Self::default()
         }
     }
@@ -393,13 +394,14 @@ pub(crate) fn view_menu() -> Vec<(String, Vec<ctm::MenuEntry>)> {
     )]
 }
 
-/// The session's items in the workspace menu: detach, and end the
-/// session; each shows the key bound to it.
+/// The session's items in the menu: detach, choose a session, and end
+/// this one; each shows the key bound to it.
 pub(crate) fn session_menu() -> Vec<(String, Vec<ctm::MenuEntry>)> {
     vec![(
         "Session".to_owned(),
         vec![
             host_entry("Detach", "detach"),
+            host_entry("Sessions", "sessions"),
             host_entry("Kill session", "kill-session"),
         ],
     )]

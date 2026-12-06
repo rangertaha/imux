@@ -170,6 +170,31 @@ pub(crate) fn items<A: App>(manager: &Manager<A>) -> Vec<Item> {
             does: Does::Run(command),
         });
     }
+    // Its component's own (a terminal's `scroll`): run as its pane's box
+    // runs them; one that takes more is put on the line to finish.
+    for (usage, about) in manager.component_commands() {
+        let name = usage
+            .split_whitespace()
+            .next()
+            .unwrap_or_default()
+            .to_owned();
+        // Offered only where typing its name runs it: a name ctm or the
+        // host takes is theirs (a terminal's `buffers` is ctm's `:ls`).
+        if !matches!(manager.resolve(&name), Ok(Command::Pane(_))) {
+            continue;
+        }
+        let more = usage.split_whitespace().nth(1).is_some();
+        out.push(Item {
+            tab: PickerTab::Commands,
+            note: format!("this pane · {about}"),
+            does: Does::Run(if more {
+                Command::CommandLine(format!("{name} "))
+            } else {
+                Command::Pane(name.clone())
+            }),
+            label: usage,
+        });
+    }
     // The host's own (imux's `notes`, `chat`, `detach`), as typed.
     for name in manager.host_command_names() {
         out.push(Item {

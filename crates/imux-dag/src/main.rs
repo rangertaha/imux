@@ -46,7 +46,7 @@ struct Cli {
     #[arg(short = 't', long = "target")]
     session: Option<String>,
     /// Print the plan's levels and stop
-    #[arg(long)]
+    #[arg(long, conflicts_with = "serve")]
     dry_run: bool,
     /// The imux program [default: beside this one, else imux on PATH]
     #[arg(long, env = "IMUX_BIN")]
@@ -439,6 +439,13 @@ impl Run {
                     "FAIL  {name}: exit {}{timed_out}; trying again ({attempt})",
                     code.map_or_else(|| "?".to_owned(), |code| code.to_string())
                 ));
+                publish(
+                    &mut self.session,
+                    &self.id,
+                    &name,
+                    "retrying",
+                    &json!({ "pane": pane, "code": code, "attempt": attempt }),
+                );
                 let _ = self.session.call("pane.close", json!({ "pane": pane }));
                 // Started again by the loop, as any task ready is: its
                 // pipes connected again.
@@ -592,13 +599,25 @@ impl Run {
                 .call("command.run", json!({ "line": format!("workspace {n}") }))?;
         }
         loop {
-            for group in self.scheduler.ready() {
-                let Some(name) = group.first() else {
-                    continue;
+            // One group at a time, what is ready read again after each:
+            // one that fails to start may stop the plan, or free room.
+            for _ in 0..self.scheduler.states().len() {
+                let Some(group) = self.scheduler.ready().into_iter().next() else {
+                    break;
                 };
-                self.launch(&name.clone(), &group)?;
+                let Some(name) = group.first().cloned() else {
+                    break;
+                };
+                self.launch(&name, &group)?;
             }
             if self.scheduler.over() {
+                for (name, asked) in self.scheduler.take_left() {
+                    if let Some(pane) = asked {
+                        let _ = self.session.call("pane.close", json!({ "pane": pane }));
+                    }
+                    say(&format!("skip  {name}: the plan is over"));
+                    publish(&mut self.session, &self.id, &name, "skipped", &json!({}));
+                }
                 break;
             }
             match self.session.event(TICK) {
@@ -715,13 +734,20 @@ fn serve(imux: &Path, target: Option<&str>) -> Result<(), String> {
     let mut session = Session::join(imux, target, "dag", &TOPICS)?;
     session.send(&ToKernel::Provide {
         methods: vec!["command.dag".to_owned()],
+        roles: std::collections::BTreeMap::new(),
     })?;
     session.call(
         "command.register",
         json!({ "name": "dag", "help": "runs a plan of tasks: dag PLAN.toml" }),
     )?;
     session.call("bar.set", json!({ "segment": "dag", "text": "dag: ready" }))?;
+    // Each run's outcome, told back here: the bar's segment is this
+    // service's, so only it may set it.
+    let (outcomes, told) = std::sync::mpsc::channel::<String>();
     loop {
+        while let Ok(outcome) = told.try_recv() {
+            let _ = session.call("bar.set", json!({ "segment": "dag", "text": outcome }));
+        }
         let Some(message) = session.next(Duration::from_secs(1)) else {
             if session.gone() {
                 return Err("the session ended".to_owned());
@@ -739,14 +765,30 @@ fn serve(imux: &Path, target: Option<&str>) -> Result<(), String> {
             .unwrap_or_default()
             .trim()
             .to_owned();
+        // A plan named from a pane is found from that pane's folder.
+        let from = imux_kernel::params::text(&params, "cwd")
+            .ok()
+            .flatten()
+            .map(PathBuf::from);
         let answer = match given
             .map(drop)
-            .and_then(|()| expand(&path))
+            .and_then(|()| {
+                if path.is_empty() {
+                    Err("dag PLAN.toml: which plan?".to_owned())
+                } else {
+                    expand(&path)
+                }
+            })
+            .map(|file| match &from {
+                Some(from) if file.is_relative() => from.join(file),
+                _ => file,
+            })
             .and_then(|file| std::fs::read_to_string(file).map_err(|err| format!("{path}: {err}")))
             .and_then(|text| Plan::load(&text).map_err(|err| format!("{path}: {err}")))
         {
             Ok(plan) => {
                 let (imux, target) = (imux.to_path_buf(), target.map(str::to_owned));
+                let outcomes = outcomes.clone();
                 let tasks = plan.tasks.len();
                 let said = format!("running {path}: {tasks} tasks");
                 std::thread::spawn(move || {
@@ -759,11 +801,7 @@ fn serve(imux: &Path, target: Option<&str>) -> Result<(), String> {
                         Ok(false) => format!("dag: {path} FAILED"),
                         Err(err) => format!("dag: {err}"),
                     };
-                    if let Ok(mut session) = Session::join(&imux, target.as_deref(), "dag-bar", &[])
-                    {
-                        let _ =
-                            session.call("bar.set", json!({ "segment": "dag", "text": outcome }));
-                    }
+                    let _ = outcomes.send(outcome);
                 });
                 Ok(Value::from(said))
             }

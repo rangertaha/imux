@@ -17,6 +17,8 @@ use crate::support::{press, screen, some};
 struct Seen {
     keys: Vec<String>,
     pasted: String,
+    /// What the person pasted, told apart from what a command put in.
+    by_person: String,
     lines: Vec<String>,
     ended: bool,
     mice: Vec<(u16, u16)>,
@@ -42,6 +44,18 @@ impl Component for Raw {
 
     fn paste(&mut self, text: &str) {
         self.0.borrow_mut().pasted.push_str(text);
+    }
+
+    fn person_pasted(&mut self, text: &str) {
+        self.0.borrow_mut().by_person.push_str(text);
+        self.paste(text);
+    }
+
+    fn commands(&self) -> Vec<(String, String)> {
+        vec![
+            ("zap <n>".to_owned(), "zaps n".to_owned()),
+            ("split".to_owned(), "never run: ctm's split is".to_owned()),
+        ]
     }
 
     fn run(&mut self, line: &str, _: &mut PaneCtx<'_>) -> Outcome {
@@ -113,6 +127,10 @@ fn command_types_nothing_into_it_and_input_hands_it_every_key_but_mod_s() {
         "{:?}",
         m.message()
     );
+    // Esc in COMMAND: where Esc comes back to; nothing said, none typed.
+    press(&mut m, "Escape");
+    assert_eq!(m.message(), None, "Esc says no miss");
+    assert!(seen.borrow().keys.is_empty(), "{:?}", seen.borrow().keys);
     // INPUT: ctm's own plain keys (`:`, Space, `?`, Esc) are the pane's.
     press(&mut m, "i colon space question Escape ctrl+c Up");
     assert_eq!(seen.borrow().keys.len(), 6, "{:?}", seen.borrow().keys);
@@ -136,6 +154,11 @@ fn pasted_text_and_pane_lines_reach_the_pane() {
     press(&mut m, "i");
     m.update(Event::Paste("echo hi".to_owned()));
     assert_eq!(seen.borrow().pasted, "echo hi");
+    // Text a command puts in is pasted, but is not the person's.
+    let focused = some(m.tree().focused(), "a pane has the focus");
+    assert!(m.paste_into(focused, " && ls"));
+    assert_eq!(seen.borrow().pasted, "echo hi && ls");
+    assert_eq!(seen.borrow().by_person, "echo hi");
     let _ = some(m.command("pane scroll").ok(), "pane is a command");
     assert_eq!(seen.borrow().lines, ["scroll"]);
 }
@@ -202,13 +225,16 @@ fn the_host_s_menu_is_in_the_one_menu_beside_the_pane_s() {
         shown.contains("WORKSPACES") && shown.contains("SESSION"),
         "{shown}"
     );
-    press(&mut m, "Escape");
+    // Opened on WORKSPACES: its items show.
+    assert!(shown.contains("Explorer"), "{shown}");
+    press(&mut m, "Escape Escape Escape");
     let _ = some(m.command("menu").ok(), "menu is a command");
     let shown = screen(&mut m, 90, 20);
     assert!(
         shown.contains("PANE") && shown.contains("SESSION"),
         "{shown}"
     );
+    assert!(!shown.contains("Explorer"), "opened on PANE: {shown}");
 }
 
 #[test]
@@ -221,4 +247,41 @@ fn the_keys_menu_shows_command_s_plain_keys_as_running_in_a_terminal_pane() {
     let found = screen(&mut m, 120, 40);
     assert!(found.contains("KEYS › COMMAND › Tools"), "{found}");
     assert!(!found.contains("(dimmed)"), "{found}");
+}
+
+#[test]
+fn the_command_line_runs_the_focused_pane_s_own_commands_after_ctm_s() {
+    let (mut m, seen) = raw_manager();
+    press(&mut m, "Return");
+    assert!(m.command("zap 3").is_ok());
+    assert_eq!(seen.borrow().lines, ["zap 3"]);
+    // A name of ctm's is ctm's: the pane is split, not handed `split`.
+    assert!(m.command("split v").is_ok());
+    assert_eq!(seen.borrow().lines, ["zap 3"]);
+    // One neither knows is refused.
+    assert!(m.command("frobnicate").is_err());
+    // Typed on the line, its argument and all: run as typed, never the
+    // first fuzzy row in its place.
+    press(&mut m, "colon z a p space 4 Return");
+    assert_eq!(seen.borrow().lines, ["zap 3", "zap 4"], "{:?}", m.message());
+    // A name ctm takes is never offered or run as the pane's.
+    press(&mut m, "colon s p l i t Return");
+    assert_eq!(seen.borrow().lines, ["zap 3", "zap 4"]);
+}
+
+#[test]
+fn a_reload_leaves_the_mode_as_it_was_while_the_config_has_it() {
+    let (mut m, _) = raw_manager();
+    press(&mut m, "Return i");
+    assert_eq!(m.mode(), "input");
+    m.set_config(m.config().clone());
+    assert_eq!(m.mode(), "input", "typing goes on");
+    // A mode the new config has not: COMMAND.
+    let read = Config::parse("mode \"mine\" {\nbindsym x nop\n}\n");
+    let mine = crate::support::some(read.ok(), "the config reads");
+    m.set_config(mine.clone());
+    let _ = m.command("mode mine");
+    assert_eq!(m.mode(), "mine");
+    m.set_config(Config::default());
+    assert_eq!(m.mode(), "default");
 }

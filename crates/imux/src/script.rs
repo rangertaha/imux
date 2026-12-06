@@ -48,6 +48,9 @@ pub(crate) enum Action {
     Send(String),
     /// Something to say on the command line.
     Say(String),
+    /// A notice posted, as `notice.send` posts one: its level, its text;
+    /// about no pane.
+    Notice(String, String),
 }
 
 /// A pane a script defined: drawn by its `render`, its keys to `key`.
@@ -115,8 +118,10 @@ fn notify(text: &str) {
 }
 
 fn notice(level: &str, text: &str) {
-    let line = format!("notify {level} {}", text.replace('\n', " "));
-    with(|r| r.actions.push(Action::Command(line)));
+    with(|r| {
+        r.actions
+            .push(Action::Notice(level.to_owned(), text.to_owned()));
+    });
 }
 
 fn session() -> String {
@@ -656,6 +661,7 @@ mod tests {
                 imux::open(["htop"]);
                 imux::send("ls\n");
                 imux::notify(`hello ${imux::session()}`);
+                imux::notice("warn", "disk\n90%");
                 imux::bind("$mod+t", || imux::command("layout tabbed"));
             }
         "#);
@@ -671,6 +677,7 @@ mod tests {
                 Action::Open(vec!["htop".to_owned()]),
                 Action::Send("ls\n".to_owned()),
                 Action::Say("hello test".to_owned()),
+                Action::Notice("warn".to_owned(), "disk\n90%".to_owned()),
             ]
         );
         assert!(host("rune-bind 0"));

@@ -291,11 +291,7 @@ impl<A: App> Manager<A> {
             .panes
             .iter()
             .map(|placed| placed.pane)
-            .filter(|id| {
-                self.pane_heat(*id) < crate::manager::LITTLE
-                    && self.pane_errors(*id) == 0
-                    && self.pane_matches(*id) == 0
-            })
+            .filter(|id| self.pane_heat(*id) < crate::manager::LITTLE && !self.pane_weighed(*id))
             .collect();
         let mut took = Vec::new();
         let mut outlined = false;
@@ -429,11 +425,20 @@ impl<A: App> Manager<A> {
             })
             .map(|placed| outline_path(placed.area, tiling))
             .unwrap_or_default();
-        for signal in [Signal::Matches, Signal::Notices, Signal::Errors] {
+        // Danger (failures and notices together) over matches.
+        for signal in [Signal::Matches, Signal::Errors] {
+            let pane_weight = |pane| match signal {
+                Signal::Matches => self.pane_matches(pane),
+                _ => self.pane_danger(pane),
+            };
+            let node_weight = |node| match signal {
+                Signal::Matches => self.node_weight(node, Signal::Matches),
+                _ => self.node_danger(node),
+            };
             let mut weighed: Vec<(usize, u64, Rect)> = Vec::new();
             let mut containers = std::collections::BTreeSet::new();
             for placed in placement.panes.iter().filter(|placed| !placed.floating) {
-                let weight = self.pane_weight(placed.pane, signal);
+                let weight = pane_weight(placed.pane);
                 if weight == 0 {
                     continue;
                 }
@@ -451,7 +456,7 @@ impl<A: App> Manager<A> {
             }
             for (depth, node) in containers {
                 if let Some(area) = tiled_area(placement, &tree.panes_under(node)) {
-                    weighed.push((depth, self.node_weight(node, signal), area));
+                    weighed.push((depth, node_weight(node), area));
                 }
             }
             // The deepest first; the outer, heavier, over them.
@@ -480,11 +485,12 @@ impl<A: App> Manager<A> {
         // A floating pane stands out over the tiling: in the accent, focused
         // or not.
         let errors = self.pane_errors(placed.pane);
+        let danger = self.pane_danger(placed.pane);
         let colour = match (placed.scoped, focused || placed.floating) {
             (true, _) => theme.scope,
             // A floating pane's lines are its own: weighed, when it is.
-            (false, true) if placed.floating && !focused && errors > 0 => {
-                theme.weighed(errors, crate::manager::FULL)
+            (false, true) if placed.floating && !focused && danger > 0 => {
+                theme.weighed(danger, crate::manager::FULL)
             }
             (false, true) if placed.floating && !focused && self.pane_matches(placed.pane) > 0 => {
                 theme.info
@@ -556,10 +562,8 @@ impl<A: App> Manager<A> {
             let matches = self.pane_matches(placed.pane);
             let notices = self.pane_notices(placed.pane);
             let title = self.title_marks(title, placed.pane, (errors, matches, notices));
-            let signal = if errors > 0 {
-                Some((crate::manager::Signal::Errors, errors))
-            } else if notices > 0 {
-                Some((crate::manager::Signal::Notices, notices))
+            let signal = if danger > 0 {
+                Some((crate::manager::Signal::Errors, danger))
             } else {
                 (matches > 0).then_some((crate::manager::Signal::Matches, matches))
             };
@@ -1093,9 +1097,15 @@ impl<A: App> Manager<A> {
             return None;
         }
         let mut said: Vec<String> = Vec::new();
-        let input = crate::command::Command::Mode(crate::config::INPUT_MODE.to_owned());
-        if let Some(key) = self.key_of(&input) {
-            said.push(format!("{key} types into the pane"));
+        // In INPUT the keys go to the pane: the way back said, not the
+        // way in.
+        if self.mode() == crate::config::INPUT_MODE {
+            said.push(format!("{} back to COMMAND", self.input_way_back()));
+        } else {
+            let input = crate::command::Command::Mode(crate::config::INPUT_MODE.to_owned());
+            if let Some(key) = self.key_of(&input) {
+                said.push(format!("{key} types into the pane"));
+            }
         }
         if let Some(key) = self.key_of(&crate::command::Command::Help) {
             said.push(format!("{key} help"));

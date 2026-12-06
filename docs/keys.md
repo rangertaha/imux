@@ -97,10 +97,10 @@ MODES
    taken from a shell; a key COMMAND leaves free goes to the pane's own
    keymap (a terminal's `gt`), never typed.
 2. **INPUT is the program's.** `i` hands every key but `$mod`'s to the
-   pane, Esc included (Neovim needs it). `$mod+i` goes back to COMMAND
-   (as `i` came in), and so does moving the focus. `$mod+Esc` does too
-   where the terminal sends it as itself: most send it as two Escapes,
-   which read as one plain Esc, the program's. Pasting is typing: it goes in in INPUT.
+   pane, Esc included (Neovim needs it). `$mod+Esc` goes back to
+   COMMAND, and so does moving the focus. `$mod+i` does too: many
+   terminals send `$mod+Esc` as two Escapes, which read as one plain
+   Esc, the program's, and `$mod+i` reaches imux in every terminal. Pasting is typing: it goes in in INPUT.
 3. **`$mod` reaches COMMAND from any mode.** Any `$mod` key is COMMAND's
    key without `$mod`: `$mod+j` focuses left, `$mod+1` goes to
    workspace 1, from INPUT, VISUAL or RESIZE alike, as in i3. A `$mod`
@@ -115,7 +115,10 @@ MODES
 
 COMMAND, INPUT and VISUAL are built in; RESIZE is the default config's
 own. The default config shows the built-in modes' keys commented out, to
-copy into a config and change (a line read later wins for its key).
+copy into a config and change (a line read later wins for its key): ctm's,
+which imux binds a few over (COMMAND's `p`, `/` and `Shift+e`, which
+detaches; VISUAL's `Enter` and `/`), so copy a line rather than a whole
+block; `?` shows every key as bound.
 
 ### COMMAND: i3's keys, without `$mod`
 
@@ -159,7 +162,7 @@ And `$mod` keys, the same from every mode:
 
 | keys | does | familiar from |
 |---|---|---|
-| `$mod+i` (or `$mod+Esc`) | back to COMMAND (from INPUT) | `i` in, `$mod+i` out |
+| `$mod+Esc` (or `$mod+i`) | back to COMMAND (from INPUT) | Esc out, as from every mode |
 | `$mod+h` | focus left | Neovim's `h` |
 | `$mod+b`, `$mod+v` | the next pane opens beside, below (`split h`, `split v`) | i3's splits |
 | `$mod+:` | the command line | Neovim `:`, tmux `prefix :` |
@@ -298,7 +301,7 @@ It is made to help someone who knows none of the keys:
    there.
 5. The newcomer's hint is on by default (`hints off` to silence it).
 6. (2026-12-05) Four modes: COMMAND (the default, where a pane starts),
-   INPUT (`i`, left by `$mod+i`), VISUAL (`v`: the tree's motions,
+   INPUT (`i`, left by `$mod+Esc`), VISUAL (`v`: the tree's motions,
    `y`/`d`/`p` on nodes across workspaces, the scrollback below it) and
    RESIZE (`r`, the config's own). TERM, SCROLL, MOVE and TREE went:
    MOVE's keys were COMMAND's already, TREE's are VISUAL's. Split below
@@ -310,3 +313,6 @@ It is made to help someone who knows none of the keys:
    protocol is asked of the terminal for it. A `$mod+i` pressed within
    1.5 s of INPUT ending by itself (a pane opened and took the focus)
    is taken as the leave it was meant to be, not as `i`.
+8. (2026-12-06) `$mod+Esc` is the key named for leaving INPUT, Esc's
+   way back as from every other mode; `$mod+i` stays bound for the
+   terminals that send `$mod+Esc` as two Escapes.

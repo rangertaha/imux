@@ -114,6 +114,26 @@ const NAMES: &[(&str, Key)] = &[
     ("backslash", Key::Char('\\')),
     ("bar", Key::Char('|')),
     ("grave", Key::Char('`')),
+    // The rest of X11's names for what Shift makes, as i3 users write
+    // them (`bindsym percent`).
+    ("exclam", Key::Char('!')),
+    ("at", Key::Char('@')),
+    ("numbersign", Key::Char('#')),
+    ("dollar", Key::Char('$')),
+    ("percent", Key::Char('%')),
+    ("asciicircum", Key::Char('^')),
+    ("ampersand", Key::Char('&')),
+    ("asterisk", Key::Char('*')),
+    ("parenleft", Key::Char('(')),
+    ("parenright", Key::Char(')')),
+    ("underscore", Key::Char('_')),
+    ("braceleft", Key::Char('{')),
+    ("braceright", Key::Char('}')),
+    ("quotedbl", Key::Char('"')),
+    ("apostrophe", Key::Char('\'')),
+    ("asciitilde", Key::Char('~')),
+    ("less", Key::Char('<')),
+    ("greater", Key::Char('>')),
 ];
 
 /// The characters a US keyboard has over the digits, with their digits.

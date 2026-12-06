@@ -31,12 +31,36 @@ use crate::keys::{Chord, Key, ModKey};
 /// COMMAND, the mode keys are read in when no other was entered: ctm's
 /// keys (i3's, without `$mod`). A pane's own keys come before its plain
 /// keys; a terminal's program is typed into only in INPUT. Written
+/// Config line `line` without a comment after it: a `#` after a space
+/// and before one (or the line's end), outside quotes, starts one
+/// (`statusbars focused  # all, focused or off`). A colour (`#00e5ff`)
+/// or a `#` in quotes is the line's.
+#[must_use]
+pub fn uncommented(line: &str) -> &str {
+    let mut quoted = false;
+    let mut before = ' ';
+    for (at, c) in line.char_indices() {
+        match c {
+            '"' => quoted = !quoted,
+            '#' if !quoted && before.is_whitespace() => {
+                let after = line[at + 1..].chars().next();
+                if after.is_none_or(char::is_whitespace) {
+                    return line[..at].trim_end();
+                }
+            }
+            _ => {}
+        }
+        before = c;
+    }
+    line
+}
+
 /// `mode "command"` in a config, as `default` (i3's name) also is.
 pub const DEFAULT_MODE: &str = "default";
 
 /// INPUT (`i`): every key but `$mod`'s goes to the focused pane, its
-/// program's typing; `$mod+i` goes back to COMMAND (`$mod+Escape` too,
-/// where the terminal sends it as itself), and any other
+/// program's typing; `$mod+Escape` goes back to COMMAND (`$mod+i` too,
+/// for a terminal that sends `$mod+Escape` as two Escapes), and any other
 /// `$mod` key is COMMAND's key (`$mod+j` is `j`).
 pub const INPUT_MODE: &str = "input";
 
@@ -57,6 +81,28 @@ pub const BUILT_IN_CONFIG: &str = include_str!("modes.config");
 /// key, the containers' keys, the `resize` mode, the leader's keys and
 /// the timer. It opens no pane.
 pub const DEFAULT_CONFIG: &str = include_str!("default.config");
+
+/// `keys tmux`: COMMAND takes tmux's letters where they differ from i3's.
+pub const TMUX_KEYS: &str = r#"
+mode "command" {
+    bindsym percent split h; open
+    bindsym quotedbl split v; open
+    bindsym c open
+    bindsym x kill
+    bindsym z fullscreen toggle
+    bindsym bracketleft pane scroll
+    bindsym bracketright pane paste
+    bindsym d host detach
+    bindsym s host sessions
+    bindsym comma cmdline rename workspace to 
+    bindsym n workspace next
+    bindsym p workspace prev
+    bindsym o focus next
+    bindsym semicolon focus back
+    bindsym braceleft move left
+    bindsym braceright move right
+}
+"#;
 
 /// A mode's name as ctm keeps it: `command`, COMMAND's name in a config
 /// and on the bar, is the default mode.
@@ -122,7 +168,7 @@ fn duration(text: &str) -> Result<std::time::Duration, String> {
 pub struct Rgb(pub u8, pub u8, pub u8);
 
 /// The named palettes, the default first: `theme <name>` in the config,
-/// `:set theme <name>`; the theme module holds their colours.
+/// or chosen in Settings › Colours; the theme module holds their colours.
 pub const THEMES: [&str; 4] = ["tron", "amber", "mono", "light"];
 
 /// The part of the screen a colour is for: `client.<role>` in the config.
@@ -682,7 +728,7 @@ impl Config {
         let mut vars: BTreeMap<String, String> = BTreeMap::new();
         let mut opened = 0;
         for (index, raw) in text.lines().enumerate() {
-            let line = raw.trim();
+            let line = uncommented(raw.trim());
             if line.is_empty() || line.starts_with('#') {
                 continue;
             }
@@ -718,6 +764,18 @@ impl Config {
         vars: &mut BTreeMap<String, String>,
     ) -> Result<Block, String> {
         match (block, words) {
+            // A preset: its lines read here, as if written in its place.
+            (Block::Top, ["keys", "tmux"]) => {
+                let mut inner = Block::Top;
+                for line in TMUX_KEYS.lines().map(str::trim) {
+                    if line.is_empty() || line.starts_with('#') {
+                        continue;
+                    }
+                    inner = self.line(inner, &crate::command::words(line), vars)?;
+                }
+                Ok(Block::Top)
+            }
+            (Block::Top, ["keys", preset]) => Err(format!("keys {preset}: the presets are tmux")),
             (Block::Top, ["set", "$mod", value]) => {
                 self.modkey = value
                     .parse()
@@ -846,7 +904,9 @@ impl Config {
                             format!("timeoutlen is milliseconds, or a time, not {ms:?}")
                         })?
                 } else {
-                    duration(ms)?
+                    duration(ms).map_err(|_| {
+                        format!("timeoutlen is milliseconds, or a time (400ms, 1s), not {ms:?}")
+                    })?
                 }
                 .as_millis()
                 .try_into()
@@ -945,6 +1005,14 @@ impl Config {
         words: &[&str],
         command: &[&str],
     ) -> Result<(), String> {
+        // A pane's or a container's keys are one key each: a sequence is
+        // a mode's (a pane's own reads `map` lines).
+        if mode.starts_with("pane:") || mode.starts_with("layout:") {
+            return Err(format!(
+                "{} is a sequence: a pane's or a container's keys are one key each (map binds a pane's sequences)",
+                words.join(" ")
+            ));
+        }
         let keys = words
             .iter()
             .map(|word| {
@@ -1219,6 +1287,43 @@ mod tests {
 
     fn chord(text: &str) -> Chord {
         text.parse().unwrap_or(Chord::plain(Key::Esc))
+    }
+
+    #[test]
+    fn a_comment_after_a_line_is_no_part_of_it() {
+        assert_eq!(
+            uncommented("statusbars focused   # all, focused or off"),
+            "statusbars focused"
+        );
+        assert_eq!(
+            uncommented("client.focused #00e5ff"),
+            "client.focused #00e5ff"
+        );
+        assert_eq!(uncommented(r#"text "a # b"  # c"#), r#"text "a # b""#);
+        assert_eq!(uncommented("workspace 2 mail #"), "workspace 2 mail");
+        let read = Config::parse(
+            "statusbars focused   # all, focused or off\nworkspace 2 mail   # names it\n",
+        );
+        assert!(read.is_ok(), "{read:?}");
+    }
+
+    #[test]
+    fn the_tmux_preset_gives_tmux_s_letters_in_command() {
+        let config = match Config::parse("keys tmux\n") {
+            Ok(config) => config,
+            Err(err) => panic!("the preset reads: {err}"),
+        };
+        let bound = |key: &str| {
+            config
+                .mode_binding(DEFAULT_MODE, &chord(key))
+                .map(ToString::to_string)
+        };
+        assert_eq!(bound("x").as_deref(), Some("kill"));
+        assert_eq!(bound("d").as_deref(), Some("host detach"));
+        assert_eq!(bound("semicolon").as_deref(), Some("focus back"));
+        // `[` is tmux's copy mode: the pane's scrollback, not the tree.
+        assert_eq!(bound("bracketleft").as_deref(), Some("pane scroll"));
+        assert!(Config::parse("keys emacs\n").is_err());
     }
 
     #[test]

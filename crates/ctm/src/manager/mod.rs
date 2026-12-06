@@ -423,6 +423,9 @@ struct Undo {
     /// The panes the kill closed: the only ones undo makes again (not one
     /// closed since another way, nor one another view showed).
     closed: Vec<PaneId>,
+    /// Whether containers were closed (a container, a workspace), so
+    /// what comes back is them; else only panes.
+    whole: bool,
 }
 
 /// Whose action the host carries out now.
@@ -457,6 +460,13 @@ pub struct Manager<A: App = NoApp> {
     /// and release are its too, outside it.
     mouse_held: Option<PaneId>,
     undo: Vec<Undo>,
+    /// The colours kept in Settings › Colours (Ctrl+s): a theme, and each
+    /// role's colour (none: the theme's own), read over the config each
+    /// time it is put in place, until the session ends.
+    kept_colours: (
+        Option<String>,
+        std::collections::BTreeMap<crate::config::Role, Option<crate::config::Rgb>>,
+    ),
     /// The last session, offered to be restored.
     offered: Option<State>,
     /// The action the model is to count for the step being taken: the
@@ -630,6 +640,7 @@ impl<A: App> Manager<A> {
             failure: None,
             mouse_held: None,
             undo: Vec::new(),
+            kept_colours: (None, std::collections::BTreeMap::new()),
             offered: None,
             action: None,
             effects: Vec::new(),
@@ -1051,6 +1062,42 @@ impl<A: App> Manager<A> {
         self.theme = theme;
     }
 
+    /// Keeps a theme and colours chosen (Settings › Colours) for the
+    /// session, over the config as it is now and as it is read again.
+    pub(crate) fn keep_colours(
+        &mut self,
+        theme: Option<&str>,
+        changed: &std::collections::BTreeMap<crate::config::Role, Option<crate::config::Rgb>>,
+    ) {
+        if let Some(theme) = theme {
+            self.kept_colours.0 = Some(theme.to_owned());
+            // A theme chosen afresh: the roles changed before it go.
+            self.kept_colours.1.clear();
+        }
+        self.kept_colours
+            .1
+            .extend(changed.iter().map(|(role, rgb)| (*role, *rgb)));
+        let mut config = self.config.clone();
+        self.keep_colours_in(&mut config);
+        self.theme = Theme::of(&config);
+        self.config = config;
+    }
+
+    /// The colours kept, written over `config`.
+    fn keep_colours_in(&self, config: &mut Config) {
+        let (theme, roles) = &self.kept_colours;
+        if theme.is_some() {
+            config.theme.clone_from(theme);
+            config.colours.clear();
+        }
+        for (role, rgb) in roles {
+            match rgb {
+                Some(rgb) => drop(config.colours.insert(*role, *rgb)),
+                None => drop(config.colours.remove(role)),
+            }
+        }
+    }
+
     /// The first words of the host's own commands, for completions.
     pub(crate) fn host_command_names(&self) -> Vec<String> {
         self.components.commands()
@@ -1106,7 +1153,30 @@ impl<A: App> Manager<A> {
         if self.host_takes(part) {
             return Ok(Command::Host(part.to_owned()));
         }
-        part.parse()
+        // None of ctm's: the focused component's own (a terminal's
+        // `scroll`), as its pane's box would run it.
+        part.parse().or_else(|err| {
+            let first = part.split_whitespace().next().unwrap_or_default();
+            if self
+                .component_commands()
+                .iter()
+                .any(|(usage, _)| usage.split_whitespace().next() == Some(first))
+            {
+                Ok(Command::Pane(part.to_owned()))
+            } else {
+                Err(err)
+            }
+        })
+    }
+
+    /// The focused pane's component's own commands: each its usage (its
+    /// name first) and what it does.
+    pub(crate) fn component_commands(&self) -> Vec<(String, String)> {
+        self.tree
+            .focused()
+            .and_then(|pane| self.panes.get(&pane))
+            .map(|pane| pane.instance.commands())
+            .unwrap_or_default()
     }
 
     /// The command `chord` runs when it is the way out: ctm's `exit`, or
@@ -1182,12 +1252,12 @@ impl<A: App> Manager<A> {
             .unwrap_or_default();
         let mut keys = had.clone();
         keys.push(chord);
-        let (longer, exact) = self.config.sequence(&self.mode, &keys);
+        let (longer, exact) = self.sequence_of(&keys);
         if longer {
             self.sequence = Some((keys, std::time::Instant::now()));
             return true;
         }
-        if let Some(command) = exact.cloned() {
+        if let Some(command) = exact {
             self.reader.reset();
             self.path = None;
             self.run(&command);
@@ -1201,10 +1271,35 @@ impl<A: App> Manager<A> {
         false
     }
 
+    /// Whether a sequence goes on from `keys`, and what `keys` run whole:
+    /// the mode's; one a `$mod` key begins is COMMAND's in every mode, as
+    /// a `$mod` key alone is.
+    fn sequence_of(&self, keys: &[Chord]) -> (bool, Option<Command>) {
+        let (longer, exact) = self.config.sequence(&self.mode, keys);
+        if longer || exact.is_some() {
+            return (longer, exact.cloned());
+        }
+        if keys.first().is_some_and(|first| first.modifier) && self.mode != DEFAULT_MODE {
+            let (longer, exact) = self.config.sequence(DEFAULT_MODE, keys);
+            return (longer, exact.cloned());
+        }
+        (false, None)
+    }
+
     /// The first key of a sequence that went no further: its own binding
-    /// in the mode, if it has one.
+    /// in the mode (a `$mod` key's in COMMAND's), if it has one.
     fn run_first_of(&mut self, first: Chord) {
-        if let Some(command) = self.config.mode_binding(&self.mode, &first).cloned() {
+        let bound = self
+            .config
+            .mode_binding(&self.mode, &first)
+            .or_else(|| {
+                first
+                    .modifier
+                    .then(|| self.config.mode_binding(DEFAULT_MODE, &first))
+                    .flatten()
+            })
+            .cloned();
+        if let Some(command) = bound {
             self.path = None;
             self.run(&command);
             self.model.pressed(&first.to_string());
@@ -1297,6 +1392,17 @@ impl<A: App> Manager<A> {
         if let Some(chord) = self.config.chords_of(command).first() {
             return Some(self.show_chord(*chord));
         }
+        // A sequence of COMMAND's (`]e`).
+        if let Some((chords, _)) = self
+            .config
+            .sequences
+            .get(DEFAULT_MODE)
+            .into_iter()
+            .flatten()
+            .find(|(_, bound)| bound == command)
+        {
+            return Some(self.show_sequence(chords));
+        }
         if let (Some(chord), Some(enter)) = (
             self.config.chords_in(VISUAL_MODE, command).first(),
             self.config
@@ -1310,6 +1416,28 @@ impl<A: App> Manager<A> {
             ));
         }
         leader_path(&self.config.leader, command).map(|path| format!("Space {path}"))
+    }
+
+    /// A key sequence as a note names it: its keys, each as bound, one
+    /// after another (`] e`).
+    #[must_use]
+    pub fn show_sequence(&self, chords: &[Chord]) -> String {
+        chords
+            .iter()
+            .map(|chord| self.show_chord(*chord))
+            .collect::<Vec<_>>()
+            .join(" ")
+    }
+
+    /// The key that opens the help in the mode it is now: its own key
+    /// there, else the `$mod` one every mode takes, else `:help`.
+    fn help_key(&self) -> String {
+        self.config
+            .chords_in(&self.mode, &Command::Help)
+            .first()
+            .map(|chord| self.show_chord(*chord))
+            .or_else(|| self.mod_key_of(&Command::Help))
+            .unwrap_or_else(|| ":help".to_owned())
     }
 
     /// The `$mod` key that runs `command` from any mode: its first key in
@@ -1382,23 +1510,46 @@ impl<A: App> Manager<A> {
 
     /// Puts `config` in place of the config, as a session reads it again:
     /// keys, theme and workspace names change; panes and layout stay.
-    pub fn set_config(&mut self, config: Config) {
+    pub fn set_config(&mut self, mut config: Config) {
+        self.keep_colours_in(&mut config);
         self.theme = Theme::of(&config);
-        for (n, name) in &config.workspaces {
-            self.tree.name_workspace(*n, name);
-        }
         for pane in self.panes.values_mut() {
             pane.made = std::cell::OnceCell::new();
         }
-        self.hints.clear();
-        self.kept.clear();
-        DEFAULT_MODE.clone_into(&mut self.mode);
-        self.visual_from = None;
-        self.mode_pane = self.tree.focused();
-        self.prefix_pending = false;
-        self.reader.reset();
         self.statusbars = config.statusbars;
         self.config = config;
+        self.view_reconfigured();
+    }
+
+    /// View `view` (one not shown now: another client's) made over the
+    /// config as it is now, as [`Self::set_config`] makes the one shown:
+    /// a reload reaches every view.
+    pub fn reconfigure_view(&mut self, view: &mut View<A>) {
+        self.swap_view(view);
+        self.view_reconfigured();
+        self.swap_view(view);
+    }
+
+    /// The view shown made over the config: its workspaces named as the
+    /// config names them, what it drew and hinted made again, keys half
+    /// read let go; its mode kept while the config still has it (a
+    /// reload while typing in INPUT leaves it INPUT), else COMMAND.
+    fn view_reconfigured(&mut self) {
+        for (n, name) in &self.config.workspaces {
+            self.tree.name_workspace(*n, name);
+        }
+        self.hints.clear();
+        self.kept.clear();
+        let known = self.mode == DEFAULT_MODE
+            || crate::config::BUILT_IN_MODES.contains(&self.mode.as_str())
+            || self.config.modes.contains_key(&self.mode);
+        if !known {
+            DEFAULT_MODE.clone_into(&mut self.mode);
+            self.visual_from = None;
+            self.mode_pane = self.tree.focused();
+        }
+        self.prefix_pending = false;
+        self.reader.reset();
     }
 
     /// The binding mode keys are read in.
@@ -2420,6 +2571,17 @@ impl<A: App> Manager<A> {
                 self.run(&Command::Focus(FocusArg::Parent));
                 true
             }
+            // Esc in COMMAND on a terminal: already where Esc comes back
+            // to, so nothing to do and nothing missed (the program sees
+            // keys in INPUT only).
+            None if chord.key == Key::Esc
+                && !chord.ctrl
+                && !chord.alt
+                && self.mode == DEFAULT_MODE
+                && self.focused_takes_raw() =>
+            {
+                true
+            }
             _ => self.hand_to_component(chord),
         }
     }
@@ -2464,9 +2626,10 @@ impl<A: App> Manager<A> {
             None => {
                 self.operator_missed(&chord.to_string());
                 self.message = Some(format!(
-                    "{} is no key in {} · ? shows them",
+                    "{} is no key in {} · {} shows them",
                     self.show_chord(chord),
-                    crate::config::mode_word(&self.mode)
+                    crate::config::mode_word(&self.mode),
+                    self.help_key()
                 ));
             }
         }
@@ -2542,7 +2705,7 @@ impl<A: App> Manager<A> {
             return;
         }
         if let Some(pane) = self.tree.focused().and_then(|id| self.panes.get_mut(&id)) {
-            pane.instance.paste(text);
+            pane.instance.person_pasted(text);
         }
     }
 
@@ -3316,7 +3479,7 @@ impl<A: App> Manager<A> {
     /// What is said of `line`, no command of pane `name`'s.
     fn no_pane_command(line: &str, name: &str) -> String {
         let word = line.split_whitespace().next().unwrap_or(line);
-        format!("no command {word} in {name} · Space : for the app's")
+        format!("no command {word} in {name} · : for ctm's")
     }
 
     /// Puts the focus on pane `id`, showing its workspace: whether it is
@@ -3707,6 +3870,7 @@ impl<A: App> Manager<A> {
             model: self.model.clone(),
             histories: self.histories.clone(),
             view: None,
+            home: None,
             views: BTreeMap::new(),
             // A host keeping other views takes theirs out of this.
             unshown: self

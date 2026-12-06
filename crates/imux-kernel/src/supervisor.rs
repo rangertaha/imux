@@ -65,6 +65,31 @@ impl Supervisor {
         self.kept.iter().map(|kept| kept.name.clone()).collect()
     }
 
+    /// Program `name`'s output goes to `log` from its next start (its
+    /// session renamed, the file moved under it).
+    pub fn set_log(&mut self, name: &str, log: &std::path::Path) {
+        for kept in self.kept.iter_mut().filter(|kept| kept.name == name) {
+            kept.log = Some(log.to_path_buf());
+        }
+    }
+
+    /// Every program ended and started again at the next poll, at once
+    /// (no wait counted against it), with the session's environment as it
+    /// is then: for a session renamed, whose programs took its old name
+    /// (`IMUX`, `IMUX_SESSION`) at their start and would go on calling a
+    /// session no longer there, or another of that name.
+    pub fn restart_all(&mut self) {
+        let now = Instant::now();
+        for kept in &mut self.kept {
+            if let Some(child) = &mut kept.child {
+                let _ = crate::process::stop_group(child);
+            }
+            kept.child = None;
+            kept.ends = 0;
+            kept.next = now;
+        }
+    }
+
     /// Whether program `name` is running now.
     #[must_use]
     pub fn running(&self, name: &str) -> bool {
@@ -199,5 +224,25 @@ mod tests {
         );
         assert!(supervisor.poll(Instant::now(), &[]).is_empty(), "waiting");
         assert_eq!(supervisor.names(), ["quick"]);
+    }
+
+    #[test]
+    fn restarting_all_starts_each_again_at_once_with_the_environment_then() {
+        let mut supervisor = Supervisor::default();
+        let command = vec!["sleep".to_owned(), "30".to_owned()];
+        supervisor.add("long", command, Vec::new(), None);
+        let _ = supervisor.poll(Instant::now(), &[]);
+        let pid = |supervisor: &Supervisor| supervisor.kept[0].child.as_ref().map(Child::id);
+        let first = pid(&supervisor);
+        assert!(first.is_some(), "started");
+        supervisor.restart_all();
+        assert!(!supervisor.running("long"), "ended");
+        let _ = supervisor.poll(
+            Instant::now(),
+            &[("IMUX_SESSION".to_owned(), "b".to_owned())],
+        );
+        let again = pid(&supervisor);
+        assert!(again.is_some() && again != first, "started again at once");
+        supervisor.remove("long");
     }
 }

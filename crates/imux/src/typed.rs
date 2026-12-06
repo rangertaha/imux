@@ -42,6 +42,9 @@ pub(crate) enum Kind {
 }
 
 impl Kind {
+    /// Every kind.
+    pub(crate) const ALL: [Self; 4] = [Self::Line, Self::Paste, Self::Command, Self::Snippet];
+
     /// The kind named `word`.
     pub(crate) fn named(word: &str) -> Option<Self> {
         match word {
@@ -81,6 +84,10 @@ struct Typing {
     line: String,
     /// When its last key came.
     last_ms: Option<u64>,
+    /// The entry its shell runs now (from OSC 133;C to 133;D): the line
+    /// typed it was, or the command said at its start; its end and, from
+    /// a shell that says its words only then (bash), its words go to it.
+    running: Option<u64>,
 }
 
 /// How the person types.
@@ -242,40 +249,61 @@ impl History {
         self.push(Some(terminal), Kind::Paste, text.to_owned(), now);
     }
 
-    /// The command terminal `terminal`'s shell said it runs: the line
-    /// typed just before, when there is one, as the shell read it.
-    pub(crate) fn command(&mut self, terminal: u64, text: &str, now: u64) {
-        let text = text.trim();
-        if !self.on || text.is_empty() {
-            return;
-        }
-        self.stats.commands += 1;
-        let typed = self.entries.iter_mut().rev().take(8).find(|entry| {
-            entry.terminal == Some(terminal)
-                && entry.kind == Kind::Line
-                && now.saturating_sub(entry.at_ms) <= SAME_MS
-        });
-        if let Some(entry) = typed {
-            entry.kind = Kind::Command;
-            text.clone_into(&mut entry.text);
-            let entry = entry.clone();
-            self.posted.retain(|posted| posted.id != entry.id);
-            self.posted.push(entry);
-        } else {
-            self.push(Some(terminal), Kind::Command, text.to_owned(), now);
-        }
-    }
-
-    /// How terminal `terminal`'s last command ended, and how long it ran.
-    pub(crate) fn ended(&mut self, terminal: u64, status: u32, took_ms: Option<u64>) {
+    /// Terminal `terminal`'s shell started a command (OSC 133;C), saying
+    /// its words (`cmdline`) or not (bash says them at its end): the line
+    /// typed just before is that command, however long it runs.
+    pub(crate) fn started(&mut self, terminal: u64, cmdline: Option<&str>, now: u64) {
         if !self.on {
             return;
         }
-        let Some(entry) = self
+        let line = self
             .entries
-            .iter_mut()
+            .iter()
             .rev()
-            .find(|entry| entry.terminal == Some(terminal) && entry.kind == Kind::Command)
+            .take(8)
+            .find(|entry| {
+                entry.terminal == Some(terminal)
+                    && entry.kind == Kind::Line
+                    && now.saturating_sub(entry.at_ms) <= SAME_MS
+            })
+            .map(|entry| entry.id);
+        let running = match cmdline.map(str::trim).filter(|text| !text.is_empty()) {
+            Some(text) => Some(self.as_command(terminal, line, text, now)),
+            None => line,
+        };
+        self.typing.entry(terminal).or_default().running = running;
+    }
+
+    /// Terminal `terminal`'s command ended (OSC 133;D) with `status`,
+    /// after `took_ms`, its words said now (`cmdline`) or at its start:
+    /// kept on the entry it started as, or a command of its own when its
+    /// start was not seen.
+    pub(crate) fn finished(
+        &mut self,
+        terminal: u64,
+        cmdline: Option<&str>,
+        status: u32,
+        took_ms: Option<u64>,
+        now: u64,
+    ) {
+        if !self.on {
+            return;
+        }
+        let running = self
+            .typing
+            .get_mut(&terminal)
+            .and_then(|typing| typing.running.take())
+            .filter(|id| self.entries.iter().any(|entry| entry.id == *id));
+        let id = match cmdline.map(str::trim).filter(|text| !text.is_empty()) {
+            Some(text) => Some(self.as_command(terminal, running, text, now)),
+            // Its start's words, or none ever said: the line stays a line.
+            None => running.filter(|id| {
+                self.entries
+                    .iter()
+                    .any(|entry| entry.id == *id && entry.kind == Kind::Command)
+            }),
+        };
+        let Some(entry) = id.and_then(|id| self.entries.iter_mut().find(|entry| entry.id == id))
         else {
             return;
         };
@@ -290,6 +318,26 @@ impl History {
         let entry = entry.clone();
         self.posted.retain(|posted| posted.id != entry.id);
         self.posted.push(entry);
+    }
+
+    /// Entry `id` (a line typed, or a command already) made the command
+    /// `text` its shell read; a new command when there is none. Its id.
+    fn as_command(&mut self, terminal: u64, id: Option<u64>, text: &str, now: u64) -> u64 {
+        let entry = id.and_then(|id| self.entries.iter_mut().find(|entry| entry.id == id));
+        let Some(entry) = entry else {
+            self.stats.commands += 1;
+            return self.push(Some(terminal), Kind::Command, text.to_owned(), now);
+        };
+        if entry.kind != Kind::Command {
+            self.stats.commands += 1;
+        }
+        entry.kind = Kind::Command;
+        text.clone_into(&mut entry.text);
+        let entry = entry.clone();
+        self.posted.retain(|posted| posted.id != entry.id);
+        let id = entry.id;
+        self.posted.push(entry);
+        id
     }
 
     /// Text kept from a pane's screen. Gives its number.
@@ -426,8 +474,8 @@ mod tests {
     fn the_shell_s_command_takes_the_place_of_the_line_typed_and_its_end_is_kept() {
         let mut h = History::default();
         let now = typed(&mut h, 1, "make\n", 1000);
-        h.command(1, "make test", now + 10);
-        h.ended(1, 2, Some(1500));
+        h.started(1, Some("make test"), now + 10);
+        h.finished(1, None, 2, Some(1500), now + 1510);
         let all = h.search("", None, 10);
         assert_eq!(all.len(), 1, "{all:?}");
         assert_eq!(all[0].kind, Kind::Command);
@@ -436,7 +484,8 @@ mod tests {
         // Recalled with Up: no line typed, the command kept alone.
         h.key(1, b"\x1b[A", now + 5000);
         h.key(1, b"\r", now + 5100);
-        h.command(1, "make test", now + 5110);
+        h.started(1, Some("make test"), now + 5110);
+        h.finished(1, None, 0, None, now + 5200);
         assert_eq!(
             h.search("make", Some(Kind::Command), 10).len(),
             1,
@@ -444,6 +493,24 @@ mod tests {
         );
         let posted = h.take_posted();
         assert!(posted.iter().any(|e| e.status == Some(2)));
+    }
+
+    #[test]
+    fn a_command_its_shell_names_at_its_end_is_the_line_typed_however_long_it_ran() {
+        // bash: 133;C says nothing, 133;D the words, ten seconds on.
+        let mut h = History::default();
+        let now = typed(&mut h, 1, "sleep 10\n", 1000);
+        h.started(1, None, now + 5);
+        h.finished(1, Some("sleep 10"), 0, Some(10_000), now + 10_005);
+        let all = h.search("", None, 10);
+        assert_eq!(all.len(), 1, "kept once: {all:?}");
+        assert_eq!((all[0].kind, all[0].status), (Kind::Command, Some(0)));
+        assert_eq!(h.stats.commands, 1);
+        // A shell that says no words at all: the line stays a line.
+        let now = typed(&mut h, 2, "ls\n", 20_000);
+        h.started(2, None, now + 5);
+        h.finished(2, None, 0, None, now + 50);
+        assert_eq!(h.search("ls", None, 10)[0].kind, Kind::Line);
     }
 
     #[test]

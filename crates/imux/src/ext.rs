@@ -23,7 +23,7 @@ use serde::Deserialize;
 
 /// The built-in features a config can switch off (`service finder off`),
 /// so an extension can take their place.
-pub(crate) const BUILT_INS: [&str; 3] = ["finder", "panes", "sessions"];
+pub(crate) const BUILT_INS: [&str; 4] = ["finder", "panes", "sessions", "shell-integration"];
 
 /// A command as a manifest writes it: words, or one line split on spaces.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -139,12 +139,22 @@ pub(crate) fn load(folder: &Path) -> (Vec<Manifest>, Vec<String>) {
     (manifests, errors)
 }
 
-/// Sets extension `name`'s `autostart` in its manifest in `folder`,
-/// keeping the rest of the file as it is.
-pub(crate) fn set_autostart(folder: &Path, name: &str, on: bool) -> Result<(), String> {
+/// Extension `name`'s manifest in `folder`: its path and text, or why
+/// there is none (a name that is not a file's own is none).
+pub(crate) fn manifest_of(folder: &Path, name: &str) -> Result<(PathBuf, String), String> {
+    if !crate::paths::valid_name(name) {
+        return Err(format!("no extension {name}: not a name"));
+    }
     let path = folder.join(format!("{name}.toml"));
     let text = std::fs::read_to_string(&path)
         .map_err(|err| format!("no extension {name} ({}): {err}", path.display()))?;
+    Ok((path, text))
+}
+
+/// Sets extension `name`'s `autostart` in its manifest in `folder`,
+/// keeping the rest of the file as it is.
+pub(crate) fn set_autostart(folder: &Path, name: &str, on: bool) -> Result<(), String> {
+    let (path, text) = manifest_of(folder, name)?;
     let line = format!("autostart = {on}");
     let mut found = false;
     let mut lines: Vec<String> = text
@@ -196,6 +206,21 @@ pub(crate) fn token(name: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_manifest_is_found_only_by_its_own_name() {
+        let folder = std::env::temp_dir().join(format!("imux-ext-of-{}", std::process::id()));
+        let inside = folder.join("extensions");
+        std::fs::create_dir_all(&inside).unwrap_or_default();
+        std::fs::write(folder.join("outside.toml"), "command = \"x\"\n").unwrap_or_default();
+        std::fs::write(inside.join("dag.toml"), "command = \"x\"\n").unwrap_or_default();
+        assert!(manifest_of(&inside, "dag").is_ok());
+        let missing = manifest_of(&inside, "nope").err().unwrap_or_default();
+        assert!(missing.starts_with("no extension nope"), "{missing}");
+        let out = manifest_of(&inside, "../outside").err().unwrap_or_default();
+        assert!(out.starts_with("no extension ../outside"), "{out}");
+        let _ = std::fs::remove_dir_all(&folder);
+    }
 
     #[test]
     fn manifests_read_with_their_defaults() {

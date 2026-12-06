@@ -217,3 +217,48 @@ fn a_chooser_of_several_ticks_with_tab() {
     press(&mut m, "Return");
     assert_eq!(m.pane_label(focused(&m)).as_deref(), Some("alpha,beta"));
 }
+
+#[test]
+fn an_undo_with_no_room_is_refused_and_kept() {
+    let mut m = manager();
+    press(&mut m, "$mod+Return $mod+Return $mod+Return $mod+Return");
+    let _ = screen(&mut m, 8, 8);
+    let _ = m.command("kill");
+    // Its room taken since.
+    press(&mut m, "$mod+Return");
+    let _ = m.command("label two");
+    let open = focused(&m);
+    assert_eq!(m.tree().panes().len(), 4);
+    let _ = m.command("undo");
+    assert_eq!(m.message(), Some("refused: no room"));
+    assert_eq!(m.tree().panes().len(), 4);
+    assert_eq!(
+        m.pane_label(open).as_deref(),
+        Some("two"),
+        "every open pane as it was"
+    );
+    let _ = m.command("kill");
+    let _ = m.command("kill");
+    let _ = m.command("undo");
+    assert_eq!(m.message(), Some("Undid: kill the pane"));
+}
+
+#[test]
+fn a_mod_sequence_is_commands_in_every_mode_and_a_panes_keys_are_one_each() {
+    let mut m = manager_with("bindsym $mod+z q split v\n");
+    press(&mut m, "$mod+Return");
+    press(&mut m, "$mod+i");
+    assert_eq!(m.mode(), "input");
+    press(&mut m, "$mod+z q");
+    press(&mut m, "$mod+Return");
+    assert_eq!(
+        crate::shape::now(m.tree()),
+        "v[1 2*]",
+        "split v ran from INPUT"
+    );
+    let refused = ctm::Config::parse("pane \"probe\" {\n  bindsym z q kill\n}\n")
+        .err()
+        .map(|err| err.to_string())
+        .unwrap_or_default();
+    assert!(refused.contains("one key each"), "{refused}");
+}

@@ -128,6 +128,27 @@ pub enum Ask {
         /// Where the answer goes.
         reply: oneshot::Sender<Value>,
     },
+    /// The peers to keep channels open to, as the configuration now has
+    /// them (reloaded, revoked, narrowed by certificates).
+    Channels {
+        /// Where the answer goes.
+        reply: oneshot::Sender<Bridged>,
+    },
+}
+
+/// Each peer to keep a channel open to, by name: its channels' topics,
+/// and what it may publish here.
+pub type Bridged = BTreeMap<String, (Vec<String>, Vec<String>)>;
+
+/// The peers of `config` to keep channels open to.
+#[must_use]
+pub fn bridged(config: &Config) -> Bridged {
+    config
+        .peers
+        .iter()
+        .filter(|(_, peer)| !peer.channels.is_empty())
+        .map(|(name, peer)| (name.clone(), (peer.channels.clone(), peer.publish.clone())))
+        .collect()
 }
 
 /// What the node asks of the session it runs in.
@@ -538,6 +559,9 @@ pub struct Node {
     crl: crate::cert::Revocations,
     /// The serials of each admitted peer's chain: revoking any ends it.
     chains: HashMap<PeerId, Vec<Vec<u8>>>,
+    /// Each admitted peer's chain, as it presented it: checked again
+    /// when the configuration changes (`[ca]`'s root, most or tags).
+    proofs: HashMap<PeerId, String>,
 }
 
 /// What [`Node::start`] gives: where to ask it, where it listens.
@@ -624,6 +648,7 @@ impl Node {
             dropped_said: None,
             crl: crate::cert::Revocations::default(),
             chains: HashMap::new(),
+            proofs: HashMap::new(),
             queued: HashMap::new(),
             file: config.clone(),
             admitted: BTreeMap::new(),
@@ -837,6 +862,9 @@ impl Node {
             Ask::Reload { config, reply } => {
                 let _ = reply.send(self.reload(*config));
             }
+            Ask::Channels { reply } => {
+                let _ = reply.send(bridged(&self.config));
+            }
             Ask::Peers { reply } => {
                 let peers: Vec<Value> = self
                     .config
@@ -992,10 +1020,14 @@ impl Node {
         }
     }
 
-    /// `peer`'s chain `text`, checked: when it checks out, the peer is
-    /// allowed with what the certificate grants (at most `[ca] most`),
-    /// under the certificate's name; its name.
-    fn admit(&mut self, peer: PeerId, text: &str) -> Result<String, String> {
+    /// `peer`'s chain `text` checked against `[ca]` as it is now: what it
+    /// grants, the peer it makes (its role at most `most`), and its
+    /// certificates' serials.
+    fn checked(
+        &self,
+        peer: PeerId,
+        text: &str,
+    ) -> Result<(crate::cert::Grant, crate::config::Peer, Vec<Vec<u8>>), String> {
         let ca = self
             .config
             .ca
@@ -1033,8 +1065,58 @@ impl Node {
             tags: grant.tags.clone(),
             until: Some(grant.until),
         };
+        Ok((grant, admitted, serials))
+    }
+
+    /// Admitted peer `peer` let go: its grant, its chain's serials and the
+    /// chain it presented, together (the one way an admission ends). The
+    /// name it was admitted by, when it was.
+    fn forget(&mut self, peer: PeerId) -> Option<String> {
+        self.chains.remove(&peer);
+        self.proofs.remove(&peer);
+        self.admitted.remove(&peer).map(|(name, _)| name)
+    }
+
+    /// Every admitted peer's chain checked again against `[ca]` as it is
+    /// now (after a reload): each kept with its grant as the new `[ca]`
+    /// caps it, or let go (by the next rebuild) when it no longer checks
+    /// out.
+    fn recheck(&mut self) {
+        let peers: Vec<PeerId> = self.admitted.keys().copied().collect();
+        for peer in peers {
+            let checked = match self.proofs.get(&peer) {
+                Some(text) => self.checked(peer, text),
+                None => Err("its chain is not held".to_owned()),
+            };
+            match checked {
+                Ok((grant, admitted, serials)) => {
+                    self.admitted.insert(peer, (grant.name, admitted));
+                    self.chains.insert(peer, serials);
+                }
+                Err(why) => {
+                    let name = self.forget(peer).unwrap_or_else(|| "?".to_owned());
+                    self.audited(json!({
+                        "at_ms": now_ms(),
+                        "peer": name,
+                        "id": peer.to_string(),
+                        "method": "admit",
+                        "pane": null,
+                        "status": format!("let go at a reload: {why}"),
+                    }));
+                }
+            }
+        }
+    }
+
+    /// `peer`'s chain `text`, checked: when it checks out, the peer is
+    /// allowed with what the certificate grants (at most `[ca] most`),
+    /// under the certificate's name; its name.
+    fn admit(&mut self, peer: PeerId, text: &str) -> Result<String, String> {
+        let (grant, admitted, serials) = self.checked(peer, text)?;
+        let role = admitted.role;
         self.admitted.insert(peer, (grant.name.clone(), admitted));
         self.chains.insert(peer, serials);
+        self.proofs.insert(peer, text.to_owned());
         let _ = self.rebuild();
         let name = self.config.name_of(&peer).unwrap_or("?").to_owned();
         allow(&mut self.swarm, peer);
@@ -1390,8 +1472,7 @@ impl Node {
         // certificates' (one test, Bars, for every way in).
         let gone = self.rebuild();
         for (name, peer) in &gone {
-            self.admitted.remove(peer);
-            self.chains.remove(peer);
+            self.forget(*peer);
             self.presented.remove(peer);
             self.audited(json!({
                 "at_ms": now_ms(),
@@ -1428,7 +1509,7 @@ impl Node {
             }
         }
         let name = self.config.name_of(&peer).unwrap_or("?").to_owned();
-        self.admitted.remove(&peer);
+        self.forget(peer);
         let _ = self.rebuild();
         disallow(&mut self.swarm, peer);
         let _ = self.swarm.disconnect_peer_id(peer);
@@ -1538,10 +1619,17 @@ impl Node {
         if !ended {
             return;
         }
-        self.admitted
-            .retain(|_, (_, granted)| granted.until.is_none_or(|until| now_s <= until));
+        let ended: Vec<PeerId> = self
+            .admitted
+            .iter()
+            .filter(|(_, (_, granted))| granted.until.is_some_and(|until| now_s > until))
+            .map(|(peer, _)| *peer)
+            .collect();
+        for peer in ended {
+            self.forget(peer);
+        }
         for (name, peer) in self.rebuild() {
-            self.chains.remove(&peer);
+            self.forget(peer);
             self.presented.remove(&peer);
             self.audited(json!({
                 "at_ms": now_ms(),
@@ -1601,6 +1689,7 @@ impl Node {
             ("mdns", was.mdns != now.mdns),
             ("relay", was.relay != now.relay),
             ("pnet", was.pnet != now.pnet),
+            ("bootstrap", was.bootstrap != now.bootstrap),
             (
                 "ca (added or taken away)",
                 was.ca.is_some() != now.ca.is_some(),
@@ -1614,8 +1703,23 @@ impl Node {
             // A new chain (a session renewed): presented afresh.
             self.presented.clear();
         }
+        let list_of = |config: &Config| config.ca.as_ref().and_then(|ca| ca.revocations.clone());
+        let list = list_of(&config).filter(|list| Some(list) != list_of(&self.config).as_ref());
         self.file = file;
         self.rebuild();
+        // A list `[ca] revocations` names now: taken as one given (only
+        // when newer than the one held); then every admission checked
+        // against the `[ca]` reloaded (its root, most, tags), and the
+        // peers made again from what is left.
+        if let Some(list) = list {
+            self.take_revocations_told(&list, "the CA's", Keep::No);
+        }
+        // `[ca]` taken away waits for a restart, as the answer says: the
+        // admissions stand until then.
+        if self.config.ca.is_some() {
+            self.recheck();
+            self.rebuild();
+        }
         json!({
             "peers": self.config.peers.len(),
             "gone": gone,
@@ -2222,23 +2326,38 @@ async fn pipe(
         }
         drop(to);
         let _ = child.wait().await;
+        // Closed once the pane has it: the peer waits for this, so its
+        // last bytes are known taken before it goes.
+        let _ = stream.close().await;
     } else {
         let mut from = child.stdout.take().ok_or("no way out of the stream")?;
+        // The peer's side is watched as well as the pane's: a peer that
+        // goes (its side closed or reset) lets the pane's stream go at
+        // once, not at the pane's next write, which an idle pane may
+        // never make. A reader keeps its side open while it reads; what
+        // it sends on it is not heard.
+        let (mut back, mut to) = futures::AsyncReadExt::split(stream);
+        let mut heard = [0; 64];
         loop {
-            let read = from
-                .read(&mut buffer)
-                .await
-                .map_err(|err| err.to_string())?;
-            if read == 0 {
-                break;
+            tokio::select! {
+                read = from.read(&mut buffer) => {
+                    let read = read.map_err(|err| err.to_string())?;
+                    if read == 0 {
+                        break;
+                    }
+                    // The peer gone: the pane's stream is let go.
+                    to.write_all(&buffer[..read])
+                        .await
+                        .map_err(|err| err.to_string())?;
+                }
+                gone = back.read(&mut heard) => {
+                    if !matches!(gone, Ok(read) if read > 0) {
+                        return Ok(());
+                    }
+                }
             }
-            // The peer gone: the pane's stream is let go.
-            stream
-                .write_all(&buffer[..read])
-                .await
-                .map_err(|err| err.to_string())?;
         }
-        let _ = stream.close().await;
+        let _ = to.close().await;
     }
     Ok(())
 }

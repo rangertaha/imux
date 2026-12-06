@@ -61,6 +61,33 @@ impl<A: App> Manager<A> {
             .sum()
     }
 
+    /// Pane `id`'s weight of danger: its failures not cleared and the
+    /// warnings and errors told about it not seen, together. The one
+    /// weight everything that colours, paces or follows danger reads:
+    /// the lines, the frames, the bar's numbers, `]e`/`[e`.
+    #[must_use]
+    pub fn pane_danger(&self, id: PaneId) -> u64 {
+        self.pane_errors(id) + self.pane_notices(id)
+    }
+
+    /// Node `id`'s weight of danger: the sum of its panes'.
+    #[must_use]
+    pub fn node_danger(&self, id: NodeId) -> u64 {
+        self.node_weight(id, Signal::Errors) + self.node_weight(id, Signal::Notices)
+    }
+
+    /// Workspace `n`'s weight of danger: the sum of its panes'.
+    #[must_use]
+    pub fn workspace_danger(&self, n: u16) -> u64 {
+        self.workspace_weight(n, Signal::Errors) + self.workspace_weight(n, Signal::Notices)
+    }
+
+    /// Whether anything weighs on pane `id`: danger or matches.
+    #[must_use]
+    pub fn pane_weighed(&self, id: PaneId) -> bool {
+        self.pane_danger(id) + self.pane_matches(id) > 0
+    }
+
     /// Pane `id`'s matches of the watch since it was last seen.
     #[must_use]
     pub fn pane_matches(&self, id: PaneId) -> u64 {
@@ -69,10 +96,17 @@ impl<A: App> Manager<A> {
         })
     }
 
+    /// Whether pane `id` is looked at: focused, and someone there (not
+    /// away). The one test of "seen" for notices and matches: a frame
+    /// drawn while no one looks sees nothing.
+    pub(crate) fn looked_at(&self, id: PaneId) -> bool {
+        self.away.is_none() && self.tree.focused() == Some(id)
+    }
+
     /// The focused pane's matches seen: looked at, they weigh no more.
     pub(crate) fn see_matches(&mut self) {
         self.note_failures();
-        if let Some(id) = self.tree.focused() {
+        if let Some(id) = self.tree.focused().filter(|id| self.looked_at(*id)) {
             if let Some(pane) = self.panes.get_mut(&id) {
                 pane.seen_matches = pane.instance.matches();
             }
@@ -138,14 +172,20 @@ impl<A: App> Manager<A> {
     }
 
     /// The panes weighed by `signal` in this view, in the order `]e` and
-    /// `]m` visit them: by workspace, then as the tree has them.
+    /// `]m` visit them: by workspace, then as the tree has them. Errors
+    /// are danger's: a pane weighed by a notice is gone to as one
+    /// weighed by a failure, as its lines show it.
     #[must_use]
     pub fn panes_weighed(&self, signal: Signal) -> Vec<PaneId> {
+        let weight = |id: PaneId| match signal {
+            Signal::Errors => self.pane_danger(id),
+            signal => self.pane_weight(id, signal),
+        };
         let mut panes: Vec<(u16, usize, PaneId)> = self
             .all_panes()
             .into_iter()
             .enumerate()
-            .filter(|(_, id)| self.pane_weight(*id, signal) > 0)
+            .filter(|(_, id)| weight(*id) > 0)
             // In this view's tree: one shown only elsewhere is not gone to.
             .filter_map(|(at, id)| Some((self.tree.workspace_of(id)?, at, id)))
             .collect();
@@ -222,16 +262,26 @@ impl<A: App> Manager<A> {
                     self.message = Some("no pane has errors".to_owned());
                     return;
                 };
+                // What weighs on it, said before focusing sees its notices.
+                let errors = self.pane_errors(id);
+                let told = self
+                    .notices
+                    .iter()
+                    .rev()
+                    .find(|notice| !notice.seen && notice.weight() > 0 && notice.pane == Some(id))
+                    .map(|notice| notice.text.clone());
                 self.focus_pane(id);
                 let clear = self
                     .key_of(&crate::command::Command::Errors(ErrorsArg::Clear))
                     .unwrap_or_else(|| ":errors clear".to_owned());
-                self.message = Some(format!(
-                    "{}: {} error{} · {clear} clears",
-                    self.pane_caption(id),
-                    self.pane_errors(id),
-                    if self.pane_errors(id) == 1 { "" } else { "s" }
-                ));
+                self.message = Some(match (errors, told) {
+                    (0, Some(told)) => format!("{}: {told}", self.pane_caption(id)),
+                    _ => format!(
+                        "{}: {errors} error{} · {clear} clears",
+                        self.pane_caption(id),
+                        if errors == 1 { "" } else { "s" }
+                    ),
+                });
             }
         }
     }

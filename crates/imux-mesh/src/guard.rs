@@ -265,7 +265,9 @@ impl Guard {
             return Err("a request's id is 16 bytes".to_owned());
         }
         fresh(request.at_ms, now_ms)?;
-        if request.method.starts_with("mesh.") {
+        // The node's own methods (`mesh.*`, and `command.mesh`, its
+        // pane) are its person's, never a peer's.
+        if request.method.starts_with("mesh.") || request.method == "command.mesh" {
             return Err(format!(
                 "{}: a node does not act for another node",
                 request.method
@@ -392,9 +394,13 @@ impl std::fmt::Display for Allowance {
 }
 
 /// The parameters a narrowed operator may give `pane.open` and
-/// `pane.popup`: any other (`cwd`, `env`, `gate`, one added later) is
-/// refused, so a new way to change what runs is closed until allowed.
-const NARROWED_OPEN: &[&str] = &["command", "kind", "hold", "name", "split", "beside", "size"];
+/// `pane.popup`: any other (`cwd`, `env`, one added later) is refused, so
+/// a new way to change what runs is closed until allowed. `gate` only
+/// holds an allowed command until its gate opens (`imux-mesh run` always
+/// sends it), and opening it is typing into the peer's own pane.
+const NARROWED_OPEN: &[&str] = &[
+    "command", "kind", "hold", "name", "split", "beside", "size", "gate",
+];
 
 /// What a narrowed operator (`open`) may do with `method`: open a pane
 /// with a command line allowed, act on a pane it opened (as an
@@ -592,6 +598,14 @@ mod tests {
                 .unwrap_err()
                 .contains("another node")
         );
+        // Its pane is the node's own too.
+        let mut pane = request(6, NOW);
+        pane.method = "command.mesh".into();
+        assert!(
+            check(&mut guard, &operator, &pane, NOW)
+                .unwrap_err()
+                .contains("another node")
+        );
         let mut nonsense = request(5, NOW);
         nonsense.role = "root".into();
         assert!(check(&mut guard, &operator, &nonsense, NOW).is_err());
@@ -644,6 +658,16 @@ mod tests {
         )
         .unwrap();
         assert_eq!((open.role, open.typed), (Role::Operator, false));
+        // Held until its gate opens, as `imux-mesh run` asks.
+        assert!(
+            ask(
+                &mut guard,
+                &ci,
+                "pane.open",
+                json!({"command": ["make", "test"], "gate": true}),
+            )
+            .is_ok()
+        );
         // A line ending in `*` takes any arguments after its words.
         assert!(
             ask(
@@ -662,7 +686,6 @@ mod tests {
             json!({"command": ["make", "-f", "/tmp/x.mk"]}),
             // Only the parameters allowed: none that changes what runs.
             json!({"command": ["make", "test"], "cwd": "/tmp/x"}),
-            json!({"command": ["make", "test"], "gate": true}),
             json!({"command": ["sh", "-c", "make"]}),
             json!({"command": ["/tmp/x/make"]}),
             json!({"command": "make"}),

@@ -22,6 +22,9 @@ pub(crate) struct Found {
 /// The finder over the entries kept as it opened, the newest first.
 pub(crate) struct Finder {
     found: Vec<Found>,
+    /// Whether each entry is its text's newest of every kind: All lists
+    /// each text once, the other tabs once each in their own kind.
+    newest: Vec<bool>,
     tab: usize,
     last: Option<(String, Vec<usize>)>,
     now_ms: u64,
@@ -30,9 +33,15 @@ pub(crate) struct Finder {
 impl Finder {
     const TABS: [&str; 5] = ["All", "Commands", "Lines", "Pastes", "Snippets"];
 
-    pub(crate) const fn new(found: Vec<Found>, now_ms: u64) -> Self {
+    pub(crate) fn new(found: Vec<Found>, now_ms: u64) -> Self {
+        let mut seen = std::collections::HashSet::new();
+        let newest = found
+            .iter()
+            .map(|found| seen.insert(found.entry.text.clone()))
+            .collect();
         Self {
             found,
+            newest,
             tab: 0,
             last: None,
             now_ms,
@@ -46,7 +55,7 @@ impl Finder {
             2 => kind == Kind::Line,
             3 => kind == Kind::Paste,
             4 => kind == Kind::Snippet,
-            _ => true,
+            _ => self.newest[n],
         }
     }
 
@@ -228,6 +237,20 @@ mod tests {
         f.set_tab(1);
         let rows = f.rows("test");
         assert_eq!(rows[0].note, "command · 7s · 3 · ✗101");
+    }
+
+    #[test]
+    fn all_lists_each_text_once_and_each_tab_its_own_kind() {
+        let mut f = Finder::new(
+            vec![
+                entry(2, Kind::Command, "cargo build", Some(0)),
+                entry(1, Kind::Paste, "cargo build", None),
+            ],
+            10_000,
+        );
+        assert_eq!(f.rows("").len(), 1, "All: once");
+        f.set_tab(3);
+        assert_eq!(f.rows("").len(), 1, "Pastes: the paste");
     }
 
     #[test]

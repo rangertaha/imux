@@ -142,6 +142,17 @@ impl Menu {
     /// key into it; KEYS, every key by mode and task ([`keys`]); the
     /// host's own (SESSION); HELP. Opened on PANE.
     pub(crate) fn main<A: App>(manager: &Manager<A>) -> Self {
+        Self::opened_on(manager, "PANE")
+    }
+
+    /// The menu opened on WORKSPACES (`menu workspace`).
+    pub(crate) fn workspaces<A: App>(manager: &Manager<A>) -> Self {
+        Self::opened_on(manager, "WORKSPACES")
+    }
+
+    /// The menu, section `section` dropped down (the first when it has
+    /// none of that name: PANE with no pane focused).
+    fn opened_on<A: App>(manager: &Manager<A>, section: &str) -> Self {
         use crate::command::WorkspaceArg;
         let tree = manager.tree();
         let run = |label: &str, command: Command| {
@@ -208,10 +219,14 @@ impl Menu {
             String::new(),
             Does::Open(Self::help(manager)),
         ));
+        let at = items
+            .iter()
+            .position(|item| item.label == section)
+            .unwrap_or(0);
         Self {
             pane: focused,
             items,
-            open: vec![0, 0],
+            open: vec![at, 0],
             drawn: Vec::new(),
             finding: None,
             listed_found: None,
@@ -229,11 +244,21 @@ impl Menu {
         for name in keys::modes_in_order(manager.config()) {
             let word = crate::config::mode_word(name);
             let key = if name == crate::config::DEFAULT_MODE {
-                keys::keys_into(manager, crate::config::VISUAL_MODE, name)
-                    .split(", ")
-                    .next()
-                    .unwrap_or_default()
-                    .to_owned()
+                // The key back from the mode it is opened in (INPUT's
+                // `$mod+i`, not VISUAL's Escape, which INPUT types); from
+                // COMMAND itself, VISUAL's.
+                let from = if on == crate::config::DEFAULT_MODE {
+                    crate::config::VISUAL_MODE
+                } else {
+                    on
+                };
+                let back = keys::keys_into(manager, from, name);
+                let back = if back.is_empty() {
+                    keys::keys_into(manager, crate::config::VISUAL_MODE, name)
+                } else {
+                    back
+                };
+                back.split(", ").next().unwrap_or_default().to_owned()
             } else {
                 keys::keys_into(manager, crate::config::DEFAULT_MODE, name)
             };

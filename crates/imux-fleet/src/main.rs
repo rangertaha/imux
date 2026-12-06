@@ -354,8 +354,13 @@ impl Extension {
             "fleet.reload",
             "command.fleet",
         ];
+        // Reading the fleet a viewer may; acting on it needs an operator.
         self.session.send(&ToKernel::Provide {
             methods: methods.iter().map(|&method| method.to_owned()).collect(),
+            roles: ["fleet.nodes", "fleet.result"]
+                .into_iter()
+                .map(|method| (method.to_owned(), imux_kernel::Role::Viewer))
+                .collect(),
         })?;
         self.session.call(
             "command.register",
@@ -368,6 +373,17 @@ impl Extension {
                 }) => {
                     let result = self.call(&method, &params);
                     self.session.send(&ToKernel::Reply { id, result })?;
+                }
+                // A node's pane closed before its program ended (killed,
+                // closed by hand): that node ended, its code unknown, so
+                // the run still finishes.
+                Some(FromKernel::Event { topic, data }) if topic == "pane.closed" => {
+                    if let Some(pane) = data["pane"]
+                        .as_u64()
+                        .and_then(|pane| u32::try_from(pane).ok())
+                    {
+                        self.exited(pane, None);
+                    }
                 }
                 Some(FromKernel::Event { topic, data }) if topic == "pane.exited" => {
                     if let Some(pane) = data["pane"]
@@ -404,7 +420,7 @@ fn main() -> ExitCode {
             &imux_program(cli.imux.clone()),
             target.as_deref(),
             "fleet",
-            &["pane.exited"],
+            &["pane.exited", "pane.closed"],
         )?;
         let mut extension = Extension {
             session,
