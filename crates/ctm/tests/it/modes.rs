@@ -140,7 +140,7 @@ fn help_finds_across_its_tabs() {
     let mut m = manager();
     press(&mut m, "$mod+Return ?");
     let before = screen(&mut m, 100, 40);
-    assert!(before.contains("[This pane]"), "{before}");
+    assert!(before.contains("This pane | Tree"), "{before}");
     crate::support::type_in(&mut m, "fullscreen");
     let found = screen(&mut m, 100, 40);
     assert!(
@@ -211,7 +211,8 @@ fn a_chooser_searches_as_typed_and_runs_what_a_pick_comes_to() {
 #[test]
 fn a_chooser_of_several_ticks_with_tab() {
     let mut m = manager();
-    press(&mut m, "$mod+Return Ctrl+k Tab Down Tab");
+    // The rows run up from the prompt: Up is the next.
+    press(&mut m, "$mod+Return Ctrl+k Tab Up Tab");
     assert!(screen(&mut m, 80, 20).contains("[x] beta"));
     press(&mut m, "Return");
     assert_eq!(m.pane_label(focused(&m)).as_deref(), Some("alpha,beta"));

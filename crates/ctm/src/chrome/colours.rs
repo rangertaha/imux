@@ -115,7 +115,7 @@ impl Colours {
     pub(crate) fn key<A: App>(&mut self, chord: Chord, manager: &mut Manager<A>) -> Step {
         if let Some((input, why)) = &mut self.editing {
             match chord.key {
-                Key::Enter => match input.text.trim().parse::<Rgb>() {
+                Key::Enter => match input.text().trim().parse::<Rgb>() {
                     Ok(rgb) => {
                         if let Some(role) = Self::roles().get(self.on) {
                             self.changed.insert(*role, Some(rgb));
@@ -244,7 +244,7 @@ impl Colours {
                 let hint = why.as_deref().unwrap_or("#rrggbb · Enter sets · Esc");
                 cursor = Some(list::input(
                     &format!(" {}: ", role.name()),
-                    &input.text,
+                    input,
                     hint,
                     row,
                     theme,

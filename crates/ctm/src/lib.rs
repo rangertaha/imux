@@ -73,6 +73,7 @@ pub use ctm_core::config::{
 };
 pub use ctm_core::keymap::{Act, Bind, Border, Keymaps, ModeMap, Motion};
 pub use ctm_core::keys::{Chord, Key, KeyError, ModKey};
+pub use ctm_core::line::LineEdit;
 pub use ctm_core::model::{LevelStats, Model, Table};
 pub use ctm_core::note::{Note, Resized, What};
 pub use ctm_core::ops::{Dimension, LayoutArg};

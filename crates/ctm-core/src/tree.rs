@@ -851,7 +851,8 @@ impl Tree {
     /// node is then the pane itself, on every workspace. False when no
     /// such pane is in the tree. Another pane of its workspace shown
     /// fullscreen leaves fullscreen: the focus is never on a pane hidden
-    /// behind one.
+    /// behind one (a pane opened behind it, by what is not the person,
+    /// goes through [`Self::insert_pane`], which leaves it).
     pub fn set_focus(&mut self, pane: PaneId) -> bool {
         let floating = self.float(pane).map(|(n, _)| n);
         let leaf = self.leaf(pane);
@@ -1312,7 +1313,13 @@ impl Tree {
             .float_focus
             .filter(|pane| floats(*pane))
             .or_else(|| self.focused_tiled(n));
-        if ws.fullscreen.is_some_and(|pane| Some(pane) != focused) {
+        // The focus is where it can be seen: on the pane shown
+        // fullscreen, or on a pane floating over it.
+        let over = ws.float_focus.is_some_and(floats);
+        if ws
+            .fullscreen
+            .is_some_and(|pane| Some(pane) != focused && !over)
+        {
             return bad("the fullscreen pane does not have the focus");
         }
         let leaf = self.focused_leaf_under(ws.root);

@@ -25,6 +25,8 @@ use ratatui::style::{Modifier, Style};
 
 mod keys;
 
+use super::list::Row;
+use super::telescope::{self, Look, Order, Preview};
 use super::{Flow, Overlay};
 use crate::app::App;
 use crate::command::Command;
@@ -57,9 +59,9 @@ enum Does {
 
 /// The menu searched: what is typed, the items found (where each is,
 /// and the item), and the one on.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 struct Finding {
-    query: String,
+    query: super::Query,
     found: Vec<(String, Item)>,
     on: usize,
 }
@@ -124,8 +126,8 @@ pub(crate) struct Menu {
     drawn: Vec<(Rect, Vec<usize>)>,
     /// Searching it (`/`).
     finding: Option<Finding>,
-    /// Where each item found was drawn: what a click runs.
-    drawn_found: Vec<(Rect, usize)>,
+    /// Where the items found were drawn: what a click runs.
+    listed_found: Option<telescope::Listed>,
 }
 
 impl Menu {
@@ -211,7 +213,7 @@ impl Menu {
             open: vec![0, 0],
             drawn: Vec::new(),
             finding: None,
-            drawn_found: Vec::new(),
+            listed_found: None,
         }
     }
 
@@ -316,16 +318,12 @@ impl Menu {
 
     /// The items found for the query, the best first: by the label, where
     /// it is, its command and its key.
-    fn find(&mut self) {
+    fn find<A: App>(&mut self, manager: &Manager<A>) {
         let leaves = self.leaves();
         let Some(finding) = self.finding.as_mut() else {
             return;
         };
         finding.on = 0;
-        if finding.query.trim().is_empty() {
-            finding.found = leaves;
-            return;
-        }
         let searched: Vec<((String, Item), String)> = leaves
             .into_iter()
             .map(|(path, item)| {
@@ -338,10 +336,16 @@ impl Menu {
                 ((path, item), text)
             })
             .collect();
-        finding.found = super::fuzzy::filter(&finding.query, searched, |(_, text)| text.as_str())
-            .into_iter()
-            .map(|((found, _), _)| found)
-            .collect();
+        let boost = finding.query.boost(manager);
+        finding.found = super::fuzzy::filter_by(
+            finding.query.text(),
+            searched,
+            |(_, text)| text.as_str(),
+            |((_, item), _)| boost(&item.label),
+        )
+        .into_iter()
+        .map(|((found, _), _)| found)
+        .collect();
     }
 
     /// Runs `item`: its command, or its action on the pane.
@@ -360,9 +364,13 @@ impl Menu {
     }
 
     /// Starts searching it.
-    fn start_finding(&mut self) {
-        self.finding = Some(Finding::default());
-        self.find();
+    fn start_finding<A: App>(&mut self, manager: &Manager<A>) {
+        self.finding = Some(Finding {
+            query: super::Query::new("menu"),
+            found: Vec::new(),
+            on: 0,
+        });
+        self.find(manager);
     }
 
     /// A key while searching it.
@@ -375,142 +383,81 @@ impl Menu {
             Key::Esc => self.finding = None,
             Key::Enter => {
                 if let Some((_, item)) = finding.found.get(finding.on).cloned() {
+                    finding.query.picked(manager, &item.label);
                     return self.run(item, manager);
                 }
             }
             Key::Tab if chord.shift => finding.on = (finding.on + count - 1) % count,
-            Key::Down | Key::Tab => finding.on = (finding.on + 1) % count,
-            Key::Up => finding.on = (finding.on + count - 1) % count,
+            // The rows run up from the prompt: Up is the next.
+            Key::Up | Key::Tab if !chord.ctrl => finding.on = (finding.on + 1) % count,
+            Key::Down if !chord.ctrl => finding.on = (finding.on + count - 1) % count,
             Key::Char('n') if chord.ctrl => finding.on = (finding.on + 1) % count,
             Key::Char('p') if chord.ctrl => finding.on = (finding.on + count - 1) % count,
-            _ if chord.erases() => {
-                finding.query.pop();
-                self.find();
+            _ => {
+                if finding.query.key(chord, manager) {
+                    self.find(manager);
+                }
             }
-            Key::Char(c) if !chord.ctrl && !chord.alt && !chord.modifier => {
-                finding.query.push(c);
-                self.find();
-            }
-            Key::Space if !chord.ctrl && !chord.alt && !chord.modifier => {
-                finding.query.push(' ');
-                self.find();
-            }
-            _ => {}
         }
         Flow::Stay
     }
 
-    /// The items found, in a list below the bar from `x`; the query and
-    /// what the one on runs on the command line's row, where the cursor
-    /// goes.
+    /// The items found, as every finder shows them ([`telescope`]): the
+    /// one on's place, key and what it runs beside them.
     fn draw_finding(
         &mut self,
         screen: &Screen,
-        (x, below): (u16, bool),
         theme: &Theme,
         buf: &mut Buffer,
     ) -> Option<Position> {
-        self.drawn_found.clear();
+        self.listed_found = None;
         let finding = self.finding.as_ref()?;
-        let tiling = screen.tiling;
-        let wide = tiling.width.clamp(6, 64);
-        let x = x
-            .min((tiling.x + tiling.width).saturating_sub(wide))
-            .max(tiling.x);
-        let room = if below {
-            (tiling.y + tiling.height).saturating_sub(screen.bar.y + 1)
-        } else {
-            screen.bar.y.saturating_sub(tiling.y)
-        };
-        let shown = u16::try_from(finding.found.len().max(1))
-            .unwrap_or(u16::MAX)
-            .min(room);
-        let top = if below {
-            screen.bar.y + 1
-        } else {
-            screen.bar.y.saturating_sub(shown)
-        };
-        let area = Rect::new(x, top, wide, shown).intersection(buf.area);
-        if area.height == 0 {
-            return None;
-        }
-        crate::text::clear(buf, area);
-        let band = Self::band(theme);
-        buf.set_style(area, band);
-        if finding.found.is_empty() {
-            buf.set_stringn(
-                area.x + 1,
-                area.y,
-                "nothing found",
-                usize::from(wide - 1),
-                band,
-            );
-        }
-        let room = usize::from(area.height);
-        let first = finding.on.saturating_sub(room - 1);
-        let mut found = Vec::new();
-        for (at, (path, item)) in finding.found.iter().enumerate().skip(first).take(room) {
-            let y = area.y + cells(at - first);
-            let (label_style, dim_style, key_style) = if at == finding.on {
-                let on = Theme::chip(theme.focused).add_modifier(Modifier::BOLD);
-                (on, on, on)
-            } else {
-                (
-                    band.fg(theme.text),
-                    band.fg(theme.muted),
-                    band.fg(theme.focused),
-                )
-            };
-            buf.set_style(Rect::new(area.x, y, area.width, 1), label_style);
-            let total = usize::from(area.width);
-            let key = fit(&item.key, total / 3);
-            let key_x = area.x + area.width.saturating_sub(cells(width(&key) + 1));
-            let label = fit(&item.label, total.saturating_sub(width(&key) + 3));
-            buf.set_string(area.x + 1, y, &label, label_style);
-            // Where it is, after the label, as room allows.
-            let after = area.x + 1 + cells(width(&label) + 2);
-            let left = key_x.saturating_sub(after + 1);
-            if left > 3 && !path.is_empty() {
-                buf.set_string(after, y, fit(path, usize::from(left)), dim_style);
-            }
-            buf.set_string(key_x, y, &key, key_style);
-            found.push((Rect::new(area.x, y, area.width, 1), at));
-        }
-        self.drawn_found = found;
-        // The query, and what the one on runs, where the command line is.
-        let line = screen.line;
-        if line.is_empty() {
-            return None;
-        }
-        let teaching = finding
+        let rows: Vec<Row> = finding
+            .found
+            .iter()
+            .map(|(path, item)| {
+                let note = match (path.is_empty(), item.key.is_empty()) {
+                    (false, false) => format!("{path} · {}", item.key),
+                    (false, true) => path.clone(),
+                    (true, _) => item.key.clone(),
+                };
+                Row::new(item.label.clone(), note)
+            })
+            .collect();
+        let preview = finding
             .found
             .get(finding.on)
-            .map(|(_, item)| match &item.does {
-                Does::Run(command) => format!(":{command}"),
-                Does::Act(action) => action.clone(),
-                _ => String::new(),
-            })
-            .unwrap_or_default();
-        let head = format!(" / {}", finding.query);
-        let text = format!("{head}    {teaching}   ↑↓ Enter runs · Esc back");
-        buf.set_style(line, theme.dim());
-        for column in line.x..line.x + line.width {
-            buf[(column, line.y)].set_symbol(" ");
-        }
-        buf.set_string(
-            line.x,
-            line.y,
-            fit(&text, usize::from(line.width)),
-            theme.dim(),
-        );
-        buf.set_string(
-            line.x,
-            line.y,
-            fit(&head, usize::from(line.width)),
-            theme.plain(),
-        );
-        let cursor = line.x + cells(width(&head)).min(line.width.saturating_sub(1));
-        Some(Position::new(cursor, line.y))
+            .map_or(Preview::None, |(path, item)| {
+                let runs = match &item.does {
+                    Does::Run(command) => format!(":{command}"),
+                    Does::Act(action) => action.clone(),
+                    _ => String::new(),
+                };
+                let mut lines = vec![format!("  {}", item.label), String::new()];
+                for (name, value) in [("where", path), ("key", &item.key), ("runs", &runs)] {
+                    if !value.is_empty() {
+                        lines.push(format!("  {name:<6} {value}"));
+                    }
+                }
+                Preview::Lines("Menu item".to_owned(), lines)
+            });
+        let total = self.leaves().len();
+        let look = Look {
+            title: "Menu",
+            rows: &rows,
+            on: finding.on,
+            query: &finding.query,
+            hint: "every item at any depth",
+            total,
+            tabs: &[],
+            tab: 0,
+            preview,
+            order: Order::Up,
+            foot: None,
+        };
+        let (cursor, listed) = telescope::draw(&look, screen, theme, buf);
+        self.listed_found = listed;
+        Some(cursor)
     }
 
     /// The PANE drop-down for pane `pane` (the focused one): its
@@ -694,7 +641,7 @@ impl Menu {
                 Flow::Stay
             }
             Does::Find => {
-                self.start_finding();
+                self.start_finding(manager);
                 Flow::Stay
             }
             _ => self.run(item, manager),
@@ -861,7 +808,7 @@ impl<A: App> Overlay<A> for Menu {
             return self.finding_key(chord, manager);
         }
         if chord.key == Key::Char('/') && !chord.ctrl && !chord.alt {
-            self.start_finding();
+            self.start_finding(manager);
             return Flow::Stay;
         }
         let depth = self.open.len() - 1;
@@ -926,10 +873,9 @@ impl<A: App> Overlay<A> for Menu {
     fn click(&mut self, at: Position, manager: &mut Manager<A>) -> Flow {
         if let Some(finding) = &self.finding {
             let Some(item) = self
-                .drawn_found
-                .iter()
-                .find(|(area, _)| area.contains(at))
-                .and_then(|(_, at)| finding.found.get(*at))
+                .listed_found
+                .and_then(|listed| listed.row_at(at))
+                .and_then(|row| finding.found.get(row))
                 .map(|(_, item)| item.clone())
             else {
                 self.finding = None;
@@ -1003,7 +949,7 @@ impl<A: App> Overlay<A> for Menu {
             x += wide;
         }
         if self.finding.is_some() {
-            return self.draw_finding(screen, (start, !up), theme, buf);
+            return self.draw_finding(screen, theme, buf);
         }
         // The drop-downs, each below or beside the one before.
         let mut parent: Option<(Rect, usize)> = None;

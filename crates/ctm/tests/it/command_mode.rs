@@ -181,13 +181,21 @@ fn put_with_nothing_yanked_says_so() {
 }
 
 #[test]
-fn mod_h_and_mod_v_open_a_pane_beside_and_below() {
+fn mod_h_and_mod_v_say_where_the_next_pane_opens_and_open_none() {
     let mut m = plain_manager();
     assert!(m.command("open").is_ok());
     press(&mut m, "$mod+h");
-    assert_eq!(m.tree().panes().len(), 2, "beside");
+    assert_eq!(m.tree().panes().len(), 1, "no pane opened");
+    assert!(m.command("open").is_ok());
+    assert_eq!(crate::shape::now(m.tree()), "h[1 2*]", "the next beside");
     press(&mut m, "$mod+v");
-    assert_eq!(m.tree().panes().len(), 3, "below");
+    assert_eq!(m.tree().panes().len(), 2, "no pane opened");
+    assert!(m.command("open").is_ok());
+    assert_eq!(
+        crate::shape::now(m.tree()),
+        "h[1 v[2 3*]]",
+        "the next below"
+    );
     assert_eq!(m.mode(), DEFAULT_MODE, "still COMMAND");
 }
 

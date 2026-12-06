@@ -51,6 +51,7 @@ pub mod floating;
 pub mod hmm;
 pub mod keymap;
 pub mod keys;
+pub mod line;
 pub mod model;
 pub mod moves;
 pub mod note;

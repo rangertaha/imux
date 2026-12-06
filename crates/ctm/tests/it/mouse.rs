@@ -439,7 +439,7 @@ fn the_menu_is_searched_with_a_slash_and_enter_runs_the_one_found() {
     // Found at any depth, with where it is and what it runs.
     assert!(shown.contains("Split down"), "{shown}");
     assert!(shown.contains("PANE"), "where it is: {shown}");
-    assert!(shown.contains("/ split down"), "the query: {shown}");
+    assert!(shown.contains("> split down"), "the query: {shown}");
     assert!(shown.contains(":split v"), "what it runs: {shown}");
     // Another: Float, found by its command's words.
     for _ in 0.."split down".len() {
@@ -456,12 +456,12 @@ fn the_menu_is_searched_with_a_slash_and_enter_runs_the_one_found() {
     click(&mut m, 1, 0);
     crate::support::type_in(&mut m, "/zzzz");
     let shown = crate::support::screen(&mut m, 100, 30);
-    assert!(shown.contains("nothing found"), "{shown}");
+    assert!(shown.contains("nothing matches"), "{shown}");
     // A $mod key is not a letter of the search.
     press(&mut m, "$mod+x");
     let shown = crate::support::screen(&mut m, 100, 30);
     assert!(
-        shown.contains("/ zzzz ") && !shown.contains("/ zzzzx"),
+        shown.contains("> zzzz ") && !shown.contains("> zzzzx"),
         "{shown}"
     );
     press(&mut m, "Escape");

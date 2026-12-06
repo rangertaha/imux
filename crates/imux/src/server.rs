@@ -1103,7 +1103,12 @@ impl Session {
             match effect {
                 Effect::Exit => self.ending = Some("the session ended".to_owned()),
                 Effect::Copy(text) => self.copy(&text),
-                Effect::Host(line) => self.host(by, &line),
+                Effect::Host(line) => {
+                    // A person's key ran it: what it opens takes the focus.
+                    self.manager.set_person(by.is_some());
+                    self.host(by, &line);
+                    self.manager.set_person(false);
+                }
                 _ => {}
             }
         }
@@ -1890,13 +1895,9 @@ impl Session {
             cwd: cwd.map(PathBuf::from),
             ..Spawn::default()
         };
-        let id = self
-            .manager
-            .open_saved(term::NAME, &spawn.to_saved())
-            .ok_or_else(|| "the terminal did not open".to_owned())?;
-        self.manager.focus_pane(id);
-        self.command("floating toggle")?;
-        Ok(id)
+        self.manager
+            .open_saved_floating(term::NAME, &spawn.to_saved())
+            .ok_or_else(|| "the terminal did not open".to_owned())
     }
 
     /// Reads the config again: keys, theme and workspace names change.

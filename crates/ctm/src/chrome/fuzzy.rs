@@ -359,23 +359,46 @@ pub fn fuzzy(query: &str, text: &str) -> Option<Match> {
 /// The `items` that match `query` by the text `text` gives of each, the
 /// best first, of equal ones the shorter, then in the order they came.
 pub fn filter<T>(query: &str, items: Vec<T>, text: impl Fn(&T) -> &str) -> Vec<(T, Match)> {
+    filter_by(query, items, text, |_| 0.0)
+}
+
+/// [`filter`], each match's score raised by `boost` (how often it was
+/// picked, as frecency: [`boost_of`]): with nothing typed, the most
+/// picked first, the rest in their own order.
+pub fn filter_by<T>(
+    query: &str,
+    items: Vec<T>,
+    text: impl Fn(&T) -> &str,
+    boost: impl Fn(&T) -> f64,
+) -> Vec<(T, Match)> {
     let query = Query::new(query);
     let mut found: Vec<(T, Match, usize)> = items
         .into_iter()
         .filter_map(|item| {
             let shown = text(&item);
-            let matched = query.matches(shown)?;
+            let mut matched = query.matches(shown)?;
+            matched.score += boost(&item);
             let length = shown.chars().count();
             Some((item, matched, length))
         })
         .collect();
-    if !query.is_empty() {
+    if query.is_empty() {
+        // Stable: what was never picked keeps its order.
+        found.sort_by(|a, b| b.1.score.total_cmp(&a.1.score));
+    } else {
         found.sort_by(|a, b| b.1.score.total_cmp(&a.1.score).then(a.2.cmp(&b.2)));
     }
     found
         .into_iter()
         .map(|(item, matched, _)| (item, matched))
         .collect()
+}
+
+/// What a frecency `score` adds to a match's: a pick or two weigh less
+/// than a letter matched (a letter is 10), many picks about two.
+#[must_use]
+pub fn boost_of(score: f64) -> f64 {
+    8.0 * score.max(0.0).ln_1p()
 }
 
 #[cfg(test)]

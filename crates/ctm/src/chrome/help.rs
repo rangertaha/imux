@@ -9,14 +9,15 @@
 use ratatui::buffer::Buffer;
 use ratatui::layout::Position;
 
-use super::list::{self, Row};
-use super::{Flow, Input, Overlay, typing_nav};
+use super::list::Row;
+use super::telescope::{self, Listed, Look, Order, Preview};
+use super::{Flow, Overlay, Query};
 use crate::app::App;
 use crate::command::Command;
 use crate::config::{DEFAULT_MODE, Leader};
 use crate::keymap::Role;
 use crate::keys::{Chord, Key};
-use crate::layout::{self, Screen};
+use crate::layout::Screen;
 use crate::manager::Manager;
 use crate::theme::Theme;
 
@@ -183,8 +184,10 @@ pub(crate) struct Help {
     mode: String,
     /// The tab shown; none for All.
     tab: Option<HelpTab>,
-    query: Input,
+    query: Query,
     on: usize,
+    /// Where its rows were drawn: what a click picks.
+    listed: Option<Listed>,
     /// Every key and command, made the first time they are asked for:
     /// what help shows does not change while it is open.
     made: std::cell::OnceCell<Vec<HelpRow>>,
@@ -200,8 +203,9 @@ impl Help {
             } else {
                 HelpTab::Tree
             }),
-            query: Input::default(),
+            query: Query::new("help"),
             on: 0,
+            listed: None,
             made: std::cell::OnceCell::new(),
         }
     }
@@ -215,7 +219,7 @@ impl Help {
     /// what was typed.
     fn shown<A: App>(&self, manager: &Manager<A>) -> Vec<HelpRow> {
         let all = self.all(manager).to_vec();
-        let finding = !self.query.text.is_empty();
+        let finding = !self.query.text().is_empty();
         let in_tab: Vec<HelpRow> = all
             .into_iter()
             .filter(|row| finding || self.tab.is_none_or(|tab| row.tab == tab))
@@ -232,10 +236,16 @@ impl Help {
                 (row, text)
             })
             .collect();
-        super::fuzzy::filter(&self.query.text, searched, |(_, text)| text.as_str())
-            .into_iter()
-            .map(|((row, _), _)| row)
-            .collect()
+        let boost = self.query.boost(manager);
+        super::fuzzy::filter_by(
+            self.query.text(),
+            searched,
+            |(_, text)| text.as_str(),
+            |(row, _)| boost(&row.action),
+        )
+        .into_iter()
+        .map(|((row, _), _)| row)
+        .collect()
     }
 
     /// The tabs with something in them, in order: an empty one (a pane
@@ -271,8 +281,10 @@ impl<A: App> Overlay<A> for Help {
             Key::Enter => {
                 let shown = self.shown(manager);
                 let Some(row) = shown.get(self.on) else {
+                    self.query.remember(manager);
                     return Flow::Close;
                 };
+                self.query.picked(manager, &row.action);
                 if row.tab == HelpTab::Commands
                     && let Ok(command) = row.action.parse::<Command>()
                 {
@@ -284,12 +296,23 @@ impl<A: App> Overlay<A> for Help {
             _ => {}
         }
         let len = self.shown(manager).len();
-        if let Some(on) = typing_nav(chord).and_then(|nav| nav.moved(self.on, len, 20)) {
+        if let Some(on) =
+            telescope::nav(chord, Order::Down).and_then(|nav| nav.moved(self.on, len, 20))
+        {
             self.on = on;
-        } else if self.query.key(chord) {
+        } else if self.query.key(chord, manager) {
             self.on = 0;
         }
         Flow::Stay
+    }
+
+    /// A click on a row picks it, as Enter on it; one outside closes.
+    fn click(&mut self, at: Position, manager: &mut Manager<A>) -> Flow {
+        let Some(row) = self.listed.and_then(|listed| listed.row_at(at)) else {
+            return Flow::Close;
+        };
+        self.on = row;
+        self.key(Chord::plain(Key::Enter), manager)
     }
 
     fn draw(
@@ -299,48 +322,53 @@ impl<A: App> Overlay<A> for Help {
         theme: &Theme,
         buf: &mut Buffer,
     ) -> Option<Position> {
-        let rows: Vec<Row> = self
-            .shown(manager)
-            .into_iter()
-            .map(|row| Row::new(format!("{:<10} {}", row.keys, row.does), row.place))
+        let shown = self.shown(manager);
+        let rows: Vec<Row> = shown
+            .iter()
+            .map(|row| Row::new(format!("{:<10} {}", row.keys, row.does), row.place.clone()))
             .collect();
         self.on = self.on.min(rows.len().saturating_sub(1));
-        // A floating pane in the middle of the screen.
-        let area = layout::floating(screen.whole());
-        let tabs: Vec<String> = self
-            .present(manager)
-            .into_iter()
-            .map(|tab| (Some(tab), tab.title()))
-            .chain(std::iter::once((None, "All")))
-            .map(|(tab, title)| {
-                if tab == self.tab {
-                    format!("[{title}]")
-                } else {
-                    title.to_owned()
-                }
-            })
+        let present = self.present(manager);
+        let tab = present
+            .iter()
+            .position(|tab| Some(*tab) == self.tab)
+            .unwrap_or(present.len());
+        let tabs: Vec<String> = present
+            .iter()
+            .map(|tab| tab.title().to_owned())
+            .chain(std::iter::once("All".to_owned()))
             .collect();
-        let title = format!(
-            "Help · {} — {}",
-            crate::config::mode_word(&self.mode),
-            tabs.join(" ")
-        );
-        let inner = list::frame(&title, area, theme, buf);
-        let cursor = list::input(
-            "find: ",
-            &self.query.text,
-            "type to find · Tab tabs · Enter · Esc",
-            inner,
-            theme,
-            buf,
-        );
-        let below = ratatui::layout::Rect::new(
-            inner.x,
-            inner.y + 1,
-            inner.width,
-            inner.height.saturating_sub(1),
-        );
-        list::draw(&rows, Some(self.on), below, theme, buf);
+        let preview = shown.get(self.on).map_or(Preview::None, |row| {
+            let lines = vec![
+                format!("  {}", row.does),
+                String::new(),
+                format!("  keys    {}", row.keys),
+                format!("  action  {}", row.action),
+                format!("  where   {}", row.place),
+            ];
+            Preview::Lines(row.tab.title().to_owned(), lines)
+        });
+        let title = format!("Help · {}", crate::config::mode_word(&self.mode));
+        let total = self
+            .all(manager)
+            .iter()
+            .filter(|row| self.tab.is_none_or(|tab| row.tab == tab))
+            .count();
+        let look = Look {
+            title: &title,
+            rows: &rows,
+            on: self.on,
+            query: &self.query,
+            hint: "type to find in every tab · Tab tabs",
+            total,
+            tabs: &tabs,
+            tab,
+            preview,
+            order: Order::Down,
+            foot: None,
+        };
+        let (cursor, listed) = telescope::draw(&look, screen, theme, buf);
+        self.listed = listed;
         Some(cursor)
     }
 

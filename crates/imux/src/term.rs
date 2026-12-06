@@ -458,7 +458,7 @@ struct Copy {
     /// The last search.
     search: Option<LastSearch>,
     /// A search being typed: its text, and whether it goes up.
-    typing: Option<(String, bool)>,
+    typing: Option<(ctm::LineEdit, bool)>,
     /// The finder floated the pane to show a line: leaving copy mode
     /// puts it back in the tiling.
     float_back: bool,
@@ -865,7 +865,7 @@ impl Terminal {
         self.shared.dirty.store(true, Ordering::Relaxed);
         match chord.key {
             ctm::Key::Enter => {
-                let (text, backward) = (std::mem::take(text), *backward);
+                let (text, backward) = (text.text().to_owned(), *backward);
                 self.copy.typing = None;
                 if let Some(pattern) = Pattern::typed(&text) {
                     self.copy.search = Some(LastSearch::new(pattern, backward));
@@ -873,16 +873,10 @@ impl Terminal {
                 self.search_next(false, pane);
             }
             ctm::Key::Esc => self.copy.typing = None,
-            _ if chord.erases() => {
-                if text.pop().is_none() {
-                    self.copy.typing = None;
-                }
-            }
-            ctm::Key::Char('u') if chord.ctrl => text.clear(),
+            // Backspace with nothing typed gives up, as vim's does.
+            _ if chord.erases() && text.is_empty() => self.copy.typing = None,
             _ => {
-                if let Some(c) = chord.typed() {
-                    text.push(c);
-                }
+                text.key(*chord);
             }
         }
     }
@@ -932,7 +926,7 @@ impl Terminal {
         // The search being typed marks its matches as it is typed; else
         // the last one's, while they are on.
         let pattern = match &self.copy.typing {
-            Some((text, _)) => Pattern::typed(text),
+            Some((text, _)) => Pattern::typed(text.text()),
             None => self.copy.search.as_ref().and_then(LastSearch::marks),
         };
         if let Some(pattern) = &pattern {
@@ -967,15 +961,16 @@ impl Terminal {
             }
         }
         if let Some((text, backward)) = &self.copy.typing {
-            let prompt = format!("{}{text}", if *backward { '?' } else { '/' });
+            let (typed, at) = ctm::text::shown(text, usize::from(area.width).saturating_sub(1));
+            let prompt = format!("{}{typed}", if *backward { '?' } else { '/' });
             let y = area.bottom() - 1;
             let style = Style::default().add_modifier(Modifier::REVERSED);
             for c in 0..area.width {
                 buf[(area.x + c, y)].set_symbol(" ").set_style(style);
             }
             buf.set_stringn(area.x, y, &prompt, usize::from(area.width), style);
-            let width = u16::try_from(ctm::text::width(&prompt)).unwrap_or(last);
-            self.cursor = Some(Position::new(area.x + width.min(last), y));
+            let at = u16::try_from(at + 1).unwrap_or(last);
+            self.cursor = Some(Position::new(area.x + at.min(last), y));
         } else if let Ok(row) = u16::try_from(cursor.line - top)
             && row < area.height
         {
@@ -1934,7 +1929,7 @@ impl Component for Terminal {
         }
         match act.action.as_str() {
             "search" | "search-back" => {
-                self.copy.typing = Some((String::new(), act.action == "search-back"));
+                self.copy.typing = Some((ctm::LineEdit::default(), act.action == "search-back"));
                 self.shared.dirty.store(true, Ordering::Relaxed);
             }
             "next" => {
@@ -2172,7 +2167,7 @@ impl Component for Terminal {
             "search" => {
                 self.set_scrolling(true, pane);
                 if rest.is_empty() {
-                    self.copy.typing = Some((String::new(), true));
+                    self.copy.typing = Some((ctm::LineEdit::default(), true));
                 } else {
                     self.copy.search =
                         Pattern::typed(rest).map(|pattern| LastSearch::new(pattern, true));

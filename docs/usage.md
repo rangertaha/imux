@@ -139,10 +139,19 @@ elsewhere: [docs/keys.md](keys.md).
 | `Tab`, `Shift+Tab`      | focus predicted; workspace predicted        |
 | `Space`, `:`, `?`       | the leader; the command line; help          |
 
+A pane shown fullscreen is the one with the focus: what the focus is
+on is what is seen. Focus keys (`j k l ;`, `]`, `[`) are refused while
+it is; going to another pane on purpose (the finder, a click, a notice)
+ends fullscreen and shows that pane. A pane you open (`Return`, the
+launcher, the command line) ends it too and takes the focus; one an
+agent, a script, an extension or the mesh opens goes behind it and
+waits. A popup floats over the fullscreen pane with the focus, and
+closing it gives the focus back.
+
 | `$mod` keys, any mode  | does                                        |
 |------------------------|---------------------------------------------|
 | `$mod+i`, `$mod+Esc`    | back to COMMAND from INPUT                  |
-| `$mod+h`, `$mod+v`      | a new terminal beside (to the right), below  |
+| `$mod+h`, `$mod+v`      | the next pane opens beside, below (no pane opened) |
 | `$mod+\`, `:Ex`         | the explorer: the files under the pane's directory as a tree (as snacks.nvim's); `j`/`k`, `l` opens, `h` closes, `-` goes up, `/` filters; Enter on a file offers its name, its path (from here, from home), its URI, typed into the terminal |
 | `$mod+y`, `$mod+PageUp`  | the scrollback (VISUAL), below              |
 | `$mod+/`                | the scrollback, searching up                |
@@ -608,6 +617,39 @@ with `relativenumber`: the cursor's line by its number in the scrollback,
 every other by how far it is from it, for a count in copy mode (`12k`).
 `numbers on` in the config numbers every pane from the start.
 
+Every finder looks and moves alike, as Telescope's do: the launcher
+(`d`), help (`?`), the node map (`/`), the menu's search, and every
+component's chooser (find, the input history, notes). The results sit in
+one box and the prompt in another, titled by what is searched, with
+`shown / all` at its right. The tabs are under them, and the row on is
+previewed beside them when there is room. Ranked results run up from the
+prompt, the best by it, so Up goes to the next. A list in its own order
+(help's keys, the map's tree) runs down from a prompt on top. A click
+on a row picks it. What you pick in a finder ranks higher there next
+time (frecency, kept with the session): first with nothing typed, and
+ahead of an equal match. The preview shows the pane itself for a pane
+(the launcher's open panes, the map's rows), and what a row is and runs
+otherwise.
+
+Every line typed in (the command line, each finder's query, the help
+and menu searches, the explorer's filter, a label, the chat, copy mode's
+search) edits as readline's does, with a cursor:
+
+| key                              | does                                   |
+|----------------------------------|----------------------------------------|
+| Left, Right                      | a character back, on                   |
+| `Ctrl+Left`, `Ctrl+Right`, `Alt+b`, `Alt+f` | a word back, on             |
+| Home, End, `Ctrl+a`, `Ctrl+e`    | the start, the end                     |
+| Backspace (`Ctrl+h`), Delete     | erase the character before, after      |
+| `Ctrl+w`                         | erase back to the space before         |
+| `Alt+Backspace`, `Alt+d`         | erase the word before, after           |
+| `Ctrl+u`                         | erase back to the start                |
+| `Ctrl+Up`, `Ctrl+Down`           | a finder's queries before (those beginning with what is typed), kept with the session |
+
+Up and Down move a finder's list, as `Ctrl+n`/`Ctrl+p` and
+`Ctrl+j`/`Ctrl+k` do. In the launcher, Left at the start of the query
+and Right at its end turn the tab, as Tab does.
+
 ### A pane's own keys and commands
 
 A kind of pane can have keys and commands of its own, in the config by
@@ -630,7 +672,7 @@ with the same lines). The KEYS menu lists them under "This pane's own".
 `:` (COMMAND) types a command on the command line, as Neovim's
 does: Tab and Shift+Tab step through the completions, Up and
 Down recall the commands run before (those beginning with what is typed),
-`Ctrl+w` cuts a word, `Ctrl+u` the line, `Ctrl+c` or Esc cancels. Neovim's
+`Ctrl+c` or Esc cancels. Neovim's
 names work: `:q` closes the pane (the session ends with the last), `:qa`
 ends it all, `:sp` and `:vs` open a pane below and beside, `:bn` and `:bp`
 go to the next and previous pane, `:tabnew`, `:tabn`, `:tabp`, `:tabc`

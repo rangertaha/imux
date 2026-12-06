@@ -377,6 +377,22 @@ pub(crate) fn place(tree: &Tree, n: u16, area: Rect, mins: Mins<'_>) -> Placemen
             scoped: false,
             floating: false,
         });
+        // Over a pane shown fullscreen, the floating pane with the focus
+        // (a popup): the focus is always on what can be seen.
+        if let Some(float) = ws
+            .float_focus
+            .filter(|_| ws.fullscreen.is_some())
+            .and_then(|pane| ws.floating.iter().find(|float| float.pane == pane))
+            .filter(|float| Some(float.pane) != ws.fullscreen)
+        {
+            out.panes.push(Placed {
+                pane: float.pane,
+                area: float_area(float, area),
+                frame: Frame::Titled,
+                scoped: false,
+                floating: true,
+            });
+        }
         return out;
     }
     let scope = if n == tree.current() {

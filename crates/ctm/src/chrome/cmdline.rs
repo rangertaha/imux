@@ -30,9 +30,8 @@ pub(crate) struct CmdLine {
     /// Tab's completions, as they were when it was first pressed, and the
     /// one in the line: Tab and Shift+Tab step through them.
     wild: Option<(Vec<String>, usize)>,
-    /// Up and Down through the history: what was typed before, and how
-    /// far back.
-    recall: Option<(String, usize)>,
+    /// Up and Down through the history.
+    recall: ctm_core::line::Recall,
 }
 
 impl CmdLine {
@@ -56,7 +55,7 @@ impl CmdLine {
     /// its name that matched, and how likely it is to follow the last
     /// command.
     fn matches<A: App>(&self, manager: &Manager<A>) -> Vec<(Item, Vec<usize>, f64)> {
-        let query = self.text.text.trim();
+        let query = self.text.text().trim();
         let next = manager.model().commands.next();
         // By the command an entry runs, which is how the chain names it.
         let likely = |item: &Item| match &item.does {
@@ -139,33 +138,9 @@ impl CmdLine {
                 (list, at)
             }
         };
-        self.text.text.clone_from(&list[at]);
+        self.text.set(&list[at]);
         self.on = at;
         self.wild = Some((list, at));
-    }
-
-    /// Up (`back`) or Down: the history's line before or after, of those
-    /// beginning with what was typed (vim's).
-    fn recall(&mut self, back: bool, history: &[String]) {
-        let (prefix, depth) = self
-            .recall
-            .take()
-            .unwrap_or_else(|| (self.text.text.clone(), 0));
-        let matching: Vec<&String> = history
-            .iter()
-            .rev()
-            .filter(|line| line.starts_with(prefix.trim_end()))
-            .collect();
-        let depth = if back {
-            (depth + 1).min(matching.len())
-        } else {
-            depth.saturating_sub(1)
-        };
-        self.text.text = match depth {
-            0 => prefix.clone(),
-            n => matching[n - 1].clone(),
-        };
-        self.recall = Some((prefix, depth));
     }
 }
 
@@ -174,7 +149,7 @@ impl<A: App> Overlay<A> for CmdLine {
         let matches = self.matches(manager);
         let cancel = chord.key == Key::Esc
             || (chord.ctrl && chord.key == Key::Char('c'))
-            || (chord.erases() && self.text.text.is_empty());
+            || (chord.erases() && self.text.text().is_empty());
         if cancel {
             return Flow::Close;
         }
@@ -186,33 +161,15 @@ impl<A: App> Overlay<A> for CmdLine {
             }
             (Key::Up | Key::Down, false, _) => {
                 let history = manager.command_history().to_vec();
-                self.recall(chord.key == Key::Up, &history);
+                self.recall
+                    .step(&mut self.text, chord.key == Key::Up, &history);
                 self.wild = None;
-                return Flow::Stay;
-            }
-            (Key::Char('w'), true, _) => {
-                // The word before the end, and the spaces after it.
-                let kept = self.text.text.trim_end().len();
-                let start = self.text.text[..kept]
-                    .rfind(char::is_whitespace)
-                    .map_or(0, |at| at + 1);
-                self.text.text.truncate(start);
-                self.wild = None;
-                self.recall = None;
-                self.on = 0;
-                return Flow::Stay;
-            }
-            (Key::Char('h'), true, _) => {
-                self.text.text.pop();
-                self.wild = None;
-                self.recall = None;
-                self.on = 0;
                 return Flow::Stay;
             }
             _ => {}
         }
         if chord.key == Key::Enter {
-            let typed = self.text.text.trim().to_owned();
+            let typed = self.text.text().trim().to_owned();
             manager.remember_command(&typed);
             let typed = typed.as_str();
             // The focused pane's own commands first (`define`, its kind's
@@ -242,7 +199,7 @@ impl<A: App> Overlay<A> for CmdLine {
         } else if self.text.key(chord) {
             self.on = 0;
             self.wild = None;
-            self.recall = None;
+            self.recall.reset();
         }
         Flow::Stay
     }
@@ -293,13 +250,6 @@ impl<A: App> Overlay<A> for CmdLine {
         list::draw(&rows, Some(self.on), menu, theme, buf);
         crate::text::clear(buf, screen.line);
         buf.set_style(screen.line, theme.plain());
-        Some(list::input(
-            ":",
-            &self.text.text,
-            "",
-            screen.line,
-            theme,
-            buf,
-        ))
+        Some(list::input(":", &self.text, "", screen.line, theme, buf))
     }
 }

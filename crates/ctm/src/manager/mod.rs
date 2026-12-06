@@ -403,6 +403,17 @@ struct Undo {
     state: State,
 }
 
+/// Whose action the host carries out now.
+#[derive(Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) enum Acting {
+    /// An agent's, a script's, an extension's, the mesh's: a pane it
+    /// opens goes behind a fullscreen one.
+    #[default]
+    Other,
+    /// The person's own (a command a key of theirs ran).
+    Person,
+}
+
 /// The tile manager.
 pub struct Manager<A: App = NoApp> {
     config: Config,
@@ -518,6 +529,9 @@ pub struct Manager<A: App = NoApp> {
     /// How the event being taken came, when it is the person's: the
     /// commands it runs are their actions.
     pub(crate) via: Option<ctm_core::operator::Via>,
+    /// The host carries out the person's own action now (a command a key
+    /// of theirs ran): a pane it opens takes the focus, out of fullscreen.
+    acting: Acting,
     /// A tip to show once the event is done.
     tip: Option<String>,
     /// What the host was told the person would likely do next, and the
@@ -619,6 +633,7 @@ impl<A: App> Manager<A> {
             guide: crate::tour::Guide::Greeting,
             mode_since: std::time::Instant::now(),
             input_ended: None,
+            acting: Acting::Other,
             via: None,
             tip: None,
             speculation: operator::Speculation::default(),
@@ -3247,16 +3262,37 @@ impl<A: App> Manager<A> {
 
     /// The command line's history, the oldest first.
     pub(crate) fn command_history(&self) -> &[String] {
-        self.histories.get(":").map_or(&[], Vec::as_slice)
+        self.history(":")
     }
 
     /// `line`, run from the command line: last in its history.
     pub(crate) fn remember_command(&mut self, line: &str) {
+        self.remember(":", line);
+    }
+
+    /// The lines typed into `what` (`:` the command line, `find:help` a
+    /// finder's query, a pane kind its box), the oldest first: kept with
+    /// the session.
+    pub(crate) fn history(&self, what: &str) -> &[String] {
+        self.histories.get(what).map_or(&[], Vec::as_slice)
+    }
+
+    /// `name` picked in finder `what`: counted, as frecency.
+    pub(crate) fn picked(&mut self, what: &str, name: &str) {
+        self.model
+            .pick_use
+            .entry(what.to_owned())
+            .or_default()
+            .used(name, ctm_core::usage::now_ms());
+    }
+
+    /// `line`, typed into `what`: last in its history, once.
+    pub(crate) fn remember(&mut self, what: &str, line: &str) {
         let line = line.trim();
         if line.is_empty() {
             return;
         }
-        let past = self.histories.entry(":".to_owned()).or_default();
+        let past = self.histories.entry(what.to_owned()).or_default();
         past.retain(|old| old != line);
         past.push(line.to_owned());
         if past.len() > Self::HISTORY {
@@ -3279,12 +3315,7 @@ impl<A: App> Manager<A> {
             return;
         }
         let kind = self.pane_kind(id);
-        let past = self.histories.entry(kind).or_default();
-        past.retain(|old| old != line);
-        past.push(line.to_owned());
-        if past.len() > Self::HISTORY {
-            past.remove(0);
-        }
+        self.remember(&kind, line);
         let name = self.pane_name(id);
         let Some(pane) = self.panes.get_mut(&id) else {
             return;

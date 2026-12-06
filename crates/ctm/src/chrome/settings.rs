@@ -155,7 +155,7 @@ impl Settings {
         };
         match chord.key {
             Key::Enter => {
-                let text = input.text.clone();
+                let text = input.text().to_owned();
                 self.set_label(manager, &text);
                 self.editing = None;
             }
@@ -264,7 +264,7 @@ impl<A: App> Overlay<A> for Settings {
         list::line(&" ".repeat(usize::from(row.width)), row, theme.plain(), buf);
         Some(list::input(
             " label: ",
-            &input.text,
+            input,
             "a name, or nothing to take it away",
             row,
             theme,

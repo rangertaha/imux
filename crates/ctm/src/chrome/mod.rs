@@ -26,6 +26,7 @@ pub(crate) mod panebox;
 pub(crate) mod picker;
 pub(crate) mod settings;
 pub(crate) mod statusline;
+pub(crate) mod telescope;
 pub(crate) mod timer;
 pub(crate) mod whichkey;
 
@@ -128,39 +129,81 @@ pub(crate) trait Overlay<A: App> {
 }
 
 /// A line of text being typed: the picker's, the map's, the command
-/// line's, a label's.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub(crate) struct Input {
-    /// What was typed.
-    pub(crate) text: String,
+/// line's, a label's ([`ctm_core::line`]).
+pub(crate) use ctm_core::line::LineEdit as Input;
+
+/// A finder's query: the line typed, and what was typed into this finder
+/// before, Ctrl+Up and Ctrl+Down stepping through it (kept with the
+/// session, as the command line's history is). Read as its line.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct Query {
+    line: Input,
+    recall: ctm_core::line::Recall,
+    /// Whose history it is: `find:help`, `find:picker`.
+    what: String,
 }
 
-impl Input {
-    /// A line holding `text`.
-    pub(crate) fn of(text: &str) -> Self {
+impl Query {
+    /// An empty query for the finder `what` names.
+    pub(crate) fn new(what: &str) -> Self {
         Self {
-            text: text.to_owned(),
+            what: format!("find:{what}"),
+            ..Self::default()
         }
     }
 
-    /// Takes a key that edits the line: a character typed, Backspace, or
-    /// Ctrl+u to empty it. True when the line took it.
-    pub(crate) fn key(&mut self, chord: Chord) -> bool {
-        if let Some(c) = chord.typed() {
-            self.text.push(c);
-            return true;
+    /// Takes a key that edits the query, moves in it, or steps through
+    /// its history. True when the line changed or the cursor moved.
+    pub(crate) fn key<A: App>(&mut self, chord: Chord, manager: &Manager<A>) -> bool {
+        if let Some(back) = ctm_core::line::Recall::key_of(chord) {
+            let before = self.line.clone();
+            let history = manager.history(&self.what);
+            self.recall.step(&mut self.line, back, history);
+            return self.line != before;
         }
-        if chord.erases() {
-            self.text.pop();
-            return true;
+        let took = self.line.key(chord);
+        if took {
+            self.recall.reset();
         }
-        match (chord.key, chord.ctrl) {
-            (Key::Char('u'), true) => {
-                self.text.clear();
-                true
-            }
-            _ => false,
+        took
+    }
+
+    /// What is typed, kept last in this finder's history: a pick was made
+    /// with it.
+    pub(crate) fn remember<A: App>(&self, manager: &mut Manager<A>) {
+        manager.remember(&self.what, self.line.text());
+    }
+
+    /// `name` picked, with what is typed: both counted, the one ranked
+    /// higher next time ([`Self::boost`]), the other kept in the history.
+    pub(crate) fn picked<A: App>(&self, manager: &mut Manager<A>, name: &str) {
+        self.remember(manager);
+        manager.picked(&self.what, name);
+    }
+
+    /// How much a row called `name` is raised for being picked here
+    /// before ([`fuzzy::boost_of`]).
+    pub(crate) fn boost<'a, A: App>(&self, manager: &'a Manager<A>) -> impl Fn(&str) -> f64 + 'a {
+        let book = manager.model().pick_use.get(&self.what);
+        let now = ctm_core::usage::now_ms();
+        move |name| {
+            book.and_then(|book| book.0.get(name))
+                .map_or(0.0, |usage| fuzzy::boost_of(usage.score_at(now)))
         }
+    }
+
+    /// Empties it.
+    pub(crate) fn clear(&mut self) {
+        self.line.clear();
+        self.recall.reset();
+    }
+}
+
+impl std::ops::Deref for Query {
+    type Target = Input;
+
+    fn deref(&self) -> &Input {
+        &self.line
     }
 }
 
@@ -169,8 +212,8 @@ impl Input {
 /// Tab never moves a row: it is a tab's, or a completion's.
 pub(crate) fn step_of(chord: Chord) -> Option<isize> {
     match (chord.key, chord.ctrl) {
-        (Key::Down, _) | (Key::Char('n' | 'j'), true) => Some(1),
-        (Key::Up, _) | (Key::Char('p' | 'k'), true) => Some(-1),
+        (Key::Down, false) | (Key::Char('n' | 'j'), true) => Some(1),
+        (Key::Up, false) | (Key::Char('p' | 'k'), true) => Some(-1),
         _ => None,
     }
 }

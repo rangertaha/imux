@@ -103,7 +103,7 @@ MODES
 3. **`$mod` reaches COMMAND from any mode.** Any `$mod` key is COMMAND's
    key without `$mod`: `$mod+j` focuses left, `$mod+1` goes to
    workspace 1, from INPUT, VISUAL or RESIZE alike, as in i3. A `$mod`
-   key bound itself (`$mod+h`: a terminal beside) wins.
+   key bound itself (`$mod+h`: the next pane beside) wins.
 4. **VISUAL works on the tree as Neovim works on text.** Its motions move
    along the nodes; `y`, `d` and `p` copy, take out and put them on any
    workspace; below it, a pane's reading mode (a terminal's scrollback).
@@ -157,7 +157,7 @@ And `$mod` keys, the same from every mode:
 | keys | does | familiar from |
 |---|---|---|
 | `$mod+i` (or `$mod+Esc`) | back to COMMAND (from INPUT) | `i` in, `$mod+i` out |
-| `$mod+h`, `$mod+v` | a new terminal beside, below (`split h; open`) | i3's splits |
+| `$mod+h`, `$mod+v` | the next pane opens beside, below (`split h`, `split v`) | i3's splits |
 | `$mod+:` | the command line | Neovim `:`, tmux `prefix :` |
 | `$mod+y`, `$mod+PageUp`, `$mod+/` | the scrollback (VISUAL), searching up | tmux copy mode |
 | `$mod+-` | hide the pane from this view | sway's scratchpad |

@@ -39,11 +39,11 @@ fn hunt_picker_ctrl_u_empties_the_query() {
     let mut m = manager();
     press(&mut m, "$mod+Return $mod+d");
     type_in(&mut m, "zzz");
-    assert!(screen(&mut m, 80, 24).contains("Nothing matches"));
+    assert!(screen(&mut m, 80, 24).contains("nothing matches"));
     press(&mut m, "Ctrl+u");
     let shown = screen(&mut m, 80, 24);
     assert!(
-        !shown.contains("Nothing matches"),
+        !shown.contains("nothing matches"),
         "Ctrl+u empties the picker's line: {shown}"
     );
 }

@@ -50,7 +50,7 @@ impl PaneBox {
 
     /// The completions of what is typed (or what `Tab` started from).
     fn completions<A: App>(&self, manager: &Manager<A>) -> Vec<String> {
-        let line = self.from.as_deref().unwrap_or(&self.text.text);
+        let line = self.from.as_deref().unwrap_or(self.text.text());
         let mut found = manager.pane_complete(self.pane, line);
         found.truncate(Self::ROWS);
         found
@@ -63,7 +63,7 @@ impl PaneBox {
             return;
         }
         if self.from.is_none() {
-            self.from = Some(self.text.text.clone());
+            self.from = Some(self.text.text().to_owned());
             self.on = 0;
         }
         let at = self.on % found.len();
@@ -98,9 +98,9 @@ impl<A: App> Overlay<A> for PaneBox {
     fn key(&mut self, chord: Chord, manager: &mut Manager<A>) -> Flow {
         match chord.key {
             Key::Esc => return Flow::Close,
-            _ if chord.erases() && self.text.text.is_empty() => return Flow::Close,
+            _ if chord.erases() && self.text.text().is_empty() => return Flow::Close,
             Key::Enter => {
-                let line = self.text.text.trim().to_owned();
+                let line = self.text.text().trim().to_owned();
                 if !line.is_empty() {
                     manager.run_in_pane(self.pane, &line);
                 }
@@ -111,7 +111,7 @@ impl<A: App> Overlay<A> for PaneBox {
             Key::Down => self.recall(false, manager),
             Key::Char('r') if chord.ctrl => {
                 if let Some(value) = manager.pane_value(self.pane) {
-                    let text = format!("{}{value}", self.text.text);
+                    let text = format!("{}{value}", self.text.text());
                     self.text = Input::of(&text);
                 }
                 self.from = None;
@@ -163,6 +163,6 @@ impl<A: App> Overlay<A> for PaneBox {
         }
         crate::text::clear(buf, row);
         buf.set_style(row, theme.on_bar());
-        Some(list::input(":", &self.text.text, "", row, theme, buf))
+        Some(list::input(":", &self.text, "", row, theme, buf))
     }
 }

@@ -6,17 +6,16 @@
 //! showing changes to the first that has a match.
 
 use ratatui::buffer::Buffer;
-use ratatui::layout::{Position, Rect};
-use ratatui::text::{Line, Span};
+use ratatui::layout::Position;
 
-use super::list::{self, Row};
-use super::{Flow, Input, Overlay, fuzzy, typing_nav};
+use super::list::Row;
+use super::telescope::{self, Listed, Look, Order, Preview};
+use super::{Flow, Overlay, Query, fuzzy};
 use crate::app::App;
 use crate::command::{Command, PickerTab};
 use crate::keys::{Chord, Key};
-use crate::layout::{self, Screen};
+use crate::layout::Screen;
 use crate::manager::{ComponentGroup, Manager};
-use crate::text::cells;
 use crate::theme::Theme;
 use crate::tree::PaneId;
 
@@ -174,9 +173,13 @@ pub(crate) fn items<A: App>(manager: &Manager<A>) -> Vec<Item> {
 pub(crate) struct Picker {
     items: Vec<Item>,
     tabs: Vec<(PickerTab, String)>,
-    query: Input,
+    query: Query,
     tab: PickerTab,
     on: usize,
+    /// Where its rows were drawn: what a click picks.
+    listed: Option<Listed>,
+    /// The pane the row on goes to, by number: previewed as it draws.
+    pane_on: Option<u32>,
 }
 
 impl Picker {
@@ -196,13 +199,17 @@ impl Picker {
                 .unwrap_or(PickerTab::Commands),
             other => other.clone(),
         };
-        Self {
+        let mut picker = Self {
             items: items(manager),
             tabs,
-            query: Input::default(),
+            query: Query::new("picker"),
             tab,
             on: 0,
-        }
+            listed: None,
+            pane_on: None,
+        };
+        picker.pane_on = picker.pane_now(manager);
+        picker
     }
 
     /// Reads the entries and the tabs again: a host's components can
@@ -217,10 +224,14 @@ impl Picker {
     /// match, the tab showing (this one, or the first with a match when
     /// it has none), its entries with the characters matched, and how
     /// many entries each tab has.
-    fn view(&self) -> View {
-        let matches = fuzzy::filter(&self.query.text, self.items.iter().collect(), |item| {
-            &item.label
-        });
+    fn view<A: App>(&self, manager: &Manager<A>) -> View {
+        let boost = self.query.boost(manager);
+        let matches = fuzzy::filter_by(
+            self.query.text(),
+            self.items.iter().collect(),
+            |item| &item.label,
+            |item| boost(&item.label),
+        );
         let count = |tab: &PickerTab| matches.iter().filter(|(item, _)| item.tab == *tab).count();
         let live: Vec<PickerTab> = self
             .tabs
@@ -259,15 +270,35 @@ struct View {
     counts: Vec<(PickerTab, String, usize)>,
 }
 
-impl<A: App> Overlay<A> for Picker {
-    fn key(&mut self, chord: Chord, manager: &mut Manager<A>) -> Flow {
+impl Picker {
+    /// The pane the row on goes to, by number, as the rows are now.
+    fn pane_now<A: App>(&self, manager: &Manager<A>) -> Option<u32> {
+        let View { shown, .. } = self.view(manager);
+        match shown
+            .get(self.on.min(shown.len().saturating_sub(1)))?
+            .0
+            .does
+        {
+            Does::Focus(pane) => Some(pane.get()),
+            Does::Run(_) => None,
+        }
+    }
+
+    /// A key, before the pane on is worked out again.
+    fn take_key<A: App>(&mut self, chord: Chord, manager: &mut Manager<A>) -> Flow {
         self.refresh(manager);
         let View {
             live,
             showing,
             shown,
             ..
-        } = self.view();
+        } = self.view(manager);
+        // Left and Right move in the query; at its ends, with nowhere to
+        // go, they turn the tab, as Tab does.
+        let arrow = matches!(chord.key, Key::Left | Key::Right);
+        if arrow && self.query.key(chord, manager) {
+            return Flow::Stay;
+        }
         let turn = match (chord.key, chord.shift) {
             (Key::Right, _) | (Key::Tab, false) => Some(1),
             (Key::Left, _) | (Key::Tab, true) => Some(live.len().saturating_sub(1)),
@@ -285,19 +316,44 @@ impl<A: App> Overlay<A> for Picker {
         }
         if chord.key == Key::Enter {
             let chosen = shown.get(self.on.min(shown.len().saturating_sub(1)));
+            match chosen {
+                Some((item, _)) => self.query.picked(manager, &item.label),
+                None => self.query.remember(manager),
+            }
             return chosen.map_or(Flow::Close, |(item, _)| item.flow());
         }
         self.tab = showing;
         // The navigation typing leaves free; any other key, Ctrl+u among
         // them, is the query's.
-        if let Some(on) = typing_nav(chord)
+        if let Some(on) = telescope::nav(chord, Order::Up)
             .and_then(|nav| nav.moved(self.on, shown.len(), usize::from(Self::ROWS)))
         {
             self.on = on;
-        } else if self.query.key(chord) {
+        } else if self.query.key(chord, manager) {
             self.on = 0;
         }
         Flow::Stay
+    }
+}
+
+impl<A: App> Overlay<A> for Picker {
+    fn key(&mut self, chord: Chord, manager: &mut Manager<A>) -> Flow {
+        let flow = self.take_key(chord, manager);
+        self.pane_on = self.pane_now(manager);
+        flow
+    }
+
+    fn preview_pane(&mut self) -> Option<u32> {
+        self.pane_on
+    }
+
+    /// A click on a row picks it, as Enter on it; one outside closes.
+    fn click(&mut self, at: Position, manager: &mut Manager<A>) -> Flow {
+        let Some(row) = self.listed.and_then(|listed| listed.row_at(at)) else {
+            return Flow::Close;
+        };
+        self.on = row;
+        self.key(Chord::plain(Key::Enter), manager)
     }
 
     fn draw(
@@ -313,7 +369,8 @@ impl<A: App> Overlay<A> for Picker {
             shown,
             counts,
             ..
-        } = self.view();
+        } = self.view(manager);
+        let shown_items: Vec<Item> = shown.iter().map(|(item, _)| item.clone()).collect();
         let rows: Vec<Row> = shown
             .into_iter()
             .map(|(item, hits)| Row {
@@ -323,47 +380,53 @@ impl<A: App> Overlay<A> for Picker {
             })
             .collect();
         self.on = self.on.min(rows.len().saturating_sub(1));
-        let height = cells(rows.len().max(1)).min(Self::ROWS) + 4;
-        let inner = list::frame(
-            "Picker",
-            layout::overlay(screen.tiling, 76, height),
-            theme,
-            buf,
-        );
-        let tabs: Vec<Span<'_>> = counts
-            .into_iter()
-            .flat_map(|(tab, title, count)| {
-                let style = if tab == showing {
-                    Theme::chip(theme.focused)
-                } else {
-                    theme.dim()
+        let item_on = shown_items.get(self.on);
+        self.pane_on = self.pane_now(manager);
+        let preview = match (item_on, &manager.shot) {
+            (Some(item), Some(shot)) if self.pane_on.is_some() => {
+                Preview::Shot(item.label.clone(), shot)
+            }
+            (Some(item), _) => {
+                let does = match &item.does {
+                    Does::Run(command) => format!(":{command}"),
+                    Does::Focus(pane) => format!("go to pane {}", pane.get()),
                 };
-                [
-                    Span::styled(format!(" {title} {count} "), style),
-                    Span::raw(" "),
-                ]
-            })
+                let mut lines = vec![format!("  {}", item.label), String::new()];
+                if !item.note.is_empty() {
+                    lines.push(format!("  {}", item.note));
+                }
+                lines.push(format!("  runs  {does}"));
+                Preview::Lines(item.tab.word().to_owned(), lines)
+            }
+            (None, _) => Preview::None,
+        };
+        let tab = counts
+            .iter()
+            .position(|(tab, ..)| *tab == showing)
+            .unwrap_or_default();
+        let title = counts
+            .get(tab)
+            .map_or_else(|| "Picker".to_owned(), |(_, title, _)| title.clone());
+        let total = self.items.iter().filter(|item| item.tab == showing).count();
+        let tabs: Vec<String> = counts
+            .into_iter()
+            .map(|(_, title, count)| format!("{title} {count}"))
             .collect();
-        crate::text::put_line(buf, inner.x, inner.y, &Line::from(tabs), inner.width);
-        let cursor = list::input(
-            "> ",
-            &self.query.text,
-            "type to find in every tab · ← → or Tab switch tabs · ↑↓ · Enter · Esc",
-            Rect::new(inner.x, inner.y + 1, inner.width, 1),
-            theme,
-            buf,
-        );
-        let body = Rect::new(
-            inner.x,
-            inner.y + 2,
-            inner.width,
-            inner.height.saturating_sub(2),
-        );
-        if rows.is_empty() {
-            list::line(" Nothing matches", body, theme.dim(), buf);
-        } else {
-            list::draw(&rows, Some(self.on), body, theme, buf);
-        }
+        let look = Look {
+            title: &title,
+            rows: &rows,
+            on: self.on,
+            query: &self.query,
+            hint: "type to find in every tab · ← → or Tab switch tabs",
+            total,
+            tabs: &tabs,
+            tab,
+            preview,
+            order: Order::Up,
+            foot: None,
+        };
+        let (cursor, listed) = telescope::draw(&look, screen, theme, buf);
+        self.listed = listed;
         Some(cursor)
     }
 }

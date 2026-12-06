@@ -107,34 +107,20 @@ pub(crate) fn line(text: &str, area: Rect, style: Style, buf: &mut Buffer) {
 /// cursor is.
 pub(crate) fn input(
     prompt: &str,
-    text: &str,
+    typed: &super::Input,
     placeholder: &str,
     area: Rect,
     theme: &Theme,
     buf: &mut Buffer,
 ) -> ratatui::layout::Position {
-    let room = usize::from(area.width).saturating_sub(width(prompt) + 1);
+    let room = usize::from(area.width).saturating_sub(width(prompt));
     line(prompt, area, Theme::coloured(theme.focused), buf);
     let x = area.x + cells(width(prompt));
-    // The end of a long line is what is being typed: show that.
-    let shown: String = {
-        let chars: Vec<char> = text.chars().collect();
-        let mut from = chars.len();
-        let mut used = 0;
-        while from > 0 {
-            let wide = unicode_width::UnicodeWidthChar::width(chars[from - 1]).unwrap_or(0);
-            if used + wide > room {
-                break;
-            }
-            used += wide;
-            from -= 1;
-        }
-        chars[from..].iter().collect()
-    };
-    if text.is_empty() {
+    if typed.is_empty() {
         crate::text::put(buf, x, area.y, fit(placeholder, room), room, theme.dim());
-    } else {
-        crate::text::put(buf, x, area.y, &shown, room, theme.plain());
+        return ratatui::layout::Position::new(x, area.y);
     }
-    ratatui::layout::Position::new(x + cells(width(&shown)), area.y)
+    let (shown, at) = crate::text::shown(typed, room);
+    crate::text::put(buf, x, area.y, &shown, room, theme.plain());
+    ratatui::layout::Position::new(x + cells(at), area.y)
 }

@@ -382,6 +382,11 @@ pub struct Model {
     /// How much each command has been run, as frecency.
     #[serde(default, skip_serializing_if = "is_empty_book")]
     pub command_use: crate::usage::Book,
+    /// What was picked in each finder (`find:picker`, `find:help`), by
+    /// what it is called there, as frecency: what ranks it first next
+    /// time.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub pick_use: std::collections::BTreeMap<String, crate::usage::Book>,
     /// The person's own actions, keys, the mouse, the menu and the
     /// command line: their chain, a hidden Markov model, slips and waits.
     #[serde(default, skip_serializing_if = "crate::operator::Operator::is_empty")]

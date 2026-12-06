@@ -1,7 +1,7 @@
 //! Running a [`Command`]: the one place a command's name becomes what
 //! it does.
 
-use super::{Effect, Manager, Pane, Undo};
+use super::{Acting, Effect, Manager, Pane, Undo};
 use crate::app::App;
 use crate::chrome::cmdline::CmdLine;
 use crate::chrome::help::Help;
@@ -619,6 +619,26 @@ impl<A: App> Manager<A> {
         self.insert_or_refuse(id).then_some(id)
     }
 
+    /// Opens a new pane of component `name`, made from `saved`, floating
+    /// over the tiling with the focus (over a pane shown fullscreen too,
+    /// which stays): a popup. None when there is no such component.
+    pub fn open_saved_floating(&mut self, name: &str, saved: &serde_json::Value) -> Option<PaneId> {
+        let id = self.add_pane_from(name, Some(saved))?;
+        self.tree.add_float(id, crate::tree::Tree::FLOAT_DEFAULT);
+        Some(id)
+    }
+
+    /// Whether what runs now is the person's own action (a command a key
+    /// of theirs ran, carried out by the host): a pane it opens takes the
+    /// focus, out of fullscreen. Set around it, cleared after.
+    pub fn set_person(&mut self, person: bool) {
+        self.acting = if person {
+            Acting::Person
+        } else {
+            Acting::Other
+        };
+    }
+
     /// A move with a selection in the focused pane: the selection opens in
     /// a pane of its own toward `toward`, and takes the focus. Whether
     /// there was one.
@@ -661,6 +681,12 @@ impl<A: App> Manager<A> {
                 self.tree.insert_pane_beside(lock, id);
             }
             None => self.tree.insert_pane(id),
+        }
+        // The person's own: it takes the focus, out of fullscreen. Any
+        // other (a script's, an agent's) stays behind a pane shown
+        // fullscreen, the focus left where the person is.
+        if self.via.is_some() || self.acting == Acting::Person {
+            self.tree.set_focus(id);
         }
         if self.fits() {
             return true;

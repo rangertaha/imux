@@ -30,7 +30,7 @@ fn a_session_starts_with_the_picker_and_nothing_open() {
     assert_eq!(m.chip(), "PROMPT");
     let shown = screen(&mut m, 80, 24);
     assert!(
-        shown.contains("Picker") && shown.contains("Launch 2") && !shown.contains("Start"),
+        shown.contains("Results") && shown.contains("Launch 2") && !shown.contains("Start"),
         "no session offered, no Start tab: {shown}"
     );
     assert_eq!(m.model().steps, 0, "opening it is not a step");
@@ -94,7 +94,7 @@ fn the_picker_matches_names_only() {
     type_in(&mut m, "workspace 1");
     let shown = screen(&mut m, 80, 24);
     assert!(
-        shown.contains("Nothing matches"),
+        shown.contains("nothing matches"),
         "the pane's note says workspace 1, but a note is not a name: {shown}"
     );
 }
@@ -258,7 +258,7 @@ fn help_lists_the_keys_of_the_config_the_leader_and_the_component() {
     press(&mut m, "$mod+Return ?");
     let shown = screen(&mut m, 120, 40);
     assert!(
-        shown.contains("[This pane]") && shown.contains("go to that row"),
+        shown.contains("This pane | Tree") && shown.contains("go to that row"),
         "help opens on the pane's keys: {shown}"
     );
     // One tab on: This pane, Tree (Motions and Marks, with nothing in
@@ -278,7 +278,7 @@ fn help_lists_the_keys_of_the_config_the_leader_and_the_component() {
     let Some(left) = shown
         .lines()
         .nth(top)
-        .and_then(|line| line.chars().position(|c| c == '┌'))
+        .and_then(|line| line.chars().position(|c| c == '╭'))
     else {
         panic!("{shown}");
     };
@@ -338,7 +338,8 @@ fn the_map_lists_every_workspace_s_tree() {
     assert_eq!(whats[0], "split horizontal · 2");
     assert_eq!(whats[6], "pane · table · floating");
     press(&mut m, "$mod+g");
-    let shown = screen(&mut m, 90, 30);
+    // Wide enough for the notes beside the preview.
+    let shown = screen(&mut m, 160, 30);
     assert!(
         shown.contains("Map · every workspace") && shown.contains("└ Table 3"),
         "{shown}"
@@ -412,7 +413,7 @@ fn typing_in_the_map_finds_a_node_on_any_workspace_and_focuses_it() {
         (m.tree().current(), now(m.tree())),
         (1, "h[1 v[2 3*]]".to_owned())
     );
-    let shown = screen(&mut m, 90, 30);
+    let shown = screen(&mut m, 160, 30);
     assert!(
         shown.contains("pane · table · workspace 1"),
         "a match says where it is: {shown}"
@@ -424,7 +425,7 @@ fn typing_in_the_map_finds_a_node_on_any_workspace_and_focuses_it() {
         "with nothing typed the first row is selected"
     );
     type_in(&mut m, "zzz");
-    assert!(screen(&mut m, 90, 30).contains("Nothing matches"));
+    assert!(screen(&mut m, 90, 30).contains("nothing matches"));
     assert_eq!(
         now(m.tree()),
         "^h[1 v[2 3*]]",
@@ -611,4 +612,26 @@ fn esc_in_command_goes_up_a_level_and_shift_a_comes_back_down() {
     // In INPUT, Esc is the pane's: not up.
     press(&mut m, "i Escape");
     assert!(m.tree().scoped_container().is_none());
+}
+
+#[test]
+fn what_was_picked_in_a_finder_comes_first_next_time() {
+    let mut m = manager();
+    press(&mut m, "$mod+d");
+    assert!(
+        screen(&mut m, 80, 24).contains(">Table"),
+        "Table first at the start"
+    );
+    type_in(&mut m, "chart");
+    press(&mut m, "Return");
+    assert!(!m.overlay_open());
+    press(&mut m, "$mod+d");
+    let shown = screen(&mut m, 80, 24);
+    assert!(shown.contains(">Chart"), "picked, so first: {shown}");
+    // What was typed comes back with Ctrl+Up.
+    press(&mut m, "Ctrl+Up");
+    assert!(
+        screen(&mut m, 80, 24).contains("> chart"),
+        "the query recalled"
+    );
 }

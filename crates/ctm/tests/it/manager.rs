@@ -751,3 +751,56 @@ fn a_timer_takes_the_whole_screen_and_every_key_then_runs_its_line() {
     let shown = crate::support::screen(&mut m, 80, 24);
     assert!(shown.contains("deep work"), "the config's text: {shown}");
 }
+
+/// The pane shown fullscreen on the workspace showing.
+fn fullscreen(m: &ctm::Manager) -> Option<PaneId> {
+    m.tree().current_workspace().and_then(|ws| ws.fullscreen)
+}
+
+#[test]
+fn a_pane_the_person_opens_ends_fullscreen_and_takes_the_focus() {
+    let mut m = manager();
+    m.start();
+    press(&mut m, "Return Return f");
+    assert_eq!(fullscreen(&m), Some(focused(&m)));
+    press(&mut m, "Return");
+    assert_eq!(fullscreen(&m), None, "the layout shown again");
+    assert_eq!(focused(&m).get(), 3, "the new pane focused");
+    // A command a key of theirs ran, carried out by the host: the same.
+    press(&mut m, "f");
+    m.set_person(true);
+    m.open(None);
+    m.set_person(false);
+    assert_eq!((fullscreen(&m), focused(&m).get()), (None, 4));
+}
+
+#[test]
+fn a_pane_anything_else_opens_goes_behind_a_fullscreen_one() {
+    let mut m = manager();
+    m.start();
+    press(&mut m, "Return Return f");
+    let shown = focused(&m);
+    // A script's, an agent's: no key of the person's ran it.
+    m.open(None);
+    assert_eq!(fullscreen(&m), Some(shown), "still fullscreen");
+    assert_eq!(focused(&m), shown, "the focus where the person is");
+    assert_eq!(m.tree().check(), Ok(()));
+}
+
+#[test]
+fn a_popup_floats_over_a_fullscreen_pane_and_gives_the_focus_back() {
+    let mut m = manager();
+    m.start();
+    press(&mut m, "Return Return f");
+    let shown = focused(&m);
+    let popup = m.open_saved_floating("table", &serde_json::Value::Null);
+    let popup = popup.unwrap_or_else(|| panic!("a popup"));
+    assert_eq!(fullscreen(&m), Some(shown), "fullscreen stays");
+    assert_eq!(focused(&m), popup, "the popup has the focus");
+    assert_eq!(m.tree().check(), Ok(()));
+    let area = ratatui::layout::Rect::new(0, 0, 80, 24);
+    let drawn: Vec<PaneId> = m.shown(area).into_iter().map(|(pane, _)| pane).collect();
+    assert_eq!(drawn, [shown, popup], "drawn over it");
+    press(&mut m, "Shift+q");
+    assert_eq!((fullscreen(&m), focused(&m)), (Some(shown), shown));
+}

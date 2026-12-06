@@ -24,7 +24,7 @@ use ratatui::style::Modifier;
 use ratatui::text::Span;
 use ratatui::widgets::{Block, BorderType, Widget as _};
 
-use super::{Flow, Input, Overlay, fuzzy};
+use super::{Flow, Overlay, Query, fuzzy};
 use crate::app::App;
 use crate::keys::{Chord, Key};
 use crate::layout::{self, Screen};
@@ -77,7 +77,7 @@ pub(crate) struct Explorer {
     /// The pane a path goes into.
     target: Option<PaneId>,
     open: HashSet<PathBuf>,
-    query: Input,
+    query: Query,
     /// Typing the filter, rather than moving in the list.
     filtering: bool,
     on: usize,
@@ -103,7 +103,7 @@ impl Explorer {
             root,
             cwd,
             target,
-            query: Input::default(),
+            query: Query::new("explorer"),
             filtering: false,
             on: 0,
             rows: Vec::new(),
@@ -163,7 +163,7 @@ impl Explorer {
 
     /// The rows again: the tree as it is open, or what the filter finds.
     fn refresh(&mut self) {
-        let query = self.query.text.trim().to_owned();
+        let query = self.query.text().trim().to_owned();
         self.searched = 0;
         self.rows = if query.is_empty() {
             let mut rows = vec![Node {
@@ -355,13 +355,13 @@ impl Explorer {
         };
         crate::text::put(buf, list.x, y, &number, 4, number_style);
         let mut guides = String::new();
-        if self.query.text.trim().is_empty() && node.depth > 0 {
+        if self.query.text().trim().is_empty() && node.depth > 0 {
             for was_last in &node.above {
                 guides.push_str(if *was_last { "  " } else { "│ " });
             }
             guides.push_str(if node.last { "└─" } else { "├─" });
         }
-        let name = if self.query.text.trim().is_empty() {
+        let name = if self.query.text().trim().is_empty() {
             if node.depth == 0 {
                 // The folder's own name, as snacks shows it.
                 node.path.file_name().map_or_else(
@@ -477,17 +477,23 @@ fn framed(title: &str, area: Rect, theme: &Theme, buf: &mut Buffer) -> Rect {
 }
 
 impl<A: App> Overlay<A> for Explorer {
-    fn key(&mut self, chord: Chord, _: &mut Manager<A>) -> Flow {
+    fn key(&mut self, chord: Chord, manager: &mut Manager<A>) -> Flow {
         if self.choosing.is_some() {
             return self.choose_key(chord);
         }
         if self.filtering {
             match chord.key {
-                Key::Enter | Key::Esc => self.filtering = false,
-                Key::Down => self.on = (self.on + 1).min(self.rows.len().saturating_sub(1)),
-                Key::Up => self.on = self.on.saturating_sub(1),
+                Key::Enter => {
+                    self.query.remember(manager);
+                    self.filtering = false;
+                }
+                Key::Esc => self.filtering = false,
+                Key::Down if !chord.ctrl => {
+                    self.on = (self.on + 1).min(self.rows.len().saturating_sub(1));
+                }
+                Key::Up if !chord.ctrl => self.on = self.on.saturating_sub(1),
                 _ => {
-                    if self.query.key(chord) {
+                    if self.query.key(chord, manager) {
                         self.on = 0;
                         self.refresh();
                     }
@@ -498,11 +504,11 @@ impl<A: App> Overlay<A> for Explorer {
         let last = self.rows.len().saturating_sub(1);
         match (chord.key, chord.ctrl) {
             (Key::Esc | Key::Char('q'), _) => {
-                if self.query.text.is_empty() {
+                if self.query.is_empty() {
                     return Flow::Close;
                 }
                 // A filter first: Esc goes back to the tree.
-                self.query = Input::default();
+                self.query.clear();
                 self.refresh();
             }
             (Key::Char('j') | Key::Down, false) => self.on = (self.on + 1).min(last),
@@ -575,7 +581,7 @@ impl<A: App> Overlay<A> for Explorer {
             self.searched
         };
         let count = format!("{}/{of}", self.rows.len());
-        let prompt = format!("> {}", self.query.text);
+        let prompt = format!("> {}", self.query.text());
         crate::text::put(
             buf,
             inner.x,
@@ -620,8 +626,8 @@ impl<A: App> Overlay<A> for Explorer {
         }
         self.draw_choosing(area, theme, buf);
         if self.filtering {
-            let at =
-                inner.x + cells(crate::text::width(&prompt)).min(inner.width.saturating_sub(1));
+            let typed = crate::text::width("> ") + crate::text::width(self.query.split().0);
+            let at = inner.x + cells(typed).min(inner.width.saturating_sub(1));
             return Some(Position::new(at, inner.y));
         }
         None

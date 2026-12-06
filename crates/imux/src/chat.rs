@@ -546,10 +546,17 @@ fn colour_of(name: &str) -> Color {
 /// The chat's pane: the messages, the line typed under them.
 pub(crate) struct ChatPane {
     shell: Arc<Shell>,
-    line: String,
+    line: ctm::LineEdit,
     /// Lines scrolled back from the newest.
     back: usize,
     drawn: u64,
+    /// Where the cursor is in the line typed, as last drawn.
+    cursor: Option<ratatui::layout::Position>,
+}
+
+impl ChatPane {
+    /// The longest a message is typed.
+    const LONGEST: usize = 4000;
 }
 
 impl ChatPane {
@@ -557,9 +564,10 @@ impl ChatPane {
         shell.chat().activate(crate::term::now_ms());
         Self {
             shell: Arc::clone(shell),
-            line: String::new(),
+            line: ctm::LineEdit::default(),
             back: 0,
             drawn: u64::MAX,
+            cursor: None,
         }
     }
 
@@ -673,14 +681,11 @@ impl Component for ChatPane {
             }
         }
         let y = area.y + area.height - 1;
-        let prompt = format!("› {}", self.line);
-        let shown: String = {
-            let count = prompt.chars().count();
-            prompt
-                .chars()
-                .skip(count.saturating_sub(width.saturating_sub(1)))
-                .collect()
-        };
+        let (typed, at) = ctm::text::shown(&self.line, width.saturating_sub(2));
+        let shown = format!("› {typed}");
+        self.cursor = u16::try_from(at + 2)
+            .ok()
+            .map(|at| ratatui::layout::Position::new(area.x + at.min(area.width - 1), y));
         buf.set_stringn(
             area.x,
             y,
@@ -694,6 +699,10 @@ impl Component for ChatPane {
         self.shell.chat().changed() != self.drawn
     }
 
+    fn cursor(&self) -> Option<ratatui::layout::Position> {
+        self.cursor
+    }
+
     fn raw_keys(&self) -> bool {
         true
     }
@@ -704,7 +713,8 @@ impl Component for ChatPane {
         }
         match chord.key {
             Key::Enter => {
-                let line = std::mem::take(&mut self.line);
+                let line = self.line.text().to_owned();
+                self.line.clear();
                 if !line.trim().is_empty() {
                     self.back = 0;
                     let said = self.shell.chat().typed(&line, crate::term::now_ms());
@@ -716,31 +726,21 @@ impl Component for ChatPane {
                     self.shell.waker.wake();
                 }
             }
-            _ if chord.erases() => {
-                self.line.pop();
-            }
-            Key::Char('u') if chord.ctrl => self.line.clear(),
             Key::PageUp => self.back += 10,
             Key::PageDown => self.back = self.back.saturating_sub(10),
-            Key::Space => self.line.push(' '),
-            Key::Char(c) if !chord.ctrl && !chord.alt => {
-                let c = if chord.shift {
-                    c.to_ascii_uppercase()
-                } else {
-                    c
-                };
-                if self.line.chars().count() < 4000 {
-                    self.line.push(c);
+            _ if chord.typed().is_some() && self.line.text().len() >= Self::LONGEST => {}
+            _ => {
+                if !self.line.key(chord) && chord.typed().is_none() && !chord.erases() {
+                    return Outcome::Ignored;
                 }
             }
-            _ => return Outcome::Ignored,
         }
         self.drawn = u64::MAX;
         Outcome::Handled
     }
 
     fn paste(&mut self, text: &str) {
-        self.line.push_str(&text.replace(['\n', '\r'], " "));
+        self.line.insert(&text.replace(['\n', '\r'], " "));
         self.drawn = u64::MAX;
     }
 }

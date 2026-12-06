@@ -49,6 +49,34 @@ pub fn clear(buf: &mut Buffer, area: Rect) {
     Clear.render(area.intersection(buf.area), buf);
 }
 
+/// What of a line being typed fits in `room` cells, and the cell its
+/// cursor is on: shown from where the cursor, near the right end, still
+/// shows, as what is around it is what is being typed.
+#[must_use]
+pub fn shown(line: &ctm_core::line::LineEdit, room: usize) -> (String, usize) {
+    let cell = |c: &char| unicode_width::UnicodeWidthChar::width(*c).unwrap_or(0);
+    let (before, after) = line.split();
+    let mut shown: Vec<char> = before.chars().collect();
+    // The cursor's cell needs room too, at the end.
+    let mut used: usize = shown.iter().map(cell).sum();
+    let fits = room.saturating_sub(1);
+    let mut from = 0;
+    while used > fits && from < shown.len() {
+        used -= cell(&shown[from]);
+        from += 1;
+    }
+    shown.drain(..from);
+    let cursor = used;
+    for c in after.chars() {
+        if used + cell(&c) > room {
+            break;
+        }
+        used += cell(&c);
+        shown.push(c);
+    }
+    (shown.into_iter().collect(), cursor)
+}
+
 /// How many cells `text` takes.
 #[must_use]
 pub fn width(text: &str) -> usize {
@@ -163,6 +191,27 @@ pub(crate) fn cells(count: usize) -> u16 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_long_line_is_shown_around_the_cursor() {
+        let key = |line: &mut ctm_core::line::LineEdit, k: &str| {
+            line.key(k.parse().unwrap_or_else(|_| unreachable!()));
+        };
+        let mut line = ctm_core::line::LineEdit::of("abcdefgh");
+        assert_eq!(
+            shown(&line, 4),
+            ("fgh".to_owned(), 3),
+            "the end, the cursor after"
+        );
+        key(&mut line, "Home");
+        assert_eq!(shown(&line, 4), ("abcd".to_owned(), 0));
+        for _ in 0..5 {
+            key(&mut line, "Right");
+        }
+        assert_eq!(shown(&line, 4), ("cdef".to_owned(), 3));
+        let wide = ctm_core::line::LineEdit::of("日本語");
+        assert_eq!(shown(&wide, 5), ("本語".to_owned(), 4), "two cells each");
+    }
 
     proptest::proptest! {
         /// The byte scan finds a control character exactly when decoding

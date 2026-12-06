@@ -13,28 +13,26 @@ use ratatui::buffer::Buffer;
 use ratatui::layout::{Position, Rect};
 
 use super::list::{self, Row};
-use super::{Flow, Input, Overlay, typing_nav};
+use super::telescope::{self, Listed, Look, Order, Preview};
+use super::{Flow, Overlay, Query};
 
 use crate::app::App;
 use crate::component::{Choice, ChooserSource, Outcome};
 use crate::keys::{Chord, Key};
-use crate::layout::{self, Screen};
+use crate::layout::Screen;
 use crate::manager::Manager;
 use crate::theme::Theme;
 
 /// The chooser over a source.
 pub(crate) struct Chooser<A: App> {
     source: Box<dyn ChooserSource<A>>,
-    query: Input,
+    query: Query,
     on: usize,
     /// The ids ticked, where the source picks several.
     ticked: Vec<String>,
-    /// Where its rows were drawn and the first of them shown: what a
-    /// click picks.
-    listed: Option<(Rect, usize)>,
-    /// Whether they were drawn from the bottom up (search.nvim's, the best
-    /// by the prompt), or down from the top (a dropdown's).
-    bottom_up: bool,
+    /// Where its rows were drawn, up from the prompt or down a
+    /// dropdown: what a click picks, and which way a key moves.
+    listed: Option<Listed>,
     /// The source's tab searched, of its tabs.
     tab: usize,
 }
@@ -51,43 +49,14 @@ impl<A: App> Chooser<A> {
             .filter(|choice| choice.ticked)
             .map(|choice| choice.id)
             .collect();
+        let query = Query::new(&format!("choose:{}", source.title()));
         Self {
             source,
-            query: Input::default(),
+            query,
             on: 0,
             ticked,
             listed: None,
-            bottom_up: false,
             tab: 0,
-        }
-    }
-
-    /// Draws `rows` in `inner` from the bottom up, the best by the prompt,
-    /// the one on marked `>`.
-    fn draw_results(&mut self, rows: &[Row], inner: Rect, theme: &Theme, buf: &mut Buffer) {
-        if rows.is_empty() {
-            list::line(" nothing matches", inner, theme.dim(), buf);
-            self.listed = None;
-        } else {
-            let height = usize::from(inner.height).max(1);
-            let start = (self.on + 1).saturating_sub(height);
-            for (index, row) in rows.iter().enumerate().skip(start).take(height) {
-                let y = inner.y + inner.height - 1 - crate::text::cells(index - start);
-                let line = Rect::new(inner.x, y, inner.width, 1);
-                let selected = index == self.on;
-                list::draw(
-                    std::slice::from_ref(row),
-                    selected.then_some(0),
-                    line,
-                    theme,
-                    buf,
-                );
-                if selected {
-                    crate::text::put(buf, inner.x, y, ">", 1, Theme::chip(theme.focused));
-                }
-            }
-            self.listed = Some((inner, start));
-            self.bottom_up = true;
         }
     }
 
@@ -95,7 +64,7 @@ impl<A: App> Chooser<A> {
     /// letters the search matched coloured.
     fn labelled(&self, choices: &[Choice]) -> Vec<Row> {
         let several = self.source.several();
-        let query = self.query.text.trim().to_owned();
+        let query = self.query.text().trim().to_owned();
         choices
             .iter()
             .map(|choice| {
@@ -128,14 +97,14 @@ impl<A: App> Chooser<A> {
 
     /// The rows for what is typed now.
     fn rows(&mut self) -> Vec<Choice> {
-        self.source.rows(&self.query.text)
+        self.source.rows(self.query.text())
     }
 
     /// Whether the dropdown offers `+ add …` below its `count` rows.
     fn offers_add(&self) -> bool {
         self.source.anchor().is_some()
             && self.source.can_create()
-            && !self.query.text.trim().is_empty()
+            && !self.query.text().trim().is_empty()
     }
 
     /// Whether the selection is on the `+ add …` row.
@@ -171,7 +140,7 @@ impl<A: App> Chooser<A> {
         let count = rows.len();
         if self.offers_add() {
             rows.push(Row::new(
-                format!("+ add “{}”", self.query.text.trim()),
+                format!("+ add “{}”", self.query.text().trim()),
                 String::new(),
             ));
         }
@@ -207,15 +176,14 @@ impl<A: App> Chooser<A> {
             .take(usize::from(shown))
             .collect();
         list::draw(&view, Some(self.on - first), inner, theme, buf);
-        self.listed = Some((inner, first));
-        self.bottom_up = false;
+        self.listed = Some(Listed::new(inner, first, Order::Down));
         if count == 0 && !self.offers_add() {
             list::line(" nothing matches", inner, theme.dim(), buf);
         }
         // What is typed, in the cell itself.
         crate::text::clear(buf, cell);
         buf.set_style(cell, theme.plain());
-        let typed = crate::text::fit(&self.query.text, usize::from(cell.width));
+        let typed = crate::text::fit(self.query.text(), usize::from(cell.width));
         crate::text::put(
             buf,
             cell.x,
@@ -225,100 +193,10 @@ impl<A: App> Chooser<A> {
             theme.plain(),
         );
         let at = cell.x
-            + crate::text::cells(crate::text::width(&self.query.text))
+            + crate::text::cells(crate::text::width(self.query.split().0))
                 .min(cell.width.saturating_sub(1));
         Position::new(at, cell.y)
     }
-}
-
-/// The tabs' line at row `y` of `area`, `Panes | Output | History |`,
-/// tab `on` highlighted.
-fn tab_line(tabs: &[String], on: usize, area: Rect, y: u16, theme: &Theme, buf: &mut Buffer) {
-    let mut x = area.x + 1;
-    for (at, name) in tabs.iter().enumerate() {
-        let label = format!(" {name} ");
-        let style = if at == on {
-            Theme::chip(theme.focused)
-        } else {
-            theme.plain()
-        };
-        let wide = crate::text::cells(crate::text::width(&label));
-        if x + wide >= area.x + area.width {
-            break;
-        }
-        crate::text::put(buf, x, y, &label, usize::from(wide), style);
-        x += wide;
-        crate::text::put(buf, x, y, "|", 1, theme.dim());
-        x += 1;
-    }
-}
-
-/// The preview of the row on, titled `title`, in `area`: its own line
-/// highlighted across.
-fn draw_preview(preview: &[String], title: &str, area: Rect, theme: &Theme, buf: &mut Buffer) {
-    let inner = framed(title, area, theme, buf);
-    for (row, line) in preview.iter().take(usize::from(inner.height)).enumerate() {
-        // The row's own line, highlighted across.
-        let (text, style) = match line.strip_prefix("▶ ") {
-            Some(text) => (text, theme.plain().bg(theme.tabs)),
-            None => (line.strip_prefix("  ").unwrap_or(line), theme.plain()),
-        };
-        let y = inner.y + crate::text::cells(row);
-        if style != theme.plain() {
-            buf.set_style(Rect::new(inner.x, y, inner.width, 1), style);
-        }
-        crate::text::put(buf, inner.x, y, text, usize::from(inner.width), style);
-    }
-}
-
-/// A pane as it drew itself (`shot`), in `inner`: its rows from the top,
-/// its blank rows at the end left off; the last of them where they are
-/// more than fit (a terminal's prompt is at its bottom), cut at the right.
-fn draw_shot(shot: &Buffer, inner: Rect, buf: &mut Buffer) {
-    let area = shot.area;
-    let blank = |y: u16| {
-        (area.x..area.x + area.width).all(|x| {
-            shot.cell((x, y)).is_none_or(|cell| {
-                cell.symbol().trim().is_empty() && cell.bg == ratatui::style::Color::Reset
-            })
-        })
-    };
-    let rows = (area.y..area.y + area.height)
-        .rev()
-        .find(|&y| !blank(y))
-        .map_or(0, |y| y - area.y + 1);
-    let skip = rows.saturating_sub(inner.height);
-    for dy in 0..rows.min(inner.height) {
-        for dx in 0..area.width.min(inner.width) {
-            if let (Some(cell), Some(into)) = (
-                shot.cell((area.x + dx, area.y + skip + dy)),
-                buf.cell_mut((inner.x + dx, inner.y + dy)),
-            ) {
-                *into = cell.clone();
-            }
-        }
-    }
-}
-
-/// Clears `area` and draws a box with rounded corners there, `title`
-/// centred on its top line, as search.nvim's; gives the inside.
-fn framed(title: &str, area: Rect, theme: &Theme, buf: &mut Buffer) -> Rect {
-    use ratatui::style::Modifier;
-    use ratatui::text::Span;
-    use ratatui::widgets::{Block, BorderType, Widget as _};
-    crate::text::clear(buf, area);
-    let block = Block::bordered()
-        .border_type(BorderType::Rounded)
-        .border_style(Theme::coloured(theme.focused))
-        .title(Span::styled(
-            format!(" {title} "),
-            Theme::coloured(theme.focused).add_modifier(Modifier::BOLD),
-        ))
-        .title_alignment(ratatui::layout::Alignment::Center)
-        .style(theme.plain());
-    let inner = block.inner(area);
-    block.render(area, buf);
-    inner
 }
 
 /// What a command a source gave comes to: one of ctm's runs, any other
@@ -341,11 +219,13 @@ impl<A: App> Overlay<A> for Chooser<A> {
             (Key::Esc, _) => return Flow::Close,
             // The dropdown's last row: add one named by what is typed.
             (Key::Enter, _) if self.on_add(rows.len()) => {
-                let text = self.query.text.clone();
+                self.query.remember(manager);
+                let text = self.query.text().to_owned();
                 let made = self.source.create(&text);
                 return run(made, manager);
             }
             (Key::Enter, _) => {
+                self.query.remember(manager);
                 let picks = if self.source.several()
                     && !(self.ticked.is_empty() && self.source.row_when_none_ticked())
                 {
@@ -387,12 +267,12 @@ impl<A: App> Overlay<A> for Chooser<A> {
                 return Flow::Stay;
             }
             (Key::Char('a'), true) => {
-                let text = self.query.text.clone();
+                let text = self.query.text().to_owned();
                 let made = self.source.create(&text);
                 return run(made, manager);
             }
             (Key::Char('t'), true) => {
-                let text = self.query.text.clone();
+                let text = self.query.text().to_owned();
                 let more = self.source.more(&text);
                 return run(more, manager);
             }
@@ -400,18 +280,14 @@ impl<A: App> Overlay<A> for Chooser<A> {
         }
         // Tab is a tick here, never a step. Drawn from the bottom up, up is
         // to the rows after this one.
-        let nav = typing_nav(chord).map(|nav| match (self.bottom_up, nav) {
-            (true, super::Nav::Step(n)) => super::Nav::Step(-n),
-            (true, super::Nav::Half(n)) => super::Nav::Half(-n),
-            (true, super::Nav::Page(n)) => super::Nav::Page(-n),
-            (_, nav) => nav,
-        });
+        let order = self.listed.map_or(Order::Up, |listed| listed.order());
+        let nav = telescope::nav(chord, order);
         if chord.key != Key::Tab
             && let Some(on) = nav
                 .and_then(|nav| nav.moved(self.on, rows.len() + usize::from(self.offers_add()), 10))
         {
             self.on = on;
-        } else if self.query.key(chord) {
+        } else if self.query.key(chord, manager) {
             self.on = 0;
         }
         Flow::Stay
@@ -431,87 +307,39 @@ impl<A: App> Overlay<A> for Chooser<A> {
         let choices = self.rows();
         let rows = self.labelled(&choices);
         self.on = self.on.min(rows.len().saturating_sub(1));
-        // As search.nvim draws it, floating in the middle: the results
-        // (the best at the bottom), the prompt below them titled by the
-        // tab, the tabs below that, and what the row holds beside them.
-        let area = layout::floating(screen.whole());
         let tabs = self.source.tabs();
-        let preview = choices
+        let lines = choices
             .get(self.on)
             .map(|choice| choice.id.clone())
             .map(|id| self.source.preview(&id))
             .unwrap_or_default();
-        let tab_rows = u16::from(!tabs.is_empty()) * 2;
-        let boxes = Rect::new(
-            area.x,
-            area.y,
-            area.width,
-            area.height.saturating_sub(tab_rows),
-        );
-        let (left, right) = if !preview.is_empty() && area.width >= 56 {
-            let half = area.width / 2;
-            (
-                Rect::new(boxes.x, boxes.y, half, boxes.height),
-                Some(Rect::new(
-                    boxes.x + half + 1,
-                    boxes.y,
-                    boxes.width - half - 1,
-                    boxes.height,
-                )),
-            )
-        } else {
-            (boxes, None)
+        let preview_title = self.source.preview_title();
+        let preview = match &manager.shot {
+            Some(shot) if !lines.is_empty() && self.shows_pane(&choices) => {
+                Preview::Shot(preview_title, shot)
+            }
+            _ if lines.is_empty() => Preview::None,
+            _ => Preview::Lines(preview_title, lines),
         };
-        let prompt_high = 3.min(left.height);
-        let results = Rect::new(left.x, left.y, left.width, left.height - prompt_high);
-        let prompt = Rect::new(left.x, left.y + results.height, left.width, prompt_high);
-        let inner = framed("Results", results, theme, buf);
-        self.draw_results(&rows, inner, theme, buf);
         let title = tabs
             .get(self.tab)
             .cloned()
             .unwrap_or_else(|| self.source.title());
-        let typed = framed(&title, prompt, theme, buf);
-        let of = self.source.total().unwrap_or(rows.len());
-        let count = format!("{} / {of} ", rows.len());
-        let hint = if several { "Tab ticks" } else { "" };
-        let room = Rect::new(
-            typed.x,
-            typed.y,
-            typed
-                .width
-                .saturating_sub(crate::text::cells(crate::text::width(&count))),
-            typed.height,
-        );
-        let cursor = list::input("> ", &self.query.text, hint, room, theme, buf);
-        crate::text::put(
-            buf,
-            typed.x + room.width,
-            typed.y,
-            &count,
-            usize::from(typed.width - room.width),
-            theme.dim(),
-        );
-        if !tabs.is_empty() {
-            tab_line(
-                &tabs,
-                self.tab,
-                area,
-                boxes.y + boxes.height + 1,
-                theme,
-                buf,
-            );
-        }
-        if let Some(right) = right {
-            let title = self.source.preview_title();
-            match &manager.shot {
-                Some(shot) if self.shows_pane(&choices) => {
-                    let inner = framed(&title, right, theme, buf);
-                    draw_shot(shot, inner, buf);
-                }
-                _ => draw_preview(&preview, &title, right, theme, buf),
-            }
-        }
+        let look = Look {
+            title: &title,
+            rows: &rows,
+            on: self.on,
+            query: &self.query,
+            hint: if several { "Tab ticks" } else { "" },
+            total: self.source.total().unwrap_or(rows.len()),
+            tabs: &tabs,
+            tab: self.tab,
+            preview,
+            order: Order::Up,
+            foot: None,
+        };
+        let (cursor, listed) = telescope::draw(&look, screen, theme, buf);
+        self.listed = listed;
         Some(cursor)
     }
 
@@ -537,14 +365,10 @@ impl<A: App> Overlay<A> for Chooser<A> {
 
     /// A click on a row picks it, as Enter on it; one outside closes.
     fn click(&mut self, at: Position, manager: &mut Manager<A>) -> Flow {
-        let Some((area, top)) = self.listed.filter(|(area, _)| area.contains(at)) else {
+        let Some(row) = self.listed.and_then(|listed| listed.row_at(at)) else {
             return Flow::Close;
         };
-        self.on = if self.bottom_up {
-            top + usize::from(area.y + area.height - 1 - at.y)
-        } else {
-            top + usize::from(at.y - area.y)
-        };
+        self.on = row;
         self.key(Chord::plain(Key::Enter), manager)
     }
 }

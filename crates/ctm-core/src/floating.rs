@@ -17,7 +17,7 @@ impl Tree {
     /// The shortest a floating pane gets.
     const FLOAT_MIN_H: u16 = 15;
     /// Where a pane lands when it starts to float.
-    const FLOAT_DEFAULT: (u16, u16, u16, u16) = (22, 14, 56, 62);
+    pub const FLOAT_DEFAULT: (u16, u16, u16, u16) = (22, 14, 56, 62);
 
     /// Floats pane `pane` over the workspace showing, at `at` (left, top,
     /// width, height, clamped to the workspace), and gives it the focus:
@@ -33,8 +33,16 @@ impl Tree {
             h,
         };
         self.ensure_workspace(self.current);
-        if let Some(ws) = self.ws_mut(self.current) {
-            ws.floating.push(float);
+        let Some(ws) = self.ws_mut(self.current) else {
+            return;
+        };
+        ws.floating.push(float);
+        // Over a pane shown fullscreen: it stays, the new one floats on
+        // top of it with the focus, and closing it gives the focus back.
+        if ws.fullscreen.is_some_and(|shown| shown != pane) {
+            ws.float_focus = Some(pane);
+            ws.scope = None;
+            return;
         }
         self.set_focus(pane);
     }
