@@ -289,17 +289,19 @@ pub(crate) fn min_of(tree: &Tree, id: NodeId, mins: Mins<'_>) -> (u16, u16) {
     }
 }
 
-/// Whether the weights of workspace `n`'s splits give every part at
-/// least its minimum in `area` before any part is raised to one: a
-/// resize that does not is a step past a minimum, refused.
-pub(crate) fn weights_fit(tree: &Tree, n: u16, area: Rect, mins: Mins<'_>) -> bool {
+/// How far the weights of workspace `n`'s splits leave its parts short
+/// of their minimums in `area`, before any part is raised to one: the
+/// cells short, summed; none when every part fits. A resize is refused
+/// when it leaves them shorter than they were.
+pub(crate) fn weights_short(tree: &Tree, n: u16, area: Rect, mins: Mins<'_>) -> u32 {
     tree.workspace(n)
-        .is_none_or(|ws| ws.fullscreen.is_some() || node_fits(tree, ws.root, area, mins))
+        .filter(|ws| ws.fullscreen.is_none())
+        .map_or(0, |ws| node_short(tree, ws.root, area, mins))
 }
 
-fn node_fits(tree: &Tree, id: NodeId, area: Rect, mins: Mins<'_>) -> bool {
+fn node_short(tree: &Tree, id: NodeId, area: Rect, mins: Mins<'_>) -> u32 {
     let Some(Kind::Container(con)) = tree.node(id).map(|found| &found.kind) else {
-        return true;
+        return 0;
     };
     if !con.layout.is_split() {
         let rows = match con.layout {
@@ -324,7 +326,8 @@ fn node_fits(tree: &Tree, id: NodeId, area: Rect, mins: Mins<'_>) -> bool {
         return con
             .children
             .iter()
-            .all(|child| node_fits(tree, *child, body, mins));
+            .map(|child| node_short(tree, *child, body, mins))
+            .sum();
     }
     let axis = con.layout.axis();
     let weights = weights_of(tree, &con.children, axis, mins);
@@ -336,7 +339,7 @@ fn node_fits(tree: &Tree, id: NodeId, area: Rect, mins: Mins<'_>) -> bool {
     con.children
         .iter()
         .zip(sizes(length, &weights))
-        .all(|(child, size)| {
+        .map(|(child, size)| {
             let (w, h) = min_of(tree, *child, mins);
             let least = if axis == Axis::Horizontal { w } else { h };
             let part = if axis == Axis::Horizontal {
@@ -344,9 +347,15 @@ fn node_fits(tree: &Tree, id: NodeId, area: Rect, mins: Mins<'_>) -> bool {
             } else {
                 Rect::new(area.x, area.y, area.width, size)
             };
-            // A fitting pane is raised to its minimum: it always fits.
-            (size >= least || fitted(tree, *child, mins)) && node_fits(tree, *child, part, mins)
+            // A fitting pane is raised to its minimum: it is never short.
+            let short = if fitted(tree, *child, mins) {
+                0
+            } else {
+                u32::from(least.saturating_sub(size))
+            };
+            short + node_short(tree, *child, part, mins)
         })
+        .sum()
 }
 
 /// Lays workspace `n` of `tree` out in `area`, each pane at least its
@@ -785,30 +794,6 @@ pub(crate) fn floating(area: Rect) -> Rect {
     )
 }
 
-/// The box in the middle of `area` with a tenth of the height clear
-/// above and below it and a quarter of the width at either side: where
-/// help and settings go. At least one cell.
-pub(crate) fn centred(area: Rect) -> Rect {
-    let margin_x = area.width / 4;
-    let margin_y = area.height / 10;
-    let width = area
-        .width
-        .saturating_sub(margin_x * 2)
-        .max(1)
-        .min(area.width);
-    let height = area
-        .height
-        .saturating_sub(margin_y * 2)
-        .max(1)
-        .min(area.height);
-    Rect::new(
-        area.x + (area.width - width) / 2,
-        area.y + (area.height - height) / 2,
-        width,
-        height,
-    )
-}
-
 /// A box of at most `width` by `height` cells in `area`, centred across
 /// and a little below its top: where an overlay goes.
 pub(crate) fn overlay(area: Rect, width: u16, height: u16) -> Rect {
@@ -962,7 +947,7 @@ mod tests {
             areas(&place(&tree, 1, area, &Fitting)),
             [(1, Rect::new(0, 1, 80, 4)), (2, Rect::new(0, 5, 80, 18))]
         );
-        assert!(weights_fit(&tree, 1, area, &Fitting));
+        assert_eq!(weights_short(&tree, 1, area, &Fitting), 0);
         // Side by side, it shares as any pane does.
         let mut tree = opened(2);
         tree.split(Layout::SplitH);
@@ -1069,13 +1054,5 @@ mod tests {
             overlay(Rect::new(0, 0, 20, 6), 60, 12),
             Rect::new(1, 2, 18, 4)
         );
-    }
-
-    #[test]
-    fn a_centred_box_keeps_a_tenth_above_and_below_and_a_quarter_at_each_side() {
-        assert_eq!(centred(Rect::new(0, 1, 80, 20)), Rect::new(20, 3, 40, 16));
-        assert_eq!(centred(Rect::new(0, 0, 100, 30)), Rect::new(25, 3, 50, 24));
-        // A tiny screen still has a box.
-        assert_eq!(centred(Rect::new(0, 0, 3, 1)), Rect::new(0, 0, 3, 1));
     }
 }

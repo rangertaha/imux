@@ -66,7 +66,7 @@ impl Colours {
         Self {
             before: *manager.theme(),
             theme: None,
-            configured: Theme::of(manager.config()),
+            configured: manager.reset_theme(),
             changed: BTreeMap::new(),
             on: 0,
             editing: None,

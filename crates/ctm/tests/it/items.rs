@@ -264,7 +264,7 @@ fn a_stack_s_parts_are_items_moved_locked_and_saved() {
     };
     let read = ok(ctm::State::from_json(&text), "its JSON reads back");
     let mut again = manager();
-    assert_eq!(again.restore(read), Ok(()));
+    assert_eq!(again.restore(read), Ok(Vec::new()));
     assert_eq!(parts_line(&mut again), "two three one");
     // On its first part, the locked one next.
     assert_eq!(again.scoped_item().as_deref(), Some("part 2"));

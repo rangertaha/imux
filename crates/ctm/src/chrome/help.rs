@@ -241,18 +241,31 @@ impl Help {
         self.made.get_or_init(|| rows(manager, &self.mode))
     }
 
-    /// The rows shown: the tab's (every tab's while finding), matching
-    /// what was typed.
+    /// The rows shown: the tab's, matching what was typed. A search
+    /// starts in All, every tab's; Tab narrows it as it narrows the list.
     fn shown<A: App>(&self, manager: &Manager<A>) -> Vec<HelpRow> {
+        self.found(manager).0
+    }
+
+    /// [`Self::shown`]'s rows and the tab they are of (none: every tab).
+    fn found<A: App>(&self, manager: &Manager<A>) -> (Vec<HelpRow>, Option<HelpTab>) {
         let all = self.all(manager).to_vec();
-        let finding = !self.query.text().is_empty();
-        let in_tab: Vec<HelpRow> = all
-            .into_iter()
-            .filter(|row| finding || self.tab.is_none_or(|tab| row.tab == tab))
-            .collect();
-        if !finding {
-            return in_tab;
+        if self.query.text().is_empty() {
+            let rows = all
+                .into_iter()
+                .filter(|row| self.tab.is_none_or(|tab| row.tab == tab))
+                .collect();
+            return (rows, self.tab);
         }
+        let in_tab = all
+            .into_iter()
+            .filter(|row| self.tab.is_none_or(|tab| row.tab == tab))
+            .collect();
+        (self.matching(manager, in_tab), self.tab)
+    }
+
+    /// The rows of `in_tab` matching what was typed, the best first.
+    fn matching<A: App>(&self, manager: &Manager<A>, in_tab: Vec<HelpRow>) -> Vec<HelpRow> {
         // What it does first, then its action and keys: `split`, `$mod+v`
         // and `focus left` all find theirs.
         let searched: Vec<(HelpRow, String)> = in_tab
@@ -327,8 +340,15 @@ impl<A: App> Overlay<A> for Help {
             telescope::nav(chord, Order::Down).and_then(|nav| nav.moved(self.on, len, page))
         {
             self.on = on;
-        } else if self.query.key(chord, manager) {
-            self.on = 0;
+        } else {
+            let was_empty = self.query.text().is_empty();
+            if self.query.key(chord, manager) {
+                self.on = 0;
+                // A search starts in every tab (All); Tab narrows it.
+                if was_empty && !self.query.text().is_empty() {
+                    self.tab = None;
+                }
+            }
         }
         Flow::Stay
     }
@@ -379,19 +399,19 @@ impl<A: App> Overlay<A> for Help {
             Preview::Lines(row.tab.title().to_owned(), lines)
         });
         let title = format!("Help · {}", crate::config::mode_word(&self.mode));
-        // Out of what is searched: every tab's rows while finding.
-        let finding = !self.query.text().is_empty();
+        // Out of the rows of the tab shown.
+        let scope = self.found(manager).1;
         let total = self
             .all(manager)
             .iter()
-            .filter(|row| finding || self.tab.is_none_or(|tab| row.tab == tab))
+            .filter(|row| scope.is_none_or(|tab| row.tab == tab))
             .count();
         let look = Look {
             title: &title,
             rows: &rows,
             on: self.on,
             query: &self.query,
-            hint: "type to find in every tab · Tab tabs",
+            hint: "type to find in every tab · Tab narrows",
             total,
             tabs: &tabs,
             tab,

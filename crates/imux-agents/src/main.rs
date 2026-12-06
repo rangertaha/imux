@@ -203,8 +203,7 @@ impl Agents {
         }
         let prompt = params::text(params, "prompt")?.unwrap_or_default();
         let (cli, profile) = self.profile_of(params)?;
-        let mut run = command(&profile, &prompt);
-        run.extend(params::words(params, "args")?);
+        let mut run = command(&profile, &prompt, &params::words(params, "args")?);
         if run.is_empty() {
             return Err("nothing to run".to_owned());
         }

@@ -109,10 +109,25 @@ pub fn save(path: &Path, state: &State) -> io::Result<()> {
     let mut name = path.file_name().unwrap_or_default().to_os_string();
     name.push(".part");
     let part = path.with_file_name(name);
+    // Private (a layout holds panes' environments, folders and command
+    // lines), whole on the disk before it takes the name.
     #[expect(
         clippy::disallowed_methods,
-        reason = "a layout, in the private folder its caller gives: not a secret of its own"
+        reason = "ctm takes no kernel: the layout made private here, as dirs::private_file makes one"
     )]
-    fs::write(&part, text)?;
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "ctm takes no kernel: 0600, the mode dirs::private_file picks"
+    )]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    let mut file = options.open(&part)?;
+    #[cfg(unix)]
+    file.set_permissions(std::os::unix::fs::PermissionsExt::from_mode(0o600))?;
+    io::Write::write_all(&mut file, text.as_bytes())?;
+    file.sync_all()?;
+    drop(file);
     fs::rename(&part, path)
 }

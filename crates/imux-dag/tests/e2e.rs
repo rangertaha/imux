@@ -333,3 +333,58 @@ fn an_approval_gate_waits_for_a_person() {
         "{said}"
     );
 }
+
+#[test]
+fn every_run_s_end_reaches_a_subscriber() {
+    use std::io::BufRead as _;
+    let session = Session::start("dag-ends");
+    let file = session.dir.join("ends");
+    let mut command = Command::new(imux_bin());
+    command
+        .args([
+            "subscribe",
+            "-t",
+            "dag-ends",
+            "--ready",
+            "-n",
+            "6",
+            "dag.run",
+        ])
+        .env("IMUX_DIR", session.dir.join("run"))
+        .env("XDG_STATE_HOME", session.dir.join("state"))
+        .env("XDG_CONFIG_HOME", session.dir.join("config"))
+        .env_remove("IMUX")
+        .env_remove("IMUX_SESSION")
+        .stdin(std::process::Stdio::null())
+        .stdout(std::fs::File::create(&file).unwrap())
+        .stderr(std::process::Stdio::piped());
+    let mut subscriber = command.spawn().unwrap();
+    let mut said = String::new();
+    std::io::BufReader::new(subscriber.stderr.take().unwrap())
+        .read_line(&mut said)
+        .unwrap();
+    assert_eq!(said, "ready\n");
+    // Each run's last word (its end) is sent as the plan's process goes:
+    // never lost with it.
+    for _ in 0..3 {
+        let _ = session.plan(
+            r#"
+            [settings]
+            keep = false
+            [task.a]
+            run = "true"
+            [task.b]
+            run = "false"
+            needs = ["a"]
+            "#,
+        );
+    }
+    let ended = (0..100).any(|_| {
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        matches!(subscriber.try_wait(), Ok(Some(_)))
+    });
+    let _ = subscriber.kill();
+    let ends = std::fs::read_to_string(&file).unwrap_or_default();
+    assert!(ended, "three runs, each its start and end: {ends}");
+    assert_eq!(ends.matches("failed").count(), 3, "{ends}");
+}

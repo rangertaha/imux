@@ -44,7 +44,8 @@ pub fn imux_program(named: Option<PathBuf>) -> PathBuf {
 /// A session, as one of its kernel's services.
 pub struct Session {
     child: Child,
-    input: ChildStdin,
+    /// The way to the session; taken (closed) when the session is let go.
+    input: Option<ChildStdin>,
     messages: mpsc::Receiver<FromKernel>,
     next: u64,
     /// Messages heard while waiting for a reply, to hand out after: at
@@ -89,7 +90,7 @@ impl Session {
         let (tx, messages) = mpsc::sync_channel(crate::BACKLOG);
         let mut session = Self {
             child,
-            input,
+            input: Some(input),
             messages,
             next: 0,
             held: VecDeque::new(),
@@ -99,10 +100,12 @@ impl Session {
         };
         std::thread::spawn(move || {
             let mut reader = BufReader::new(output);
+            // Read to the relay's end, what no one takes any more dropped:
+            // a relay whose output were closed early could end before it
+            // has written the session what it still holds (a run's end).
+            let mut taken = true;
             while let Ok(Some(message)) = crate::wire::read_from_kernel(&mut reader) {
-                if tx.send(message).is_err() {
-                    break;
-                }
+                taken = taken && tx.send(message).is_ok();
             }
         });
         match session.messages.recv_timeout(CALL) {
@@ -132,7 +135,8 @@ impl Session {
 
     /// Sends `message` to the kernel.
     pub fn send(&mut self, message: &ToKernel) -> Result<(), String> {
-        crate::wire::write(&mut self.input, message).map_err(|err| format!("the session: {err}"))
+        let input = self.input.as_mut().ok_or("the session: let go")?;
+        crate::wire::write(input, message).map_err(|err| format!("the session: {err}"))
     }
 
     /// Calls `method` and waits for its answer (at most [`CALL`]).
@@ -247,8 +251,28 @@ impl Session {
     }
 }
 
+/// How long a service let go waits for what it sent last to reach the
+/// session, before its relay is stopped.
+const CLOSE: Duration = Duration::from_secs(2);
+
 impl Drop for Session {
+    /// Lets the session go as a pipe ends: its way in closed, so the relay
+    /// (`imux service`) writes what it still holds and ends; stopped only
+    /// past [`CLOSE`]. A service's last messages (a run's end) are never
+    /// lost with it.
     fn drop(&mut self) {
+        drop(self.input.take());
+        // Nothing more is read: the reader, blocked on a full queue, lets
+        // go of the relay's output, so the relay never blocks writing it.
+        let (_, nothing) = mpsc::sync_channel(0);
+        drop(std::mem::replace(&mut self.messages, nothing));
+        let until = Instant::now() + CLOSE;
+        while Instant::now() < until {
+            if self.child.try_wait().ok().flatten().is_some() {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
         let _ = self.child.kill();
         let _ = self.child.wait();
     }

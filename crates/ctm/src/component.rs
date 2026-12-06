@@ -348,6 +348,8 @@ pub struct PaneCtx<'a> {
     pub(crate) model: &'a mut Table,
     pub(crate) message: &'a mut Option<String>,
     pub(crate) mode: &'a mut String,
+    /// Why what it was asked failed, when it did ([`Self::fail`]).
+    pub(crate) failed: Option<String>,
 }
 
 impl PaneCtx<'_> {
@@ -366,6 +368,15 @@ impl PaneCtx<'_> {
     /// Shows `text` on the command line.
     pub fn say(&mut self, text: impl Into<String>) {
         *self.message = Some(text.into());
+    }
+
+    /// Says why the command it runs failed (`no key C-1`): shown as
+    /// [`Self::say`] shows it, and the command fails with it, as one of
+    /// ctm's would (a call, `imux pane`, gets the error, not success).
+    pub fn fail(&mut self, why: impl Into<String>) {
+        let why = why.into();
+        *self.message = Some(why.clone());
+        self.failed = Some(why);
     }
 
     /// Reports a step to the pane's model: after `action`, the component

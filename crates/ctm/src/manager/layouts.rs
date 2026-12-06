@@ -62,7 +62,10 @@ impl<A: App> Manager<A> {
     /// when nothing under it can be made.
     fn shape_of(&mut self, state: &State, node: NodeId) -> Option<Shape> {
         match &state.tree.node(node)?.kind {
-            Kind::Pane(pane) => self.pane_of(state, *pane).map(Shape::Pane),
+            Kind::Pane(pane) => self.pane_of(state, *pane).map(|made| Shape::Pane {
+                pane: made,
+                locked: state.tree.pane_locked(*pane),
+            }),
             Kind::Container(con) => {
                 let parts: Vec<(f32, Shape)> = con
                     .children

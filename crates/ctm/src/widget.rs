@@ -886,6 +886,7 @@ mod tests {
             model: &mut model,
             message: &mut message,
             mode: &mut mode,
+            failed: None,
         };
         f(&mut ctx, &view);
     }

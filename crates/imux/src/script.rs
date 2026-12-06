@@ -97,7 +97,14 @@ fn with<T>(f: impl FnOnce(&mut Registry) -> T) -> T {
 pub(crate) const BIND: &str = "rune-bind";
 
 /// The events `imux::on` hooks.
-pub(crate) const EVENTS: &[&str] = &["attach", "detach", "focus", "pane-open", "pane-exit"];
+pub(crate) const EVENTS: &[&str] = &[
+    "attach",
+    "detach",
+    "focus",
+    "pane-open",
+    "pane-exit",
+    "rename",
+];
 
 // The `imux` module's functions.
 
@@ -164,6 +171,13 @@ fn define(name: &str, f: Function) {
         if name.is_empty() || name.contains(char::is_whitespace) {
             r.errors
                 .push(format!("imux::define({name:?}): a command is one word"));
+            return;
+        }
+        // The owner rule an extension's command.register keeps too.
+        if crate::server::own_command(&name) {
+            r.errors.push(format!(
+                "imux::define({name:?}): {name} is imux's own command"
+            ));
             return;
         }
         r.commands.retain(|(known, _)| *known != name);
@@ -238,7 +252,7 @@ fn pane(def: &Object) {
         })
     };
     with(|r| match read() {
-        Ok(def) if def.name == crate::term::NAME => r
+        Ok(def) if crate::server::OWN_PANES.contains(&def.name.as_str()) => r
             .errors
             .push(format!("imux::pane: {:?} is imux's own", def.name)),
         Ok(def) => {
@@ -492,6 +506,13 @@ pub(crate) fn segment_text(name: &str, pane: &ctm::SegmentPane<'_>) -> Option<St
         .flatten()
         .or_else(|| rune::from_value::<String>(value).ok())
         .filter(|text| !text.is_empty())
+}
+
+/// The session is named `to` now: `imux::session()` says so, and the
+/// `rename` hooks are told.
+pub(crate) fn rename(to: &str) {
+    with(|r| to.clone_into(&mut r.session));
+    emit("rename", to);
 }
 
 /// Tells the hooks of `event` that it happened, with `arg`.
@@ -861,5 +882,38 @@ mod tests {
             errors.iter().any(|e| e.contains("no such event")),
             "{errors:?}"
         );
+    }
+
+    #[test]
+    fn a_script_takes_no_name_imux_has_and_follows_a_rename() {
+        let _ = run(r#"
+            pub fn main() {
+                imux::define("reload", |args| imux::notify("mine"));
+                imux::define("kill", |args| imux::notify("mine"));
+                imux::pane(#{ name: "chat", render: |w, h| "x" });
+                imux::on("rename", |to| imux::notify(`now ${to} ${imux::session()}`));
+            }
+        "#);
+        let errors = take_errors();
+        assert!(
+            errors
+                .iter()
+                .any(|e| e.contains("reload is imux's own command")),
+            "{errors:?}"
+        );
+        assert!(
+            errors.iter().any(|e| e.contains("\"chat\" is imux's own")),
+            "{errors:?}"
+        );
+        assert!(
+            errors
+                .iter()
+                .any(|e| e.contains("kill is imux's own command")),
+            "ctm's too: {errors:?}"
+        );
+        assert_eq!(errors.len(), 3, "rename is an event: {errors:?}");
+        let _ = take_actions();
+        rename("next");
+        assert_eq!(take_actions(), [Action::Say("now next next".to_owned())]);
     }
 }

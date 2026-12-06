@@ -134,6 +134,15 @@ fn the_wheel_over_a_tabs_line_goes_from_tab_to_tab() {
 }
 
 #[test]
+fn the_wheel_over_a_tabs_line_past_its_labels_goes_from_tab_to_tab_too() {
+    let mut m = manager();
+    press(&mut m, "$mod+Return $mod+Return $mod+Return $mod+w $mod+j");
+    assert_eq!(now(m.tree()), "t[1 2* 3]");
+    wheel(&mut m, 75, 1, true);
+    assert_eq!(now(m.tree()), "t[1 2 3*]", "past the labels, on the line");
+}
+
+#[test]
 fn a_click_on_a_floating_pane_over_a_tabs_line_takes_the_floating_pane() {
     let mut m = manager();
     press(

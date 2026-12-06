@@ -938,25 +938,23 @@ impl<A: App> Manager<A> {
                 crate::text::put(buf, area.x, area.y, label, usize::from(area.width), style);
             }
         }
-        // A column's rows below its tabs: the shown tab's, so the wheel
-        // there steps the tabs and a click keeps the one shown.
-        if tabs.column
+        // The band where no label is (a line's right end, a column's rows
+        // below its tabs): the shown tab's, so the wheel there steps the
+        // tabs and a click keeps the one shown. Under the labels: a
+        // label's own target is found first.
+        let band = if tabs.axis == Axis::Horizontal {
+            Some(Rect::new(tabs.area.x, tabs.area.y, tabs.area.width, 1))
+        } else {
+            tabs.column.then_some(tabs.area)
+        };
+        if let Some(band) = band.filter(|band| !band.is_empty())
             && let Some(shown) = tabs
                 .children
                 .iter()
                 .position(|(_, shown)| *shown)
                 .and_then(|at| tabs.nodes.get(at))
         {
-            let below = cells(row).min(tabs.area.height);
-            let rest = Rect::new(
-                tabs.area.x,
-                tabs.area.y + below,
-                tabs.area.width,
-                tabs.area.height - below,
-            );
-            if !rest.is_empty() {
-                drawn.push((rest, *shown));
-            }
+            drawn.insert(0, (band, *shown));
         }
         drawn
     }

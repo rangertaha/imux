@@ -30,6 +30,9 @@ marked "imux's patch" in the code, and all are in `vt100.patch`:
 - **Lines moved are counted** (`Screen::scrolled`): every row pushed into
   the scrollback, so copy mode follows its lines even where a full
   scrollback lets its oldest go and keeps the view's offset.
+- **Numberings are counted** (`Screen::epoch`): the scrollback cleared
+  (`CSI 3 J`, `clear`) or the terminal reset (`ESC c`) numbers the lines
+  anew, so copy mode drops places kept in the old numbering.
 
 Measured on 30 MB at 120×40, scrollback 2000 (scrollback 0 in brackets),
 in ns a byte, 0.18.1 → patched: line feeds alone 405 → 61 (161 → 47);

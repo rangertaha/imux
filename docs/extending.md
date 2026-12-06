@@ -114,7 +114,8 @@ named that is not there is an error). The
 methods the session answers (those no service provides) and the
 events it publishes, each only made when some service subscribes to its
 topic. `imux api` prints the same; `imux call METHOD JSON` calls one from
-a shell.
+a shell (all but `command.register` and `bar.set`: a command or a bar
+segment is an extension's own, so only an extension makes one).
 
 <!-- api:begin -->
 | method | role | parameters | answer | does |
@@ -283,7 +284,7 @@ three host methods (each needs an `operator`):
 Running `:greet world` (or `imux cmd greet world`, or the key) calls the
 extension's `command.greet` (or the `method` it registered) with
 `{"args":"world"}`; a string it answers is said on the command line, an
-error said as one. imux's own commands cannot be taken. A key bound to a
+error said as one. imux's own commands (`reload`, `kill`, `split`, …) cannot be taken. A key bound to a
 line of the command line runs it as a key in the config would. A bar
 segment shows at the bar's right end, before the clock, until it is set
 to empty text. What an extension registered and set goes when it does.

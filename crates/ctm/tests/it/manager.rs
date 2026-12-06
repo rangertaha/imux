@@ -423,7 +423,7 @@ fn a_session_is_stored_and_restored_with_what_each_component_saved() {
         panic!("its JSON reads back");
     };
     let mut again = manager();
-    assert_eq!(again.restore(read), Ok(()));
+    assert_eq!(again.restore(read), Ok(Vec::new()));
     assert_eq!(
         (shape(again.tree(), 1), shape(again.tree(), 2)),
         (shape(m.tree(), 1), shape(m.tree(), 2))
@@ -462,7 +462,7 @@ fn the_last_session_is_offered_and_restored_only_when_asked() {
     assert_eq!(next.message(), Some("Nothing saved yet"));
     let mut killed = manager();
     press(&mut killed, "$mod+Return $mod+Shift+q");
-    assert_eq!(killed.restore(next.state()), Ok(()));
+    assert_eq!(killed.restore(next.state()), Ok(Vec::new()));
     press(&mut killed, "$mod+u");
     assert_eq!(
         killed.message(),
@@ -994,5 +994,75 @@ fn undo_puts_a_pane_back_in_the_split_it_was_in_beside_either_neighbour_and_outs
             "undo"
         ]),
         "h[v[1 4] 2* 3]"
+    );
+}
+
+#[test]
+fn a_gather_neither_takes_from_a_locked_group_nor_builds_inside_one() {
+    let mut m = manager();
+    for line in [
+        "open",
+        "open",
+        "split v",
+        "open",
+        "focus parent",
+        "lock",
+        "focus child",
+    ] {
+        let _ = m.command(line);
+    }
+    let locked = now(m.tree());
+    let panes = m.tree().panes();
+    let (Some(&first), Some(&last)) = (panes.first(), panes.last()) else {
+        panic!("panes");
+    };
+    // From inside the group: no deck made in it.
+    assert!(!m.bring(&[first]), "{locked}");
+    assert_eq!(now(m.tree()), locked);
+    // From outside: none of the group's panes taken out of it.
+    assert!(m.focus_pane(first));
+    let before = now(m.tree());
+    assert!(!m.bring(&[last]), "{before}");
+    assert_eq!(now(m.tree()), before);
+}
+
+#[test]
+fn a_stored_pane_none_can_make_is_left_out_the_rest_restored() {
+    let mut m = manager();
+    press(&mut m, "$mod+Return $mod+Return");
+    let mut state = m.state();
+    let Some(last) = state.panes.values_mut().next_back() else {
+        panic!("panes stored");
+    };
+    last.component = "gauge".to_owned();
+    let mut fresh = manager();
+    assert_eq!(
+        fresh.restore(state),
+        Ok(vec!["pane 2 left out: no gauge here".to_owned()]),
+        "said for the caller to say"
+    );
+    assert_eq!(now(fresh.tree()), "h[1*]", "the other pane kept");
+}
+
+#[test]
+fn a_restore_closes_the_overlay_open_over_the_session_it_replaces() {
+    let mut m = manager();
+    press(&mut m, "$mod+Return $mod+Return");
+    let stored = m.state();
+    let mut next = manager();
+    press(&mut next, "$mod+Return $mod+Return $mod+Return");
+    assert!(next.command("focus left").is_ok());
+    assert!(next.command("focus left").is_ok());
+    assert_eq!(now(next.tree()), "h[1* 2 3]");
+    assert_eq!(next.offer(stored), Ok(()));
+    assert!(next.command("map").is_ok());
+    press(&mut next, "Down");
+    assert_eq!(now(next.tree()), "h[1 2* 3]", "the map browses");
+    assert!(next.command("restore").is_ok());
+    press(&mut next, "Escape");
+    assert_eq!(
+        now(next.tree()),
+        "h[1 2*]",
+        "the map closed over the session it showed, the focus restored kept"
     );
 }

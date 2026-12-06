@@ -100,11 +100,8 @@ impl Tree {
             return Some(note);
         }
         let node = self.scope_node()?;
-        if self
-            .pane_at(node)
-            .is_some_and(|pane| self.pane_locked(pane))
-        {
-            return Some(Note::PaneLocked);
+        if let Some(note) = self.stays(node) {
+            return Some(note);
         }
         let Some((parent, index)) = self.place(node) else {
             return Some(Note::RootDoesNotMove);
@@ -241,10 +238,19 @@ impl Tree {
         let Some((parent, index)) = self.place(leaf) else {
             return false;
         };
+        // Nor made a deck inside a locked group: laid out as it is.
+        if self.lock_of(leaf).is_some() {
+            return false;
+        }
+        // A pane locked in its place is not brought: it stays.
         let bring: Vec<crate::tree::PaneId> = panes
             .iter()
             .copied()
             .filter(|pane| *pane != focused)
+            .filter(|pane| {
+                self.leaf(*pane)
+                    .is_none_or(|node| self.stays(node).is_none())
+            })
             .collect();
         if bring.is_empty() {
             return false;
@@ -287,11 +293,50 @@ impl Tree {
         true
     }
 
+    /// Why node `node` may not be taken from its place by anything (a
+    /// move in a direction or to a workspace, floating it, a gather): a
+    /// pane locked in its place stays there, and so does what is inside a
+    /// locked group (the group itself moves, as one). The one gate they
+    /// all ask.
+    pub(crate) fn stays(&self, node: NodeId) -> Option<Note> {
+        if self
+            .pane_at(node)
+            .is_some_and(|pane| self.pane_locked(pane))
+        {
+            return Some(Note::PaneLocked);
+        }
+        self.lock_of(node)
+            .is_some_and(|lock| lock != node)
+            .then_some(Note::InLockedGroup)
+    }
+
     /// `move container to workspace N`: sends the focused node, a tiled
-    /// pane or a container, to the end of workspace `n`'s root. Focus
-    /// stays on this workspace.
+    /// pane or a container, to the end of workspace `n`'s root, a
+    /// floating pane to float there where it floats here. Focus stays on
+    /// this workspace.
     pub fn move_to_workspace(&mut self, n: u16) -> Option<Note> {
-        self.focused()?;
+        let pane = self.focused()?;
+        if let Some((from, float)) = self.float(pane).map(|(from, float)| (from, *float)) {
+            if n == from {
+                return Some(Note::AlreadyOn(n));
+            }
+            if let Some(ws) = self.ws_mut(from) {
+                ws.floating.retain(|float| float.pane != pane);
+                if ws.float_focus == Some(pane) {
+                    ws.float_focus = None;
+                }
+            }
+            self.ensure_workspace(n);
+            if let Some(ws) = self.ws_mut(n) {
+                ws.floating.push(float);
+                // Focused there, unless a pane there is shown fullscreen.
+                if ws.fullscreen.is_none() {
+                    ws.float_focus = Some(pane);
+                }
+            }
+            self.tidy();
+            return Some(Note::Sent(What::Pane, n));
+        }
         let Some(node) = self
             .scope_node()
             .filter(|node| self.parent(*node).is_some())
@@ -300,6 +345,9 @@ impl Tree {
         };
         if n == self.current {
             return Some(Note::AlreadyOn(n));
+        }
+        if let Some(note) = self.stays(node) {
+            return Some(note);
         }
         let what = if self.container(node).is_some() {
             What::Container

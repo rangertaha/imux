@@ -10,7 +10,7 @@
 //! worktrees = true        # each agent in a git worktree of its own
 //!
 //! [profile.claude]        # how to start a CLI and see it waiting
-//! command = ["claude", "{prompt}"]
+//! command = ["claude", "--", "{prompt}"]
 //! waiting = ["Do you want", "❯ 1."]
 //!
 //! [[auto]]                # answered without asking anyone
@@ -126,7 +126,9 @@ pub fn built_in(name: &str) -> Option<Profile> {
     };
     Some(match name {
         "claude" => profile(
-            &["claude", "{prompt}"],
+            // `--` (or `=`): a prompt starting with `-` is the prompt, never
+            // a flag the CLI reads (`--dangerously-skip-permissions`).
+            &["claude", "--", "{prompt}"],
             &[
                 "Do you want",
                 "❯ 1.",
@@ -135,9 +137,15 @@ pub fn built_in(name: &str) -> Option<Profile> {
                 "Press Enter",
             ],
         ),
-        "codex" => profile(&["codex", "{prompt}"], &["Allow", "(y/n)", "approve", "▌"]),
-        "aider" => profile(&["aider", "--message", "{prompt}"], &["(Y)es/(N)o", "> "]),
-        "gemini" => profile(&["gemini", "-i", "{prompt}"], &["Allow", "(y/n)", "Apply"]),
+        "codex" => profile(
+            &["codex", "--", "{prompt}"],
+            &["Allow", "(y/n)", "approve", "▌"],
+        ),
+        "aider" => profile(&["aider", "--message={prompt}"], &["(Y)es/(N)o", "> "]),
+        "gemini" => profile(
+            &["gemini", "--prompt-interactive={prompt}"],
+            &["Allow", "(y/n)", "Apply"],
+        ),
         _ => return None,
     })
 }
@@ -146,15 +154,36 @@ pub fn built_in(name: &str) -> Option<Profile> {
 /// imux.
 pub use imux_kernel::duration::parse as duration;
 
-/// The command starting `profile` with `prompt`.
+/// The command starting `profile` with `prompt`, the caller's `args`
+/// (`--max-turns 20`) just before the prompt's place, so still flags of
+/// the agent's: before the `--` or the flag (`--task`) the prompt word
+/// follows, never between a flag and its value nor before a wrapper's
+/// own words (`docker exec … -- claude`). No prompt: neither its word
+/// nor a `--` before it (`--message=` gone too); a flag before it stays,
+/// as one may stand alone (`--verbose`): a flag's value is written
+/// `--task={prompt}`.
 #[must_use]
-pub fn command(profile: &Profile, prompt: &str) -> Vec<String> {
-    profile
-        .command
-        .iter()
-        .map(|word| word.replace("{prompt}", prompt))
-        .filter(|word| !word.is_empty())
-        .collect()
+pub fn command(profile: &Profile, prompt: &str, args: &[String]) -> Vec<String> {
+    let words = &profile.command;
+    let Some(slot) = words.iter().position(|word| word.contains("{prompt}")) else {
+        let mut all = words.clone();
+        all.extend(args.iter().cloned());
+        return all;
+    };
+    // The word before a lone `{prompt}`: `--`, or a flag it is the value of.
+    let lead = (words[slot] == "{prompt}" && slot > 0 && words[slot - 1].starts_with('-'))
+        .then(|| slot - 1);
+    let at = lead.unwrap_or(slot);
+    let mut out: Vec<String> = words[..at].to_vec();
+    out.extend(args.iter().cloned());
+    if prompt.is_empty() {
+        out.extend(words[at..slot].iter().filter(|word| *word != "--").cloned());
+    } else {
+        out.extend(words[at..slot].iter().cloned());
+        out.push(words[slot].replace("{prompt}", prompt));
+    }
+    out.extend(words[slot + 1..].iter().cloned());
+    out
 }
 
 /// Where an agent is.
@@ -222,8 +251,95 @@ pub fn needs_person(settings: &Settings, screen: &str) -> Option<String> {
                 .iter()
                 .map(|escalate| escalate.when.as_str()),
         )
-        .find(|when| screen.contains(when))
+        .find(|when| said_in(screen, when))
         .map(str::to_owned)
+}
+
+/// Whether phrase `when` is said in `screen`: its words in order in one
+/// command of one line (`;`, `&&`, `||` and `|` end a command), other
+/// words between them (`git -C . push`), spaces, brackets and quotes
+/// however many. A flag
+/// word (`-rf`) is said by the command's flags after the word before
+/// it holding its letters, in any order or apart (`-fr`, `-r -f`, `-R`
+/// for `-r`, `--recursive`, `--force`). A phrase with no word is in
+/// every screen, and one written as is (`DROP TABLE users;`) is said
+/// wherever it is. A word is said by its program's path too (`/bin/rm`,
+/// `\rm`) and with a mark after it (`password:`). Loose on purpose: it
+/// fails closed, a person asked.
+fn said_in(screen: &str, when: &str) -> bool {
+    let phrase = words_of(when);
+    if phrase.is_empty() || screen.contains(when.trim()) {
+        return true;
+    }
+    screen.lines().any(|line| {
+        line.split(['|', ';', '&'])
+            .any(|command| said_in_command(&words_of(command), &phrase))
+    })
+}
+
+/// `text`'s words: apart at spaces, brackets and quotes, as an agent
+/// shows a command (`Bash(rm -rf x)`, `` `git push` ``).
+fn words_of(text: &str) -> Vec<&str> {
+    text.split(|c: char| c.is_whitespace() || "()[]{}<>`'\"".contains(c))
+        .filter(|word| !word.is_empty())
+        .collect()
+}
+
+/// Whether `phrase`'s words are in command `words`, as [`said_in`] reads.
+fn said_in_command(words: &[&str], phrase: &[&str]) -> bool {
+    let mut at = 0;
+    for (n, want) in phrase.iter().enumerate() {
+        let letters: String = flag_letters(want).into_iter().collect();
+        if letters.is_empty() {
+            match words[at..].iter().position(|word| same_word(word, want)) {
+                Some(found) => at += found + 1,
+                None => return false,
+            }
+        } else {
+            // The flags from here to the next phrase word (or the end).
+            let until = phrase
+                .get(n + 1)
+                .and_then(|next| words[at..].iter().position(|word| same_word(word, next)))
+                .map_or(words.len(), |found| at + found);
+            let had: String = words[at..until]
+                .iter()
+                .flat_map(|word| flag_letters(word))
+                .collect();
+            if !letters
+                .chars()
+                .all(|letter| had.contains(letter.to_ascii_lowercase()))
+            {
+                return false;
+            }
+            at = until;
+        }
+    }
+    true
+}
+
+/// Whether screen word `word` says phrase word `want`: as written, by a
+/// path to it (`/usr/bin/git`, `\rm`), or with marks after (`password:`).
+fn same_word(word: &str, want: &str) -> bool {
+    if word == want {
+        return true;
+    }
+    let bare = word.trim_start_matches('\\');
+    let bare = bare.rsplit('/').next().unwrap_or(bare);
+    bare.trim_end_matches([':', ',', '.', '!', '?']) == want
+}
+
+/// The short flags word `word` gives, lower case: `-fR` gives `fr`,
+/// `--recursive` `r`, `--force` `f`; a word no flag gives none.
+fn flag_letters(word: &str) -> Vec<char> {
+    match word {
+        "--recursive" => vec!['r'],
+        "--force" => vec!['f'],
+        _ => word
+            .strip_prefix('-')
+            .filter(|rest| !rest.starts_with('-'))
+            .map(|rest| rest.chars().map(|c| c.to_ascii_lowercase()).collect())
+            .unwrap_or_default(),
+    }
 }
 
 /// What `screen` (an agent's screen as text), quiet for `quiet`, its
@@ -364,7 +480,7 @@ mod tests {
         assert_eq!(needs_person(&own, "cargo test"), None);
         let mine = settings.profile("mine").unwrap_or_else(claude);
         assert_eq!(
-            command(&mine, "fix the bug"),
+            command(&mine, "fix the bug", &[]),
             ["my-agent", "--task", "fix the bug"]
         );
         assert!(settings.profile("claude").is_some(), "built in");
@@ -469,6 +585,110 @@ mod tests {
                 "Bash command\n  git push origin main\n  Push to remote\nDo you want to proceed?\n❯ 1. Yes\n  2. No\nEsc to cancel"
             ),
             State::NeedsPerson
+        );
+    }
+
+    #[test]
+    fn the_floor_is_said_however_the_command_is_written() {
+        let settings = Settings::default();
+        for screen in [
+            "Bash(rm -rf ~/src)",
+            "rm -fr ~/src",
+            "rm -r -f build",
+            "rm -R --force build",
+            "git -C . push --force",
+            "git  push origin main",
+            "cd x && git push",
+            "/bin/rm -rf ~/src",
+            "\\rm -rf x",
+            "/usr/bin/git push",
+        ] {
+            assert!(needs_person(&settings, screen).is_some(), "{screen}");
+        }
+        // A phrase of the person's: as written, wherever it is; its long
+        // flag said short too.
+        let said = |screen: &str, when: &str| said_in(screen, when);
+        assert!(said("psql -c 'DROP TABLE users;'", "DROP TABLE users;"));
+        assert!(said("Enter password:", "password"));
+        assert!(said("git push -f origin", "git push --force"));
+        assert!(!said("git push origin", "git push --force"));
+        for screen in ["rm -r build", "git pull", "echo push git", "rm build -i"] {
+            assert_eq!(needs_person(&settings, screen), None, "{screen}");
+        }
+    }
+
+    #[test]
+    fn a_prompt_is_never_read_as_a_flag() {
+        let prompt = "--dangerously-skip-permissions";
+        for name in ["claude", "codex", "aider", "gemini"] {
+            let Some(profile) = built_in(name) else {
+                panic!("no profile {name}");
+            };
+            let words = command(&profile, prompt, &[]);
+            // The prompt is a word after `--`, or a flag's `=` value.
+            let after_end = words
+                .iter()
+                .position(|word| word == "--")
+                .is_some_and(|end| words[end + 1..].contains(&prompt.to_owned()));
+            let a_value = words
+                .iter()
+                .any(|word| word.ends_with(&format!("={prompt}")));
+            assert!(after_end || a_value, "{name}: {words:?}");
+            // The caller's args stay flags: before the prompt and its `--`.
+            let args = ["--max-turns".to_owned(), "20".to_owned()];
+            let words = command(&profile, prompt, &args);
+            let flag = words.iter().position(|word| word == "--max-turns");
+            let prompt_at = words.iter().position(|word| word.contains(prompt));
+            assert!(flag < prompt_at, "{name}: {words:?}");
+            assert!(
+                words.iter().all(|word| word != "--")
+                    || flag < words.iter().position(|word| word == "--")
+            );
+            // No prompt: no empty value, no `--` ending nothing.
+            let words = command(&profile, "", &[]);
+            assert_eq!(words, [name], "{name}");
+        }
+        let own = |command: &[&str]| Profile {
+            command: command.iter().map(|&word| word.to_owned()).collect(),
+            waiting: Vec::new(),
+        };
+        let args = ["--max-turns".to_owned(), "20".to_owned()];
+        // Never between a flag and its value, nor among a wrapper's words.
+        assert_eq!(
+            command(&own(&["my-agent", "--task", "{prompt}"]), "fix", &args),
+            ["my-agent", "--max-turns", "20", "--task", "fix"]
+        );
+        assert_eq!(
+            command(
+                &own(&["docker", "exec", "box", "--", "claude", "--", "{prompt}"]),
+                "fix",
+                &args
+            ),
+            [
+                "docker",
+                "exec",
+                "box",
+                "--",
+                "claude",
+                "--max-turns",
+                "20",
+                "--",
+                "fix"
+            ]
+        );
+        // No prompt: a flag before its place stays, as it may be one
+        // that stands alone; a value written with `=` goes with it.
+        assert_eq!(
+            command(&own(&["my-agent", "--verbose", "{prompt}"]), "", &[]),
+            ["my-agent", "--verbose"]
+        );
+        assert_eq!(
+            command(&own(&["my-agent", "--task={prompt}"]), "", &[]),
+            ["my-agent"]
+        );
+        assert_eq!(
+            command(&own(&["my-agent"]), "fix", &args),
+            ["my-agent", "--max-turns", "20"]
         );
     }
 }

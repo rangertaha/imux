@@ -68,3 +68,85 @@ fn bind_and_define_read_back_as_written() {
     );
     assert!("define".parse::<ctm::Command>().is_err());
 }
+
+#[test]
+fn a_pane_s_own_command_runs_by_every_way_to_the_pane() {
+    let mut m = plain_manager();
+    press(&mut m, "Return");
+    let Some(first) = m.tree().focused() else {
+        panic!("a pane has the focus");
+    };
+    assert!(m.command("define wide split h; open").is_ok());
+    // As `imux pane`, the API's pane.run and the pane's box run a line:
+    // its own commands first, as the command line reads them.
+    assert_eq!(m.pane_run(first, "wide"), Ok(()));
+    assert_eq!(m.tree().panes().len(), 2);
+    // One that runs where the focus is runs for the focused pane only.
+    assert!(m.pane_run(first, "wide").is_err(), "the focus moved on");
+    assert_eq!(m.tree().panes().len(), 2);
+    // A command wrapping the component's own of its name is the
+    // component's, never itself again.
+    assert!(m.focus_pane(first));
+    assert!(m.command("define echo pane echo").is_ok());
+    assert_eq!(
+        m.pane_run(first, "echo")
+            .map_err(|why| why.starts_with("no command echo")),
+        Err(true)
+    );
+    // Wrapped in a chain, too: the rest runs once, then the component's.
+    assert!(m.command("define echo host hello; pane echo").is_ok());
+    let _ = m.pane_run(first, "echo");
+    let effects = m.command("nop").unwrap_or_default();
+    let hellos = effects
+        .iter()
+        .filter(|effect| matches!(effect, ctm::Effect::Host(said) if said == "hello"))
+        .count();
+    assert_eq!(hellos, 1, "{effects:?}");
+    // A `pane LINE` in one is the component's, as on the command line:
+    // the pane's own `b` runs by neither way.
+    assert!(m.command("define b host B").is_ok());
+    assert!(m.command("define a pane b").is_ok());
+    let ran = m.pane_run(first, "a");
+    let by_call = m.command("nop").unwrap_or_default();
+    let by_line = m.command("a").unwrap_or_default();
+    let host_b = |effects: &[ctm::Effect]| {
+        effects
+            .iter()
+            .any(|effect| matches!(effect, ctm::Effect::Host(said) if said == "B"))
+    };
+    assert!(ran.is_err(), "the component has no b");
+    assert!(!host_b(&by_call), "{by_call:?}");
+    assert!(!host_b(&by_line), "{by_line:?}");
+}
+
+#[test]
+fn a_pane_s_keys_and_commands_are_read_as_its_kind_s_block_reads_them() {
+    let mut m = manager_with("pane \"table\" {\n    bindsym x split v; open\n}\n");
+    press(&mut m, "Return");
+    // Alt as `$mod`, as the config reads it: the key that arrives.
+    assert!(m.command("bind Alt+g split h; open").is_ok());
+    press(&mut m, "$mod+g");
+    assert_eq!(m.tree().panes().len(), 2, "Alt+g bound as $mod+g");
+    let _ = m.command("focus left");
+    // A key no terminal sends, refused as the config refuses it.
+    let _ = m.command("bind Shift+comma split v");
+    assert!(
+        m.message()
+            .is_some_and(|said| said.contains("no terminal sends")),
+        "{:?}",
+        m.message()
+    );
+    // Its kind's key let go here as its own is.
+    assert!(m.command("unbind x").is_ok());
+    assert_eq!(m.message(), Some("x let go"));
+    press(&mut m, "x");
+    assert_eq!(m.tree().panes().len(), 2, "x no longer opens one here");
+    // A name of ctm's would never run: refused, here and in the config.
+    let _ = m.command("define split h");
+    assert!(
+        m.message().is_some_and(|said| said.contains("ctm's own")),
+        "{:?}",
+        m.message()
+    );
+    assert!(ctm::Config::parse("pane \"table\" {\n    command kill split h\n}\n").is_err());
+}

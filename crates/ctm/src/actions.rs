@@ -230,6 +230,7 @@ mod tests {
             model: &mut model,
             message: &mut message,
             mode: &mut mode,
+            failed: None,
         };
         assert!(matches!(
             actions.run(&mut lamp, &Act::named("switch"), &mut pane),
@@ -263,6 +264,7 @@ mod tests {
             model: &mut model,
             message: &mut message,
             mode: &mut mode,
+            failed: None,
         };
         let _ = actions.run(&mut lamp, &Act::named("switch"), &mut pane);
         assert!(!lamp.on, "settings' own: off");

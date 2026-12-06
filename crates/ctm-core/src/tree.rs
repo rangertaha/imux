@@ -850,7 +850,8 @@ impl Tree {
     }
 
     /// Gives pane `pane` the focus, showing its workspace. The focused
-    /// node is then the pane itself, on every workspace. False when no
+    /// node is then the pane itself, on every workspace; a floating one
+    /// is raised over the others. False when no
     /// such pane is in the tree. Another pane of its workspace shown
     /// fullscreen leaves fullscreen: the focus is never on a pane hidden
     /// behind one (a pane opened behind it, by what is not the person,
@@ -874,6 +875,12 @@ impl Tree {
             self.show(n);
             if let Some(ws) = self.ws_mut(n) {
                 ws.float_focus = Some(pane);
+                // On top: the focus is on what is seen, never on a float
+                // another covers (floats are drawn in their order).
+                if let Some(at) = ws.floating.iter().position(|float| float.pane == pane) {
+                    let float = ws.floating.remove(at);
+                    ws.floating.push(float);
+                }
             }
             return true;
         }

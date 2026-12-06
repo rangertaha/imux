@@ -78,7 +78,9 @@ impl Drop for Session {
 /// Waits up to five seconds for `ready`.
 fn wait_for(what: &str, mut ready: impl FnMut() -> bool) {
     let since = Instant::now();
-    while since.elapsed() < Duration::from_secs(5) {
+    // Long enough for a shell started with the person's rc while the
+    // other tests start theirs: it returns as soon as it holds.
+    while since.elapsed() < Duration::from_secs(20) {
         if ready() {
             return;
         }
@@ -409,6 +411,12 @@ fn contract_an_extension_runs_from_its_manifest_with_its_role() {
         ),
     )
     .unwrap();
+    // And a config's one-line form, no manifest of its own.
+    std::fs::write(
+        dir.join("config/imux/config"),
+        "exec-service sleeper sleep 300\n",
+    )
+    .unwrap();
     // The session reads the manifest as it starts.
     let session = {
         let session = Session {
@@ -439,14 +447,28 @@ fn contract_an_extension_runs_from_its_manifest_with_its_role() {
         listed.contains("probe: a probe [viewer, autostart]"),
         "{listed}"
     );
+    // Every extension in one list, the config's too; one switched in the
+    // config is not switched by a manifest it does not have.
+    assert!(
+        listed.contains("sleeper: an exec-service line [admin, autostart]"),
+        "{listed}"
+    );
+    let refused = session.imux(&["ext", "disable", "-t", session_name, "sleeper"]);
+    assert!(!refused.status.success());
+    assert!(
+        String::from_utf8_lossy(&refused.stderr).contains("exec-service line of the config"),
+        "{refused:?}"
+    );
     let disabled = session.imux(&["ext", "disable", "-t", session_name, "probe"]);
     assert!(disabled.status.success(), "{disabled:?}");
     let services = session.call("kernel.services", "{}");
-    assert_eq!(
-        services["extensions"],
-        serde_json::json!([]),
-        "stopped on disable"
-    );
+    let names: Vec<&serde_json::Value> = services["extensions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|found| &found["name"])
+        .collect();
+    assert_eq!(names, ["sleeper"], "probe stopped on disable");
 }
 
 #[test]
@@ -973,5 +995,131 @@ fn the_session_ends_with_its_last_pane_however_it_closed() {
     wait_for("the session's end", || {
         let listed = session.imux(&["ls"]);
         !String::from_utf8_lossy(&listed.stdout).contains("lastq")
+    });
+}
+
+#[test]
+fn imux_call_answers_the_host_s_methods_as_an_extension_s_call_is() {
+    let session = Session::start("calls");
+    let bound = session.call(
+        "keys.bind",
+        r#"{"keys":"$mod+F9","command":"notify bound # 9"}"#,
+    );
+    assert_eq!(bound["command"], "notify info bound # 9", "{bound}");
+    let out = session.imux(&[
+        "call",
+        "-t",
+        "calls",
+        "pane.list",
+        r#"{"view":"nosuchview"}"#,
+    ]);
+    assert!(!out.status.success(), "a view not there is an error");
+    assert!(
+        String::from_utf8_lossy(&out.stderr).contains("nosuchview"),
+        "{out:?}"
+    );
+}
+
+#[test]
+fn a_pane_command_that_refuses_fails_its_call() {
+    let session = Session::start("refuse");
+    let out = session.imux(&["send-keys", "-t", "refuse", "C-1"]);
+    assert!(!out.status.success(), "no terminal sends C-1: {out:?}");
+    assert!(
+        String::from_utf8_lossy(&out.stderr).contains("no key"),
+        "{out:?}"
+    );
+    let out = session.imux(&["send-keys", "-t", "refuse", "Enter"]);
+    assert!(out.status.success(), "{out:?}");
+}
+
+#[test]
+fn imux_call_makes_no_command_or_segment_no_extension_owns() {
+    let session = Session::start("owned");
+    for (method, params) in [
+        ("command.register", r#"{"name":"mine"}"#),
+        ("bar.set", r#"{"segment":"mesh","text":"x"}"#),
+    ] {
+        let out = session.imux(&["call", "-t", "owned", method, params]);
+        assert!(!out.status.success(), "{method}: {out:?}");
+        assert!(
+            String::from_utf8_lossy(&out.stderr).contains("an extension's"),
+            "{out:?}"
+        );
+    }
+}
+
+#[test]
+fn commands_that_act_say_what_they_did_one_way() {
+    let session = Session::start("told");
+    for args in [
+        vec!["reload", "-t", "told"],
+        vec!["run", "-t", "told", "reload"],
+    ] {
+        let done = session.imux(&args);
+        assert!(done.status.success(), "{done:?}");
+        assert_eq!(
+            String::from_utf8_lossy(&done.stdout).trim(),
+            "the config was read again",
+            "imux {args:?}"
+        );
+    }
+}
+
+#[test]
+fn what_the_config_left_out_is_said_with_the_reload() {
+    let session = Session::start("warned");
+    let folder = session.dir.join("config/imux/extensions");
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(folder.join("broken.toml"), "this is no manifest").unwrap();
+    let done = session.imux(&["reload", "-t", "warned"]);
+    assert!(done.status.success(), "{done:?}");
+    let said = String::from_utf8_lossy(&done.stdout);
+    assert!(
+        said.starts_with("the config was read again, but ") && said.contains("broken"),
+        "{said}"
+    );
+}
+
+#[test]
+#[cfg(target_os = "linux")]
+fn a_machine_going_down_ends_the_programs_first_and_the_layout_is_kept() {
+    let session = Session::start("downed");
+    session.call("pane.open", r#"{"command":["sleep","300"]}"#);
+    let listed = session.call("pane.list", "{}");
+    let pids: Vec<String> = listed
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|pane| pane["status"]["pid"].as_u64())
+        .map(|pid| pid.to_string())
+        .collect();
+    assert_eq!(pids.len(), 2, "{listed}");
+    // The server is the panes' programs' parent.
+    let stat = std::fs::read_to_string(format!("/proc/{}/stat", pids[0])).unwrap();
+    let after_name = &stat[stat.rfind(')').unwrap() + 2..];
+    let server = after_name.split_whitespace().nth(1).unwrap().to_owned();
+    // A hang-up to the programs, then the server stopped just after.
+    let mut hup = Command::new("kill");
+    hup.arg("-HUP").args(&pids);
+    assert!(hup.status().unwrap().success());
+    std::thread::sleep(Duration::from_millis(50));
+    assert!(
+        Command::new("kill")
+            .args(["-TERM", &server])
+            .status()
+            .unwrap()
+            .success()
+    );
+    wait_for("the server gone", || {
+        !std::path::Path::new(&format!("/proc/{server}")).exists()
+    });
+    let listed = session.imux(&["ls"]);
+    let listed = String::from_utf8_lossy(&listed.stdout);
+    assert!(listed.contains("downed: saved"), "{listed}");
+    let out = session.imux(&["new", "-s", "downed", "-d"]);
+    assert!(out.status.success(), "{out:?}");
+    wait_for("both panes back", || {
+        session.call("pane.list", "{}").as_array().unwrap().len() == 2
     });
 }

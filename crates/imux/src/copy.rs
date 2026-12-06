@@ -169,16 +169,38 @@ impl Pattern {
         Self::made(query, false)
     }
 
-    /// `text` itself, found as it is (a line the finder found).
+    /// `text` itself, found as it is: its case too.
+    #[cfg(test)]
     pub(crate) fn literal(text: &str) -> Option<Self> {
         Self::made(text, true)
+    }
+
+    /// A row that is `text` (a line the finder found): from the row's
+    /// start, spaces before it aside, in its case; ending where the row
+    /// ends when `whole` (the line fits in a row), never `ok` found in
+    /// `token`.
+    pub(crate) fn row(text: &str, whole: bool) -> Option<Self> {
+        if text.is_empty() {
+            return None;
+        }
+        let end = if whole { r"\s*$" } else { "" };
+        let regex = regex::RegexBuilder::new(&format!(r"^\s*{}{end}", regex::escape(text)))
+            .size_limit(1 << 20)
+            .build()
+            .ok()?;
+        Some(Self {
+            text: text.to_owned(),
+            regex,
+        })
     }
 
     fn made(text: &str, literal: bool) -> Option<Self> {
         if text.is_empty() {
             return None;
         }
-        let fold = !text.chars().any(char::is_uppercase);
+        // Smart case, as nvim's: a capital typed, never one an escape
+        // names (`\S`, `\W`, `\D`, `\B`); text found as it is, its case.
+        let fold = !literal && !has_capital(text);
         let build = |source: &str| {
             regex::RegexBuilder::new(source)
                 .case_insensitive(fold)
@@ -203,6 +225,20 @@ impl Pattern {
     pub(crate) fn finds(&self, line: &str) -> bool {
         self.regex.is_match(line)
     }
+}
+
+/// Whether `query` holds a capital letter of its own: the letter after a
+/// `\` is an escape's, not one typed.
+fn has_capital(query: &str) -> bool {
+    let mut chars = query.chars();
+    while let Some(c) = chars.next() {
+        if c == '\\' {
+            chars.next();
+        } else if c.is_uppercase() {
+            return true;
+        }
+    }
+    false
 }
 
 /// Reads the lines of `parser`'s screen and scrollback, leaving its view
@@ -255,10 +291,15 @@ impl<'a, C: vt100::Callbacks> Lines<'a, C> {
             .nth(usize::from(row))
             .unwrap_or_default();
         let wrapped = screen.row_wrapped(row);
+        let last = usize::from(cols).saturating_sub(1);
         Line::new(
             (0..usize::from(cols)).map(|col| match found.get(col) {
                 Some(cell) if cell.is_wide_continuation() => "",
                 Some(cell) if cell.has_contents() => cell.contents(),
+                // A wrapped row's last cell never written is no text: the
+                // room a wide character left going on to the next row (a
+                // space written there has contents). As `text_of` reads it.
+                _ if wrapped && col == last => "",
                 _ => " ",
             }),
             wrapped,
@@ -426,6 +467,28 @@ impl<C: vt100::Callbacks> Drop for Lines<'_, C> {
 mod tests {
     use super::*;
 
+    #[test]
+    fn a_line_the_finder_found_is_found_as_that_line_not_inside_another() {
+        let Some(ok) = Pattern::row("ok", true) else {
+            panic!("a pattern");
+        };
+        for other in ["OK token", "token", "booking", "ok then"] {
+            assert!(!ok.finds(other), "{other}");
+        }
+        assert!(ok.finds("ok") && ok.finds("  ok  "));
+        // Cut at the row's end: what follows on the next row is the line's.
+        assert!(Pattern::row("ok", false).is_some_and(|head| head.finds("ok then")));
+    }
+
+    #[test]
+    fn smart_case_is_folded_past_an_escape_s_capital() {
+        let Some(escaped) = Pattern::typed(r"err\S+") else {
+            panic!("a pattern");
+        };
+        assert!(escaped.finds("ERROR: x"), "no capital typed: case folded");
+        assert!(Pattern::typed("Err").is_some_and(|typed| !typed.finds("err")));
+    }
+
     fn parser(rows: u16, cols: u16, text: &str) -> vt100::Parser {
         let size = |n: u16| std::num::NonZeroU16::new(n).unwrap_or(std::num::NonZeroU16::MIN);
         let mut parser = vt100::Parser::new(size(rows), size(cols), 100);
@@ -580,6 +643,20 @@ mod tests {
         assert_eq!(
             lines.between(At { line: 0, col: 0 }, At { line: 1, col: 4 }, false),
             "abcd efg"
+        );
+    }
+
+    #[test]
+    fn a_wide_character_wrapped_early_leaves_no_space_in_a_copy() {
+        let mut wide = parser(3, 10, "123456789漢字x");
+        let mut lines = Lines::new(&mut wide);
+        assert_eq!(
+            lines.between(At { line: 0, col: 0 }, At { line: 1, col: 9 }, false),
+            "123456789漢字x"
+        );
+        assert_eq!(
+            lines.between(At { line: 0, col: 0 }, At { line: 0, col: 0 }, true),
+            "123456789漢字x\n"
         );
     }
 }

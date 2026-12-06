@@ -55,7 +55,7 @@ struct Written {
 }
 
 /// An extension, as its manifest (or an `exec-service` line) says.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub(crate) struct Manifest {
     /// Its name: its manifest's file name.
     pub(crate) name: String,
@@ -155,12 +155,20 @@ pub(crate) fn manifest_of(folder: &Path, name: &str) -> Result<(PathBuf, String)
 /// keeping the rest of the file as it is.
 pub(crate) fn set_autostart(folder: &Path, name: &str, on: bool) -> Result<(), String> {
     let (path, text) = manifest_of(folder, name)?;
+    let was = Manifest::read(name, &text)?;
     let line = format!("autostart = {on}");
+    // The key's own line: `autostart` before its `=`, never a word of a
+    // description that starts so.
+    let is_key = |current: &str| {
+        current
+            .split_once('=')
+            .is_some_and(|(key, _)| key.trim() == "autostart")
+    };
     let mut found = false;
     let mut lines: Vec<String> = text
         .lines()
         .map(|current| {
-            if current.trim_start().starts_with("autostart") && !found {
+            if !found && is_key(current) {
                 found = true;
                 line.clone()
             } else {
@@ -173,7 +181,19 @@ pub(crate) fn set_autostart(folder: &Path, name: &str, on: bool) -> Result<(), S
     }
     let mut text = lines.join("\n");
     text.push('\n');
-    Manifest::read(name, &text)?;
+    // Written only when it reads as it did but for `autostart` (a line
+    // inside a string looks like a key): never a manifest changed else.
+    if Manifest::read(name, &text)
+        != Ok(Manifest {
+            autostart: on,
+            ..was
+        })
+    {
+        return Err(format!(
+            "{}: autostart not set in place: set it in the file",
+            path.display()
+        ));
+    }
     // Whole or not at all (written beside, moved over), so a crash never
     // leaves it cut short; into the file a link points at (dotfiles), its
     // mode the person's as it was.
@@ -270,6 +290,11 @@ mod tests {
         assert_eq!(errors, Vec::<String>::new());
         assert!(manifests[0].autostart);
         assert!(set_autostart(&folder, "nope", true).is_err());
+        // A description's line that looks like the key is left as written.
+        let tricky = "command = \"imux-dag\"\ndescription = \"\"\"\nautostart = true is the default\n\"\"\"\nautostart = true\n";
+        let _ = std::fs::write(&path, tricky);
+        assert!(set_autostart(&folder, "dag", false).is_err());
+        assert_eq!(std::fs::read_to_string(&path).ok().as_deref(), Some(tricky));
         let _ = std::fs::remove_dir_all(folder);
     }
 }

@@ -25,6 +25,66 @@ impl<A: App> Manager<A> {
     /// and height, in hundredths of the tiling.
     const STATS_AT: (u16, u16, u16, u16) = (46, 6, 52, 72);
 
+    /// `resize`: a step past a pane's minimum is refused, one that leaves
+    /// panes shorter of their minimums than they were. Once too narrow
+    /// for them (the screen shrank), a step that makes it no worse is
+    /// taken: RESIZE is never stuck. The refusal's words when refused.
+    fn resize(&mut self, dimension: crate::Dimension, grow: bool) -> Result<Option<Note>, String> {
+        self.in_room(|tree| tree.resize(dimension, grow))
+    }
+
+    /// `change` made to the tree, unless it leaves panes shorter of their
+    /// minimums than they were: the one gate every resize asks (RESIZE,
+    /// the settings' size), put back and refused else.
+    fn in_room<T>(
+        &mut self,
+        change: impl FnOnce(&mut crate::tree::Tree) -> T,
+    ) -> Result<T, String> {
+        let before = self.tree.clone();
+        let short = self.weights_short();
+        let done = change(&mut self.tree);
+        if self.weights_short() > short {
+            self.tree = before;
+            return Err("refused: no room".to_owned());
+        }
+        Ok(done)
+    }
+
+    /// Container `node` sized by `step` among its siblings, as RESIZE
+    /// sizes: refused where RESIZE would be.
+    ///
+    /// # Errors
+    ///
+    /// No room: said as RESIZE says it.
+    pub(crate) fn resize_node(
+        &mut self,
+        node: crate::tree::NodeId,
+        step: f32,
+    ) -> Result<(), String> {
+        self.in_room(|tree| tree.resize_node(node, step)).map(drop)
+    }
+
+    /// Container `node` laid out as `layout`, as `:layout` lays out the
+    /// focused one: refused in a locked group, as `:layout` is.
+    ///
+    /// # Errors
+    ///
+    /// It is locked: said as `:layout` says it.
+    pub(crate) fn set_container_layout(
+        &mut self,
+        node: crate::tree::NodeId,
+        layout: crate::tree::Layout,
+    ) -> Result<(), String> {
+        if self.tree.lock_of(node).is_some() {
+            return Err(Self::LOCKED.to_owned());
+        }
+        self.tree.set_container_layout(node, layout);
+        Ok(())
+    }
+
+    /// What is said of a change refused in a locked group.
+    const LOCKED: &str = "locked: :lock unlocks it";
+
     /// Runs `command`: the model's chain of commands counts it, and its
     /// action is the step's unless one was named already.
     pub(crate) fn run(&mut self, command: &Command) {
@@ -85,7 +145,7 @@ impl<A: App> Manager<A> {
                 None
             }
             Command::Menu => {
-                self.overlay = Some(Box::new(crate::chrome::menu::Menu::main(self)));
+                self.open_overlay(Box::new(crate::chrome::menu::Menu::main(self)));
                 None
             }
             // Each lays out what is under the lock again, as collapse and
@@ -97,7 +157,7 @@ impl<A: App> Manager<A> {
             | Command::Expand
                 if self.tree.focused_lock().is_some() =>
             {
-                self.message = Some("locked: :lock unlocks it".to_owned());
+                self.message = Some(Self::LOCKED.to_owned());
                 None
             }
             Command::Workspace(arg) => self.workspace(*arg),
@@ -108,17 +168,13 @@ impl<A: App> Manager<A> {
             Command::Split(layout) => self.tree.split(*layout),
             Command::Layout(arg) => self.tree.set_layout(*arg),
             Command::Kill => self.as_group(Self::kill),
-            Command::Resize(dimension, grow) => {
-                // A step past a pane's minimum is refused.
-                let before = self.tree.clone();
-                let note = self.tree.resize(*dimension, *grow);
-                if !self.weights_fit() {
-                    self.tree = before;
-                    self.message = Some("refused: no room".to_owned());
+            Command::Resize(dimension, grow) => match self.resize(*dimension, *grow) {
+                Ok(note) => note,
+                Err(refused) => {
+                    self.message = Some(refused);
                     return;
                 }
-                note
-            }
+            },
             Command::ResizeEven => self.tree.resize_even(),
             Command::FloatingToggle => self.tree.toggle_floating(),
             Command::FullscreenToggle => {
@@ -186,7 +242,7 @@ impl<A: App> Manager<A> {
     /// The commands that open an overlay.
     fn open_chrome(&mut self, command: &Command) {
         match command {
-            Command::Picker(tab) => self.overlay = Some(Box::new(Picker::new(self, tab))),
+            Command::Picker(tab) => self.open_overlay(Box::new(Picker::new(self, tab))),
             Command::Explore => {
                 let root = self
                     .tree
@@ -199,7 +255,7 @@ impl<A: App> Manager<A> {
             Command::Timer(arg) => self.timer(arg),
             Command::Map => {
                 let map = Map::open(self);
-                self.overlay = Some(Box::new(map));
+                self.open_overlay(Box::new(map));
             }
             Command::Settings | Command::Label(None) => {
                 let Some(settings) = Settings::of_focused(self) else {
@@ -211,7 +267,7 @@ impl<A: App> Manager<A> {
                 } else {
                     settings.editing_label(self)
                 };
-                self.overlay = Some(Box::new(settings));
+                self.open_overlay(Box::new(settings));
             }
             Command::Tour(on) => {
                 self.guide = if *on {
@@ -225,11 +281,11 @@ impl<A: App> Manager<A> {
             }
             Command::Help => {
                 let has_pane = self.tree.focused().is_some();
-                self.overlay = Some(Box::new(Help::new(&self.mode, has_pane)));
+                self.open_overlay(Box::new(Help::new(&self.mode, has_pane)));
             }
-            Command::Leader => self.overlay = Some(Box::new(WhichKey::of(self))),
+            Command::Leader => self.open_overlay(Box::new(WhichKey::of(self))),
             Command::CommandLine(typed) => {
-                self.overlay = Some(Box::new(CmdLine::typed(typed)));
+                self.open_overlay(Box::new(CmdLine::typed(typed)));
             }
             Command::Host(said) => self.effects.push(Effect::Host(said.clone())),
             Command::Chain(commands) => {
@@ -239,7 +295,7 @@ impl<A: App> Manager<A> {
             }
             Command::Pane(line) => {
                 if let Some(id) = self.tree.focused() {
-                    self.run_in_pane(id, line);
+                    self.run_in_component(id, line);
                 }
             }
             Command::PaneCommandLine(typed) => {
@@ -248,7 +304,7 @@ impl<A: App> Manager<A> {
                         .get(id)
                         .is_some_and(|pane| !pane.instance.commands().is_empty())
                 });
-                self.overlay = Some(match pane {
+                self.open_overlay(match pane {
                     Some(id) => Box::new(crate::chrome::panebox::PaneBox::typed(id, typed)),
                     None => Box::new(CmdLine::default()),
                 });
@@ -341,7 +397,7 @@ impl<A: App> Manager<A> {
     fn workspace_command(&mut self, command: &Command) {
         match command {
             Command::WorkspaceMenu => {
-                self.overlay = Some(Box::new(crate::chrome::menu::Menu::workspaces(self)));
+                self.open_overlay(Box::new(crate::chrome::menu::Menu::workspaces(self)));
             }
             _ => self.close_workspace(),
         }
@@ -659,13 +715,13 @@ impl<A: App> Manager<A> {
             if !self.person() {
                 return Some(id);
             }
-            if !self.bring_into_view(id) {
-                self.message = Some(format!("{name}: its pane could not be shown here"));
+            if let Err(why) = self.bring_into_view(id) {
+                self.fail(format!("{name}: {why}"));
                 return None;
             }
             self.message = self.components.title(&name);
             if self.components.typed_in(&name) {
-                self.type_into(id);
+                let _ = self.type_into(id);
             }
             return Some(id);
         }
@@ -680,21 +736,24 @@ impl<A: App> Manager<A> {
         }
         self.say_opened(id, into_container);
         if self.person() && self.components.typed_in(&name) {
-            self.type_into(id);
+            // Just inserted: shown.
+            let _ = self.type_into(id);
         }
         Some(id)
     }
 
     /// Pane `id` brought into this view, focused, in INPUT: a pane opened
     /// or gone to to be typed into. INPUT that the move itself ended is
-    /// no reason to refuse it. Whether it could be shown.
-    pub fn type_into(&mut self, id: PaneId) -> bool {
-        if !self.bring_into_view(id) {
-            return false;
-        }
+    /// no reason to refuse it.
+    ///
+    /// # Errors
+    ///
+    /// It could not be shown here ([`Self::bring_into_view`]).
+    pub fn type_into(&mut self, id: PaneId) -> Result<(), String> {
+        self.bring_into_view(id)?;
         self.input_ended = None;
         self.enter_mode(crate::config::INPUT_MODE);
-        true
+        Ok(())
     }
 
     /// Opens a new pane of component `name`, made from `saved`, where
@@ -995,11 +1054,14 @@ impl<A: App> Manager<A> {
             return;
         };
         self.message = Some(match self.restore(state) {
-            Ok(()) => {
+            Ok(said) => {
                 self.offered = None;
                 // What changed while you were away, as the panes read.
-                self.overlay = Some(Box::new(crate::chrome::away::Away::default()));
-                "Restored the last session".to_owned()
+                self.open_overlay(Box::new(crate::chrome::away::Away::default()));
+                std::iter::once("Restored the last session".to_owned())
+                    .chain(said)
+                    .collect::<Vec<_>>()
+                    .join(" · ")
             }
             Err(why) => format!("Cannot restore: {why}"),
         });

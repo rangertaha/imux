@@ -17,7 +17,10 @@
 //! }
 //! ```
 //!
-//! A `#` starts a comment when it starts a line. A later line wins over an
+//! A `#` starts a comment when it starts a line, or stands alone as a
+//! word after one, outside quotes ([`uncommented`]): in the text a person
+//! writes ([`Config::extend`]); a line made of a command is read as it is
+//! ([`Config::extend_lines`]). A later line wins over an
 //! earlier one for the same key, so a config read after the default one
 //! changes it key by key ([`Config::extend`]). A line that does not read
 //! is an error naming its number, and nothing of the text is taken.
@@ -28,21 +31,23 @@ use std::fmt;
 use crate::command::Command;
 use crate::keys::{Chord, Key, ModKey};
 
-/// COMMAND, the mode keys are read in when no other was entered: ctm's
-/// keys (i3's, without `$mod`). A pane's own keys come before its plain
-/// keys; a terminal's program is typed into only in INPUT. Written
-/// Config line `line` without a comment after it: a `#` after a space
-/// and before one (or the line's end), outside quotes, starts one
-/// (`statusbars focused  # all, focused or off`). A colour (`#00e5ff`)
-/// or a `#` in quotes is the line's.
+/// Config line `line` without a comment after it: a `#` alone as a
+/// word (after a space, before one or the line's end), outside quotes,
+/// starts one (`statusbars focused  # all, focused or off`). A colour
+/// (`#00e5ff`) or a `#` in quotes (`"a # b"`, `A="x # y"`, `sh -c
+/// 'echo # hi'`; a `'` opens only at a word's start, so `don't` opens
+/// none) is the line's.
 #[must_use]
 pub fn uncommented(line: &str) -> &str {
-    let mut quoted = false;
+    let mut quote: Option<char> = None;
     let mut before = ' ';
     for (at, c) in line.char_indices() {
-        match c {
-            '"' => quoted = !quoted,
-            '#' if !quoted && before.is_whitespace() => {
+        match (quote, c) {
+            (Some(open), c) if c == open => quote = None,
+            // `"` opens wherever it is (`A="x # y"`); `'` only at a word's
+            // start, so an apostrophe (`don't`) opens none.
+            (None, '"' | '\'') if c == '"' || before.is_whitespace() => quote = Some(c),
+            (None, '#') if before.is_whitespace() => {
                 let after = line[at + 1..].chars().next();
                 if after.is_none_or(char::is_whitespace) {
                     return line[..at].trim_end();
@@ -55,6 +60,9 @@ pub fn uncommented(line: &str) -> &str {
     line
 }
 
+/// COMMAND, the mode keys are read in when no other was entered: ctm's
+/// keys (i3's, without `$mod`). A pane's own keys come before its plain
+/// keys; a terminal's program is typed into only in INPUT. Written
 /// `mode "command"` in a config, as `default` (i3's name) also is.
 pub const DEFAULT_MODE: &str = "default";
 
@@ -390,6 +398,13 @@ pub struct Config {
     /// `editor nano`): none, `$VISUAL`, `$EDITOR`, then the first of
     /// nvim, vim, vi and nano there is.
     pub editor: Option<String>,
+    /// The host's own keywords (imux's `exec-service`, `service`): a
+    /// top-level line starting with one is kept in [`Self::host_lines`],
+    /// read as every line is (variables put in, a quoted word one word).
+    pub host_words: Vec<String>,
+    /// The host's own lines read: each its line's number and its words,
+    /// unquoted, for the host to take or refuse by line.
+    pub host_lines: Vec<(usize, Vec<String>)>,
     /// What a pane's status line shows, left and right (`statusline mode
     /// git path | program position`).
     pub statusline: StatusLine,
@@ -615,10 +630,7 @@ impl TimerConfig {
                 self.span = crate::command::TimerSpan::parse(span)
                     .ok_or_else(|| format!("{span}: a time as +10m (up) or -1h30m (down)"))?;
             }
-            ["exec", "none"] => self.exec = None,
-            ["exec", line @ ..] if !line.is_empty() => {
-                self.exec = Some(crate::command::unquoted(line.join(" ").trim()).to_owned());
-            }
+            ["exec", line @ ..] if !line.is_empty() => self.exec = command_line(line),
             ["unlock", "none"] => self.unlock = None,
             ["unlock", chord] => {
                 self.unlock = Some(chord.parse().map_err(|err| format!("{err}"))?);
@@ -697,6 +709,8 @@ impl Config {
             desktop_notices: true,
             input_history: true,
             editor: None,
+            host_words: Vec::new(),
+            host_lines: Vec::new(),
             statusline: StatusLine::default(),
             statusbars: Bars::Focused,
             numbers: false,
@@ -723,12 +737,31 @@ impl Config {
     ///
     /// The first line that does not read.
     pub fn extend(&mut self, text: &str) -> Result<(), ConfigError> {
+        self.extend_with(text, uncommented)
+    }
+
+    /// As [`Self::extend`], each line read as it is: no comment after it
+    /// taken off. For lines made of a command (a key bound by a call, a
+    /// script's line), whose `#` is the command's (`notify build # 3`).
+    ///
+    /// # Errors
+    ///
+    /// The first line that does not read.
+    pub fn extend_lines(&mut self, text: &str) -> Result<(), ConfigError> {
+        self.extend_with(text, |line| line)
+    }
+
+    fn extend_with(
+        &mut self,
+        text: &str,
+        comment_off: fn(&str) -> &str,
+    ) -> Result<(), ConfigError> {
         let mut next = self.clone();
         let mut block = Block::Top;
         let mut vars: BTreeMap<String, String> = BTreeMap::new();
         let mut opened = 0;
         for (index, raw) in text.lines().enumerate() {
-            let line = uncommented(raw.trim());
+            let line = comment_off(raw.trim());
             if line.is_empty() || line.starts_with('#') {
                 continue;
             }
@@ -738,6 +771,22 @@ impl Config {
             };
             let line = substitute(line, &vars);
             let words = crate::command::words(&line);
+            // The host's own line: kept for it, at the top level only.
+            if let Some(first) = words
+                .first()
+                .filter(|first| next.host_words.iter().any(|word| word == *first))
+            {
+                if !matches!(block, Block::Top) {
+                    return Err(fail(format!(
+                        "{first} is a line of its own, outside any block"
+                    )));
+                }
+                let unquoted = words
+                    .iter()
+                    .map(|word| crate::command::unquoted(word).to_owned());
+                next.host_lines.push((index + 1, unquoted.collect()));
+                continue;
+            }
             let was_top = matches!(block, Block::Top);
             block = next.line(block, &words, &mut vars).map_err(fail)?;
             if was_top && !matches!(block, Block::Top) {
@@ -795,8 +844,17 @@ impl Config {
                 let name = mode_name(name.trim_matches('"')).to_owned();
                 let options = ModeOptions::parse(options)?;
                 self.modes.entry(name.clone()).or_default();
+                // Option by option, as a later line changes a key: an
+                // option not written keeps what an earlier line gave it.
                 if options != ModeOptions::default() {
-                    self.mode_options.insert(name.clone(), options);
+                    let old = self.mode_options.get(&name).copied().unwrap_or_default();
+                    self.mode_options.insert(
+                        name.clone(),
+                        ModeOptions {
+                            timeout: options.timeout.or(old.timeout),
+                            colour: options.colour.or(old.colour),
+                        },
+                    );
                 }
                 Ok(Block::Mode(name))
             }
@@ -811,6 +869,9 @@ impl Config {
                 Ok(Block::Pane(component))
             }
             (Block::Pane(component), ["command", name, command @ ..]) if !command.is_empty() => {
+                if crate::command::is_word(name) {
+                    return Err(format!("{name} is ctm's own command: it would never run"));
+                }
                 let command: Command = command.join(" ").parse().map_err(|err| format!("{err}"))?;
                 let commands = self.pane_commands.entry(component.clone()).or_default();
                 commands.retain(|(known, _)| known != name);
@@ -875,7 +936,7 @@ impl Config {
                 Ok(Block::Top)
             }
             (Block::Top, ["editor", command @ ..]) if !command.is_empty() => {
-                self.editor = Some(command.join(" "));
+                self.editor = command_line(command);
                 Ok(Block::Top)
             }
             (Block::Top, ["statusline", segments @ ..]) => {
@@ -913,8 +974,15 @@ impl Config {
                 .unwrap_or(u64::MAX);
                 Ok(Block::Top)
             }
-            (Block::Top, ["map", target, keys, action]) => {
-                self.map(target, keys, action)?;
+            // The keys are the words between the mode and the action, as
+            // bindsym's sequence is (`map list.normal Ctrl+d Enter act`),
+            // quoted or not.
+            (Block::Top, ["map", target, keys @ .., action]) if !keys.is_empty() => {
+                let keys: Vec<&str> = keys
+                    .iter()
+                    .map(|key| crate::command::unquoted(key))
+                    .collect();
+                self.map(target, &keys.join(" "), action)?;
                 Ok(Block::Top)
             }
             (Block::Top, ["map", ..]) => {
@@ -1075,11 +1143,18 @@ impl Config {
             .ok_or("leader takes keys, then a command")?;
         let keys: Vec<Key> = keys
             .iter()
-            .map(|key| key.parse::<Key>().map_err(|err| format!("{err}")))
+            .map(|key| leader_key(key))
             .collect::<Result<_, _>>()?;
         let (last, path) = keys
             .split_last()
             .ok_or("leader takes keys, then a command")?;
+        let text = rest.join(" ");
+        if text.parse::<Command>() == Ok(Command::Nop) {
+            // `nop` takes the key away, as bindsym's does, and a group
+            // it leaves empty with it.
+            unlead(&mut self.leader, &keys);
+            return Ok(());
+        }
         let mut at = &mut self.leader;
         for key in path {
             let entry = at
@@ -1093,7 +1168,6 @@ impl Config {
             };
             at = keys;
         }
-        let text = rest.join(" ");
         if let Some(name) = text.strip_prefix('+') {
             let entry = at
                 .entry(*last)
@@ -1195,6 +1269,26 @@ impl Config {
         }
     }
 
+    /// `chord` as a binding made at run time takes it (`:bind`): refused
+    /// when no terminal sends it, an Alt key as `$mod` where `$mod` is
+    /// Alt, as the config's `bindsym` reads it.
+    ///
+    /// # Errors
+    ///
+    /// No terminal sends it.
+    pub fn binding_chord(&self, mut chord: Chord) -> Result<Chord, String> {
+        if !chord.can_arrive() {
+            return Err(format!(
+                "no terminal sends {chord}: write the character it makes, or Shift with the digit"
+            ));
+        }
+        if self.modkey == ModKey::Alt && chord.alt {
+            chord.alt = false;
+            chord.modifier = true;
+        }
+        Ok(chord)
+    }
+
     /// The chords that run `command` in the default mode, for a list that
     /// shows a command with its key.
     #[must_use]
@@ -1265,6 +1359,51 @@ impl std::fmt::Display for Rgb {
     }
 }
 
+/// A leader key as written: a key, or a chord with at most Shift
+/// (`W` or `Shift+w`, the upper-case letter a leader key is matched as).
+fn leader_key(word: &str) -> Result<Key, String> {
+    if let Ok(key) = word.parse::<Key>() {
+        return Ok(key);
+    }
+    let chord: Chord = word.parse().map_err(|err| format!("{err}"))?;
+    if chord.ctrl || chord.alt || chord.modifier {
+        return Err(format!(
+            "a leader key is a plain key, or one with Shift, not {word}"
+        ));
+    }
+    Ok(match chord.key {
+        Key::Char(c) if chord.shift => Key::Char(c.to_uppercase().next().unwrap_or(c)),
+        key => key,
+    })
+}
+
+/// Takes away the key at `path` in `keys`, and each group it leaves
+/// with no key, from the deepest up.
+fn unlead(keys: &mut BTreeMap<Key, Leader>, path: &[Key]) {
+    match path {
+        [] => {}
+        [last] => drop(keys.remove(last)),
+        [first, rest @ ..] => {
+            if let Some(Leader::Group(_, inner)) = keys.get_mut(first) {
+                unlead(inner, rest);
+                if inner.is_empty() {
+                    drop(keys.remove(first));
+                }
+            }
+        }
+    }
+}
+
+/// A keyword's command line (`editor "code --wait"`, the timer's `exec`):
+/// one quoted whole taken off its quotes, as `exec` takes it; `none`
+/// sets none.
+fn command_line(words: &[&str]) -> Option<String> {
+    match words {
+        ["none"] => None,
+        _ => Some(crate::command::unquoted(words.join(" ").trim()).to_owned()),
+    }
+}
+
 fn colour_of(text: &str) -> Result<Rgb, String> {
     let bad = || format!("{text:?} is not a colour: write #rrggbb");
     let hex = text
@@ -1285,6 +1424,58 @@ mod tests {
     use crate::command::{FocusArg, PickerTab};
     use crate::tree::Direction;
 
+    #[test]
+    fn a_later_mode_line_changes_only_the_options_it_writes() {
+        let config =
+            Config::parse("mode \"x\" --timeout 3s {\n}\nmode \"x\" --colour #ffffff {\n}\n")
+                .unwrap_or_else(|err| panic!("{err:?}"));
+        let options = config.mode_options.get("x").copied().unwrap_or_default();
+        assert_eq!(options.timeout, Some(std::time::Duration::from_secs(3)));
+        assert!(options.colour.is_some());
+    }
+
+    #[test]
+    fn map_and_leader_read_keys_as_bindsym_does() {
+        let config = Config::parse(
+            "map list.normal Ctrl+d Enter act\nmap list.normal \"g x\" other\nleader W kill\nleader Shift+w focus parent\nleader g +git\nleader g s stats\nleader g s nop\nleader x nop\n",
+        )
+        .unwrap_or_else(|err| panic!("{err:?}"));
+        let keys =
+            |text: &str| crate::keymap::keys_of(text).unwrap_or_else(|err| panic!("{err:?}"));
+        assert_eq!(config.maps.len(), 2);
+        assert_eq!(config.maps[0].keys, keys("Ctrl+d Enter"));
+        assert_eq!(config.maps[0].action, "act");
+        assert_eq!(config.maps[1].keys, keys("g x"));
+        assert_eq!(
+            config
+                .leader
+                .get(&Key::Char('W'))
+                .map(|run| matches!(run, Leader::Run(Command::Focus(_)))),
+            Some(true),
+            "Shift+w is W"
+        );
+        assert!(
+            !config.leader.contains_key(&Key::Char('g')),
+            "a group left empty goes"
+        );
+        assert!(!config.leader.contains_key(&Key::Char('x')));
+        assert!(Config::parse("leader Ctrl+w kill\n").is_err());
+    }
+
+    #[test]
+    fn a_keyword_s_command_line_is_read_as_exec_reads_one() {
+        let editor = |text: &str| Config::parse(text).ok().and_then(|config| config.editor);
+        assert_eq!(
+            editor("editor \"code --wait\""),
+            Some("code --wait".to_owned())
+        );
+        assert_eq!(
+            editor("editor nvim -u NONE"),
+            Some("nvim -u NONE".to_owned())
+        );
+        assert_eq!(editor("editor nvim\neditor none"), None, "none sets none");
+    }
+
     fn chord(text: &str) -> Chord {
         text.parse().unwrap_or(Chord::plain(Key::Esc))
     }
@@ -1301,6 +1492,23 @@ mod tests {
         );
         assert_eq!(uncommented(r#"text "a # b"  # c"#), r#"text "a # b""#);
         assert_eq!(uncommented("workspace 2 mail #"), "workspace 2 mail");
+        assert_eq!(
+            uncommented("bindsym $mod+m exec sh -c 'echo # hi'  # greets"),
+            "bindsym $mod+m exec sh -c 'echo # hi'"
+        );
+        assert_eq!(uncommented("notify don't # say"), "notify don't");
+        assert_eq!(
+            uncommented(r#"exec env A="x # y" cmd  # sets A"#),
+            r#"exec env A="x # y" cmd"#
+        );
+        let mut config = Config::default();
+        assert!(
+            config
+                .extend_lines("bindsym $mod+n notify build # 3 done")
+                .is_ok()
+        );
+        let whole: Command = "notify build # 3 done".parse().unwrap_or(Command::Nop);
+        assert!(!config.chords_of(&whole).is_empty(), "a command's # kept");
         let read = Config::parse(
             "statusbars focused   # all, focused or off\nworkspace 2 mail   # names it\n",
         );

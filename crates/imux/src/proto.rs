@@ -19,8 +19,8 @@ pub(crate) const PASTE_MOST: usize = 16 * 1024 * 1024;
 
 /// What a paste of `text` from the person's terminal is sent as: its
 /// text alone (every control but a tab and a line's end dropped, as the
-/// pane would drop them), or, past [`PASTE_MOST`], what to tell the
-/// person instead. Never cut short: half a paste could run half a
+/// pane would drop them), or, past [`PASTE_MOST`], its size alone, for
+/// the session to say it is too large. Never cut short: half a paste could run half a
 /// command.
 pub(crate) fn paste_request(text: &str) -> Request {
     let text: String = text
@@ -28,11 +28,7 @@ pub(crate) fn paste_request(text: &str) -> Request {
         .filter(|c| matches!(c, '\t' | '\n' | '\r') || !c.is_control())
         .collect();
     if text.len() > PASTE_MOST {
-        Request::Said(format!(
-            "nothing pasted: {} MiB, past the {} MiB a paste may be",
-            text.len().div_ceil(1024 * 1024),
-            PASTE_MOST / (1024 * 1024)
-        ))
+        Request::PasteTooLarge(text.len())
     } else {
         Request::Event(Event::Paste(text))
     }
@@ -60,9 +56,10 @@ pub(crate) enum Request {
     },
     /// A key, the mouse, a paste or a resize.
     Event(Event),
-    /// What the client has to tell its person (a paste too large to
-    /// send): said on its view's command line.
-    Said(String),
+    /// A paste of so many bytes, its controls dropped, too large to
+    /// send ([`PASTE_MOST`]): the session says so, worded by it, to a
+    /// client that could have pasted.
+    PasteTooLarge(usize),
     /// What the session is: answered with [`Reply::Info`], then closed.
     Info,
     /// End the session, every program in it.
@@ -323,6 +320,52 @@ pub(crate) enum Control {
     },
 }
 
+impl Control {
+    /// Whether it only reads (a viewer's to ask): nothing on the screen
+    /// changes, so no client is drawn again. Every request is named here,
+    /// none by default, and a call reads only when its method is a
+    /// viewer's ([`crate::api::METHODS`]), as `imux capture` reads.
+    pub(crate) fn reads_only(&self) -> bool {
+        match self {
+            Self::Panes
+            | Self::Read { .. }
+            | Self::Errors { .. }
+            | Self::Usage
+            | Self::Operator
+            | Self::Notices
+            | Self::History { .. }
+            | Self::Typing
+            | Self::NoteList { .. }
+            | Self::NoteRead { .. }
+            | Self::ChatRead { .. }
+            | Self::ChatWho
+            | Self::Views
+            | Self::Services
+            | Self::Metrics
+            | Self::Streams { .. } => true,
+            Self::Call { method, .. } => crate::api::find(method)
+                .is_some_and(|found| found.role == imux_kernel::Role::Viewer),
+            Self::Type { .. }
+            | Self::Keys { .. }
+            | Self::Command(_)
+            | Self::Open { .. }
+            | Self::ClearErrors { .. }
+            | Self::Notify { .. }
+            | Self::Replay { .. }
+            | Self::NoteSave { .. }
+            | Self::NoteDelete { .. }
+            | Self::ChatSend { .. }
+            | Self::Snippet { .. }
+            | Self::Focus { .. }
+            | Self::Close { .. }
+            | Self::Reload
+            | Self::Rename(_)
+            | Self::Pane { .. }
+            | Self::Popup { .. } => false,
+        }
+    }
+}
+
 /// What a session tells of itself.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct Info {
@@ -464,7 +507,7 @@ mod tests {
                 KeyModifiers::CONTROL,
             ))),
             Request::Event(Event::Paste("a\nb".to_owned())),
-            Request::Said("said".to_owned()),
+            Request::PasteTooLarge(PASTE_MOST + 1),
             Request::Info,
             Request::Control(Control::Keys {
                 pane: Some(2),
@@ -521,10 +564,11 @@ mod tests {
             Request::Event(Event::Paste(String::new()))
         );
         let large = "\"".repeat(PASTE_MOST + 1);
-        let Request::Said(said) = paste_request(&large) else {
-            panic!("a paste past the most is told, not sent");
-        };
-        assert!(said.starts_with("nothing pasted"), "{said}");
+        assert_eq!(
+            paste_request(&large),
+            Request::PasteTooLarge(PASTE_MOST + 1),
+            "a paste past the most is told, not sent"
+        );
         let most = "\"".repeat(PASTE_MOST);
         assert!(
             send_request(&mut Vec::new(), &paste_request(&most)).is_ok(),

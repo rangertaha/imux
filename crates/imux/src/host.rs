@@ -186,7 +186,7 @@ fn told_of(method: &str, params: &Value) -> Option<Result<Control, String>> {
                 text: needs("text")?,
                 name: text("name")?,
                 to: text("to")?,
-                me: params.get("me").and_then(Value::as_bool).unwrap_or(false),
+                me: params::flag(params, "me")?,
             },
             "chat.read" => Control::ChatRead { limit: limit(50)? },
             "chat.who" => Control::ChatWho,
@@ -284,6 +284,31 @@ mod tests {
             assert!(pane_number(Some(&wrong)).is_err(), "{wrong}");
         }
         assert!(control_of("pane.type", &json!({"pane": "99", "text": "x"})).is_err());
+    }
+
+    #[test]
+    fn a_viewer_s_method_draws_no_client_again_by_any_way() {
+        let mut checked = 0;
+        for method in crate::api::METHODS {
+            let viewer = method.role == imux_kernel::Role::Viewer;
+            let call = Control::Call {
+                method: method.name.to_owned(),
+                params: json!({}),
+            };
+            assert_eq!(call.reads_only(), viewer, "imux call {}", method.name);
+            if let Ok(control) = control_of(method.name, &json!({"id": "1", "text": "x"})) {
+                assert_eq!(control.reads_only(), viewer, "{}", method.name);
+                checked += 1;
+            }
+        }
+        assert!(checked > 10, "the methods read as controls");
+    }
+
+    #[test]
+    fn a_flag_of_the_wrong_type_is_refused_not_false() {
+        assert!(control_of("chat.send", &json!({"text": "hi", "me": "yes"})).is_err());
+        assert!(control_of("chat.send", &json!({"text": "hi", "me": true})).is_ok());
+        assert!(control_of("chat.send", &json!({"text": "hi"})).is_ok());
     }
 
     #[test]

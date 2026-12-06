@@ -500,7 +500,7 @@ fn live(dir: &Path, name: &str) -> Result<PathBuf, String> {
     if running(&socket) {
         Ok(socket)
     } else {
-        Err(format!("no session {name}: `imux ls` lists them"))
+        Err(client::no_session(name))
     }
 }
 
@@ -615,16 +615,22 @@ struct Settings {
     off: Vec<String>,
     /// `set $unshown_ttl 24h`: how long a pane no view shows is kept.
     unshown_ttl: Option<std::time::Duration>,
+    /// What did not read and was left out (a manifest, one shadowed): the
+    /// session says them as it says every such thing.
+    warnings: Vec<String>,
 }
 
-/// `text` with imux's own lines (`exec-service`, `service`) taken out
-/// for ctm, and what they say; refused as ctm refuses a line, by its
+/// imux's own keywords: lines ctm keeps for it, read as every line is.
+const OWN_WORDS: [&str; 2] = ["exec-service", "service"];
+
+/// What imux's own lines (`exec-service`, `service`), as ctm read them
+/// ([`Config::host_lines`]), say; refused as ctm refuses a line, by its
 /// number.
-fn own_lines(text: &str) -> Result<Own, ctm::ConfigError> {
+fn own_lines(lines: &[(usize, Vec<String>)]) -> Result<Own, ctm::ConfigError> {
     let mut own = Own::default();
-    for (at, line) in text.lines().enumerate() {
-        let refused = |why: String| ctm::ConfigError { line: at + 1, why };
-        let mut words = ctm::uncommented(line).split_whitespace();
+    for (at, line) in lines {
+        let refused = |why: String| ctm::ConfigError { line: *at, why };
+        let mut words = line.iter().map(String::as_str);
         match words.next() {
             Some("exec-service") => {
                 let name = words.next().ok_or_else(|| {
@@ -640,7 +646,6 @@ fn own_lines(text: &str) -> Result<Own, ctm::ConfigError> {
                     return Err(refused(format!("exec-service {name}: which command?")));
                 }
                 own.services.push((name.to_owned(), command));
-                own.rest.push('\n');
             }
             // `service finder off`: a built-in switched off (or on).
             Some("service") => {
@@ -660,12 +665,8 @@ fn own_lines(text: &str) -> Result<Own, ctm::ConfigError> {
                 if off {
                     own.off.push(name.to_owned());
                 }
-                own.rest.push('\n');
             }
-            _ => {
-                own.rest.push_str(line);
-                own.rest.push('\n');
-            }
+            _ => {}
         }
     }
     Ok(own)
@@ -674,8 +675,6 @@ fn own_lines(text: &str) -> Result<Own, ctm::ConfigError> {
 /// A config's lines that are imux's own, not ctm's.
 #[derive(Debug, Default, PartialEq, Eq)]
 struct Own {
-    /// The rest, for ctm (imux's lines left blank: line numbers kept).
-    rest: String,
     /// `exec-service NAME CMD…`.
     services: Vec<(String, Vec<String>)>,
     /// `service NAME off`: built-ins switched off.
@@ -691,6 +690,7 @@ fn config(named: Option<&PathBuf>) -> Result<Settings, String> {
         extensions: Vec::new(),
         off: Vec::new(),
         unshown_ttl: Some(std::time::Duration::from_hours(24)),
+        warnings: Vec::new(),
     };
     settings
         .config
@@ -699,26 +699,32 @@ fn config(named: Option<&PathBuf>) -> Result<Settings, String> {
     if let Some(path) = named.cloned().or_else(default_config) {
         let text =
             std::fs::read_to_string(&path).map_err(|err| format!("{}: {err}", path.display()))?;
-        let own = own_lines(&text).map_err(|err| format!("{}: {err}", path.display()))?;
+        // imux's own lines read by ctm as every line is (`$vars` put in,
+        // a quoted word one word), at the top level only, then taken here.
+        settings.config.host_words = OWN_WORDS.map(str::to_owned).to_vec();
+        settings
+            .config
+            .extend(&text)
+            .map_err(|err| format!("{}: {err}", path.display()))?;
+        let own = own_lines(&settings.config.host_lines)
+            .map_err(|err| format!("{}: {err}", path.display()))?;
+        settings.config.host_words.clear();
+        settings.config.host_lines.clear();
         settings.extensions = own
             .services
             .into_iter()
             .map(|(name, command)| ext::Manifest::from_line(&name, command))
             .collect();
         settings.off = own.off;
-        settings
-            .config
-            .extend(&own.rest)
-            .map_err(|err| format!("{}: {err}", path.display()))?;
         // Refused by line, as every config line is.
         let at = |line: usize, why: String| {
             format!("{}: {}", path.display(), ctm::ConfigError { line, why })
         };
-        if let Some((line, ttl)) = variable(&own.rest, "$unshown_ttl") {
+        if let Some((line, ttl)) = variable(&text, "$unshown_ttl") {
             settings.unshown_ttl =
                 duration(ttl).map_err(|err| at(line, format!("$unshown_ttl: {err}")))?;
         }
-        if let Some((line, lines)) = variable(&own.rest, "$scrollback") {
+        if let Some((line, lines)) = variable(&text, "$scrollback") {
             settings.scrollback = lines
                 .parse()
                 .map_err(|_| at(line, "$scrollback is a number of lines".to_owned()))?;
@@ -726,9 +732,7 @@ fn config(named: Option<&PathBuf>) -> Result<Settings, String> {
     }
     if let Some(dir) = config_dir() {
         let (manifests, errors) = ext::load(&ext::folder(&dir));
-        for error in errors {
-            eprintln!("imux: {error}");
-        }
+        settings.warnings.extend(errors);
         // One extension a name: the config's exec-service line before a
         // manifest of the same name (two would share one supervisor slot).
         for manifest in manifests {
@@ -737,10 +741,10 @@ fn config(named: Option<&PathBuf>) -> Result<Settings, String> {
                 .iter()
                 .any(|given| given.name == manifest.name)
             {
-                eprintln!(
-                    "imux: extension {}: the config's exec-service line runs, not its manifest",
+                settings.warnings.push(format!(
+                    "extension {}: the config's exec-service line runs, not its manifest",
                     manifest.name
-                );
+                ));
             } else {
                 settings.extensions.push(manifest);
             }
@@ -949,30 +953,14 @@ fn list_panes(dir: &Path, name: Option<String>, json: bool) -> Result<(), String
         println!("{panes}");
         return Ok(());
     }
-    for pane in panes.as_array().into_iter().flatten() {
-        let status = &pane["status"];
-        let doing = match status["running"].as_str() {
-            Some(program) => format!("running {program}"),
-            None if status.is_null() => "a script's pane".to_owned(),
-            None => "idle".to_owned(),
-        };
-        let place = if pane["focused"] == true {
-            "focused"
-        } else if pane["shown"] == true {
-            "shown"
-        } else {
-            "hidden"
-        };
-        // A hidden pane is on no workspace: it says only that.
-        let workspace = match pane["workspace"].as_u64() {
-            Some(n) => format!("workspace {n}, "),
-            None => String::new(),
-        };
-        println!(
-            "{}: {} [{doing}] {workspace}{place}",
-            pane["pane"],
-            pane["title"].as_str().unwrap_or_default(),
-        );
+    // What `:panes` shows, each pane's line made as it makes it.
+    for row in panes
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(status::Row::of_json)
+    {
+        println!("{}", row.line());
     }
     Ok(())
 }
@@ -1020,22 +1008,26 @@ fn ext_command(dir: &Path, name: Option<String>, action: ExtAction) -> Result<()
     match action {
         ExtAction::List => {
             let (manifests, errors) = ext::load(&folder);
-            if manifests.is_empty() {
+            // The manifests, then what the session runs that none is (a
+            // config's exec-service line): every extension, one list.
+            let from_config: Vec<ext::Manifest> = session_extensions(running.as_ref())
+                .filter(|found| {
+                    !manifests
+                        .iter()
+                        .any(|manifest| found["name"] == manifest.name.as_str())
+                })
+                .filter_map(|found| serde_json::from_value(found.clone()).ok())
+                .collect();
+            if manifests.is_empty() && from_config.is_empty() {
                 println!("no extensions in {}", folder.display());
             }
-            for manifest in &manifests {
-                let state = running.as_ref().and_then(|found| {
-                    found["extensions"]
-                        .as_array()?
-                        .iter()
-                        .find(|ext| ext["name"] == manifest.name.as_str())
-                        .map(|ext| {
-                            if ext["running"] == true {
-                                " (running)"
-                            } else {
-                                " (stopped)"
-                            }
-                        })
+            for manifest in manifests.iter().chain(&from_config) {
+                let state = session_extension(running.as_ref(), &manifest.name).map(|found| {
+                    if found["running"] == true {
+                        " (running)"
+                    } else {
+                        " (stopped)"
+                    }
                 });
                 println!(
                     "{}: {} [{}{}]{}\n    {}",
@@ -1060,6 +1052,14 @@ fn ext_command(dir: &Path, name: Option<String>, action: ExtAction) -> Result<()
             }
             Ok(())
         }
+        ExtAction::Enable { extension } | ExtAction::Disable { extension }
+            if ext::manifest_of(&folder, &extension).is_err()
+                && session_extension(running.as_ref(), &extension).is_some() =>
+        {
+            Err(format!(
+                "{extension}: an exec-service line of the config, no manifest: switched in the config"
+            ))
+        }
         ExtAction::Enable { extension } => switch_extension(&folder, &socket, &extension, true),
         ExtAction::Disable { extension } => switch_extension(&folder, &socket, &extension, false),
         ExtAction::Logs { extension } => {
@@ -1071,15 +1071,9 @@ fn ext_command(dir: &Path, name: Option<String>, action: ExtAction) -> Result<()
             let log = paths::extension_log(dir, &name, &extension);
             let text = std::fs::read_to_string(&log).map_err(|err| {
                 let known = ext::manifest_of(&folder, &extension).is_ok()
-                    || running.as_ref().is_some_and(|found| {
-                        found["extensions"]
-                            .as_array()
-                            .into_iter()
-                            .flatten()
-                            .any(|it| it["name"] == extension.as_str())
-                    });
+                    || session_extension(running.as_ref(), &extension).is_some();
                 if running.is_none() {
-                    format!("no session {name}")
+                    client::no_session(&name)
                 } else if !known {
                     format!("no extension {extension}")
                 } else {
@@ -1093,6 +1087,24 @@ fn ext_command(dir: &Path, name: Option<String>, action: ExtAction) -> Result<()
             Ok(())
         }
     }
+}
+
+/// The extensions session answer `services` says it has.
+fn session_extensions(
+    services: Option<&serde_json::Value>,
+) -> impl Iterator<Item = &serde_json::Value> {
+    services
+        .and_then(|found| found["extensions"].as_array())
+        .into_iter()
+        .flatten()
+}
+
+/// Extension `name` as session answer `services` has it.
+fn session_extension<'a>(
+    services: Option<&'a serde_json::Value>,
+    name: &str,
+) -> Option<&'a serde_json::Value> {
+    session_extensions(services).find(|found| found["name"] == name)
 }
 
 /// Switches extension `extension` on or off in its manifest, and in the
@@ -1357,11 +1369,7 @@ fn remote(dir: &Path, command: Command) -> Result<(), String> {
         }
         Command::Run { name, line } => {
             let socket = paths::socket(dir, &target(name)?);
-            let done = client::control(&socket, proto::Control::Command(line.join(" ")))?;
-            if let Some(said) = done["said"].as_str() {
-                println!("{said}");
-            }
-            Ok(())
+            told(&socket, proto::Control::Command(line.join(" ")))
         }
         Command::Panes { name, json } => list_panes(dir, name, json),
         Command::Open {
@@ -1414,30 +1422,36 @@ fn remote(dir: &Path, command: Command) -> Result<(), String> {
         }
         Command::Pane { at, line } => {
             let socket = paths::socket(dir, &target(at.name)?);
-            let done = client::control(
+            told(
                 &socket,
                 proto::Control::Pane {
                     pane: at.pane,
                     line: line.join(" "),
                 },
-            )?;
-            if let Some(said) = done["said"].as_str() {
-                println!("{said}");
-            }
-            Ok(())
+            )
         }
         Command::Rename { name, to } => {
             let socket = paths::socket(dir, &target(name)?);
-            client::control(&socket, proto::Control::Rename(to)).map(drop)
+            told(&socket, proto::Control::Rename(to))
         }
         Command::Reload { name } => {
             let socket = paths::socket(dir, &target(name)?);
-            client::control(&socket, proto::Control::Reload).map(drop)
+            told(&socket, proto::Control::Reload)
         }
         command @ Command::Notify { .. } => notify(dir, command),
         command @ Command::History { .. } => history(dir, command),
         _ => Ok(()),
     }
+}
+
+/// Asks the session at `socket` for `control`, printing what its answer
+/// says: every command that acts says it one way.
+fn told(socket: &Path, control: proto::Control) -> Result<(), String> {
+    let done = client::control(socket, control)?;
+    if let Some(said) = done["said"].as_str().filter(|said| !said.is_empty()) {
+        println!("{said}");
+    }
+    Ok(())
 }
 
 /// `--config` is read only where a session starts: given elsewhere, it
@@ -1610,12 +1624,14 @@ fn serve(
                         off: settings.off,
                         scrollback: settings.scrollback,
                         unshown_ttl: settings.unshown_ttl,
+                        warnings: settings.warnings,
                     })
                 })
             },
             extensions: settings.extensions,
             off: settings.off,
             unshown_ttl: settings.unshown_ttl,
+            warnings: settings.warnings,
             // A view's name as attach --view takes one: else main.
             view: std::env::var("USER")
                 .or_else(|_| std::env::var("USERNAME"))
@@ -1718,24 +1734,35 @@ mod tests {
     }
 
     #[test]
-    fn imux_own_lines_are_taken_out_for_ctm() {
-        let own = own_lines(
-            "set $mod Alt\nexec-service metrics imux-metrics --fast\nservice finder off\nbindsym $mod+z kill\nservice panes off\nservice panes on\n",
+    fn imux_own_lines_are_read_as_every_line_is() {
+        let own_of = |text: &str| {
+            let mut config = Config {
+                host_words: OWN_WORDS.map(str::to_owned).to_vec(),
+                ..Config::default()
+            };
+            config.extend(text)?;
+            own_lines(&config.host_lines)
+        };
+        let own = own_of(
+            "set $mod Alt\nset $bin imux-metrics\nexec-service metrics $bin --fast\nexec-service sh sh -c \"a b\"\nservice finder off\nbindsym $mod+z kill\nservice panes off\nservice panes on\n",
         )
         .unwrap_or_default();
         assert_eq!(
-            own.rest, "set $mod Alt\n\n\nbindsym $mod+z kill\n\n\n",
-            "line numbers kept"
-        );
-        assert_eq!(
             own.services,
-            [(
-                "metrics".to_owned(),
-                vec!["imux-metrics".to_owned(), "--fast".to_owned()]
-            )]
+            [
+                (
+                    "metrics".to_owned(),
+                    vec!["imux-metrics".to_owned(), "--fast".to_owned()]
+                ),
+                (
+                    "sh".to_owned(),
+                    vec!["sh".to_owned(), "-c".to_owned(), "a b".to_owned()]
+                )
+            ],
+            "variables put in, a quoted word one word"
         );
         assert_eq!(own.off, ["finder"]);
-        let refused = |text: &str| own_lines(text).err().map(|err| err.to_string());
+        let refused = |text: &str| own_of(text).err().map(|err| err.to_string());
         for (text, said) in [
             (
                 "\nservice finder bogus\n",
@@ -1744,10 +1771,6 @@ mod tests {
             (
                 "service nosuch off\n",
                 "config line 1: service nosuch: the built-ins are finder, panes, sessions, shell-integration",
-            ),
-            (
-                "service\n",
-                "config line 1: service : the built-ins are finder, panes, sessions, shell-integration",
             ),
             (
                 "exec-service\n",
@@ -1761,10 +1784,14 @@ mod tests {
                 "exec-service x\n",
                 "config line 1: exec-service x: which command?",
             ),
+            (
+                "mode \"x\" {\nexec-service x run\n}\n",
+                "config line 2: exec-service is a line of its own, outside any block",
+            ),
         ] {
             assert_eq!(refused(text).as_deref(), Some(said), "{text}");
         }
-        assert!(own_lines("service shell-integration off\n").is_ok());
+        assert!(own_of("service shell-integration off\n").is_ok());
     }
 
     #[test]

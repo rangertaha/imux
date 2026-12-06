@@ -138,6 +138,25 @@ fn a_pane_refused_for_room_in_one_view_stays_open_in_the_others() {
         let _ = screen(&mut m, 24, 6);
     }
     let _ = screen(&mut m, 24, 6);
-    assert!(!m.bring_into_view(shared), "no room");
+    assert!(m.bring_into_view(shared).is_err(), "no room");
     assert!(m.all_panes().contains(&shared), "still open");
+}
+
+#[test]
+fn a_view_no_one_shows_leaves_out_the_panes_closed_meanwhile() {
+    let mut m = manager();
+    press(&mut m, "$mod+Return");
+    let mut other = m.new_view();
+    m.swap_view(&mut other);
+    press(&mut m, "$mod+Return");
+    let shared = m.tree().panes()[0];
+    m.swap_view(&mut other);
+    assert!(m.show_pane(shared, false));
+    // Closed here while the other view is swapped out: what is saved and
+    // listed of that view is what it would show, never a closed pane.
+    assert!(m.kill_pane(shared));
+    assert!(other.shows(shared), "still in its tree until left out");
+    assert!(m.leave_out_gone(&mut other));
+    assert!(!other.shows(shared));
+    assert!(!m.leave_out_gone(&mut other), "nothing more to leave out");
 }

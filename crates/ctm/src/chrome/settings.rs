@@ -227,9 +227,11 @@ impl<A: App> Overlay<A> for Settings {
                     .iter()
                     .position(|layout| *layout == now)
                     .unwrap_or(0);
-                manager
-                    .tree_mut()
-                    .set_container_layout(node, Layout::ALL[(at + 1) % Layout::ALL.len()]);
+                if let Err(why) =
+                    manager.set_container_layout(node, Layout::ALL[(at + 1) % Layout::ALL.len()])
+                {
+                    manager.fail(why);
+                }
             }
             (Key::Enter | Key::Char('i'), Some(Setting::Label), _) => {
                 self.editing = Some(Input::of(&self.label(manager)));
@@ -240,7 +242,9 @@ impl<A: App> Overlay<A> for Settings {
                 } else {
                     Self::SIZE_STEP
                 };
-                manager.tree_mut().resize_node(node, step);
+                if let Err(why) = manager.resize_node(node, step) {
+                    manager.fail(why);
+                }
             }
             _ => {
                 if let Some(on) = self
@@ -266,7 +270,8 @@ impl<A: App> Overlay<A> for Settings {
             Target::Container(node) => format!("container {}", manager.container_name(node)),
             Target::Pane(pane) => manager.pane_name(pane),
         };
-        let area = layout::centred(screen.tiling);
+        // Where every finder goes: never half a small screen.
+        let area = layout::floating(screen.whole());
         self.drawn = Some((area, None, 0));
         if self.tab == Tab::Colours {
             let inner = list::frame(

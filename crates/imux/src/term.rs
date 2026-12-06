@@ -431,8 +431,9 @@ pub(crate) struct Terminal {
     /// The screen's count of rows scrolled up, when last looked at:
     /// how far output has moved the lines since.
     scrolled: u64,
-    /// The screen's resets, when last looked at ([`Events::resets`]).
-    resets: u64,
+    /// The screen's numberings, when last looked at: its resets
+    /// ([`Events::resets`]) and its epoch (scrollback cleared, `ESC c`).
+    resets: (u64, u64),
     /// Copy mode's cursor, selection and search.
     copy: Copy,
     /// The program's directory as last asked, and when: asked at most
@@ -584,7 +585,7 @@ impl Terminal {
             scrolling: false,
             offset: 0,
             scrolled: 0,
-            resets: 0,
+            resets: (0, 0),
             copy: Copy::default(),
             cwd: std::cell::RefCell::new(None),
             host: std::cell::RefCell::new(None),
@@ -687,7 +688,7 @@ impl Terminal {
             self.set_scrolling(false, pane);
         }
         if let Err(err) = self.send(bytes) {
-            pane.say(format!("not typed: {err}"));
+            pane.fail(format!("not typed: {err}"));
         }
     }
 
@@ -733,14 +734,29 @@ impl Terminal {
     /// a full scrollback lets its oldest line go and keeps the offset,
     /// though the lines under the view moved.
     fn sync(&mut self) {
-        let (now, scrolled, first, resets) = {
+        let (first, last) = self.follow_lines();
+        // Whatever moved them, places stay on lines there are.
+        let keep = |line: isize| line.clamp(first, last.max(first));
+        self.copy.cursor.line = keep(self.copy.cursor.line);
+        if let Some(anchor) = &mut self.copy.anchor {
+            anchor.line = keep(anchor.line);
+        }
+    }
+
+    /// [`Self::sync`]'s following of the lines: the first and last line
+    /// there are now.
+    fn follow_lines(&mut self) -> (isize, isize) {
+        let (now, scrolled, (first, last), resets) = {
             let mut parser = self.shared.parser();
-            let resets = parser.callbacks().resets;
+            let reset = parser.callbacks().resets;
             let screen = parser.screen();
             let (now, scrolled) = (screen.scrollback(), screen.scrolled());
-            (now, scrolled, Lines::new(&mut parser).first(), resets)
+            let resets = (reset, screen.epoch());
+            let lines = Lines::new(&mut parser);
+            (now, scrolled, (lines.first(), lines.last()), resets)
         };
-        // The screen made anew: its numbering started again, so places
+        // The screen made anew (a parser fault, the scrollback cleared,
+        // `ESC c`): its numbering started again, so places
         // kept in the old one mean nothing in it. The selection is
         // dropped and the cursor put on the screen, never moved by a
         // count compared across the two numberings.
@@ -749,8 +765,7 @@ impl Terminal {
             self.scrolled = scrolled;
             self.offset = now;
             self.copy.anchor = None;
-            self.copy.cursor.line = self.copy.cursor.line.max(first);
-            return;
+            return (first, last);
         }
         // Up by the rows pushed, down by the rows a taller screen pulled
         // back out of the scrollback.
@@ -759,7 +774,7 @@ impl Terminal {
         self.scrolled = scrolled;
         self.offset = now;
         if !self.scrolling || moved == 0 {
-            return;
+            return (first, last);
         }
         // Copy mode's places follow their lines, wherever the view is:
         // the lines moved up, so their numbers did (or down).
@@ -774,6 +789,17 @@ impl Terminal {
         // screen moves its offset itself).
         if now == 0 && moved > 0 {
             self.scroll_to(usize::try_from(moved).unwrap_or(usize::MAX));
+        }
+        (first, last)
+    }
+
+    /// `o`: the selection's ends swapped, the cursor at the other; with
+    /// no selection, nothing (as tmux), never one started.
+    fn swap_ends(&mut self) {
+        if let Some(anchor) = self.copy.anchor {
+            self.copy.anchor = Some(self.copy.cursor);
+            self.move_to(anchor);
+            self.shared.dirty.store(true, Ordering::Relaxed);
         }
     }
 
@@ -894,7 +920,7 @@ impl Terminal {
             col: u16::MAX,
         };
         let head = first_row(text, self.size.1);
-        let Some(pattern) = Pattern::literal(head) else {
+        let Some(pattern) = Pattern::row(head, head.len() == text.len()) else {
             return;
         };
         self.copy.search = Some(LastSearch::new(pattern.clone(), true));
@@ -907,6 +933,15 @@ impl Terminal {
         }
     }
 
+    /// The search `text` typed at a `/` (or `?`: `backward`) asks for;
+    /// nothing typed, the last pattern again, in this prompt's way (`?`
+    /// Enter after `/foo` goes up), as vim's.
+    fn searched_for(&self, text: &str, backward: bool) -> Option<LastSearch> {
+        let pattern = Pattern::typed(text)
+            .or_else(|| self.copy.search.as_ref().map(|last| last.pattern.clone()))?;
+        Some(LastSearch::new(pattern, backward))
+    }
+
     /// Takes a key typed into a search: Return searches, Escape gives up.
     fn type_search(&mut self, chord: &Chord, pane: &mut PaneCtx<'_>) {
         let Some((text, backward)) = &mut self.copy.typing else {
@@ -917,8 +952,8 @@ impl Terminal {
             ctm::Key::Enter => {
                 let (text, backward) = (text.text().to_owned(), *backward);
                 self.copy.typing = None;
-                if let Some(pattern) = Pattern::typed(&text) {
-                    self.copy.search = Some(LastSearch::new(pattern, backward));
+                if let Some(search) = self.searched_for(&text, backward) {
+                    self.copy.search = Some(search);
                 }
                 self.search_next(false, pane);
             }
@@ -937,7 +972,7 @@ impl Terminal {
     fn paste_buffer(&mut self, n: usize, pane: &mut PaneCtx<'_>) {
         match self.shell.buffer(n) {
             Some(text) => self.paste(&text),
-            None => pane.say(if n == 0 {
+            None => pane.fail(if n == 0 {
                 NO_BUFFER.to_owned()
             } else {
                 format!("no paste buffer {n}")
@@ -2107,7 +2142,7 @@ impl Component for Terminal {
                             "keep the selection in the input history (:input)",
                         ),
                         Bind::act("p", "paste", "paste the last copy, and back"),
-                        Bind::act("E", "edit", "the scrollback in $EDITOR"),
+                        Bind::act("E", "edit", "the scrollback in your editor"),
                         Bind::act("q", "exit", "back up to VISUAL"),
                         Bind::act("Escape", "escape", "drop the selection, or back up"),
                     ]),
@@ -2147,11 +2182,7 @@ impl Component for Terminal {
                 }
                 self.shared.dirty.store(true, Ordering::Relaxed);
             }
-            "swap" => {
-                if let Some(anchor) = self.copy.anchor.replace(at) {
-                    self.move_to(anchor);
-                }
-            }
+            "swap" => self.swap_ends(),
             "copy" => return self.copy(false, pane),
             "snippet" => return self.keep_snippet(pane),
             "copy-line" => return self.copy(true, pane),
@@ -2341,7 +2372,10 @@ impl Component for Terminal {
                 "buffers".to_owned(),
                 "choose a paste buffer to paste".to_owned(),
             ),
-            ("edit".to_owned(), "the scrollback in $EDITOR".to_owned()),
+            (
+                "edit".to_owned(),
+                "the scrollback in your editor".to_owned(),
+            ),
             (
                 "send <text>".to_owned(),
                 "type text into the program (\\n is Return)".to_owned(),
@@ -2383,7 +2417,7 @@ impl Component for Terminal {
                 "" => self.paste_buffer(0, pane),
                 n => match n.parse() {
                     Ok(n) => self.paste_buffer(n, pane),
-                    Err(_) => pane.say(format!("paste: {n} is no buffer number")),
+                    Err(_) => pane.fail(format!("paste: {n} is no buffer number")),
                 },
             },
             "buffers" => {
@@ -2422,7 +2456,7 @@ impl Component for Terminal {
                         .ok()
                         .and_then(|chord| keys::encode(&chord, modes))
                     else {
-                        pane.say(format!("no key {word}"));
+                        pane.fail(format!("no key {word}"));
                         return Outcome::Handled;
                     };
                     bytes.extend(sent);
@@ -2938,6 +2972,56 @@ mod tests {
             let anchor = pane.copy.anchor.map_or(isize::MIN, |at| at.line);
             assert_eq!(on(&pane, anchor), "two", "the anchor at {rows} rows");
         }
+    }
+
+    #[test]
+    fn copy_mode_s_places_never_outlive_a_cleared_scrollback_or_a_reset() {
+        let shell = Arc::new(Shell::new(
+            ctm_data::waker::Waker::default(),
+            Vec::new(),
+            100,
+        ));
+        let spawn = Spawn {
+            command: vec!["sleep".to_owned(), "30".to_owned()],
+            ..Spawn::default()
+        };
+        let Ok(mut pane) = Terminal::spawn(spawn, &shell) else {
+            return;
+        };
+        pane.resize(2, 10);
+        for clear in [&b"\x1b[3J"[..], b"\x1bc"] {
+            pane.shared.parser().process(b"a\r\nb\r\nc\r\nd\r\ne\r\nf");
+            pane.sync();
+            pane.scrolling = true;
+            pane.copy.cursor = At { line: -3, col: 0 };
+            pane.copy.anchor = Some(At { line: -3, col: 0 });
+            pane.shared.parser().process(clear);
+            pane.sync();
+            let first = {
+                let mut parser = pane.shared.parser();
+                Lines::new(&mut parser).first()
+            };
+            assert!(
+                pane.copy.cursor.line >= first,
+                "{clear:?}: on a line there is"
+            );
+            assert_eq!(pane.copy.anchor, None, "{clear:?}: the selection dropped");
+            pane.scrolling = false;
+        }
+        // `?` Enter with nothing typed: the last pattern, upward.
+        pane.copy.search = pane.searched_for("foo", false);
+        let again = pane.searched_for("", true);
+        assert_eq!(again.as_ref().map(|search| search.backward), Some(true));
+        assert!(again.is_some_and(|search| search.pattern.text() == "foo"));
+        // `o` with no selection starts none; with one, swaps its ends.
+        pane.scrolling = true;
+        pane.swap_ends();
+        assert_eq!(pane.copy.anchor, None);
+        let (here, there) = (At { line: 1, col: 0 }, At { line: 0, col: 0 });
+        pane.copy.cursor = here;
+        pane.copy.anchor = Some(there);
+        pane.swap_ends();
+        assert_eq!((pane.copy.anchor, pane.copy.cursor), (Some(here), there));
     }
 
     #[test]

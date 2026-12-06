@@ -27,11 +27,11 @@ runs unbudgeted, so an endless loop in one still holds the session. See
 | `imux::restored()`                    | whether it came back from a saved layout          |
 | `imux::config(line)`                  | a config line, in i3's grammar (while starting)   |
 | `imux::bind(keys, \|\| ...)`            | binds keys to a function (while starting)         |
-| `imux::define(name, \|args\| ...)`      | a command for the command line: `:name args`      |
+| `imux::define(name, \|args\| ...)`      | a command for the command line: `:name args` (none of imux's own: `reload`, `kill`, `split` and the like are refused) |
 | `imux::segment(name, \|pane\| ...)`     | a status-line segment, named in the config's `statusline`: the text it shows for `pane` (`#{ pane, title, component, cwd, focused }`), `()` for none |
-| `imux::on(event, \|arg\| ...)`          | `attach`, `detach` (clients left), `focus` (title), `pane-open`, `pane-exit` (program) |
+| `imux::on(event, \|arg\| ...)`          | `attach`, `detach` (clients left), `focus` (title), `pane-open`, `pane-exit` (program), `rename` (the session's new name; `imux::session()` says it from then on) |
 | `imux::on_output(text, \|line, program\| ...)` | a line of any terminal's output holding `text` |
-| `imux::pane(#{ name, title, render, key, every })` | a pane of its own: `:open name`     |
+| `imux::pane(#{ name, title, render, key, every })` | a pane of its own: `:open name` (not `terminal`, `chat` or `feed`, imux's own) |
 
 Panes a script's `main` opens replace the default shell, so `init.rn`
 can lay a session out (guarded by `if !imux::restored()`, so a restored

@@ -659,3 +659,32 @@ fn in_input_the_start_hint_says_the_way_back_not_the_way_in() {
         "{shown}"
     );
 }
+
+#[test]
+fn every_overlay_s_chip_is_in_the_indicator_whatever_its_word() {
+    // A palette whose modes' colour is not its indicator.
+    let Some(theme) = Theme::named("amber") else {
+        panic!("the amber palette");
+    };
+    assert_ne!(theme.mode, theme.indicator);
+    for (command, word) in [("cmdline", "PROMPT"), ("help", "HELP")] {
+        let mut m = manager();
+        m.set_theme(theme);
+        press(&mut m, "$mod+Return");
+        assert!(m.command(command).is_ok(), "{command}");
+        assert_eq!(m.chip(), word, "{command}");
+        let drawn = terminal(&mut m, 80, 24);
+        let buffer = drawn.backend().buffer();
+        let found = (0..24u16).find_map(|y| {
+            let row: String = (0..80u16)
+                .map(|x| buffer[(x, y)].symbol().to_owned())
+                .collect();
+            row.find(&format!(" {word} "))
+                .map(|at| (u16::try_from(row[..at].chars().count()).unwrap_or(0) + 1, y))
+        });
+        let Some((x, y)) = found else {
+            panic!("{word} on the bar");
+        };
+        assert_eq!(buffer[(x, y)].style().bg, Some(theme.indicator), "{word}");
+    }
+}

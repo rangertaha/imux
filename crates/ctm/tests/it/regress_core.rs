@@ -234,3 +234,19 @@ fn a_pane_opened_behind_leaves_a_popup_over_fullscreen_the_focus() {
     tree.kill();
     assert_eq!(tree.focused(), shown, "{}", now(&tree));
 }
+
+#[test]
+fn a_floating_pane_given_the_focus_is_raised_over_the_others() {
+    let mut tree = opened(1);
+    let under = tree.new_pane();
+    tree.add_float(under, (10, 10, 30, 30));
+    let over = tree.new_pane();
+    tree.add_float(over, (10, 10, 30, 30));
+    assert!(tree.set_focus(under));
+    let order: Vec<_> = some(tree.workspace(1), "workspace 1")
+        .floating
+        .iter()
+        .map(|float| float.pane)
+        .collect();
+    assert_eq!(order, [over, under], "the focused one drawn last, on top");
+}

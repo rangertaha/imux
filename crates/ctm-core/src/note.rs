@@ -49,6 +49,8 @@ pub enum Note {
     RootDoesNotMove,
     /// The pane is locked in its place: it does not move.
     PaneLocked,
+    /// The node is inside a locked group: the group moves as one.
+    InLockedGroup,
     /// The node swapped places with the pane beside it.
     Swapped(What, Direction),
     /// The node went into the container beside it: down the tree.

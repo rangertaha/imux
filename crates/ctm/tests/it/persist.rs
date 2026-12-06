@@ -51,3 +51,21 @@ fn a_file_that_does_not_read_is_set_aside_and_named() {
         "the next save starts afresh"
     );
 }
+
+#[test]
+#[cfg(unix)]
+fn a_saved_session_is_the_person_s_alone() {
+    use std::os::unix::fs::PermissionsExt;
+    let Ok(folder) = tempfile::tempdir() else {
+        panic!("a folder for the test");
+    };
+    let path = folder.path().join("state.json");
+    let mut m = manager();
+    press(&mut m, "$mod+Return");
+    // Over an old one any could read, too.
+    assert!(std::fs::write(&path, "{}").is_ok());
+    assert!(std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).is_ok());
+    assert!(save(&path, &m.state()).is_ok());
+    let mode = std::fs::metadata(&path).map(|meta| meta.permissions().mode() & 0o777);
+    assert_eq!(mode.ok(), Some(0o600));
+}

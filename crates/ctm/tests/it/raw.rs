@@ -10,7 +10,7 @@ use ctm::{Chord, Component, Components, Config, Event, Manager, Outcome, PaneCtx
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 
-use crate::support::{press, screen, some};
+use crate::support::{press, screen, some, type_in};
 
 /// What the raw panes were handed, shared with the test.
 #[derive(Default)]
@@ -284,4 +284,26 @@ fn a_reload_leaves_the_mode_as_it_was_while_the_config_has_it() {
     assert_eq!(m.mode(), "mine");
     m.set_config(Config::default());
     assert_eq!(m.mode(), "default");
+}
+
+#[test]
+fn an_ended_floating_pane_leaves_the_view_and_the_pool_together() {
+    let (mut m, _seen) = raw_manager();
+    press(&mut m, "Return Return");
+    let float = some(m.tree().focused(), "a pane has the focus");
+    let _ = m.command("floating toggle");
+    assert!(m.tree().float(float).is_some(), "it floats");
+    assert!(m.reap_these(vec![float]));
+    assert!(m.tree().float(float).is_none(), "its float gone too");
+    assert!(!m.all_panes().contains(&float));
+    assert_ne!(m.tree().focused(), Some(float), "the focus not on it");
+}
+
+#[test]
+fn tab_completes_a_pane_command_that_takes_more_to_its_name_never_its_usage() {
+    let (mut m, seen) = raw_manager();
+    press(&mut m, "Return colon z a Tab");
+    type_in(&mut m, "5");
+    press(&mut m, "Return");
+    assert_eq!(seen.borrow().lines, ["zap 5"], "{:?}", m.message());
 }

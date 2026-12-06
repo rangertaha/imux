@@ -17,8 +17,8 @@ pub(crate) struct Row {
     pub(crate) pane: u32,
     /// Its title.
     pub(crate) title: String,
-    /// The workspace it is on.
-    pub(crate) workspace: u16,
+    /// The workspace it is on: none for a pane in no view's tree.
+    pub(crate) workspace: Option<u16>,
     /// It has the focus.
     pub(crate) focused: bool,
     /// It shows now.
@@ -78,7 +78,43 @@ impl Row {
             .idle_ms()
             .map(|ms| format!(" · wrote {} ago", ago(ms)))
             .unwrap_or_default();
-        format!("{state} · ws {} · {place}{wrote}", self.workspace)
+        // A pane in no tree is on no workspace: it says only where it is.
+        let workspace = self
+            .workspace
+            .map(|n| format!("ws {n} · "))
+            .unwrap_or_default();
+        format!("{state} · {workspace}{place}{wrote}")
+    }
+
+    /// A pane as `pane.list` (`Control::Panes`) tells of it.
+    pub(crate) fn of_json(pane: &Value) -> Option<Self> {
+        Some(Self {
+            pane: u32::try_from(pane["pane"].as_u64()?).ok()?,
+            title: pane["title"].as_str().unwrap_or_default().to_owned(),
+            workspace: pane["workspace"]
+                .as_u64()
+                .and_then(|n| u16::try_from(n).ok()),
+            focused: pane["focused"] == true,
+            shown: pane["shown"] == true,
+            report: Some(pane["status"].clone()).filter(|report| !report.is_null()),
+            views: pane["views"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|view| view.as_str().map(str::to_owned))
+                .collect(),
+        })
+    }
+
+    /// Its line as `imux panes` prints it: what `:panes` shows of it.
+    pub(crate) fn line(&self) -> String {
+        format!(
+            "{}: {} [{}] {}",
+            self.pane,
+            self.title,
+            self.status(),
+            self.note()
+        )
     }
 }
 
@@ -171,7 +207,7 @@ mod tests {
         Row {
             pane,
             title: format!("pane {pane}"),
-            workspace: 1,
+            workspace: Some(1),
             focused,
             shown: focused,
             views: vec!["me".to_owned()],
@@ -213,5 +249,18 @@ mod tests {
         ));
         let mut bring = Panes::new(Vec::new(), true);
         assert!(matches!(bring.pick(vec!["4".into()]), Outcome::Host(line) if line == "bring 4"));
+    }
+
+    #[test]
+    fn imux_panes_prints_what_the_list_shows_a_hidden_pane_on_no_workspace() {
+        let told = serde_json::json!({
+            "pane": 3, "title": "make", "workspace": null, "focused": false,
+            "shown": false, "views": [],
+            "status": {"exited": true, "idle_ms": 120_000},
+        });
+        assert_eq!(
+            Row::of_json(&told).map(|row| row.line()).as_deref(),
+            Some("3: make [exited] inactive · shown nowhere · wrote 2m ago")
+        );
     }
 }

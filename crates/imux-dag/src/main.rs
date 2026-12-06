@@ -60,8 +60,34 @@ use imux_kernel::client::Session;
 const TOPICS: [&str; 3] = ["pane.exited", "pane.closed", "pane.key"];
 
 /// Tells the session's other services of task `name`'s state.
-fn publish(session: &mut Session, run: &str, name: &str, state: &str, extra: &Value) {
-    let mut data = json!({ "run": run, "task": name, "state": state });
+/// A task's state on `dag.task`, as docs/extensions.md lists them: every
+/// task ends `Done`, `Failed` (`why` says when no exit code does) or
+/// `Skipped`, and no other word is published.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum TaskState {
+    Approving,
+    Running,
+    Retrying,
+    Done,
+    Failed,
+    Skipped,
+}
+
+impl TaskState {
+    const fn word(self) -> &'static str {
+        match self {
+            Self::Approving => "approving",
+            Self::Running => "running",
+            Self::Retrying => "retrying",
+            Self::Done => "done",
+            Self::Failed => "failed",
+            Self::Skipped => "skipped",
+        }
+    }
+}
+
+fn publish(session: &mut Session, run: &str, name: &str, state: TaskState, extra: &Value) {
+    let mut data = json!({ "run": run, "task": name, "state": state.word() });
     if let (Some(data), Some(extra)) = (data.as_object_mut(), extra.as_object()) {
         data.extend(extra.clone());
     }
@@ -217,7 +243,7 @@ impl Run {
             &mut self.session,
             &self.id,
             name,
-            "running",
+            TaskState::Running,
             &json!({ "pane": pane, "attempt": attempt }),
         );
     }
@@ -366,7 +392,7 @@ impl Run {
             &mut self.session,
             &self.id,
             name,
-            "approving",
+            TaskState::Approving,
             &json!({ "pane": pane }),
         );
         Ok(())
@@ -397,10 +423,22 @@ impl Run {
             }
         } else if let Some(skipped) = self.scheduler.refused(&name) {
             say(&format!("FAIL  {name}: refused"));
-            publish(&mut self.session, &self.id, &name, "refused", &json!({}));
+            publish(
+                &mut self.session,
+                &self.id,
+                &name,
+                TaskState::Failed,
+                &json!({ "why": "refused" }),
+            );
             for skip in skipped {
                 say(&format!("skip  {skip}: needs {name}"));
-                publish(&mut self.session, &self.id, &skip, "skipped", &json!({}));
+                publish(
+                    &mut self.session,
+                    &self.id,
+                    &skip,
+                    TaskState::Skipped,
+                    &json!({}),
+                );
             }
         }
     }
@@ -430,7 +468,7 @@ impl Run {
                     &mut self.session,
                     &self.id,
                     &name,
-                    "done",
+                    TaskState::Done,
                     &json!({ "pane": pane }),
                 );
             }
@@ -443,7 +481,7 @@ impl Run {
                     &mut self.session,
                     &self.id,
                     &name,
-                    "retrying",
+                    TaskState::Retrying,
                     &json!({ "pane": pane, "code": code, "attempt": attempt }),
                 );
                 let _ = self.session.call("pane.close", json!({ "pane": pane }));
@@ -459,12 +497,18 @@ impl Run {
                     &mut self.session,
                     &self.id,
                     &name,
-                    "failed",
+                    TaskState::Failed,
                     &json!({ "pane": pane, "code": code }),
                 );
                 for skip in skipped {
                     say(&format!("skip  {skip}: needs {name}"));
-                    publish(&mut self.session, &self.id, &skip, "skipped", &json!({}));
+                    publish(
+                        &mut self.session,
+                        &self.id,
+                        &skip,
+                        TaskState::Skipped,
+                        &json!({}),
+                    );
                 }
             }
         }
@@ -585,7 +629,7 @@ impl Run {
                 &mut self.session,
                 &self.id,
                 member,
-                "failed",
+                TaskState::Failed,
                 &json!({ "why": err, "skipped": skipped }),
             );
         }
@@ -616,7 +660,13 @@ impl Run {
                         let _ = self.session.call("pane.close", json!({ "pane": pane }));
                     }
                     say(&format!("skip  {name}: the plan is over"));
-                    publish(&mut self.session, &self.id, &name, "skipped", &json!({}));
+                    publish(
+                        &mut self.session,
+                        &self.id,
+                        &name,
+                        TaskState::Skipped,
+                        &json!({}),
+                    );
                 }
                 break;
             }

@@ -43,7 +43,7 @@ impl<A: App> Manager<A> {
     /// node the scope is on with what is under it.
     fn focused_shape(&self) -> Option<Shape> {
         match self.tree.scope()? {
-            Focus::Floating(pane) => Some(Shape::Pane(pane)),
+            Focus::Floating(pane) => Some(self.tree.pane_shape(pane)),
             Focus::Node(id) => self.tree.shape_of(id),
         }
     }

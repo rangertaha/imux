@@ -92,6 +92,9 @@ pub struct Screen {
     cursor_style: CursorStyle,
 
     last_char: Option<char>,
+
+    /// How many times the lines were numbered anew (imux's patch).
+    epoch: u64,
 }
 
 impl Screen {
@@ -122,6 +125,8 @@ impl Screen {
             cursor_style: CursorStyle::default(),
 
             last_char: None,
+
+            epoch: 0,
         }
     }
 
@@ -185,7 +190,17 @@ impl Screen {
     /// clears both the visible display and scrollback history, process both
     /// `CSI 2 J` and `CSI 3 J`.
     pub fn clear_scrollback(&mut self) {
+        self.epoch = self.epoch.wrapping_add(1);
         self.grid_mut().erase_all_scrollback(|_| {});
+    }
+
+    /// How many times the lines were numbered anew, wrapping: the
+    /// scrollback cleared (`CSI 3 J`) or the terminal reset (`ESC c`).
+    /// Line numbers taken in one epoch mean nothing in another, though
+    /// [`Self::scrolled`] may not have changed (imux's patch).
+    #[must_use]
+    pub fn epoch(&self) -> u64 {
+        self.epoch
     }
 
     /// Returns the current position in the scrollback.
@@ -1266,10 +1281,13 @@ impl<CB: crate::Callbacks> WrappedScreen<CB> {
 
     // ESC c
     pub fn ris(&mut self) {
+        // A new screen, numbered anew: its epoch past the old one's.
+        let epoch = self.screen.epoch.wrapping_add(1);
         self.screen = Screen::new(
             self.screen.grid.size(),
             self.screen.grid.scrollback_capacity(),
         );
+        self.screen.epoch = epoch;
     }
 
     // csi codes
@@ -1364,6 +1382,7 @@ impl<CB: crate::Callbacks> WrappedScreen<CB> {
             1 => self.screen.grid_mut().erase_all_backward(attrs),
             2 => self.screen.grid_mut().erase_all(attrs),
             3 => {
+                self.screen.epoch = self.screen.epoch.wrapping_add(1);
                 let on_row = Self::on_row(&self.screen, &mut self.callbacks);
                 self.screen.grid_mut().erase_all_scrollback(on_row);
             }

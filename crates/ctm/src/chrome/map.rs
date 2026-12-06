@@ -147,6 +147,9 @@ pub(crate) struct Map {
     listed: Option<Listed>,
     /// The pane the row on is, by number: previewed as it draws.
     pane_on: Option<u32>,
+    /// Whether Enter kept where the browsing went: closed any other way
+    /// (Esc, the way out, another overlay opened), the focus goes back.
+    kept: bool,
 }
 
 impl Map {
@@ -163,6 +166,7 @@ impl Map {
             note: None,
             listed: None,
             pane_on: None,
+            kept: false,
         };
         map.on = Self::row_of_focus(manager, &map.matches(manager));
         map.pane_on = map.pane_now(manager);
@@ -323,10 +327,7 @@ impl Map {
         }
         let len = self.matches(manager).len();
         match chord.key {
-            Key::Esc => {
-                manager.tree_mut().restore_focus(&self.origin);
-                return Flow::Close;
-            }
+            Key::Esc => return Flow::Close,
             Key::Enter => {
                 let rows = self.matches(manager);
                 match rows.get(self.on.min(rows.len().saturating_sub(1))) {
@@ -344,6 +345,7 @@ impl Map {
                 } else {
                     Some(from)
                 });
+                self.kept = true;
                 return Flow::Close;
             }
             _ => {}
@@ -460,6 +462,9 @@ impl<A: App> Overlay<A> for Map {
     }
 
     fn closed(&mut self, manager: &mut Manager<A>) {
+        if !self.kept {
+            manager.tree_mut().restore_focus(&self.origin);
+        }
         manager.tree_mut().pin(None);
     }
 }

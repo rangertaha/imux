@@ -107,3 +107,29 @@ fn a_pane_a_notice_weighs_on_is_gone_to_by_errors_next_as_its_lines_show() {
     assert_eq!(m.tree().focused(), Some(first));
     assert!(some(m.message(), "a message").contains("disk 90%"));
 }
+
+#[test]
+fn a_notice_told_over_lines_is_one_line() {
+    let (mut m, _, _) = two();
+    m.notify(
+        Level::Warn,
+        Some("ci\nrun".to_owned()),
+        "disk\n90%\tfull",
+        None,
+        "test",
+    );
+    let notice = &m.notices()[0];
+    assert_eq!(notice.text, "disk 90% full");
+    assert_eq!(notice.title.as_deref(), Some("ci run"));
+}
+
+#[test]
+fn the_bar_shows_the_notices_beside_the_time_never_under_it() {
+    let (mut m, first, _) = two();
+    m.set_clock("12:34");
+    m.notify(Level::Warn, None, "disk 90%", Some(first), "test");
+    let bar = screen(&mut m, 80, 6);
+    let top = bar.lines().next().unwrap_or_default().to_owned();
+    assert!(top.contains("⚑1") && top.contains("12:34"), "{top}");
+    assert!(top.find("⚑1") < top.find("12:34"), "{top}");
+}

@@ -556,21 +556,20 @@ fn pane_call(dir: &Path, name: &str, args: &Value) -> Result<String, String> {
             Ok(format!("opened pane {}", answer["pane"]))
         }
         "focus_pane" | "close_pane" => {
-            let pane = pane()?.ok_or("which pane?")?;
-            let control_of = if name == "focus_pane" {
-                Control::Focus { pane }
+            // Read as every other pane tool's call is: one parser, one set
+            // of messages.
+            let (method, done) = if name == "focus_pane" {
+                ("pane.focus", "has the focus")
             } else {
-                Control::Close { pane }
+                ("pane.close", "closed")
             };
-            control(dir, args, control_of)?;
-            Ok(format!(
-                "pane {pane} {}",
-                if name == "focus_pane" {
-                    "has the focus"
-                } else {
-                    "closed"
-                }
-            ))
+            let asked = crate::host::control_of(method, args)?;
+            let pane = match &asked {
+                Control::Focus { pane } | Control::Close { pane } => *pane,
+                _ => 0,
+            };
+            control(dir, args, asked)?;
+            Ok(format!("pane {pane} {done}"))
         }
         "run_command" => {
             // `line` as the API names it; `command` as it was first.

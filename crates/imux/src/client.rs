@@ -60,6 +60,11 @@ impl Drop for Raw {
     }
 }
 
+/// What every command says of a session `name` that is not running.
+pub(crate) fn no_session(name: &str) -> String {
+    format!("no session {name}: `imux ls` lists them")
+}
+
 /// Why the session at `socket` cannot be reached, worded as `attach`
 /// and `kill` word it.
 fn absent(socket: &Path, err: &io::Error) -> String {
@@ -67,7 +72,7 @@ fn absent(socket: &Path, err: &io::Error) -> String {
         .file_stem()
         .map_or_else(String::new, |stem| stem.to_string_lossy().into_owned());
     if err.kind() == io::ErrorKind::NotFound || err.kind() == io::ErrorKind::ConnectionRefused {
-        format!("no session {name}: `imux ls` lists them")
+        no_session(&name)
     } else {
         format!("session {name}: {err}")
     }

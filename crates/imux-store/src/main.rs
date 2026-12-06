@@ -190,7 +190,14 @@ struct Retention {
     kept: String,
     /// Rows written since the old ones were last taken away.
     since: u32,
+    /// When the old were last taken away.
+    pruned: Option<std::time::Instant>,
 }
+
+/// How often the old rows of every table are taken away, written to or
+/// not: a table no longer written (input history turned off, a quiet
+/// chat) still keeps no more than it says.
+const PRUNE_AFTER: Duration = Duration::from_secs(3600);
 
 impl Retention {
     fn new(table: &'static str, kept: String) -> Self {
@@ -201,7 +208,28 @@ impl Retention {
             // runs for fewer than PRUNE_EVERY writes still keeps no more
             // than it says.
             since: PRUNE_EVERY,
+            pruned: None,
         }
+    }
+
+    /// The old taken away, if not for [`PRUNE_AFTER`] (or ever this run).
+    fn prune_due(&mut self, db: &database::Database) {
+        if self.pruned.is_none_or(|at| at.elapsed() >= PRUNE_AFTER) {
+            self.prune(db);
+        }
+    }
+
+    /// The rows older than kept taken away.
+    fn prune(&mut self, db: &database::Database) {
+        self.since = 0;
+        self.pruned = Some(std::time::Instant::now());
+        db.write(
+            &format!(
+                "DELETE {} WHERE at < time::now() - <duration>$kept",
+                self.table
+            ),
+            json!({ "kept": self.kept }),
+        );
     }
 
     /// A row of `content` (a SurrealQL object, its values bound from
@@ -220,14 +248,7 @@ impl Retention {
         db.write(query, params);
         self.since += 1;
         if self.since >= PRUNE_EVERY {
-            self.since = 0;
-            db.write(
-                &format!(
-                    "DELETE {} WHERE at < time::now() - <duration>$kept",
-                    self.table
-                ),
-                json!({ "kept": self.kept }),
-            );
+            self.prune(db);
         }
     }
 }
@@ -698,6 +719,14 @@ impl Store {
                 }
             }
             self.archive(Flush::Due);
+            for table in [
+                &mut self.metrics,
+                &mut self.events,
+                &mut self.typed,
+                &mut self.chat,
+            ] {
+                table.prune_due(&self.db);
+            }
         }
     }
 }
@@ -750,6 +779,26 @@ fn main() -> ExitCode {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_table_no_longer_written_still_loses_its_old_rows() -> Result<(), String> {
+        let folder = std::env::temp_dir().join(format!("imux-store-prune-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&folder);
+        let db = database::Database::open(&folder.join("db"))?;
+        db.query(
+            "CREATE chat CONTENT { at: time::now() - 40d, text: 'old' }; CREATE chat CONTENT { at: time::now(), text: 'new' }",
+            json!({}),
+        )?;
+        let mut chat = Retention::new("chat", "30d".to_owned());
+        // Nothing written by it: its turn comes by the clock.
+        chat.prune_due(&db);
+        let left = db.query("SELECT VALUE text FROM chat", json!({}))?;
+        drop(db);
+        let _ = std::fs::remove_dir_all(&folder);
+        assert_eq!(left, [json!(["new"])]);
+        assert!(chat.pruned.is_some());
+        Ok(())
+    }
 
     #[test]
     fn a_search_finds_every_word_in_any_order_each_bound() {

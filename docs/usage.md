@@ -101,7 +101,9 @@ program sees no key in COMMAND. **INPUT** (`i`) hands it every key but
 terminal that sends `$mod+Esc` as two Escapes), and so does moving the
 focus. **VISUAL** (`v`) moves along the tree as Neovim moves along text,
 copies, deletes and puts its nodes, and goes into a terminal's
-scrollback. **RESIZE** (`r`) grows and shrinks the focused node; Escape,
+scrollback. **RESIZE** (`r`) grows and shrinks the focused node (a step
+that would leave panes shorter of their least size than they are is
+refused: "no room"); Escape,
 Return or `r` again leave it, `i` to INPUT, as VISUAL is left. Any
 `$mod` key is COMMAND's key without `$mod`, from any mode (`$mod+j`,
 `$mod+1`), as in i3. `$mod` is Alt unless the config says otherwise
@@ -115,7 +117,7 @@ elsewhere: [docs/keys.md](keys.md).
 | `Return`                | a new pane beside the focused one           |
 | `j k l ;`, arrows       | focus left/down/up/right                    |
 | `J K L`, Shift+arrows   | move the pane (right is Shift+Right: a terminal sends Shift+`;` as `:`); a floating one a step across the screen (or drag it by its top border) |
-| `1`…`0`                 | workspace 1…10 (the one showing: back to the one before, i3's `workspace back_and_forth`); with Shift, send the pane there |
+| `1`…`0`                 | workspace 1…10 (the one showing: back to the one before, i3's `workspace back_and_forth`); with Shift, send the pane there (a floating one floats there; a locked one stays) |
 | `a`, `A`                | focus parent, child                         |
 | `h`, `b`, `\|` / `s`, `-` | the next pane opens to the right / below  |
 | `f`                     | fullscreen (zoom, no border) and back       |
@@ -223,7 +225,7 @@ tinted, each match yellow, until `:noh` (or the next search); `v` (or Space) and
 select, `o` swaps the ends; `y` (or Return) copies the selection, `Y` the
 line, to every attached terminal's clipboard and a new paste buffer; `s`
 keeps the selection (several lines and all) in the input history as a
-snippet, copied too, for `:input` to paste again; `p` pastes the last; `E` opens the whole scrollback in `$EDITOR`; `q` or
+snippet, copied too, for `:input` to paste again; `p` pastes the last; `E` opens the whole scrollback in your editor (the config's `editor`, else `$VISUAL`, `$EDITOR`); `q` or
 Escape goes back up to VISUAL (or to the mode it was entered from). A session keeps 50 paste buffers (`:pane buffers`).
 
 `$mod+Shift+i` lists every pane with its status: active (focused, shown,
@@ -590,7 +592,7 @@ lines taken as kept against read again), and `:stats` charts it.
 
 ![The menu](img/menu.svg)
 
-The bar at the top holds `IMUX` (the workspace menu), the workspaces,
+The bar at the top holds `IMUX` (the menu), the workspaces,
 the mode you are in (`COMMAND`, `INPUT`, `VISUAL › SCROLL`), and at its
 right end the extensions' segments and the clock.
 
@@ -788,9 +790,23 @@ one: without it, the defaults apply. A session reads it again when it
 changes, or on `:reload`: everything in it applies at once, but
 `$scrollback`, which terminals opened from then on keep.
 
+A `#` starts a comment at a line's start, or standing alone as a word
+after one (`statusbars focused  # all, focused or off`), outside quotes:
+a colour (`#00e5ff`) or a `#` in quotes (`exec sh -c 'echo # hi'`,
+`A="x # y"`) is the line's. Lines a call or a script binds (`keys.bind`,
+`imux::config`) are read whole: their `#` is the command's.
+
 A `bindsym` can bind a sequence of keys, as Neovim maps them: the keys
 are the words before the first that begins a command (`bindsym
 bracketright e errors next` is `]` then `e`). A key that begins a
 sequence and has its own binding too (`]`, focus next) waits
 `timeoutlen` (400 ms) for the rest, and runs its own when another key
 or none comes.
+
+`map COMPONENT.MODE KEYS ACTION` binds a component's action, its keys
+written as a sequence is (`map list.normal Ctrl+d Enter page-down`, or
+characters run together: `map list.normal gg top`). `leader KEYS COMMAND`
+binds a key under Space; a key is a plain one, or one with Shift
+(`leader W …` or `leader Shift+w …`, the same key). `nop` takes a key
+away wherever it is bound, a default one too: `bindsym $mod+q nop`,
+`leader q nop` (and a group of the leader left with no key with it).

@@ -136,7 +136,7 @@ pub(crate) enum Target {
     /// A pane, tiled or floating.
     Pane(PaneId),
     /// The menu's name at the bar's left end: the menu.
-    WorkspaceMenu,
+    Menu,
     /// The notices' count on the bar: their list.
     Notices,
 }
@@ -702,7 +702,7 @@ impl<A: App> Manager<A> {
         // Not through `run`: the session has not begun, and opening its
         // first picker is no command of the person's for the model to count.
         let picker = crate::chrome::picker::Picker::new(self, &crate::command::PickerTab::Start);
-        self.overlay = Some(Box::new(picker));
+        self.open_overlay(Box::new(picker));
     }
 
     /// Sets the host's text at the bar's right end, before the clock.
@@ -941,7 +941,7 @@ impl<A: App> Manager<A> {
     /// Opens a chooser over `source`, as a component's
     /// [`Outcome::Choose`] does: for a host's own list (saved layouts).
     pub fn choose(&mut self, source: Box<dyn crate::ChooserSource<A>>) {
-        self.overlay = Some(Box::new(crate::chrome::chooser::Chooser::new(source)));
+        self.open_overlay(Box::new(crate::chrome::chooser::Chooser::new(source)));
     }
 
     /// The debug metrics.
@@ -1018,13 +1018,13 @@ impl<A: App> crate::layout::Sizes for Manager<A> {
 }
 
 impl<A: App> Manager<A> {
-    /// Whether the current workspace's weights give every pane at least
-    /// its minimum on the tiling as last drawn: what a resize keeps.
-    pub(crate) fn weights_fit(&self) -> bool {
+    /// How far the current workspace's weights leave its panes short of
+    /// their minimums on the tiling as last drawn (none: they fit).
+    pub(crate) fn weights_short(&self) -> u32 {
         let Some(tiling) = self.tiling else {
-            return true;
+            return 0;
         };
-        crate::layout::weights_fit(&self.tree, self.tree.current(), tiling, self)
+        crate::layout::weights_short(&self.tree, self.tree.current(), tiling, self)
     }
 
     /// Whether the current workspace fits the tiling as last drawn, every
@@ -1077,25 +1077,38 @@ impl<A: App> Manager<A> {
         self.kept_colours
             .1
             .extend(changed.iter().map(|(role, rgb)| (*role, *rgb)));
-        let mut config = self.config.clone();
-        self.keep_colours_in(&mut config);
-        self.theme = Theme::of(&config);
-        self.config = config;
+        self.theme = self.kept_theme(&self.config);
     }
 
-    /// The colours kept, written over `config`.
-    fn keep_colours_in(&self, config: &mut Config) {
+    /// The theme `config` gives with the colours kept drawn over it. They
+    /// are a layer, never written into the config: the config stays the
+    /// host's (the file's), so a role reset (kept as none) is the file's
+    /// colour again, and a config taken from [`Self::config`] (a key bound
+    /// by a call) carries none of them.
+    fn kept_theme(&self, config: &Config) -> Theme {
+        let mut config = config.clone();
         let (theme, roles) = &self.kept_colours;
         if theme.is_some() {
             config.theme.clone_from(theme);
             config.colours.clear();
         }
         for (role, rgb) in roles {
-            match rgb {
-                Some(rgb) => drop(config.colours.insert(*role, *rgb)),
-                None => drop(config.colours.remove(role)),
+            if let Some(rgb) = rgb {
+                config.colours.insert(*role, *rgb);
             }
         }
+        Theme::of(&config)
+    }
+
+    /// The colours a role reset shows and keeps: the theme kept this
+    /// session, else the config's own (its theme and `client.*` lines).
+    pub(crate) fn reset_theme(&self) -> Theme {
+        let mut config = self.config.clone();
+        if let Some(theme) = &self.kept_colours.0 {
+            config.theme = Some(theme.clone());
+            config.colours.clear();
+        }
+        Theme::of(&config)
     }
 
     /// The first words of the host's own commands, for completions.
@@ -1510,9 +1523,8 @@ impl<A: App> Manager<A> {
 
     /// Puts `config` in place of the config, as a session reads it again:
     /// keys, theme and workspace names change; panes and layout stay.
-    pub fn set_config(&mut self, mut config: Config) {
-        self.keep_colours_in(&mut config);
-        self.theme = Theme::of(&config);
+    pub fn set_config(&mut self, config: Config) {
+        self.theme = self.kept_theme(&config);
         for pane in self.panes.values_mut() {
             pane.made = std::cell::OnceCell::new();
         }
@@ -1728,7 +1740,7 @@ impl<A: App> Manager<A> {
         if let Some(Target::Pane(pane)) = self.hits.at(at) {
             self.tree.set_focus(pane);
             self.after();
-            self.overlay = Some(Box::new(crate::chrome::menu::Menu::main(self)));
+            self.run(&Command::Menu);
         }
     }
 
@@ -1838,9 +1850,9 @@ impl<A: App> Manager<A> {
                 self.tree.set_focus(pane);
                 self.click_in(pane, at);
             }
-            Some(Target::WorkspaceMenu) => {
+            Some(Target::Menu) => {
                 self.act("click");
-                self.overlay = Some(Box::new(crate::chrome::menu::Menu::main(self)));
+                self.run(&Command::Menu);
             }
             Some(Target::Notices) => {
                 self.run(&Command::Notices(crate::command::NoticesArg::List));
@@ -1906,6 +1918,7 @@ impl<A: App> Manager<A> {
             model: &mut found.model,
             message: &mut self.message,
             mode: &mut found.mode,
+            failed: None,
         };
         let outcome = found
             .instance
@@ -1963,22 +1976,28 @@ impl<A: App> Manager<A> {
             return None;
         }
         let found = self.panes.get(&self.tree.focused()?)?;
-        found
-            .own_keys
-            .iter()
-            .find(|(bound, _)| *bound == chord)
-            .map(|(_, command)| command.clone())
-            .or_else(|| {
-                self.config
-                    .binding(&crate::config::pane_mode(&found.component), &chord)
-                    .cloned()
-            })
+        match found.own_keys.iter().find(|(bound, _)| *bound == chord) {
+            // Let go here (`unbind`): COMMAND's, as if never bound.
+            Some((_, Command::Nop)) => None,
+            Some((_, command)) => Some(command.clone()),
+            None => self
+                .config
+                .binding(&crate::config::pane_mode(&found.component), &chord)
+                .cloned(),
+        }
     }
 
     /// The focused pane's own keys and commands, each with what it runs:
     /// its own (`bind`, `define`) first, then its kind's not overridden.
     pub(crate) fn pane_owns(&self) -> PaneOwns {
-        let Some(found) = self.tree.focused().and_then(|pane| self.panes.get(&pane)) else {
+        self.tree
+            .focused()
+            .map_or_else(|| (Vec::new(), Vec::new()), |pane| self.pane_owns_of(pane))
+    }
+
+    /// Pane `id`'s own keys and commands, as [`Self::pane_owns`].
+    pub(crate) fn pane_owns_of(&self, id: PaneId) -> PaneOwns {
+        let Some(found) = self.panes.get(&id) else {
             return (Vec::new(), Vec::new());
         };
         let mut keys = found.own_keys.clone();
@@ -1993,6 +2012,8 @@ impl<A: App> Manager<A> {
                 keys.push((*chord, command.clone()));
             }
         }
+        // One let go here hides its kind's, and is no key itself.
+        keys.retain(|(_, command)| *command != Command::Nop);
         let mut commands = found.own_commands.clone();
         for (name, command) in self
             .config
@@ -2020,30 +2041,58 @@ impl<A: App> Manager<A> {
     /// `bind`, `unbind`, `define`: the focused pane's own keys and
     /// commands, while it runs.
     pub(crate) fn pane_own(&mut self, command: &Command) {
-        let Some(found) = self
-            .tree
-            .focused()
-            .and_then(|pane| self.panes.get_mut(&pane))
-        else {
+        // Read as the config's `pane` block reads its keys and commands:
+        // a key no terminal sends refused, Alt as `$mod`; a name of ctm's
+        // refused, as it would never run.
+        let chord = match command {
+            Command::PaneBind(chord, _) | Command::PaneUnbind(chord) => {
+                match self.config.binding_chord(*chord) {
+                    Ok(chord) => Some(chord),
+                    Err(why) => return self.fail(why),
+                }
+            }
+            Command::PaneDefine(name, _) if crate::command::is_word(name) => {
+                return self.fail(format!("{name} is ctm's own command: it would never run"));
+            }
+            _ => None,
+        };
+        let Some(id) = self.tree.focused().filter(|id| self.panes.contains_key(id)) else {
             self.message = Some("no pane has the focus".to_owned());
             return;
         };
-        let said = match command {
-            Command::PaneBind(chord, run) => {
-                found.own_keys.retain(|(bound, _)| bound != chord);
-                found.own_keys.push((*chord, (**run).clone()));
+        let kind_binds = |manager: &Self, chord: Chord| {
+            manager.panes.get(&id).is_some_and(|found| {
+                manager
+                    .config
+                    .binding(&crate::config::pane_mode(&found.component), &chord)
+                    .is_some()
+            })
+        };
+        let of_kind = chord.is_some_and(|chord| kind_binds(self, chord));
+        let Some(found) = self.panes.get_mut(&id) else {
+            return;
+        };
+        let said = match (command, chord) {
+            (Command::PaneBind(_, run), Some(chord)) => {
+                found.own_keys.retain(|(bound, _)| *bound != chord);
+                found.own_keys.push((chord, (**run).clone()));
                 format!("{chord} runs {run} in this pane")
             }
-            Command::PaneUnbind(chord) => {
+            (Command::PaneUnbind(_), Some(chord)) => {
                 let before = found.own_keys.len();
-                found.own_keys.retain(|(bound, _)| bound != chord);
-                if found.own_keys.len() == before {
+                found.own_keys.retain(|(bound, _)| *bound != chord);
+                // Its kind's (the config's `pane` block): hidden here, as
+                // the KEYS menu lists it among this pane's own.
+                if of_kind {
+                    found.own_keys.push((chord, Command::Nop));
+                }
+                if found.own_keys.len() == before && !of_kind {
                     format!("{chord} is no key of this pane's own")
                 } else {
                     format!("{chord} let go")
                 }
             }
-            Command::PaneDefine(name, run) => {
+            (Command::PaneDefine(name, run), _) => {
                 found.own_commands.retain(|(known, _)| known != name);
                 found.own_commands.push((name.clone(), (**run).clone()));
                 format!(":{name} runs {run} in this pane")
@@ -2188,6 +2237,7 @@ impl<A: App> Manager<A> {
             model: &mut found.model,
             message: &mut self.message,
             mode: &mut found.mode,
+            failed: None,
         };
         let outcome = found.instance.click(within, double, &mut ctx);
         self.follow(pane, outcome);
@@ -2350,10 +2400,7 @@ impl<A: App> Manager<A> {
                 if let Some(crate::config::Rgb(r, g, b)) = defaults.colour {
                     timer = timer.colour(ratatui::style::Color::Rgb(r, g, b));
                 }
-                if let Some(mut overlay) = self.overlay.take() {
-                    overlay.closed(self);
-                }
-                self.overlay = Some(Box::new(crate::chrome::timer::TimerLock::new(timer, exec)));
+                self.open_overlay(Box::new(crate::chrome::timer::TimerLock::new(timer, exec)));
             }
         }
     }
@@ -2443,6 +2490,21 @@ impl<A: App> Manager<A> {
             pane.instance.focus_lost();
         }
         self.reader.reset();
+    }
+
+    /// Opens `overlay`, the one open closed first (its `closed` run: a
+    /// preview put back, a pin let go), by whatever opens it: a key, a
+    /// command from outside, the host's chooser. Refused while the one
+    /// open holds every key (the timer), as a key is.
+    pub(crate) fn open_overlay(&mut self, overlay: Box<dyn Overlay<A>>) {
+        if self.overlay.as_ref().is_some_and(|open| open.locks()) {
+            self.fail("the timer holds the screen until it is done".to_owned());
+            return;
+        }
+        if let Some(mut open) = self.overlay.take() {
+            open.closed(self);
+        }
+        self.overlay = Some(overlay);
     }
 
     /// Does what an overlay asked for after a key.
@@ -2669,6 +2731,7 @@ impl<A: App> Manager<A> {
             model: &mut pane.model,
             message: &mut self.message,
             mode: &mut pane.mode,
+            failed: None,
         };
         let outcome = pane.instance.key(chord, &mut ctx);
         self.follow(id, outcome);
@@ -2738,7 +2801,8 @@ impl<A: App> Manager<A> {
         }
         let was = self.tree.focused();
         for id in ended {
-            if self.tree.leaf(id).is_none() {
+            // Not in this view (a float is in it): gone from the pool.
+            if self.tree.leaf(id).is_none() && self.tree.float(id).is_none() {
                 self.panes.remove(&id);
                 continue;
             }
@@ -2870,6 +2934,7 @@ impl<A: App> Manager<A> {
             model: &mut pane.model,
             message: &mut self.message,
             mode: &mut pane.mode,
+            failed: None,
         };
         let outcome = pane.instance.select(within, how, &mut ctx);
         self.follow(id, outcome);
@@ -2891,6 +2956,7 @@ impl<A: App> Manager<A> {
             model: &mut pane.model,
             message: &mut self.message,
             mode: &mut pane.mode,
+            failed: None,
         };
         let outcome = pane.instance.scroll(down, lines, &mut ctx);
         if matches!(outcome, Outcome::Ignored) {
@@ -2972,6 +3038,7 @@ impl<A: App> Manager<A> {
             model: &mut pane.model,
             message: &mut self.message,
             mode: &mut pane.mode,
+            failed: None,
         };
         // `gt` / `gT`: ctm's, in every pane.
         if matches!(act.action.as_str(), "tab-next" | "tab-previous") {
@@ -3013,7 +3080,8 @@ impl<A: App> Manager<A> {
             } => {
                 if let Some(opened) = self.open_saved(&component, &saved) {
                     if typed && self.person() {
-                        self.type_into(opened);
+                        // Just opened here: shown.
+                        let _ = self.type_into(opened);
                     }
                     self.effects.push(Effect::Save);
                 } else {
@@ -3021,7 +3089,7 @@ impl<A: App> Manager<A> {
                 }
             }
             Outcome::Choose(source) => {
-                self.overlay = Some(Box::new(crate::chrome::chooser::Chooser::new(source)));
+                self.open_overlay(Box::new(crate::chrome::chooser::Chooser::new(source)));
             }
             Outcome::Beside { group, key } => self.show_beside(id, &group, &key),
             Outcome::CloseBeside { key } => self.close_beside(id, &key),
@@ -3124,7 +3192,7 @@ impl<A: App> Manager<A> {
             Panes::Pane { name, saved } => {
                 let pane = self.add_pane_from(name, Some(saved))?;
                 made.push(pane);
-                Some(Shape::Pane(pane))
+                Some(Shape::pane(pane))
             }
             Panes::Split { vertical, parts } => {
                 let layout = if *vertical {
@@ -3159,7 +3227,7 @@ impl<A: App> Manager<A> {
                     parts,
                     locked: true,
                 }),
-                pane @ Shape::Pane(_) => Some(pane),
+                pane @ Shape::Pane { .. } => Some(pane),
             },
         }
     }
@@ -3448,13 +3516,52 @@ impl<A: App> Manager<A> {
     }
 
     /// Runs `line` in pane `id`'s component as a program would, kept in
-    /// no history and said nowhere.
+    /// no history and said nowhere: first looked up in the pane's own
+    /// commands (`define`, its kind's `pane` block: `noh`), as the
+    /// command line looks it up.
     ///
     /// # Errors
     ///
     /// There is no such pane, or its component has no such command: said
     /// as the pane's own command box says it.
     pub fn pane_run(&mut self, id: PaneId, line: &str) -> Result<(), String> {
+        let name = line.trim();
+        let own = self
+            .pane_owns_of(id)
+            .1
+            .into_iter()
+            .find(|(known, _)| known == name)
+            .map(|(_, command)| command);
+        match own {
+            Some(command) => self.pane_run_command(id, &command),
+            None => self.pane_run_component(id, line),
+        }
+    }
+
+    /// Runs `command`, one of pane `id`'s own, for pane `id`, as the
+    /// command line runs it: a `pane LINE` in it is the component's own
+    /// `LINE`, as an explicit `pane LINE` always is (`define echo host
+    /// hi; pane echo` runs the host's, then the component's `echo`), so
+    /// no command runs itself.
+    fn pane_run_command(&mut self, id: PaneId, command: &Command) -> Result<(), String> {
+        match command {
+            Command::Pane(line) => self.pane_run_component(id, line),
+            Command::Chain(commands) => commands
+                .iter()
+                .try_for_each(|command| self.pane_run_command(id, command)),
+            // Any other runs where the focus is: on this pane's only.
+            command if self.tree.focused() == Some(id) => {
+                self.run(command);
+                Ok(())
+            }
+            command => Err(format!(
+                "{command} runs on the focused pane: pane {id} is not"
+            )),
+        }
+    }
+
+    /// Runs `line` in pane `id`'s component itself.
+    fn pane_run_component(&mut self, id: PaneId, line: &str) -> Result<(), String> {
         let name = self.pane_name(id);
         let Some(pane) = self.panes.get_mut(&id) else {
             return Err(format!("no pane {id}"));
@@ -3467,13 +3574,15 @@ impl<A: App> Manager<A> {
             model: &mut pane.model,
             message: &mut self.message,
             mode: &mut pane.mode,
+            failed: None,
         };
         let outcome = pane.instance.run(line, &mut ctx);
+        let failed = ctx.failed.take();
         if matches!(outcome, Outcome::Ignored) {
             return Err(Self::no_pane_command(line, &name));
         }
         self.follow(id, outcome);
-        Ok(())
+        failed.map_or(Ok(()), Err)
     }
 
     /// What is said of `line`, no command of pane `name`'s.
@@ -3591,7 +3700,7 @@ impl<A: App> Manager<A> {
         let cwd = target
             .and_then(|id| self.pane_cwd(id))
             .unwrap_or_else(|| root.clone());
-        self.overlay = Some(Box::new(crate::chrome::explorer::Explorer::new(
+        self.open_overlay(Box::new(crate::chrome::explorer::Explorer::new(
             root, cwd, target,
         )));
     }
@@ -3685,9 +3794,21 @@ impl<A: App> Manager<A> {
         }
     }
 
-    /// Runs `line` in pane `id`'s component, kept in its kind's history;
-    /// a line it does not know is said.
+    /// Runs `line` typed in pane `id`'s box, kept in its kind's history:
+    /// its own commands first ([`Self::pane_run`]); a line it does not
+    /// know is said.
     pub(crate) fn run_in_pane(&mut self, id: PaneId, line: &str) {
+        self.run_typed_in_pane(id, line, true);
+    }
+
+    /// `pane LINE` from a command: the component's own `LINE` (what the
+    /// command line read was looked up in the pane's own commands
+    /// already), kept and said as a typed line is.
+    pub(crate) fn run_in_component(&mut self, id: PaneId, line: &str) {
+        self.run_typed_in_pane(id, line, false);
+    }
+
+    fn run_typed_in_pane(&mut self, id: PaneId, line: &str, own: bool) {
         // `:q` closes the pane from any pane's box, as vim's closes its
         // window; `:qa` ends it all.
         // The same words as the command line's (`clo`, `qa!` too).
@@ -3702,22 +3823,16 @@ impl<A: App> Manager<A> {
         }
         let kind = self.pane_kind(id);
         self.remember(&kind, line);
-        let name = self.pane_name(id);
-        let Some(pane) = self.panes.get_mut(&id) else {
-            return;
+        // Run as a call runs it ([`Self::pane_run`]): one path, so what
+        // fails here fails there, and the line's caller is told.
+        let ran = if own {
+            self.pane_run(id, line)
+        } else {
+            self.pane_run_component(id, line)
         };
-        let mut ctx = PaneCtx {
-            id,
-            name: &name,
-            model: &mut pane.model,
-            message: &mut self.message,
-            mode: &mut pane.mode,
-        };
-        let outcome = pane.instance.run(line, &mut ctx);
-        if matches!(outcome, Outcome::Ignored) {
-            self.fail(Self::no_pane_command(line, &name));
+        if let Err(why) = ran {
+            self.fail(why);
         }
-        self.follow(id, outcome);
         self.effects.push(Effect::Save);
     }
 
@@ -3888,9 +4003,27 @@ impl<A: App> Manager<A> {
     /// # Errors
     ///
     /// The stored session is refused, and nothing changes.
-    pub fn restore(&mut self, state: State) -> Result<(), StateError> {
-        let mut panes = self.make_panes(&state)?;
+    ///
+    /// What is said of the panes that could not be as saved (started
+    /// anew, left out), for the caller to say with its own words.
+    pub fn restore(&mut self, state: State) -> Result<Vec<String>, StateError> {
+        let (mut panes, said) = self.make_panes(&state)?;
+        // The overlay open shows the session replaced: closed over it
+        // (the map's browsing undone there), never over the one restored.
+        if let Some(mut open) = self.overlay.take() {
+            open.closed(self);
+        }
         self.tree = state.tree;
+        // A pane none could be made for is left out, the rest kept.
+        let left_out: Vec<PaneId> = self
+            .tree
+            .panes()
+            .into_iter()
+            .filter(|pane| !panes.contains_key(pane))
+            .collect();
+        for pane in left_out {
+            self.tree.forget_pane(pane);
+        }
         // Each pane's own model starts the session in no state, as the
         // session's levels do: the first step is not a transition from
         // where the last session left off.
@@ -3908,20 +4041,42 @@ impl<A: App> Manager<A> {
         self.undo.clear();
         DEFAULT_MODE.clone_into(&mut self.mode);
         self.prefix_pending = false;
-        Ok(())
+        Ok(said)
     }
 
-    /// The panes of a stored session, their components made.
-    fn make_panes(&mut self, state: &State) -> Result<BTreeMap<PaneId, Pane<A>>, StateError> {
+    /// The panes of a stored session, their components made, and what
+    /// is said of those that could not be as saved: one whose saved
+    /// state does not start (its program gone) starts anew, of its kind;
+    /// one of a kind the host has no more is left out.
+    ///
+    /// # Errors
+    ///
+    /// The session is not one ctm made, or none of its panes could be.
+    fn make_panes(&mut self, state: &State) -> Result<MadePanes<A>, StateError> {
         state.check()?;
         let mut panes = BTreeMap::new();
+        let mut said = Vec::new();
+        let mut missing = None;
         for (id, stored) in &state.panes {
-            let instance = self
-                .make(&stored.component, Some(&stored.state))
-                .ok_or_else(|| StateError::Component(stored.component.clone()))?;
+            let instance = if let Some(made) = self.make(&stored.component, Some(&stored.state)) {
+                made
+            } else if let Some(made) = self.make(&stored.component, None) {
+                said.push(format!(
+                    "pane {id} started anew: its saved {} did not start",
+                    stored.component
+                ));
+                made
+            } else {
+                said.push(format!("pane {id} left out: no {} here", stored.component));
+                missing.get_or_insert_with(|| stored.component.clone());
+                continue;
+            };
             panes.insert(*id, Pane::restored(stored, instance));
         }
-        Ok(panes)
+        match missing {
+            Some(component) if panes.is_empty() => Err(StateError::Component(component)),
+            _ => Ok((panes, said)),
+        }
     }
 
     /// Offers a stored session: `restore` brings it back when the person
@@ -3966,6 +4121,10 @@ impl<A: App> Manager<A> {
         Some(made)
     }
 }
+
+/// A stored session's panes made, and what is said of those that could
+/// not be as saved.
+type MadePanes<A> = (BTreeMap<PaneId, Pane<A>>, Vec<String>);
 
 /// Where `command` is under the leader's `keys`, as the keys to press
 /// after Space.

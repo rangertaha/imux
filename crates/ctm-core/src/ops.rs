@@ -29,8 +29,14 @@ pub enum Dimension {
 /// A subtree to place: panes, made already, in splits and tabs.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Shape {
-    /// A pane.
-    Pane(PaneId),
+    /// A pane, and whether it is locked in its place (`lock`): its lock
+    /// goes where it goes (undone, cut and put, saved).
+    Pane {
+        /// The pane.
+        pane: PaneId,
+        /// Whether it is locked.
+        locked: bool,
+    },
     /// A container of `layout`, its parts with their shares.
     Container {
         /// Its layout.
@@ -43,11 +49,20 @@ pub enum Shape {
 }
 
 impl Shape {
+    /// Pane `pane`, not locked.
+    #[must_use]
+    pub const fn pane(pane: PaneId) -> Self {
+        Self::Pane {
+            pane,
+            locked: false,
+        }
+    }
+
     /// Its first pane.
     #[must_use]
     pub fn first(&self) -> Option<PaneId> {
         match self {
-            Self::Pane(pane) => Some(*pane),
+            Self::Pane { pane, .. } => Some(*pane),
             Self::Container { parts, .. } => parts.first().and_then(|(_, part)| part.first()),
         }
     }
@@ -56,7 +71,7 @@ impl Shape {
     #[must_use]
     pub fn panes(&self) -> Vec<PaneId> {
         match self {
-            Self::Pane(pane) => vec![*pane],
+            Self::Pane { pane, .. } => vec![*pane],
             Self::Container { parts, .. } => {
                 parts.iter().flat_map(|(_, part)| part.panes()).collect()
             }
@@ -69,7 +84,10 @@ impl Shape {
     #[must_use]
     pub fn map(&self, to: &mut impl FnMut(PaneId) -> Option<PaneId>) -> Option<Self> {
         match self {
-            Self::Pane(pane) => to(*pane).map(Self::Pane),
+            Self::Pane { pane, locked } => to(*pane).map(|pane| Self::Pane {
+                pane,
+                locked: *locked,
+            }),
             Self::Container {
                 layout,
                 parts,
@@ -199,12 +217,22 @@ impl Tree {
         top
     }
 
+    /// Pane `pane` of the tree as a shape: its lock with it. Every shape
+    /// of a pane there is (tiled or floating) is made here.
+    #[must_use]
+    pub fn pane_shape(&self, pane: PaneId) -> Shape {
+        Shape::Pane {
+            pane,
+            locked: self.pane_locked(pane),
+        }
+    }
+
     /// Node `id` as a shape: its panes in its splits and tabs, as they
     /// are. None for a node there is not.
     #[must_use]
     pub fn shape_of(&self, id: NodeId) -> Option<Shape> {
         match &self.node(id)?.kind {
-            Kind::Pane(pane) => Some(Shape::Pane(*pane)),
+            Kind::Pane(pane) => Some(self.pane_shape(*pane)),
             Kind::Container(con) => Some(Shape::Container {
                 layout: con.layout,
                 parts: con
@@ -246,7 +274,11 @@ impl Tree {
     /// `shape`'s nodes, built and not yet placed: its top node.
     fn build(&mut self, shape: &Shape) -> NodeId {
         match shape {
-            Shape::Pane(pane) => self.new_leaf(*pane),
+            Shape::Pane { pane, locked } => {
+                let leaf = self.new_leaf(*pane);
+                self.set_pane_locked(*pane, *locked);
+                leaf
+            }
             Shape::Container {
                 layout,
                 parts,
@@ -600,7 +632,7 @@ impl Tree {
         for &pane in panes {
             if let Some((workspace, float)) = self.float(pane) {
                 spots.push(Spot {
-                    shape: Shape::Pane(pane),
+                    shape: self.pane_shape(pane),
                     workspace,
                     beside: Vec::new(),
                     weight: 1.0,
@@ -721,7 +753,7 @@ impl Tree {
     /// in no tree; its first takes the focus.
     pub fn put_back(&mut self, spot: &Spot) {
         if let Some(float) = spot.float
-            && let Shape::Pane(pane) = spot.shape
+            && let Shape::Pane { pane, .. } = spot.shape
         {
             let showing = self.current;
             self.current = spot.workspace;

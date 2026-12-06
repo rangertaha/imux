@@ -60,7 +60,7 @@ fn a_restored_session_starts_each_pane_s_model_afresh_too() {
     press(&mut m, "$mod+Return i 1 2");
     let pane = focused(&m);
     let mut again = manager();
-    assert_eq!(again.restore(m.state()), Ok(()));
+    assert_eq!(again.restore(m.state()), Ok(Vec::new()));
     assert_eq!(
         again.state().panes[&pane].model.at,
         None,
@@ -105,7 +105,7 @@ fn a_restored_tree_at_the_last_pane_id_does_not_panic_on_open() {
         return; // refused: fine
     };
     let mut again = manager();
-    assert_eq!(again.restore(state), Ok(()));
+    assert_eq!(again.restore(state), Ok(Vec::new()));
     press(&mut again, "$mod+Return $mod+Return");
 }
 
@@ -123,7 +123,7 @@ fn counts_near_the_top_of_u32_do_not_panic_the_stats() {
         return; // refused: fine
     };
     let mut again = manager();
-    assert_eq!(again.restore(state), Ok(()));
+    assert_eq!(again.restore(state), Ok(Vec::new()));
     let _ = again.stats();
 }
 
@@ -137,7 +137,10 @@ fn a_stats_pane_scrolled_to_the_end_of_usize_does_not_panic() {
         json["panes"][stats.get().to_string()]["state"]["top"] = Value::from(u64::MAX);
     });
     let mut again = manager();
-    assert_eq!(again.restore(ok(read, "the edited session reads")), Ok(()));
+    assert_eq!(
+        again.restore(ok(read, "the edited session reads")),
+        Ok(Vec::new())
+    );
     assert_eq!(focused(&again), stats);
     press(&mut again, "j");
 }
@@ -164,6 +167,71 @@ fn restoring_directly_takes_the_offer_away() {
     press(&mut m, "$mod+Return");
     let mut again = manager();
     assert_eq!(again.offer(m.state()), Ok(()));
-    assert_eq!(again.restore(m.state()), Ok(()));
+    assert_eq!(again.restore(m.state()), Ok(Vec::new()));
     assert!(again.offered().is_none());
+}
+
+/// Runs `line` as the command line would.
+fn run(m: &mut ctm::Manager, line: &str) {
+    let _ = m.command(line);
+}
+
+#[test]
+fn a_floating_pane_is_sent_to_a_workspace_as_a_tiled_one_is() {
+    let mut m = crate::support::plain_manager();
+    crate::support::press(&mut m, "Return Return");
+    let pane = crate::support::some(m.tree().focused(), "a pane");
+    run(&mut m, "floating toggle");
+    run(&mut m, "move container to workspace 3");
+    assert_eq!(m.tree().workspace_of(pane), Some(3), "sent, floating");
+    assert!(m.tree().float(pane).is_some(), "it floats there");
+}
+
+#[test]
+fn a_locked_pane_stays_on_its_workspace_and_its_lock_comes_back_with_it() {
+    let mut m = crate::support::plain_manager();
+    crate::support::press(&mut m, "Return Return");
+    let pane = crate::support::some(m.tree().focused(), "a pane");
+    run(&mut m, "lock");
+    assert!(m.tree().pane_locked(pane));
+    run(&mut m, "move container to workspace 3");
+    assert_eq!(m.tree().workspace_of(pane), Some(1), "locked: it stays");
+    run(&mut m, "kill");
+    run(&mut m, "undo");
+    let back = crate::support::some(m.tree().focused(), "the pane back");
+    assert!(m.tree().pane_locked(back), "undone, still locked");
+}
+
+#[test]
+fn a_resize_that_gives_a_squeezed_pane_room_is_taken() {
+    let mut m = crate::support::plain_manager();
+    crate::support::press(&mut m, "Return Return Return");
+    let panes = m.all_panes();
+    assert!(m.focus_pane(panes[0]));
+    let _ = crate::support::screen(&mut m, 200, 20);
+    for _ in 0..80 {
+        run(&mut m, "resize grow width");
+    }
+    // Narrower now: the weights leave the others short.
+    let _ = crate::support::screen(&mut m, 12, 20);
+    assert!(m.focus_pane(panes[1]));
+    let before = m.tree().clone();
+    run(&mut m, "resize grow width");
+    assert_ne!(m.message(), Some("refused: no room"), "it helps");
+    assert_ne!(
+        serde_json::to_string(m.tree()).ok(),
+        serde_json::to_string(&before).ok(),
+        "the step taken"
+    );
+}
+
+#[test]
+fn a_locked_pane_is_not_floated_and_keeps_its_lock() {
+    let mut m = crate::support::plain_manager();
+    crate::support::press(&mut m, "Return Return");
+    let pane = crate::support::some(m.tree().focused(), "a pane");
+    run(&mut m, "lock");
+    run(&mut m, "floating toggle");
+    assert!(m.tree().float(pane).is_none(), "it stays tiled");
+    assert!(m.tree().pane_locked(pane), "and locked");
 }

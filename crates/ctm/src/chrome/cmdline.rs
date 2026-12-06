@@ -92,6 +92,7 @@ impl CmdLine {
                 label: command.to_string(),
                 note: String::new(),
                 does: Does::Run(command),
+                completes: None,
             };
             found.insert(0, (whole, Vec::new(), 0.0));
         }
@@ -105,6 +106,9 @@ impl CmdLine {
 /// it turns into, `pane send …` or `host msg`), else the command an
 /// entry runs, as written.
 fn completion(item: &Item) -> String {
+    if let Some(line) = &item.completes {
+        return line.clone();
+    }
     match &item.does {
         Does::Run(_) if item.tab == PickerTab::Commands => item.label.clone(),
         Does::Run(command) => command.to_string(),

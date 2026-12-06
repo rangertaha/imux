@@ -14,12 +14,12 @@ service runs in imux's process or in a process of its own, the same
 messages either way; one in imux's process that fails is caught and
 started again, waiting longer each time.
 
-The session publishes `session.ending`,
-`client.attached`, `client.detached`, `pane.opened`, `pane.closed`,
-`pane.focused` and `pane.title` (each only made when someone listens), and
-answers `pane.list`, `pane.read`, `pane.type`, `pane.keys`, `pane.open`,
-`pane.popup`, `pane.focus`, `pane.close`, `pane.run`, `pane.streams`,
-`command.run`, `session.rename`, `session.reload` and `kernel.services`.
+The session publishes events (`pane.opened`, `pane.closed`,
+`pane.exited`, `pane.failed`, `notice.posted`, …; each only made when
+someone listens) and answers methods (`pane.list`, `pane.read`,
+`pane.type`, `command.run`, `note.*`, `chat.*`, …). `imux api` lists them
+all, each with its role, parameters and result, as the table in
+[extending.md](extending.md) does.
 
 ```console
 $ imux services                              # the kernel's services
@@ -113,7 +113,9 @@ The tasks' panes open beside each other as stacked cards named by their
 tasks; a task that fails skips what needs it, and the run exits 1. Each
 task's state is published on the kernel as `dag.task` (`approving`,
 `running`, `retrying` with the failed attempt's `code`, `done`, `failed`,
-`skipped`; every task ends one of the last three), and each task sees
+`skipped`; every task ends one of the last three: a `failed` with no
+exit code has `why`, `refused` when the person said no to its approval),
+and each task sees
 `IMUX_DAG_TASK`.
 A task's pane that fails weighs on the tree as any failure does (its
 program's exit code, imux being its parent): the cards' container and
@@ -403,7 +405,8 @@ time_budget = "30m"     # Ctrl+C past it, its pane closed 5 s later: a failure
 worktrees = true        # $XDG_STATE_HOME/imux/worktrees/REPO/AGENT, branch imux/agent/AGENT
 
 [profile.claude]        # built in: claude, codex, aider, gemini
-command = ["claude", "{prompt}"]
+command = ["claude", "--", "{prompt}"]   # after --: never a flag
+# a flag's value as --task={prompt}: with no prompt the word goes, as the --
 waiting = ["Do you want", "❯ 1."]
 
 [[auto]]                # answered without asking

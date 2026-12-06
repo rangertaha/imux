@@ -141,7 +141,7 @@ impl<A: App> Manager<A> {
                 Some(Target::Workspace(_)) => "workspace".to_owned(),
                 Some(Target::Tab(_)) => "tab".to_owned(),
                 Some(Target::Pane(_)) => "pane".to_owned(),
-                Some(Target::WorkspaceMenu) => "menu".to_owned(),
+                Some(Target::Menu) => "menu".to_owned(),
                 Some(Target::Notices) => "notices".to_owned(),
                 None => "chrome".to_owned(),
             }

@@ -77,11 +77,22 @@ impl<A: App> Manager<A> {
         from: &str,
     ) -> u64 {
         self.notice_id += 1;
+        // One line however it was told: a line's end or a tab is a space
+        // (drawn, a control would vanish and glue the words).
+        let one_line = |text: &str| {
+            text.split(|c: char| c.is_control())
+                .map(str::trim)
+                .filter(|part| !part.is_empty())
+                .collect::<Vec<_>>()
+                .join(" ")
+        };
         let notice = Notice {
             id: self.notice_id,
             level,
-            title: title.filter(|title| !title.trim().is_empty()),
-            text: text.trim().to_owned(),
+            title: title
+                .map(|title| one_line(&title))
+                .filter(|title| !title.is_empty()),
+            text: one_line(text),
             pane,
             from: from.to_owned(),
             at_ms: now_ms(),

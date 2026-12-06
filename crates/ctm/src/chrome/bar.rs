@@ -80,7 +80,7 @@ pub(crate) fn draw<A: App>(
     );
     let mut chips = vec![(
         Rect::new(area.x, area.y, mark_wide, 1).intersection(area),
-        Target::WorkspaceMenu,
+        Target::Menu,
     )];
     // The host's status (its extensions' segments) and the time, at the
     // right end; the chips stop short of them.
@@ -94,16 +94,17 @@ pub(crate) fn draw<A: App>(
         format!(" {} ", right.join(" · "))
     };
     let clock_wide = cells(width(&clock)).min(area.width.saturating_sub(mark_wide));
-    let clock_wide = clock_wide
-        + notices_chip(
-            manager,
-            area,
-            clock_wide,
-            area.width.saturating_sub(mark_wide + clock_wide),
-            theme,
-            buf,
-            &mut chips,
-        );
+    // The notices just left of the time: each drawn in its own cells,
+    // where its target is.
+    let notices_wide = notices_chip(
+        manager,
+        area,
+        clock_wide,
+        area.width.saturating_sub(mark_wide + clock_wide),
+        theme,
+        buf,
+        &mut chips,
+    );
     if clock_wide > 0 {
         crate::text::put(
             buf,
@@ -117,7 +118,8 @@ pub(crate) fn draw<A: App>(
     let room = Rect::new(
         area.x + mark_wide,
         area.y,
-        area.width.saturating_sub(mark_wide + clock_wide),
+        area.width
+            .saturating_sub(mark_wide + clock_wide + notices_wide),
         1,
     );
     let tree = manager.tree();
@@ -187,16 +189,21 @@ fn mode_chip<A: App>(manager: &Manager<A>, theme: &Theme) -> Span<'static> {
 }
 
 /// The chip's style for the mode's `word`, on the bar and on a pane's
-/// status line alike: COMMAND in the accent, typing modes in the
-/// indicator, the rest in their own colour.
+/// status line alike: COMMAND in the accent, typing modes and every
+/// overlay in the indicator, the rest in their own colour.
 pub(crate) fn mode_style<A: App>(
     manager: &Manager<A>,
     word: &str,
     theme: &Theme,
 ) -> ratatui::style::Style {
+    // Any overlay taking the keys, whatever its word (HELP, MENU, a
+    // chooser's), as the typing modes are.
+    if manager.overlay_open() {
+        return Theme::chip(theme.indicator);
+    }
     match word {
         "COMMAND" => Theme::chip(theme.focused),
-        "INPUT" | "PREFIX" | "PROMPT" => Theme::chip(theme.indicator),
+        "INPUT" | "PREFIX" => Theme::chip(theme.indicator),
         _ => Theme::chip(manager.mode_colour().unwrap_or(theme.mode)),
     }
 }

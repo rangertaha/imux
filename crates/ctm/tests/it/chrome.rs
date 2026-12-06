@@ -529,7 +529,7 @@ fn stats_opens_the_model_in_a_floating_pane_or_goes_to_the_one_open() {
         "it is a pane like any other: tiled"
     );
     let mut again = manager();
-    assert_eq!(again.restore(m.state()), Ok(()));
+    assert_eq!(again.restore(m.state()), Ok(Vec::new()));
     assert_eq!(
         again.pane_component(focused(&again)),
         Some(STATS),
@@ -817,4 +817,92 @@ fn a_colour_reset_shows_the_config_s_as_keeping_it_would() {
     // `r` on the first role: the config's amber shows, not tron's.
     press(&mut m, "$mod+Return $mod+comma Tab r");
     assert_eq!(m.theme().colour(first), configured.colour(first));
+}
+
+#[test]
+fn a_colour_reset_kept_is_the_config_s_own_line_as_it_showed() {
+    let mut m = crate::support::manager_with("theme amber\nclient.focused #ff0000\n");
+    let focused = ctm::Role::Focused;
+    let configured = m.theme().colour(focused);
+    assert_eq!(configured, ratatui::style::Color::Rgb(0xff, 0, 0));
+    press(&mut m, "$mod+Return $mod+comma Tab");
+    assert_eq!(ctm::Role::all().next(), Some(focused), "on the first role");
+    press(&mut m, "r");
+    assert_eq!(m.theme().colour(focused), configured, "shown");
+    press(&mut m, "Ctrl+s");
+    assert_eq!(m.theme().colour(focused), configured, "kept as shown");
+    m.set_config(m.config().clone());
+    assert_eq!(m.theme().colour(focused), configured, "and over a reload");
+}
+
+#[test]
+fn an_overlay_opened_over_another_closes_it_as_any_way_out_would() {
+    let mut m = two_workspaces();
+    press(&mut m, "$mod+g Up Up Up");
+    assert_eq!(m.tree().current(), 1, "browsed to workspace 1");
+    // Help opened from outside (a program's command) over the map: the
+    // map closed as Escape closes it, the focus back where it opened.
+    assert!(m.command("help").is_ok());
+    assert_eq!(
+        (m.tree().current(), now(m.tree())),
+        (2, "h[4*]".to_owned()),
+        "the map's browsing undone"
+    );
+    assert_eq!(m.chip(), "HELP");
+}
+
+#[test]
+fn nothing_opens_over_the_timer() {
+    let mut m = two_workspaces();
+    assert!(m.command("timer 5m").is_ok());
+    let chip = m.chip();
+    let _ = m.command("help");
+    assert_eq!(m.chip(), chip, "the timer still holds the screen");
+}
+
+#[test]
+fn settings_change_a_locked_container_no_more_than_its_commands_do() {
+    let mut m = manager();
+    press(&mut m, "$mod+Return $mod+Return $mod+v $mod+Return $mod+a");
+    press(&mut m, "$mod+Shift+x");
+    assert!(m.tree().focused_lock().is_some(), "{:?}", m.message());
+    let locked = now(m.tree());
+    press(&mut m, "$mod+comma Return");
+    assert_eq!(
+        now(m.tree()),
+        locked,
+        "its layout kept, as :layout keeps it"
+    );
+    press(&mut m, "Escape");
+}
+
+#[test]
+fn tab_narrows_help_s_search_to_a_tab() {
+    let mut m = manager();
+    press(&mut m, "$mod+Return");
+    assert!(m.command("help").is_ok());
+    type_in(&mut m, "a");
+    let every = screen(&mut m, 100, 40);
+    press(&mut m, "Tab");
+    let narrowed = screen(&mut m, 100, 40);
+    assert_ne!(every, narrowed, "Tab shows another tab's matches");
+}
+
+#[test]
+fn tab_completes_a_pane_s_own_command_to_its_name_whatever_it_runs() {
+    let mut m = manager();
+    press(&mut m, "$mod+Return");
+    assert!(m.command("define tq cmdline timer").is_ok());
+    press(&mut m, ":");
+    type_in(&mut m, "tq");
+    press(&mut m, "Tab");
+    let shown = screen(&mut m, 100, 30);
+    let line = shown
+        .lines()
+        .find(|line| line.starts_with(':'))
+        .unwrap_or_default()
+        .trim_end_matches(['│', ' '])
+        .trim_start_matches(':')
+        .to_owned();
+    assert_eq!(line, "tq", "{shown}");
 }

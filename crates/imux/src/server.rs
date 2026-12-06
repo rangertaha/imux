@@ -34,6 +34,11 @@ const SLOW: Duration = Duration::from_millis(250);
 const FRAME: Duration = Duration::from_millis(16);
 /// How often the layout is written, when it changed.
 const SAVE: Duration = Duration::from_secs(2);
+
+/// How long after programs end a signal stopping the session is taken as
+/// what ended them (the machine going down, a logout): the layout before
+/// they ended kept, the last pane's end not yet the session's.
+const ENDS_GRACE: Duration = Duration::from_millis(750);
 /// How many frames a client may fall behind before it is let go.
 const BACKLOG: usize = 512;
 /// The most messages waiting for the loop; a thread sending one more
@@ -221,6 +226,8 @@ pub(crate) struct Options {
     pub(crate) unshown_ttl: Option<Duration>,
     /// The built-ins switched off (`service finder off`).
     pub(crate) off: Vec<String>,
+    /// What the config said that did not read and was left out.
+    pub(crate) warnings: Vec<String>,
 }
 
 /// What reading the config again gives.
@@ -235,6 +242,9 @@ pub(crate) struct Reloaded {
     pub(crate) scrollback: usize,
     /// How long a pane no view shows is kept.
     pub(crate) unshown_ttl: Option<Duration>,
+    /// What the config said that did not read and was left out (a
+    /// manifest, a service shadowed): said, the rest applied.
+    pub(crate) warnings: Vec<String>,
 }
 
 /// The components a session opens: terminals, and the scripts' panes.
@@ -440,6 +450,17 @@ enum Pending {
     Command(String),
 }
 
+/// Whether `name` is one of imux's own commands or ctm's (`kill`,
+/// `split`), which neither an extension (`command.register`) nor a
+/// script (`imux::define`) may take: the command line would run theirs.
+pub(crate) fn own_command(name: &str) -> bool {
+    Parts::host_commands().contains(&name) || ctm::command::is_word(name)
+}
+
+/// The kinds of pane imux makes itself: no script's pane may take one's
+/// name (`:open chat` would open imux's).
+pub(crate) const OWN_PANES: [&str; 3] = [term::NAME, crate::chat::NAME, crate::feed::NAME];
+
 impl Parts {
     /// imux's own commands, which an extension may not take.
     const fn host_commands() -> &'static [&'static str] {
@@ -489,8 +510,8 @@ enum Msg {
     },
     /// A client's terminal sent an event.
     Event { id: u64, event: Event },
-    /// What client `id` has to tell its person.
-    Said { id: u64, text: String },
+    /// Client `id`'s person pasted `bytes`, too many to send.
+    PasteTooLarge { id: u64, bytes: usize },
     /// A client went.
     Gone { id: u64 },
     /// Someone asked what the session is.
@@ -538,27 +559,12 @@ impl Msg {
         }
     }
 
-    const fn changes_the_screen(&self) -> bool {
-        !matches!(
-            self,
-            Self::Info { .. }
-                | Self::Control {
-                    control: Control::Panes
-                        | Control::Read { .. }
-                        | Control::Views
-                        | Control::Services
-                        | Control::Metrics
-                        | Control::Streams { .. }
-                        | Control::Notices
-                        | Control::History { .. }
-                        | Control::Typing
-                        | Control::NoteList { .. }
-                        | Control::NoteRead { .. }
-                        | Control::ChatRead { .. }
-                        | Control::ChatWho,
-                    ..
-                }
-        )
+    fn changes_the_screen(&self) -> bool {
+        match self {
+            Self::Info { .. } => false,
+            Self::Control { control, .. } => !control.reads_only(),
+            _ => true,
+        }
     }
 }
 
@@ -758,6 +764,16 @@ struct Session {
     /// the last goes, however it went (its program ended, kill, :q, the
     /// unshown panes' sweep).
     had_panes: bool,
+    /// The layout as it was before panes' programs began to end (taken
+    /// when the first of them ends, again past [`ENDS_GRACE`]): what a
+    /// signal stopping the session soon after keeps, as the machine
+    /// going down ends the programs first.
+    before_ends: Option<(Instant, ctm::State)>,
+    /// When the last pane's program ended: the session ends
+    /// [`ENDS_GRACE`] later, unless stopped meanwhile.
+    emptied_at: Option<Instant>,
+    /// Whether a signal stopped it.
+    stopped: bool,
     /// The role of the service whose call runs now; none: a person.
     caller: Option<imux_kernel::Role>,
     /// Why the call running now was refused part way (a host command
@@ -782,6 +798,9 @@ struct Session {
     off: Vec<String>,
     /// The config lines the scripts added as the session started.
     script_config: Vec<String>,
+    /// What did not read and was left out, to say at the turn's end
+    /// with the scripts' errors ([`Session::warn`]).
+    warnings: Vec<String>,
     /// The key bindings services made (`keys.bind`), by mode and keys:
     /// one binding a chord, the last made, as the config keeps it, so
     /// that what each reload replays is bounded by the bindings, not by
@@ -1146,6 +1165,22 @@ impl Session {
     }
 
     /// Hands `event` from client `id` to the tree.
+    /// Client `id`'s paste of `bytes` was too large to send: said, in
+    /// the session's words, where its person looks (the view it is
+    /// shown), unless it could not have pasted (watching only).
+    fn paste_too_large(&mut self, id: u64, bytes: usize) {
+        let Some(client) = self.clients.get(&id).filter(|client| !client.read_only) else {
+            return;
+        };
+        let view = client.shown().to_owned();
+        self.enter(&view);
+        self.manager.say(format!(
+            "nothing pasted: {} MiB, past the {} MiB a paste may be",
+            bytes.div_ceil(1024 * 1024),
+            proto::PASTE_MOST / (1024 * 1024)
+        ));
+    }
+
     fn event(&mut self, id: u64, event: Event) {
         self.metrics.input();
         let handed = match event {
@@ -1301,7 +1336,7 @@ impl Session {
             KILL_SESSION => self.kill(),
             RELOAD => {
                 let said = match self.reload() {
-                    Ok(()) => "the config was read again".to_owned(),
+                    Ok(said) => said,
                     Err(why) => {
                         self.manager.fail(why);
                         return;
@@ -1664,11 +1699,11 @@ impl Session {
         if let Some(&pane) = self.notes.editors.get(id)
             && self.manager.all_panes().contains(&pane)
         {
-            return if self.manager.type_into(pane) {
-                Ok(String::new())
-            } else {
-                Err("note: its editor's pane could not be shown here".to_owned())
-            };
+            return self
+                .manager
+                .type_into(pane)
+                .map(|()| String::new())
+                .map_err(|why| format!("note: {why}"));
         }
         let title = self
             .notes
@@ -1695,8 +1730,10 @@ impl Session {
             .ok_or_else(|| "note: the editor's pane did not open".to_owned())?;
         self.notes.editors.insert(id.to_owned(), pane);
         // An editor is typed into: INPUT, as the chat opens in.
-        self.manager.type_into(pane);
-        Ok(String::new())
+        self.manager
+            .type_into(pane)
+            .map(|()| String::new())
+            .map_err(|why| format!("note: {why}"))
     }
 
     /// `note [TITLE]`: a new note in the editor; `note open ID`;
@@ -1973,14 +2010,18 @@ impl Session {
             .parse()
             .map_err(|_| format!("reveal: {number} is no pane number"))?;
         let id = self.pane(Some(number))?;
-        self.manager.bring_into_view(id);
+        self.manager.bring_into_view(id)?;
         if line.is_empty() {
             return Ok(());
         }
-        let float = self.manager.tree().float(id).is_none();
-        if float {
-            self.command("floating toggle")?;
+        // Floated for the line only when it floats now and did not: a
+        // locked pane stays where it is, and copy mode's end then floats
+        // nothing back.
+        let floated_before = self.manager.tree().float(id).is_some();
+        if !floated_before {
+            let _ = self.command("floating toggle");
         }
+        let float = !floated_before && self.manager.tree().float(id).is_some();
         let flag = if float { "-f " } else { "" };
         self.in_pane(id, &format!("reveal {flag}{line}")).map(drop)
     }
@@ -1996,7 +2037,7 @@ impl Session {
                 views: self.views_of(id),
                 pane: id.get(),
                 title: self.manager.pane_title(id).unwrap_or_default(),
-                workspace: tree.workspace_of(id).unwrap_or(0),
+                workspace: tree.workspace_of(id),
                 focused: Some(id) == focused,
                 shown: self.manager.pane_shown(id),
                 report: self.manager.pane_report(id),
@@ -2054,7 +2095,7 @@ impl Session {
         if !crate::paths::valid_name(to)
             || !crate::transport::answers(&crate::paths::socket(&self.dir(), to))
         {
-            return Err(format!("no session {to}"));
+            return Err(crate::client::no_session(to));
         }
         let ids: Vec<u64> = match by {
             Some(id) => vec![id],
@@ -2129,13 +2170,16 @@ impl Session {
     /// Reads the config again: keys, theme, workspace names, extensions,
     /// built-ins and how long an unshown pane is kept change; terminals
     /// opened from now on keep the scrollback it says.
-    fn reload(&mut self) -> Result<(), String> {
+    ///
+    /// What is said of it: read again, or what did not read with it.
+    fn reload(&mut self) -> Result<String, String> {
         let reloaded = (self.reload)()?;
         let mut config = reloaded.config;
+        let mut warnings = reloaded.warnings;
         for line in self.script_config.iter().chain(self.bound.values()) {
             // Said, never dropped unsaid: what it bound is gone now.
-            if let Err(err) = config.extend(line) {
-                eprintln!("imux: {line:?} no longer reads: {err}");
+            if let Err(err) = config.extend_lines(line) {
+                warnings.push(format!("{line:?} no longer reads: {err}"));
             }
         }
         self.apply_config(config);
@@ -2150,7 +2194,10 @@ impl Session {
             .plain_shells
             .store(self.off.iter().any(|off| off == HOOKS), Ordering::Relaxed);
         self.extensions(reloaded.extensions);
-        Ok(())
+        Ok(Self::warn(&warnings).map_or_else(
+            || "the config was read again".to_owned(),
+            |said| format!("the config was read again, but {said}"),
+        ))
     }
 
     /// Keeps `extensions` running, as their manifests say: started (or
@@ -2260,7 +2307,10 @@ impl Session {
         }
         *seen = now;
         let said = match self.reload() {
-            Ok(()) => "the config changed: read again".to_owned(),
+            Ok(said) => format!(
+                "the config changed: {}",
+                said.trim_start_matches("the config was ")
+            ),
             Err(why) => why,
         };
         self.manager.say(said);
@@ -2336,7 +2386,7 @@ impl Session {
         // The extensions took the old name at their start (dag, agents and
         // mesh call the session by it): started again under the new one.
         self.supervisor.restart_all();
-        script::emit("rename", to);
+        script::rename(to);
         Ok(())
     }
 
@@ -2468,7 +2518,7 @@ impl Session {
             }
             Control::Focus { pane } => {
                 let id = self.pane(Some(pane))?;
-                self.manager.bring_into_view(id);
+                self.manager.bring_into_view(id)?;
                 Ok(json!({ "pane": pane }))
             }
             Control::Close { pane } => {
@@ -2817,6 +2867,9 @@ impl Session {
                 "extensions": self.extensions.iter().map(|(manifest, _)| json!({
                     "name": manifest.name,
                     "role": manifest.role,
+                    "description": manifest.description,
+                    "command": manifest.command,
+                    "autostart": manifest.autostart,
                     "running": self.supervisor.running(&manifest.name),
                     "log": crate::paths::extension_log(&self.dir(), &self.name, &manifest.name),
                 })).collect::<Vec<_>>(),
@@ -2827,10 +2880,7 @@ impl Session {
             })),
             // Answered in `handle`, where a service's answer can wait.
             Control::Call { method, .. } => Err(format!("{method}: no answer here")),
-            Control::Reload => {
-                self.reload()?;
-                Ok(json!({ "said": "the config was read again" }))
-            }
+            Control::Reload => Ok(json!({ "said": self.reload()? })),
             Control::Rename(to) => {
                 self.rename(&to)?;
                 Ok(json!({ "session": self.name }))
@@ -2900,9 +2950,18 @@ impl Session {
     /// Writes the layout to its file, when it changed since it was last
     /// written.
     fn persist(&mut self) {
-        let Some(path) = &self.saved else {
+        // No pane: nothing that reads back (the session ends, or is about
+        // to; the layout before is the one kept).
+        if self.saved.is_none() || self.manager.all_panes().is_empty() {
             return;
-        };
+        }
+        self.leave_out_gone();
+        let state = self.layout();
+        self.write_layout(&state);
+    }
+
+    /// The layout to keep: every view, the one in the manager among them.
+    fn layout(&self) -> ctm::State {
         let mut state = self.manager.state();
         // Every named view, the one in the manager among them.
         state.view = Some(self.active.clone());
@@ -2915,13 +2974,21 @@ impl Session {
         for view in self.views.values() {
             state.unshown.retain(|id| !view.shows(*id));
         }
-        let Ok(json) = serde_json::to_string(&state) else {
+        state
+    }
+
+    /// Writes layout `state` to its file, when it changed since.
+    fn write_layout(&mut self, state: &ctm::State) {
+        let Some(path) = &self.saved else {
+            return;
+        };
+        let Ok(json) = serde_json::to_string(state) else {
             return;
         };
         if json == self.last_saved {
             return;
         }
-        match ctm::persist::save(path, &state) {
+        match ctm::persist::save(path, state) {
             Ok(()) => self.last_saved = json,
             Err(err) => eprintln!("imux: {}: {err}", path.display()),
         }
@@ -2942,7 +3009,15 @@ impl Session {
             self.kernel
                 .publish("session.ending", serde_json::json!({ "why": why }));
         }
-        if self.keep {
+        // Stopped by a signal just after programs ended (the machine going
+        // down ends them first): the layout before they ended.
+        let before = self
+            .before_ends
+            .take()
+            .filter(|(at, _)| self.stopped && at.elapsed() < ENDS_GRACE * 2);
+        if let Some((_, state)) = before.filter(|_| self.keep) {
+            self.write_layout(&state);
+        } else if self.keep {
             self.persist();
         } else if let Some(path) = &self.saved {
             let _ = std::fs::remove_file(path);
@@ -2964,12 +3039,7 @@ impl Session {
                 closer,
             } => self.attach(id, (cols, rows), (read_only, view), caps, (replies, closer)),
             Msg::Event { id, event } => self.event(id, event),
-            Msg::Said { id, text } => {
-                if let Some(view) = self.clients.get(&id).map(|client| client.view.clone()) {
-                    self.enter(&view);
-                    self.manager.say(text);
-                }
-            }
+            Msg::PasteTooLarge { id, bytes } => self.paste_too_large(id, bytes),
             Msg::Gone { id } => {
                 self.let_go(id, None);
                 self.fit();
@@ -3020,10 +3090,41 @@ impl Session {
         if self.kernel.call(id, method, params.clone()) {
             self.calls.insert(id, Pending::Control(replies));
         } else {
-            let answer =
-                crate::host::control_of(method, params).and_then(|control| self.control(control));
+            // The host's own method, answered as an extension's call is
+            // (its view entered, keys.bind and the like): one path. From
+            // the session's own user, the host's role; its command lines
+            // run as the command line's.
+            let call = imux_kernel::HostCall {
+                from: imux_kernel::HOST,
+                id,
+                method: method.to_owned(),
+                params: params.clone(),
+                role: imux_kernel::Role::Admin,
+            };
+            let answer = self.answer_host_call(&call, None);
             let _ = replies.try_send(Reply::Control(answer));
         }
+    }
+
+    /// A call of the host's own methods answered, whoever made it: the
+    /// view it names entered, an extension's method (`keys.bind`) or a
+    /// control; a command line it runs held to `caller`'s role (none:
+    /// the command line's own).
+    fn answer_host_call(
+        &mut self,
+        call: &imux_kernel::HostCall,
+        caller: Option<imux_kernel::Role>,
+    ) -> Result<serde_json::Value, String> {
+        self.enter_named(&call.params)?;
+        if let Some(answer) = self.extension_method(call) {
+            return answer;
+        }
+        crate::host::control_of(&call.method, &call.params).and_then(|control| {
+            self.caller = caller;
+            let answer = self.control(control);
+            self.caller = None;
+            self.refused.take().map_or(answer, Err)
+        })
     }
 
     /// The kernel's turn, after the session's: what changed published,
@@ -3066,22 +3167,9 @@ impl Session {
                 break;
             }
             for call in calls {
+                // A command line it runs is held to its role.
                 let answer = crate::api::allowed(&call.method, call.role)
-                    .and_then(|()| self.enter_named(&call.params))
-                    .and_then(|()| match self.extension_method(&call) {
-                        Some(answer) => answer,
-                        None => {
-                            crate::host::control_of(&call.method, &call.params).and_then(
-                                |control| {
-                                    // A command line it runs is held to its role.
-                                    self.caller = Some(call.role);
-                                    let answer = self.control(control);
-                                    self.caller = None;
-                                    self.refused.take().map_or(answer, Err)
-                                },
-                            )
-                        }
-                    });
+                    .and_then(|()| self.answer_host_call(&call, Some(call.role)));
                 self.kernel.answer(&call, answer);
             }
         }
@@ -3171,7 +3259,7 @@ impl Session {
         // kept for the reloads after.
         let mut config = self.manager.config().clone();
         config
-            .extend(&line)
+            .extend_lines(&line)
             .map_err(|err| format!("{line}: {err}"))?;
         self.bound.insert((mode, keys.clone()), line);
         self.apply_config(config);
@@ -3187,6 +3275,17 @@ impl Session {
         use serde_json::json;
         let text = |key: &str| line_param(call, key);
         let needs = |key: &str| needed_line(call, key);
+        // A command or a segment is its service's: one asked for from no
+        // service (`imux call`, MCP) would be no one's, run by no one,
+        // and would keep an extension from its own name.
+        if call.from == imux_kernel::HOST
+            && matches!(call.method.as_str(), "command.register" | "bar.set")
+        {
+            return Some(Err(format!(
+                "{}: an extension's to call, for its own command or segment",
+                call.method
+            )));
+        }
         Some(match call.method.as_str() {
             "command.register" => needs("name").and_then(|name| {
                 let valid = !name.is_empty()
@@ -3196,7 +3295,7 @@ impl Session {
                 if !valid {
                     return Err(format!("{name:?} is no command name"));
                 }
-                if Parts::host_commands().contains(&name.as_str()) {
+                if own_command(&name) {
                     return Err(format!("{name} is imux's own command"));
                 }
                 // Every parameter read before anything changes: a bad
@@ -3403,14 +3502,30 @@ impl Session {
         self.tell_notes();
         self.tell_chat();
         self.tell_prefetch();
-        let errors = script::take_errors();
-        for error in &errors {
-            eprintln!("imux: {error}");
+        let mut warnings = std::mem::take(&mut self.warnings);
+        warnings.extend(
+            script::take_errors()
+                .into_iter()
+                .map(|error| format!("script: {error}")),
+        );
+        if let Some(said) = Self::warn(&warnings) {
+            self.manager.say(said);
         }
-        if let Some(last) = errors.last() {
-            let first = last.lines().next().unwrap_or(last);
-            self.manager.say(format!("script: {first}"));
+    }
+
+    /// The one way what did not read is told: each to the log, the last
+    /// one's first line as what is said on screen, given back.
+    fn warn(warnings: &[String]) -> Option<String> {
+        for warning in warnings {
+            eprintln!("imux: {warning}");
         }
+        let last = warnings.last()?;
+        let first = last.lines().next().unwrap_or(last);
+        Some(if warnings.len() > 1 {
+            format!("{first} (and {} more in the log)", warnings.len() - 1)
+        } else {
+            first.to_owned()
+        })
     }
 
     /// The notices posted since the last turn: published
@@ -3615,14 +3730,35 @@ impl Session {
         let ended = self.manager.ended_panes();
         if !ended.is_empty() {
             self.scripts(shell);
+            if self
+                .before_ends
+                .as_ref()
+                .is_none_or(|(at, _)| at.elapsed() >= ENDS_GRACE)
+            {
+                self.leave_out_gone();
+                self.before_ends = Some((Instant::now(), self.layout()));
+            }
         }
         let reaped = self.manager.reap_these(ended);
+        self.leave_out_gone();
         self.metrics.phases.add(phase);
         if reaped {
             dirty = true;
         }
         let has_panes = !self.manager.all_panes().is_empty();
-        if self.had_panes && !has_panes && self.ending.is_none() {
+        if self.had_panes && !has_panes {
+            if reaped {
+                // Its program ended: ended by a signal coming next?
+                self.emptied_at = Some(Instant::now());
+            } else if self.ending.is_none() {
+                self.ending = Some("the last pane closed".to_owned());
+            }
+        }
+        if has_panes {
+            self.emptied_at = None;
+        } else if self.emptied_at.is_some_and(|at| at.elapsed() >= ENDS_GRACE)
+            && self.ending.is_none()
+        {
             self.ending = Some("the last pane closed".to_owned());
         }
         self.had_panes = has_panes;
@@ -3635,6 +3771,15 @@ impl Session {
             dirty = true;
         }
         dirty
+    }
+
+    /// The panes closed by any way left out of every view no client has
+    /// in the manager: never listed nor saved in one, so a saved layout
+    /// always reads back.
+    fn leave_out_gone(&mut self) {
+        for view in self.views.values_mut() {
+            self.manager.leave_out_gone(view);
+        }
     }
 
     /// The bar's clock, read when its minute has turned (`next`, then
@@ -3807,7 +3952,7 @@ fn serve(id: u64, stream: Stream, msgs: &mpsc::SyncSender<Msg>, shell: &Shared) 
                 }
             }
             Ok(Some(Request::Event(event))) if attached => Msg::Event { id, event },
-            Ok(Some(Request::Said(text))) if attached => Msg::Said { id, text },
+            Ok(Some(Request::PasteTooLarge(bytes))) if attached => Msg::PasteTooLarge { id, bytes },
             // A question and its answer are a connection of their own (the
             // answer its last word, closing it): one asked on an attached
             // connection is not taken, never answered by cutting the
@@ -4103,12 +4248,11 @@ fn home_short(dir: &str) -> String {
 /// Restores `session` from its saved `state`: the panes, and every view
 /// by name.
 fn restore(session: &mut Session, state: ctm::State) {
-    let panes = state.panes.len();
     let views = state.views.clone();
     let view = state.view.clone();
     let home = state.home.clone();
     match session.manager.restore(state) {
-        Ok(()) => {
+        Ok(said) => {
             if let Some(view) = view {
                 session.home.clone_from(&view);
                 session.active = view;
@@ -4120,10 +4264,19 @@ fn restore(session: &mut Session, state: ctm::State) {
                 let view = session.manager.view_of(tree);
                 session.views.insert(name, view);
             }
-            session.manager.say(format!(
-                "restored {panes} panes of session {}",
-                session.name
-            ));
+            // The panes made, not those saved: what could not be is said.
+            let panes = session.manager.all_panes().len();
+            let restored = format!("restored {panes} panes of session {}", session.name);
+            if said.is_empty() {
+                session.manager.say(restored);
+            } else {
+                session.manager.fail(
+                    std::iter::once(restored)
+                        .chain(said)
+                        .collect::<Vec<_>>()
+                        .join(" · "),
+                );
+            }
         }
         Err(err) => {
             eprintln!("imux: the saved layout: {err:?}");
@@ -4170,9 +4323,10 @@ fn start(options: Options, waker: Waker) -> io::Result<(Session, Arc<Shell>)> {
     // The scripts run before ctm is made: their config lines are its.
     let mut config = options.config;
     let script_config = script::start(&options.name, &options.scripts, restoring.is_some());
+    let mut warnings = options.warnings;
     for line in &script_config {
-        if let Err(err) = config.extend(line) {
-            eprintln!("imux: a script's config {line:?}: {err}");
+        if let Err(err) = config.extend_lines(line) {
+            warnings.push(format!("a script's config {line:?}: {err}"));
         }
     }
     let watch = options.watch.map(|path| {
@@ -4209,6 +4363,9 @@ fn start(options: Options, waker: Waker) -> io::Result<(Session, Arc<Shell>)> {
             .map_or(0, |since| since.as_secs()),
         ending: None,
         had_panes: false,
+        before_ends: None,
+        emptied_at: None,
+        stopped: false,
         caller: None,
         refused: None,
         saved: options.saved,
@@ -4218,6 +4375,7 @@ fn start(options: Options, waker: Waker) -> io::Result<(Session, Arc<Shell>)> {
         shell: Arc::clone(&shell),
         reload: options.reload,
         script_config,
+        warnings,
         bound: BTreeMap::new(),
         watched: 0,
         watch,
@@ -4322,6 +4480,7 @@ pub(crate) fn run(options: Options, listener: Listener) -> io::Result<()> {
         if stop.load(Ordering::Relaxed) {
             session.ending = Some("the server was stopped".to_owned());
             session.keep = true;
+            session.stopped = true;
             break;
         }
         if saved_at.elapsed() >= SAVE {
@@ -4522,7 +4681,8 @@ mod drawn {
     }
 
     #[test]
-    fn a_client_smaller_than_its_view_sees_its_top_left_and_no_more() {
+    fn a_client_smaller_than_its_view_sees_its_top_left_and_no_more()
+    -> Result<(), Box<dyn std::error::Error>> {
         let mut manager: ctm::Manager =
             ctm::Manager::new(ctm::Config::default(), Box::new(Nothing));
         let full = Rect::new(0, 0, 60, 12);
@@ -4534,16 +4694,14 @@ mod drawn {
             ratatui::TerminalOptions {
                 viewport: ratatui::Viewport::Fixed(small),
             },
-        )
-        .expect("a test terminal");
-        let drawn = terminal
-            .draw(|frame| super::cropped(&mut manager, full, frame))
-            .expect("drawn");
+        )?;
+        let drawn = terminal.draw(|frame| super::cropped(&mut manager, full, frame))?;
         assert_eq!(drawn.buffer.area, small, "no bigger than the client");
         for y in 0..5 {
             for x in 0..25 {
                 assert_eq!(drawn.buffer.cell((x, y)), whole.cell((x, y)), "({x}, {y})");
             }
         }
+        Ok(())
     }
 }

@@ -1,7 +1,9 @@
 //! The tree weighed by signals: a pane weighs the failures of what it
-//! runs since it was last cleared ([`crate::Component::failures`]) and
-//! its lines matching the watch since it was last seen
-//! ([`crate::Component::matches`], `:/ ERROR`); a container the sum of
+//! runs since it was last cleared ([`crate::Component::failures`]), the
+//! warnings and errors told about it not yet seen (with the failures, its
+//! danger: [`Manager::pane_danger`]) and its lines matching the watch
+//! since it was last seen ([`crate::Component::matches`], `:/ ERROR`);
+//! a container the sum of
 //! the panes under it, a workspace the sum of its panes, floating ones
 //! too. The weights colour the containers' lines and the workspaces'
 //! numbers (failures from the warning's colour to the danger's, matches
@@ -121,9 +123,13 @@ impl<A: App> Manager<A> {
             pane.instance.watch(pattern.as_deref());
             pane.seen_matches = pane.instance.matches();
         }
+        // The keys said as they are bound, never as the defaults have them.
+        let next = self
+            .key_of(&crate::command::Command::Matches(true))
+            .unwrap_or_else(|| ":matches next".to_owned());
         self.message = Some(match &pattern {
             Some(pattern) => format!(
-                "watching every pane for /{pattern}/ · a match out of sight marks its workspace ◆ · ]m goes there · :/ alone stops"
+                "watching every pane for /{pattern}/ · a match out of sight marks its workspace ◆ · {next} goes there · :/ alone stops"
             ),
             None => "nothing watched".to_owned(),
         });
@@ -238,23 +244,42 @@ impl<A: App> Manager<A> {
                 let Some(id) = self.tree.focused() else {
                     return;
                 };
+                let told = self.pane_notices(id) > 0;
+                let matched = self.pane_matches(id) > 0;
                 let had = self.clear_pane_errors(id);
-                self.message = Some(if had == 0 {
-                    "no errors here".to_owned()
-                } else {
-                    let left = self.panes_with_errors().len();
-                    format!(
-                        "{had} error{} cleared{}",
-                        if had == 1 { "" } else { "s" },
+                // What it cleared, said as it was: failures, notices and
+                // matches seen.
+                let mut said = Vec::new();
+                if had > 0 {
+                    said.push(format!(
+                        "{had} error{} cleared",
+                        if had == 1 { "" } else { "s" }
+                    ));
+                }
+                if told {
+                    said.push("its notices seen".to_owned());
+                }
+                if matched {
+                    said.push("its matches seen".to_owned());
+                }
+                let cleared = (!said.is_empty()).then(|| said.join(", "));
+                self.message = Some(match cleared {
+                    None => "nothing weighs here".to_owned(),
+                    Some(cleared) => {
+                        // The panes `]e` goes to: weighed by danger.
+                        let left = self.panes_with_errors().len();
                         if left == 0 {
-                            String::new()
+                            cleared
                         } else {
+                            let next = self
+                                .key_of(&crate::command::Command::Errors(ErrorsArg::Next))
+                                .unwrap_or_else(|| ":errors next".to_owned());
                             format!(
-                                " · {left} pane{} with errors (]e)",
+                                "{cleared} · {next} goes to {left} pane{} more",
                                 if left == 1 { "" } else { "s" }
                             )
                         }
-                    )
+                    }
                 });
             }
             ErrorsArg::Next | ErrorsArg::Previous => {

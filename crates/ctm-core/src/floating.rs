@@ -63,6 +63,9 @@ impl Tree {
             return Some(Note::Tiled);
         }
         let leaf = self.leaf(pane)?;
+        if let Some(note) = self.stays(leaf) {
+            return Some(note);
+        }
         let fullscreen = self.ws_mut(n).is_some_and(|ws| ws.fullscreen == Some(pane));
         self.detach(leaf);
         self.free(leaf);

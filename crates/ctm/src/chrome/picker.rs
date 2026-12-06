@@ -86,6 +86,10 @@ pub(crate) struct Item {
     pub(crate) note: String,
     /// What choosing it does.
     pub(crate) does: Does,
+    /// What Tab on the command line puts there, when not its name: a
+    /// component's command that takes more, its name and a space
+    /// (`search `), never its usage.
+    pub(crate) completes: Option<String>,
 }
 
 impl Item {
@@ -124,6 +128,7 @@ pub(crate) fn items<A: App>(manager: &Manager<A>) -> Vec<Item> {
             label: "restore the last session".to_owned(),
             note: format!("{} panes · the state file", state.panes.len()),
             does: Does::Run(Command::Restore),
+            completes: None,
         });
     }
     let tree = manager.tree();
@@ -141,6 +146,7 @@ pub(crate) fn items<A: App>(manager: &Manager<A>) -> Vec<Item> {
             label: manager.pane_name(pane),
             note: format!("{workspace}{focused}"),
             does: Does::Focus(pane),
+            completes: None,
         });
     }
     for group in manager.component_groups() {
@@ -158,6 +164,7 @@ pub(crate) fn items<A: App>(manager: &Manager<A>) -> Vec<Item> {
                     (None, false) => "component".to_owned(),
                 },
                 does: Does::Run(Command::Open(Some(entry.name))),
+                completes: None,
             });
         }
     }
@@ -168,6 +175,7 @@ pub(crate) fn items<A: App>(manager: &Manager<A>) -> Vec<Item> {
             label: name,
             note: format!("this pane · {command}"),
             does: Does::Run(command),
+            completes: None,
         });
     }
     // Its component's own (a terminal's `scroll`): run as its pane's box
@@ -192,6 +200,7 @@ pub(crate) fn items<A: App>(manager: &Manager<A>) -> Vec<Item> {
             } else {
                 Command::Pane(name.clone())
             }),
+            completes: Some(if more { format!("{name} ") } else { name }),
             label: usage,
         });
     }
@@ -202,6 +211,7 @@ pub(crate) fn items<A: App>(manager: &Manager<A>) -> Vec<Item> {
             note: "the host's".to_owned(),
             does: Does::Run(Command::Host(name.clone())),
             label: name,
+            completes: None,
         });
     }
     for text in CATALOG {
@@ -211,6 +221,7 @@ pub(crate) fn items<A: App>(manager: &Manager<A>) -> Vec<Item> {
                 label: (*text).to_owned(),
                 note: manager.key_of(&command).unwrap_or_default(),
                 does: Does::Run(command),
+                completes: None,
             });
         }
     }

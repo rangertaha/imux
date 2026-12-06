@@ -154,12 +154,7 @@ impl<A: App> Manager<A> {
         std::mem::swap(&mut self.walk, &mut view.walk);
         std::mem::swap(&mut self.float_grab, &mut view.float_grab);
         // Panes closed in another view meanwhile: gone from this one.
-        let gone: Vec<PaneId> = self
-            .tree
-            .panes()
-            .into_iter()
-            .filter(|pane| !self.panes.contains_key(pane))
-            .collect();
+        let gone = self.gone_from(&self.tree);
         // Where its last draw put things holds while its panes do: a view
         // swapped out and back with none gone (a timeout kept on the tick)
         // still takes clicks.
@@ -176,6 +171,26 @@ impl<A: App> Manager<A> {
             self.tree.number_past(last.get());
         }
         self.tree.give_ids_past(&view.tree);
+    }
+
+    /// The panes `tree` holds, tiled or floating, that are open no more.
+    fn gone_from(&self, tree: &Tree) -> Vec<PaneId> {
+        let mut shown = tree.panes();
+        shown.retain(|pane| !self.panes.contains_key(pane));
+        shown
+    }
+
+    /// Leaves the panes closed since out of `view`, one no client shows
+    /// (swapped in, it would lose them then): what is saved of it and
+    /// listed is what it would show. Whether it lost any.
+    pub fn leave_out_gone(&self, view: &mut View<A>) -> bool {
+        let gone = self.gone_from(&view.tree);
+        for pane in &gone {
+            view.tree.forget_pane(*pane);
+            view.kept.remove(pane);
+            view.beside.remove(pane);
+        }
+        !gone.is_empty()
     }
 
     /// Takes pane `id` out of this view only: its program goes on, and it
@@ -226,12 +241,7 @@ impl<A: App> Manager<A> {
     /// panes closed since are left out, new panes numbered past all.
     pub fn take_arrangement(&mut self, tree: Tree) {
         let numbered = std::mem::replace(&mut self.tree, tree);
-        let gone: Vec<PaneId> = self
-            .tree
-            .panes()
-            .into_iter()
-            .filter(|pane| !self.panes.contains_key(pane))
-            .collect();
+        let gone = self.gone_from(&self.tree);
         for pane in gone {
             self.tree.forget_pane(pane);
         }
@@ -250,10 +260,18 @@ impl<A: App> Manager<A> {
     }
 
     /// Shows pane `id` here if it is not already, then focuses it: a pane
-    /// from the pool brought into this view. Whether it could.
-    pub fn bring_into_view(&mut self, id: PaneId) -> bool {
+    /// from the pool brought into this view.
+    ///
+    /// # Errors
+    ///
+    /// It could not be shown here (no room), said as every caller says it.
+    pub fn bring_into_view(&mut self, id: PaneId) -> Result<(), String> {
         let here = self.tree.leaf(id).is_some() || self.tree.float(id).is_some();
-        (here || self.show_pane(id, false)) && self.focus_pane(id)
+        if (here || self.show_pane(id, false)) && self.focus_pane(id) {
+            Ok(())
+        } else {
+            Err(format!("pane {id} could not be shown here: no room"))
+        }
     }
 
     /// The panes open that no view shows: neither this one nor `views`.

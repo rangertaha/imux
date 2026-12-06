@@ -543,6 +543,116 @@ impl FromStr for Command {
     }
 }
 
+/// Every word a command of ctm's starts with: none a host, a script or
+/// an extension may take as its own command's name, which the command
+/// line would read before ctm's (`kill`, `split`).
+pub const WORDS: &[&str] = &[
+    "Ex",
+    "Explore",
+    "Explorer",
+    "Lex",
+    "Lexplore",
+    "bN",
+    "bNext",
+    "bind",
+    "bn",
+    "bnext",
+    "bp",
+    "bprev",
+    "bprevious",
+    "buffers",
+    "clo",
+    "close",
+    "cmdline",
+    "collapse",
+    "define",
+    "delete",
+    "errors",
+    "exec",
+    "exit",
+    "expand",
+    "explore",
+    "files",
+    "floating",
+    "focus",
+    "fullscreen",
+    "h",
+    "help",
+    "host",
+    "kill",
+    "label",
+    "layout",
+    "leader",
+    "lock",
+    "ls",
+    "map",
+    "matches",
+    "menu",
+    "metrics",
+    "mode",
+    "move",
+    "new",
+    "nop",
+    "notices",
+    "notify",
+    "numbers",
+    "open",
+    "pane",
+    "pane-cmdline",
+    "picker",
+    "put",
+    "q",
+    "qa",
+    "qa!",
+    "qall",
+    "qall!",
+    "quit",
+    "quitall",
+    "rank",
+    "rename",
+    "resize",
+    "restore",
+    "scroll",
+    "session",
+    "settings",
+    "sp",
+    "split",
+    "stats",
+    "statusbar",
+    "tab",
+    "tabN",
+    "tabNext",
+    "tabc",
+    "tabclose",
+    "tabe",
+    "tabedit",
+    "tabn",
+    "tabnew",
+    "tabnext",
+    "tabp",
+    "tabprevious",
+    "ter",
+    "term",
+    "terminal",
+    "timer",
+    "tour",
+    "unbind",
+    "undo",
+    "vne",
+    "vnew",
+    "vs",
+    "vsplit",
+    "watch",
+    "workspace",
+    "yank",
+];
+
+/// Whether `word` starts a command of ctm's ([`WORDS`]).
+#[must_use]
+pub fn is_word(word: &str) -> bool {
+    WORDS.contains(&word)
+}
+
 /// `bind <key> <command>`, `unbind <key>`, `define <name> <command>`.
 fn pane_own(text: &str) -> Option<Command> {
     let (word, rest) = text.split_once(char::is_whitespace)?;
@@ -1075,6 +1185,33 @@ impl Command {
             | Self::Nop
             | Self::Explore
             | Self::Chain(_) => "command",
+        }
+    }
+}
+
+#[cfg(test)]
+mod words_tests {
+    /// Every word a match arm of the parser starts a command with is in
+    /// [`super::WORDS`]: read from this file, so a new command is in it.
+    #[test]
+    fn every_command_word_the_parser_reads_is_listed() {
+        let source = include_str!("command.rs");
+        let (Some(from), Some(to)) = (source.find("fn vim("), source.find("#[cfg(test)]")) else {
+            panic!("the parser's place");
+        };
+        for arm in source[from..to].split("[\"").skip(1) {
+            // `["q" | "quit" | ...]`: each word up to the arm's first `,` or `]`.
+            let head = &arm[..arm.find([',', ']']).unwrap_or(arm.len())];
+            for word in head.split('|').map(|word| word.trim().trim_matches('"')) {
+                if word.is_empty()
+                    || !word
+                        .chars()
+                        .all(|c| c.is_ascii_alphabetic() || "_!-".contains(c))
+                {
+                    continue;
+                }
+                assert!(super::is_word(word), "{word} not in WORDS");
+            }
         }
     }
 }

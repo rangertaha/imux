@@ -1,6 +1,6 @@
 diff --color -ru '--color=never' -x Cargo.lock -x Cargo.toml.orig -x .cargo-ok -x .cargo_vcs_info.json -x target a/vt100/src/cell.rs vt100/src/cell.rs
---- a/vt100/src/cell.rs	2026-12-06 16:06:45.711285969 -0500
-+++ vt100/src/cell.rs	2026-12-06 16:06:45.723618983 -0500
+--- a/vt100/src/cell.rs	2026-12-06 18:21:51.242373494 -0500
++++ vt100/src/cell.rs	2026-12-06 18:21:51.246794893 -0500
 @@ -53,6 +53,17 @@
          self.attrs = a;
      }
@@ -20,8 +20,8 @@ diff --color -ru '--color=never' -x Cargo.lock -x Cargo.toml.orig -x .cargo-ok -
          let len = self.len();
          if len >= CONTENT_BYTES - 4 {
 diff --color -ru '--color=never' -x Cargo.lock -x Cargo.toml.orig -x .cargo-ok -x .cargo_vcs_info.json -x target a/vt100/src/grid.rs vt100/src/grid.rs
---- a/vt100/src/grid.rs	2026-12-06 16:06:45.711556771 -0500
-+++ vt100/src/grid.rs	2026-12-06 16:06:45.723668245 -0500
+--- a/vt100/src/grid.rs	2026-12-06 18:21:51.242849792 -0500
++++ vt100/src/grid.rs	2026-12-06 18:21:51.246835272 -0500
 @@ -22,6 +22,9 @@
      /// The number of rows of scrollback there *would* be if the scrollback
      /// capacity were unlimited.
@@ -132,8 +132,8 @@ diff --color -ru '--color=never' -x Cargo.lock -x Cargo.toml.orig -x .cargo-ok -
              if scrollback.offset > 0 {
                  scrollback.offset = scrollback
 diff --color -ru '--color=never' -x Cargo.lock -x Cargo.toml.orig -x .cargo-ok -x .cargo_vcs_info.json -x target a/vt100/src/lib.rs vt100/src/lib.rs
---- a/vt100/src/lib.rs	2026-12-06 16:06:45.711706076 -0500
-+++ vt100/src/lib.rs	2026-12-06 16:06:45.723720602 -0500
+--- a/vt100/src/lib.rs	2026-12-06 18:21:51.243044589 -0500
++++ vt100/src/lib.rs	2026-12-06 18:21:51.246879542 -0500
 @@ -69,3 +69,34 @@
  pub use screen::{
      CursorStyle, MouseProtocolEncoding, MouseProtocolMode, Screen,
@@ -170,8 +170,8 @@ diff --color -ru '--color=never' -x Cargo.lock -x Cargo.toml.orig -x .cargo-ok -
 +    }
 +}
 diff --color -ru '--color=never' -x Cargo.lock -x Cargo.toml.orig -x .cargo-ok -x .cargo_vcs_info.json -x target a/vt100/src/row.rs vt100/src/row.rs
---- a/vt100/src/row.rs	2026-12-06 16:06:45.712410232 -0500
-+++ vt100/src/row.rs	2026-12-06 16:06:45.723826156 -0500
+--- a/vt100/src/row.rs	2026-12-06 18:21:51.243531308 -0500
++++ vt100/src/row.rs	2026-12-06 18:21:51.246975793 -0500
 @@ -5,6 +5,10 @@
  pub struct Row {
      cells: Vec<crate::Cell>,
@@ -329,9 +329,48 @@ diff --color -ru '--color=never' -x Cargo.lock -x Cargo.toml.orig -x .cargo-ok -
          let attrs = crate::attrs::Attrs::default();
          let mut row = Row::new(1);
 diff --color -ru '--color=never' -x Cargo.lock -x Cargo.toml.orig -x .cargo-ok -x .cargo_vcs_info.json -x target a/vt100/src/screen.rs vt100/src/screen.rs
---- a/vt100/src/screen.rs	2026-12-06 16:06:45.712729018 -0500
-+++ vt100/src/screen.rs	2026-12-06 16:06:45.723892145 -0500
-@@ -197,6 +197,18 @@
+--- a/vt100/src/screen.rs	2026-12-06 18:21:51.243796535 -0500
++++ vt100/src/screen.rs	2026-12-06 18:21:51.247034263 -0500
+@@ -92,6 +92,9 @@
+     cursor_style: CursorStyle,
+ 
+     last_char: Option<char>,
++
++    /// How many times the lines were numbered anew (imux's patch).
++    epoch: u64,
+ }
+ 
+ impl Screen {
+@@ -122,6 +125,8 @@
+             cursor_style: CursorStyle::default(),
+ 
+             last_char: None,
++
++            epoch: 0,
+         }
+     }
+ 
+@@ -185,9 +190,19 @@
+     /// clears both the visible display and scrollback history, process both
+     /// `CSI 2 J` and `CSI 3 J`.
+     pub fn clear_scrollback(&mut self) {
++        self.epoch = self.epoch.wrapping_add(1);
+         self.grid_mut().erase_all_scrollback(|_| {});
+     }
+ 
++    /// How many times the lines were numbered anew, wrapping: the
++    /// scrollback cleared (`CSI 3 J`) or the terminal reset (`ESC c`).
++    /// Line numbers taken in one epoch mean nothing in another, though
++    /// [`Self::scrolled`] may not have changed (imux's patch).
++    #[must_use]
++    pub fn epoch(&self) -> u64 {
++        self.epoch
++    }
++
+     /// Returns the current position in the scrollback.
+     ///
+     /// This position indicates the offset from the top of the screen, and is
+@@ -197,6 +212,18 @@
          self.grid().scrollback()
      }
  
@@ -350,7 +389,7 @@ diff --color -ru '--color=never' -x Cargo.lock -x Cargo.toml.orig -x .cargo-ok -
      /// Returns the text contents of the terminal.
      ///
      /// This will not include any formatting information, and will be in plain
-@@ -626,6 +638,15 @@
+@@ -626,6 +653,15 @@
          (pos.row, pos.col)
      }
  
@@ -366,7 +405,7 @@ diff --color -ru '--color=never' -x Cargo.lock -x Cargo.toml.orig -x .cargo-ok -
      /// Returns terminal escape sequences sufficient to set the current
      /// cursor state of the terminal.
      ///
-@@ -670,6 +691,13 @@
+@@ -670,6 +706,13 @@
          self.grid().visible_cell(crate::grid::Pos { row, col })
      }
  
@@ -380,7 +419,7 @@ diff --color -ru '--color=never' -x Cargo.lock -x Cargo.toml.orig -x .cargo-ok -
      /// Returns whether the text in row `row` should wrap to the next line.
      #[must_use]
      pub fn row_wrapped(&self, row: u16) -> bool {
-@@ -911,6 +939,24 @@
+@@ -911,6 +954,24 @@
              if last_cell.has_contents() || last_cell.is_wide_continuation() {
                  wrap = true;
              }
@@ -405,7 +444,7 @@ diff --color -ru '--color=never' -x Cargo.lock -x Cargo.toml.orig -x .cargo-ok -
          }
  
          wrap
-@@ -972,51 +1018,47 @@
+@@ -972,51 +1033,47 @@
              }
          }
  
@@ -480,7 +519,7 @@ diff --color -ru '--color=never' -x Cargo.lock -x Cargo.toml.orig -x .cargo-ok -
                  }
              }
          }
-@@ -1070,6 +1112,24 @@
+@@ -1070,6 +1127,24 @@
          let pos = screen.grid().pos();
          let attrs = screen.attrs;
  
@@ -505,3 +544,25 @@ diff --color -ru '--color=never' -x Cargo.lock -x Cargo.toml.orig -x .cargo-ok -
          let Some(width) = screen.calculate_width(c) else {
              return;
          };
+@@ -1206,10 +1281,13 @@
+ 
+     // ESC c
+     pub fn ris(&mut self) {
++        // A new screen, numbered anew: its epoch past the old one's.
++        let epoch = self.screen.epoch.wrapping_add(1);
+         self.screen = Screen::new(
+             self.screen.grid.size(),
+             self.screen.grid.scrollback_capacity(),
+         );
++        self.screen.epoch = epoch;
+     }
+ 
+     // csi codes
+@@ -1304,6 +1382,7 @@
+             1 => self.screen.grid_mut().erase_all_backward(attrs),
+             2 => self.screen.grid_mut().erase_all(attrs),
+             3 => {
++                self.screen.epoch = self.screen.epoch.wrapping_add(1);
+                 let on_row = Self::on_row(&self.screen, &mut self.callbacks);
+                 self.screen.grid_mut().erase_all_scrollback(on_row);
+             }
