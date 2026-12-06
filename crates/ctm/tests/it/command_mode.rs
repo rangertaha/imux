@@ -65,6 +65,7 @@ fn the_default_config_has_the_four_modes_and_no_other() {
         (DEFAULT_MODE, "s", "split v"),
         (DEFAULT_MODE, "Shift+s", "layout stacking"),
         (DEFAULT_MODE, "Shift+q", "kill"),
+        (INPUT_MODE, "$mod+i", "mode default"),
         (INPUT_MODE, "$mod+Escape", "mode default"),
         (VISUAL_MODE, "y", "yank"),
         (VISUAL_MODE, "d", "delete"),
@@ -96,7 +97,12 @@ fn input_hands_every_key_to_the_pane_and_ends_when_the_focus_moves() {
     press(&mut m, "q");
     assert!(keys_of(&m, right).ends_with('q'), "{}", keys_of(&m, right));
     assert_eq!(m.tree().panes().len(), 2);
-    // $mod+Escape leaves.
+    // $mod+i leaves, as i came in, and so does $mod+Escape.
+    press(&mut m, "$mod+i");
+    assert_eq!(m.mode(), DEFAULT_MODE);
+    assert!(!keys_of(&m, right).ends_with('i'), "{}", keys_of(&m, right));
+    press(&mut m, "$mod+i");
+    assert_eq!(m.mode(), INPUT_MODE, "$mod+i from COMMAND is i");
     press(&mut m, "$mod+Escape");
     assert_eq!(m.mode(), DEFAULT_MODE);
     // A $mod key moving the focus ends INPUT: the pane come to starts
@@ -194,4 +200,20 @@ fn shift_n_turns_the_focused_pane_s_line_numbers_on_and_off() {
     assert_eq!(m.message(), Some("line numbers off"), "in VISUAL too");
     assert!(m.command("numbers on").is_ok());
     assert_eq!(m.message(), Some("line numbers on"));
+}
+
+#[test]
+fn mod_i_just_after_input_ended_on_its_own_leaves_it_ended() {
+    let mut m = plain_manager();
+    press(&mut m, "Return Return i");
+    assert_eq!(m.mode(), INPUT_MODE);
+    // The focus moves (as a pane opening takes it): INPUT ends.
+    press(&mut m, "$mod+j");
+    assert_eq!(m.mode(), DEFAULT_MODE);
+    // $mod+i, pressed to leave INPUT as the person saw it, stays out.
+    press(&mut m, "$mod+i");
+    assert_eq!(m.mode(), DEFAULT_MODE);
+    // Once taken, the next is i again.
+    press(&mut m, "$mod+i");
+    assert_eq!(m.mode(), INPUT_MODE);
 }

@@ -19,6 +19,31 @@ use serde_json::{Value, json};
 /// How often a sample is published.
 pub(crate) const SAMPLE: Duration = Duration::from_secs(10);
 
+/// How often the spans recorded are published (`perf.spans`).
+pub(crate) const SPANS: Duration = Duration::from_secs(1);
+
+/// The `perf.spans` message: session `session`'s spans, each with its
+/// parent, node and path, and how many were let go for want of room.
+pub(crate) fn spans_message(session: &str, spans: &[ctm::trace::Record], dropped: u64) -> Value {
+    let spans: Vec<Value> = spans
+        .iter()
+        .map(|span| {
+            json!({
+                "sid": span.id,
+                "parent": span.parent,
+                "node": span.node,
+                "parent_node": span.parent_node,
+                "path": span.path,
+                "detail": span.detail,
+                "at_us": span.at_us,
+                "took_us": span.took_us,
+                "thread": span.thread,
+            })
+        })
+        .collect();
+    json!({ "session": session, "spans": spans, "dropped": dropped })
+}
+
 /// How many recent values a series keeps for its percentiles.
 const KEPT: usize = 512;
 
@@ -52,6 +77,14 @@ impl Series {
     }
 }
 
+/// A phase begun ([`Phases::start`]): its name, when it began when
+/// phases are timed, and its span.
+pub(crate) struct Phase {
+    name: &'static str,
+    began: Option<Instant>,
+    span: ctm::trace::Span,
+}
+
 /// Each phase's recent durations, by name, in debug mode; nothing, and
 /// no clock read, otherwise.
 #[derive(Debug, Default)]
@@ -71,6 +104,9 @@ impl Phases {
     /// shown on the bar only in the second case.
     pub(crate) fn from_env() -> Self {
         let asked = std::env::var_os("IMUX_PROFILE").is_some_and(|value| value != "0");
+        // The architecture's spans are recorded as the phases are timed:
+        // in a debug build or when asked (`:instrument` changes it later).
+        ctm::trace::set_on(cfg!(debug_assertions) || asked);
         Self {
             on: cfg!(debug_assertions) || asked,
             shown: asked,
@@ -88,13 +124,21 @@ impl Phases {
         self.on
     }
 
-    /// When a phase begins: none when phases are not timed.
-    pub(crate) fn start(&self) -> Option<Instant> {
-        self.on.then(Instant::now)
+    /// Phase `name` begun: timed when phases are, and a span of the
+    /// architecture's graph while instrumentation records (its node is
+    /// the phase's name: `imux.draw`).
+    pub(crate) fn start(&self, name: &'static str) -> Phase {
+        Phase {
+            name,
+            began: self.on.then(Instant::now),
+            span: ctm::trace::span(name),
+        }
     }
 
-    /// Phase `name`, begun at `began`, ended now.
-    pub(crate) fn add(&mut self, name: &'static str, began: Option<Instant>) {
+    /// Phase `phase` ended now.
+    pub(crate) fn add(&mut self, phase: Phase) {
+        let Phase { name, began, span } = phase;
+        drop(span);
         if let Some(began) = began {
             let took = began.elapsed();
             self.series.entry(name).or_default().add(took);
@@ -133,7 +177,10 @@ impl Phases {
         let shown: Vec<String> = spent
             .iter()
             .take(3)
-            .map(|(name, took)| format!("{name} {:.1}%", took.as_secs_f64() / over * 100.0))
+            .map(|(name, took)| {
+                let name = name.strip_prefix("imux.").unwrap_or(name);
+                format!("{name} {:.1}%", took.as_secs_f64() / over * 100.0)
+            })
             .collect();
         format!(
             "prof: {}",
@@ -164,6 +211,8 @@ pub(crate) struct Metrics {
     fps: f64,
     /// Each phase's time, in debug mode.
     pub(crate) phases: Phases,
+    /// When the spans were last published.
+    spans_at: Instant,
 }
 
 impl Default for Metrics {
@@ -178,6 +227,7 @@ impl Default for Metrics {
             sent: 0,
             handled: 0,
             sampled: (now, 0),
+            spans_at: now,
             fps: 0.0,
             phases: Phases::from_env(),
         }
@@ -207,6 +257,21 @@ impl Metrics {
     }
 
     /// Whether a sample is due.
+    /// The spans finished since they were last published, as
+    /// `perf.spans` carries them (every [`SPANS`], while instrumentation
+    /// records): none when it is not time, or there are none.
+    pub(crate) fn spans_due(&mut self, session: &str) -> Option<Value> {
+        if !ctm::trace::on() || self.spans_at.elapsed() < SPANS {
+            return None;
+        }
+        self.spans_at = Instant::now();
+        let (spans, dropped) = ctm::trace::drain();
+        if spans.is_empty() && dropped == 0 {
+            return None;
+        }
+        Some(spans_message(session, &spans, dropped))
+    }
+
     pub(crate) fn due(&self) -> bool {
         self.sampled.0.elapsed() >= SAMPLE
     }
@@ -296,17 +361,45 @@ mod tests {
     #[test]
     fn phases_are_timed_only_in_debug_mode() {
         let mut off = Phases::default();
-        assert!(off.start().is_none());
-        off.add("draw", off.start());
+        let phase = off.start("imux.draw");
+        assert!(phase.began.is_none(), "no clock read");
+        off.add(phase);
         assert_eq!(off.summary(), json!({}));
         let mut on = Phases {
             on: true,
             ..Phases::default()
         };
-        on.add("draw", Instant::now().checked_sub(Duration::from_millis(5)));
-        assert_eq!(on.summary()["draw"]["count"], 1);
+        let mut phase = on.start("imux.draw");
+        phase.began = Instant::now().checked_sub(Duration::from_millis(5));
+        on.add(phase);
+        assert_eq!(on.summary()["imux.draw"]["count"], 1);
+        // The bar names it without its crate.
         assert!(on.line(Duration::from_secs(1)).starts_with("prof: draw "));
         assert_eq!(on.line(Duration::from_secs(1)), "prof: idle");
+    }
+
+    #[test]
+    fn spans_are_published_with_their_parents_and_paths() {
+        let span = ctm::trace::Record {
+            id: 7,
+            parent: Some(3),
+            node: "ctm.render",
+            parent_node: Some("imux.draw"),
+            path: "imux.draw/ctm.render".to_owned(),
+            detail: None,
+            at_us: 1,
+            took_us: 40,
+            thread: "main".to_owned(),
+        };
+        let message = spans_message("s", &[span], 2);
+        assert_eq!(message["session"], "s");
+        assert_eq!(message["dropped"], 2);
+        assert_eq!(
+            message["spans"][0]["sid"], 7,
+            "a span's number, never a record's id"
+        );
+        assert_eq!(message["spans"][0]["parent_node"], "imux.draw");
+        assert_eq!(message["spans"][0]["path"], "imux.draw/ctm.render");
     }
 
     #[test]

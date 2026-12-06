@@ -823,3 +823,46 @@ fn a_server_whose_binary_was_replaced_still_opens_wrapped_panes() {
             .contains("wrapped-42")
     });
 }
+
+#[test]
+fn failures_and_the_watch_weigh_a_pane_until_cleared() {
+    let session = Session::start("weights");
+    // A program that fails, held: its exit code counts.
+    let held = session.call(
+        "pane.open",
+        r#"{"command": ["sh", "-c", "exit 3"], "hold": true}"#,
+    )["pane"]
+        .as_u64()
+        .unwrap();
+    wait_for("the exit counted", || {
+        session.call("pane.errors", &format!(r#"{{"pane": {held}}}"#))["panes"][0]["errors"] == 1
+    });
+    // A zsh, hooked: a command that fails counts, one that succeeds does
+    // not; a line matching the watch is marked.
+    if Command::new("zsh")
+        .arg("-c")
+        .arg("true")
+        .status()
+        .is_ok_and(|ok| ok.success())
+    {
+        let home = session.dir.join("home");
+        std::fs::create_dir_all(&home).unwrap();
+        let params = serde_json::json!({ "command": ["zsh"], "env": { "HOME": home } });
+        let shell = session.call("pane.open", &params.to_string())["pane"]
+            .as_u64()
+            .unwrap();
+        session.call("command.run", r#"{"line": "/ BOOM"}"#);
+        let typed = format!(r#"{{"pane": {shell}, "text": "true; false\necho BO''OM\n"}}"#);
+        session.call("pane.type", &typed);
+        wait_for("the failure and the match counted", || {
+            let pane = &session.call("pane.errors", &format!(r#"{{"pane": {shell}}}"#))["panes"][0];
+            pane["errors"] == 1 && pane["matches"].as_u64().is_some_and(|n| n >= 1)
+        });
+        session.call("pane.clear_errors", &format!(r#"{{"pane": {shell}}}"#));
+        let pane = &session.call("pane.errors", &format!(r#"{{"pane": {shell}}}"#))["panes"][0];
+        assert_eq!(
+            (pane["errors"].as_u64(), pane["matches"].as_u64()),
+            (Some(0), Some(0))
+        );
+    }
+}

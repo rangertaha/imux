@@ -236,6 +236,14 @@ pub trait ChooserSource<A: App = NoApp> {
         Vec::new()
     }
 
+    /// The pane the row `id` is, by number, when it is one: the preview
+    /// shows the pane itself as it draws, its colours and all, rather
+    /// than [`Self::preview`]'s lines. None by default.
+    fn preview_pane(&mut self, id: &str) -> Option<u32> {
+        let _ = id;
+        None
+    }
+
     /// The preview's title.
     fn preview_title(&self) -> String {
         "Preview".to_owned()
@@ -416,6 +424,30 @@ pub trait Component<A: App = NoApp> {
     /// relation. None by default.
     fn subject(&self) -> Option<Subject> {
         None
+    }
+
+    /// How many times what runs in it failed since it opened (a shell's
+    /// commands that exited non-zero, a program that did): a count that
+    /// only grows. ctm weighs the tree by it from where the person last
+    /// cleared the pane (`errors clear`), and colours the containers and
+    /// the workspace holding it. 0 by default.
+    fn failures(&self) -> u64 {
+        0
+    }
+
+    /// How many lines matching the watch (`:/ ERROR`, [`Self::watch`])
+    /// it has shown since it opened: a count that only grows. ctm weighs
+    /// the tree by it as by failures, from when the pane was last seen
+    /// (focused) or cleared. 0 by default.
+    fn matches(&self) -> u64 {
+        0
+    }
+
+    /// The pattern to watch its output for from now on (a regular
+    /// expression, smart case, as a search; the text itself when it is
+    /// none), or none: nothing watched. Ignored by default.
+    fn watch(&mut self, pattern: Option<&str>) {
+        let _ = pattern;
     }
 
     /// What needs attention in it, while its pane is not focused: a badge

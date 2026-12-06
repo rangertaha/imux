@@ -73,10 +73,23 @@ pub(crate) fn draw<A: App>(
     let mut x = room.x;
     for (n, ws) in tree.workspaces() {
         let name = chip_name(manager, n, &ws.name);
-        let style = if n == tree.current() {
-            Theme::chip(theme.focused)
+        // A workspace weighed by failures: its number in the weight's
+        // colour, from anywhere.
+        let errors = manager.workspace_errors(n);
+        let matches = manager.workspace_weight(n, crate::manager::Signal::Matches);
+        let weighed = if errors > 0 {
+            theme.weighed(errors, crate::manager::FULL)
         } else {
-            theme.on_bar()
+            theme.info
+        };
+        let style = match (n == tree.current(), errors + matches > 0) {
+            (true, false) => Theme::chip(theme.focused),
+            (true, true) => Theme::chip(weighed),
+            (false, false) => theme.on_bar(),
+            (false, true) => theme
+                .on_bar()
+                .fg(weighed)
+                .add_modifier(ratatui::style::Modifier::BOLD),
         };
         let wide = cells(width(&name));
         let chip = Rect::new(x, area.y, wide, 1).intersection(room);
@@ -136,14 +149,28 @@ pub(crate) fn mode_style<A: App>(
     }
 }
 
-/// A workspace's chip: its number and name, and a dot when a pane on
-/// it has new rows out of sight.
+/// A workspace's chip: its number and name, a dot when a pane on it
+/// has new rows out of sight, its errors (`✗2`) and its matches of the
+/// watch not seen (`◆3`), never shown by a colour alone.
 fn chip_name<A: App>(manager: &Manager<A>, n: u16, name: &str) -> String {
     let dot = if n != manager.tree().current() && manager.workspace_has_new(n) {
         "•"
     } else {
         ""
     };
+    let errors = manager.workspace_errors(n);
+    let matches = manager.workspace_weight(n, crate::manager::Signal::Matches);
+    let errors = if errors > 0 {
+        format!("✗{errors}")
+    } else {
+        String::new()
+    };
+    let matches = if matches > 0 {
+        format!("◆{matches}")
+    } else {
+        String::new()
+    };
+    let dot = format!("{dot}{errors}{matches}");
     if name.is_empty() {
         format!(" {n}{dot} ")
     } else {

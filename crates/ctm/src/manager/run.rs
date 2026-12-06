@@ -16,6 +16,10 @@ use crate::model::Table;
 use crate::note::Note;
 use crate::tree::PaneId;
 
+/// How long after INPUT ended on its own a `$mod` key into it is the
+/// one pressed to leave it.
+const INPUT_GRACE: std::time::Duration = std::time::Duration::from_millis(1500);
+
 impl<A: App> Manager<A> {
     /// Where the stats pane floats when it opens: its left, top, width
     /// and height, in hundredths of the tiling.
@@ -24,6 +28,7 @@ impl<A: App> Manager<A> {
     /// Runs `command`: the model's chain of commands counts it, and its
     /// action is the step's unless one was named already.
     pub(crate) fn run(&mut self, command: &Command) {
+        let _span = crate::trace::span_with("ctm.command", || command.to_string());
         if self.action.is_none() {
             self.action = Some(command.action());
         }
@@ -33,6 +38,7 @@ impl<A: App> Manager<A> {
             Command::Leader | Command::CommandLine(_) | Command::PaneCommandLine(_) | Command::Nop
         ) {
             self.model.ran(&command.to_string());
+            self.operator_ran(command);
         }
         let note = match command {
             Command::Focus(arg) => self.focus(*arg),
@@ -135,6 +141,10 @@ impl<A: App> Manager<A> {
             | Command::PaneBind(..)
             | Command::PaneUnbind(_)
             | Command::PaneDefine(..) => self.pane_setting(command),
+            Command::Errors(arg) => self.errors(*arg),
+            Command::Watch(pattern) => self.set_watch(pattern.clone()),
+            Command::Matches(next) => self.go_to_matches(*next),
+            Command::Rank { more, session } => self.rank_step(*more, *session),
             Command::Yank => self.yank(),
             Command::Delete => self.delete(),
             Command::Put(before) => self.put(*before),
@@ -544,6 +554,18 @@ impl<A: App> Manager<A> {
 
     fn enter_mode(&mut self, name: &str) {
         let name = crate::config::mode_name(name);
+        // `$mod+i` leaves INPUT; pressed just after INPUT ended on its
+        // own (a pane opened and took the focus), it was pressed to leave,
+        // and goes nowhere.
+        if name == crate::config::INPUT_MODE
+            && self
+                .input_ended
+                .take()
+                .is_some_and(|ended| ended.elapsed() < INPUT_GRACE)
+        {
+            self.message = Some("COMMAND: the focus had moved, which ended INPUT".to_owned());
+            return;
+        }
         // Out of VISUAL: the pane out of its reading mode too.
         if name != crate::config::VISUAL_MODE {
             self.leave_deep();
@@ -722,6 +744,7 @@ impl<A: App> Manager<A> {
                     instance,
                 );
                 pane.bar = stored.bar;
+                pane.usage = stored.usage;
                 pane
             });
         }

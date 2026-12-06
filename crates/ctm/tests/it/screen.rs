@@ -578,3 +578,53 @@ fn a_layout_takes_the_container_in_scope_only() {
     let whole = screen(&mut m, 80, 24);
     assert_ne!(left(&after), left(&whole), "now pane 1's half too: {whole}");
 }
+
+/// The panes, each shown as it draws in the preview.
+struct PanesPreviewed;
+
+impl ctm::ChooserSource for PanesPreviewed {
+    fn title(&self) -> String {
+        "Find Panes".to_owned()
+    }
+
+    fn rows(&mut self, _: &str) -> Vec<ctm::Choice> {
+        ["1", "2"]
+            .iter()
+            .map(|n| ctm::Choice {
+                id: (*n).to_owned(),
+                label: format!("1 › Table {n}"),
+                note: format!("pane {n}"),
+                ticked: false,
+            })
+            .collect()
+    }
+
+    fn preview(&mut self, _: &str) -> Vec<String> {
+        vec!["  lines, where the pane cannot be drawn".to_owned()]
+    }
+
+    fn preview_pane(&mut self, id: &str) -> Option<u32> {
+        id.parse().ok()
+    }
+
+    fn preview_title(&self) -> String {
+        "Pane Preview".to_owned()
+    }
+
+    fn pick(&mut self, _: Vec<String>) -> ctm::Outcome {
+        ctm::Outcome::Handled
+    }
+}
+
+#[test]
+fn the_pane_search_previews_the_pane_as_it_draws() {
+    let mut m = manager();
+    press(&mut m, "$mod+Return $mod+Return");
+    m.choose(Box::new(PanesPreviewed));
+    let shown = screen(&mut m, 80, 24);
+    assert!(
+        !shown.contains("lines, where the pane cannot be drawn"),
+        "the pane itself, not its lines: {shown}"
+    );
+    snapshot("pane_search", &mut m);
+}

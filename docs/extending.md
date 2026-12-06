@@ -122,6 +122,10 @@ a shell.
 | `pane.keys` | operator | `{"pane"?, "keys": ["Ctrl+c", "Return"]}` | `{"pane"}` | presses keys in a pane's program, by name |
 | `pane.open` | operator | `{"kind"?, "command"?, "cwd"?, "env"?, "name"?, "hold"?, "split"?, "gate"?, "beside"?, "size"?}` | `{"pane"}` | opens a pane beside the focused one (or `beside`): a terminal, or a `feed` pane an extension draws; `size` [rows, cols] until it is first drawn |
 | `pane.popup` | operator | `{"command"?, "cwd"?}` | `{"pane"}` | opens a terminal floating over the tiling |
+| `pane.errors` | viewer | `{"pane"?}` | `{"panes": [{"pane", "errors", "matches", "workspace"}], "total"}` | the panes whose programs failed since they were last cleared (a hooked shell's commands, a program's exit), and those with lines matching the watch (:/ PATTERN) not yet seen: one pane's, when given; total counts the errors |
+| `usage.read` | viewer | `{}` | `{"panes": [{"pane", "name", "workspace", "score", "visits", "focus_ms", "keys"}], "keys": [{"name", "score", "uses"}], "commands": [...]}` | how each pane, key chord and command is used, as frecency (a score that halves every four hours unused), the most used first |
+| `operator.read` | viewer | `{}` | `{"on", "actions", "last", "next": {"hmm": [{"action", "p"}], "chain": [...]}, "accuracy": {"hmm", "chain"}, "hmm": {"states", "vocabulary", "transitions", "belief"}, "via", "slow", "misses", "slips", "mouse", "travel", "wait_ms", "mode_ms"}` | what the person's own actions show (keys, the mouse, the menu, the command line; never what is typed into a program): the next action predicted by a hidden Markov model and by a Markov chain, how right each has been, actions done the slow way, keys bound to nothing, slips, the mouse by target, waits and time in each mode |
+| `pane.clear_errors` | operator | `{"pane"?}` | `{"cleared"}` | clears a pane's errors (every pane's, when none is given): its weight off the tree, as Shift+c |
 | `pane.focus` | operator | `{"pane"}` | `{"pane"}` | focuses a pane, showing its workspace |
 | `pane.close` | operator | `{"pane"}` | `{"pane"}` | closes a pane, ending its program |
 | `pane.run` | operator | `{"pane"?, "line"}` | `{"pane", "said"}` | runs one of a terminal pane's commands (`clear`, `scroll`, `paste`) |
@@ -146,6 +150,9 @@ a shell.
 | `pane.key` | `{"pane", "key"}` | a key was pressed in a feed pane |
 | `metrics.sample` | `{"uptime_s", "frames", "fps", "draw_us", "input_to_frame_us", "bytes_in", "bytes_out", "rss_kb", "cpu_ms", "panes", ...}` | every ten seconds: what session.metrics answers |
 | `pane.exited` | `{"pane", "terminal", "program", "code", "title"}` | a terminal's program ended, with its exit code |
+| `usage.panes` | `{"panes", "keys", "commands"}` | every ten seconds, while heard: what usage.read answers |
+| `operator.events` | `{"events": [{"at_ms", "kind", "what", "how", "mode", "ms"}], "next", "accuracy"}` | every ten seconds, while heard and something happened: the person's actions since (kind action, miss, slip, mouse or wait; never what is typed into a program), with the next action predicted; off with operator off |
+| `pane.failed` | `{"pane", "terminal", "program", "code", "from", "errors", "workspace"}` | something a pane runs failed: a command its hooked shell said ended non-zero (from shell), or the program it was opened on (from exit); errors is the pane's weight now |
 <!-- api:end -->
 
 ## Streams
@@ -290,7 +297,9 @@ $ imux ext logs builds          # what it said
 A config line `exec-service NAME CMD…` is the one-line form (an admin,
 always started). Built-in features can be switched off so an extension
 takes their place: `service finder off`, `service panes off`, `service
-sessions off`; `imux services` and `kernel.services` list them, on or off.
+sessions off`, `service shell-integration off` (shells not hooked to say
+how each command ended); `imux services` and `kernel.services` list them,
+on or off.
 
 ## Reserved interfaces
 

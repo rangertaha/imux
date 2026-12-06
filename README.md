@@ -11,13 +11,19 @@ programs and AI agents drive it from the outside.
   mode, holds i3's keys without `$mod`: `Return` opens a terminal,
   `j k l ;` move the focus, `1…0` switch workspaces. `i` types into the
   terminal, which then keeps every key your shell or Neovim uses;
-  `$mod+Esc` comes back. VISUAL (`v`) yanks, deletes and puts panes
+  `$mod+i` comes back. VISUAL (`v`) yanks, deletes and puts panes
   across workspaces, and reads back the scrollback.
 - **Sessions that last.** Detach, reattach, survive a crash or a reboot
   with the layout and each pane's directory brought back. Each client
   can have a view of its own.
 - **One menu that teaches.** `IMUX` on the bar (or a right-click) has
   every command, and says each one's key and `:command` as you pick it.
+- **It shows you where to look.** A command that fails, or a line
+  matching `:/ ERROR`, weighs its pane: the borders above it and its
+  workspace's number on the bar turn toward red (`2✗3`); `]e` goes
+  there, `Shift+c` clears it. `/` finds any pane by name, program or
+  folder, previewed live, and the panes you use most come first:
+  `$mod+Ctrl+h/l/j/k` walk them by use.
 - **Scriptable from anywhere.** `imux send-keys`, `capture`, `open`,
   pane streams, `imux pub` and `imux sub` messages, Rune scripts, and a
   kernel that extensions in any language join.
@@ -54,7 +60,7 @@ $ imux ls                  # the sessions
 ```
 
 Inside, `$mod` is Alt. You start in COMMAND, where `Return` opens a
-terminal, `s` splits below and `i` types into the terminal (`$mod+Esc`
+terminal, `s` splits below and `i` types into the terminal (`$mod+i`
 back); `?` shows every key, and a click on `IMUX` opens the menu.
 
 ## Docs

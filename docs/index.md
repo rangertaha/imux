@@ -22,7 +22,7 @@ $ imux kill -t work             # end one
 
 Inside you start in COMMAND, where i3's keys work without `$mod`:
 `Return` opens a terminal, `j k l ;` move the focus, `1…0` switch
-workspaces, `i` types into the terminal (`$mod+Esc` back);
+workspaces, `i` types into the terminal (`$mod+i` back);
 `$mod+Shift+d` detaches, `$mod+?` shows help, and `IMUX` at the bar's
 left end (or a right-click on a pane) opens the menu, which says each
 command's key as you pick it.
@@ -36,6 +36,11 @@ you attach again.
 
 <div class="cast" data-src="casts/sessions.cast"></div>
 
+A failing command, or a line matching a watch (`:/ ERROR`), weighs its
+pane: the borders above it and its workspace's number turn toward red,
+`]e` goes to it and `Shift+c` clears it. `/` finds any pane, previewed
+live, the most used first ([usage](usage.md#errors-and-watches-the-tree-weighed-by-signals)).
+
 Layouts go beyond splits: tabbed, stacked, and a carousel with the open
 pane in front and its neighbours behind.
 
@@ -44,8 +49,9 @@ pane in front and its neighbours behind.
 ## Guide
 
 * [Install and build](install.md): releases, checksums, Cargo, `make`
-* [Using imux](usage.md): sessions, views, keys, layouts, the bar and
-  the menu, modes, timers, config
+* [Using imux](usage.md): sessions, views, keys, layouts, finding
+  panes, errors and watches, use, the operator (what you do, learned
+  and predicted), the bar and the menu, modes, timers, config
 * [Keys: the pattern and the conflicts it avoids](keys.md)
 * [TUI design patterns](tui-patterns.md): modes, the one bar, overlays,
   teaching, the tiling, terminals, registering, drawing

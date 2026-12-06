@@ -16,6 +16,7 @@ mod copy;
 mod ext;
 mod feed;
 mod find;
+mod hooks;
 mod host;
 mod keys;
 mod mcp;
@@ -62,10 +63,11 @@ bindsym $mod+Shift+f host find
 # The last copy, typed into the focused terminal; or choose one.
 bindsym $mod+Shift+p pane buffers
 # imux's COMMAND keys (docs/keys.md): p pastes the last copy, / finds
-# as Neovim searches, and i3's Shift+e leaves: the session runs on.
+# a pane as Telescope finds files, and i3's Shift+e leaves: the session
+# runs on.
 mode \"command\" {
     bindsym p pane paste
-    bindsym slash host find
+    bindsym slash host find panes
     bindsym Shift+e host detach
 }
 # imux's VISUAL keys: Enter into the scrollback, / searching it.

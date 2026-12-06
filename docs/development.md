@@ -4,16 +4,25 @@ title: Development
 
 # Development
 
-Built on **ctm**, the component tile manager, in `crates/`:
+The workspace's crates, in `crates/`. **ctm**, the component tile
+manager, is the framework imux is built on; the rest is imux, its kernel
+and the extensions that join it ([architecture](architecture.md)).
 
-| crate         | what it is                                                  |
-|---------------|-------------------------------------------------------------|
-| `ctm-core`    | the tree, commands, keys, vim-grammar keymaps, i3 config    |
-| `ctm`         | the manager, the `Component` trait, the chrome              |
-| `ctm-app`     | the terminal loop, signals, clipboard                       |
-| `ctm-data`    | background feeds and the loop's waker                       |
-| `ctm-widgets` | widgets to build panes from                                 |
-
+| crate          | what it is                                                       |
+|----------------|------------------------------------------------------------------|
+| `ctm-core`     | the tree, commands, keys, vim-grammar keymaps, i3 config, usage   |
+| `ctm`          | the manager, the `Component` trait, the chrome, the weights      |
+| `ctm-app`      | the terminal loop, signals, clipboard                            |
+| `ctm-data`     | background feeds and the loop's waker                            |
+| `ctm-widgets`  | widgets to build panes from                                      |
+| `imux`         | the server, the client, terminal panes, the CLI, `imux mcp`      |
+| `imux-kernel`  | the message router between a session and its services            |
+| `imux-dag`     | a DAG of tasks, a pane each                                      |
+| `imux-agents`  | AI agents in panes, in worktrees                                 |
+| `imux-fleet`   | servers over SSH, commands across tagged nodes                   |
+| `imux-mesh`    | sessions on many machines, over libp2p                           |
+| `imux-store`   | history, metrics, spans and the audit log, in SurrealDB          |
+| `imux-search`  | panes' output searched by meaning                                |
 
 ## Tasks
 
@@ -25,10 +34,6 @@ build, `make install` puts a release build in `~/.local/bin`.
 
 ## Status
 
-1. [x] Workspace; ctm hooks for terminal panes: raw key passthrough
-   (`Component::raw_keys`/`key`), bracketed paste (`paste`), panes that
-   end (`ended`, `Manager::reap`), and `pane <line>` to reach the focused
-   pane from a `$mod` key.
-2. [x] Terminal pane: a PTY and vt100, in process.
-3. [x] Server and client: named sessions, attach and detach.
-4. [x] Rune: config, commands and keybinds, event hooks, plugin panes.
+What is built, and what changed when, is the git history (`git log`):
+each commit says what it does. The guides describe imux as it is now;
+[usage](usage.md) is the place to start.

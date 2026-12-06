@@ -141,6 +141,23 @@ pub(crate) enum Control {
         #[serde(default)]
         kind: Option<String>,
     },
+    /// The panes whose programs failed since they were last cleared,
+    /// and each one's errors: pane `pane`'s alone, when given.
+    Errors {
+        /// The pane.
+        pane: Option<u32>,
+    },
+    /// Clears pane `pane`'s errors (every pane's, when none is given):
+    /// its weight off the tree.
+    ClearErrors {
+        /// The pane.
+        pane: Option<u32>,
+    },
+    /// How each pane, key chord and command is used (frecency).
+    Usage,
+    /// What the person's own actions show: the next action predicted,
+    /// slow paths, slips, the mouse, waits.
+    Operator,
     /// Puts the focus on a pane, showing its workspace.
     Focus {
         /// The pane.

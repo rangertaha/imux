@@ -21,8 +21,9 @@ own (`mode "x" --colour`). *Why:* a key means one thing in one mode, and
 the screen always says which. `crates/ctm-core/src/modes.config`,
 `chrome/bar.rs::mode_style`.
 
-**Esc comes back.** Esc leaves every mode for COMMAND; `$mod+Esc` leaves
-INPUT, where Esc is the program's. *Why:* one way back from anywhere.
+**Esc comes back.** Esc leaves every mode for COMMAND; `$mod+i` leaves
+INPUT, where Esc is the program's (`$mod+Esc` reaches imux only in the
+terminals that send it as itself). *Why:* one way back from anywhere.
 
 **`$mod` falls through.** Any `$mod` key is COMMAND's key without `$mod`,
 from any mode, unless the mode binds it itself (`Config::mode_binding`).
@@ -86,6 +87,18 @@ and finds the same way (`chrome/fuzzy.rs`: each word a run of letters,
 best at a word's start, else its letters in order). *Why:* learn
 searching once.
 
+**Searching is pulled up, never a view.** A search floats over the
+screen as it is, as Telescope's find_files: a Results box (the best at
+the bottom, by the prompt), the prompt box under it (`> `, how many
+match of how many), the preview beside them, each a rounded box titled
+on its top line; Esc and the screen is as it was. The pane search (`/`)
+previews a pane by drawing it: ctm draws the row's pane into a buffer
+of its own just before the overlay draws (`Overlay::preview_pane`,
+`ChooserSource::preview_pane`), at the size it was drawn at, never
+sizing it. *Why:* searching is a moment, not a place to go; the preview
+is the pane itself, so what is picked is never a surprise.
+`chrome/chooser.rs`, `render.rs::pane_shot`, `imux/src/find.rs`.
+
 **Centred to choose, risen to continue.** What is chosen from floats in
 the middle (the picker, help, the finder with its preview beside); what
 continues a key rises from the command line (the which-key panel, the
@@ -130,6 +143,33 @@ right line otherwise. `render.rs::draw_indicator`.
 **Containers shown as what they are.** Tabs take a line (top, bottom,
 left or right), a stack a line a pane, a carousel shows one card between
 its neighbours' titles. A click on a tab, a title or a card goes there.
+
+**Weights on the lines.** A signal weighs on the tree: failures until
+they are cleared, matches of the watch (`:/ ERROR`) until the pane is
+seen; a pane its own, a container and a workspace the sum under them.
+The weight colours the lines of the pane and of each container above it
+(the heavier outer ones over the inner, so they join from the
+workspace's edge to the pane), the workspace's number on the bar, and
+the pane's title, each kind its own colour and mark with its count
+(`✗2`, `◆3`), never by colour alone, failures over matches where they
+meet; `]e` and `]m` follow them, `Shift+c` clears. The component only
+counts (`Component::failures`, `Component::matches`); ctm owns the
+weights and the cleared and seen marks. *Why:* attention that leads to
+its cause from anywhere, without stealing the focus.
+`manager/weights.rs`, `render.rs::draw_weights`.
+
+**Use ranks.** Panes, chords and commands are ranked by frecency
+(`ctm_core::usage`); the ranking moves the focus (`rank more|less`),
+orders the pane search, brightens titles, paces the drawing of little
+used panes and answers Tab where nothing is learned. A walk keeps its
+ranking while its steps follow each other. *Why:* the screen leans
+toward what the person actually uses, and says so.
+`manager/usage.rs`.
+
+**Sequences as Neovim's.** A config key can be a sequence (`]e`); a
+key that begins one and has its own binding waits `timeoutlen`, then
+runs its own (`Config::sequence`, `Manager::sequence_key`). *Why:* a
+family of keys under one prefix, with the prefix still a key.
 
 **Badges for the unseen.** A pane not focused shows what needs attention
 (new rows, a rule matched, 🔔) on its title; a workspace with such a pane

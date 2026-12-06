@@ -32,6 +32,13 @@ pub struct PaneState {
     /// `statusbars` setting says.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bar: Option<bool>,
+    /// How much it has been used: visits, time focused, keys typed.
+    #[serde(default, skip_serializing_if = "is_unused")]
+    pub usage: ctm_core::usage::Usage,
+}
+
+fn is_unused(usage: &ctm_core::usage::Usage) -> bool {
+    *usage == ctm_core::usage::Usage::default()
 }
 
 /// A session, as stored.

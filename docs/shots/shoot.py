@@ -87,8 +87,12 @@ def sgr(params, style):
             style.pop("fg", None)
         elif c == 49:
             style.pop("bg", None)
-        elif c in (38, 48) and i + 1 < len(codes):
-            key = "fg" if c == 38 else "bg"
+        elif c == 59:
+            style.pop("ul", None)
+        elif c in (38, 48, 58) and i + 1 < len(codes):
+            # 58: the underline's colour (the focused pane's edge the next
+            # split opens at), its numbers never read as codes of their own.
+            key = {38: "fg", 48: "bg", 58: "ul"}[c]
             if codes[i + 1] == 5 and i + 2 < len(codes):
                 style[key] = xterm256(codes[i + 2])
                 i += 2
@@ -171,8 +175,12 @@ def svg(name, title, screen):
                 extra.append('opacity="0.6"')
             if style.get("italic"):
                 extra.append('font-style="italic"')
-            if style.get("underline"):
+            if style.get("underline") and not style.get("ul"):
                 extra.append('text-decoration="underline"')
+            if style.get("underline") and style.get("ul"):
+                # An underline of its own colour: a line under the run.
+                out.append(f'<rect x="{PAD + x * CELL_W:.1f}" y="{base + CELL_H - 2}" '
+                           f'width="{(end - x) * CELL_W:.1f}" height="1.2" fill="{style["ul"]}"/>')
             # Each word at its own cell: a font a little off the grid never
             # drifts along a line.
             for word in re.finditer(r"\S+", text):
@@ -196,13 +204,14 @@ def keys(*words, pause=0.5):
 
 def type_line(text, pause=0.8):
     """A line typed into the focused terminal: INPUT (i), then back to
-    COMMAND ($mod+Esc)."""
+    COMMAND ($mod+i)."""
     keys("i", pause=0.1)
     for char in text:
         sent = r"\;" if char == ";" else char
         subprocess.run([*TMUX, "send-keys", "-t", "shot", "-l", sent], check=True)
-    keys("Enter", pause=pause)
-    keys("M-Escape", pause=0.1)
+    keys("Enter", pause=0.1)
+    keys("M-i", pause=pause)      # at once: $mod+i toggles, and a pane
+                                  # opened meanwhile would end INPUT itself
 
 
 def screen():
@@ -216,8 +225,7 @@ def workspace():
     keys("M-Enter", pause=1.0)
     type_line("clear; imux panes", 0.6)
     type_line("ls --color=always examples examples/extensions", 0.8)
-    keys("M-v", pause=0.4)
-    keys("M-Enter", pause=1.0)
+    keys("M-v", pause=1.0)        # a new terminal below
     type_line("clear; git log --graph --color=always "
               "--format='%C(yellow)%h%Creset %<(44,trunc)%s' | head -12", 1.0)
 
@@ -243,8 +251,11 @@ def carousel():
     type_line("clear; git log --color=always --format='%C(yellow)%h%Creset %<(40,trunc)%s' | head -20", 0.6)
     keys("M-Enter", pause=0.8)
     type_line("clear; ls --color=always -R examples | head -24", 0.6)
-    keys("M-h", pause=0.4)
+    keys("M-j", pause=0.4)
     keys("`", pause=1.2)          # the carousel, COMMAND's
+    # Printed again at the open card's width: a terminal keeps lines
+    # wrapped at the width they were printed at.
+    type_line("clear; git log --color=always --format='%C(yellow)%h%Creset %<(58,trunc)%s' | head -30", 1.0)
 
     return "imux · the carousel layout: the pane in front, its neighbours behind"
 

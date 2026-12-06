@@ -81,6 +81,10 @@ pub struct LevelStats {
     pub most: Vec<(String, u32)>,
     /// The actions taken most, with how often.
     pub actions: Vec<(String, u32)>,
+    /// More charts, each under its heading: what a level has to show
+    /// beyond states and actions (the operator's slow paths, slips).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub charts: Vec<(String, Vec<(String, u32)>)>,
 }
 
 impl LevelStats {
@@ -273,6 +277,7 @@ impl Table {
                 .collect(),
             most: top(&visits, 5),
             actions: top(&totals(&self.emissions), 5),
+            charts: Vec::new(),
         }
     }
 
@@ -358,7 +363,7 @@ impl Table {
 
 /// The model of a session: the node and workspace levels, and the chains
 /// of commands and keys. Each pane's own table is kept with the pane.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Model {
     /// Which node the focus goes to from which, and the actions taken
     /// there.
@@ -371,6 +376,20 @@ pub struct Model {
     pub keys: Table,
     /// The steps counted at the node or the workspace level.
     pub steps: u32,
+    /// How much each key chord has been pressed, as frecency.
+    #[serde(default, skip_serializing_if = "is_empty_book")]
+    pub key_use: crate::usage::Book,
+    /// How much each command has been run, as frecency.
+    #[serde(default, skip_serializing_if = "is_empty_book")]
+    pub command_use: crate::usage::Book,
+    /// The person's own actions, keys, the mouse, the menu and the
+    /// command line: their chain, a hidden Markov model, slips and waits.
+    #[serde(default, skip_serializing_if = "crate::operator::Operator::is_empty")]
+    pub operator: crate::operator::Operator,
+}
+
+fn is_empty_book(book: &crate::usage::Book) -> bool {
+    book.0.is_empty()
 }
 
 impl Model {
@@ -398,11 +417,13 @@ impl Model {
 
     /// Counts a command that ran.
     pub fn ran(&mut self, command: &str) {
+        self.command_use.used(command, crate::usage::now_ms());
         self.commands.observe(command, None, true);
     }
 
     /// Counts a key chord that was pressed and did something.
     pub fn pressed(&mut self, chord: &str) {
+        self.key_use.used(chord, crate::usage::now_ms());
         self.keys.observe(chord, None, true);
     }
 
@@ -423,6 +444,7 @@ impl Model {
         ] {
             table.leave();
         }
+        self.operator.begin_session();
     }
 }
 

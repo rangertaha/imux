@@ -155,7 +155,12 @@ impl Database {
              DEFINE TABLE IF NOT EXISTS dag_task SCHEMALESS;
              DEFINE TABLE IF NOT EXISTS metric SCHEMALESS;
              DEFINE FIELD IF NOT EXISTS at ON metric DEFAULT time::now();
-             DEFINE INDEX IF NOT EXISTS metric_at ON metric FIELDS at;",
+             DEFINE INDEX IF NOT EXISTS metric_at ON metric FIELDS at;
+             DEFINE TABLE IF NOT EXISTS span SCHEMALESS;
+             DEFINE INDEX IF NOT EXISTS span_at ON span FIELDS at_us;
+             DEFINE INDEX IF NOT EXISTS span_node ON span FIELDS node, at_us;
+             DEFINE TABLE IF NOT EXISTS perf_node SCHEMALESS;
+             DEFINE TABLE IF NOT EXISTS perf_calls TYPE RELATION FROM perf_node TO perf_node;",
             Value::Null,
         )
         .map(drop)
@@ -237,6 +242,44 @@ impl Database {
              };
              COMMIT TRANSACTION;",
             json!({ "run": run, "plan": plan, "tasks": tasks, "pipes": pipes }),
+        )
+        .map(drop)
+    }
+
+    /// A session's `spans` kept (each with its parent, node and path), and
+    /// the architecture's graph grown by them: each node a `perf_node`,
+    /// each parent's node to its child's a `perf_calls` edge counting the
+    /// calls and their time (`edges`: `{ from, to, count, took_us }`).
+    /// Spans begun before `cut_us` are dropped when it is given.
+    pub(crate) fn add_spans(
+        &self,
+        session: &str,
+        spans: &[Value],
+        edges: &[Value],
+        cut_us: Option<u64>,
+    ) -> Result<(), String> {
+        let nodes: std::collections::BTreeSet<&str> = spans
+            .iter()
+            .filter_map(|span| span["node"].as_str())
+            .collect();
+        self.query(
+            "BEGIN TRANSACTION;
+             INSERT INTO span (SELECT *, $of AS session FROM $spans) RETURN NONE;
+             FOR $node IN $nodes {
+                 UPSERT type::record('perf_node', $node) MERGE { name: $node, seen: time::now() } RETURN NONE;
+             };
+             FOR $edge IN $edges {
+                 LET $id = type::record('perf_calls', [$edge.from, $edge.to]);
+                 IF record::exists($id) {
+                     UPDATE $id SET count += $edge.count, took_us += $edge.took_us, seen = time::now() RETURN NONE;
+                 } ELSE {
+                     RELATE (type::record('perf_node', $edge.from))->perf_calls->(type::record('perf_node', $edge.to))
+                         CONTENT { id: $id, count: $edge.count, took_us: $edge.took_us, seen: time::now() } RETURN NONE;
+                 };
+             };
+             IF $cut != NONE { DELETE span WHERE at_us < $cut RETURN NONE; };
+             COMMIT TRANSACTION;",
+            json!({ "of": session, "spans": spans, "nodes": nodes, "edges": edges, "cut": cut_us }),
         )
         .map(drop)
     }
@@ -324,6 +367,58 @@ mod tests {
                 )
                 .unwrap_or_default();
             assert_eq!(found, [json!([["a"]]), json!([["b"]])]);
+        });
+    }
+
+    #[test]
+    fn spans_are_kept_and_grow_the_architecture_s_graph() {
+        with_database("spans", |dir| {
+            let database = Database::open(dir).unwrap_or_else(|err| panic!("open: {err}"));
+            let span = |id: u64, node: &str, parent: Option<&str>, at: u64| json!({ "sid": id, "node": node, "parent_node": parent, "path": node, "at_us": at, "took_us": 10 });
+            let edge =
+                json!([{ "from": "imux.draw", "to": "ctm.render", "count": 1, "took_us": 10 }]);
+            let first = [
+                span(1, "imux.draw", None, 100),
+                span(2, "ctm.render", Some("imux.draw"), 101),
+            ];
+            assert_eq!(
+                database.add_spans(
+                    "s",
+                    &first,
+                    edge.as_array().map_or(&[][..], Vec::as_slice),
+                    None
+                ),
+                Ok(())
+            );
+            // Again: the same edge counts twice; the oldest span cut.
+            let again = [span(3, "ctm.render", Some("imux.draw"), 200)];
+            assert_eq!(
+                database.add_spans(
+                    "s",
+                    &again,
+                    edge.as_array().map_or(&[][..], Vec::as_slice),
+                    Some(101)
+                ),
+                Ok(())
+            );
+            let found = database
+                .query(
+                    "SELECT VALUE sid FROM span ORDER BY at_us;
+                     SELECT VALUE ->perf_calls->perf_node.name FROM type::record('perf_node', 'imux.draw');
+                     SELECT VALUE count FROM type::record('perf_calls', ['imux.draw', 'ctm.render']);
+                     SELECT VALUE session FROM span LIMIT 1;",
+                    Value::Null,
+                )
+                .unwrap_or_else(|err| panic!("{err}"));
+            assert_eq!(found.len(), 4, "{found:?}");
+            assert_eq!(
+                found[0].as_array().map(Vec::len),
+                Some(2),
+                "the one before 101 cut: {found:?}"
+            );
+            assert_eq!(found[1], json!([["ctm.render"]]), "{found:?}");
+            assert_eq!(found[2], json!([2]), "{found:?}");
+            assert_eq!(found[3], json!(["s"]), "{found:?}");
         });
     }
 

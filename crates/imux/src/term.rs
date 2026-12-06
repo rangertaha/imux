@@ -265,6 +265,9 @@ struct Events {
     /// How many times the screen was made anew (a chunk it could not
     /// take): its lines' numbering starts again each time.
     resets: u64,
+    /// The exit statuses the shell said since the reader last looked
+    /// (OSC 133;D, [`crate::hooks`]): a command ended.
+    statuses: Vec<u32>,
 }
 
 impl vt100::Callbacks for Events {
@@ -277,6 +280,12 @@ impl vt100::Callbacks for Events {
         if self.title.as_deref() != Some(&*title) {
             self.title = Some(title.into_owned());
             self.titled = true;
+        }
+    }
+
+    fn unhandled_osc(&mut self, _: &mut vt100::Screen, params: &[&[u8]]) {
+        if let Some(status) = crate::hooks::status_of(params) {
+            self.statuses.push(status);
         }
     }
 
@@ -330,6 +339,16 @@ struct Shared {
     /// The bell rang since the pane was last seen focused: kept apart
     /// from the screen too, read by every frame's badge.
     bell: AtomicBool,
+    /// How many times what it runs failed: a command its shell said
+    /// ended non-zero, or the program it was opened on (not a shell
+    /// hooked to say so) exiting non-zero ([`ctm::Component::failures`]).
+    failures: std::sync::atomic::AtomicU64,
+    /// The pattern its output is watched for (`:/ ERROR`), read by its
+    /// reader as lines end.
+    watch: Mutex<Option<crate::copy::Pattern>>,
+    /// How many lines it showed matching the watch
+    /// ([`ctm::Component::matches`]).
+    matches: std::sync::atomic::AtomicU64,
 }
 
 impl Shared {
@@ -455,23 +474,10 @@ impl Terminal {
             .map_err(|err| format!("no pseudo-terminal: {err}"))?;
         let id = shell.next_id();
         let mut command = command_for(&spawn)?;
-        command.env("IMUX_TERMINAL", id.to_string());
-        command.env("TERM", "xterm-256color");
-        command.env("COLORTERM", "truecolor");
-        for (key, value) in shell
-            .env
-            .read()
-            .unwrap_or_else(PoisonError::into_inner)
-            .iter()
-        {
-            command.env(key, value);
-        }
+        let hooked = environment(&mut command, &spawn, shell, id);
         let cwd = spawn.cwd.clone().or_else(|| std::env::current_dir().ok());
         if let Some(cwd) = &cwd {
             command.cwd(cwd);
-        }
-        for (key, value) in &spawn.env {
-            command.env(key, value);
         }
         let reader = pair
             .master
@@ -512,11 +518,15 @@ impl Terminal {
             closed: AtomicBool::new(false),
             title: Mutex::new(None),
             bell: AtomicBool::new(false),
+            failures: std::sync::atomic::AtomicU64::new(0),
+            watch: Mutex::new(None),
+            matches: std::sync::atomic::AtomicU64::new(0),
         });
         read_output(
             Reader {
                 id,
                 program: spawn.program(),
+                counts_exit: !hooked && !spawn.command.is_empty(),
                 shared: Arc::clone(&shared),
                 writer: Arc::clone(&writer),
                 shell: Arc::clone(shell),
@@ -1119,6 +1129,9 @@ impl Drop for Terminal {
 struct Reader {
     id: u64,
     program: String,
+    /// Whether its program's own exit is a failure to count: not a
+    /// shell hooked to say each command's (its exit is the last's).
+    counts_exit: bool,
     shared: Arc<Shared>,
     writer: Writer,
     shell: Arc<Shell>,
@@ -1160,13 +1173,19 @@ fn process_guarded(parser: &mut vt100::Parser<Events>, chunk: &[u8], scrollback:
 fn read_chunks(reading: &Reader, reader: &mut Box<dyn Read + Send>) {
     // The line unended at the last read, for the watched patterns.
     let mut partial = imux_kernel::plain::Plain::default();
+    // And for the watch (`:/ ERROR`).
+    let mut watched = imux_kernel::plain::Plain::default();
     let _ = imux_kernel::read::each_chunk(reader, 64 * 1024, |chunk| {
         let n = chunk.len();
-        let (replies, title, rang) = {
+        let (replies, title, rang, statuses) = {
             let mut parser = reading.shared.parser();
             let bells = parser.callbacks().bells;
             let parsing = std::time::Instant::now();
+            let span = ctm::trace::span_with("imux.term.parse", || {
+                format!("{} ({n} bytes)", reading.program)
+            });
             process_guarded(&mut parser, chunk, reading.shell.scrollback);
+            drop(span);
             let took = u64::try_from(parsing.elapsed().as_nanos()).unwrap_or(u64::MAX);
             reading.shared.parse_ns.fetch_add(took, Ordering::Relaxed);
             reading.shared.bytes.fetch_add(n as u64, Ordering::Relaxed);
@@ -1178,8 +1197,12 @@ fn read_chunks(reading: &Reader, reader: &mut Box<dyn Read + Send>) {
                 std::mem::take(&mut events.replies),
                 changed,
                 events.bells != bells,
+                std::mem::take(&mut events.statuses),
             )
         };
+        for code in statuses.into_iter().filter(|code| *code != 0) {
+            failed(reading, code, "shell");
+        }
         let streams = &reading.shell.streams;
         streams.publish(reading.id, crate::streams::OUTPUT, chunk, None);
         if let Some(title) = title {
@@ -1207,12 +1230,64 @@ fn read_chunks(reading: &Reader, reader: &mut Box<dyn Read + Send>) {
         reading
             .shell
             .scan(reading.id, &reading.program, &mut partial, chunk);
+        watch_lines(reading, &mut watched, chunk);
         reading.shared.wrote.store(now_ms(), Ordering::Relaxed);
         // One wake a frame: a pane already due to draw needs no more.
         if !reading.shared.dirty.swap(true, Ordering::AcqRel) {
             reading.shell.waker.wake();
         }
         true
+    });
+}
+
+/// Counts the lines of `chunk` (with what was unended before, in `text`)
+/// that match the pane's watch, when it has one.
+fn watch_lines(reading: &Reader, text: &mut imux_kernel::plain::Plain, chunk: &[u8]) {
+    let watch = reading
+        .shared
+        .watch
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
+    let Some(pattern) = watch.as_ref() else {
+        // Nothing watched: read from a fresh start when something is.
+        if text.unended() > 0 || !text.ended().is_empty() {
+            *text = imux_kernel::plain::Plain::default();
+        }
+        return;
+    };
+    text.feed(chunk);
+    if text.unended() > 4096 {
+        text.end_line();
+    }
+    let found = text
+        .ended()
+        .lines()
+        .filter(|line| pattern.finds(line))
+        .count();
+    drop(watch);
+    text.take(usize::MAX);
+    if found > 0 {
+        reading
+            .shared
+            .matches
+            .fetch_add(found as u64, Ordering::AcqRel);
+    }
+}
+
+/// A failure in the pane: counted, told on its events stream, and to the
+/// session (`pane.failed`). `from` says who told: the hooked shell, a
+/// command having ended, or the pane's program by its exit.
+fn failed(reading: &Reader, code: u32, from: &str) {
+    reading.shared.failures.fetch_add(1, Ordering::AcqRel);
+    reading.shell.streams.event(
+        reading.id,
+        &serde_json::json!({ "event": "failed", "code": code, "from": from }),
+    );
+    reading.shell.push(TermEvent::Failed {
+        id: reading.id,
+        program: reading.program.clone(),
+        code,
+        from: from.to_owned(),
     });
 }
 
@@ -1253,6 +1328,11 @@ fn pane_ended(reading: Reader) {
         .shell
         .streams
         .close(reading.id, crate::streams::OUTPUT);
+    if reading.counts_exit
+        && let Some(code) = code.filter(|code| *code != 0)
+    {
+        failed(&reading, code, "exit");
+    }
     // Told before it is seen to have ended: the session hears of it
     // while the pane is still there.
     reading.shell.push(TermEvent::Exited {
@@ -1263,6 +1343,35 @@ fn pane_ended(reading: Reader) {
     reading.shared.dirty.store(true, Ordering::Release);
     reading.shared.exited.store(true, Ordering::Release);
     reading.shell.waker.wake();
+}
+
+/// The environment terminal `id`'s program starts with: imux's, the
+/// session's, the shell's hooks to say how each command ended
+/// ([`crate::hooks`], unless `service shell-integration off`), then the
+/// pane's own. Whether the shell was hooked.
+fn environment(command: &mut CommandBuilder, spawn: &Spawn, shell: &Shell, id: u64) -> bool {
+    command.env("IMUX_TERMINAL", id.to_string());
+    command.env("TERM", "xterm-256color");
+    command.env("COLORTERM", "truecolor");
+    for (key, value) in shell
+        .env
+        .read()
+        .unwrap_or_else(PoisonError::into_inner)
+        .iter()
+    {
+        command.env(key, value);
+    }
+    let hooks = (!shell.plain_shells.load(Ordering::Relaxed))
+        .then(|| crate::hooks::env(&spawn.command))
+        .flatten();
+    let hooked = hooks.is_some();
+    for (key, value) in hooks.unwrap_or_default() {
+        command.env(key, value);
+    }
+    for (key, value) in &spawn.env {
+        command.env(key, value);
+    }
+    hooked
 }
 
 /// The command a pane of `spawn` runs: its program, or the shell, or
@@ -2075,6 +2184,23 @@ impl Component for Terminal {
             "cwd": self.program_cwd().map(|cwd| cwd.display().to_string()),
             "scrollback": lines,
         }))
+    }
+
+    fn failures(&self) -> u64 {
+        self.shared.failures.load(Ordering::Acquire)
+    }
+
+    fn matches(&self) -> u64 {
+        self.shared.matches.load(Ordering::Acquire)
+    }
+
+    fn watch(&mut self, pattern: Option<&str>) {
+        *self
+            .shared
+            .watch
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) =
+            pattern.and_then(crate::copy::Pattern::typed);
     }
 
     fn ended(&self) -> bool {

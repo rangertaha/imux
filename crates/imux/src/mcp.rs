@@ -37,7 +37,7 @@ watch with `imux attach -t SESSION`. Sub-agents (when the imux-agents extension 
 spawn_agent starts an agent CLI (claude, codex, aider, gemini, or a command) on a prompt in \
 a pane and a git worktree of its own; list_agents says which work, wait for an answer \
 (answer_agent), wait for a person (only they may answer), or are done; agent_result gives \
-an agent's output and its diff.";
+an agent's output and its diff. Performance (when imux-store runs and `:instrument on` records): perf_graph gives the architecture's graph (each node's calls and time, each edge's), perf_hot the slowest spans with their paths, perf_compare each node's time now against an earlier window: what a change made faster or slower.";
 
 /// Starts a session detached: its name, its first command, where.
 pub(crate) type Starter<'a> = &'a dyn Fn(&str, &[String], Option<&Path>) -> Result<(), String>;
@@ -162,7 +162,56 @@ fn tools() -> Vec<Value> {
     ];
     tools.extend(pane_tools(&session, &pane, &command));
     tools.extend(agent_tools(&session));
+    tools.extend(perf_tools(&session));
     tools
+}
+
+/// The tools for the instrumentation the store keeps: its `perf.*`
+/// methods.
+fn perf_tools(session: &Value) -> Vec<Value> {
+    let since =
+        json!({ "type": "string", "description": "How far back: 90s, 10m, 2h, 1d (default 10m)" });
+    let of = json!({ "type": "string", "description": "Only this session's spans (the store keeps every session's)" });
+    vec![
+        tool(
+            "perf_graph",
+            "The architecture's graph as instrumented: each node (imux.draw, ctm.render, ctm.pane, imux.term.parse...) with its calls and time (total, p50, p95, max, in microseconds), each parent-to-child edge with its calls and time",
+            &json!({ "session": session, "since": since, "of": of }),
+            &[],
+        ),
+        tool(
+            "perf_hot",
+            "The slowest spans: each with its node, what it was about, its path from its root, its time and when",
+            &json!({ "session": session, "since": since, "of": of, "limit": { "type": "integer", "description": "How many (default 50)" } }),
+            &[],
+        ),
+        tool(
+            "perf_compare",
+            "Each node's median time over the last window against the same window ending `before` ago, the most changed first (p50_ratio > 1: slower now)",
+            &json!({
+                "session": session,
+                "of": of,
+                "window": { "type": "string", "description": "How long each window is (default 10m)" },
+                "before": { "type": "string", "description": "How long ago the earlier window ends (default 1h)" },
+            }),
+            &[],
+        ),
+    ]
+}
+
+/// What instrumentation tool `name` answers: the store's `perf.*`
+/// method, `of` passed as its `session`.
+fn perf_call(dir: &Path, name: &str, args: &Value) -> Result<String, String> {
+    let method = format!("perf.{}", name.trim_start_matches("perf_"));
+    let mut params = args.clone();
+    if let Some(params) = params.as_object_mut() {
+        params.remove("session");
+        if let Some(of) = params.remove("of") {
+            params.insert("session".to_owned(), of);
+        }
+    }
+    let answer = control(dir, args, Control::Call { method, params })?;
+    Ok(serde_json::to_string_pretty(&answer).unwrap_or_default())
 }
 
 /// The tools for sub-agents: the agents extension's `agent.*` methods.
@@ -353,6 +402,7 @@ fn call(dir: &Path, start: Starter<'_>, name: &str, args: &Value) -> Result<Stri
         _ if name.ends_with("_agent") || name == "list_agents" || name == "agent_result" => {
             agent_call(dir, name, args)
         }
+        "perf_graph" | "perf_hot" | "perf_compare" => perf_call(dir, name, args),
         _ => pane_call(dir, name, args),
     }
 }

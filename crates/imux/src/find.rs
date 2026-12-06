@@ -324,6 +324,150 @@ impl ChooserSource for Finder {
     }
 }
 
+/// A pane as the pane search lists it.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct PaneEntry {
+    /// Its number.
+    pub(crate) pane: u32,
+    /// Its title.
+    pub(crate) title: String,
+    /// The workspace it is on.
+    pub(crate) workspace: u16,
+    /// The program running in it now (the shell's child, else the shell).
+    pub(crate) program: String,
+    /// The folder it is in, `~` for home.
+    pub(crate) dir: String,
+    /// What its screen shows, line by line.
+    pub(crate) screen: Vec<String>,
+    /// How much it is used (frecency): the order with nothing typed, and
+    /// of equal matches.
+    pub(crate) used: f64,
+}
+
+impl PaneEntry {
+    /// Its row's label, as Telescope's a file's path: the workspace and
+    /// the title.
+    fn label(&self) -> String {
+        format!("{} › {}", self.workspace, self.title)
+    }
+
+    /// Everything a search looks through: the label, the program, the
+    /// folder and the number.
+    fn searched(&self) -> String {
+        format!(
+            "{} {} {} {}",
+            self.label(),
+            self.program,
+            self.dir,
+            self.pane
+        )
+    }
+}
+
+/// The pane search (`/` in COMMAND): Telescope's `find_files` over the
+/// session's panes, every pane on every workspace and view, the one
+/// picked focused; its preview the pane's screen as it is.
+pub(crate) struct PaneFinder {
+    panes: Vec<PaneEntry>,
+}
+
+impl PaneFinder {
+    pub(crate) fn new(panes: Vec<PaneEntry>) -> Self {
+        Self { panes }
+    }
+
+    /// The indexes of the panes matching `text`, best first, of equals
+    /// the most used; with nothing typed, all, the most used first.
+    fn search(&self, text: &str) -> Vec<usize> {
+        let used = |n: usize| self.panes[n].used;
+        if text.trim().is_empty() {
+            let mut all: Vec<usize> = (0..self.panes.len()).collect();
+            all.sort_by(|a, b| used(*b).total_cmp(&used(*a)).then(a.cmp(b)));
+            return all;
+        }
+        let query: Vec<char> = text.chars().collect();
+        let mut scored: Vec<(i64, usize)> = self
+            .panes
+            .iter()
+            .enumerate()
+            .filter_map(|(n, pane)| score(&query, &pane.searched()).map(|score| (score, n)))
+            .collect();
+        scored.sort_by(|a, b| {
+            b.0.cmp(&a.0)
+                .then(used(b.1).total_cmp(&used(a.1)))
+                .then(a.1.cmp(&b.1))
+        });
+        scored.into_iter().map(|(_, n)| n).collect()
+    }
+
+    fn of(&self, id: &str) -> Option<&PaneEntry> {
+        self.panes.get(id.parse::<usize>().ok()?)
+    }
+}
+
+impl ChooserSource for PaneFinder {
+    fn title(&self) -> String {
+        "Find Panes".to_owned()
+    }
+
+    fn rows(&mut self, text: &str) -> Vec<Choice> {
+        self.search(text)
+            .into_iter()
+            .map(|n| {
+                let pane = &self.panes[n];
+                Choice {
+                    id: n.to_string(),
+                    label: pane.label(),
+                    note: format!("{} · {} · pane {}", pane.program, pane.dir, pane.pane),
+                    ticked: false,
+                }
+            })
+            .collect()
+    }
+
+    fn total(&mut self) -> Option<usize> {
+        Some(self.panes.len())
+    }
+
+    fn preview_title(&self) -> String {
+        "Pane Preview".to_owned()
+    }
+
+    /// The pane itself, as it draws.
+    fn preview_pane(&mut self, id: &str) -> Option<u32> {
+        self.of(id).map(|pane| pane.pane)
+    }
+
+    /// The pane's screen, its blank rows at the end left off: what shows
+    /// where the pane itself cannot be drawn.
+    fn preview(&mut self, id: &str) -> Vec<String> {
+        let Some(pane) = self.of(id) else {
+            return Vec::new();
+        };
+        let end = pane
+            .screen
+            .iter()
+            .rposition(|line| !line.trim().is_empty())
+            .map_or(0, |at| at + 1);
+        let mut lines: Vec<String> = pane.screen[..end]
+            .iter()
+            .map(|line| format!("  {line}"))
+            .collect();
+        if lines.is_empty() {
+            lines.push(format!("  ({} shows nothing yet)", pane.title));
+        }
+        lines
+    }
+
+    fn pick(&mut self, ids: Vec<String>) -> Outcome {
+        ids.first()
+            .and_then(|id| self.of(id))
+            .map_or(Outcome::Handled, |pane| {
+                Outcome::Host(format!("reveal {}", pane.pane))
+            })
+    }
+}
+
 /// The shell history files there are: `$HISTFILE`, zsh's, bash's, fish's.
 fn history_files() -> Vec<PathBuf> {
     let home = crate::paths::home();
@@ -425,6 +569,57 @@ mod tests {
 
     fn chars(text: &str) -> Vec<char> {
         text.chars().collect()
+    }
+
+    fn pane(pane: u32, title: &str, program: &str, screen: &[&str]) -> PaneEntry {
+        PaneEntry {
+            pane,
+            title: title.to_owned(),
+            workspace: 1,
+            program: program.to_owned(),
+            dir: "~/src".to_owned(),
+            screen: screen.iter().map(|line| (*line).to_owned()).collect(),
+            used: 0.0,
+        }
+    }
+
+    #[test]
+    fn the_pane_search_finds_by_title_program_and_folder() {
+        let mut finder = PaneFinder::new(vec![
+            pane(1, "zsh", "zsh", &["$ ls", "", ""]),
+            pane(2, "logs", "tail", &[]),
+        ]);
+        assert_eq!(finder.rows("").len(), 2, "all, with nothing typed");
+        assert_eq!(finder.total(), Some(2));
+        let rows = finder.rows("tail");
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].label, "1 › logs");
+        assert_eq!(finder.rows("src").len(), 2, "the folder is searched");
+        assert_eq!(
+            finder.preview("0"),
+            ["  $ ls"],
+            "blank rows at the end left off"
+        );
+        assert_eq!(finder.preview("1"), ["  (logs shows nothing yet)"]);
+        assert!(
+            matches!(finder.pick(vec!["1".to_owned()]), Outcome::Host(line) if line == "reveal 2")
+        );
+    }
+
+    #[test]
+    fn the_most_used_pane_comes_first_and_wins_a_tie() {
+        let mut used = pane(2, "zsh", "zsh", &[]);
+        used.used = 5.0;
+        let mut finder = PaneFinder::new(vec![pane(1, "zsh", "zsh", &[]), used]);
+        let first = |rows: Vec<Choice>| rows.first().map(|row| row.note.clone());
+        assert_eq!(
+            first(finder.rows("")),
+            Some("zsh · ~/src · pane 2".to_owned())
+        );
+        assert_eq!(
+            first(finder.rows("zsh")),
+            Some("zsh · ~/src · pane 2".to_owned())
+        );
     }
 
     #[test]

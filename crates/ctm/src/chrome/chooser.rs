@@ -91,6 +91,41 @@ impl<A: App> Chooser<A> {
         }
     }
 
+    /// `choices` as rows: ticked or not where it picks several, the
+    /// letters the search matched coloured.
+    fn labelled(&self, choices: &[Choice]) -> Vec<Row> {
+        let several = self.source.several();
+        let query = self.query.text.trim().to_owned();
+        choices
+            .iter()
+            .map(|choice| {
+                let tick = if !several {
+                    ""
+                } else if self.ticked.contains(&choice.id) {
+                    "[x] "
+                } else {
+                    "[ ] "
+                };
+                let label = format!("{tick}{}", choice.label);
+                // The letters the search matched, coloured.
+                let hits =
+                    super::fuzzy::fuzzy(&query, &label).map_or_else(Vec::new, |found| found.hits);
+                Row {
+                    label,
+                    hits,
+                    note: choice.note.clone(),
+                }
+            })
+            .collect()
+    }
+
+    /// Whether the row on is a pane, shown as it draws.
+    fn shows_pane(&mut self, choices: &[Choice]) -> bool {
+        choices
+            .get(self.on)
+            .is_some_and(|choice| self.source.preview_pane(&choice.id).is_some())
+    }
+
     /// The rows for what is typed now.
     fn rows(&mut self) -> Vec<Choice> {
         self.source.rows(&self.query.text)
@@ -236,6 +271,35 @@ fn draw_preview(preview: &[String], title: &str, area: Rect, theme: &Theme, buf:
     }
 }
 
+/// A pane as it drew itself (`shot`), in `inner`: its rows from the top,
+/// its blank rows at the end left off; the last of them where they are
+/// more than fit (a terminal's prompt is at its bottom), cut at the right.
+fn draw_shot(shot: &Buffer, inner: Rect, buf: &mut Buffer) {
+    let area = shot.area;
+    let blank = |y: u16| {
+        (area.x..area.x + area.width).all(|x| {
+            shot.cell((x, y)).is_none_or(|cell| {
+                cell.symbol().trim().is_empty() && cell.bg == ratatui::style::Color::Reset
+            })
+        })
+    };
+    let rows = (area.y..area.y + area.height)
+        .rev()
+        .find(|&y| !blank(y))
+        .map_or(0, |y| y - area.y + 1);
+    let skip = rows.saturating_sub(inner.height);
+    for dy in 0..rows.min(inner.height) {
+        for dx in 0..area.width.min(inner.width) {
+            if let (Some(cell), Some(into)) = (
+                shot.cell((area.x + dx, area.y + skip + dy)),
+                buf.cell_mut((inner.x + dx, inner.y + dy)),
+            ) {
+                *into = cell.clone();
+            }
+        }
+    }
+}
+
 /// Clears `area` and draws a box with rounded corners there, `title`
 /// centred on its top line, as search.nvim's; gives the inside.
 fn framed(title: &str, area: Rect, theme: &Theme, buf: &mut Buffer) -> Rect {
@@ -355,7 +419,7 @@ impl<A: App> Overlay<A> for Chooser<A> {
 
     fn draw(
         &mut self,
-        _manager: &Manager<A>,
+        manager: &Manager<A>,
         screen: &Screen,
         theme: &Theme,
         buf: &mut Buffer,
@@ -365,28 +429,7 @@ impl<A: App> Overlay<A> for Chooser<A> {
         }
         let several = self.source.several();
         let choices = self.rows();
-        let query = self.query.text.trim().to_owned();
-        let rows: Vec<Row> = choices
-            .iter()
-            .map(|choice| {
-                let tick = if !several {
-                    ""
-                } else if self.ticked.contains(&choice.id) {
-                    "[x] "
-                } else {
-                    "[ ] "
-                };
-                let label = format!("{tick}{}", choice.label);
-                // The letters the search matched, coloured.
-                let hits =
-                    super::fuzzy::fuzzy(&query, &label).map_or_else(Vec::new, |found| found.hits);
-                Row {
-                    label,
-                    hits,
-                    note: choice.note.clone(),
-                }
-            })
-            .collect();
+        let rows = self.labelled(&choices);
         self.on = self.on.min(rows.len().saturating_sub(1));
         // As search.nvim draws it, floating in the middle: the results
         // (the best at the bottom), the prompt below them titled by the
@@ -460,13 +503,32 @@ impl<A: App> Overlay<A> for Chooser<A> {
             );
         }
         if let Some(right) = right {
-            draw_preview(&preview, &self.source.preview_title(), right, theme, buf);
+            let title = self.source.preview_title();
+            match &manager.shot {
+                Some(shot) if self.shows_pane(&choices) => {
+                    let inner = framed(&title, right, theme, buf);
+                    draw_shot(shot, inner, buf);
+                }
+                _ => draw_preview(&preview, &title, right, theme, buf),
+            }
         }
         Some(cursor)
     }
 
     fn chip(&self) -> &'static str {
         "CHOOSE"
+    }
+
+    fn preview_pane(&mut self) -> Option<u32> {
+        if self.source.anchor().is_some() {
+            return None;
+        }
+        let choices = self.rows();
+        let id = choices
+            .get(self.on.min(choices.len().saturating_sub(1)))?
+            .id
+            .clone();
+        self.source.preview_pane(&id)
     }
 
     fn stale(&self) -> bool {

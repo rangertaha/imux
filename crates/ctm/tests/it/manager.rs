@@ -377,7 +377,10 @@ fn stats_gives_each_level_s_figures_with_its_states_named() {
             "workspaces",
             "commands",
             "keys",
-            "component · Table 1"
+            "component · Table 1",
+            "operator · next action (hidden Markov model)",
+            "operator · next action (Markov chain)",
+            "operator · where time goes"
         ]
     );
     let nodes = &stats[0];

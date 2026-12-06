@@ -44,7 +44,7 @@ pub(crate) const STEPS: [(&str, &str, &str); 5] = [
         "workspace",
     ),
     (
-        "INPUT mode: type into the pane, $mod+Esc back to COMMAND",
+        "INPUT mode: type into the pane, $mod+i back to COMMAND",
         "mode input",
         "mode",
     ),

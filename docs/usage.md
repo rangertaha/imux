@@ -96,7 +96,8 @@ A pane starts in **COMMAND**, which holds every i3 key without `$mod`:
 `j k l ;` move the focus (i3's `$mod+j` is `j`), `Shift` with them moves
 the pane, digits are workspaces, `Return` opens a pane. A terminal's
 program sees no key in COMMAND. **INPUT** (`i`) hands it every key but
-`$mod`'s, Escape included; `$mod+Esc` comes back, and so does moving the
+`$mod`'s, Escape included; `$mod+i` comes back (`$mod+Esc` too, in a
+terminal that sends it as itself), and so does moving the
 focus. **VISUAL** (`v`) moves along the tree as Neovim moves along text,
 copies, deletes and puts its nodes, and goes into a terminal's
 scrollback. **RESIZE** (`r`) grows and shrinks the focused node. Any
@@ -125,17 +126,22 @@ elsewhere: [docs/keys.md](keys.md).
 | `E`                     | detach (i3's exit: here the session runs on) |
 | `o`, `O`, `Ctrl+o`      | focus back, forward, back                   |
 | `]`, `[`                | the next pane, the one before               |
+| `]e`, `[e`              | the next pane with errors, the one before, on any workspace |
+| `Shift+c`               | clear the focused pane's errors (and matches) |
+| `]m`, `[m`              | the next pane with unseen matches of the watch, the one before |
+| `$mod+Ctrl+h`, `$mod+Ctrl+l` | the pane next less, more used on this workspace (frecency) |
+| `$mod+Ctrl+j`, `$mod+Ctrl+k` | down, up the whole session's ranking by use, switching workspace |
 | `d`                     | the launcher                                |
 | `u`                     | undo the last close                         |
 | `n`, `,`                | rename the pane; its settings               |
 | `p`                     | paste the last copy into the terminal       |
-| `/`                     | find, as `$mod+Shift+f`                     |
+| `/`                     | find a pane, as Telescope finds files       |
 | `Tab`, `Shift+Tab`      | focus predicted; workspace predicted        |
 | `Space`, `:`, `?`       | the leader; the command line; help          |
 
 | `$mod` keys, any mode  | does                                        |
 |------------------------|---------------------------------------------|
-| `$mod+Esc`              | back to COMMAND from INPUT                  |
+| `$mod+i`, `$mod+Esc`    | back to COMMAND from INPUT                  |
 | `$mod+h`, `$mod+v`      | a new terminal beside (to the right), below  |
 | `$mod+\`, `:Ex`         | the explorer: the files under the pane's directory as a tree (as snacks.nvim's); `j`/`k`, `l` opens, `h` closes, `-` goes up, `/` filters; Enter on a file offers its name, its path (from here, from home), its URI, typed into the terminal |
 | `$mod+y`, `$mod+PageUp`  | the scrollback (VISUAL), below              |
@@ -215,6 +221,17 @@ it (`inactive`, `running make`, a title); Enter goes to a pane, Tab ticks
 several and Enter brings them to the focused pane as a deck of stacked
 cards (`$mod+Shift+b` brings even one). `imux panes` prints the same.
 
+`/` in COMMAND pulls up the pane search over whatever is on screen, as
+Telescope's find_files does for files: every pane of the session, on any
+workspace or view, in a Results box (the best at the bottom, by the
+prompt, matched letters coloured), the prompt below it titled Find Panes
+with how many match of how many, and beside them the pane on the row
+drawn as it is, colours and all, its program never resized (its last
+rows where it is taller than the box). A row says the workspace and the
+pane's title, its program, folder and number at the right; typing
+searches them all (`vim`, `~/src`, `logs`). Enter goes to the pane, on
+its workspace; Esc puts the screen back as it was (`host find panes`).
+
 `$mod+Shift+f` is a fuzzy finder over the session's panes, every line of
 every terminal's output (scrollback and screen: what its programs wrote
 to stdout and stderr alike, as a terminal gets both) and the shell's
@@ -228,6 +245,131 @@ lines). Help (`$mod+?`) floats in the middle too. A pane picked takes the
 focus; a line of output floats its pane in the middle of the screen, in
 copy mode on that line, highlighted (Escape puts it back in the tiling); a
 command from the history is typed into the focused terminal.
+
+## Errors and watches: the tree weighed by signals
+
+A command that fails in a pane weighs on the tree until you clear it, so
+you can see it from any workspace and follow it down to the pane.
+
+- **What counts.** A command the pane's shell ran that exited non-zero,
+  and the program a pane was opened on (`exec`, `popup`, a task of
+  imux-dag) exiting non-zero. A terminal joins stdin, stdout and stderr
+  on one pseudo-terminal and a command's exit status goes to its parent
+  (the shell), never through the terminal, so imux asks the shell to say
+  it: zsh, bash and fish opened in a pane get a prompt hook that writes
+  OSC 133;D;<status> after each command (nothing for an empty line), as
+  kitty, WezTerm and VS Code do. It goes in through the environment
+  alone (zsh's `ZDOTDIR`, bash's `PROMPT_COMMAND`, fish's
+  `XDG_DATA_DIRS`), each put back as the shell starts; your files are
+  read as ever and never written. `service shell-integration off` in the
+  config leaves shells as they are. A prompt that already writes OSC
+  133;D (yours, or another tool's) is read the same way.
+- **The weights.** A pane weighs its failures since it was last
+  cleared; a container the sum of the panes under it; a workspace the
+  sum of its panes, floating ones too.
+- **How they show.** The workspace's number on the bar in the weight's
+  colour with its count (`2✗3`), from the warning's colour at one
+  toward the danger's at four and more; the pane's title with its count
+  (`✗2`); and the lines of the pane and of every container above it
+  (all but the workspace's root, which the bar's number is) in their
+  weights' colours, the heavier outer ones over the inner, so the lines
+  join from the workspace's edge down to the pane that failed.
+- **Going there, clearing.** `]e` goes to the next pane with errors
+  (switching workspace), `[e` to the one before; `Shift+c` clears the
+  focused pane's (`:errors next`, `:errors previous`, `:errors clear`).
+- **Watching for a line.** `:/ ERROR` watches every pane's output from
+  now on (a regular expression, smart case, as `/` searches; `;` and
+  all): a line that matches in a pane weighs on the tree as a failure
+  does, in the info colour, `◆` and its count on the workspace's number
+  (`3◆2`) and the pane's title, its lines and its containers' coloured
+  where no failure is. Looking at the pane (focusing it) sees its
+  matches; `]m` and `[m` go to the next and previous pane with unseen
+  ones; `Shift+c` clears them with the errors. One watch at a time, a
+  new one replacing it; `:/` alone (`:watch off`) stops it
+  (`:watch PATTERN` is the same as `:/ PATTERN`).
+- **For programs and agents.** `pane.failed` is published as a failure
+  is seen (`{pane, code, from: "shell" | "exit", errors, workspace}`),
+  and a pane's events stream gets `{"event": "failed", ...}`;
+  `pane.errors` lists the panes with errors or unseen matches,
+  `pane.clear_errors` clears one or all (`imux call pane.errors`).
+
+## Use: panes, keys and commands ranked
+
+imux keeps how much each pane, key chord and command is used, as
+frecency: a score that grows with use and halves every four hours
+without it (a pane used a lot last week ranks below one used a lot this
+hour, as zoxide ranks folders). A pane counts a visit when the focus
+stays on it at least half a second (a point, and a point a minute it
+stays) and a little for each key typed into it (counted, never what was
+typed); a chord a point each press, a command each run. It is kept with
+the session (detach, restore) and published every ten seconds as
+`usage.panes` for imux-store to keep; `imux call usage.read` answers it.
+
+What it does:
+
+- **Navigation.** `$mod+Ctrl+l` goes to the pane next more used on this
+  workspace, `$mod+Ctrl+h` next less used (round from the end);
+  `$mod+Ctrl+k` and `$mod+Ctrl+j` walk the session's ranking, switching
+  workspace (`:rank more|less [session]`). Steps that follow each other
+  walk the same ranking, so a visit on the way does not reorder it.
+- **Search.** The pane search (`/`) lists the most used first with
+  nothing typed, and puts the more used first of equal matches; so does
+  the finder's Panes.
+- **Colours.** An unfocused pane's title is brighter the more it is
+  used, of its workspace's panes.
+- **Drawing.** A little used pane (under a quarter of its workspace's
+  most used) out of focus draws at most ten times a second while output
+  pours into it, unless a signal weighs on it.
+- **Tab.** `focus predicted`, where the model has learned nothing from
+  here, goes to the workspace's most used other pane.
+
+In a debug build (or `IMUX_PROFILE=1`, `:instrument on`) every command
+run (`ctm.command`), a pane's action (`ctm.act`) and imux's host
+commands (`imux.host`) are timed spans with the rest
+([performance](performance.md)): `perf.hot` names the slow ones.
+
+## The operator: what you do, learned
+
+imux learns how you work, to show you where time goes, to tip you to a
+key for what you do the slow way, and to predict your next action. It
+counts every action you take and how you took it: a key, the mouse, the
+menu, the command line (the line as you typed it) or a finder. What you
+type into a program, a terminal in INPUT, is never seen. Commands a
+script, a host or an extension runs are not yours and do not count. It
+is on by default; `operator off` in the config stops it, nothing
+learned or published.
+
+From your actions:
+
+- **The next action, two ways.** A Markov chain over your actions (its
+  transition probability matrix, counted as one follows another) and a
+  hidden Markov model: six hidden states you move through, never named,
+  each with a probability of every action, fitted with Baum-Welch to
+  your last 400 actions whenever you pause a second after 25 new ones
+  (never on a key). Its guess is the forward filter's belief of where
+  you are, carried a step through the transition matrix and emitted.
+  Before an action is learned, each guess is judged against it, so their
+  accuracy shows.
+- **Slow paths.** An action done by the menu, the mouse or the command
+  line that has a key. After three, a tip names the key on the command
+  line (`tip: s is split v (done by menu 3×)`), once for each action and
+  at most one every five minutes; `hints off` silences tips.
+- **Slips.** A key bound to nothing, an Esc within two seconds of an
+  action, an undo, a mode entered and left without acting in it.
+- **Waits.** From the focus landing on a pane to your first action
+  there, and from a pane failing to the focus reaching it (medians);
+  the time spent in each mode.
+- **The mouse.** Clicks, right clicks, wheel turns and drags by what
+  they land on (a pane, a tab, a workspace, the menu), and how far it
+  travels between clicks.
+
+`:stats` shows it all as charts under the model's levels: the next
+action by the hidden Markov model and by the chain, each with its
+record, and where time goes. It is kept with the session. Every ten
+seconds the actions since are published as `operator.events` (each
+one's kind, what, how, mode and milliseconds) for imux-store to keep,
+and `imux call operator.read` answers the whole report, the model's
+transition matrix and belief included, for agents.
 
 ## The bar, the command line and the menu
 
@@ -380,3 +522,10 @@ A config in i3's grammar is read from `$XDG_CONFIG_HOME/imux/config`
 more than the 2000 lines a terminal keeps by default). imux does not write
 one: without it, the defaults apply. A session reads it again when it
 changes, or on `:reload`.
+
+A `bindsym` can bind a sequence of keys, as Neovim maps them: the keys
+are the words before the first that begins a command (`bindsym
+bracketright e errors next` is `]` then `e`). A key that begins a
+sequence and has its own binding too (`]`, focus next) waits
+`timeoutlen` (400 ms) for the rest, and runs its own when another key
+or none comes.

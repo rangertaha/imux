@@ -50,10 +50,16 @@ const SWITCH: &str = "switch";
 const NEW_SESSION: &str = "new-session";
 const POPUP: &str = "popup";
 const FIND: &str = "find";
+/// The built-in that hooks shells to say how each command ended
+/// (`service shell-integration off`).
+const HOOKS: &str = "shell-integration";
 const PANES: &str = "panes";
 const BRING: &str = "bring";
 const VIEW: &str = "view";
 const HIDE: &str = "hide";
+/// `instrument [on|off]`: the architecture's spans recorded and
+/// published (`perf.spans`), or not.
+const INSTRUMENT: &str = "instrument";
 const REVEAL: &str = "reveal";
 /// i3's `exec` in a binding: the line run in a pane of its own.
 const EXEC: &str = "exec";
@@ -327,6 +333,7 @@ impl Parts {
             EXEC,
             VIEW,
             HIDE,
+            INSTRUMENT,
         ]
     }
 }
@@ -385,12 +392,12 @@ impl Msg {
     /// Its phase's name, for [`crate::metrics::Phases`].
     const fn phase(&self) -> &'static str {
         match self {
-            Self::Attach { .. } => "msg.attach",
-            Self::Event { .. } => "msg.input",
-            Self::Data => "msg.data",
-            Self::Control { .. } => "msg.control",
-            Self::Says { .. } => "msg.says",
-            _ => "msg.other",
+            Self::Attach { .. } => "imux.msg.attach",
+            Self::Event { .. } => "imux.msg.input",
+            Self::Data => "imux.msg.data",
+            Self::Control { .. } => "imux.msg.control",
+            Self::Says { .. } => "imux.msg.says",
+            _ => "imux.msg.other",
         }
     }
 
@@ -1016,7 +1023,34 @@ impl Session {
 
     /// Runs one of imux's own commands, typed by client `by` (none: every
     /// client is meant).
+    /// `instrument [on|off]`: the architecture's spans recorded and
+    /// published, or not; alone, the other way from how it is.
+    fn instrument(&mut self, line: &str) {
+        let on = match line.split_whitespace().nth(1) {
+            Some("on") => true,
+            Some("off") => false,
+            None => !ctm::trace::on(),
+            Some(other) => {
+                self.manager
+                    .say(format!("instrument is on or off, not {other}"));
+                return;
+            }
+        };
+        ctm::trace::set_on(on);
+        self.manager.say(if on {
+            "instrumentation on: its spans published as perf.spans"
+        } else {
+            "instrumentation off"
+        });
+    }
+
     fn host(&mut self, by: Option<u64>, line: &str) {
+        let _span = ctm::trace::span_with("imux.host", || line.to_owned());
+        self.host_line(by, line);
+    }
+
+    /// Runs host command `line`, from client `by`.
+    fn host_line(&mut self, by: Option<u64>, line: &str) {
         // What only an admin's call does (`session.rename`, `.reload`),
         // a service below it does not do by a command line either.
         if let Some(role) = self.caller
@@ -1029,6 +1063,7 @@ impl Session {
             return;
         }
         match line.trim() {
+            line if line.split_whitespace().next() == Some(INSTRUMENT) => self.instrument(line),
             DETACH => {
                 let ids: Vec<u64> = match by {
                     Some(id) => vec![id],
@@ -1086,6 +1121,12 @@ impl Session {
                         .map(|()| format!("the session is {} now", self.name)),
                     SWITCH => self.switch(by, rest),
                     REVEAL => self.reveal(rest).map(|()| String::new()),
+                    FIND if self.switched_off("finder") => Ok(String::new()),
+                    FIND if rest == PANES => {
+                        let finder = crate::find::PaneFinder::new(self.pane_findings());
+                        self.manager.choose(Box::new(finder));
+                        Ok(String::new())
+                    }
                     PANES if self.switched_off("panes") => Ok(String::new()),
                     PANES => {
                         let list = crate::status::Panes::new(self.rows(), rest == BRING);
@@ -1159,11 +1200,60 @@ impl Session {
             .ok_or_else(|| "exec: the pane did not open".to_owned())
     }
 
+    /// The panes as the pane search lists them, in the tree's order:
+    /// each one's program, folder and screen.
+    fn pane_findings(&self) -> Vec<crate::find::PaneEntry> {
+        let tree = self.manager.tree();
+        self.manager
+            .all_panes()
+            .into_iter()
+            .map(|id| {
+                let report = self.manager.pane_report(id);
+                let said = |key: &str| {
+                    report
+                        .as_ref()
+                        .and_then(|report| report.get(key))
+                        .and_then(serde_json::Value::as_str)
+                        .map(str::to_owned)
+                };
+                let dir = self
+                    .manager
+                    .pane_cwd(id)
+                    .map(|dir| dir.display().to_string())
+                    .or_else(|| said("cwd"))
+                    .map(|dir| home_short(&dir))
+                    .unwrap_or_default();
+                let title = self.manager.pane_title(id).unwrap_or_default();
+                crate::find::PaneEntry {
+                    pane: id.get(),
+                    program: said("running")
+                        .or_else(|| said("program"))
+                        .unwrap_or_else(|| title.clone()),
+                    title,
+                    workspace: tree.workspace_of(id).unwrap_or(0),
+                    dir,
+                    used: self.manager.pane_usage(id),
+                    screen: self
+                        .manager
+                        .pane_text(id, 0)
+                        .map(|text| text.lines().map(str::to_owned).collect())
+                        .unwrap_or_default(),
+                }
+            })
+            .collect()
+    }
+
     /// What the finder searches: the panes, each terminal's output, and
     /// the shell's history.
     fn findings(&self) -> Vec<crate::find::Entry> {
         use crate::find::{Entry, Found};
-        let panes = self.manager.all_panes();
+        // The most used first: the order of equal matches.
+        let mut panes = self.manager.all_panes();
+        panes.sort_by(|a, b| {
+            self.manager
+                .pane_usage(*b)
+                .total_cmp(&self.manager.pane_usage(*a))
+        });
         let mut entries: Vec<Entry> = panes
             .iter()
             .map(|&id| {
@@ -1344,6 +1434,10 @@ impl Session {
         }
         self.manager.set_config(config);
         self.off = reloaded.off;
+        // Shells opened from now on: hooked, or left as they are.
+        self.shell
+            .plain_shells
+            .store(self.off.iter().any(|off| off == HOOKS), Ordering::Relaxed);
         self.extensions(reloaded.extensions);
         Ok(())
     }
@@ -1652,11 +1746,64 @@ impl Session {
         }
     }
 
+    /// `pane.errors` and `pane.clear_errors`: the panes' weights, read
+    /// or cleared.
+    fn control_errors(&mut self, control: &Control) -> Result<serde_json::Value, String> {
+        use serde_json::json;
+        match *control {
+            Control::Errors { pane } => {
+                let ids = match pane {
+                    Some(n) => vec![self.pane(Some(n))?],
+                    None => self.manager.all_panes(),
+                };
+                let panes: Vec<serde_json::Value> = ids
+                    .into_iter()
+                    .map(|id| {
+                        let (errors, matches) =
+                            (self.manager.pane_errors(id), self.manager.pane_matches(id));
+                        (id, errors, matches)
+                    })
+                    .filter(|(_, errors, matches)| pane.is_some() || errors + matches > 0)
+                    .map(|(id, errors, matches)| {
+                        json!({
+                            "pane": id.get(),
+                            "errors": errors,
+                            "matches": matches,
+                            "workspace": self.manager.tree().workspace_of(id),
+                        })
+                    })
+                    .collect();
+                let total: u64 = panes
+                    .iter()
+                    .filter_map(|pane| pane["errors"].as_u64())
+                    .sum();
+                Ok(json!({ "panes": panes, "total": total }))
+            }
+            Control::ClearErrors { pane } => {
+                let ids = match pane {
+                    Some(n) => vec![self.pane(Some(n))?],
+                    None => self.manager.all_panes(),
+                };
+                let cleared: u64 = ids
+                    .into_iter()
+                    .map(|id| self.manager.clear_pane_errors(id))
+                    .sum();
+                Ok(json!({ "cleared": cleared }))
+            }
+            _ => Ok(json!({})),
+        }
+    }
+
     /// The control requests about the session rather than a pane: its
     /// kernel, its config, its name.
     fn control_session(&mut self, control: Control) -> Result<serde_json::Value, String> {
         use serde_json::json;
         match control {
+            control @ (Control::Errors { .. } | Control::ClearErrors { .. }) => {
+                self.control_errors(&control)
+            }
+            Control::Usage => Ok(self.manager.usage_report()),
+            Control::Operator => Ok(self.manager.operator_report()),
             Control::Pane { pane, line } => {
                 let id = self.pane(pane)?;
                 self.in_pane(id, &line)?;
@@ -2188,6 +2335,16 @@ impl Session {
                             .publish("pane.key", serde_json::json!({ "pane": pane, "key": key }));
                     }
                 }
+                TermEvent::Failed {
+                    id,
+                    program,
+                    code,
+                    from,
+                } => {
+                    if self.kernel.heard("pane.failed") {
+                        self.failed(id, &program, code, &from);
+                    }
+                }
                 TermEvent::Exited { id, program, code } => {
                     script::emit("pane-exit", &program);
                     if self.kernel.heard("pane.exited") {
@@ -2229,14 +2386,38 @@ impl Session {
         }
     }
 
-    /// Publishes that terminal `id`'s program `program` ended with exit
-    /// code `code`, naming its pane.
-    fn exited(&mut self, id: u64, program: &str, code: Option<u32>) {
-        let pane = self.manager.all_panes().into_iter().find(|pane| {
+    /// The pane terminal `id` is in.
+    fn pane_of_terminal(&self, id: u64) -> Option<ctm::PaneId> {
+        self.manager.all_panes().into_iter().find(|pane| {
             self.manager
                 .pane_report(*pane)
                 .is_some_and(|report| report["terminal"].as_u64() == Some(id))
-        });
+        })
+    }
+
+    /// Publishes that something terminal `id` runs failed with `code`
+    /// (`from` the hooked shell or the program's exit), naming its pane
+    /// and the weight it has now.
+    fn failed(&mut self, id: u64, program: &str, code: u32, from: &str) {
+        let pane = self.pane_of_terminal(id);
+        self.kernel.publish(
+            "pane.failed",
+            serde_json::json!({
+                "pane": pane.map(ctm::PaneId::get),
+                "terminal": id,
+                "program": program,
+                "code": code,
+                "from": from,
+                "errors": pane.map(|pane| self.manager.pane_errors(pane)),
+                "workspace": pane.and_then(|pane| self.manager.tree().workspace_of(pane)),
+            }),
+        );
+    }
+
+    /// Publishes that terminal `id`'s program `program` ended with exit
+    /// code `code`, naming its pane.
+    fn exited(&mut self, id: u64, program: &str, code: Option<u32>) {
+        let pane = self.pane_of_terminal(id);
         let title = pane.and_then(|pane| self.manager.pane_title(pane));
         self.kernel.publish(
             "pane.exited",
@@ -2310,6 +2491,26 @@ impl Session {
         if self.metrics.due() {
             let sample = self.sample(true);
             self.kernel.publish("metrics.sample", sample);
+            // How each pane, key and command is used, for the store.
+            if self.kernel.heard("usage.panes") {
+                let usage = self.manager.usage_report();
+                self.kernel.publish("usage.panes", usage);
+            }
+            // The person's actions since the last, for the store: never
+            // what is typed into a program.
+            if self.kernel.heard("operator.events") {
+                let events = self.manager.take_operator_events();
+                if !events.is_empty() {
+                    let report = self.manager.operator_report();
+                    self.kernel.publish(
+                        "operator.events",
+                        serde_json::json!({ "events": events, "next": report["next"], "accuracy": report["accuracy"] }),
+                    );
+                }
+            }
+        }
+        if let Some(spans) = self.metrics.spans_due(&self.name) {
+            self.kernel.publish("perf.spans", spans);
         }
     }
 
@@ -2318,33 +2519,33 @@ impl Session {
     /// timed, and where the time went put on the bar each second.
     /// Whether the screen changed.
     fn turn_end(&mut self, shell: &Shell, profiled_at: &mut Instant) -> bool {
-        let began = self.metrics.phases.start();
+        let phase = self.metrics.phases.start("imux.scripts");
         self.scripts(shell);
-        self.metrics.phases.add("scripts", began);
+        self.metrics.phases.add(phase);
         self.sample_due();
-        let began = self.metrics.phases.start();
+        let phase = self.metrics.phases.start("imux.kernel");
         self.kernel_turn();
-        self.metrics.phases.add("kernel", began);
+        self.metrics.phases.add(phase);
         // A program's end is told before its pane is seen to end: what
         // came since is heard now, while its pane is still there.
-        let began = self.metrics.phases.start();
+        let phase = self.metrics.phases.start("imux.scripts");
         self.scripts(shell);
-        self.metrics.phases.add("scripts", began);
-        let began = self.metrics.phases.start();
+        self.metrics.phases.add(phase);
+        let phase = self.metrics.phases.start("imux.tick");
         let mut dirty = self.tick();
-        self.metrics.phases.add("tick", began);
+        self.metrics.phases.add(phase);
         // Two phases: the panes ended now, then what their programs told
         // before they were seen to end (a terminal queues its exit before
         // it says it ended), heard while they are still there, then those
         // panes closed. A program ending between a drain and a reap
         // closed its pane first, its exit told with no pane to name.
-        let began = self.metrics.phases.start();
+        let phase = self.metrics.phases.start("imux.reap");
         let ended = self.manager.ended_panes();
         if !ended.is_empty() {
             self.scripts(shell);
         }
         let reaped = self.manager.reap_these(ended);
-        self.metrics.phases.add("reap", began);
+        self.metrics.phases.add(phase);
         if reaped {
             dirty = true;
             if self.manager.all_panes().is_empty() {
@@ -2412,12 +2613,12 @@ impl Session {
                 .filter(|(_, client)| client.shown() == view)
             {
                 let caps = client.caps;
-                let began = phases.start();
+                let phase = phases.start("imux.draw.render");
                 let drawn = client.terminal.draw(|frame| {
                     manager.view(frame);
                     caps.fit(frame.buffer_mut());
                 });
-                phases.add("draw.render", began);
+                phases.add(phase);
                 if drawn.is_err() {
                     behind.push(*id);
                     continue;
@@ -2790,6 +2991,18 @@ fn restoring(options: &Options, named: bool) -> Option<ctm::State> {
     }
 }
 
+/// `dir` with the home folder as `~`.
+fn home_short(dir: &str) -> String {
+    let Some(home) = crate::paths::home() else {
+        return dir.to_owned();
+    };
+    match std::path::Path::new(dir).strip_prefix(&home) {
+        Ok(rest) if rest.as_os_str().is_empty() => "~".to_owned(),
+        Ok(rest) => format!("~/{}", rest.display()),
+        Err(_) => dir.to_owned(),
+    }
+}
+
 /// Restores `session` from its saved `state`: the panes, and every view
 /// by name.
 fn restore(session: &mut Session, state: ctm::State) {
@@ -2826,6 +3039,10 @@ fn start(options: Options, waker: Waker) -> io::Result<(Session, Arc<Shell>)> {
         ],
         options.scrollback,
     ));
+    shell.plain_shells.store(
+        options.off.iter().any(|off| off == HOOKS),
+        Ordering::Relaxed,
+    );
     let named = !options.first.command.is_empty();
     let restoring = restoring(&options, named);
     // The scripts run before ctm is made: their config lines are its.
@@ -2977,11 +3194,11 @@ pub(crate) fn run(options: Options, listener: Listener) -> io::Result<()> {
         }
         if saved_at.elapsed() >= SAVE {
             saved_at = Instant::now();
-            let began = session.metrics.phases.start();
+            let phase = session.metrics.phases.start("imux.save");
             session.persist();
             session.watch();
             session.sweep();
-            session.metrics.phases.add("save", began);
+            session.metrics.phases.add(phase);
         }
         dirty |= session.clock_turn(&mut next_minute);
         // At most a frame a FRAME: output pouring in is drawn as it stands
@@ -2992,9 +3209,9 @@ pub(crate) fn run(options: Options, listener: Listener) -> io::Result<()> {
         if wants && due.is_zero() {
             dirty = false;
             drawn_at = Some(Instant::now());
-            let began = session.metrics.phases.start();
+            let phase = session.metrics.phases.start("imux.draw");
             session.draw();
-            session.metrics.phases.add("draw", began);
+            session.metrics.phases.add(phase);
         }
         let wait = if wants && !due.is_zero() {
             due
@@ -3011,7 +3228,9 @@ pub(crate) fn run(options: Options, listener: Listener) -> io::Result<()> {
                 break;
             }
         };
-        // Everything waiting is taken before the next frame.
+        // Everything waiting is taken before the next frame: a turn of
+        // the architecture's graph, the wait before it left out.
+        let turn = ctm::trace::span("imux.turn");
         let started = Instant::now();
         for msg in first.into_iter().chain(std::iter::from_fn(|| {
             (started.elapsed() < FRAME)
@@ -3023,15 +3242,16 @@ pub(crate) fn run(options: Options, listener: Listener) -> io::Result<()> {
                 data_waiting.store(false, Ordering::Release);
             }
             dirty |= msg.changes_the_screen();
-            let (phase, began) = (msg.phase(), session.metrics.phases.start());
+            let phase = session.metrics.phases.start(msg.phase());
             session.handle(msg);
-            session.metrics.phases.add(phase, began);
+            session.metrics.phases.add(phase);
         }
         // Output whose wake did not fit in a full queue.
         if data_waiting.swap(false, Ordering::AcqRel) {
             dirty = true;
         }
         dirty |= session.turn_end(&shell, &mut profiled_at);
+        drop(turn);
     }
     session.finish();
     // Renamed, its socket moved: that is the one to take away.

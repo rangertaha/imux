@@ -15,9 +15,9 @@ pub(super) fn percent(p: f64) -> String {
 impl<A: App> Manager<A> {
     /// The pane most likely to follow from the focused node, with its
     /// probability: the highest transition probability to another pane.
-    /// With nothing learned from here yet, the next pane of the
-    /// workspace in tree order, else any other pane; none when there is
-    /// no other pane.
+    /// With nothing learned from here yet, the workspace's most used
+    /// other pane (frecency), else its next in tree order, else any
+    /// other pane; none when there is no other pane.
     #[must_use]
     pub fn predicted_pane(&self) -> Option<(PaneId, Option<f64>)> {
         let focused = self.tree.focused()?;
@@ -34,6 +34,9 @@ impl<A: App> Manager<A> {
         if let Some((state, p)) = learned {
             let pane = others.iter().find(|pane| format!("p{pane}") == state)?;
             return Some((*pane, Some(p)));
+        }
+        if let Some(used) = self.most_used_other() {
+            return Some((used, None));
         }
         let here: Vec<PaneId> = self
             .tree
@@ -163,6 +166,9 @@ impl<A: App> Manager<A> {
         {
             let level = format!("component · {}", self.pane_name(pane));
             levels.push(own.stats(&level, own.at.as_deref()));
+        }
+        if self.operating() {
+            levels.extend(model.operator.stats());
         }
         levels
     }

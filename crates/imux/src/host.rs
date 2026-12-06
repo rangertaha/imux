@@ -164,6 +164,10 @@ pub(crate) fn control_of(method: &str, params: &Value) -> Result<Control, String
             command: words("command")?,
             cwd: text("cwd")?,
         },
+        "pane.errors" => Control::Errors { pane: pane()? },
+        "usage.read" => Control::Usage,
+        "operator.read" => Control::Operator,
+        "pane.clear_errors" => Control::ClearErrors { pane: pane()? },
         "pane.focus" => Control::Focus {
             pane: needs_pane()?,
         },

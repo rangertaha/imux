@@ -52,6 +52,8 @@ type Took = (String, std::time::Duration, Vec<(String, u64)>);
 pub(crate) struct Kept {
     key: KeptKey,
     cells: Vec<ratatui::buffer::Cell>,
+    /// When they were drawn.
+    drawn_at: std::time::Instant,
 }
 
 impl Kept {
@@ -63,7 +65,11 @@ impl Kept {
             .flat_map(Rect::columns)
             .map(|at| buf.cell(at).cloned().unwrap_or_default())
             .collect();
-        Self { key, cells }
+        Self {
+            key,
+            cells,
+            drawn_at: std::time::Instant::now(),
+        }
     }
 
     /// Puts the cells back where they were taken from.
@@ -77,14 +83,20 @@ impl Kept {
     }
 }
 
+/// The least time between two drawings of a little used pane out of
+/// focus (`paced`): ten a second, where output pours in.
+const PACED: std::time::Duration = std::time::Duration::from_millis(100);
+
 /// Draws a pane's component in `key.area`, or puts back its cells as it
 /// last drew them, while nothing they were drawn at changed: its own
 /// [`crate::Component::drawn_key`] (none: drawn every frame, as is one
-/// animating), the area, the focus, the name, the mode, the theme.
-/// Whether they were kept.
+/// animating), the area, the focus, the name, the mode, the theme. A
+/// `paced` pane (little used, out of focus) whose content alone changed
+/// keeps its cells for [`PACED`] after it last drew: it draws again
+/// after, its component still stale. Whether they were kept.
 fn draw_or_keep<A: App>(
     instance: &mut dyn crate::component::Component<A>,
-    at: KeptKey,
+    (at, paced): (KeptKey, bool),
     view: &PaneView<'_>,
     (kept, pane): (&mut std::collections::HashMap<PaneId, Kept>, PaneId),
     buf: &mut Buffer,
@@ -95,9 +107,23 @@ fn draw_or_keep<A: App>(
     } else {
         instance.drawn_key()
     };
-    let key = drawn.map(|drawn| KeptKey { drawn, ..at });
+    let key = drawn.map(|drawn| KeptKey {
+        drawn,
+        ..at.clone()
+    });
     if let (Some(key), Some(was)) = (&key, kept.get(&pane))
         && was.key == *key
+    {
+        was.restore(buf);
+        return true;
+    }
+    if let Some(was) = kept.get(&pane)
+        && paced
+        && was.drawn_at.elapsed() < PACED
+        && (KeptKey {
+            drawn: was.key.drawn,
+            ..at
+        }) == was.key
     {
         was.restore(buf);
         return true;
@@ -134,20 +160,29 @@ impl<A: App> Manager<A> {
     /// Draws the whole screen into `area` of `buf`; gives where the text
     /// cursor is, when a line of text is being typed.
     pub fn render(&mut self, area: Rect, buf: &mut Buffer) -> Option<Position> {
+        let _span = crate::trace::span("ctm.render");
         let theme = *self.theme();
         let screen = Screen::of(area, self.config().bar);
         buf.set_style(area, theme.plain());
+        // What the focused pane matched of the watch is seen.
+        self.see_matches();
         self.hits = crate::manager::Hits::default();
         // A tab with nothing to show gives way before anything is placed.
         self.settle_tabs();
-        self.draw_tiling(screen.tiling, &theme, buf);
+        {
+            let _span = crate::trace::span("ctm.tiling");
+            self.draw_tiling(screen.tiling, &theme, buf);
+        }
         // The command line is the focused pane's status line when it has
         // one: `:` types over it, a message shows on it, Esc gives it back.
         let screen = Screen {
             line: self.focus_bar.unwrap_or(screen.line),
             ..screen
         };
-        for (area, target) in bar::draw(self, screen.bar, &theme, buf) {
+        let bar_span = crate::trace::span("ctm.bar");
+        let drawn = bar::draw(self, screen.bar, &theme, buf);
+        drop(bar_span);
+        for (area, target) in drawn {
             self.hits.put(area, target);
         }
         self.draw_line(screen.line, &theme, buf);
@@ -178,9 +213,42 @@ impl<A: App> Manager<A> {
                 .and_then(|id| self.panes.get(&id))
                 .and_then(|pane| pane.instance.cursor());
         };
-        let cursor = overlay.draw(self, &screen, &theme, buf);
+        let cursor = {
+            let _span = crate::trace::span_with("ctm.overlay", || overlay.chip().to_owned());
+            self.shot = overlay
+                .preview_pane()
+                .and_then(|number| self.pane_shot(number, screen.tiling));
+            overlay.draw(self, &screen, &theme, buf)
+        };
         self.overlay = Some(overlay);
         cursor
+    }
+
+    /// Pane `number` drawn by its component into a buffer of its own, as
+    /// an overlay's preview shows it: at the size it was last drawn at
+    /// (else `room`'s), never sizing it (a terminal's program is not
+    /// resized), unfocused, without numbers. Its kept cells are let go,
+    /// so it draws again where it shows next.
+    fn pane_shot(&mut self, number: u32, room: Rect) -> Option<Buffer> {
+        let id = self.all_panes().into_iter().find(|id| id.get() == number)?;
+        let size = self.kept.remove(&id).map_or(room, |kept| kept.key.area);
+        let area = Rect::new(0, 0, size.width.max(1), size.height.max(1));
+        let name = self.pane_name(id);
+        let pane = self.panes.get_mut(&id)?;
+        let view = PaneView {
+            id,
+            name: &name,
+            focused: false,
+            model: &pane.model,
+            stats: &[],
+            metrics: &self.metrics,
+            sizes: false,
+            numbers: false,
+        };
+        let mut shot = Buffer::empty(area);
+        let _span = crate::trace::span_with("ctm.shot", || name.clone());
+        pane.instance.render(area, &mut shot, &view);
+        Some(shot)
     }
 
     fn draw_tiling(&mut self, area: Rect, theme: &Theme, buf: &mut Buffer) {
@@ -212,15 +280,27 @@ impl<A: App> Manager<A> {
         };
         let focused = self.tree().focused();
         let themed = theme_key(theme);
+        // The little used panes, drawn at most ten times a second while
+        // out of focus, unless a signal weighs on them.
+        let paced: std::collections::BTreeSet<PaneId> = placement
+            .panes
+            .iter()
+            .map(|placed| placed.pane)
+            .filter(|id| {
+                self.pane_heat(*id) < crate::manager::LITTLE
+                    && self.pane_errors(*id) == 0
+                    && self.pane_matches(*id) == 0
+            })
+            .collect();
         let mut took = Vec::new();
-        let mut outlined = self.shows.outline == crate::chrome::frame::Outline::All;
+        let mut outlined = false;
         self.focus_bar = None;
         for placed in &placement.panes {
             // The tiled panes drawn: the selected node's outline over
             // their faint lines, under the floating panes.
             if placed.floating && !outlined {
                 outlined = true;
-                self.draw_outline(&placement, area, theme, buf);
+                self.draw_lines(&placement, area, theme, buf);
             }
             let name = self.pane_name(placed.pane);
             let is_focused = focused == Some(placed.pane);
@@ -257,9 +337,13 @@ impl<A: App> Manager<A> {
             } else {
                 inner
             };
+            let _span =
+                crate::trace::span_with("ctm.pane", || format!("{name} ({})", pane.component));
             let at = KeptKey::at(body, is_focused, &name, &pane.mode, themed);
             let kept = (&mut self.kept, placed.pane);
-            self.kept_draws += u64::from(draw_or_keep(&mut *pane.instance, at, &view, kept, buf));
+            let paced = (at, !is_focused && paced.contains(&placed.pane));
+            self.kept_draws +=
+                u64::from(draw_or_keep(&mut *pane.instance, paced, &view, kept, buf));
             if recording {
                 took.push((name, rendering.elapsed(), pane.instance.metrics()));
             }
@@ -269,9 +353,7 @@ impl<A: App> Manager<A> {
             }
         }
         if !outlined {
-            self.draw_outline(&placement, area, theme, buf);
-        } else if self.shows.outline == crate::chrome::frame::Outline::All {
-            self.draw_labels_alone(&placement, theme, buf);
+            self.draw_lines(&placement, area, theme, buf);
         }
         // A pane not drawn this frame keeps nothing.
         self.kept
@@ -296,6 +378,89 @@ impl<A: App> Manager<A> {
         self.metrics.time("frame.tiling", began.elapsed(), now);
     }
 
+    /// What is drawn over the tiled panes' lines, under the floating
+    /// ones: the selected node's outline (or, with every pane's lines
+    /// drawn, the containers' labels alone), then the weights.
+    fn draw_lines(
+        &self,
+        placement: &crate::layout::Placement,
+        tiling: Rect,
+        theme: &Theme,
+        buf: &mut Buffer,
+    ) {
+        if self.shows.outline == crate::chrome::frame::Outline::All {
+            self.draw_labels_alone(placement, theme, buf);
+        } else {
+            self.draw_outline(placement, tiling, theme, buf);
+        }
+        self.draw_weights(placement, tiling, theme, buf);
+    }
+
+    /// The tree's weights on its lines: each tiled pane weighed, and
+    /// each container above it but the workspace's root (the bar's
+    /// number is that), outlined in its weight's colour, the inner first
+    /// so the heavier outer lines win where they meet: lines joined from
+    /// the workspace's edge down to the pane. Matches of the watch in the
+    /// info colour first, failures over them. The focused pane's own
+    /// outline is left as the focus draws it.
+    fn draw_weights(
+        &self,
+        placement: &crate::layout::Placement,
+        tiling: Rect,
+        theme: &Theme,
+        buf: &mut Buffer,
+    ) {
+        use crate::manager::Signal;
+        let tree = self.tree();
+        let focused: std::collections::BTreeSet<(u16, u16)> = tree
+            .focused()
+            .and_then(|focused| {
+                placement
+                    .panes
+                    .iter()
+                    .find(|placed| placed.pane == focused && !placed.floating)
+            })
+            .map(|placed| outline_path(placed.area, tiling))
+            .unwrap_or_default();
+        for signal in [Signal::Matches, Signal::Errors] {
+            let mut weighed: Vec<(usize, u64, Rect)> = Vec::new();
+            let mut containers = std::collections::BTreeSet::new();
+            for placed in placement.panes.iter().filter(|placed| !placed.floating) {
+                let weight = self.pane_weight(placed.pane, signal);
+                if weight == 0 {
+                    continue;
+                }
+                let Some(leaf) = tree.leaf(placed.pane) else {
+                    continue;
+                };
+                let mut ancestors = tree.ancestors(leaf);
+                ancestors.pop();
+                weighed.push((ancestors.len() + 1, weight, placed.area));
+                containers.extend(
+                    ancestors
+                        .into_iter()
+                        .map(|node| (tree.ancestors(node).len(), node)),
+                );
+            }
+            for (depth, node) in containers {
+                if let Some(area) = tiled_area(placement, &tree.panes_under(node)) {
+                    weighed.push((depth, self.node_weight(node, signal), area));
+                }
+            }
+            // The deepest first; the outer, heavier, over them.
+            weighed.sort_by_key(|(depth, ..)| std::cmp::Reverse(*depth));
+            for (_, weight, area) in weighed {
+                let style = Theme::coloured(signal_colour(theme, signal, weight))
+                    .add_modifier(Modifier::BOLD);
+                for (x, y) in outline_path(area, tiling) {
+                    if !focused.contains(&(x, y)) {
+                        recolour(buf, x, y, style);
+                    }
+                }
+            }
+        }
+    }
+
     /// Draws a pane's border and title; gives its inside.
     fn draw_frame(&self, placed: &Placed, focused: bool, theme: &Theme, buf: &mut Buffer) -> Rect {
         if placed.floating {
@@ -303,8 +468,16 @@ impl<A: App> Manager<A> {
         }
         // A floating pane stands out over the tiling: in the accent, focused
         // or not.
+        let errors = self.pane_errors(placed.pane);
         let colour = match (placed.scoped, focused || placed.floating) {
             (true, _) => theme.scope,
+            // A floating pane's lines are its own: weighed, when it is.
+            (false, true) if placed.floating && !focused && errors > 0 => {
+                theme.weighed(errors, crate::manager::FULL)
+            }
+            (false, true) if placed.floating && !focused && self.pane_matches(placed.pane) > 0 => {
+                theme.info
+            }
             (false, true) => theme.focused,
             (false, false) => theme.unfocused,
         };
@@ -367,10 +540,32 @@ impl<A: App> Manager<A> {
                 Some((badge, _)) => format!("{title}{badge} "),
                 None => title,
             };
-            let style = if focused {
+            // Its errors not cleared and matches not seen, the heavier
+            // signal's colour.
+            let matches = self.pane_matches(placed.pane);
+            let title = match (errors, matches) {
+                (0, 0) => title,
+                (errors, 0) => format!("{title}✗{errors} "),
+                (0, matches) => format!("{title}◆{matches} "),
+                (errors, matches) => format!("{title}✗{errors} ◆{matches} "),
+            };
+            let signal = if errors > 0 {
+                Some((crate::manager::Signal::Errors, errors))
+            } else {
+                (matches > 0).then_some((crate::manager::Signal::Matches, matches))
+            };
+            let style = if let Some((signal, weight)) = signal.filter(|_| !focused) {
+                Theme::coloured(signal_colour(theme, signal, weight)).add_modifier(Modifier::BOLD)
+            } else if focused {
                 Theme::coloured(colour).add_modifier(Modifier::BOLD)
             } else {
-                theme.dim()
+                // Brighter the more it is used, of its workspace's panes.
+                match self.pane_heat(placed.pane) {
+                    heat if heat > 0.0 => {
+                        Theme::coloured(Theme::between(theme.unfocused, theme.text, heat))
+                    }
+                    _ => theme.dim(),
+                }
             };
             block = block.title(Span::styled(title, style));
         }
@@ -963,6 +1158,19 @@ fn outline_path(area: Rect, tiling: Rect) -> std::collections::BTreeSet<(u16, u1
         }
     }
     path
+}
+
+/// The colour of `weight` of `signal`: failures from the warning's
+/// colour toward the danger's, matches of the watch in the info colour.
+pub(crate) fn signal_colour(
+    theme: &Theme,
+    signal: crate::manager::Signal,
+    weight: u64,
+) -> ratatui::style::Color {
+    match signal {
+        crate::manager::Signal::Errors => theme.weighed(weight, crate::manager::FULL),
+        crate::manager::Signal::Matches => theme.info,
+    }
 }
 
 /// A line's cell recoloured, its shape kept (a mode's double or rounded

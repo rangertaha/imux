@@ -198,6 +198,11 @@ impl Pattern {
     pub(crate) fn text(&self) -> &str {
         &self.text
     }
+
+    /// Whether `line` holds a match.
+    pub(crate) fn finds(&self, line: &str) -> bool {
+        self.regex.is_match(line)
+    }
 }
 
 /// Reads the lines of `parser`'s screen and scrollback, leaving its view

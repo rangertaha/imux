@@ -216,6 +216,17 @@ fn mode_items<A: App>(manager: &Manager<A>, name: &str) -> Vec<Item> {
             keyed[at].1.push(key);
         }
     }
+    // Its sequences (`]e`), each key as the screen shows it.
+    for (keys, command) in manager.config().sequences.get(name).into_iter().flatten() {
+        let key: String = keys
+            .iter()
+            .map(|chord| manager.show_chord(*chord))
+            .collect();
+        match keyed.iter_mut().find(|(was, ..)| was == command) {
+            Some((_, live, _)) => live.push(key),
+            None => keyed.push((command.clone(), vec![key], Vec::new())),
+        }
+    }
     let items: Vec<(Command, Item)> = keyed
         .into_iter()
         .map(|(command, live, given)| {
@@ -286,7 +297,11 @@ fn capitalised(text: &str) -> String {
 fn task(command: &Command) -> &'static str {
     match command {
         Command::Chain(commands) => commands.first().map_or("Tools", task),
-        Command::Focus(_) | Command::Tab(_) => "Focus",
+        Command::Focus(_)
+        | Command::Tab(_)
+        | Command::Errors(crate::command::ErrorsArg::Next | crate::command::ErrorsArg::Previous) => {
+            "Focus"
+        }
         Command::Move(_) | Command::MoveToWorkspace(_) => "Move",
         Command::Workspace(_)
         | Command::RenameWorkspace(_)
@@ -307,6 +322,7 @@ fn task(command: &Command) -> &'static str {
         | Command::Label(_)
         | Command::Lock
         | Command::StatusBar
+        | Command::Errors(_)
         | Command::Pane(_)
         | Command::PaneCommandLine(_)
         | Command::Yank

@@ -35,7 +35,8 @@ use crate::keys::{Chord, Key, ModKey};
 pub const DEFAULT_MODE: &str = "default";
 
 /// INPUT (`i`): every key but `$mod`'s goes to the focused pane, its
-/// program's typing; `$mod+Escape` goes back to COMMAND, and any other
+/// program's typing; `$mod+i` goes back to COMMAND (`$mod+Escape` too,
+/// where the terminal sends it as itself), and any other
 /// `$mod` key is COMMAND's key (`$mod+j` is `j`).
 pub const INPUT_MODE: &str = "input";
 
@@ -297,6 +298,11 @@ pub struct Config {
     /// Each mode's keys, in the order the config gives them: the order
     /// help and a mode's hint list them in.
     pub modes: BTreeMap<String, Vec<(Chord, Command)>>,
+    /// Each mode's key sequences (`bindsym bracketright e errors next`:
+    /// `]` then `e`), as Neovim's mappings: the first key waits
+    /// `timeoutlen` for the rest, and runs its own binding when another
+    /// key or none comes.
+    pub sequences: BTreeMap<String, Vec<(Vec<Chord>, Command)>>,
     /// What modes' blocks say of them besides their keys
     /// (`mode "launch" --timeout 3s --colour #e0a030 {`).
     pub mode_options: BTreeMap<String, ModeOptions>,
@@ -321,6 +327,12 @@ pub struct Config {
     /// Whether the command line greets someone new at start with the
     /// keys to begin with, until a first `$mod` key (`hints off`).
     pub hints: bool,
+    /// Whether the person's own actions are learned from (`operator
+    /// off` stops it): keys, the mouse, the menu and the command line,
+    /// never what is typed into a program. Kept with the session and
+    /// published (`operator.events`), for `stats`, tips and the next
+    /// action's prediction.
+    pub operator: bool,
     /// What a pane's status line shows, left and right (`statusline mode
     /// git path | program position`).
     pub statusline: StatusLine,
@@ -612,6 +624,7 @@ impl Config {
         Self {
             modkey: ModKey::Alt,
             modes: BTreeMap::from([(DEFAULT_MODE.to_owned(), Vec::new())]),
+            sequences: BTreeMap::new(),
             mode_options: BTreeMap::new(),
             leader: BTreeMap::new(),
             workspaces: BTreeMap::new(),
@@ -622,6 +635,7 @@ impl Config {
             timeoutlen: 400,
             timer: TimerConfig::default(),
             hints: true,
+            operator: true,
             statusline: StatusLine::default(),
             statusbars: Bars::Focused,
             numbers: false,
@@ -771,6 +785,10 @@ impl Config {
                 self.hints = *on == "on";
                 Ok(Block::Top)
             }
+            (Block::Top, ["operator", on @ ("on" | "off")]) => {
+                self.operator = *on == "on";
+                Ok(Block::Top)
+            }
             (Block::Top, ["statusline", segments @ ..]) => {
                 self.statusline = StatusLine::parse(segments)?;
                 Ok(Block::Top)
@@ -839,7 +857,22 @@ impl Config {
     }
 
     fn bind(&mut self, mode: &str, chord: &str, command: &[&str]) -> Result<(), String> {
+        let chord_word = chord;
         let chord: Chord = chord.parse().map_err(|err| format!("{err}"))?;
+        // A sequence: the keys before the first word that begins a
+        // command (`bindsym bracketright e errors next`).
+        if command.join(" ").parse::<Command>().is_err()
+            && let Some(split) = (1..command.len()).find(|at| {
+                command[..*at]
+                    .iter()
+                    .all(|word| word.parse::<Chord>().is_ok())
+                    && command[*at..].join(" ").parse::<Command>().is_ok()
+            })
+        {
+            let mut words = vec![chord_word];
+            words.extend_from_slice(&command[..split]);
+            return self.bind_sequence(mode, &words, &command[split..]);
+        }
         if !chord.can_arrive() {
             return Err(format!(
                 "no terminal sends {chord}: write the character it makes, or Shift with the digit"
@@ -855,6 +888,56 @@ impl Config {
             (None, false) => keys.push((chord, command)),
         }
         Ok(())
+    }
+
+    /// Binds the keys `words` in turn to `command` in mode `mode`.
+    fn bind_sequence(
+        &mut self,
+        mode: &str,
+        words: &[&str],
+        command: &[&str],
+    ) -> Result<(), String> {
+        let keys = words
+            .iter()
+            .map(|word| {
+                let chord: Chord = word.parse().map_err(|err| format!("{err}"))?;
+                if chord.can_arrive() {
+                    Ok(chord)
+                } else {
+                    Err(format!(
+                        "no terminal sends {chord}: write the character it makes, or Shift with the digit"
+                    ))
+                }
+            })
+            .collect::<Result<Vec<_>, String>>()?;
+        let command: Command = command.join(" ").parse().map_err(|err| format!("{err}"))?;
+        let bound = self.sequences.entry(mode.to_owned()).or_default();
+        let at = bound.iter().position(|(was, _)| *was == keys);
+        match (at, command == Command::Nop) {
+            (Some(at), true) => drop(bound.remove(at)),
+            (Some(at), false) => bound[at].1 = command,
+            (None, true) => {}
+            (None, false) => bound.push((keys, command)),
+        }
+        Ok(())
+    }
+
+    /// The sequences of mode `mode` that go on from `keys` (bound to
+    /// more keys than these, starting with them), and the one bound to
+    /// `keys` exactly, if one is.
+    #[must_use]
+    pub fn sequence(&self, mode: &str, keys: &[Chord]) -> (bool, Option<&Command>) {
+        let Some(bound) = self.sequences.get(mode) else {
+            return (false, None);
+        };
+        let longer = bound
+            .iter()
+            .any(|(seq, _)| seq.len() > keys.len() && seq.starts_with(keys));
+        let exact = bound
+            .iter()
+            .find(|(seq, _)| seq == keys)
+            .map(|(_, command)| command);
+        (longer, exact)
     }
 
     /// Reads `leader <keys…> <command>` or `leader <keys…> +<name>`: the
@@ -1129,6 +1212,7 @@ mod tests {
             (DEFAULT_MODE, "space", "leader"),
             (DEFAULT_MODE, "question", "help"),
             (DEFAULT_MODE, "$mod+g", "map"),
+            (INPUT_MODE, "$mod+i", "mode default"),
             (INPUT_MODE, "$mod+Escape", "mode default"),
             // VISUAL: vim's motions on the tree, and the register.
             (VISUAL_MODE, "h", "focus parent"),
@@ -1181,6 +1265,35 @@ mod tests {
             config.leader.get(&Key::Space),
             Some(&Leader::Run(Command::Picker(PickerTab::Launch)))
         );
+    }
+
+    #[test]
+    fn a_bindsym_of_keys_before_its_command_is_a_sequence() {
+        let config = Config::parse("bindsym g x kill\nbindsym g g focus parent\n")
+            .unwrap_or_else(|err| panic!("{err:?}"));
+        let g: Chord = "g".parse().unwrap_or_else(|err| panic!("{err:?}"));
+        let x: Chord = "x".parse().unwrap_or_else(|err| panic!("{err:?}"));
+        assert_eq!(config.sequence(DEFAULT_MODE, &[g]), (true, None));
+        assert_eq!(
+            config.sequence(DEFAULT_MODE, &[g, x]),
+            (false, Some(&Command::Kill))
+        );
+        // The built-in ]e, beside ]'s own focus next.
+        let built: Chord = "bracketright"
+            .parse()
+            .unwrap_or_else(|err| panic!("{err:?}"));
+        let e: Chord = "e".parse().unwrap_or_else(|err| panic!("{err:?}"));
+        let config = Config::default();
+        assert!(config.binding(DEFAULT_MODE, &built).is_some());
+        assert_eq!(
+            config
+                .sequence(DEFAULT_MODE, &[built, e])
+                .1
+                .map(ToString::to_string),
+            Some("errors next".to_owned())
+        );
+        // A mistyped command is still the mistake it was.
+        assert!(Config::parse("bindsym x layut cards\n").is_err());
     }
 
     #[test]

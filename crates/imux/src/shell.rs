@@ -41,6 +41,18 @@ pub(crate) enum TermEvent {
         /// Its exit code, when known.
         code: Option<u32>,
     },
+    /// Something pane `id` runs failed: a command its shell said ended
+    /// non-zero, or its program by its exit.
+    Failed {
+        /// The pane, as its terminal numbers it.
+        id: u64,
+        /// What it runs.
+        program: String,
+        /// The exit status.
+        code: u32,
+        /// Who told: `shell` or `exit`.
+        from: String,
+    },
 }
 
 /// The longest unended line kept for the next read to finish.
@@ -55,6 +67,9 @@ pub(crate) struct Shell {
     pub(crate) env: RwLock<Vec<(String, String)>>,
     /// The lines of scrollback each terminal keeps.
     pub(crate) scrollback: usize,
+    /// Shells left as they are, not hooked to say how each command
+    /// ended (`shell-integration off`).
+    pub(crate) plain_shells: std::sync::atomic::AtomicBool,
     /// Substrings a line of output is watched for.
     pub(crate) patterns: RwLock<Vec<String>>,
     /// What happened, for the loop to take.

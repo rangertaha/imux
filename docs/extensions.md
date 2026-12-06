@@ -111,6 +111,11 @@ The tasks' panes open beside each other as stacked cards named by their
 tasks; a task that fails skips what needs it, and the run exits 1. Each
 task's state is published on the kernel as `dag.task` (`running`, `done`,
 `failed`, `skipped`), and each task sees `IMUX_DAG_TASK`.
+A task's pane that fails weighs on the tree as any failure does (its
+program's exit code, imux being its parent): the cards' container and
+the workspace take the weight's colour, and `]e` goes to it while its
+pane is kept (`keep = true`). `pane.failed` and `pane.errors` give the
+same to another orchestrator or an agent.
 `examples/dag/` has plans to try (`demo.toml`, `pipes.toml`,
 `approve.toml`).
 
@@ -420,8 +425,11 @@ log, a month of it: `--event-days 30`), each `imux-dag` run as a graph (its task
 edges, each task's state and exit code), and an archive of what panes
 wrote, searchable: every plan task's and agent's pane, any pane asked for
 (`store.watch`), within a size cap (`--archive-mb 200`), the oldest
-dropped first; and the session's metrics samples, a week of them
-(`--metrics-days 7`).
+dropped first; the session's metrics samples, a week of them
+(`--metrics-days 7`); and as events, how panes, keys and commands are
+used (`usage.panes`), panes failing (`pane.failed`) and the person's own
+actions (`operator.events`: keys, the mouse, the menu, the command line,
+never what is typed into a program; see [the operator](usage.md#the-operator-what-you-do-learned)).
 
 ```toml
 # ~/.config/imux/extensions/store.toml

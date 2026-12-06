@@ -30,12 +30,18 @@
 
 mod layouts;
 mod messages;
+mod operator;
 mod predict;
 mod register;
 mod run;
+mod usage;
 mod view;
+mod weights;
 
+pub(crate) use usage::LITTLE;
 pub use view::View;
+pub(crate) use weights::FULL;
+pub use weights::Signal;
 
 use std::collections::{BTreeMap, HashMap};
 
@@ -239,6 +245,18 @@ pub(crate) struct Pane<A: App = NoApp> {
     pub(crate) own_keys: Vec<(Chord, Command)>,
     /// Its own commands, defined while it runs (`define`).
     pub(crate) own_commands: Vec<(String, Command)>,
+    /// Its component's failures when it was last cleared (`errors
+    /// clear`): its weight is those since.
+    pub(crate) cleared: u64,
+    /// Its component's matches of the watch when they were last seen
+    /// (the pane focused) or cleared: its matches' weight is those since.
+    pub(crate) seen_matches: u64,
+    /// The failures last noted, and when they last rose while the
+    /// person had not come to the pane.
+    pub(crate) failures_seen: u64,
+    pub(crate) failed_at: Option<std::time::Instant>,
+    /// How much it has been used: visits, time focused, keys typed.
+    pub(crate) usage: ctm_core::usage::Usage,
     /// Its keymaps, made whole the first time asked and kept: a
     /// component's keys are fixed once it is made, and the config with
     /// the manager.
@@ -269,6 +287,11 @@ impl<A: App> Pane<A> {
             numbers: None,
             own_keys: Vec::new(),
             own_commands: Vec::new(),
+            cleared: 0,
+            seen_matches: 0,
+            failures_seen: 0,
+            failed_at: None,
+            usage: ctm_core::usage::Usage::default(),
             made: std::cell::OnceCell::new(),
         }
     }
@@ -439,6 +462,22 @@ pub struct Manager<A: App = NoApp> {
     pub(crate) kept: HashMap<PaneId, crate::render::Kept>,
     /// How many times a pane kept its cells rather than drawing.
     pub(crate) kept_draws: u64,
+    /// The keys of a sequence of the mode's read so far (`]` of `]e`),
+    /// and when the last came: past `timeoutlen`, the first runs its own
+    /// binding.
+    sequence: Option<(Vec<Chord>, std::time::Instant)>,
+    /// The pattern every pane's output is watched for (`:/ ERROR`).
+    pub(crate) watch: Option<String>,
+    /// The pane that has the focus and since when: its visit is counted
+    /// when the focus leaves it.
+    focus_since: Option<(PaneId, std::time::Instant)>,
+    /// The ranking `rank more|less` walks, and when it last stepped: kept
+    /// while the steps follow each other, so a visit on the way does not
+    /// reorder it.
+    walk: Option<(bool, Vec<PaneId>, std::time::Instant)>,
+    /// The pane an overlay previews (the chooser's row on), drawn this
+    /// frame as it draws itself: what the overlay shows of it.
+    pub(crate) shot: Option<ratatui::buffer::Buffer>,
     /// The keys read so far in the focused pane: a sequence's start, a
     /// count, an operator waiting for its motion.
     reader: Reader,
@@ -467,6 +506,16 @@ pub struct Manager<A: App = NoApp> {
     /// the tour's step, or nothing.
     pub(crate) guide: crate::tour::Guide,
     pending_since: Option<std::time::Instant>,
+    /// When INPUT last ended on its own (the focus moved to another
+    /// pane): a `$mod` key back into it just after was pressed to leave
+    /// it, as the person saw it, and is taken as that. A key without
+    /// `$mod` forgets it.
+    input_ended: Option<std::time::Instant>,
+    /// How the event being taken came, when it is the person's: the
+    /// commands it runs are their actions.
+    pub(crate) via: Option<ctm_core::operator::Via>,
+    /// A tip to show once the event is done.
+    tip: Option<String>,
     /// When the mode that is on last took a key (or was entered): one
     /// with a `--timeout` ends that long after.
     pub(crate) mode_since: std::time::Instant,
@@ -537,6 +586,11 @@ impl<A: App> Manager<A> {
             hits: Hits::default(),
             kept: HashMap::new(),
             kept_draws: 0,
+            shot: None,
+            sequence: None,
+            watch: None,
+            focus_since: None,
+            walk: None,
             reader: Reader::default(),
             last_focused: None,
             items: true,
@@ -547,6 +601,9 @@ impl<A: App> Manager<A> {
             register: None,
             guide: crate::tour::Guide::Greeting,
             mode_since: std::time::Instant::now(),
+            input_ended: None,
+            via: None,
+            tip: None,
             histories: BTreeMap::new(),
             beside: BTreeMap::new(),
             panel_since: None,
@@ -810,6 +867,7 @@ impl<A: App> Manager<A> {
     #[must_use]
     pub fn stale(&self) -> bool {
         self.pending_since.is_some()
+            || self.sequence.is_some()
             || self.overlay.as_ref().is_some_and(|overlay| overlay.stale())
             || self.panes.values().any(|pane| pane.instance.stale())
     }
@@ -932,10 +990,86 @@ impl<A: App> Manager<A> {
         self.effects.push(Effect::Host(text.to_owned()));
     }
 
-    /// The keys pending in the focused pane, as typed: `5d`, `g`.
+    /// The keys pending, as typed: a sequence of the mode's (`]`), else
+    /// the focused pane's (`5d`, `g`).
     #[must_use]
     pub fn pending_keys(&self) -> String {
-        self.reader.pending_text()
+        match &self.sequence {
+            Some((keys, _)) => keys.iter().map(Chord::to_string).collect(),
+            None => self.reader.pending_text(),
+        }
+    }
+
+    /// Reads `chord` as part of a key sequence of the mode's (`bindsym
+    /// bracketright e errors next`), as Neovim reads mappings: a key
+    /// that begins one waits for the rest; the whole runs its command;
+    /// another key instead runs the first key's own binding (`]`'s
+    /// `focus next`), then goes on as it would have. Whether the key
+    /// was taken.
+    fn sequence_key(&mut self, chord: Chord) -> bool {
+        // Plain keys are the pane's while it takes text, reads a sequence
+        // of its own, or is in INPUT.
+        if self.sequence.is_none()
+            && !chord.modifier
+            && (self.mode == INPUT_MODE || self.gives_way(chord) || !self.reader.is_idle())
+        {
+            return false;
+        }
+        let had = self
+            .sequence
+            .take()
+            .map(|(keys, _)| keys)
+            .unwrap_or_default();
+        let mut keys = had.clone();
+        keys.push(chord);
+        let (longer, exact) = self.config.sequence(&self.mode, &keys);
+        if longer {
+            self.sequence = Some((keys, std::time::Instant::now()));
+            return true;
+        }
+        if let Some(command) = exact.cloned() {
+            self.reader.reset();
+            self.path = None;
+            self.run(&command);
+            return true;
+        }
+        // Waited for nothing: the first key's own binding, then this key
+        // as it comes.
+        if let Some(first) = had.first() {
+            self.run_first_of(*first);
+        }
+        false
+    }
+
+    /// The first key of a sequence that went no further: its own binding
+    /// in the mode, if it has one.
+    fn run_first_of(&mut self, first: Chord) {
+        if let Some(command) = self.config.mode_binding(&self.mode, &first).cloned() {
+            self.path = None;
+            self.run(&command);
+            self.model.pressed(&first.to_string());
+        }
+    }
+
+    /// A sequence's first key waited past `timeoutlen` with no more: its
+    /// own binding runs. Whether one did.
+    fn sequence_timed_out(&mut self) -> bool {
+        let waited = self.sequence.as_ref().is_some_and(|(_, since)| {
+            since.elapsed() >= std::time::Duration::from_millis(self.config.timeoutlen)
+        });
+        if !waited {
+            return false;
+        }
+        if let Some(first) = self
+            .sequence
+            .take()
+            .and_then(|(keys, _)| keys.first().copied())
+        {
+            self.run_first_of(first);
+            self.settle_mode(true);
+            self.after();
+        }
+        true
     }
 
     /// The focused pane's which-key panel, once keys have been pending
@@ -1158,10 +1292,26 @@ impl<A: App> Manager<A> {
     /// Takes an event, and gives what the host is to do.
     pub fn update(&mut self, event: Event) -> Vec<Effect<A>> {
         match event {
-            Event::Key(key) => self.key(key),
-            Event::Mouse(mouse) => self.mouse(mouse),
-            Event::Paste(text) => self.paste(&text),
+            Event::Key(key) => {
+                let _span = crate::trace::span_with("ctm.key", || format!("{:?}", key.code));
+                self.via = Some(self.via_of(false));
+                if key.code == ratatui::crossterm::event::KeyCode::Esc {
+                    self.operator_escaped();
+                }
+                self.key(key);
+            }
+            Event::Mouse(mouse) => {
+                let _span = crate::trace::span("ctm.mouse");
+                self.via = Some(self.via_of(true));
+                self.operator_mouse(mouse);
+                self.mouse(mouse);
+            }
+            Event::Paste(text) => {
+                let _span = crate::trace::span("ctm.paste");
+                self.paste(&text);
+            }
         }
+        self.operator_after();
         if self.overlay.is_some() {
             self.guide.greeted();
         }
@@ -1731,6 +1881,13 @@ impl<A: App> Manager<A> {
                 return;
             }
         }
+        // A key sequence of the mode's (`]e`): waited on, or run.
+        if self.sequence_key(chord) {
+            self.model.pressed(&chord.to_string());
+            self.settle_mode(true);
+            self.after();
+            return;
+        }
         // The focused pane's own keys (`bind`, its kind's `pane` block):
         // a `$mod` key from any mode, a plain one in COMMAND, as COMMAND's.
         if let Some(command) = self.pane_key(chord) {
@@ -1757,6 +1914,7 @@ impl<A: App> Manager<A> {
         // moves the focus; so does any key but in INPUT, which ends with
         // the focus leaving its pane.
         let own = self.mode != INPUT_MODE || self.config.binding(&self.mode, &chord).is_some();
+        self.input_ended = self.input_ended.filter(|_| chord.modifier);
         let handled = if self.mode == DEFAULT_MODE {
             self.key_in_default(chord)
         } else {
@@ -1822,6 +1980,10 @@ impl<A: App> Manager<A> {
     /// by now (a timer done) does it. The effects to carry out, and
     /// whether anything changed.
     pub fn tick(&mut self) -> (bool, Vec<Effect<A>>) {
+        self.operator_idle();
+        if self.sequence_timed_out() {
+            return (true, std::mem::take(&mut self.effects));
+        }
         let Some(mut overlay) = self.overlay.take() else {
             return (false, Vec::new());
         };
@@ -1847,6 +2009,7 @@ impl<A: App> Manager<A> {
         if !carry && self.mode == INPUT_MODE {
             DEFAULT_MODE.clone_into(&mut self.mode);
             self.mode_since = std::time::Instant::now();
+            self.input_ended = Some(std::time::Instant::now());
         }
     }
 
@@ -2067,6 +2230,7 @@ impl<A: App> Manager<A> {
             }
             // Something happened: the key did nothing here. `?` has the keys.
             None => {
+                self.operator_missed(&chord.to_string());
                 self.message = Some(format!(
                     "{} is no key in {} · ? shows them",
                     self.show_chord(chord),
@@ -2094,6 +2258,8 @@ impl<A: App> Manager<A> {
         let Some(pane) = self.panes.get_mut(&id) else {
             return;
         };
+        // Typing is using it: counted, never what was typed.
+        pane.usage.typed(ctm_core::usage::now_ms());
         let mut ctx = PaneCtx {
             id,
             name: &name,
@@ -2348,6 +2514,7 @@ impl<A: App> Manager<A> {
         let Some(mode) = keymaps.mode(&pane.mode) else {
             // A pane that takes no keys.
             if untyped {
+                self.operator_missed(&chord.to_string());
                 self.message = Some(format!(
                     "{chord}: no key in COMMAND · i types into the pane"
                 ));
@@ -2364,6 +2531,7 @@ impl<A: App> Manager<A> {
         let act = match step {
             Step::Pending | Step::Cancelled => return true,
             Step::Unbound(keys) => {
+                self.operator_missed(&keys);
                 self.message = Some(if untyped {
                     format!("{keys}: no key in COMMAND · i types into the pane")
                 } else {
@@ -2391,7 +2559,9 @@ impl<A: App> Manager<A> {
             self.toggle_bar();
             return true;
         }
+        let span = crate::trace::span_with("ctm.act", || format!("{} ({name})", act.action));
         let outcome = pane.instance.act(&act, &mut ctx);
+        drop(span);
         if keymaps.mode(&pane.mode).is_none() {
             // A mode the component does not have: back to what it was.
             pane.mode.clone_from(&before);
@@ -3139,6 +3309,7 @@ impl<A: App> Manager<A> {
         self.tree.tidy();
         self.settle_focus();
         self.settle_mode(false);
+        self.count_visit();
         self.note_jump();
         if let Some(said) = self.lint_said.take() {
             self.message = Some(said);
@@ -3207,6 +3378,7 @@ impl<A: App> Manager<A> {
                         state: pane.instance.save(),
                         model: pane.model.clone(),
                         bar: pane.bar,
+                        usage: pane.usage,
                     };
                     (*id, stored)
                 })
@@ -3269,6 +3441,7 @@ impl<A: App> Manager<A> {
                 instance,
             );
             pane.bar = stored.bar;
+            pane.usage = stored.usage;
             panes.insert(*id, pane);
         }
         Ok(panes)
@@ -3308,7 +3481,12 @@ impl<A: App> Manager<A> {
                 saved, self.theme,
             )));
         }
-        self.components.create(name, saved)
+        let mut made = self.components.create(name, saved)?;
+        // The watch on every pane, new ones too (`:/ ERROR`).
+        if let Some(watch) = &self.watch {
+            made.watch(Some(watch));
+        }
+        Some(made)
     }
 }
 

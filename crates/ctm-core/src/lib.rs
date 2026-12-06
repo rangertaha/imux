@@ -48,11 +48,15 @@
 pub mod command;
 pub mod config;
 pub mod floating;
+pub mod hmm;
 pub mod keymap;
 pub mod keys;
 pub mod model;
 pub mod moves;
 pub mod note;
+pub mod operator;
 pub mod ops;
 pub mod scope;
+pub mod trace;
 pub mod tree;
+pub mod usage;

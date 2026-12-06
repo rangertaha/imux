@@ -1,0 +1,227 @@
+//! The tree weighed by signals: a pane weighs the failures of what it
+//! runs since it was last cleared ([`crate::Component::failures`]) and
+//! its lines matching the watch since it was last seen
+//! ([`crate::Component::matches`], `:/ ERROR`); a container the sum of
+//! the panes under it, a workspace the sum of its panes, floating ones
+//! too. The weights colour the containers' lines and the workspaces'
+//! numbers (failures from the warning's colour to the danger's, matches
+//! in the info colour), so a signal is seen from anywhere and followed
+//! down to its pane (`]e`, `]m`); `Shift+c` there clears it, and a
+//! pane's matches are seen once it is focused.
+
+use super::Manager;
+use crate::app::App;
+use crate::command::ErrorsArg;
+use crate::tree::{NodeId, PaneId};
+
+/// The weight at which a line is wholly the danger's colour.
+pub(crate) const FULL: u64 = 4;
+
+/// What weighs on the tree.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Signal {
+    /// Failures: a command that exited non-zero.
+    Errors,
+    /// Lines matching the watch, not yet seen.
+    Matches,
+}
+
+impl<A: App> Manager<A> {
+    /// Pane `id`'s weight of `signal`.
+    #[must_use]
+    pub fn pane_weight(&self, id: PaneId, signal: Signal) -> u64 {
+        match signal {
+            Signal::Errors => self.pane_errors(id),
+            Signal::Matches => self.pane_matches(id),
+        }
+    }
+
+    /// Node `id`'s weight of `signal`: the sum of its panes'.
+    #[must_use]
+    pub fn node_weight(&self, id: NodeId, signal: Signal) -> u64 {
+        self.tree
+            .panes_under(id)
+            .into_iter()
+            .map(|pane| self.pane_weight(pane, signal))
+            .sum()
+    }
+
+    /// Workspace `n`'s weight of `signal`: the sum of its panes',
+    /// floating too.
+    #[must_use]
+    pub fn workspace_weight(&self, n: u16, signal: Signal) -> u64 {
+        self.panes
+            .keys()
+            .filter(|id| self.tree.workspace_of(**id) == Some(n))
+            .map(|id| self.pane_weight(*id, signal))
+            .sum()
+    }
+
+    /// Pane `id`'s matches of the watch since it was last seen.
+    #[must_use]
+    pub fn pane_matches(&self, id: PaneId) -> u64 {
+        self.panes.get(&id).map_or(0, |pane| {
+            pane.instance.matches().saturating_sub(pane.seen_matches)
+        })
+    }
+
+    /// The focused pane's matches seen: looked at, they weigh no more.
+    pub(crate) fn see_matches(&mut self) {
+        self.note_failures();
+        if let Some(pane) = self.tree.focused().and_then(|id| self.panes.get_mut(&id)) {
+            pane.seen_matches = pane.instance.matches();
+        }
+    }
+
+    /// `watch <pattern>` / `watch off`: every pane's output watched for
+    /// `pattern` from now on, or for nothing.
+    pub(crate) fn set_watch(&mut self, pattern: Option<String>) {
+        for pane in self.panes.values_mut() {
+            pane.instance.watch(pattern.as_deref());
+            pane.seen_matches = pane.instance.matches();
+        }
+        self.message = Some(match &pattern {
+            Some(pattern) => format!(
+                "watching every pane for /{pattern}/ · a match out of sight marks its workspace ◆ · ]m goes there · :/ alone stops"
+            ),
+            None => "nothing watched".to_owned(),
+        });
+        self.watch = pattern;
+    }
+
+    /// `matches next|previous`: to the next pane with matches not seen.
+    pub(crate) fn go_to_matches(&mut self, next: bool) {
+        let Some(id) = self.step_to(Signal::Matches, next) else {
+            self.message = Some(match &self.watch {
+                Some(pattern) => format!("no unseen match of /{pattern}/"),
+                None => "nothing watched: :/ PATTERN watches every pane".to_owned(),
+            });
+            return;
+        };
+        let matches = self.pane_matches(id);
+        self.focus_pane(id);
+        self.see_matches();
+        self.message = Some(format!(
+            "{}: {matches} line{} matching /{}/",
+            self.pane_caption(id),
+            if matches == 1 { "" } else { "s" },
+            self.watch.as_deref().unwrap_or_default()
+        ));
+    }
+
+    /// The pane `]` (`next`) or `[` goes to among those weighed by
+    /// `signal`, from the focused one.
+    fn step_to(&self, signal: Signal, next: bool) -> Option<PaneId> {
+        let panes = self.panes_weighed(signal);
+        let count = panes.len();
+        if count == 0 {
+            return None;
+        }
+        let at = self
+            .tree
+            .focused()
+            .and_then(|focused| panes.iter().position(|id| *id == focused));
+        let to = match (next, at) {
+            (true, Some(at)) => (at + 1) % count,
+            (false, Some(at)) => (at + count - 1) % count,
+            (false, None) => count - 1,
+            (true, None) => 0,
+        };
+        Some(panes[to])
+    }
+
+    /// The panes weighed by `signal` in this view, in the order `]e` and
+    /// `]m` visit them: by workspace, then as the tree has them.
+    #[must_use]
+    pub fn panes_weighed(&self, signal: Signal) -> Vec<PaneId> {
+        let mut panes: Vec<(u16, usize, PaneId)> = self
+            .all_panes()
+            .into_iter()
+            .enumerate()
+            .filter(|(_, id)| self.pane_weight(*id, signal) > 0)
+            // In this view's tree: one shown only elsewhere is not gone to.
+            .filter_map(|(at, id)| Some((self.tree.workspace_of(id)?, at, id)))
+            .collect();
+        panes.sort_unstable();
+        panes.into_iter().map(|(.., id)| id).collect()
+    }
+
+    /// Pane `id`'s weight: its failures since it was last cleared.
+    #[must_use]
+    pub fn pane_errors(&self, id: PaneId) -> u64 {
+        self.panes.get(&id).map_or(0, |pane| {
+            pane.instance.failures().saturating_sub(pane.cleared)
+        })
+    }
+
+    /// Node `id`'s weight of failures.
+    #[must_use]
+    pub fn node_errors(&self, id: NodeId) -> u64 {
+        self.node_weight(id, Signal::Errors)
+    }
+
+    /// Workspace `n`'s weight of failures.
+    #[must_use]
+    pub fn workspace_errors(&self, n: u16) -> u64 {
+        self.workspace_weight(n, Signal::Errors)
+    }
+
+    /// The panes with errors in this view, in the order `]e` visits them.
+    #[must_use]
+    pub fn panes_with_errors(&self) -> Vec<PaneId> {
+        self.panes_weighed(Signal::Errors)
+    }
+
+    /// Clears pane `id`'s errors, and its matches with them: its weight
+    /// off the tree. How many errors it had.
+    pub fn clear_pane_errors(&mut self, id: PaneId) -> u64 {
+        let had = self.pane_errors(id);
+        if let Some(pane) = self.panes.get_mut(&id) {
+            pane.cleared = pane.instance.failures();
+            pane.seen_matches = pane.instance.matches();
+        }
+        had
+    }
+
+    /// `errors next|previous|clear`.
+    pub(crate) fn errors(&mut self, arg: ErrorsArg) {
+        match arg {
+            ErrorsArg::Clear => {
+                let Some(id) = self.tree.focused() else {
+                    return;
+                };
+                let had = self.clear_pane_errors(id);
+                self.message = Some(if had == 0 {
+                    "no errors here".to_owned()
+                } else {
+                    let left = self.panes_with_errors().len();
+                    format!(
+                        "{had} error{} cleared{}",
+                        if had == 1 { "" } else { "s" },
+                        if left == 0 {
+                            String::new()
+                        } else {
+                            format!(
+                                " · {left} pane{} with errors (]e)",
+                                if left == 1 { "" } else { "s" }
+                            )
+                        }
+                    )
+                });
+            }
+            ErrorsArg::Next | ErrorsArg::Previous => {
+                let Some(id) = self.step_to(Signal::Errors, arg == ErrorsArg::Next) else {
+                    self.message = Some("no pane has errors".to_owned());
+                    return;
+                };
+                self.focus_pane(id);
+                self.message = Some(format!(
+                    "{}: {} error{} · Shift+c clears",
+                    self.pane_caption(id),
+                    self.pane_errors(id),
+                    if self.pane_errors(id) == 1 { "" } else { "s" }
+                ));
+            }
+        }
+    }
+}

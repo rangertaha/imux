@@ -494,6 +494,56 @@ impl Theme {
         Style::default().fg(self.muted).bg(self.bar)
     }
 
+    /// The colour of a weight (a pane's, a container's, a workspace's
+    /// failures not cleared): the warning's at 1, toward the danger's
+    /// as it grows, the danger's from `full` on. Colours that are not
+    /// RGB step from one to the other at half.
+    #[must_use]
+    pub fn weighed(&self, weight: u64, full: u64) -> Color {
+        let full = full.max(2);
+        let step = weight.clamp(1, full) - 1;
+        let steps = full - 1;
+        match (self.warning, self.danger) {
+            (Color::Rgb(r0, g0, b0), Color::Rgb(r1, g1, b1)) => {
+                let mix = |a: u8, b: u8| {
+                    let (a, b) = (i64::from(a), i64::from(b));
+                    let (step, steps) = (
+                        i64::try_from(step).unwrap_or(0),
+                        i64::try_from(steps).unwrap_or(1),
+                    );
+                    u8::try_from(a + (b - a) * step / steps).unwrap_or(0)
+                };
+                Color::Rgb(mix(r0, r1), mix(g0, g1), mix(b0, b1))
+            }
+            _ if step * 2 >= steps => self.danger,
+            _ => self.warning,
+        }
+    }
+
+    /// The colour `t` (0 to 1) of the way from `from` to `to`; colours
+    /// that are not RGB step at half.
+    #[must_use]
+    #[expect(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "a channel, clamped to 0..=255"
+    )]
+    pub fn between(from: Color, to: Color, t: f64) -> Color {
+        let t = t.clamp(0.0, 1.0);
+        match (from, to) {
+            (Color::Rgb(r0, g0, b0), Color::Rgb(r1, g1, b1)) => {
+                let mix = |a: u8, b: u8| {
+                    (f64::from(a) + (f64::from(b) - f64::from(a)) * t)
+                        .round()
+                        .clamp(0.0, 255.0) as u8
+                };
+                Color::Rgb(mix(r0, r1), mix(g0, g1), mix(b0, b1))
+            }
+            _ if t >= 0.5 => to,
+            _ => from,
+        }
+    }
+
     /// Something in `colour`.
     #[must_use]
     pub fn coloured(colour: Color) -> Style {

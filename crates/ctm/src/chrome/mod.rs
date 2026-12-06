@@ -95,6 +95,13 @@ pub(crate) trait Overlay<A: App> {
         false
     }
 
+    /// The pane it previews, by number, when it shows one (the chooser's
+    /// row on is a pane): ctm draws it just before the overlay draws,
+    /// for the overlay to show (the manager's `shot`).
+    fn preview_pane(&mut self) -> Option<u32> {
+        None
+    }
+
     /// Whether it is a which-key panel, which rises from the command line.
     fn rises(&self) -> bool {
         false

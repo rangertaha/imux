@@ -105,6 +105,34 @@ pub(crate) const METHODS: &[Method] = &[
         "opens a terminal floating over the tiling",
     ),
     method(
+        "pane.errors",
+        Viewer,
+        r#"{"pane"?}"#,
+        r#"{"panes": [{"pane", "errors", "matches", "workspace"}], "total"}"#,
+        "the panes whose programs failed since they were last cleared (a hooked shell's commands, a program's exit), and those with lines matching the watch (:/ PATTERN) not yet seen: one pane's, when given; total counts the errors",
+    ),
+    method(
+        "usage.read",
+        Viewer,
+        "{}",
+        r#"{"panes": [{"pane", "name", "workspace", "score", "visits", "focus_ms", "keys"}], "keys": [{"name", "score", "uses"}], "commands": [...]}"#,
+        "how each pane, key chord and command is used, as frecency (a score that halves every four hours unused), the most used first",
+    ),
+    method(
+        "operator.read",
+        Viewer,
+        "{}",
+        r#"{"on", "actions", "last", "next": {"hmm": [{"action", "p"}], "chain": [...]}, "accuracy": {"hmm", "chain"}, "hmm": {"states", "vocabulary", "transitions", "belief"}, "via", "slow", "misses", "slips", "mouse", "travel", "wait_ms", "mode_ms"}"#,
+        "what the person's own actions show (keys, the mouse, the menu, the command line; never what is typed into a program): the next action predicted by a hidden Markov model and by a Markov chain, how right each has been, actions done the slow way, keys bound to nothing, slips, the mouse by target, waits and time in each mode",
+    ),
+    method(
+        "pane.clear_errors",
+        Operator,
+        r#"{"pane"?}"#,
+        r#"{"cleared"}"#,
+        "clears a pane's errors (every pane's, when none is given): its weight off the tree, as Shift+c",
+    ),
+    method(
         "pane.focus",
         Operator,
         r#"{"pane"}"#,
@@ -234,6 +262,21 @@ pub(crate) const EVENTS: &[Event] = &[
         topic: "pane.exited",
         data: r#"{"pane", "terminal", "program", "code", "title"}"#,
         about: "a terminal's program ended, with its exit code",
+    },
+    Event {
+        topic: "usage.panes",
+        data: r#"{"panes", "keys", "commands"}"#,
+        about: "every ten seconds, while heard: what usage.read answers",
+    },
+    Event {
+        topic: "operator.events",
+        data: r#"{"events": [{"at_ms", "kind", "what", "how", "mode", "ms"}], "next", "accuracy"}"#,
+        about: "every ten seconds, while heard and something happened: the person's actions since (kind action, miss, slip, mouse or wait; never what is typed into a program), with the next action predicted; off with operator off",
+    },
+    Event {
+        topic: "pane.failed",
+        data: r#"{"pane", "terminal", "program", "code", "from", "errors", "workspace"}"#,
+        about: "something a pane runs failed: a command its hooked shell said ended non-zero (from shell), or the program it was opened on (from exit); errors is the pane's weight now",
     },
 ];
 

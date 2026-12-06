@@ -185,6 +185,18 @@ fn span_secs(text: &str) -> Option<u64> {
     number.is_empty().then_some(secs)
 }
 
+/// `errors …`: where the panes whose programs failed are.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ErrorsArg {
+    /// To the next pane with errors, after the focused one (`]e`).
+    Next,
+    /// To the one before (`[e`).
+    Previous,
+    /// The focused pane's errors cleared: its weight off the tree
+    /// (`Shift+c`).
+    Clear,
+}
+
 /// `timer …`.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum TimerArg {
@@ -300,6 +312,28 @@ pub enum Command {
     /// absolute on the cursor's row, relative on the others), the other
     /// way from how they show, or as said.
     Numbers(Option<bool>),
+    /// `errors next|previous|clear`: the panes whose programs failed
+    /// since they were last cleared, the tree weighed by them: to the
+    /// next or the one before (on whichever workspace), or the focused
+    /// pane's cleared.
+    Errors(ErrorsArg),
+    /// `watch <pattern>` (`:/ <pattern>` on the command line): every
+    /// pane's output watched for it from now on, a line matching on a
+    /// pane out of sight weighing the tree as a failure does, in its own
+    /// colour; `watch off` (`:/` alone): nothing watched.
+    Watch(Option<String>),
+    /// `matches next|previous`: to the next pane with matches of the
+    /// watch not yet seen, or the one before (`]m`, `[m`).
+    Matches(bool),
+    /// `rank more|less [session]`: to the pane used next more (or less)
+    /// than the focused one, by frecency: on this workspace, or in the
+    /// whole session (`$mod+Ctrl+l`, `h`; `k`, `j`).
+    Rank {
+        /// Toward the more used.
+        more: bool,
+        /// The session's ranking, not the workspace's.
+        session: bool,
+    },
     /// `bind <key> <command>`: a key of the focused pane's own, before
     /// COMMAND's (a `$mod` key from any mode), while it has the focus.
     PaneBind(crate::keys::Chord, Box<Command>),
@@ -374,13 +408,21 @@ impl FromStr for Command {
     type Err = CommandError;
 
     fn from_str(text: &str) -> Result<Self, Self::Err> {
+        // `/ ERROR` (`:/ ERROR`): every pane watched for it, as typed,
+        // `;` and all; `/` alone: nothing watched.
+        if let Some(pattern) = text.trim_start().strip_prefix('/') {
+            let pattern = pattern.trim();
+            return Ok(Command::Watch(
+                (!pattern.is_empty()).then(|| pattern.to_owned()),
+            ));
+        }
         let first = text.split_whitespace().next().unwrap_or_default();
         // A pane's own key or command: the rest is its command, `;` and all.
         if matches!(first, "bind" | "define" | "unbind") {
             return pane_own(text.trim()).ok_or_else(|| CommandError(text.trim().to_owned()));
         }
         // Text for a pane or a command line is its own, `;` and all.
-        let parts = if matches!(first, "pane" | "pane-cmdline" | "cmdline") {
+        let parts = if matches!(first, "pane" | "pane-cmdline" | "cmdline" | "watch") {
             vec![text.trim()]
         } else {
             chained(text)
@@ -609,6 +651,19 @@ fn parse(words: &[&str]) -> Option<Command> {
         ["tab", "next"] => Command::Tab(true),
         ["tab", "previous"] => Command::Tab(false),
         ["statusbar"] => Command::StatusBar,
+        ["watch", "off"] => Command::Watch(None),
+        ["watch", pattern @ ..] if !pattern.is_empty() => Command::Watch(Some(pattern.join(" "))),
+        ["rank", way @ ("more" | "less"), rest @ ..] if matches!(rest, [] | ["session"]) => {
+            Command::Rank {
+                more: *way == "more",
+                session: !rest.is_empty(),
+            }
+        }
+        ["matches", "next"] => Command::Matches(true),
+        ["matches", "previous" | "prev"] => Command::Matches(false),
+        ["errors", "next"] => Command::Errors(ErrorsArg::Next),
+        ["errors", "previous" | "prev"] => Command::Errors(ErrorsArg::Previous),
+        ["errors", "clear"] => Command::Errors(ErrorsArg::Clear),
         ["numbers"] => Command::Numbers(None),
         ["numbers", "on"] => Command::Numbers(Some(true)),
         ["numbers", "off"] => Command::Numbers(Some(false)),
@@ -760,6 +815,19 @@ impl fmt::Display for Command {
             Self::Tab(false) => f.write_str("tab previous"),
             Self::StatusBar => f.write_str("statusbar"),
             Self::Numbers(None) => f.write_str("numbers"),
+            Self::Errors(ErrorsArg::Next) => f.write_str("errors next"),
+            Self::Errors(ErrorsArg::Previous) => f.write_str("errors previous"),
+            Self::Errors(ErrorsArg::Clear) => f.write_str("errors clear"),
+            Self::Watch(None) => f.write_str("watch off"),
+            Self::Watch(Some(pattern)) => write!(f, "watch {pattern}"),
+            Self::Rank { more, session } => write!(
+                f,
+                "rank {}{}",
+                if *more { "more" } else { "less" },
+                if *session { " session" } else { "" }
+            ),
+            Self::Matches(true) => f.write_str("matches next"),
+            Self::Matches(false) => f.write_str("matches previous"),
             Self::PaneBind(chord, command) => write!(f, "bind {chord} {command}"),
             Self::PaneUnbind(chord) => write!(f, "unbind {chord}"),
             Self::PaneDefine(name, command) => write!(f, "define {name} {command}"),
@@ -816,7 +884,10 @@ impl Command {
             Self::Focus(FocusArg::Child) => "child",
             Self::Focus(FocusArg::ModeToggle) => "layer",
             Self::Focus(FocusArg::Predicted) => crate::model::PREDICT,
-            Self::Focus(_) => "focus",
+            Self::Focus(_)
+            | Self::Errors(ErrorsArg::Next | ErrorsArg::Previous)
+            | Self::Matches(_)
+            | Self::Rank { .. } => "focus",
             Self::Move(_) => "move",
             Self::Timer(_) => "timer",
             Self::MoveToWorkspace(_) => "send",
@@ -850,6 +921,8 @@ impl Command {
             | Self::Tab(_)
             | Self::StatusBar
             | Self::Numbers(_)
+            | Self::Errors(ErrorsArg::Clear)
+            | Self::Watch(_)
             | Self::PaneBind(..)
             | Self::PaneUnbind(_)
             | Self::PaneDefine(..)
@@ -1007,6 +1080,17 @@ mod tests {
         "tab next",
         "tab previous",
         "statusbar",
+        "errors next",
+        "errors previous",
+        "errors clear",
+        "watch off",
+        "watch ERROR",
+        "matches next",
+        "matches previous",
+        "rank more",
+        "rank less",
+        "rank more session",
+        "rank less session",
         "leader",
         "cmdline",
         "pane-cmdline",

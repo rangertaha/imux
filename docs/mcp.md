@@ -44,6 +44,16 @@ own:
 | `answer_agent`  | answers what it asks (`text`, Return after)                      |
 | `agent_result`, `stop_agent`, `remove_agent` | its outcome; stop it; remove it and its worktree |
 
+With `imux-store` running and `:instrument on`, an agent can read the
+architecture's instrumentation, to find what to make faster and to check
+that a change did ([performance](performance.md#instrumentation-the-architecture-as-a-graph)):
+
+| tool            | what it does                                                     |
+|-----------------|------------------------------------------------------------------|
+| `perf_graph`    | each node's calls and time (total, p50, p95, max µs) and each edge's, over `since` |
+| `perf_hot`      | the slowest spans, each with its node, detail and path           |
+| `perf_compare`  | each node's median now against a `window` ending `before` ago, the most changed first |
+
 ## Orchestrating a crew
 
 A lead agent hands out work a pane each and waits on one place for the

@@ -96,8 +96,10 @@ MODES
    taken from a shell; a key COMMAND leaves free goes to the pane's own
    keymap (a terminal's `gt`), never typed.
 2. **INPUT is the program's.** `i` hands every key but `$mod`'s to the
-   pane, Esc included (Neovim needs it). `$mod+Esc` goes back to COMMAND,
-   and so does moving the focus. Pasting is typing: it goes in in INPUT.
+   pane, Esc included (Neovim needs it). `$mod+i` goes back to COMMAND
+   (as `i` came in), and so does moving the focus. `$mod+Esc` does too
+   where the terminal sends it as itself: most send it as two Escapes,
+   which read as one plain Esc, the program's. Pasting is typing: it goes in in INPUT.
 3. **`$mod` reaches COMMAND from any mode.** Any `$mod` key is COMMAND's
    key without `$mod`: `$mod+j` focuses left, `$mod+1` goes to
    workspace 1, from INPUT, VISUAL or RESIZE alike, as in i3. A `$mod`
@@ -124,6 +126,11 @@ copy into a config and change (a line read later wins for its key).
 | `Tab`, `Shift+Tab` | focus predicted, workspace predicted (no desktop takes them here) | |
 | `o`, `O`, `Ctrl+o` | focus back, forward, back | Neovim's jump list |
 | `]`, `[` | focus the next, previous pane | |
+| `]e`, `[e` | the next, previous pane with errors, on any workspace | nvim's diagnostics |
+| `Shift+c` | clear the focused pane's errors and matches | |
+| `]m`, `[m` | the next, previous pane with unseen matches of the watch (`:/ PATTERN`) | |
+| `$mod+Ctrl+h`, `$mod+Ctrl+l` | the pane next less, more used on this workspace | zoxide's frecency |
+| `$mod+Ctrl+j`, `$mod+Ctrl+k` | down, up the session's ranking by use | |
 | `h`, `s` | split: beside, below | i3's `h` |
 | `b`, `\|`, `-` | split: beside, beside, below (as they look) | common tmux configs |
 | `w`, `S`, `e`, `W` | tabbed, stacked, toggle split, tabs left | i3 |
@@ -139,7 +146,7 @@ copy into a config and change (a line read later wins for its key).
 | `u` | undo the last close | Neovim |
 | `n` | rename the pane | |
 | `:` | the command line | Neovim |
-| `/` | find in panes, output, history | Neovim's search |
+| `/` | find a pane (Telescope's find_files over panes) | Neovim's search, Telescope |
 | `?` | help | |
 | `Space` | the leader and its panel | LazyVim |
 | `p` | paste the last copy into the terminal | Neovim, tmux `]` |
@@ -149,7 +156,7 @@ And `$mod` keys, the same from every mode:
 
 | keys | does | familiar from |
 |---|---|---|
-| `$mod+Esc` | back to COMMAND (from INPUT) | |
+| `$mod+i` (or `$mod+Esc`) | back to COMMAND (from INPUT) | `i` in, `$mod+i` out |
 | `$mod+h`, `$mod+v` | a new terminal beside, below (`split h; open`) | i3's splits |
 | `$mod+:` | the command line | Neovim `:`, tmux `prefix :` |
 | `$mod+y`, `$mod+PageUp`, `$mod+/` | the scrollback (VISUAL), searching up | tmux copy mode |
@@ -282,9 +289,15 @@ It is made to help someone who knows none of the keys:
    there.
 5. The newcomer's hint is on by default (`hints off` to silence it).
 6. (2026-12-05) Four modes: COMMAND (the default, where a pane starts),
-   INPUT (`i`, left by `$mod+Esc`), VISUAL (`v`: the tree's motions,
+   INPUT (`i`, left by `$mod+i`), VISUAL (`v`: the tree's motions,
    `y`/`d`/`p` on nodes across workspaces, the scrollback below it) and
    RESIZE (`r`, the config's own). TERM, SCROLL, MOVE and TREE went:
    MOVE's keys were COMMAND's already, TREE's are VISUAL's. Split below
    moved to `s`, stacked to `S`. The built-in modes' keys are in the
    default config, commented out, for overrides.
+7. (2026-12-05) `$mod+i` leaves INPUT, as `i` enters it. `$mod+Esc`
+   stays bound, but most terminals (and tmux) send it as two Escapes,
+   which read as one plain Esc and go to the program; no keyboard
+   protocol is asked of the terminal for it. A `$mod+i` pressed within
+   1.5 s of INPUT ending by itself (a pane opened and took the focus)
+   is taken as the leave it was meant to be, not as `i`.

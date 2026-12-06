@@ -22,6 +22,7 @@
 
 mod database;
 mod pane;
+mod perf;
 
 use std::path::PathBuf;
 use std::process::{Command, ExitCode, Stdio};
@@ -40,7 +41,11 @@ use pane::{CHUNK, Flush, Pane, pieces};
 /// memory whole (an archive row up to 8 KiB).
 const MOST_ROWS: usize = 1000;
 
-const TOPICS: [&str; 10] = [
+const TOPICS: [&str; 14] = [
+    "perf.spans",
+    "usage.panes",
+    "operator.events",
+    "pane.failed",
     "mesh.audit",
     "mesh.event.*",
     "metrics.sample",
@@ -73,6 +78,9 @@ struct Cli {
     /// How many days of events are kept
     #[arg(long, default_value_t = 30)]
     event_days: u32,
+    /// How many hours of the instrumentation's spans are kept
+    #[arg(long, default_value_t = 6)]
+    perf_hours: u32,
     /// The imux program [default: beside this one, else imux on PATH]
     #[arg(long, env = "IMUX_BIN")]
     imux: Option<PathBuf>,
@@ -189,12 +197,19 @@ struct Store {
     metrics: Retention,
     /// The events, kept `--event-days`.
     events: Retention,
+    /// The instrumentation's spans, kept `--perf-hours`.
+    perf: perf::Perf,
 }
 
 impl Store {
     /// Keeps event `topic` and what it does to the runs' graphs; begins
     /// archiving a plan task's or an agent's pane.
     fn keep(&mut self, topic: &str, data: &Value) {
+        if topic == "perf.spans" {
+            // Spans and the graph they grow: not an event each.
+            self.perf.keep(&self.db, data);
+            return;
+        }
         if topic == "metrics.sample" {
             // A series of its own, kept for a while: not an event.
             self.metrics
@@ -417,6 +432,9 @@ impl Store {
         use imux_kernel::params::text as given;
         let limit = imux_kernel::params::limit(params, "limit", 50, MOST_ROWS)?;
         let first = |results: Vec<Value>| results.into_iter().next().unwrap_or(Value::Null);
+        if let Some(answer) = perf::Perf::call(&self.db, method, params, limit) {
+            return answer;
+        }
         match method {
             "store.search" => {
                 self.archive(Flush::Lines);
@@ -511,6 +529,9 @@ impl Store {
             "store.metrics",
             "store.query",
             "command.history",
+            "perf.graph",
+            "perf.hot",
+            "perf.compare",
         ];
         self.session.send(&ToKernel::Provide {
             methods: methods.iter().map(|&method| method.to_owned()).collect(),
@@ -574,6 +595,7 @@ fn main() -> ExitCode {
             archived: None,
             metrics: Retention::new("metric", format!("{}d", cli.metrics_days)),
             events: Retention::new("event", format!("{}d", cli.event_days)),
+            perf: perf::Perf::new(cli.perf_hours),
         };
         store.serve()
     };

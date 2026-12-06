@@ -64,19 +64,34 @@ def keys(*words, pause=0.6):
         time.sleep(pause)
 
 
-def type_line(text, pause=1.0):
-    """A line typed at a human pace, then Enter."""
+def type_line(text, pause=1.0, inside=True):
+    """A line typed at a human pace, then Enter: inside imux, into the
+    focused terminal, INPUT (i) and back to COMMAND ($mod+i)."""
+    if inside:
+        keys("i", pause=0.1)
     for char in text:
         # tmux reads a lone ; as its own separator.
         sent = r"\;" if char == ";" else char
         subprocess.run([*TMUX, "send-keys", "-t", "cast", "-l", sent], check=True)
         time.sleep(0.04)
-    keys("Enter", pause=pause)
+    if inside:
+        keys("Enter", pause=0.1)
+        keys("M-i", pause=pause)   # at once: $mod+i toggles, and a pane
+                                   # opened meanwhile would end INPUT itself
+    else:
+        keys("Enter", pause=pause)
+
+
+def type_keys(*words, pause=0.6):
+    """Keys for the focused terminal's program: INPUT, them, COMMAND."""
+    keys("i", pause=0.1)
+    keys(*words, pause=0.1)
+    keys("M-i", pause=pause)
 
 
 def tiling():
     keys("M-Enter", "M-Enter", pause=1.0)
-    keys("M-h", "M-k", pause=0.8)
+    keys("M-j", pause=0.8)           # the focus left, as i3's $mod+j
     type_line("echo three terminals, tiled as i3 tiles windows", 1.2)
     keys("M-w", pause=1.5)       # tabbed
     keys("M-e", pause=1.5)       # split again
@@ -90,25 +105,28 @@ def dag():
 
 def streams():
     keys("M-Enter", pause=1.0)
-    keys("M-h", pause=0.6)
+    keys("M-j", pause=0.6)
     # The reader first: pane 2's output, filtered.
     type_line("imux stream -p 2 output | grep --line-buffered 5", 1.0)
-    keys("M-l", pause=0.6)
+    keys("M-\\;", pause=0.6)       # the focus right: $mod+;
     type_line("for i in $(seq 1 40); do echo line $i; sleep 0.15; done", 7.5)
-    keys("M-h", "C-c", pause=1.0)
+    keys("M-j", pause=0.6)
+    type_keys("C-c", pause=1.0)
 
 
 def approve():
     type_line("imux-dag examples/dag/approve.toml", 3.0)
-    keys("y", pause=4.0)       # in the pane that asks
+    type_keys("y", pause=4.0)  # in the pane that asks
 
 
 def mesh():
     type_line("imux run mesh", 2.0)      # :mesh, the tree
+    keys("i", pause=0.3)                 # INPUT: the tree's keys
     keys("j", pause=0.8)                 # down to node b
     keys("Enter", pause=2.0)             # open it: its panes, asked of it
     keys("j", pause=0.8)                 # its counting pane
-    keys("Enter", pause=5.0)             # watched here, in a pane of its own
+    keys("Enter", pause=0.3)             # watched here, in a pane of its own
+    keys("M-i", pause=5.0)
 
 
 def free_port():
@@ -146,16 +164,18 @@ def mesh_setup(env, work):
 
 
 def sessions():
-    type_line("imux attach -t demo", 1.5)
+    type_line("imux attach -t demo", 1.5, inside=False)
     type_line("vim -u NONE -n ~/notes.txt", 1.0)   # no swap file
-    keys("i", pause=0.3)
+    keys("i", pause=0.1)         # INPUT: the keys are vim's
+    keys("i", pause=0.3)         # vim's insert
     for char in "work in progress, kept by the session":
         subprocess.run([*TMUX, "send-keys", "-t", "cast", "-l", char], check=True)
         time.sleep(0.04)
-    keys("Escape", pause=1.0)
+    keys("Escape", pause=0.6)    # vim's, as INPUT hands it Escape
+    keys("M-i", pause=0.6)       # back to COMMAND
     keys("M-D", pause=1.5)       # detach: the session runs on
-    type_line("imux ls", 2.0)
-    type_line("imux attach -t demo", 3.0)
+    type_line("imux ls", 2.0, inside=False)
+    type_line("imux attach -t demo", 3.0, inside=False)
 
 
 def pki():
@@ -173,7 +193,7 @@ def extending():
     type_line("python3 examples/extensions/board.py &", 2.5)
     keys("M-Enter", pause=1.5)
     keys("M-Enter", pause=1.5)
-    keys("M-h", pause=1.5)
+    keys("M-j", pause=1.5)
 
 
 def fleet():
@@ -212,7 +232,7 @@ def agents():
     def call(line, pause):
         type_line(line, pause)
         # A new agent's pane takes the focus: back to the shell, at the left.
-        keys("M-h", "M-h", pause=0.4)
+        keys("M-j", "M-j", pause=0.4)
     call("imux call agent.spawn '{\"cli\":\"stand-in\",\"name\":\"refactor\",\"prompt\":\"rename the parser\"}'", 1.0)
     call("imux call agent.spawn '{\"cli\":\"stand-in\",\"name\":\"release\",\"prompt\":\"ship it\"}'", 4.0)
     call("imux call agent.answer '{\"agent\":\"refactor\",\"text\":\"1\"}'", 3.0)

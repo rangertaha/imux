@@ -59,11 +59,11 @@ pub use crate::component::{
     Choice, ChooserSource, Component, Components, Group, METRICS, MenuEntry, Outcome, PaneCtx,
     PaneView, Panes, Pick, STATS, SegmentPane, Subject,
 };
-pub use crate::manager::{Effect, Event, Manager, View};
+pub use crate::manager::{Effect, Event, Manager, Signal, View};
 pub use crate::state::{PaneState, State, StateError};
 pub use crate::theme::{Glyphs, THEMES, Theme, contrast};
 pub use ctm_core::command::{
-    Command, CommandError, FocusArg, PickerTab, ScrollBy, Sibling, TimerArg, TimerSpan,
+    Command, CommandError, ErrorsArg, FocusArg, PickerTab, ScrollBy, Sibling, TimerArg, TimerSpan,
     WorkspaceArg,
 };
 pub use ctm_core::config::{
@@ -76,8 +76,10 @@ pub use ctm_core::model::{LevelStats, Model, Table};
 pub use ctm_core::note::{Note, Resized, What};
 pub use ctm_core::ops::{Dimension, LayoutArg};
 pub use ctm_core::scope::{Focus, ScopePart, ScopeStep};
+pub use ctm_core::trace;
 pub use ctm_core::tree::FocusState;
 pub use ctm_core::tree::{
     Axis, Container, Direction, Float, Invalid, Kind, Layout, Node, NodeId, PaneId, Tree, Workspace,
 };
+pub use ctm_core::usage::{self, Usage};
 pub use ctm_core::{command, config, floating, keymap, keys, model, moves, note, ops, scope, tree};

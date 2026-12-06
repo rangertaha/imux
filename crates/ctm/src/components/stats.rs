@@ -87,7 +87,10 @@ fn bars<T: Copy>(
 /// actions taken most.
 fn rows(level: &LevelStats) -> Vec<Row> {
     let mut out = vec![Row::Level(level.level.to_uppercase())];
+    // A level of charts alone guesses nothing: no gauge.
+    let guesses = level.steps > 0 || level.tried > 0 || level.charts.is_empty();
     match level.accuracy() {
+        _ if !guesses => {}
         Some(share) => out.push(Row::Bar(
             "right".to_owned(),
             share,
@@ -96,10 +99,12 @@ fn rows(level: &LevelStats) -> Vec<Row> {
         )),
         None => out.push(Row::Note("no guesses yet".to_owned())),
     }
-    out.push(Row::Note(format!(
-        "{} of {} guesses right · {} steps · {} states",
-        level.hit, level.tried, level.steps, level.states
-    )));
+    if guesses {
+        out.push(Row::Note(format!(
+            "{} of {} guesses right · {} steps · {} states",
+            level.hit, level.tried, level.steps, level.states
+        )));
+    }
     if let Some(from) = &level.from
         && !level.next.is_empty()
     {
@@ -124,6 +129,12 @@ fn rows(level: &LevelStats) -> Vec<Row> {
             |n| n.to_string(),
             Hue::Actions,
         ));
+    }
+    for (heading, values) in &level.charts {
+        if !values.is_empty() {
+            out.push(Row::Heading(heading.clone()));
+            out.extend(bars(values, f64::from, |n| n.to_string(), Hue::Actions));
+        }
     }
     out
 }
@@ -297,6 +308,7 @@ mod tests {
             next: vec![("b".to_owned(), 0.25)],
             most: vec![("a".to_owned(), 4), ("b".to_owned(), 2)],
             actions: Vec::new(),
+            charts: vec![("slips".to_owned(), vec![("esc".to_owned(), 3)])],
         };
         let all = rows(&level);
         assert!(all.contains(&Row::Bar("b".to_owned(), 0.25, "25%".to_owned(), Hue::Next)));
@@ -306,5 +318,12 @@ mod tests {
             !all.contains(&Row::Heading("actions".to_owned())),
             "none taken"
         );
+        assert!(all.contains(&Row::Heading("slips".to_owned())));
+        assert!(all.contains(&Row::Bar(
+            "esc".to_owned(),
+            1.0,
+            "3".to_owned(),
+            Hue::Actions
+        )));
     }
 }
