@@ -183,9 +183,20 @@ mod tests {
         supervisor.add("quick", vec!["true".to_owned()], Vec::new(), None);
         let now = Instant::now();
         assert!(supervisor.poll(now, &[]).is_empty(), "started");
-        std::thread::sleep(Duration::from_millis(100));
-        let said = supervisor.poll(Instant::now(), &[]);
-        assert!(said[0].contains("service quick ended"), "{said:?}");
+        // Its end, however long a busy machine takes to run `true`.
+        let mut said = Vec::new();
+        for _ in 0..500 {
+            std::thread::sleep(Duration::from_millis(10));
+            said = supervisor.poll(Instant::now(), &[]);
+            if !said.is_empty() {
+                break;
+            }
+        }
+        assert!(
+            said.first()
+                .is_some_and(|line| line.contains("service quick ended")),
+            "{said:?}"
+        );
         assert!(supervisor.poll(Instant::now(), &[]).is_empty(), "waiting");
         assert_eq!(supervisor.names(), ["quick"]);
     }

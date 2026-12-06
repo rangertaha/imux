@@ -22,7 +22,7 @@ expression: terminal.backend()
 "        │                              │ │                             │       │"
 "        │                              │ │                             │       │"
 "        ╰──────────────────────────────╯ ╰─────────────────────────────╯       │"
-"         ↑↓ · Alt+Shift+hjkl move · Alt+Shift+1-9 send · Enter stays · …       │"
+"         ↑↓ · Alt+Shift+j k l Right move · Alt+Shift+1…0 send · Enter s…       │"
 "                                       │                                       │"
 "                                       │                                       │"
 " PROMPT                          Table │ Table                                 │"

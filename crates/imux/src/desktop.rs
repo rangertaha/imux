@@ -52,11 +52,18 @@ fn send(level: ctm::Level, title: &str, text: &str) {
             ctm::Level::Info => "normal",
             ctm::Level::Warn | ctm::Level::Error => "critical",
         };
+        // The body is markup to many desktops: what anyone wrote (a
+        // peer's chat, a program's output) shown as its text, never as
+        // links or formatting.
+        let plain = text
+            .replace('&', "&amp;")
+            .replace('<', "&lt;")
+            .replace('>', "&gt;");
         let mut command = Command::new("notify-send");
         command
             .args(["--app-name=imux", "--urgency", urgency, "--"])
             .arg(title)
-            .arg(text);
+            .arg(plain);
         command
     };
     command

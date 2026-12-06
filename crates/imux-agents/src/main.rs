@@ -32,6 +32,9 @@ const LOOK: Duration = Duration::from_millis(500);
 const TRANSCRIPT_MOST: usize = 256 * 1024;
 /// How long an agent's pane may take to have its transcript listening.
 const CONNECT: Duration = Duration::from_secs(10);
+/// How long Ctrl+c has to end a program past its budget before its pane
+/// closes, as imux-dag gives a task past its timeout.
+const GRACE: Duration = Duration::from_secs(5);
 
 /// AI agents in imux panes: an extension serving the agent.* methods.
 #[derive(Debug, Parser)]
@@ -63,6 +66,9 @@ struct Agent {
     exit: Option<Exit>,
     /// The screen an answer was last given to: not answered twice.
     answered: Option<String>,
+    /// When it went past its time budget: its pane is closed a grace
+    /// after, if Ctrl+c has not ended its program by then.
+    over_at: Option<Instant>,
     /// All it wrote, as text, from its first byte (the newest
     /// [`TRANSCRIPT_MOST`]): its result, whatever its pane's size or
     /// scrollback made of its screen.
@@ -281,6 +287,7 @@ impl Agents {
             pane,
             worktree: worktree.clone(),
             started: Instant::now(),
+            over_at: None,
             state: State::Working,
             because: None,
             exit: None,
@@ -603,17 +610,23 @@ impl Agents {
             let seen = look(&self.settings, &agent.profile, &screen, quiet, exit);
             agent.exit = exit;
             // Past its budget: a failure, told once, and stopped: Ctrl+c
-            // each look until its program ends (some CLIs want two), still
-            // counted as running until then.
+            // each look until its program ends (some CLIs want two), its
+            // pane closed a grace after if none ends it (a shell takes
+            // Ctrl+c as a new line), still counted as running until then.
             let over = agent.because.as_deref() == Some(OVER_BUDGET);
             if over
                 || (exit.is_none()
                     && budget.is_some_and(|budget| agent.started.elapsed() >= budget))
             {
                 if exit.is_none() {
-                    let _ = self
-                        .session
-                        .call("pane.keys", json!({ "pane": pane, "keys": ["Ctrl+c"] }));
+                    let over_at = *agent.over_at.get_or_insert_with(Instant::now);
+                    if over_at.elapsed() >= GRACE {
+                        let _ = self.session.call("pane.close", json!({ "pane": pane }));
+                    } else {
+                        let _ = self
+                            .session
+                            .call("pane.keys", json!({ "pane": pane, "keys": ["Ctrl+c"] }));
+                    }
                 }
                 if !over {
                     agent.state = State::Failed;

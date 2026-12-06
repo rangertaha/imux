@@ -88,7 +88,13 @@ impl<A: App> Manager<A> {
                 self.overlay = Some(Box::new(crate::chrome::menu::Menu::main(self)));
                 None
             }
-            Command::Split(_) | Command::Layout(_) | Command::FloatingToggle
+            // Each lays out what is under the lock again, as collapse and
+            // expand do.
+            Command::Split(_)
+            | Command::Layout(_)
+            | Command::FloatingToggle
+            | Command::Collapse
+            | Command::Expand
                 if self.tree.focused_lock().is_some() =>
             {
                 self.message = Some("locked: :lock unlocks it".to_owned());
@@ -160,7 +166,13 @@ impl<A: App> Manager<A> {
                     None
                 });
             }
-            Command::Put(before) => self.put(*before),
+            // Put beside the group, never into it, as open puts a pane.
+            Command::Put(before) => {
+                let _ = self.as_group(|m| {
+                    m.put(*before);
+                    None
+                });
+            }
             Command::Scroll(down, by) => self.scroll_focused(*down, *by),
             Command::Restore => self.restore_offered(),
             Command::Label(Some(text)) => self.label(text),
@@ -423,9 +435,11 @@ impl<A: App> Manager<A> {
             return;
         };
         self.tree.add_float(pane, Self::STATS_AT);
-        let modkey = self.config.modkey.name();
+        // The keys as bound (a command where none is), as every note.
+        let back = self.key_or_command(&Command::Focus(FocusArg::ModeToggle));
+        let tile = self.key_or_command(&Command::FloatingToggle);
         self.message = Some(format!(
-            "Stats, floating: {modkey}+Space back to the tiling · {modkey}+Shift+Space tiles it"
+            "Stats, floating: {back} back to the tiling · {tile} tiles it"
         ));
     }
 
@@ -480,7 +494,7 @@ impl<A: App> Manager<A> {
         }
     }
 
-    /// `$mod+hjkl`: from item to item while the scope is on items; past
+    /// `$mod+j k l ;`: from item to item while the scope is on items; past
     /// the last that way (or from a pane), on to the pane that way, its
     /// cursor on the first item seen coming in from this side.
     fn focus_toward(&mut self, dir: crate::tree::Direction) -> Option<Note> {
@@ -623,7 +637,7 @@ impl<A: App> Manager<A> {
             name.clone_into(&mut self.mode);
             self.mode_since = std::time::Instant::now();
         } else {
-            self.message = Some(format!("No mode {name}"));
+            self.fail(format!("No mode {name}"));
         }
     }
 
@@ -656,7 +670,7 @@ impl<A: App> Manager<A> {
         }
         let into_container = self.tree.scoped_container().is_some();
         let Some(id) = self.add_pane(&name) else {
-            self.message = Some(format!("No component {name}"));
+            self.fail(format!("No component {name}"));
             return None;
         };
         if !self.insert_or_refuse(id) {
@@ -791,7 +805,7 @@ impl<A: App> Manager<A> {
         };
         self.action = Some("pop");
         let Some(new) = self.add_pane_from(&name, Some(&saved)) else {
-            self.message = Some(format!("No component {name}"));
+            self.fail(format!("No component {name}"));
             return true;
         };
         let before = self.tree.clone();
@@ -880,11 +894,11 @@ impl<A: App> Manager<A> {
         Some(note)
     }
 
-    /// `undo`: brings back the panes the last `kill` closed, in the tree
-    /// as it was then. Only the closed panes come from that moment: every
-    /// pane that survived keeps what its component and its model hold
-    /// now, a pane opened since stays open beside them, and no pane id is
-    /// given twice.
+    /// `undo`: brings back the panes the last `kill` closed, each node
+    /// where it sat then, into the tree as it is now. Only the closed
+    /// panes come from that moment: every pane that survived keeps what
+    /// its component, its model and its place hold now, and no pane id
+    /// is given twice.
     fn undo(&mut self) {
         let Some(Undo {
             label,
@@ -909,30 +923,41 @@ impl<A: App> Manager<A> {
             };
             panes.insert(*id, Pane::restored(stored, instance));
         }
-        // Opened since in this view: kept in it beside them. A pane only
-        // another view shows stays out of this one.
-        let opened: Vec<crate::tree::PaneId> = self
+        // Only what the kill closed goes back, where it was: beside the
+        // pane it was beside, wherever that is now. The tree as it is
+        // now stays (every workspace, float, move, delete and hide since),
+        // and a pane only another view shows stays out of this one.
+        let spots: Vec<ctm_core::ops::Spot> = state
             .tree
-            .panes()
-            .into_iter()
-            .filter(|id| state.tree.leaf(*id).is_none() && state.tree.float(*id).is_none())
+            .spots_of(&closed)
+            .iter()
+            .filter_map(|spot| {
+                spot.keeping(&mut |pane| {
+                    closed.contains(&pane)
+                        && panes.contains_key(&pane)
+                        && !self.tree.panes().contains(&pane)
+                })
+            })
             .collect();
-        let live = std::mem::replace(&mut self.tree, state.tree);
-        self.tree.give_ids_past(&live);
-        // Closed since, not by this kill: gone from the tree brought back.
-        for id in self.tree.panes() {
-            if !panes.contains_key(&id) {
-                self.tree.forget_pane(id);
-            }
+        for spot in &spots {
+            self.tree.put_back(spot);
         }
-        if !opened.is_empty() {
-            let focused = self.tree.focused();
-            for id in &opened {
-                self.tree.insert_pane(*id);
-            }
-            if let Some(pane) = focused {
-                self.tree.set_focus(pane);
-            }
+        self.tree.tidy();
+        // The focus as it was, on a pane brought back; a container
+        // closed whole is the focused node again, as it was to close.
+        let was = state
+            .tree
+            .focused()
+            .filter(|pane| self.tree.leaf(*pane).is_some() && closed.contains(pane));
+        if let Some(pane) = was.or_else(|| spots.first().and_then(|spot| spot.shape.first())) {
+            self.tree.set_focus(pane);
+        }
+        if let Some(spot) = spots.first()
+            && matches!(spot.shape, ctm_core::ops::Shape::Container { .. })
+            && let Some(node) = self.tree.node_of(&spot.shape.panes())
+            && let Some(n) = self.tree.workspace_of_node(node)
+        {
+            self.tree.set_workspace_scope(n, Some(node));
         }
         self.panes = panes;
         self.message = Some(format!("Undid: {label}"));

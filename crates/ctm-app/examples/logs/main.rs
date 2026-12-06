@@ -4,7 +4,7 @@
 //!
 //! In the tail: `j` / `k` and `g` / `G` move, `e` `w` `i` `d` show or hide
 //! errors, warnings, info, debug, `f` follows the end. In the timeline:
-//! `Tab` card to card, `+` / `-` zoom. `$mod+hjkl` between panes. `:q`
+//! `Tab` card to card, `+` / `-` zoom. `$mod+j k l ;` between panes. `:q`
 //! quits.
 #![allow(
     clippy::disallowed_methods,
@@ -429,7 +429,7 @@ fn main() {
     let mut demo = Demo::new(
         registry,
         "",
-        "logs: e w i d levels · f follow · Tab cards in bursts · Alt+hjkl panes · :q quits",
+        "logs: e w i d levels · f follow · Tab cards in bursts · Alt+j k l ; panes · :q quits",
     );
     if !demo.with_session("ctm-example-logs.json") {
         demo.command("open tail");

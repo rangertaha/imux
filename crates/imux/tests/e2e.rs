@@ -174,7 +174,7 @@ fn keys_and_text_reach_a_pane_and_its_screen_is_read() {
 #[test]
 fn messages_published_from_a_pane_reach_a_subscriber() {
     let session = Session::start("pubsub");
-    let file = session.dir.join("chat");
+    let file = session.dir.join("room");
     let mut subscriber = session
         .command(&[
             "subscribe",
@@ -184,7 +184,7 @@ fn messages_published_from_a_pane_reach_a_subscriber() {
             "--ready",
             "-n",
             "2",
-            "chat.*",
+            "room.*",
         ])
         .stdin(Stdio::null())
         .stdout(std::fs::File::create(&file).unwrap())
@@ -205,17 +205,17 @@ fn messages_published_from_a_pane_reach_a_subscriber() {
         "send-keys",
         "-t",
         "pubsub",
-        &format!("{imux} pub chat.room hello from a pane"),
+        &format!("{imux} pub room.talk hello from a pane"),
         "Enter",
     ]);
     assert!(out.status.success());
     wait_for("the pane's message", || read(&file).contains("hello"));
-    let out = session.imux(&["pub", "-t", "pubsub", "--json", "chat.room", r#"{"n":7}"#]);
+    let out = session.imux(&["pub", "-t", "pubsub", "--json", "room.talk", r#"{"n":7}"#]);
     assert!(out.status.success(), "{out:?}");
     assert!(subscriber.wait().unwrap().success(), "two came: it ends");
     assert_eq!(
         read(&file),
-        "chat.room hello from a pane\nchat.room {\"n\":7}\n"
+        "room.talk hello from a pane\nroom.talk {\"n\":7}\n"
     );
     let out = session.imux(&["pub", "-t", "pubsub", "pane.opened", "x"]);
     assert!(
@@ -557,7 +557,10 @@ fn modes_chained_commands_exec_and_an_extensions_own_mode() {
             .any(|w| w == b"exec-ran")
     });
     // An extension binds a key in a mode of its own: the mode is there.
-    assert!(run("mode launch").contains("No mode launch"));
+    // None yet: the call fails, saying so.
+    let none = session.imux(&["run", "-t", "modes", "mode launch"]);
+    assert!(!none.status.success(), "{none:?}");
+    assert!(String::from_utf8_lossy(&none.stderr).contains("No mode launch"));
     let said = service_says(
         &session,
         &[
@@ -863,6 +866,100 @@ fn failures_and_the_watch_weigh_a_pane_until_cleared() {
         assert_eq!(
             (pane["errors"].as_u64(), pane["matches"].as_u64()),
             (Some(0), Some(0))
+        );
+    }
+}
+
+#[test]
+fn kill_returns_once_the_session_has_ended_so_new_starts_it_again_with_its_layout() {
+    let session = Session::start("again");
+    session.call("pane.open", "{}");
+    let panes = || session.call("pane.list", "{}").as_array().unwrap().len();
+    assert_eq!(panes(), 2);
+    let out = session.imux(&["kill", "-t", "again"]);
+    assert!(out.status.success(), "{out:?}");
+    // Not listed the moment kill returns: it has ended, not been told to.
+    let listed = session.imux(&["ls"]);
+    let listed = String::from_utf8_lossy(&listed.stdout);
+    assert!(
+        listed.contains("again: saved") && !listed.contains(" pane"),
+        "{listed}"
+    );
+    // So new, at once, starts it afresh, on the layout kill saved.
+    let out = session.imux(&["new", "-s", "again", "-d"]);
+    assert!(out.status.success(), "{out:?}");
+    wait_for("the layout back", || panes() == 2);
+}
+
+#[test]
+fn pane_keys_refuses_a_word_that_is_no_key_and_pane_run_says_only_its_own() {
+    let session = Session::start("calls");
+    let out = session.imux(&[
+        "call",
+        "-t",
+        "calls",
+        "pane.keys",
+        r#"{"keys":["Return","nokey","Return"]}"#,
+    ]);
+    assert!(!out.status.success(), "{out:?}");
+    assert!(
+        String::from_utf8_lossy(&out.stderr).contains("nokey"),
+        "{out:?}"
+    );
+    session.call("command.run", r#"{"line":"split v"}"#);
+    let ran = session.call("pane.run", r#"{"line":"clear"}"#);
+    assert_eq!(ran["said"], serde_json::Value::Null, "{ran}");
+}
+
+#[test]
+fn a_command_that_cannot_be_done_fails_the_call_as_one_that_does_not_parse() {
+    let session = Session::start("fails");
+    for line in ["rename-session bad/name", "pane bogus", "instrument maybe"] {
+        let out = session.imux(&["cmd", "-t", "fails", line]);
+        assert!(!out.status.success(), "{line}: {out:?}");
+    }
+    let out = session.imux(&["cmd", "-t", "fails", "split v"]);
+    assert!(out.status.success(), "{out:?}");
+}
+
+#[test]
+fn a_pane_cannot_pass_off_a_message_as_one_of_the_session_s_events() {
+    let session = Session::start("forged");
+    let imux = env!("CARGO_BIN_EXE_imux");
+    // From inside a pane (an operator, not an admin).
+    session.call(
+        "pane.type",
+        &serde_json::json!({
+            "text": format!("{imux} pub notice.posted fake > {0}/out 2>&1; echo $? >> {0}/out\n",
+                session.dir.display())
+        })
+        .to_string(),
+    );
+    let out = session.dir.join("out");
+    wait_for("the publish to end", || {
+        std::fs::read_to_string(&out).is_ok_and(|text| text.lines().count() >= 2)
+    });
+    let said = std::fs::read_to_string(&out).unwrap_or_default();
+    assert!(!said.trim_end().ends_with('0'), "refused: {said}");
+}
+
+#[test]
+fn a_command_naming_what_is_not_there_fails_the_call() {
+    let session = Session::start("absent");
+    for line in [
+        "open zz",
+        "mode zz",
+        "notices go 99",
+        "host note open 99",
+        "host note open",
+        "host switch",
+    ] {
+        let out = session.imux(&["cmd", "-t", "absent", line]);
+        let said = String::from_utf8_lossy(&out.stderr);
+        assert!(!out.status.success(), "{line}: {out:?}");
+        assert!(
+            !said.trim().ends_with(' '),
+            "{line} says what is missing: {said}"
         );
     }
 }

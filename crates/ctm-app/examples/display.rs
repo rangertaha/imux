@@ -4,7 +4,7 @@
 //! The tree: `j` / `k`, `l` opens, `h` closes, `zM`, `r`. The log: `e` `w`
 //! `i` `d` `t` levels, `/` a filter, `f` follows, `G`. The reader: `j` /
 //! `k`, Ctrl+d / Ctrl+u, `/`, `n` / `N`. The inspector: `l` / `h`, `zR` /
-//! `zM`, `y` copies a value, `Y` its path. `$mod+hjkl` between panes;
+//! `zM`, `y` copies a value, `Y` its path. `$mod+j k l ;` between panes;
 //! `:q` quits.
 #![allow(
     clippy::disallowed_methods,
@@ -166,7 +166,7 @@ fn main() {
     let mut demo = Demo::new(
         registry,
         "",
-        "display: files · log · README · story · Alt+hjkl panes · :q quits",
+        "display: files · log · README · story · Alt+j k l ; panes · :q quits",
     );
     demo.command("open files");
     demo.command("open readme");

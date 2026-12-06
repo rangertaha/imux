@@ -2,7 +2,7 @@
 //! resize, fullscreen, folding, and going to a workspace.
 
 use crate::note::{Note, Resized};
-use crate::tree::{Axis, Direction, Kind, Layout, NodeId, PaneId, Tree};
+use crate::tree::{Axis, Direction, Float, Kind, Layout, NodeId, PaneId, Tree};
 
 /// What `layout` is asked for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -86,6 +86,33 @@ impl Shape {
                 })
             }
         }
+    }
+}
+
+/// Where a node sat, to put one like it back there (`undo`): its shape,
+/// its workspace, and its place by a pane beside it (that pane's node
+/// `up` levels up, the node put after it, or before it when `before`),
+/// or where it floated.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Spot {
+    /// What was there.
+    pub shape: Shape,
+    /// On which workspace.
+    pub workspace: u16,
+    beside: Option<(PaneId, usize, bool)>,
+    float: Option<Float>,
+}
+
+impl Spot {
+    /// The spot with its shape kept to the panes `keep` lets through
+    /// (none when no pane is left).
+    #[must_use]
+    pub fn keeping(&self, keep: &mut impl FnMut(PaneId) -> bool) -> Option<Self> {
+        let shape = self.shape.map(&mut |pane| keep(pane).then_some(pane))?;
+        Some(Self {
+            shape,
+            ..self.clone()
+        })
     }
 }
 
@@ -544,5 +571,145 @@ impl Tree {
         self.ensure_workspace(target);
         self.show(target);
         self.tidy();
+    }
+}
+
+impl Tree {
+    /// Where the nodes holding `panes` sit: each the largest node all of
+    /// whose panes are among them (a pane, a container, a workspace's
+    /// whole tiling), and each floating pane among them.
+    #[must_use]
+    pub fn spots_of(&self, panes: &[PaneId]) -> Vec<Spot> {
+        let mut spots = Vec::new();
+        let mut taken: Vec<NodeId> = Vec::new();
+        for &pane in panes {
+            if let Some((workspace, float)) = self.float(pane) {
+                spots.push(Spot {
+                    shape: Shape::Pane(pane),
+                    workspace,
+                    beside: None,
+                    float: Some(*float),
+                });
+                continue;
+            }
+            let Some(mut node) = self.leaf(pane) else {
+                continue;
+            };
+            while let Some(parent) = self.parent(node)
+                && self.panes_under(parent).iter().all(|p| panes.contains(p))
+            {
+                node = parent;
+            }
+            if taken.contains(&node) {
+                continue;
+            }
+            taken.push(node);
+            let (Some(workspace), Some(shape)) =
+                (self.workspace_of_node(node), self.shape_of(node))
+            else {
+                continue;
+            };
+            spots.push(Spot {
+                shape,
+                workspace,
+                beside: self.beside_of(node),
+                float: None,
+            });
+        }
+        spots
+    }
+
+    /// The node holding exactly `panes` (all of its panes among them,
+    /// its parent's not): where a spot put back is now.
+    #[must_use]
+    pub fn node_of(&self, panes: &[PaneId]) -> Option<NodeId> {
+        let mut node = self.leaf(*panes.first()?)?;
+        while let Some(parent) = self.parent(node)
+            && self.panes_under(parent).iter().all(|p| panes.contains(p))
+        {
+            node = parent;
+        }
+        Some(node)
+    }
+
+    /// A pane beside node `id` among its siblings, how far its node is
+    /// below that sibling, and whether `id` comes before it.
+    fn beside_of(&self, id: NodeId) -> Option<(PaneId, usize, bool)> {
+        let (parent, index) = self.place(id)?;
+        let children = &self.container(parent)?.children;
+        let (sibling, before) = match index.checked_sub(1) {
+            Some(prev) => (*children.get(prev)?, false),
+            None => (*children.get(index + 1)?, true),
+        };
+        let pane = *self.panes_under(sibling).first()?;
+        let leaf = self.leaf(pane)?;
+        let up = self
+            .ancestors(leaf)
+            .iter()
+            .position(|a| *a == sibling)
+            .map_or(0, |at| at + 1);
+        Some((pane, up, before))
+    }
+
+    /// Puts `spot`'s shape back where it was: beside the pane it sat
+    /// beside, wherever that pane is now; else on its workspace's
+    /// tiling, at the end; floating where it floated. Its panes must be
+    /// in no tree; its first takes the focus.
+    pub fn put_back(&mut self, spot: &Spot) {
+        if let Some(float) = spot.float
+            && let Shape::Pane(pane) = spot.shape
+        {
+            let showing = self.current;
+            self.current = spot.workspace;
+            self.add_float(pane, (float.x, float.y, float.w, float.h));
+            self.current = showing;
+            self.set_focus(pane);
+            return;
+        }
+        // A workspace's whole tiling, on one empty now: its root again.
+        let root = self.ensure_workspace(spot.workspace);
+        if spot.beside.is_none()
+            && let Shape::Container {
+                layout,
+                parts,
+                locked,
+            } = &spot.shape
+            && self
+                .container(root)
+                .is_some_and(|con| con.children.is_empty())
+        {
+            self.set_container_layout(root, *layout);
+            self.set_locked(root, *locked);
+            for (share, part) in parts {
+                let child = self.build(part);
+                self.attach(root, usize::MAX, child);
+                self.set_weight(child, *share);
+            }
+            if let Some(first) = spot.shape.first() {
+                self.set_focus(first);
+            }
+            return;
+        }
+        let top = self.build(&spot.shape);
+        let placed = spot.beside.and_then(|(pane, up, before)| {
+            let mut sibling = self.leaf(pane)?;
+            for _ in 0..up {
+                // Not as deep now: beside what it is in.
+                match self.parent(sibling) {
+                    Some(parent) if self.parent(parent).is_some() => sibling = parent,
+                    _ => break,
+                }
+            }
+            let (parent, index) = self.place(sibling)?;
+            Some((parent, if before { index } else { index + 1 }))
+        });
+        if let Some((parent, index)) = placed {
+            self.attach(parent, index, top);
+        } else {
+            self.attach(root, usize::MAX, top);
+        }
+        if let Some(first) = spot.shape.first() {
+            self.set_focus(first);
+        }
     }
 }

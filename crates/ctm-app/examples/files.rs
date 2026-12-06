@@ -5,7 +5,7 @@
 //!
 //! The browser: `j` / `k`, `l` into a folder (or opens a file), `h` up,
 //! `gg` / `G`, `r`. The tasks: `j` / `k`, `x` cancels, `c` clears the
-//! finished; the bar counts those running. `$mod+hjkl` between panes;
+//! finished; the bar counts those running. `$mod+j k l ;` between panes;
 //! `:q` quits.
 #![allow(
     clippy::disallowed_methods,
@@ -74,7 +74,7 @@ fn main() {
     let mut demo = Demo::new(
         registry,
         "",
-        "files: hjkl · gg G · r · tasks: x cancels · c clears · Alt+hjkl panes · :q",
+        "files: hjkl · gg G · r · tasks: x cancels · c clears · Alt+j k l ; panes · :q",
     );
     demo.command("open files");
     demo.command("split v");

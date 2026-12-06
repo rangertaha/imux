@@ -35,7 +35,11 @@ fn text(bytes: &[u8]) -> String {
 }
 
 /// `%20` and the like decoded, as a `file://` URL has them.
-fn unescape(path: &str) -> String {
+/// `path` (or a command line) percent-decoded. A command line (`cut`: one a shell sent may
+/// reach the terminal's 1024-byte cap) loses an escape or a character
+/// cut short at its end; a path keeps a `%` it holds as it is (OSC 7
+/// hooks that never encode: `/tmp/50%`).
+fn unescape(path: &str, cut: bool) -> String {
     let bytes = path.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());
     let mut i = 0;
@@ -48,8 +52,20 @@ fn unescape(path: &str) -> String {
             i += 3;
             continue;
         }
+        // An escape cut short at the end (the terminal keeps 1024 bytes of
+        // one): left out, not shown as `%2`.
+        if cut && bytes[i] == b'%' && bytes.len() - i < 3 {
+            break;
+        }
         out.push(bytes[i]);
         i += 1;
+    }
+    // A character cut short at the end, likewise.
+    if cut
+        && let Err(err) = std::str::from_utf8(&out)
+        && err.error_len().is_none()
+    {
+        out.truncate(err.valid_up_to());
     }
     String::from_utf8_lossy(&out).into_owned()
 }
@@ -64,7 +80,7 @@ pub(crate) fn parse(params: &[&[u8]]) -> Option<Osc> {
             let cmdline = rest.iter().enumerate().find_map(|(at, part)| {
                 let part = String::from_utf8_lossy(part);
                 if let Some(url) = part.strip_prefix("cmdline_url=") {
-                    Some(unescape(url))
+                    Some(unescape(url, true))
                 } else {
                     part.strip_prefix("cmdline=").map(|first| {
                         std::iter::once(first.to_owned())
@@ -96,7 +112,7 @@ pub(crate) fn parse(params: &[&[u8]]) -> Option<Osc> {
             let rest = url.strip_prefix("file://")?;
             // The host, then the path.
             let path = &rest[rest.find('/')?..];
-            Some(Osc::Cwd(PathBuf::from(unescape(path))))
+            Some(Osc::Cwd(PathBuf::from(unescape(path, false))))
         }
         [b"777", b"notify", title, body @ ..] => Some(Osc::Notify {
             title: Some(text(title)).filter(|title| !title.is_empty()),
@@ -138,6 +154,18 @@ pub(crate) fn parse(params: &[&[u8]]) -> Option<Osc> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_escape_cut_short_at_the_end_is_left_out() {
+        assert_eq!(unescape("make%20all%2", true), "make all");
+        assert_eq!(unescape("a%", true), "a");
+        // é is %C3%A9: its first byte alone is no character.
+        assert_eq!(unescape("caf%C3", true), "caf");
+        assert_eq!(unescape("caf%C3%A9 %41", true), "café A");
+        // A path keeps its `%`, as an OSC 7 hook that never encodes sends it.
+        assert_eq!(unescape("/tmp/50%", false), "/tmp/50%");
+        assert_eq!(unescape("/tmp/x%4", false), "/tmp/x%4");
+    }
 
     fn osc(raw: &str) -> Option<Osc> {
         let parts: Vec<&[u8]> = raw.split(';').map(str::as_bytes).collect();

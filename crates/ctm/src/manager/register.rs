@@ -125,7 +125,6 @@ impl<A: App> Manager<A> {
             self.message = Some("The register is empty: y yanks a node, d deletes one".to_owned());
             return;
         };
-        let tree = self.tree.clone();
         let (shape, made) = match &register {
             Register::Deleted(shape) => {
                 let placed = shape.map(&mut |pane| {
@@ -153,6 +152,9 @@ impl<A: App> Manager<A> {
             self.message = Some("Nothing left to put: the panes have closed".to_owned());
             return;
         };
+        // Kept once the copies are made: put back, the ids they took are
+        // never given again.
+        let tree = self.tree.clone();
         self.tree.insert_shape_beside(&shape, before);
         if !self.fits() {
             self.tree = tree;

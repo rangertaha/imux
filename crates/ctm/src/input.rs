@@ -7,7 +7,7 @@
 
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 
-use crate::keys::{Chord, Key};
+use crate::keys::{Chord, Key, lower_of};
 
 /// The chord of a key event as the terminal sent it, `$mod` not yet
 /// told from Alt. None for a key release, and for a key that is only
@@ -21,9 +21,17 @@ pub fn chord(event: &KeyEvent) -> Option<Chord> {
     let mut shift = mods.contains(KeyModifiers::SHIFT);
     let key = match event.code {
         KeyCode::Char(' ') => Key::Space,
+        // A capital is its letter with Shift, where Shift gives it back:
+        // one whose lower case is more than one letter (İ), or which
+        // Shift does not make (titlecase ǅ), is a character of its own.
         KeyCode::Char(c) if c.is_alphabetic() => {
-            shift = shift || c.is_uppercase();
-            Key::Char(c.to_lowercase().next().unwrap_or(c))
+            if let Some(lower) = lower_of(c) {
+                shift = shift || lower != c;
+                Key::Char(lower)
+            } else {
+                shift = false;
+                Key::Char(c)
+            }
         }
         KeyCode::Char(c) => {
             shift = false;
@@ -38,6 +46,7 @@ pub fn chord(event: &KeyEvent) -> Option<Chord> {
         }
         KeyCode::Backspace => Key::Backspace,
         KeyCode::Delete => Key::Delete,
+        KeyCode::Insert => Key::Insert,
         KeyCode::Left => Key::Left,
         KeyCode::Right => Key::Right,
         KeyCode::Up => Key::Up,
@@ -77,6 +86,15 @@ mod tests {
                 ..Chord::plain(Key::Char('h'))
             })
         );
+        // A capital Shift cannot give back is a character of its own.
+        let dotted = chord(&event(KeyCode::Char('İ'), KeyModifiers::SHIFT));
+        assert_eq!(dotted, Some(Chord::plain(Key::Char('İ'))));
+        let title = chord(&event(KeyCode::Char('ǅ'), KeyModifiers::NONE));
+        assert_eq!(title, Some(Chord::plain(Key::Char('ǅ'))));
+        let e = chord(&event(KeyCode::Char('É'), KeyModifiers::NONE));
+        assert_eq!(e, Some(Chord::plain(Key::Char('é')).shifted()));
+        let insert = chord(&event(KeyCode::Insert, KeyModifiers::NONE));
+        assert_eq!(insert, Some(Chord::plain(Key::Insert)));
         let back_tab = chord(&event(KeyCode::BackTab, KeyModifiers::NONE));
         assert_eq!(back_tab, Some(Chord::plain(Key::Tab).shifted()));
     }

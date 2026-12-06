@@ -25,6 +25,9 @@ impl<A: App> Manager<A> {
     /// Counts the visit of the pane the focus has left, when it stayed
     /// long enough, and notes where it is now.
     pub(crate) fn count_visit(&mut self) {
+        if self.away.is_some() {
+            return;
+        }
         let focused = self.tree.focused();
         if self.focus_since.map(|(id, _)| id) == focused {
             return;
@@ -39,6 +42,30 @@ impl<A: App> Manager<A> {
         self.focus_since = focused.map(|id| (id, std::time::Instant::now()));
         if let Some(id) = focused {
             self.operator_focused(id);
+        }
+    }
+
+    /// Whether anyone is there to use the panes (a client attached whose
+    /// terminal has the focus): the visit on when they go is counted to
+    /// then, and the next begins when they come back, so a pane left
+    /// focused overnight does not gain the night.
+    pub fn set_away(&mut self, away: bool) {
+        if away == self.away.is_some() {
+            return;
+        }
+        if away {
+            // The focus "leaves": the visit counted to now.
+            if let Some((left, since)) = self.focus_since.take()
+                && since.elapsed() >= DWELL
+                && let Some(pane) = self.panes.get_mut(&left)
+            {
+                let dwell = u64::try_from(since.elapsed().as_millis()).unwrap_or(u64::MAX);
+                pane.usage.visited(dwell, now_ms());
+            }
+            self.away = Some(std::time::Instant::now());
+        } else {
+            self.away = None;
+            self.count_visit();
         }
     }
 

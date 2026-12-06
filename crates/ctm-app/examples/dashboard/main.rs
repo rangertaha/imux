@@ -4,7 +4,7 @@
 //! (Linux) and `df`.
 //!
 //! In the charts: `h` / `l` a point, `+` / `-` zoom, `b` bars. In the
-//! processes: `j` / `k`, `h` / `l` columns, `s` sorts. `$mod+hjkl` between
+//! processes: `j` / `k`, `h` / `l` columns, `s` sorts. `$mod+j k l ;` between
 //! panes; `:q` quits.
 #![allow(
     clippy::disallowed_methods,
@@ -427,7 +427,7 @@ fn main() {
     let mut demo = Demo::new(
         registry,
         "",
-        "dashboard: charts h/l + - b · processes j/k s · Alt+hjkl panes · :q",
+        "dashboard: charts h/l + - b · processes j/k s · Alt+j k l ; panes · :q",
     );
     demo.command("open cpu");
     demo.command("open usage");

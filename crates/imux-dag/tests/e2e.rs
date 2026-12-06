@@ -207,6 +207,78 @@ fn a_source_tried_again_keeps_its_readers_input_open() {
 }
 
 #[test]
+fn a_reader_tried_again_after_its_source_ended_is_given_its_input_again() {
+    let session = Session::start("dag-retry-reader");
+    let marker = session.dir.join("read");
+    let out = session.plan(&format!(
+        r#"
+        [task.produce]
+        run = "seq 3"
+        [task.consume]
+        run = "if [ -e {marker} ]; then sed s/^/got-/; else touch {marker}; cat >/dev/null; exit 1; fi"
+        retry = 1
+        timeout = "20s"
+        [[pipe]]
+        from = "produce.stdout"
+        to = "consume.input"
+        eof = true
+        [[pipe]]
+        from = "consume.output"
+        to = "-"
+        match = "got-"
+        "#,
+        marker = marker.display()
+    ));
+    let said = String::from_utf8_lossy(&out.stdout);
+    assert!(out.status.success(), "{said}");
+    // Its second run had all the source wrote, and its end.
+    let piped: Vec<&str> = said
+        .lines()
+        .filter(|line| line.starts_with("got-"))
+        .collect();
+    assert_eq!(piped, ["got-1", "got-2", "got-3"], "{said}");
+}
+
+#[test]
+fn a_reader_tried_again_through_two_filtered_pipes_is_given_each_line_once() {
+    let session = Session::start("dag-retry-two");
+    let marker = session.dir.join("read");
+    let out = session.plan(&format!(
+        r#"
+        [task.produce]
+        run = "printf 'a1\\nb1\\n'"
+        [task.consume]
+        run = "if [ -e {marker} ]; then sed s/^/got-/; else touch {marker}; cat >/dev/null; exit 1; fi"
+        retry = 1
+        timeout = "20s"
+        [[pipe]]
+        from = "produce.stdout"
+        to = "consume.input"
+        match = "a"
+        eof = true
+        [[pipe]]
+        from = "produce.stdout"
+        to = "consume.input"
+        match = "b"
+        eof = true
+        [[pipe]]
+        from = "consume.output"
+        to = "-"
+        match = "got-"
+        "#,
+        marker = marker.display()
+    ));
+    let said = String::from_utf8_lossy(&out.stdout);
+    assert!(out.status.success(), "{said}");
+    let mut piped: Vec<&str> = said
+        .lines()
+        .filter(|line| line.starts_with("got-"))
+        .collect();
+    piped.sort_unstable();
+    assert_eq!(piped, ["got-a1", "got-b1"], "{said}");
+}
+
+#[test]
 fn an_approval_gate_waits_for_a_person() {
     let session = Session::start("dag-approve");
     let file = session.dir.join("plan.toml");

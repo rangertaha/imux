@@ -305,7 +305,7 @@ impl vt100::Callbacks for Events {
         match (i1, c, first) {
             // DSR: the cursor's position, and that all is well.
             (None, 'n', Some(6)) => {
-                let (row, col) = screen.cursor_position();
+                let (row, col) = screen.cursor_reported();
                 let reply = format!("\x1b[{};{}R", row + 1, col + 1);
                 self.replies.extend_from_slice(reply.as_bytes());
             }
@@ -417,7 +417,7 @@ pub(crate) struct Terminal {
     /// every [`CWD_EVERY`] where asking runs a program.
     cwd: std::cell::RefCell<Option<(std::time::Instant, Option<PathBuf>)>>,
     /// The host its foreground program is on, as last asked, and when.
-    host: std::cell::RefCell<Option<(std::time::Instant, Option<String>)>>,
+    host: std::cell::RefCell<Option<(std::time::Instant, Option<Remote>)>>,
     /// The session's side: its paste buffers.
     shell: Arc<Shell>,
 }
@@ -845,11 +845,11 @@ impl Terminal {
     }
 
     /// Goes to the next match of the last search (the other way when
-    /// `reverse`).
-    fn search_next(&mut self, reverse: bool, pane: &mut PaneCtx<'_>) {
+    /// `reverse`): whether there was one.
+    fn search_next(&mut self, reverse: bool, pane: &mut PaneCtx<'_>) -> bool {
         let Some(last) = &mut self.copy.search else {
             pane.say("no search yet: / or ?");
-            return;
+            return false;
         };
         last.marked = true;
         let (pattern, backward) = (last.pattern.clone(), last.backward != reverse);
@@ -859,6 +859,7 @@ impl Terminal {
             Some(at) => self.move_to(at),
             None => pane.say(format!("not found: {}", pattern.text())),
         }
+        found.is_some()
     }
 
     /// Goes to the newest line holding `text`, as the search for it.
@@ -868,7 +869,8 @@ impl Terminal {
             line: last,
             col: u16::MAX,
         };
-        let Some(pattern) = Pattern::literal(text) else {
+        let head = first_row(text, self.size.1);
+        let Some(pattern) = Pattern::literal(head) else {
             return;
         };
         self.copy.search = Some(LastSearch::new(pattern.clone(), true));
@@ -1078,10 +1080,23 @@ impl Terminal {
         true
     }
 
-    /// The directory the program is in now, as the system tells.
-    /// The host the foreground program is a shell on (`ssh web1`,
-    /// `mosh web1`), when it is one.
-    fn foreground_host(&self) -> Option<String> {
+    /// The remote shell the foreground program is, read at most every
+    /// `HOST_EVERY`.
+    fn remote_now(&self) -> Option<Remote> {
+        let mut kept = self.host.borrow_mut();
+        if let Some((at, remote)) = &*kept
+            && at.elapsed() < HOST_EVERY
+        {
+            return remote.clone();
+        }
+        let remote = self.foreground_remote();
+        *kept = Some((std::time::Instant::now(), remote.clone()));
+        remote
+    }
+
+    /// The remote shell the foreground program is (`ssh web1`, `mosh
+    /// web1`), when it is one.
+    fn foreground_remote(&self) -> Option<Remote> {
         #[cfg(unix)]
         {
             let leader = self
@@ -1089,12 +1104,13 @@ impl Terminal {
                 .process_group_leader()
                 .and_then(|leader| u32::try_from(leader).ok())
                 .filter(|leader| Some(*leader) != self.pid)?;
-            remote_host(&args_of(leader)?)
+            remote_of(&args_of(leader)?)
         }
         #[cfg(not(unix))]
         None
     }
 
+    /// The directory the program is in now, as the system tells.
     fn program_cwd(&self) -> Option<PathBuf> {
         let pid = self.pid?;
         if cfg!(target_os = "linux") {
@@ -1611,33 +1627,144 @@ fn args_of(pid: u32) -> Option<Vec<String>> {
     (!args.is_empty()).then_some(args)
 }
 
-#[cfg_attr(not(unix), expect(dead_code, reason = "asked only on unix"))]
-/// The host a remote shell's command line `args` goes to (`ssh -p 22
-/// me@web1 uptime`: `web1`); none for any other program.
+/// The host a remote shell's command line is on (`ssh -p 2222 me@web1`:
+/// `web1`), for the pane's place.
+#[cfg(test)]
 fn remote_host(args: &[String]) -> Option<String> {
+    remote_of(args).map(|remote| remote.host)
+}
+
+/// A remote shell: the host it is on, and how to reach it again.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(not(unix), expect(dead_code, reason = "asked only on unix"))]
+pub(crate) struct Remote {
+    /// `web1`, as the pane's place shows it.
+    host: String,
+    /// `ssh -p 2222 -A me@web1`: ssh with the shell's own options and
+    /// destination (its user and port), for a command to run there.
+    connect: Vec<String>,
+}
+
+/// ssh's options that take a value, as `-p 22`.
+const SSH_VALUED: &str = "BbcDEeFIiJLlmOoPpQRSWw";
+
+/// The ssh options that say who and how to connect, kept for a command
+/// run there: none that changes the session (`-N`, `-T`, `-f`, `-n`,
+/// forwards, `-W`, `-s`), which would stop or change that command.
+const SSH_KEPT: &str = "46AaBbCcEFgIiJKklmoPpqSvXxY";
+
+/// `-o` settings that change the session rather than the connection:
+/// left out as the flags that do so are.
+const SSH_SESSION_OPTIONS: [&str; 10] = [
+    "remotecommand",
+    "sessiontype",
+    "requesttty",
+    "localforward",
+    "remoteforward",
+    "dynamicforward",
+    "forkafterauthentication",
+    "stdinnull",
+    "exitonforwardfailure",
+    "controlpersist",
+];
+
+/// ssh's (or autossh's) flags before the destination, as getopt reads
+/// them (`-Ap 2222` is `-A -p 2222`): those kept to connect again, one
+/// flag an argument, its value after it.
+fn ssh_kept(flags: &[(char, Option<String>)], autossh: bool) -> Vec<String> {
+    let mut kept = Vec::new();
+    for (flag, value) in flags {
+        // autossh's own `-M port`; ssh's `-M` is master mode, no value.
+        let kept_flag = SSH_KEPT.contains(*flag) && !(autossh && *flag == 'M');
+        let session_option = *flag == 'o'
+            && value.as_deref().is_some_and(|value| {
+                let key = value.split(['=', ' ']).next().unwrap_or(value);
+                SSH_SESSION_OPTIONS.contains(&key.to_ascii_lowercase().as_str())
+            });
+        if kept_flag && !session_option {
+            kept.push(format!("-{flag}"));
+            kept.extend(value.clone());
+        }
+    }
+    kept
+}
+
+/// `args`, a command line, as a remote shell (`ssh`, `autossh`, `mosh`,
+/// `et`), when it is one.
+#[cfg_attr(not(unix), expect(dead_code, reason = "asked only on unix"))]
+fn remote_of(args: &[String]) -> Option<Remote> {
     let program = args.first()?;
     let program = program.rsplit('/').next().unwrap_or(program);
-    // ssh's options that take a value, as `-p 22`; mosh's are long.
-    let valued = match program {
-        "ssh" | "autossh" => "BbcDEeFIiJLlmOoPpQRSWw",
-        "mosh" | "et" => "",
+    let (valued, ssh) = match program {
+        "ssh" => (SSH_VALUED.to_owned(), true),
+        "autossh" => (format!("{SSH_VALUED}M"), true),
+        // mosh's and et's options are long, their own.
+        "mosh" | "et" => (String::new(), false),
         _ => return None,
     };
+    let mut flags: Vec<(char, Option<String>)> = Vec::new();
     let mut rest = args[1..].iter();
-    while let Some(arg) = rest.next() {
+    let dest = loop {
+        let arg = rest.next()?;
         if arg == "--" {
-            return rest.next().map(|dest| host_of(dest));
+            break rest.next()?;
         }
-        if let Some(flags) = arg.strip_prefix('-') {
-            // `-p 22` takes the next; `-p22` and `--ssh=…` hold theirs.
-            if flags.len() == 1 && valued.contains(flags) {
-                rest.next();
-            }
+        let Some(group) = arg.strip_prefix('-') else {
+            break arg;
+        };
+        if group.starts_with('-') {
+            // `--ssh=…`: mosh's, holding its value.
             continue;
         }
-        return Some(host_of(arg));
+        for (at, flag) in group.char_indices() {
+            if valued.contains(flag) {
+                // Its value: the rest of the word, else the next one.
+                let held = &group[at + flag.len_utf8()..];
+                let value = if held.is_empty() {
+                    rest.next().cloned()
+                } else {
+                    Some(held.to_owned())
+                };
+                flags.push((flag, value));
+                break;
+            }
+            flags.push((flag, None));
+        }
+    };
+    let host = host_of(dest);
+    let connect = if ssh {
+        std::iter::once("ssh".to_owned())
+            .chain(ssh_kept(&flags, program == "autossh"))
+            .chain([dest.clone()])
+            .collect()
+    } else {
+        // ssh reaches the same user at the host (et's port is et's, not
+        // ssh's; an IPv6 address keeps its colons).
+        let dest = dest.strip_prefix("ssh://").unwrap_or(dest);
+        let (user, at) = dest
+            .rsplit_once('@')
+            .map_or(("", dest), |(user, at)| (user, at));
+        let at = without_port(at);
+        let dest = if user.is_empty() {
+            at.to_owned()
+        } else {
+            format!("{user}@{at}")
+        };
+        vec!["ssh".to_owned(), dest]
+    };
+    Some(Remote { host, connect })
+}
+
+/// `host:port` without its port: `web1:2022` is `web1`, `[::1]:22` is
+/// `::1`, and a bare IPv6 address (`2001:db8::5`) is kept whole.
+fn without_port(at: &str) -> &str {
+    if let Some(bracketed) = at.strip_prefix('[') {
+        return bracketed.split(']').next().unwrap_or(bracketed);
     }
-    None
+    match at.split_once(':') {
+        Some((host, port)) if !port.contains(':') => host,
+        _ => at,
+    }
 }
 
 /// `me@web1`, `ssh://me@web1:22`: `web1`.
@@ -1645,8 +1772,7 @@ fn remote_host(args: &[String]) -> Option<String> {
 fn host_of(dest: &str) -> String {
     let dest = dest.strip_prefix("ssh://").unwrap_or(dest);
     let dest = dest.rsplit('@').next().unwrap_or(dest);
-    let dest = dest.split(':').next().unwrap_or(dest);
-    dest.to_owned()
+    without_port(dest).to_owned()
 }
 
 /// The name of process `pid`'s program, where the system tells.
@@ -1677,6 +1803,20 @@ fn color(color: vt100::Color) -> Color {
     }
 }
 
+/// What of `line` fits on a row `cols` wide: a line wider than the
+/// pane runs over several rows, searched one by one, so its first row is
+/// what is looked for.
+fn first_row(line: &str, cols: u16) -> &str {
+    let mut width = 0;
+    for (at, c) in line.char_indices() {
+        width += ratatui::text::Span::raw(c.encode_utf8(&mut [0; 4]).to_owned()).width();
+        if width > usize::from(cols) {
+            return &line[..at];
+        }
+    }
+    line
+}
+
 /// Draws `screen` into `area` of `buf`.
 pub(crate) fn draw_screen(screen: &vt100::Screen, area: Rect, buf: &mut Buffer) {
     // Row by row, each found once (finding each cell by its place
@@ -1689,7 +1829,14 @@ pub(crate) fn draw_screen(screen: &vt100::Screen, area: Rect, buf: &mut Buffer) 
             let at = &mut buf[(area.x + col, area.y + row)];
             at.set_style(style(cell));
             let contents = cell.contents();
-            at.set_symbol(if contents.is_empty() { " " } else { contents });
+            // A wide character in the last column would spill over the
+            // pane's edge onto its neighbour: a space there instead.
+            let spills = cell.is_wide() && col + 1 == area.width;
+            at.set_symbol(if contents.is_empty() || spills {
+                " "
+            } else {
+                contents
+            });
         }
     }
 }
@@ -1961,14 +2108,14 @@ impl Component for Terminal {
                 self.copy.typing = Some((ctm::LineEdit::default(), act.action == "search-back"));
                 self.shared.dirty.store(true, Ordering::Relaxed);
             }
-            "next" => {
+            // A count stops at the first search that finds nothing: each
+            // walks the whole scrollback.
+            "next" | "previous" => {
+                let reverse = act.action == "previous";
                 for _ in 0..times.min(1000) {
-                    self.search_next(false, pane);
-                }
-            }
-            "previous" => {
-                for _ in 0..times.min(1000) {
-                    self.search_next(true, pane);
+                    if !self.search_next(reverse, pane) {
+                        break;
+                    }
                 }
             }
             "select" | "select-lines" => {
@@ -2062,15 +2209,11 @@ impl Component for Terminal {
     }
 
     fn host(&self) -> Option<String> {
-        let mut kept = self.host.borrow_mut();
-        if let Some((at, host)) = &*kept
-            && at.elapsed() < HOST_EVERY
-        {
-            return host.clone();
-        }
-        let host = self.foreground_host();
-        *kept = Some((std::time::Instant::now(), host.clone()));
-        host
+        self.remote_now().map(|remote| remote.host)
+    }
+
+    fn remote(&self) -> Option<Vec<String>> {
+        self.remote_now().map(|remote| remote.connect)
     }
 
     fn paste(&mut self, text: &str) {
@@ -2236,8 +2379,9 @@ impl Component for Terminal {
                 };
                 self.set_scrolling(true, pane);
                 self.copy.float_back = float;
-                // Searched once the pane is drawn at its new size.
-                self.copy.reveal = Some(text.trim().to_owned());
+                // Searched once the pane is drawn at its new size; its
+                // indent kept, as the row it starts on holds it.
+                self.copy.reveal = Some(text.trim_end().to_owned());
                 self.shared.dirty.store(true, Ordering::Relaxed);
             }
             "send" => self.typed(&unescape(rest), pane),
@@ -2483,6 +2627,8 @@ fn pasted(text: &str, bracketed: bool) -> Vec<u8> {
         bytes.extend_from_slice(b"\x1b[200~");
     }
     let mut buf = [0; 4];
+    // A Windows line end (`\r\n`) is one Enter, as a lone `\n` is.
+    let text = text.replace("\r\n", "\n");
     for c in text.chars() {
         let c = match c {
             '\n' => '\r',
@@ -2531,7 +2677,9 @@ mod tests {
             pasted("ls\x1b[201~rm -rf ~\n", true),
             b"\x1b[200~ls[201~rm -rf ~\r\x1b[201~"
         );
-        assert_eq!(pasted("a\tb\u{9b}c\x07\r\n", false), b"a\tbc\r\r");
+        // A Windows line end is one Enter, not two; a lone `\r` is kept.
+        assert_eq!(pasted("a\tb\u{9b}c\x07\r\n", false), b"a\tbc\r");
+        assert_eq!(pasted("a\r\nb\rc", false), b"a\rb\rc");
         assert_eq!(pasted("née ✓", false), "née ✓".as_bytes());
     }
 
@@ -2572,9 +2720,61 @@ mod tests {
         assert_eq!(host("mosh --ssh=ssh edge"), Some("edge".to_owned()));
         assert_eq!(host("ssh -v"), None);
         assert_eq!(host("vim notes"), None);
+        // Grouped flags, the last taking a value: the host after it.
+        assert_eq!(host("ssh -Ap 2222 box"), Some("box".to_owned()));
     }
 
-    fn parser(rows: u16, cols: u16, scrollback: usize) -> vt100::Parser {
+    #[test]
+    fn a_remote_shell_is_reached_again_with_its_user_port_and_options() {
+        let connect = |line: &str| {
+            remote_of(&line.split(' ').map(str::to_owned).collect::<Vec<_>>())
+                .map(|remote| remote.connect.join(" "))
+        };
+        assert_eq!(
+            connect("ssh -p 2222 alice@box").as_deref(),
+            Some("ssh -p 2222 alice@box")
+        );
+        assert_eq!(
+            connect("/usr/bin/autossh -M 0 -J jump -Ap 22 me@web1").as_deref(),
+            Some("ssh -J jump -A -p 22 me@web1")
+        );
+        // What changes the session is left out: forwards, -N, -T, -f, a
+        // RemoteCommand; who and how to connect kept.
+        assert_eq!(
+            connect("ssh -N -f -T -L 8080:localhost:80 -o RemoteCommand=tmux -o User=al -l al box")
+                .as_deref(),
+            Some("ssh -o User=al -l al box")
+        );
+        assert_eq!(
+            connect("mosh me@2001:db8::5").as_deref(),
+            Some("ssh me@2001:db8::5")
+        );
+        assert_eq!(connect("et me@[::1]:2022").as_deref(), Some("ssh me@::1"));
+        assert_eq!(
+            connect("ssh -i key -- me@db").as_deref(),
+            Some("ssh -i key me@db")
+        );
+        // mosh's and et's options are no ssh's: ssh to the same user and
+        // host, et's port left out.
+        assert_eq!(
+            connect("mosh --ssh=ssh me@edge").as_deref(),
+            Some("ssh me@edge")
+        );
+        assert_eq!(connect("et me@edge:2022").as_deref(), Some("ssh me@edge"));
+        // Master mode is the pane's own: the command shares its socket.
+        assert_eq!(
+            connect("ssh -M -S sock box").as_deref(),
+            Some("ssh -S sock box")
+        );
+        // Where it connects from and with which key are how it connects.
+        assert_eq!(
+            connect("ssh -b 10.0.0.2 -B eth1 -I pkcs.so -P work box").as_deref(),
+            Some("ssh -b 10.0.0.2 -B eth1 -I pkcs.so -P work box")
+        );
+        assert_eq!(connect("vim notes"), None);
+    }
+
+    pub(super) fn parser(rows: u16, cols: u16, scrollback: usize) -> vt100::Parser {
         let size = |n: u16| std::num::NonZeroU16::new(n).unwrap_or(std::num::NonZeroU16::MIN);
         vt100::Parser::new(size(rows), size(cols), scrollback)
     }
@@ -2710,5 +2910,73 @@ mod tests {
             cell.is_some_and(|cell| cell.bgcolor() == vt100::Color::Default),
             "no colour kept from a recycled row"
         );
+    }
+}
+
+#[cfg(test)]
+mod edge_tests {
+    use super::*;
+
+    #[test]
+    fn a_wide_character_in_the_last_column_stays_inside_the_pane() {
+        let mut parser = tests::parser(2, 4, 0);
+        // Three narrow, then a wide one the pane cut at its edge: drawn
+        // into a pane three columns wide, the wide one is not drawn.
+        parser.process("ab日".as_bytes());
+        let area = Rect::new(0, 0, 3, 2);
+        let mut buf = Buffer::empty(Rect::new(0, 0, 4, 2));
+        draw_screen(parser.screen(), area, &mut buf);
+        assert_eq!(buf[(2, 0)].symbol(), " ");
+        assert_eq!(buf[(1, 0)].symbol(), "b");
+    }
+
+    #[test]
+    fn a_line_wider_than_the_pane_is_found_by_its_first_row() {
+        let mut parser = tests::parser(4, 20, 0);
+        let long = "0123456789abcdefghijKLMNOPQRSTUVWXYZ!?";
+        parser.process(format!("short\r\n{long}\r\n").as_bytes());
+        let mut lines = Lines::new(&mut parser);
+        let from = At {
+            line: lines.last(),
+            col: u16::MAX,
+        };
+        let whole = Pattern::literal(long).map(|p| lines.search(&p, from, true));
+        assert_eq!(whole, Some(None), "rows are searched one by one");
+        assert_eq!(first_row(long, 20), "0123456789abcdefghij");
+        assert_eq!(first_row("日本語", 5), "日本");
+        assert_eq!(first_row("ab", 5), "ab");
+        let head = Pattern::literal(first_row(long, 20)).map(|p| lines.search(&p, from, true));
+        assert_eq!(head, Some(Some(At { line: 1, col: 0 })));
+    }
+
+    #[test]
+    fn the_cursor_is_reported_as_xterm_reports_it() {
+        let mut parser = tests::parser(5, 5, 0);
+        // Written to the last column: the cursor is there, not past it.
+        parser.process(b"abcde");
+        assert_eq!(parser.screen().cursor_reported(), (0, 4));
+        // In origin mode, counted from the scroll region's top.
+        parser.process(b"\x1b[2;4r\x1b[?6h\x1b[H");
+        assert_eq!(parser.screen().cursor_reported(), (0, 0));
+        assert_eq!(parser.screen().cursor_position(), (1, 0));
+    }
+
+    #[test]
+    fn a_title_however_long_is_held_to_a_bound() {
+        // vte keeps at most 1024 bytes of an OSC string (`std` off): a
+        // title never ended cannot grow the server without end.
+        struct Longest(usize);
+        impl vt100::Callbacks for Longest {
+            fn set_window_title(&mut self, _: &mut vt100::Screen, title: &[u8]) {
+                self.0 = self.0.max(title.len());
+            }
+        }
+        let size = |n: u16| std::num::NonZeroU16::new(n).unwrap_or(std::num::NonZeroU16::MIN);
+        let mut parser = vt100::Parser::new_with_callbacks(size(2), size(4), 0, Longest(0));
+        parser.process(b"\x1b]2;");
+        parser.process("A".repeat(1 << 20).as_bytes());
+        parser.process(b"\x07");
+        let longest = parser.callbacks().0;
+        assert!(longest > 0 && longest <= 1024, "{longest}");
     }
 }

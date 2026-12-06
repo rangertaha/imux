@@ -347,6 +347,21 @@ pub(crate) fn moved(on: usize, step: isize, len: usize) -> usize {
     on.saturating_add_signed(step).min(len.saturating_sub(1))
 }
 
+/// Keys that share their modifiers, written once: `Alt+Shift+j`,
+/// `Alt+Shift+k` read as `Alt+Shift+j k`.
+pub(crate) fn keys_joined(keys: &[String]) -> String {
+    let mut out = String::new();
+    for key in keys {
+        if out.is_empty() {
+            out.push_str(key);
+        } else {
+            out.push(' ');
+            out.push_str(key.rsplit('+').next().unwrap_or(key));
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

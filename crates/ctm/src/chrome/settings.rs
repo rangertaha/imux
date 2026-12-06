@@ -53,6 +53,9 @@ pub(crate) struct Settings {
     /// Where it was drawn, its rows' box (none on the colours' tab) and
     /// the first row shown: what a click is on.
     drawn: Option<(Rect, Option<Rect>, usize)>,
+    /// Opened to name the node alone (`label`): Enter or Esc on the
+    /// label closes it, as the command line does.
+    only_label: bool,
 }
 
 impl Settings {
@@ -74,6 +77,7 @@ impl Settings {
             colours: Colours::of(manager),
             nav: super::NavKeys::default(),
             drawn: None,
+            only_label: false,
         })
     }
 
@@ -85,6 +89,8 @@ impl Settings {
             .position(|setting| *setting == Setting::Label)
             .unwrap_or(0);
         self.editing = Some(Input::of(&self.label(manager)));
+        // Opened to name it (`label`, `n`): done when it is named.
+        self.only_label = true;
         self
     }
 
@@ -162,8 +168,16 @@ impl Settings {
                 let text = input.text().to_owned();
                 self.set_label(manager, &text);
                 self.editing = None;
+                if self.only_label {
+                    return Flow::Close;
+                }
             }
-            Key::Esc => self.editing = None,
+            Key::Esc => {
+                self.editing = None;
+                if self.only_label {
+                    return Flow::Close;
+                }
+            }
             _ => {
                 input.key(chord);
             }

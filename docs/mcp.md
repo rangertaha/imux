@@ -45,7 +45,7 @@ own:
 | `list_agents`   | the agents and their state: working, waiting for an answer, done |
 | `read_agent`    | what an agent's pane shows                                       |
 | `answer_agent`  | answers what it asks (`text`, Return after)                      |
-| `agent_result`, `stop_agent`, `remove_agent` | its outcome; stop it; remove it and its worktree |
+| `agent_result`, `stop_agent`, `remove_agent` | its outcome; stop it; remove it (its worktree too with `delete_worktree`) |
 
 With `imux-store` running and `:instrument on`, an agent can read the
 architecture's instrumentation, to find what to make faster and to check

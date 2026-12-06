@@ -4,7 +4,7 @@
 //! `make example-tail FILES="/var/log/syslog app.log"`; with none, a demo
 //! log written as it runs. In a pane: `e` `w` `i` `d` `t` show or hide a
 //! level, `/` a filter (Esc clears it), `k` holds, `G` follows again.
-//! `$mod+hjkl` between panes; `:q` quits.
+//! `$mod+j k l ;` between panes; `:q` quits.
 #![allow(
     clippy::disallowed_methods,
     reason = "tests and examples write as they like"
@@ -204,7 +204,7 @@ fn main() {
     let mut demo = Demo::new(
         registry,
         "",
-        "tail: e w i d t levels · / filter · k holds · G follows · Alt+hjkl · :q",
+        "tail: e w i d t levels · / filter · k holds · G follows · Alt+j k l ; · :q",
     );
     for _ in 0..count {
         demo.command("open tail");

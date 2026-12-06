@@ -296,8 +296,9 @@ impl<A: App> Overlay<A> for Help {
             _ => {}
         }
         let len = self.shown(manager).len();
+        let page = self.listed.map_or(1, |listed| listed.page());
         if let Some(on) =
-            telescope::nav(chord, Order::Down).and_then(|nav| nav.moved(self.on, len, 20))
+            telescope::nav(chord, Order::Down).and_then(|nav| nav.moved(self.on, len, page))
         {
             self.on = on;
         } else if self.query.key(chord, manager) {
@@ -352,10 +353,12 @@ impl<A: App> Overlay<A> for Help {
             Preview::Lines(row.tab.title().to_owned(), lines)
         });
         let title = format!("Help · {}", crate::config::mode_word(&self.mode));
+        // Out of what is searched: every tab's rows while finding.
+        let finding = !self.query.text().is_empty();
         let total = self
             .all(manager)
             .iter()
-            .filter(|row| self.tab.is_none_or(|tab| row.tab == tab))
+            .filter(|row| finding || self.tab.is_none_or(|tab| row.tab == tab))
             .count();
         let look = Look {
             title: &title,

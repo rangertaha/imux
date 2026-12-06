@@ -119,8 +119,48 @@ pub(crate) struct Chat {
     said_here: u64,
 }
 
+/// Who this session is, in a folder of its own: the layouts' folder
+/// lists each `*.json` in it as a session saved.
 fn file() -> Option<std::path::PathBuf> {
+    imux_kernel::dirs::state_home().map(|state| state.join("imux").join("chat").join("me.json"))
+}
+
+/// Where it was kept before, among the layouts (read once, then moved).
+fn file_before() -> Option<std::path::PathBuf> {
     imux_kernel::dirs::state_home().map(|state| state.join("imux").join("chat.json"))
+}
+
+fn write_me(file: &std::path::Path, text: &str) -> Result<(), String> {
+    if let Some(dir) = file.parent() {
+        imux_kernel::dirs::private_dir(dir).map_err(|err| err.to_string())?;
+    }
+    imux_kernel::dirs::write_whole(file, text.as_bytes()).map_err(|err| err.to_string())
+}
+
+/// Who this session is, moved out of the layouts' folder where it was
+/// kept before (as `chat.json`, listed as a session saved): once, at the
+/// server's start and the chat's. A layout saved as `chat` stays.
+pub(crate) fn move_kept() {
+    let (Some(old), Some(new)) = (file_before(), file()) else {
+        return;
+    };
+    let Some(text) = imux_kernel::dirs::read_kept(&old)
+        .ok()
+        .filter(|text| me_of(text).is_some())
+    else {
+        return;
+    };
+    if new.exists() || write_me(&new, &text).is_ok() {
+        let _ = std::fs::remove_file(old);
+    }
+}
+
+/// Who `text` says this session is: none for anything else (a layout
+/// saved under the name `chat`).
+fn me_of(text: &str) -> Option<Me> {
+    serde_json::from_str::<Me>(text)
+        .ok()
+        .filter(|me| !me.key.is_empty())
 }
 
 /// A message's text from elsewhere, as one sent here is kept: its
@@ -165,9 +205,10 @@ impl Chat {
         }
         self.loaded = true;
         self.persist = true;
+        move_kept();
         let kept = file()
             .and_then(|file| imux_kernel::dirs::read_kept(&file).ok())
-            .and_then(|text| serde_json::from_str::<Me>(&text).ok());
+            .and_then(|text| me_of(&text));
         self.me = kept.unwrap_or_default();
         if self.me.key.is_empty() {
             use std::hash::{BuildHasher as _, Hasher as _};
@@ -194,7 +235,7 @@ impl Chat {
         if let Some(file) = file()
             && let Ok(text) = serde_json::to_string(&self.me)
         {
-            let _ = imux_kernel::dirs::write_whole(&file, text.as_bytes());
+            let _ = write_me(&file, &text);
         }
     }
 
@@ -260,12 +301,14 @@ impl Chat {
         if self.messages.len() == KEPT {
             self.messages.pop_front();
         }
+
+        self.messages.push_back(message);
         // The ids seen, held to a few times the messages kept: past that,
-        // those of the messages still kept, which are what come again.
+        // those of the messages still kept (this one with them), which
+        // are what come again.
         if self.seen.len() > KEPT * 10 {
             self.seen = self.messages.iter().map(|kept| kept.id.clone()).collect();
         }
-        self.messages.push_back(message);
         self.touch();
     }
 
@@ -562,13 +605,18 @@ impl Chat {
 
     /// The newest messages, at most `limit`, the oldest of them first.
     pub(crate) fn recent(&self, limit: usize) -> Vec<Message> {
-        let from = self.messages.len().saturating_sub(limit);
-        self.messages
+        // `limit` of the messages given, the system's lines (never given)
+        // not counted among them.
+        let mut newest: Vec<Message> = self
+            .messages
             .iter()
-            .skip(from)
+            .rev()
             .filter(|m| !m.system)
+            .take(limit)
             .cloned()
-            .collect()
+            .collect();
+        newest.reverse();
+        newest
     }
 }
 
@@ -609,6 +657,33 @@ fn colour_of(name: &str) -> Color {
         sum.wrapping_mul(31).wrapping_add(usize::from(b))
     });
     COLOURS[sum % COLOURS.len()]
+}
+
+/// How many columns `text` takes.
+fn width_of(text: &str) -> usize {
+    ratatui::text::Span::raw(text).width()
+}
+
+/// `text` in rows at most `room` columns wide: each of its lines (a
+/// message keeps them) begun on a row of its own, a tab as spaces, a
+/// wide character never split over two rows.
+fn wrapped(text: &str, room: usize) -> Vec<String> {
+    let mut rows = Vec::new();
+    for line in text.split('\n') {
+        let mut row = String::new();
+        let mut used = 0;
+        for c in line.replace('\t', "    ").chars() {
+            let wide = width_of(c.encode_utf8(&mut [0; 4]));
+            if used + wide > room && !row.is_empty() {
+                rows.push(std::mem::take(&mut row));
+                used = 0;
+            }
+            row.push(c);
+            used += wide;
+        }
+        rows.push(row);
+    }
+    rows
 }
 
 /// The chat's pane: the messages, the line typed under them.
@@ -678,28 +753,18 @@ impl ChatPane {
             (None, _, _) => format!("{agent}{}: ", message.name),
         };
         let mut first = vec![(time.clone(), dim), (head.clone(), who)];
-        let indent = time.chars().count() + head.chars().count();
+        let indent = width_of(&time) + width_of(&head);
         let room = width.saturating_sub(indent).max(8);
-        let words: Vec<char> = message.text.chars().collect();
         let mut out = Vec::new();
-        let mut rest: &[char] = &words;
-        let mut is_first = true;
-        loop {
-            let take = rest.len().min(room);
-            let piece: String = rest[..take].iter().collect();
-            if is_first {
+        for (n, piece) in wrapped(&message.text, room).into_iter().enumerate() {
+            if n == 0 {
                 first.push((piece, text_style));
                 out.push(std::mem::take(&mut first));
-                is_first = false;
             } else {
                 out.push(vec![
                     (" ".repeat(indent), Style::default()),
                     (piece, text_style),
                 ]);
-            }
-            rest = &rest[take..];
-            if rest.is_empty() {
-                break;
             }
         }
         out
@@ -836,6 +901,27 @@ impl Component for ChatPane {
 mod tests {
     use super::*;
 
+    #[test]
+    fn a_message_wraps_by_the_columns_it_takes_and_keeps_its_lines() {
+        assert_eq!(wrapped("日本語のテキスト", 8), ["日本語の", "テキスト"]);
+        assert_eq!(wrapped("first line\nsecond", 20), ["first line", "second"]);
+        assert_eq!(wrapped("abcdefghij", 4), ["abcd", "efgh", "ij"]);
+        assert_eq!(wrapped("a\tb", 20), ["a    b"]);
+        assert_eq!(wrapped("", 8), [""]);
+    }
+
+    #[test]
+    fn who_this_is_is_kept_out_of_the_layouts_folder_and_told_from_one() {
+        let (Some(file), Some(before)) = (file(), file_before()) else {
+            return;
+        };
+        assert_ne!(file.parent(), before.parent(), "never among the layouts");
+        assert!(me_of(r#"{"key":"9c53","name":"Taha","status":"away"}"#).is_some());
+        // A layout saved as `chat` says no one.
+        assert!(me_of(r#"{"tree":{"workspaces":[]},"panes":[]}"#).is_none());
+        assert!(me_of("not json").is_none());
+    }
+
     fn said(out: &[Out]) -> Vec<&'static str> {
         out.iter()
             .filter_map(|out| match out {
@@ -843,6 +929,18 @@ mod tests {
                 Out::Notice(_) => None,
             })
             .collect()
+    }
+
+    #[test]
+    fn recent_counts_the_messages_it_gives_not_the_system_s_lines() {
+        let mut ann = Chat::as_who("a", "ann");
+        for (n, text) in ["one", "two", "three"].into_iter().enumerate() {
+            let _ = ann.send(text, false, None, None, 1000 + n as u64);
+        }
+        ann.system("renamed", 2000);
+        ann.system("renamed again", 2001);
+        let texts: Vec<String> = ann.recent(3).into_iter().map(|m| m.text).collect();
+        assert_eq!(texts, ["one", "two", "three"]);
     }
 
     #[test]

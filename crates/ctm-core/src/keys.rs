@@ -32,6 +32,8 @@ pub enum Key {
     Backspace,
     /// Delete.
     Delete,
+    /// Insert.
+    Insert,
     /// The left arrow.
     Left,
     /// The right arrow.
@@ -52,6 +54,30 @@ pub enum Key {
     F(u8),
 }
 
+/// `c`'s one lower-case letter, where Shift on it types `c` again (`H`
+/// → `h`, `h` → `h`); none for a letter whose lower case is more than
+/// one (`İ`) or that Shift does not make (titlecase `ǅ`): a key read
+/// from a terminal, a config and a call alike.
+#[must_use]
+pub fn lower_of(c: char) -> Option<char> {
+    let mut lower = c.to_lowercase();
+    let (Some(l), None) = (lower.next(), lower.next()) else {
+        return None;
+    };
+    (l == c || upper_of(l) == Some(c)).then_some(l)
+}
+
+/// `c`'s one upper-case letter, as Shift types it: none where it is more
+/// than one (`ß` → `SS`).
+#[must_use]
+pub fn upper_of(c: char) -> Option<char> {
+    let mut upper = c.to_uppercase();
+    match (upper.next(), upper.next()) {
+        (Some(u), None) => Some(u),
+        _ => None,
+    }
+}
+
 /// The names a config may give a key that is not written as itself: i3's
 /// (X11's) and the plain ones.
 const NAMES: &[(&str, Key)] = &[
@@ -63,6 +89,7 @@ const NAMES: &[(&str, Key)] = &[
     ("space", Key::Space),
     ("backspace", Key::Backspace),
     ("delete", Key::Delete),
+    ("insert", Key::Insert),
     ("left", Key::Left),
     ("right", Key::Right),
     ("up", Key::Up),
@@ -113,6 +140,7 @@ impl fmt::Display for Key {
             Self::Space => f.write_str("Space"),
             Self::Backspace => f.write_str("BackSpace"),
             Self::Delete => f.write_str("Delete"),
+            Self::Insert => f.write_str("Insert"),
             Self::Left => f.write_str("Left"),
             Self::Right => f.write_str("Right"),
             Self::Up => f.write_str("Up"),
@@ -320,11 +348,14 @@ impl FromStr for Chord {
         let mut chord = Self::plain(key.parse()?);
         // An upper-case letter is the letter with Shift, as a terminal
         // sends it (`H` is `Shift+h`), so it never replaces the
-        // lower-case binding; any letter, not only ASCII.
+        // lower-case binding; any letter, not only ASCII, where Shift
+        // gives it back (İ is a character of its own, as the terminal's
+        // key reads it).
         if let Key::Char(c) = chord.key
-            && c.is_uppercase()
+            && let Some(lower) = lower_of(c)
+            && lower != c
         {
-            chord.key = Key::Char(c.to_lowercase().next().unwrap_or(c));
+            chord.key = Key::Char(lower);
             chord.shift = true;
         }
         for name in mods.split('+').filter(|name| !name.is_empty()) {
@@ -412,6 +443,17 @@ mod tests {
                 Ok(shown.to_owned())
             );
         }
+    }
+
+    #[test]
+    fn a_capital_is_its_letter_with_shift_where_shift_gives_it_back() {
+        let read = |text: &str| text.parse::<Chord>().ok();
+        assert_eq!(read("H"), Some(Chord::plain(Key::Char('h')).shifted()));
+        assert_eq!(read("É"), Some(Chord::plain(Key::Char('é')).shifted()));
+        // As a terminal's key reads them: characters of their own.
+        assert_eq!(read("İ"), Some(Chord::plain(Key::Char('İ'))));
+        assert_eq!(read("\u{212a}"), Some(Chord::plain(Key::Char('\u{212a}'))));
+        assert_eq!(upper_of('ß'), None);
     }
 
     #[test]

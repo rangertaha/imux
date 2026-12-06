@@ -89,7 +89,7 @@ impl Item {
 const PANE: [(&str, &str); 8] = [
     // Its name, typed on the command line (`label NAME`).
     ("Rename", "cmdline label"),
-    // Where the next pane opens, as $mod+h and $mod+v: none opened.
+    // Where the next pane opens, as $mod+b and $mod+v: none opened.
     ("Next opens right", "split h"),
     ("Next opens below", "split v"),
     ("Lock", "lock"),
@@ -387,6 +387,8 @@ impl Menu {
                     finding.query.picked(manager, &item.label);
                     return self.run(item, manager);
                 }
+                // Nothing matches: closed, as every finder closes on it.
+                return Flow::Close;
             }
             // As every finder moves: the rows run up from the prompt.
             _ => {

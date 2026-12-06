@@ -196,7 +196,7 @@ impl std::fmt::Display for End {
 }
 
 /// A pipe: one task's stream into another's (or printed, or a file).
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Pipe {
     /// Where it reads: `TASK.output`, `TASK.stdout`, `TASK.stderr`,
@@ -708,13 +708,20 @@ impl Scheduler {
     }
 
     /// The task running in pane `pane` ended with exit code `code` (none:
-    /// it was stopped, or timed out): what it comes to.
-    pub fn ended(&mut self, pane: u32, code: Option<u32>) -> Option<(String, Ended)> {
+    /// it was stopped), `timed_out` when it was interrupted past its
+    /// timeout: what it comes to. A timeout is a failure whatever the
+    /// code (`ping` ends 0 on Ctrl+c).
+    pub fn ended(
+        &mut self,
+        pane: u32,
+        code: Option<u32>,
+        timed_out: bool,
+    ) -> Option<(String, Ended)> {
         let name = self.task_in(pane)?;
         let Some(State::Running { attempt, .. }) = self.states.get(&name).cloned() else {
             return None;
         };
-        if code == Some(0) {
+        if code == Some(0) && !timed_out {
             self.states.insert(name.clone(), State::Done);
             return Some((name, Ended::Done));
         }
@@ -852,13 +859,29 @@ mod tests {
     }
 
     #[test]
+    fn a_task_timed_out_fails_though_it_exits_0() {
+        let mut run = Scheduler::new(plan());
+        run.started("fetch", 1);
+        let ended = run.ended(1, Some(0), true);
+        assert!(
+            matches!(ended, Some((_, Ended::Failed(_) | Ended::Retry(_)))),
+            "{ended:?}"
+        );
+        assert_ne!(run.states()["fetch"], State::Done);
+        assert!(
+            !run.ready().concat().contains(&"build".to_owned()),
+            "what needs it does not run"
+        );
+    }
+
+    #[test]
     fn tasks_start_when_their_needs_succeed_within_the_room() {
         let mut run = Scheduler::new(plan());
         assert_eq!(run.ready().concat(), ["fetch"]);
         run.started("fetch", 1);
         assert!(run.ready().concat().is_empty(), "build waits for fetch");
         assert_eq!(
-            run.ended(1, Some(0)),
+            run.ended(1, Some(0), false),
             Some(("fetch".to_owned(), Ended::Done))
         );
         // build first: more wait on it.
@@ -871,7 +894,7 @@ mod tests {
         );
         // build fails once: it runs again.
         assert_eq!(
-            run.ended(2, Some(1)),
+            run.ended(2, Some(1), false),
             Some(("build".to_owned(), Ended::Retry(2)))
         );
         // Ready again by the one way tasks start, no pane of its own yet.
@@ -886,23 +909,23 @@ mod tests {
             }
         );
         assert_eq!(
-            run.ended(3, Some(0)),
+            run.ended(3, Some(0), false),
             Some(("lint".to_owned(), Ended::Done))
         );
         assert_eq!(
-            run.ended(4, Some(0)),
+            run.ended(4, Some(0), false),
             Some(("build".to_owned(), Ended::Done))
         );
         assert_eq!(run.ready().concat(), ["test"]);
         run.started("test", 5);
         assert_eq!(
-            run.ended(5, Some(0)),
+            run.ended(5, Some(0), false),
             Some(("test".to_owned(), Ended::Done))
         );
         run.started("ship", 6);
         assert!(!run.over());
         assert_eq!(
-            run.ended(6, Some(0)),
+            run.ended(6, Some(0), false),
             Some(("ship".to_owned(), Ended::Done))
         );
         assert!(run.over());
@@ -932,16 +955,16 @@ mod tests {
     fn a_failure_skips_its_dependents_and_stops_the_rest() {
         let mut run = Scheduler::new(plan());
         run.started("fetch", 1);
-        run.ended(1, Some(0));
+        run.ended(1, Some(0), false);
         run.started("build", 2);
         run.started("lint", 3);
         assert_eq!(
-            run.ended(2, Some(2)),
+            run.ended(2, Some(2), false),
             Some(("build".to_owned(), Ended::Retry(2)))
         );
         run.started("build", 4);
         assert_eq!(
-            run.ended(4, Some(2)),
+            run.ended(4, Some(2), false),
             Some((
                 "build".to_owned(),
                 Ended::Failed(vec!["ship".to_owned(), "test".to_owned()])
@@ -949,7 +972,7 @@ mod tests {
         );
         assert!(run.ready().concat().is_empty(), "stopped");
         assert!(!run.over(), "lint still runs");
-        run.ended(3, Some(0));
+        run.ended(3, Some(0), false);
         assert!(run.over());
         assert!(!run.succeeded());
         assert_eq!(run.states()["build"], State::Failed(Some(2)));
@@ -960,12 +983,12 @@ mod tests {
     fn a_task_to_try_again_when_the_plan_stops_is_skipped_never_left_pending() {
         let mut run = Scheduler::new(plan());
         run.started("fetch", 1);
-        run.ended(1, Some(0));
+        run.ended(1, Some(0), false);
         run.started("build", 2);
         run.started("lint", 3);
         // Both end before the runner asks what is ready.
-        run.ended(2, Some(1));
-        run.ended(3, Some(1));
+        run.ended(2, Some(1), false);
+        run.ended(3, Some(1), false);
         assert!(run.over());
         assert_eq!(run.states()["build"], State::Skipped);
         assert!(run.states().values().all(|state| !state.pending()));
@@ -979,10 +1002,10 @@ mod tests {
         };
         let mut run = Scheduler::new(plan);
         run.started("fetch", 1);
-        run.ended(1, Some(0));
+        run.ended(1, Some(0), false);
         run.started("lint", 2);
         assert_eq!(
-            run.ended(2, Some(1)),
+            run.ended(2, Some(1), false),
             Some(("lint".to_owned(), Ended::Failed(vec!["ship".to_owned()])))
         );
         assert_eq!(run.ready().concat(), ["build"], "build does not need lint");
@@ -1025,7 +1048,7 @@ mod tests {
             "the group waits for what produce needs"
         );
         run.started("fetch", 1);
-        run.ended(1, Some(0));
+        run.ended(1, Some(0), false);
         assert_eq!(
             run.ready().concat(),
             ["filter", "produce"],
@@ -1033,8 +1056,8 @@ mod tests {
         );
         run.started("filter", 2);
         run.started("produce", 3);
-        run.ended(3, Some(0));
-        run.ended(2, Some(0));
+        run.ended(3, Some(0), false);
+        run.ended(2, Some(0), false);
         assert_eq!(run.ready().concat(), ["report"]);
         assert!(run.needs_approval("report"));
         assert!(run.approving("report", 9));

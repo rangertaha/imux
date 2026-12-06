@@ -7,7 +7,8 @@
 //! draws it in ctm's theme; [`List`] is it as a part of a pane, with its
 //! keys: `j` `k` rows, `g` `G` the first and the last, `h` `l` columns,
 //! `s` sorts by the cursor's column (up, down, off); its columns are
-//! items (`$mod+h` / `$mod+l` along them, `$mod+Shift+h` / `l` move one).
+//! items (`$mod+j` / `$mod+;` along them, `$mod+Shift+j` /
+//! `$mod+Shift+Right` move one).
 //!
 //! ```
 //! use ctm::Theme;

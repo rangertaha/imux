@@ -11,8 +11,9 @@
 //! it. The model learns nothing from the selection moving.
 //!
 //! The selected node moves by the same keys and rules as on screen
-//! (`$mod+Shift+h/j/k/l`, `$mod+Shift+1…0`), the map staying open and
-//! following it.
+//! (`$mod+Shift+j k l Right` or arrows, `$mod+Shift+1…0`: COMMAND's moves,
+//! as `$mod` keys are from any mode), the map staying open and following
+//! it.
 
 use ratatui::buffer::Buffer;
 use ratatui::layout::Position;
@@ -22,11 +23,12 @@ use super::telescope::{self, Listed, Look, Order, Preview};
 use super::{Flow, Overlay, Query, fuzzy};
 use crate::app::App;
 use crate::command::Command;
+use crate::config::DEFAULT_MODE;
 use crate::keys::{Chord, Key};
 use crate::layout::Screen;
 use crate::manager::Manager;
 use crate::theme::Theme;
-use crate::tree::{Direction, FocusState, Kind, NodeId, PaneId, Tree};
+use crate::tree::{FocusState, Kind, NodeId, PaneId, Tree};
 
 /// A node the map lists.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -234,23 +236,54 @@ impl Map {
         }
     }
 
-    /// The command a `$mod+Shift` key moves the selected node by.
-    fn move_of(chord: Chord) -> Option<Command> {
-        if !(chord.modifier && chord.shift) {
+    /// The move a `$mod` key makes on screen (COMMAND's binding of it,
+    /// or of the key without `$mod`, as from any mode), if it is one.
+    fn move_of<A: App>(chord: Chord, manager: &Manager<A>) -> Option<Command> {
+        if !chord.modifier {
             return None;
         }
-        let direction = match chord.key {
-            Key::Char('h') | Key::Left => Direction::Left,
-            Key::Char('j') | Key::Down => Direction::Down,
-            Key::Char('k') | Key::Up => Direction::Up,
-            Key::Char('l') | Key::Right => Direction::Right,
-            Key::Char(digit @ '0'..='9') => {
-                let n = digit.to_digit(10).and_then(|n| u16::try_from(n).ok())?;
-                return Some(Command::MoveToWorkspace(if n == 0 { 10 } else { n }));
-            }
-            _ => return None,
-        };
-        Some(Command::Move(direction))
+        match manager.config().mode_binding(DEFAULT_MODE, &chord)? {
+            command @ (Command::Move(_) | Command::MoveToWorkspace(_)) => Some(command.clone()),
+            _ => None,
+        }
+    }
+
+    /// What `row`, a container or a workspace, is and holds: its
+    /// preview.
+    fn holds<A: App>(manager: &Manager<A>, row: &MapRow) -> (String, Vec<String>) {
+        let all = self::rows(manager);
+        let mut lines = vec![
+            format!("  {}", row.what),
+            format!("  workspace {}", row.workspace),
+            String::new(),
+        ];
+        if let Some(at) = all.iter().position(|listed| listed.node == row.node) {
+            lines.extend(
+                all[at + 1..]
+                    .iter()
+                    .take_while(|below| below.depth > row.depth)
+                    .map(|below| {
+                        format!(
+                            "  {}{} · {}",
+                            "  ".repeat(below.depth - row.depth - 1),
+                            below.name,
+                            below.what
+                        )
+                    }),
+            );
+        }
+        (row.name.clone(), lines)
+    }
+
+    /// The `$mod` keys that send a node to a workspace, as bound:
+    /// `Alt+Shift+1…0`.
+    fn send_keys<A: App>(manager: &Manager<A>) -> Option<String> {
+        let key = |n: u16| manager.mod_key_of(&Command::MoveToWorkspace(n));
+        let first = key(1)?;
+        Some(match key(10) {
+            Some(last) => format!("{first}…{}", last.rsplit('+').next().unwrap_or(&last)),
+            None => first,
+        })
     }
 
     /// Moves the selected node as it moves on screen, and stays on it.
@@ -281,7 +314,7 @@ impl Map {
 
     /// A key, before the pane on is worked out again.
     fn take_key<A: App>(&mut self, chord: Chord, manager: &mut Manager<A>) -> Flow {
-        if let Some(command) = Self::move_of(chord) {
+        if let Some(command) = Self::move_of(chord, manager) {
             self.move_selected(manager, &command);
             return Flow::Stay;
         }
@@ -372,6 +405,12 @@ impl<A: App> Overlay<A> for Map {
             .zip(matches.get(on))
             .filter(|_| self.pane_on.is_some())
             .map(|(shot, (row, _))| (row.name.clone(), shot));
+        // A container or a workspace: what it holds, so the box keeps
+        // its width as the selection moves.
+        let held = matches
+            .get(on)
+            .filter(|_| self.pane_on.is_none())
+            .map(|(row, _)| Self::holds(manager, row));
         let rows: Vec<Row> = matches
             .into_iter()
             .map(|(row, hits)| {
@@ -390,9 +429,11 @@ impl<A: App> Overlay<A> for Map {
                 )
             })
             .collect();
-        let modkey = manager.config().modkey.name();
+        let send =
+            Self::send_keys(manager).map_or_else(String::new, |keys| format!(" · {keys} send"));
         let keys = format!(
-            "↑↓ · {modkey}+Shift+hjkl move · {modkey}+Shift+1-9 send · Enter stays · Esc back"
+            "↑↓ · {} move{send} · Enter stays · Esc back",
+            manager.move_keys()
         );
         let foot = self.note.clone().unwrap_or(keys);
         let total = self::rows(manager).len();
@@ -405,7 +446,11 @@ impl<A: App> Overlay<A> for Map {
             total,
             tabs: &[],
             tab: 0,
-            preview: shot.map_or(Preview::None, |(name, shot)| Preview::Shot(name, shot)),
+            preview: match (shot, held) {
+                (Some((name, shot)), _) => Preview::Shot(name, shot),
+                (None, Some((name, lines))) => Preview::Lines(name, lines),
+                (None, None) => Preview::None,
+            },
             order: Order::Down,
             foot: Some(&foot),
         };

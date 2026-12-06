@@ -3,6 +3,7 @@
 
 use super::Manager;
 use crate::app::App;
+use crate::command::Command;
 use crate::note::{Note, Resized, What};
 use crate::tree::{Axis, Layout, NodeId};
 
@@ -77,24 +78,35 @@ impl<A: App> Manager<A> {
         }
     }
 
+    /// The key that runs `command`, as bound, else the command itself.
+    pub(crate) fn key_or_command(&self, command: &Command) -> String {
+        self.mod_key_of(command)
+            .unwrap_or_else(|| format!(":{command}"))
+    }
+
     /// `note` in words.
     // One arm a note: a table, which reads best in one piece.
     #[allow(clippy::too_many_lines)]
     pub(super) fn describe(&self, note: &Note) -> String {
-        let modkey = self.config.modkey.name();
         match note {
             Note::FloatingHasFocus => {
-                format!("A floating pane: {modkey}+Space goes back to the tiling")
+                let key =
+                    self.key_or_command(&Command::Focus(crate::command::FocusArg::ModeToggle));
+                format!("A floating pane: {key} goes back to the tiling")
             }
             Note::FullscreenHasFocus => {
-                format!("A fullscreen pane: {modkey}+f shows the others")
+                format!(
+                    "A fullscreen pane: {} shows the others",
+                    self.key_or_command(&Command::FullscreenToggle)
+                )
             }
             Note::NoPane(dir) => format!("No pane {}", dir.word()),
             Note::NoNode => "No node that way".to_owned(),
             Note::TopOfTree => "The workspace: the top of the tree".to_owned(),
             Note::ScopeContainer(id) => format!(
-                "Focus: container {} · {modkey}+Shift+a goes back down",
-                self.container_name(*id)
+                "Focus: container {} · {} goes back down",
+                self.container_name(*id),
+                self.key_or_command(&Command::Focus(crate::command::FocusArg::Child))
             ),
             Note::ScopePane(pane) => format!("Focus: {}", self.pane_name(*pane)),
             Note::RootDoesNotMove => "The workspace does not move".to_owned(),
@@ -162,7 +174,9 @@ impl<A: App> Manager<A> {
             ),
             Note::Tiled => "Tiled".to_owned(),
             Note::Floated => format!(
-                "Floating: {modkey}+Shift+h/j/k/l moves it · resize mode sizes it · {modkey}+Space back to the tiling"
+                "Floating: {} moves it · resize mode sizes it · {} back to the tiling",
+                self.move_keys(),
+                self.key_or_command(&Command::FloatingToggle)
             ),
             Note::FocusTiling => "Focus: tiling".to_owned(),
             Note::NoTiled => "No tiled pane".to_owned(),

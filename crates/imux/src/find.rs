@@ -175,12 +175,15 @@ impl ChooserSource for Finder {
                 .filter(|entry| matches!(entry.found, Found::Output(p) if p == pane))
                 .map(|entry| format!("  {}", entry.text))
                 .collect();
-            let from = last.len().saturating_sub(PREVIEW * 2);
-            last.drain(..from);
+            // Its entries run newest first: the newest lines, read down
+            // as the pane shows them, the last at the bottom.
+            last.truncate(PREVIEW * 2);
+            last.reverse();
             last.insert(0, format!("▶ pane {pane}: {}", self.entries[n].text));
             return last;
         }
-        // The neighbours of the same kind, in the order they were found.
+        // The neighbours of the same kind; the entries run newest first,
+        // so read back, top down, as they were written.
         let around: Vec<usize> = (0..self.entries.len())
             .filter(|&m| same(&self.entries[m]))
             .collect();
@@ -188,6 +191,7 @@ impl ChooserSource for Finder {
         let from = at.saturating_sub(PREVIEW);
         around[from..(at + PREVIEW + 1).min(around.len())]
             .iter()
+            .rev()
             .map(|&m| {
                 let mark = if m == n { "▶ " } else { "  " };
                 format!("{mark}{}", self.entries[m].text)
@@ -410,6 +414,101 @@ fn command_of(line: &str) -> Option<&str> {
     Some(line)
 }
 
+/// The commands history file `name` holds (`bytes`), the oldest first,
+/// each whole: zsh's unmetafied (a byte it keeps as 0x83 and itself
+/// xor 0x20, so UTF-8 reads true) and its lines that end in `\` joined
+/// to the next, as zsh keeps a command of several lines; fish's `\n`
+/// and `\\` read back.
+fn commands_of(bytes: &[u8], name: &str) -> Vec<String> {
+    let zsh = is_zsh(name, bytes);
+    let fish = !zsh && name.contains("fish");
+    let bytes = if zsh { unmetafy(bytes) } else { bytes.to_vec() };
+    let text = String::from_utf8_lossy(&bytes);
+    let mut commands = Vec::new();
+    let mut pending: Option<String> = None;
+    for line in text.lines() {
+        if let Some(mut command) = pending.take() {
+            command.push('\n');
+            command.push_str(line.trim_end());
+            if command.ends_with('\\') {
+                command.pop();
+                pending = Some(command);
+            } else {
+                commands.push(command);
+            }
+            continue;
+        }
+        let Some(command) = command_of(line) else {
+            continue;
+        };
+        if zsh && command.ends_with('\\') {
+            pending = Some(command[..command.len() - 1].to_owned());
+        } else if fish {
+            commands.push(fish_unescaped(command));
+        } else {
+            commands.push(command.to_owned());
+        }
+    }
+    commands.extend(pending);
+    commands
+}
+
+/// Whether history file `name` (its path) is zsh's: by its name (zsh's
+/// own, `.histfile` as zsh-newuser-install names it, `.zhistory`), or by
+/// zsh's extended lines (`: 1700000000:0;ls`) where `$HISTFILE` names it
+/// anything.
+fn is_zsh(name: &str, bytes: &[u8]) -> bool {
+    let named = ["zsh", "histfile", "zhistory"]
+        .iter()
+        .any(|word| name.contains(word));
+    let extended = bytes.starts_with(b": ")
+        && bytes
+            .iter()
+            .skip(2)
+            .take_while(|b| **b != b';')
+            .all(|b| b.is_ascii_digit() || *b == b':');
+    named || extended
+}
+
+/// zsh's history bytes as they were typed: a byte it would read as one
+/// of its own tokens is kept as 0x83 then that byte xor 0x20.
+fn unmetafy(bytes: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut iter = bytes.iter();
+    while let Some(&byte) = iter.next() {
+        if byte == 0x83 {
+            if let Some(&next) = iter.next() {
+                out.push(next ^ 0x20);
+            }
+        } else {
+            out.push(byte);
+        }
+    }
+    out
+}
+
+/// A fish history command as typed: `\n` a new line, `\\` a backslash.
+fn fish_unescaped(command: &str) -> String {
+    let mut out = String::with_capacity(command.len());
+    let mut chars = command.chars();
+    while let Some(c) = chars.next() {
+        if c == '\\' {
+            match chars.next() {
+                Some('n') => out.push('\n'),
+                Some('\\') => out.push('\\'),
+                Some(other) => {
+                    out.push(c);
+                    out.push(other);
+                }
+                None => out.push(c),
+            }
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
 /// The shell's history, the newest first, each command once.
 pub(crate) fn history() -> Vec<Entry> {
     let mut entries: Vec<Entry> = Vec::new();
@@ -418,20 +517,16 @@ pub(crate) fn history() -> Vec<Entry> {
         let Ok(bytes) = std::fs::read(&file) else {
             continue;
         };
-        let text = String::from_utf8_lossy(&bytes);
         let name = file
             .file_name()
             .map(|name| name.to_string_lossy().trim_start_matches('.').to_owned())
             .unwrap_or_default();
-        let lines: Vec<&str> = text.lines().collect();
-        for line in lines.iter().rev().take(HISTORY) {
-            let Some(command) = command_of(line) else {
-                continue;
-            };
-            if seen.insert(command.to_owned()) {
+        let kind = format!("{} {name}", file.display());
+        for command in commands_of(&bytes, &kind).iter().rev().take(HISTORY) {
+            if seen.insert(command.clone()) {
                 entries.push(Entry {
                     found: Found::History,
-                    text: command.to_owned(),
+                    text: command.clone(),
                     note: format!("history · {name}"),
                 });
             }
@@ -589,26 +684,68 @@ mod tests {
     }
 
     #[test]
+    fn a_history_file_gives_each_command_whole_and_as_typed() {
+        // zsh keeps → (e2 86 92) with its last two bytes metafied, and a
+        // command of three lines as three lines ending in `\`.
+        let mut zsh = b": 1:0;echo \"fix \xe2\x83\xa6\x83\xb2 done\"\n".to_vec();
+        zsh.extend_from_slice(b": 2:0;for i in 1 2\\\ndo echo $i\\\ndone\n: 3:0;ls\n");
+        assert_eq!(
+            commands_of(&zsh, "zsh_history"),
+            [
+                "echo \"fix \u{2192} done\"",
+                "for i in 1 2\ndo echo $i\ndone",
+                "ls"
+            ]
+        );
+        let fish = b"- cmd: printf 'a\\nb' \\\\ x\n  when: 1\n- cmd: ls\n";
+        assert_eq!(
+            commands_of(fish, "fish_history"),
+            ["printf 'a\nb' \\ x", "ls"]
+        );
+        // zsh's by its other names, or by its lines.
+        assert_eq!(
+            commands_of(b"a\\\nb\n", "/home/me/.histfile histfile"),
+            ["a\nb"]
+        );
+        assert_eq!(
+            commands_of(b": 1:0;a\\\nb\n", "/home/me/.cache/hist history"),
+            ["a\nb"]
+        );
+        // bash's lines are as they are.
+        assert_eq!(
+            commands_of(b"make \\\nls\n", "bash_history"),
+            ["make \\", "ls"]
+        );
+    }
+
+    #[test]
     fn a_preview_shows_a_line_among_its_neighbours_and_a_pane_by_its_last_lines() {
         let entry = |found: Found, text: &str| Entry {
             found,
             text: text.to_owned(),
             note: String::new(),
         };
+        // As `output` makes them: the newest line first.
+        let text = (0..30)
+            .map(|n| format!("line {n}"))
+            .collect::<Vec<_>>()
+            .join("\n");
         let mut entries = vec![entry(Found::Pane(2), "build")];
-        for n in 0..30 {
-            entries.push(entry(Found::Output(2), &format!("line {n}")));
-        }
+        entries.extend(output(2, "build", &text));
         entries.push(entry(Found::Output(3), "elsewhere"));
         let mut finder = Finder::new(entries);
-        // Line 15 (entry 16): marked, ten either side, nothing of pane 3.
-        let shown = finder.preview("16");
+        // Line 15 (entry 15): marked, ten either side, read down as it
+        // was written, nothing of pane 3.
+        let shown = finder.preview("15");
         assert_eq!(shown.len(), 21, "{shown:?}");
         assert_eq!(shown[10], "▶ line 15");
+        assert_eq!(shown[9], "  line 14", "the line before above it");
         assert!(shown.iter().all(|line| !line.contains("elsewhere")));
-        // The pane: named first, then its last lines.
+        // The pane: named first, then its last lines, the last at the
+        // bottom.
         let shown = finder.preview("0");
         assert_eq!(shown[0], "▶ pane 2: build");
+        assert_eq!(shown[1], "  line 10");
         assert_eq!(shown.last().map(String::as_str), Some("  line 29"));
         assert_eq!(finder.preview("99"), Vec::<String>::new());
     }

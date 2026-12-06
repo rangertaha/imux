@@ -223,8 +223,11 @@ impl<A: App> Manager<A> {
                     return;
                 };
                 self.focus_pane(id);
+                let clear = self
+                    .key_of(&crate::command::Command::Errors(ErrorsArg::Clear))
+                    .unwrap_or_else(|| ":errors clear".to_owned());
                 self.message = Some(format!(
-                    "{}: {} error{} · Shift+c clears",
+                    "{}: {} error{} · {clear} clears",
                     self.pane_caption(id),
                     self.pane_errors(id),
                     if self.pane_errors(id) == 1 { "" } else { "s" }

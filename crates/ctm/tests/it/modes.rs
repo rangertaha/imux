@@ -66,7 +66,7 @@ fn a_pane_that_loses_the_focus_goes_back_to_its_default_mode() {
         Some("NORMAL".into())
     );
     // Back to it: NORMAL, so `x` is an action again, not text.
-    press(&mut m, "$mod+h i x");
+    press(&mut m, "$mod+j i x");
     assert_eq!(m.tree().panes().len(), 1);
 }
 
@@ -156,10 +156,10 @@ fn help_finds_across_its_tabs() {
 fn help_finds_a_key_by_its_name_too() {
     let mut m = manager();
     press(&mut m, "$mod+Return ?");
-    crate::support::type_in(&mut m, "alt+return");
+    crate::support::type_in(&mut m, "alt+shift+m");
     let found = screen(&mut m, 100, 40);
     let above: String = found.lines().take(39).collect::<Vec<_>>().join("\n");
-    assert!(above.contains("Alt+Return"), "{found}");
+    assert!(above.contains("Alt+Shift+m"), "{found}");
 }
 
 #[test]

@@ -86,6 +86,45 @@ const EXEC: &str = "exec";
 /// Host commands a service's command line runs only as an admin.
 const ADMIN_ONLY: [&str; 6] = [KILL_SESSION, RELOAD, RENAME, NEW_SESSION, SWITCH, DETACH];
 
+/// A call's keys as imux names them (tmux's `C-c`, `BSpace` too): each
+/// a key, or an error naming the one that is not, none pressed: never a
+/// success that pressed nothing.
+fn keys_of_call(keys: &[String]) -> Result<Vec<String>, String> {
+    if keys.is_empty() {
+        return Err("pane.keys needs \"keys\"".to_owned());
+    }
+    let keys: Vec<String> = keys
+        .iter()
+        .map(|word| crate::key_name(word).unwrap_or_else(|| word.clone()))
+        .collect();
+    match keys
+        .iter()
+        .find(|key| key.contains(char::is_whitespace) || key.parse::<ctm::Chord>().is_err())
+    {
+        Some(bad) => Err(format!("\"keys\": no key {bad:?} (text goes by pane.type)")),
+        None => Ok(keys),
+    }
+}
+
+/// `exec`'s line with its quotes taken off when it is one quoted word
+/// (`"make; make test"`); words quoted each (`"echo" "hi"`) are the
+/// shell's to read.
+fn exec_line(line: &str) -> &str {
+    // One word: no quote inside it but an escaped one (`\"`).
+    let one_word = |inner: &str| {
+        let mut escaped = false;
+        inner.chars().all(|c| {
+            let ok = c != '"' || escaped;
+            escaped = c == '\\' && !escaped;
+            ok
+        })
+    };
+    line.strip_prefix('"')
+        .and_then(|line| line.strip_suffix('"'))
+        .filter(|inner| one_word(inner))
+        .unwrap_or(line)
+}
+
 /// Whether a caller of role `role` may run command line `line`: the one
 /// check, made when a call runs a line and when a call leaves one to run
 /// later (a key binding runs with no caller: what binds it is checked
@@ -138,6 +177,15 @@ fn may_run_parsed(role: imux_kernel::Role, command: &ctm::Command) -> Result<(),
         ctm::Command::Chain(commands) => commands
             .iter()
             .try_for_each(|command| may_run_parsed(role, command)),
+        // What a pane's key or name will run later, with no caller to
+        // hold it to: held to this one's role now.
+        ctm::Command::PaneBind(_, command) | ctm::Command::PaneDefine(_, command) => {
+            may_run_parsed(role, command)
+        }
+        // Ends the session as kill-session does.
+        ctm::Command::Exit if role < imux_kernel::Role::Admin => {
+            Err("exit needs the admin role".to_owned())
+        }
         _ => Ok(()),
     }
 }
@@ -221,7 +269,6 @@ impl Components for Parts {
             .iter()
             .map(|&name| name.to_owned())
             .collect();
-        commands.push(script::BIND.to_owned());
         commands.extend(script::commands());
         commands.extend(
             self.shell
@@ -245,6 +292,21 @@ impl Components for Parts {
             .into_iter()
             .find(|(known, _)| known == name)
             .map(|(_, title)| title)
+    }
+
+    fn leaves(&self, line: &str) -> bool {
+        line.trim() == DETACH
+    }
+
+    fn text_commands(&self) -> Vec<String> {
+        [NOTE, UNAME, STATUS, ME, MSG, RENAME]
+            .iter()
+            .map(|&name| name.to_owned())
+            .collect()
+    }
+
+    fn hidden_commands(&self) -> Vec<String> {
+        vec![script::BIND.to_owned()]
     }
 
     fn single(&self, name: &str) -> bool {
@@ -507,33 +569,38 @@ impl ctm::ChooserSource for Sessions {
     }
 
     fn rows(&mut self, text: &str) -> Vec<ctm::Choice> {
-        crate::paths::sessions(&self.dir)
-            .into_iter()
-            .filter(|name| name.contains(text))
-            .filter_map(|name| {
-                // Not this session's own: its server is the one asking.
-                if name == self.current {
-                    return Some(ctm::Choice {
-                        id: name.clone(),
-                        label: name,
-                        note: "this one".to_owned(),
-                        ticked: false,
-                    });
-                }
-                let info = crate::client::info(&crate::paths::socket(&self.dir, &name)).ok()?;
-                let attached = if info.clients > 0 {
-                    format!(", {} attached", info.clients)
-                } else {
-                    String::new()
-                };
-                Some(ctm::Choice {
+        // Found as every list finds: the one fuzzy matcher, best first.
+        ctm::fuzzy::filter(
+            text.trim(),
+            crate::paths::sessions(&self.dir),
+            String::as_str,
+        )
+        .into_iter()
+        .map(|(name, _)| name)
+        .filter_map(|name| {
+            // Not this session's own: its server is the one asking.
+            if name == self.current {
+                return Some(ctm::Choice {
                     id: name.clone(),
                     label: name,
-                    note: format!("{} panes{attached}", info.panes),
+                    note: "this one".to_owned(),
                     ticked: false,
-                })
+                });
+            }
+            let info = crate::client::info(&crate::paths::socket(&self.dir, &name)).ok()?;
+            let attached = if info.clients > 0 {
+                format!(", {} attached", info.clients)
+            } else {
+                String::new()
+            };
+            Some(ctm::Choice {
+                id: name.clone(),
+                label: name,
+                note: format!("{} panes{attached}", info.panes),
+                ticked: false,
             })
-            .collect()
+        })
+        .collect()
     }
 
     fn pick(&mut self, ids: Vec<String>) -> ctm::Outcome {
@@ -670,9 +737,10 @@ struct Session {
     /// The notes' folder, and when it was last looked at.
     notes: crate::notes::Notes,
     notes_at: Instant,
-    /// Whether anyone heard `note.saved` when it was last looked at: a
-    /// store that comes is told every note.
-    notes_heard: bool,
+    /// Who heard `note.saved` when it was last looked at: each that
+    /// comes (a store started late, or again) is told every note, though
+    /// another listened already.
+    notes_heard: std::collections::BTreeSet<imux_kernel::ServiceId>,
     /// What `find` lists, kept while the same, made early when `find`
     /// is likely.
     find: crate::prefetch::Find,
@@ -1002,6 +1070,7 @@ impl Session {
             },
         );
         self.fit();
+        self.note_presence();
         script::emit("attach", &self.clients.len().to_string());
         if self.kernel.heard("client.attached") {
             let clients = self.clients.len();
@@ -1016,6 +1085,17 @@ impl Session {
         self.fit();
     }
 
+    /// Whether anyone is there, for the panes' use: a client whose
+    /// terminal has the focus.
+    fn note_presence(&mut self) {
+        // A client that only watches (`attach -r`) is no one using it.
+        let away = !self
+            .clients
+            .values()
+            .any(|client| client.focused && !client.read_only);
+        self.manager.set_away(away);
+    }
+
     /// Takes client `id` away, sending it `last` first, and tells the
     /// scripts and the services: however it goes (detached, gone of
     /// itself, switched to another session). Whether it was there.
@@ -1025,6 +1105,7 @@ impl Session {
             return false;
         };
         client.close(last);
+        self.note_presence();
         script::emit("detach", &self.clients.len().to_string());
         if self.kernel.heard("client.detached") {
             let clients = self.clients.len();
@@ -1067,6 +1148,7 @@ impl Session {
                 if let Some(client) = self.clients.get_mut(&id) {
                     client.focused = matches!(event, Event::FocusGained);
                 }
+                self.note_presence();
                 return;
             }
         };
@@ -1110,7 +1192,15 @@ impl Session {
         for effect in effects {
             match effect {
                 // Quit as a kill does: the layout kept to come back to.
+                // As kill-session, an admin's: `exit` or `qa` from a call
+                // below it ends nothing.
                 Effect::Exit => {
+                    if let Some(role) = self.caller
+                        && let Err(why) = may_run_parsed(role, &ctm::Command::Exit)
+                    {
+                        self.refused = Some(why);
+                        continue;
+                    }
                     self.ending = Some("the session ended".to_owned());
                     self.keep = true;
                 }
@@ -1137,7 +1227,7 @@ impl Session {
             None => !ctm::trace::on(),
             Some(other) => {
                 self.manager
-                    .say(format!("instrument is on or off, not {other}"));
+                    .fail(format!("instrument is on or off, not {other}"));
                 return;
             }
         };
@@ -1182,7 +1272,10 @@ impl Session {
             RELOAD => {
                 let said = match self.reload() {
                     Ok(()) => "the config was read again".to_owned(),
-                    Err(why) => why,
+                    Err(why) => {
+                        self.manager.fail(why);
+                        return;
+                    }
                 };
                 self.manager.say(said);
             }
@@ -1240,11 +1333,18 @@ impl Session {
                         };
                         self.popup(command, None).map(|_| String::new())
                     }
-                    _ => return,
+                    // Claimed as the host's, never left unsaid.
+                    FIND => Err(format!("{FIND} takes nothing, or {PANES}")),
+                    DETACH | KILL_SESSION | RELOAD | HIDE | SESSIONS => {
+                        Err(format!("{word} takes nothing after it"))
+                    }
+                    _ => Err(ctm::command::CommandError(line.to_owned()).to_string()),
                 };
                 match said {
                     Ok(said) if said.is_empty() => {}
-                    Ok(said) | Err(said) => self.manager.say(said),
+                    Ok(said) => self.manager.say(said),
+                    // Said, and the caller that ran it told it failed.
+                    Err(why) => self.manager.fail(why),
                 }
             }
         }
@@ -1286,20 +1386,22 @@ impl Session {
     /// `exec LINE`: `LINE` (its quotes taken off) run by the shell in a
     /// pane of its own, as i3's exec opens a window.
     fn exec(&mut self, line: &str) -> Result<String, String> {
-        let line = line
-            .strip_prefix('"')
-            .and_then(|line| line.strip_suffix('"'))
-            .unwrap_or(line);
+        let line = exec_line(line);
         if line.trim().is_empty() {
             return Err("exec: what to run".to_owned());
         }
         // Where the focused pane runs: on its host over ssh, else in its
         // directory.
         let focused = self.manager.tree().focused();
-        let host = focused.and_then(|id| self.manager.pane_host(id));
-        let spawn = match host {
-            Some(host) => Spawn {
-                command: vec!["ssh".to_owned(), "-t".to_owned(), host, line.to_owned()],
+        let remote = focused.and_then(|id| self.manager.pane_remote(id));
+        let spawn = match remote {
+            // ssh as the pane's was run, its user, port and options kept.
+            Some(mut command) => Spawn {
+                command: {
+                    command.insert(1, "-t".to_owned());
+                    command.push(line.to_owned());
+                    command
+                },
                 ..Spawn::default()
             },
             None => Spawn {
@@ -1490,10 +1592,11 @@ impl Session {
             self.manager.say(if elsewhere {
                 format!("pane {id} hidden here; other views show it")
             } else {
-                let key = "$mod+Shift+i"
-                    .parse()
-                    .map(|chord| self.manager.show_chord(chord))
-                    .unwrap_or_default();
+                let key = "host panes"
+                    .parse::<ctm::Command>()
+                    .ok()
+                    .and_then(|panes| self.manager.key_of(&panes))
+                    .unwrap_or_else(|| ":panes".to_owned());
                 format!("pane {id} hidden: it runs on, findable ({key})")
             });
         }
@@ -1509,11 +1612,18 @@ impl Session {
         self.notes_at = Instant::now();
         self.shell
             .set_editor(self.manager.config().editor.as_deref());
-        let heard = self.kernel.heard("note.saved");
-        if heard && !self.notes_heard {
+        let listeners = self.kernel.listeners("note.saved");
+        let heard = !listeners.is_empty();
+        if listeners.iter().any(|id| !self.notes_heard.contains(id)) {
             self.notes.forget_told();
+            // Every note there is, first: a store takes away what was
+            // taken away while none listened.
+            if let Some(ids) = self.notes.all_ids() {
+                self.kernel
+                    .publish("note.all", serde_json::json!({ "ids": ids }));
+            }
         }
-        self.notes_heard = heard;
+        self.notes_heard = listeners;
         if !heard {
             return;
         }
@@ -1525,7 +1635,6 @@ impl Session {
             self.kernel
                 .publish("note.deleted", serde_json::json!({ "id": id }));
         }
-        self.notes.told();
     }
 
     /// Note `id` in the editor, in a pane of its own: each save kept.
@@ -1571,11 +1680,30 @@ impl Session {
     }
 
     /// `note [TITLE]`: a new note in the editor; `note open ID`;
-    /// `note delete ID`.
+    /// `note delete ID`; `note new TITLE`, whatever the title starts with.
     fn note_command(&mut self, rest: &str) -> Result<String, String> {
         match rest.split_once(' ').unwrap_or((rest, "")) {
-            ("open", id) => self.open_note(id.trim()),
+            // One that is not there is refused, as `note.read` refuses
+            // it, rather than made under that name.
+            ("open", id) => {
+                let id = id.trim();
+                if id.is_empty() {
+                    return Err("note open ID opens note ID".to_owned());
+                }
+                if self.notes.read(id).is_none() {
+                    return Err(format!("no note {id}"));
+                }
+                self.open_note(id)
+            }
+            // A title that starts with open or delete is made this way.
+            ("new", title) => {
+                let id = self.notes.create(title)?;
+                self.open_note(&id)
+            }
             ("delete", id) => {
+                if id.trim().is_empty() {
+                    return Err("note delete ID takes note ID away".to_owned());
+                }
                 let title = self.notes.read(id.trim()).map(|note| note.title);
                 self.notes.delete(id.trim())?;
                 Ok(format!("note deleted: {}", title.unwrap_or_default()))
@@ -1873,6 +2001,9 @@ impl Session {
 
     /// Sends client `by` (every client, when none) to session `to`.
     fn switch(&mut self, by: Option<u64>, to: &str) -> Result<String, String> {
+        if to.is_empty() {
+            return Err("switch NAME goes to session NAME".to_owned());
+        }
         if to == self.name {
             return Ok(String::new());
         }
@@ -2148,6 +2279,22 @@ impl Session {
     }
 
     /// Does what a program asked.
+    /// A call's command line: checked as it will run, before it runs (a
+    /// bind or define in it as well as what runs now); one that could not
+    /// be done fails the call, as one that does not parse does, never an
+    /// exit 0 that did nothing.
+    fn control_command(&mut self, line: &str) -> Result<serde_json::Value, String> {
+        if let Some(role) = self.caller {
+            let parsed = self.manager.resolve(line).map_err(|err| err.to_string())?;
+            may_run_parsed(role, &parsed)?;
+        }
+        self.command(line)?;
+        match self.manager.take_failure() {
+            Some(why) => Err(why),
+            None => Ok(serde_json::json!({ "said": self.manager.message() })),
+        }
+    }
+
     fn control(&mut self, control: Control) -> Result<serde_json::Value, String> {
         use serde_json::json;
         match control {
@@ -2187,17 +2334,10 @@ impl Session {
             }
             Control::Keys { pane, keys } => {
                 let id = self.pane(pane)?;
-                // tmux's names (`C-c`, `BSpace`) as `imux send` takes them.
-                let keys: Vec<String> = keys
-                    .iter()
-                    .map(|word| crate::key_name(word).unwrap_or_else(|| word.clone()))
-                    .collect();
+                let keys = keys_of_call(&keys)?;
                 self.in_pane(id, &format!("key {}", keys.join(" ")))
             }
-            Control::Command(line) => {
-                self.command(&line)?;
-                Ok(json!({ "said": self.manager.message() }))
-            }
+            Control::Command(line) => self.control_command(&line),
             Control::Open {
                 command,
                 cwd,
@@ -2987,6 +3127,12 @@ impl Session {
             }),
             "keys.bind" => self.bind_keys(call),
             "bar.set" => needs("segment").and_then(|segment| {
+                // Another service's segment stays its own, as a command
+                // does (the one owner rule).
+                let holder = self.segments.get(&segment).map(|(from, _)| *from);
+                if !imux_kernel::may_claim(holder, call.from, call.role) {
+                    return Err(format!("{segment} is another service's segment"));
+                }
                 match text("text")?.filter(|text| !text.is_empty()) {
                     Some(text) => {
                         self.segments.insert(segment.clone(), (call.from, text));
@@ -3899,7 +4045,7 @@ fn start(options: Options, waker: Waker) -> io::Result<(Session, Arc<Shell>)> {
         desktop: crate::desktop::Desktop::default(),
         notes: crate::notes::Notes::default(),
         notes_at: Instant::now(),
-        notes_heard: false,
+        notes_heard: std::collections::BTreeSet::new(),
         find: crate::prefetch::Find::default(),
         started: SystemTime::now()
             .duration_since(UNIX_EPOCH)
@@ -3978,6 +4124,9 @@ fn data_waker(msgs: mpsc::SyncSender<Msg>) -> (Waker, Arc<AtomicBool>) {
 }
 
 pub(crate) fn run(options: Options, listener: Listener) -> io::Result<()> {
+    // Before a layout named `chat` is looked for: who this is, out of
+    // the layouts' folder.
+    crate::chat::move_kept();
     let mut bound = Bound(options.socket.clone());
     let stop = Arc::new(AtomicBool::new(false));
     for signal in [signal_hook::consts::SIGTERM, signal_hook::consts::SIGINT] {
@@ -3998,6 +4147,8 @@ pub(crate) fn run(options: Options, listener: Listener) -> io::Result<()> {
     accept(listener, msgs, Arc::clone(&shared));
 
     let (mut session, shell) = start(options, waker)?;
+    // No client yet: no one there, until one comes.
+    session.note_presence();
     let _ = shared.set(Arc::clone(&shell));
 
     let mut dirty = true;
@@ -4093,9 +4244,29 @@ mod tests {
     use super::*;
 
     #[test]
+    fn exec_takes_off_the_quotes_of_one_quoted_word_alone() {
+        assert_eq!(super::exec_line(r#""make; make test""#), "make; make test");
+        assert_eq!(super::exec_line(r#""echo" "hi""#), r#""echo" "hi""#);
+        assert_eq!(super::exec_line("uptime"), "uptime");
+        assert_eq!(super::exec_line(r#""echo \"hi\"""#), r#"echo \"hi\""#);
+    }
+
+    #[test]
     fn a_line_left_to_run_later_is_held_to_its_makers_role() {
         use imux_kernel::Role;
         assert!(may_run(Role::Operator, "split v; layout cards").is_ok());
+        for line in [
+            "exit",
+            "qa",
+            "split v; exit",
+            "bind $mod+x exit",
+            "define bye exit",
+            "bind $mod+x host kill-session",
+        ] {
+            let parsed: ctm::Command = line.parse().unwrap_or(ctm::Command::Nop);
+            assert!(may_run_parsed(Role::Operator, &parsed).is_err(), "{line}");
+            assert!(may_run_parsed(Role::Admin, &parsed).is_ok(), "{line}");
+        }
         for line in [
             "host kill-session",
             "kill-session",

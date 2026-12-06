@@ -392,7 +392,7 @@ impl ratatui::widgets::Widget for FieldsView<'_> {
 }
 
 /// A record's fields as a part of a pane (a ctm widget): a cursor on one
-/// (`h` `j` `k` `l`, and `$mod+hjkl` as items), `zv` the next layout, the
+/// (`h` `j` `k` `l`, and `$mod+j k l ;` as items), `zv` the next layout, the
 /// view scrolled to keep the cursor in sight.
 pub struct FieldList<A: ctm::App = ctm::NoApp> {
     fields: Vec<(String, String)>,

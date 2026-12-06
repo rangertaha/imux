@@ -233,6 +233,19 @@ fn join(
 /// `socket`, as each comes (a pipe's lines as they are written), for
 /// whatever subscribes to it (`imux subscribe`, a service, an
 /// extension). Refused, or a message that does not read: why.
+/// Refuses a topic of the session's own (`notice.`, `chat.`, …) from
+/// `imux pub` and `imux channel`: a program in a pane joins as the
+/// owner, so these keep it from passing off a message as the session's.
+pub(crate) fn not_the_sessions(topic: &str) -> Result<(), String> {
+    if imux_kernel::HOST_TOPICS
+        .iter()
+        .any(|prefix| topic.starts_with(prefix))
+    {
+        return Err(format!("{topic} is a topic of the session's own"));
+    }
+    Ok(())
+}
+
 pub(crate) fn publish(
     socket: &Path,
     topic: &str,
@@ -387,6 +400,10 @@ pub(crate) fn channel(socket: &Path, topics: &[String]) -> Result<(), String> {
                 .any(|pattern| imux_kernel::matches(pattern, topic))
             {
                 eprintln!("imux channel: {topic:?} is not one of this channel's topics");
+                continue;
+            }
+            if let Err(why) = not_the_sessions(topic) {
+                eprintln!("imux channel: {why}");
                 continue;
             }
             let publish = imux_kernel::ToKernel::Publish {

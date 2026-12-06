@@ -112,6 +112,9 @@ struct Run {
     target: Option<String>,
     /// The groups' pipes, connected.
     plumbing: Vec<plumbing::Plumbing>,
+    /// What every pipe carried, for a task tried again after its
+    /// source's run is over.
+    kept: plumbing::Kept,
 }
 
 impl Run {
@@ -284,7 +287,16 @@ impl Run {
             .cloned()
             .collect();
         let mut plumbing = plumbing::Plumbing::default();
-        plumbing.connect(&self.imux, self.target.as_deref(), &pipes, &ends)?;
+        let states = self.scheduler.states();
+        let done = |task: &str| matches!(states.get(task), Some(State::Done));
+        plumbing.connect(
+            &self.imux,
+            self.target.as_deref(),
+            &pipes,
+            &ends,
+            &done,
+            &self.kept,
+        )?;
         self.plumbing.push(plumbing);
         // Every gate waited at, every source read, before any opens.
         let mut sources: HashMap<u32, Vec<String>> = HashMap::new();
@@ -395,7 +407,12 @@ impl Run {
 
     /// Task in pane `pane` ended with `code`.
     fn ended(&mut self, pane: u32, code: Option<u32>) {
-        let Some((name, ended)) = self.scheduler.ended(pane, code) else {
+        let timed_out = self
+            .scheduler
+            .task_in(pane)
+            .and_then(|name| self.clocks.get(&name))
+            .is_some_and(|(_, interrupted)| interrupted.is_some());
+        let Some((name, ended)) = self.scheduler.ended(pane, code, timed_out) else {
             return;
         };
         let (started, interrupted) = self.clocks.remove(&name).unwrap_or((Instant::now(), None));
@@ -685,6 +702,7 @@ fn run_plan(plan: Plan, title: &str, imux: &Path, target: Option<&str>) -> Resul
         imux: imux.to_path_buf(),
         target: target.map(str::to_owned),
         plumbing: Vec::new(),
+        kept: plumbing::Kept::default(),
     };
     let result = run.run();
     run.summary();

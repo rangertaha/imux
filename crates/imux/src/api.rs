@@ -93,9 +93,9 @@ pub(crate) const METHODS: &[Method] = &[
     method(
         "pane.open",
         Operator,
-        r#"{"kind"?, "command"?, "cwd"?, "env"?, "name"?, "hold"?, "split"?, "gate"?, "beside"?, "size"?}"#,
+        r#"{"kind"?, "command"?, "cwd"?, "env"?, "name"?, "hold"?, "split"?, "gate"?, "no_echo"?, "beside"?, "size"?}"#,
         r#"{"pane"}"#,
-        "opens a pane beside the focused one (or after `beside`, when it is tiled on the workspace showing, without going to it first): a terminal, or a `feed` pane an extension draws; `size` [rows, cols] until it is first drawn",
+        "opens a pane beside the focused one (or after `beside`, when it is tiled on the workspace showing, without going to it first): a terminal, or a `feed` pane an extension draws; `size` [rows, cols] until it is first drawn; `no_echo`: what is fed to its input not echoed (a program feeding it)",
     ),
     method(
         "pane.popup",
@@ -385,6 +385,11 @@ pub(crate) const EVENTS: &[Event] = &[
         about: "a note was taken away",
     },
     Event {
+        topic: "note.all",
+        data: r#"{"ids": [...]}"#,
+        about: "every note's id, when a listener comes (before each note.saved): one not named was taken away while none listened",
+    },
+    Event {
         topic: "chat.say",
         data: r#"{"id", "from", "name", "text", "me", "to"?, "at_ms", "agent"}"#,
         about: "a message said in the chat here (the pane, :me, :msg, chat.send); share chat.* over the mesh to reach other nodes, whose messages come as mesh.event.chat.say",
@@ -486,6 +491,19 @@ pub(crate) fn text() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn every_event_the_host_publishes_is_one_only_it_may() {
+        for event in EVENTS {
+            assert!(
+                imux_kernel::HOST_TOPICS
+                    .iter()
+                    .any(|prefix| event.topic.starts_with(prefix)),
+                "{} is not among the kernel's HOST_TOPICS",
+                event.topic
+            );
+        }
+    }
 
     #[test]
     fn every_method_the_host_answers_is_listed_and_back() {

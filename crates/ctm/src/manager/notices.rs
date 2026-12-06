@@ -212,7 +212,7 @@ impl<A: App> Manager<A> {
             }
             Some(NoticesArg::Go(n)) => {
                 let Some(notice) = self.notices.iter_mut().find(|notice| notice.id == n) else {
-                    self.message = Some(format!("no notice {n}"));
+                    self.fail(format!("no notice {n}"));
                     return;
                 };
                 notice.seen = true;

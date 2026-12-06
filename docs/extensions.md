@@ -59,7 +59,7 @@ run = "git pull"
 run = "cargo build"
 needs = ["fetch"]
 retry = 1               # once more if it fails
-timeout = "10m"         # Ctrl+C past it, the pane closed 5 s later: a failure
+timeout = "10m"         # Ctrl+C past it, the pane closed 5 s later: a failure, whatever its exit code
 cwd = "~/src/app"
 env = { RUST_LOG = "info" }
 
@@ -101,7 +101,9 @@ match = "FAIL"              # only lines holding this
 ```
 
 A task's name is letters, digits, `-` and `_` (a `.` ends it in a
-pipe's end). Tasks joined by pipes start together: each opens at a gate,
+pipe's end). A task tried again after the tasks feeding it have ended is
+given what their pipes carried (up to 16 MiB a pipe), then its input's
+end. Tasks joined by pipes start together: each opens at a gate,
 the pipes connect, and the gates open once every reader listens, so
 nothing is lost; a task cannot need one it is piped to, nor a cycle run
 through pipes. A task piped from `stdout` or `stderr` has them apart (stderr shown
@@ -395,7 +397,7 @@ began).
 ```toml
 # ~/.config/imux/agents.toml (all optional)
 max_agents = 4          # at once
-time_budget = "30m"     # stopped past it
+time_budget = "30m"     # Ctrl+C past it, its pane closed 5 s later: a failure
 worktrees = true        # $XDG_STATE_HOME/imux/worktrees/REPO/AGENT, branch imux/agent/AGENT
 
 [profile.claude]        # built in: claude, codex, aider, gemini
@@ -432,7 +434,8 @@ actions (`operator.events`: keys, the mouse, the menu, the command line,
 never what is typed into a program; see [the operator](usage.md#the-operator-what-you-do-learned));
 and the input history (`input.history`: what the person typed and
 pasted, the commands their shells ran, their snippets; a month of it,
-`--input-days 30`, searched with `store.typed` across sessions; see
+`--input-days 30`, searched with `store.typed` across sessions (one
+store holds the database at a time: another session's waits for it); see
 [input history](usage.md#input-history-what-you-typed-and-pasted)).
 The person's notes are kept too (`note.saved`: their title and text, for
 good, until a note is taken away), searched with `store.notes`; and

@@ -265,6 +265,10 @@ impl<A: App> Manager<A> {
                 "the terminal is too small: the focused pane alone".to_owned()
             });
         }
+        // Set afresh each frame, before anything returns: an empty
+        // workspace has no pane's line, never the last frame's (a row
+        // past this size, in another view).
+        self.focus_bar = None;
         // Nothing open: an empty screen; the picker or `?` says what to do.
         if placement.panes.is_empty() {
             return;
@@ -295,7 +299,6 @@ impl<A: App> Manager<A> {
             .collect();
         let mut took = Vec::new();
         let mut outlined = false;
-        self.focus_bar = None;
         for placed in &placement.panes {
             // The tiled panes drawn: the selected node's outline over
             // their faint lines, under the floating panes.

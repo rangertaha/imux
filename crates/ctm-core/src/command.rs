@@ -571,6 +571,20 @@ fn pane_own(text: &str) -> Option<Command> {
     }
 }
 
+/// A command line's commands, as a chain reads them: cut at each `;`
+/// outside double quotes, unless its first command takes the rest as its
+/// own text (`notify hi; there`, `/ a;b`, `bind`, `define`), when it is
+/// one. For a host to read each part as its own or ctm's.
+#[must_use]
+pub fn parts(text: &str) -> Vec<&str> {
+    let first = text.split_whitespace().next().unwrap_or_default();
+    if takes_rest(text) || first == "watch" {
+        vec![text.trim()]
+    } else {
+        chained(text)
+    }
+}
+
 /// `text` cut at each `;` outside double quotes, each part trimmed, the
 /// empty ones left out.
 fn chained(text: &str) -> Vec<&str> {

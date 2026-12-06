@@ -535,9 +535,9 @@ pub trait Component<A: App = NoApp> {
     }
 
     /// Whether it has items the scope can be on, below the pane: fields,
-    /// columns, tabs, parts. Its pane's scope starts on them; `$mod+hjkl`
-    /// goes from item to item ([`Component::focus_item`]), `$mod+Shift+
-    /// hjkl` moves one ([`Component::move_item`]), `lock` locks one. False
+    /// columns, tabs, parts. Its pane's scope starts on them; the focus keys
+    /// (`$mod+j k l ;`) go from item to item ([`Component::focus_item`]),
+    /// the move keys (`$mod+Shift+j k l Right`) move one ([`Component::move_item`]), `lock` locks one. False
     /// by default.
     fn has_items(&self) -> bool {
         false
@@ -741,6 +741,13 @@ pub trait Component<A: App = NoApp> {
         None
     }
 
+    /// How to reach [`Component::host`] again, as a command line to run
+    /// a command after (`ssh -p 2222 me@web1`): the program's own user,
+    /// port and options. None, here, by default.
+    fn remote(&self) -> Option<Vec<String>> {
+        None
+    }
+
     /// Takes `mouse` inside its focused pane, its column and row from the
     /// pane's inside top-left, before ctm: whether it took it (a terminal
     /// whose program asked for the mouse). Not asked with Shift held,
@@ -861,6 +868,26 @@ pub trait Components<A: App = NoApp> {
     /// the host ([`crate::Effect::Host`]). None by default.
     fn commands(&self) -> Vec<String> {
         Vec::new()
+    }
+
+    /// Commands the host takes that are no person's to type (a script's
+    /// bound key's line): run as its own are, never offered.
+    fn hidden_commands(&self) -> Vec<String> {
+        Vec::new()
+    }
+
+    /// The host's commands that take text (`msg NAME TEXT`, `note
+    /// TITLE`): each takes the rest of its line, `;`s and all, as ctm's
+    /// own `notify` does; any other command ends at a `;` (i3's chain).
+    fn text_commands(&self) -> Vec<String> {
+        Vec::new()
+    }
+
+    /// Whether host command `line` leaves the session as ctm's `exit`
+    /// does (imux's `detach`): its key is the way out of any overlay.
+    fn leaves(&self, line: &str) -> bool {
+        let _ = line;
+        false
     }
 
     /// The text of status-line segment `name`, one the config names that

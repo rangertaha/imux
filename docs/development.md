@@ -27,9 +27,11 @@ and the extensions that join it ([architecture](architecture.md)).
 ## Tasks
 
 `make help` lists the tasks: `make check` runs what CI runs (format,
-clippy, tests), `make run` attaches to session `dev`, starting it
-from a debug build when it is not running (`SESSION=name` for another,
-`ARGS=--fresh` to start afresh), `make install` puts a release build in `~/.local/bin`.
+clippy, tests), `make run` kills session `dev` if it runs and
+starts it again from a debug build, its layout kept (`SESSION=name` for
+another, `ARGS=--fresh` to drop the layout too; `make attach` to join it
+as it is; run from a terminal outside imux, as it ends the session it
+restarts), `make install` puts a release build in `~/.local/bin`.
 `docs/ui-tutorial.rst` builds a small ctm application a step at a time;
 `make example NAME=tutorial-1` runs its first step.
 

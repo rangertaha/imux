@@ -16,7 +16,7 @@ $ imux ls                       # the running sessions
 $ imux attach -t work           # back to one (alias: a)
 $ imux attach -r -t work        # watch it: q or Escape detaches
 $ imux rename -t work dev       # rename one
-$ imux kill -t work             # end one (no -t: this one), its layout kept
+$ imux kill -t work             # end one (no -t: this one), its layout kept; returns once it has ended
 ```
 
 A shell script drives a session as tmux's commands do (`-t` names it:
@@ -31,9 +31,9 @@ $ imux cmd -t dev layout tabbed             # any line of the command line
 $ imux reload -t dev                        # read the config again
 $ imux popup -t dev -- lazygit              # a floating terminal, gone when it ends
 $ imux pane -t dev -p 2 clear               # one of a terminal's commands
-$ imux sub 'chat.*'                         # messages under a topic, as they come
-$ imux pub chat.room hello                  # from any pane; stdin's lines without words
-$ imux channel 'chat.*'                     # both ways, JSON lines: out what is published, in what to publish
+$ imux sub 'room.*'                         # messages under a topic, as they come
+$ imux pub room.lobby hello                 # from any pane; stdin's lines without words
+$ imux channel 'room.*'                     # both ways, JSON lines: out what is published, in what to publish
 ```
 
 On the command line, `:host popup CMD` opens a popup, `:host sessions`
@@ -153,7 +153,8 @@ closing it gives the focus back.
 | `$mod` keys, any mode  | does                                        |
 |------------------------|---------------------------------------------|
 | `$mod+i`, `$mod+Esc`    | back to COMMAND from INPUT                  |
-| `$mod+h`, `$mod+v`      | the next pane opens beside, below (no pane opened) |
+| `$mod+h`                | focus left |
+| `$mod+b`, `$mod+v`      | the next pane opens beside, below (no pane opened) |
 | `$mod+\`, `:Ex`         | the explorer: the files under the pane's directory as a tree (as snacks.nvim's); `j`/`k`, `l` opens, `h` closes, `-` goes up, `/` filters; Enter on a file offers its name, its path (from here, from home), its URI, typed into the terminal |
 | `$mod+y`, `$mod+PageUp`  | the scrollback (VISUAL), below              |
 | `$mod+/`                | the scrollback, searching up                |
@@ -162,7 +163,7 @@ closing it gives the focus back.
 | `$mod+?`                | help                                        |
 | `$mod+g`                | the map                                     |
 | `$mod+Shift+d`          | detach                                      |
-| `$mod+Shift+s`          | the sessions: switch to one, or name a new one |
+| `$mod+Shift+s`          | the sessions: switch to one, or type a new name and Alt+Enter |
 | `$mod+Shift+f`          | find: panes, every pane's output, shell history |
 | `$mod+Shift+i`          | the panes and their status: go to one, or bring some here |
 | `$mod+Shift+b`          | bring panes here, as stacked cards          |
@@ -394,8 +395,10 @@ it again, paste it again, and see how you type. On by default;
   an agent's `input_history` tool. `input.replay` pastes an entry into
   a pane again (as a paste: not run until Enter).
 - **Kept for longer.** The session keeps the last 5000 entries.
-  `imux-store` keeps every session's for 30 days (`--input-days`),
-  searched across sessions with `store.typed`.
+  `imux-store` keeps it for 30 days (`--input-days`), searched across
+  sessions with `store.typed`. One store holds the database at a time:
+  with several sessions, the first to start one keeps; the others' wait
+  for it, keeping nothing until then (their `.log` says so).
 - **How you type.** `:stats` shows your words a minute (pauses of two
   seconds or more left out), keys, backspaces and pauses, and the
   lines, commands (failed ones too), pastes and snippets you entered;
@@ -422,7 +425,8 @@ Notes you write in your editor, kept and found again.
   shows a pane. Typing finds titles fuzzily first, then notes holding
   every word anywhere in them. Enter opens the note in your editor
   again; Alt+Enter makes a new one titled as typed.
-- **Taking one away.** `:note delete ID`.
+- **Taking one away.** `:note delete ID`. (`:note new TITLE` makes one
+  whose title starts with `open` or `delete`, as the finder does.)
 - **For programs and agents.** `note.list` (every word, anywhere),
   `note.read`, `note.save` (a new note without an id) and `note.delete`;
   an agent's `search_notes`, `read_note` and `save_note` tools;
@@ -444,7 +448,7 @@ nodes of a mesh.
   been heard from in the last five minutes, with their status), `:me
   TEXT`, `:msg NAME TEXT`, and `:chat TEXT` to say something without
   opening the pane. Your name and status are kept in
-  `$XDG_STATE_HOME/imux/chat.json`.
+  `$XDG_STATE_HOME/imux/chat/me.json`.
 - **Mentions.** A message naming you (`@james123`), or one for you
   alone (`:msg`), posts a notice: the bar's ⚑ chip, and the desktop when
   no client has the focus.
@@ -764,7 +768,10 @@ timer {
 ```
 
 Commands chain with `;`, as in i3 (a `;` in double quotes is the
-command's own). `exec LINE` runs the line in a pane of its own, as i3's
+command's own). A command that takes text takes the rest of the line,
+`;`s and all: `msg`, `me`, `status`, `uname`, `note`, `rename-session`
+and ctm's `notify`, `/` and `bind` (`msg bob ok; q` sends all of it), so
+one goes last in a chain. `exec LINE` runs the line in a pane of its own, as i3's
 opens a window. An extension binds keys in a mode of its own with
 `keys.bind {keys, command, mode}`, the mode made when there is none.
 

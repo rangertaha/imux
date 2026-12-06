@@ -135,7 +135,8 @@ impl Perf {
     pub(crate) fn new(hours: u32) -> Self {
         Self {
             kept_us: u64::from(hours).saturating_mul(3600 * 1_000_000),
-            since: 0,
+            // The first batch of a run takes the old away, as every kept table does.
+            since: CUT_EVERY,
         }
     }
 

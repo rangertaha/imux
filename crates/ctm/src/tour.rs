@@ -44,7 +44,7 @@ pub(crate) const STEPS: [(&str, &str, &str); 5] = [
         "workspace",
     ),
     (
-        "INPUT mode: type into the pane, $mod+i back to COMMAND",
+        "INPUT mode: type into the pane, {back} back to COMMAND",
         "mode input",
         "mode",
     ),
@@ -105,6 +105,19 @@ impl<A: App> Manager<A> {
             step + 1,
             STEPS.len(),
             self.show_keys(what)
+                .replace("{back}", &self.input_way_back())
         ))
+    }
+
+    /// The key that leaves INPUT for COMMAND: bound in INPUT alone, so
+    /// looked for there (typed `:` would go to the pane).
+    fn input_way_back(&self) -> String {
+        self.config()
+            .chords_in(
+                crate::INPUT_MODE,
+                &Command::Mode(crate::DEFAULT_MODE.to_owned()),
+            )
+            .first()
+            .map_or_else(|| self.show_keys("$mod+i"), |chord| self.show_chord(*chord))
     }
 }

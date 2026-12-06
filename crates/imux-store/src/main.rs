@@ -41,11 +41,12 @@ use pane::{CHUNK, Flush, Pane, pieces};
 /// memory whole (an archive row up to 8 KiB).
 const MOST_ROWS: usize = 1000;
 
-const TOPICS: [&str; 18] = [
+const TOPICS: [&str; 19] = [
     "perf.spans",
     "chat.say",
     "note.saved",
     "note.deleted",
+    "note.all",
     "input.history",
     "usage.panes",
     "operator.events",
@@ -95,6 +96,37 @@ struct Cli {
     /// The imux program [default: beside this one, else imux on PATH]
     #[arg(long, env = "IMUX_BIN")]
     imux: Option<PathBuf>,
+}
+
+/// The database at `path`, waited for while another session's store
+/// holds it (one store opens it at a time): said once, then tried each
+/// half minute, rather than ending and being started again and again.
+fn open_waiting(path: &std::path::Path) -> Result<database::Database, String> {
+    let mut said = false;
+    loop {
+        match database::Database::open(path) {
+            Err(err) if err.contains("locked") => {
+                if !said {
+                    eprintln!(
+                        "imux-store: {err}: another session's store holds it; \
+                         this session's waits for it (nothing is kept here until then)"
+                    );
+                    said = true;
+                }
+                std::thread::sleep(std::time::Duration::from_secs(30));
+            }
+            opened => return opened,
+        }
+    }
+}
+
+/// Milliseconds since 1970, by this clock.
+fn now_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |since| {
+            u64::try_from(since.as_millis()).unwrap_or(u64::MAX)
+        })
 }
 
 /// The database's folder by default.
@@ -164,7 +196,10 @@ impl Retention {
         Self {
             table,
             kept,
-            since: 0,
+            // The first write of a run takes the old away: a store that
+            // runs for fewer than PRUNE_EVERY writes still keeps no more
+            // than it says.
+            since: PRUNE_EVERY,
         }
     }
 
@@ -232,6 +267,13 @@ impl Store {
             self.perf.keep(&self.db, data);
             return;
         }
+        if topic == "note.all" {
+            // Every note there is: one taken away while no store ran
+            // goes now.
+            let (query, params) = database::notes_only(data);
+            self.db.write(query, params);
+            return;
+        }
         if topic == "note.saved" || topic == "note.deleted" {
             // The notes, kept for good (the person's to take away).
             let (query, params) = database::note_row(topic == "note.saved", data);
@@ -241,12 +283,13 @@ impl Store {
         if topic == "chat.say" || topic == "mesh.event.chat.say" {
             // A message by its id: heard here and over the mesh, kept
             // once, for a while.
-            let message = if topic == "chat.say" {
-                data
-            } else {
-                &data["data"]
-            };
-            let (query, params) = database::chat_row(message);
+            let peer = (topic != "chat.say").then(|| data["id"].as_str().unwrap_or("?"));
+            let message = database::chat_message(
+                if peer.is_some() { &data["data"] } else { data },
+                peer,
+                now_ms(),
+            );
+            let (query, params) = database::chat_row(&message);
             self.chat.run(&self.db, query, params);
             return;
         }
@@ -641,7 +684,7 @@ fn main() -> ExitCode {
                 "no state folder for the database: set XDG_STATE_HOME or HOME, or give --db",
             )?;
         imux_kernel::dirs::private_dir(&path).map_err(|err| err.to_string())?;
-        let db = database::Database::open(&path)?;
+        let db = open_waiting(&path)?;
         let target = cli
             .session
             .clone()

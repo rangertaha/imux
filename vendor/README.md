@@ -24,6 +24,9 @@ marked "imux's patch" in the code, and all are in `vt100.patch`:
 - **A screen is walked row by row** (`Screen::visible_cells`): a draw
   finds each row once; `Screen::cell` found the row again for each cell
   (a 200×50 screen: 234 → 47 µs).
+- **The cursor is reported as xterm reports it** (`Screen::cursor_reported`):
+  for a cursor position report, counted from the scroll region's top in
+  origin mode, and at the last column (not past it) after a write there.
 - **Lines moved are counted** (`Screen::scrolled`): every row pushed into
   the scrollback, so copy mode follows its lines even where a full
   scrollback lets its oldest go and keeps the view's offset.

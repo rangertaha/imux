@@ -47,8 +47,13 @@ pub(crate) fn encode(chord: &Chord, modes: Modes) -> Option<Vec<u8>> {
             out.push(b'\r');
         }
         Key::Tab if chord.shift => out.extend_from_slice(b"\x1b[Z"),
-        Key::Tab => out.push(b'\t'),
-        Key::Esc => out.push(0x1b),
+        // Alt is sent as ESC before the key, as on a letter.
+        Key::Tab | Key::Esc => {
+            if chord.alt {
+                out.push(0x1b);
+            }
+            out.push(if chord.key == Key::Tab { b'\t' } else { 0x1b });
+        }
         Key::Backspace => {
             if chord.alt {
                 out.push(0x1b);
@@ -61,6 +66,7 @@ pub(crate) fn encode(chord: &Chord, modes: Modes) -> Option<Vec<u8>> {
         Key::Left => cursor(&mut out, b'D', chord, modes),
         Key::Home => cursor(&mut out, b'H', chord, modes),
         Key::End => cursor(&mut out, b'F', chord, modes),
+        Key::Insert => tilde(&mut out, 2, chord),
         Key::Delete => tilde(&mut out, 3, chord),
         Key::PageUp => tilde(&mut out, 5, chord),
         Key::PageDown => tilde(&mut out, 6, chord),
@@ -89,9 +95,10 @@ pub(crate) fn encode(chord: &Chord, modes: Modes) -> Option<Vec<u8>> {
     Some(out)
 }
 
-/// `c` in upper case, as Shift types it.
+/// `c` in upper case, as Shift types it: itself where that is more than
+/// one letter (`ß`, whose upper case is `SS`).
 fn upper(c: char) -> char {
-    c.to_uppercase().next().unwrap_or(c)
+    ctm::keys::upper_of(c).unwrap_or(c)
 }
 
 /// The control character Ctrl+`c` sends.
@@ -157,6 +164,9 @@ pub(crate) fn mouse(
         _ => return None,
     };
     let mut code: u16 = code;
+    if event.modifiers.contains(KeyModifiers::SHIFT) {
+        code += 4;
+    }
     if event.modifiers.contains(KeyModifiers::ALT) {
         code += 8;
     }
@@ -204,6 +214,9 @@ mod tests {
         assert_eq!(sent("a", Modes::default()), b"a");
         assert_eq!(sent("A", Modes::default()), b"A");
         assert_eq!(sent("é", Modes::default()), "é".as_bytes());
+        // One letter, never the first of two: ß's upper case is SS.
+        assert_eq!(sent("Shift+ß", Modes::default()), "ß".as_bytes());
+        assert_eq!(sent("İ", Modes::default()), "İ".as_bytes());
     }
 
     #[test]
@@ -222,6 +235,14 @@ mod tests {
         assert_eq!(sent("BackSpace", Modes::default()), [0x7f]);
         assert_eq!(sent("Shift+Tab", Modes::default()), b"\x1b[Z");
         assert_eq!(sent("Delete", Modes::default()), b"\x1b[3~");
+        assert_eq!(sent("Insert", Modes::default()), b"\x1b[2~");
+        // Alt before Tab or Escape is ESC first, as before a letter.
+        assert_eq!(sent("Tab", Modes::default()), b"\t");
+        let mut chord = Chord::plain(Key::Tab);
+        chord.alt = true;
+        assert_eq!(encode(&chord, Modes::default()), Some(b"\x1b\t".to_vec()));
+        chord.key = Key::Esc;
+        assert_eq!(encode(&chord, Modes::default()), Some(b"\x1b\x1b".to_vec()));
         assert_eq!(sent("F1", Modes::default()), b"\x1bOP");
         assert_eq!(sent("F5", Modes::default()), b"\x1b[15~");
     }
@@ -279,6 +300,13 @@ mod tests {
         assert_eq!(
             mouse(release, M::PressRelease, E::Default),
             Some(vec![0x1b, b'[', b'M', 32 + 3, 32 + 5, 32 + 3])
+        );
+        // Shift adds 4, as Alt 8 and Ctrl 16.
+        let mut shifted = click;
+        shifted.modifiers = KeyModifiers::SHIFT;
+        assert_eq!(
+            mouse(shifted, M::Press, E::Sgr),
+            Some(b"\x1b[<4;5;3M".to_vec())
         );
         let far = at(MouseEventKind::Down(MouseButton::Left), 300, 0);
         assert_eq!(mouse(far, M::Press, E::Default), None);

@@ -163,7 +163,8 @@ enum Command {
         #[arg(required = true, trailing_var_arg = true, allow_hyphen_values = true)]
         keys: Vec<String>,
     },
-    /// Prints what a pane shows, as tmux's capture-pane -p
+    /// Prints what a pane shows, as tmux's capture-pane -p does (here
+    /// it always prints: `-p N` names the pane, `-S N` is N lines back)
     #[command(visible_alias = "capture-pane")]
     Capture {
         #[command(flatten)]
@@ -258,7 +259,8 @@ enum Command {
         /// The session [default: this one, else 0]
         #[arg(short = 't', long = "target")]
         name: Option<String>,
-        /// List the session's methods and events instead (as `imux api`)
+        /// List the host's methods and events instead, as `imux api` does
+        /// (a service's own are not among them)
         #[arg(long)]
         list: bool,
         /// The method
@@ -467,6 +469,26 @@ struct At {
     pane: Option<u32>,
 }
 
+/// How long `imux kill` waits for the session to end.
+const KILL_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// Ends session `name`, returning once it has ended (its layout saved),
+/// so `imux kill; imux new` starts it afresh, not on the one ending.
+pub(crate) fn kill(dir: &Path, name: &str) -> Result<(), String> {
+    let socket = live(dir, name)?;
+    client::kill(&socket).map_err(|err| format!("session {name}: {err}"))?;
+    let since = std::time::Instant::now();
+    while running(&socket) {
+        if since.elapsed() > KILL_WAIT {
+            return Err(format!(
+                "session {name}: still running after it was told to end"
+            ));
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    Ok(())
+}
+
 /// The socket of session `name`, running: why not when it is not.
 fn live(dir: &Path, name: &str) -> Result<PathBuf, String> {
     let socket = paths::socket(dir, name);
@@ -516,6 +538,7 @@ pub(crate) fn key_name(word: &str) -> Option<String> {
         "PPage" | "PgUp" => "PageUp",
         "Escape" | "Esc" => "Escape",
         "DC" => "Delete",
+        "IC" => "Insert",
         "BTab" => {
             name.push_str("Shift+");
             "Tab"
@@ -858,7 +881,7 @@ fn list(dir: &Path) {
     }
 }
 
-fn session_name(name: &str) -> Result<&str, String> {
+pub(crate) fn session_name(name: &str) -> Result<&str, String> {
     if paths::valid_name(name) {
         Ok(name)
     } else {
@@ -1094,12 +1117,7 @@ fn messages(dir: &Path, command: Command) -> Result<(), String> {
             topic,
             message,
         } => {
-            if imux_kernel::HOST_TOPICS
-                .iter()
-                .any(|prefix| topic.starts_with(prefix))
-            {
-                return Err(format!("{topic} is a topic of the session's own"));
-            }
+            client::not_the_sessions(&topic)?;
             let socket = paths::socket(dir, &target(name)?);
             let read = |text: String| -> Result<serde_json::Value, String> {
                 if json {
@@ -1410,13 +1428,13 @@ fn run(cli: Cli) -> Result<(), String> {
             mcp::serve(&dir, &starter).map_err(|err| err.to_string())
         }
         Some(Command::List) => {
+            chat::move_kept();
             list(&dir);
             Ok(())
         }
         Some(Command::Kill { name }) => {
             let name = target(name)?;
-            let socket = live(&dir, &name)?;
-            client::kill(&socket).map_err(|err| format!("session {name}: {err}"))
+            kill(&dir, &name)
         }
         Some(Command::Server {
             name,

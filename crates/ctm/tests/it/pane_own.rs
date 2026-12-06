@@ -40,6 +40,11 @@ fn one_pane_s_own_keys_and_commands_are_bound_while_it_runs() {
     type_in(&mut m, "wide");
     press(&mut m, "Return");
     assert_eq!(m.tree().panes().len(), 3);
+    // Run as a program runs a line (`imux cmd`, the API): read as the
+    // command line reads it, the pane's own first.
+    assert!(m.command("define wider split h; open").is_ok());
+    assert!(m.command("wider").is_ok(), "the pane's own, by any way");
+    assert_eq!(m.tree().panes().len(), 4);
     // unbind lets a key go; one never bound is said.
     assert!(m.command("unbind ctrl+g").is_ok());
     assert_eq!(m.message(), Some("Ctrl+g is no key of this pane's own"));

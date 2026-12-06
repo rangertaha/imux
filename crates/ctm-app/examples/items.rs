@@ -46,7 +46,7 @@ fn main() {
     let mut demo = Demo::new(
         registry,
         "",
-        "items: Alt+hjkl item to item · Alt+Shift+hjkl moves one · Alt+Shift+x locks \
+        "items: Alt+j k l ; item to item · Alt+Shift+j k l Right moves one · Alt+Shift+x locks \
          · Alt+a the pane · :q quits",
     );
     demo.command("open people");

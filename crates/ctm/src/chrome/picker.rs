@@ -348,8 +348,11 @@ impl Picker {
         self.tab = showing;
         // The navigation typing leaves free; any other key, Ctrl+u among
         // them, is the query's.
-        if let Some(on) = telescope::nav(chord, Order::Up)
-            .and_then(|nav| nav.moved(self.on, shown.len(), usize::from(Self::ROWS)))
+        let page = self
+            .listed
+            .map_or(usize::from(Self::ROWS), |listed| listed.page());
+        if let Some(on) =
+            telescope::nav(chord, Order::Up).and_then(|nav| nav.moved(self.on, shown.len(), page))
         {
             self.on = on;
         } else if self.query.key(chord, manager) {

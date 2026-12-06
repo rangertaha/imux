@@ -116,7 +116,10 @@ impl Notes {
     /// Note `id` taken away.
     pub(crate) fn delete(&self, id: &str) -> Result<(), String> {
         let path = self.path(id)?;
-        std::fs::remove_file(&path).map_err(|err| format!("note {id}: {err}"))
+        std::fs::remove_file(&path).map_err(|err| match err.kind() {
+            std::io::ErrorKind::NotFound => format!("no note {id}"),
+            _ => format!("note {id}: {err}"),
+        })
     }
 
     /// Note `id`, as it is now.
@@ -161,27 +164,37 @@ impl Notes {
         notes
     }
 
-    /// The notes saved and taken away since last told, and the times to
-    /// keep as told once they are ([`Self::told`]).
-    pub(crate) fn changes(&self) -> (Vec<Note>, Vec<String>) {
+    /// The notes saved and taken away since last asked, kept as told: the
+    /// folder read once, so a save that lands meanwhile is the next
+    /// change, never lost between two readings, and a note that cannot
+    /// be read now is tried again the next time.
+    pub(crate) fn changes(&mut self) -> (Vec<Note>, Vec<String>) {
         let now = self.times();
-        let saved = now
-            .iter()
-            .filter(|(id, at)| self.told.get(id) != Some(at))
-            .filter_map(|(id, _)| self.read(id))
-            .collect();
+        let mut saved = Vec::new();
+        let mut told = std::collections::HashMap::new();
+        for (id, at) in &now {
+            if self.told.get(id) == Some(at) {
+                told.insert(id.clone(), *at);
+            } else if let Some(note) = self.read(id) {
+                told.insert(id.clone(), *at);
+                saved.push(note);
+            }
+        }
         let gone = self
             .told
             .keys()
             .filter(|id| !now.iter().any(|(now, _)| now == *id))
             .cloned()
             .collect();
+        self.told = told;
         (saved, gone)
     }
 
-    /// The folder as it is now, told: the next changes are from here.
-    pub(crate) fn told(&mut self) {
-        self.told = self.times().into_iter().collect();
+    /// Every note's id, none when the folder cannot be read (never an
+    /// empty list then, which would take every note away from a store).
+    pub(crate) fn all_ids(&self) -> Option<Vec<String>> {
+        std::fs::read_dir(self.dir().ok()?).ok()?;
+        Some(self.times().into_iter().map(|(id, _)| id).collect())
     }
 
     /// Nothing told yet: every note is told again (to a store that has
@@ -288,8 +301,12 @@ impl ChooserSource for Finder {
         })
     }
 
+    fn can_create(&self) -> bool {
+        true
+    }
+
     fn create(&mut self, text: &str) -> Outcome {
-        Outcome::Host(format!("note {}", text.trim()))
+        Outcome::Host(format!("note new {}", text.trim()))
     }
 }
 
@@ -319,7 +336,6 @@ mod tests {
         let (saved, gone) = n.changes();
         assert_eq!(saved.len(), 1);
         assert_eq!(gone, Vec::<String>::new());
-        n.told();
         assert_eq!(n.changes(), (Vec::new(), Vec::new()), "nothing new");
         // Saved again, a second on: told again.
         std::thread::sleep(std::time::Duration::from_millis(20));
@@ -335,7 +351,6 @@ mod tests {
             saved.first().map(|note| note.title.as_str()),
             Some("Better ideas")
         );
-        n.told();
         assert_eq!(n.delete(&id), Ok(()));
         assert_eq!(n.changes(), (Vec::new(), vec![id]));
         assert!(n.path("../../etc/passwd").is_err());
@@ -371,6 +386,10 @@ mod tests {
         assert!(
             matches!(f.pick(vec!["2".to_owned()]), Outcome::Host(line) if line == "note open 2")
         );
-        assert!(matches!(f.create("Todo "), Outcome::Host(line) if line == "note Todo"));
+        // A title read as a word of the command still names a new note.
+        assert!(
+            matches!(f.create("open the door"), Outcome::Host(line) if line == "note new open the door")
+        );
+        assert!(matches!(f.create("Todo "), Outcome::Host(line) if line == "note new Todo"));
     }
 }

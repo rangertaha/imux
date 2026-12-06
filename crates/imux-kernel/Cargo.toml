@@ -14,7 +14,9 @@ ctm-core.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 # A terminal's state machine: a pane's output read as text (plain.rs).
-vte = "0.15"
+# Without `std`, an OSC string is capped at 1024 bytes (with it, one
+# never ended grows without end).
+vte = { version = "0.15", default-features = false }
 
 # System calls without `unsafe` in imux (the workspace forbids it): a
 # process group stopped, a file opened without following a link, its

@@ -449,6 +449,10 @@ pub struct Manager<A: App = NoApp> {
     prefix_pending: bool,
     /// What the command line shows.
     pub(crate) message: Option<String>,
+    /// Why the last command line failed, past parsing (a pane's command
+    /// it has not, a host's that could not be done): said, and kept for
+    /// a caller to answer with ([`Manager::take_failure`]).
+    failure: Option<String>,
     /// The pane whose component took the mouse's button down: its drag
     /// and release are its too, outside it.
     mouse_held: Option<PaneId>,
@@ -508,6 +512,10 @@ pub struct Manager<A: App = NoApp> {
     /// The pane that has the focus and since when: its visit is counted
     /// when the focus leaves it.
     focus_since: Option<(PaneId, std::time::Instant)>,
+    /// No one is there (no client, or none whose terminal has the
+    /// focus), since when: no visit is counted, the time away no pane's
+    /// use.
+    away: Option<std::time::Instant>,
     /// The ranking `rank more|less` walks, and when it last stepped: kept
     /// while the steps follow each other, so a visit on the way does not
     /// reorder it.
@@ -619,6 +627,7 @@ impl<A: App> Manager<A> {
             mode: DEFAULT_MODE.to_owned(),
             prefix_pending: false,
             message: None,
+            failure: None,
             mouse_held: None,
             undo: Vec::new(),
             offered: None,
@@ -643,6 +652,7 @@ impl<A: App> Manager<A> {
             sequence: None,
             watch: None,
             focus_since: None,
+            away: None,
             walk: None,
             reader: Reader::default(),
             last_focused: None,
@@ -743,6 +753,19 @@ impl<A: App> Manager<A> {
     /// Shows `text` on the command line.
     pub fn say(&mut self, text: impl Into<String>) {
         self.message = Some(text.into());
+    }
+
+    /// Says why a command failed, and keeps it for the caller that ran
+    /// the line ([`Manager::take_failure`]): a script, the API, MCP.
+    pub fn fail(&mut self, why: impl Into<String>) {
+        let why = why.into();
+        self.message = Some(why.clone());
+        self.failure = Some(why);
+    }
+
+    /// Why the line run last failed, if it did: taken.
+    pub fn take_failure(&mut self) -> Option<String> {
+        self.failure.take()
     }
 
     /// Names the action the model is to count for the step being taken,
@@ -1033,11 +1056,82 @@ impl<A: App> Manager<A> {
         self.components.commands()
     }
 
+    /// What a typed line runs. Every way of running a line (the command
+    /// line, `imux cmd`, the API, MCP) reads it here: a chain cut at its
+    /// `;`s (one in quotes is its command's own), and each command the
+    /// focused pane's own (`define`, its kind's `pane` block), else the
+    /// host's (`set tz UTC`, whatever of ctm's it might match), else
+    /// ctm's.
+    ///
+    /// # Errors
+    ///
+    /// A command of it is none of them.
+    pub fn resolve(&self, text: &str) -> Result<Command, crate::command::CommandError> {
+        let typed = text.trim();
+        if let Some(command) = self.pane_command(typed) {
+            return Ok(command);
+        }
+        let parts = crate::command::parts(typed);
+        if parts.len() <= 1 {
+            return self.resolve_one(typed);
+        }
+        let mut commands = Vec::new();
+        let text = self.components.text_commands();
+        for part in parts {
+            // A host command that takes text takes the rest of the line
+            // (`msg bob ok; q`: no `q` run).
+            let first = part.split_whitespace().next().unwrap_or_default();
+            if self.pane_command(part).is_none() && text.iter().any(|name| name == first) {
+                let at = part.as_ptr() as usize - typed.as_ptr() as usize;
+                commands.push(Command::Host(typed[at..].to_owned()));
+                break;
+            }
+            match self.resolve_one(part)? {
+                Command::Chain(inner) => commands.extend(inner),
+                command => commands.push(command),
+            }
+        }
+        Ok(if commands.len() == 1 {
+            commands.remove(0)
+        } else {
+            Command::Chain(commands)
+        })
+    }
+
+    /// One command of a line: the pane's own, the host's, else ctm's.
+    fn resolve_one(&self, part: &str) -> Result<Command, crate::command::CommandError> {
+        if let Some(command) = self.pane_command(part) {
+            return Ok(command);
+        }
+        if self.host_takes(part) {
+            return Ok(Command::Host(part.to_owned()));
+        }
+        part.parse()
+    }
+
+    /// The command `chord` runs when it is the way out: ctm's `exit`, or
+    /// a host's command that leaves (imux's detach), on a `$mod` key.
+    fn leaving(&self, chord: Chord) -> Option<Command> {
+        if !chord.modifier {
+            return None;
+        }
+        self.config
+            .mode_binding(DEFAULT_MODE, &chord)
+            .filter(|command| match command {
+                Command::Exit => true,
+                Command::Host(line) => self.components.leaves(line),
+                _ => false,
+            })
+            .cloned()
+    }
+
     /// Whether `text` is one of the host's commands, by its first word.
     #[must_use]
     pub fn host_takes(&self, text: &str) -> bool {
         let typed: Vec<&str> = text.split_whitespace().collect();
-        self.components.commands().iter().any(|own| {
+        let mut commands = self.components.commands();
+        commands.extend(self.components.hidden_commands());
+        commands.iter().any(|own| {
             let words: Vec<&str> = own.split_whitespace().collect();
             !words.is_empty() && typed.starts_with(&words)
         })
@@ -1216,6 +1310,43 @@ impl<A: App> Manager<A> {
             ));
         }
         leader_path(&self.config.leader, command).map(|path| format!("Space {path}"))
+    }
+
+    /// The `$mod` key that runs `command` from any mode: its first key in
+    /// COMMAND (a letter before an arrow) with `$mod` on it, as a note
+    /// names a key.
+    #[must_use]
+    pub fn mod_key_of(&self, command: &Command) -> Option<String> {
+        self.config
+            .chords_of(command)
+            .into_iter()
+            .min_by_key(|chord| !matches!(chord.key, crate::keys::Key::Char(_)))
+            .map(|chord| {
+                self.show_chord(Chord {
+                    modifier: true,
+                    ..chord
+                })
+            })
+    }
+
+    /// The `$mod` keys that move a node, as bound (`Alt+Shift+j k l
+    /// Right`); `:move` when none is.
+    #[must_use]
+    pub fn move_keys(&self) -> String {
+        let keys: Vec<String> = [
+            crate::tree::Direction::Left,
+            crate::tree::Direction::Down,
+            crate::tree::Direction::Up,
+            crate::tree::Direction::Right,
+        ]
+        .into_iter()
+        .filter_map(|dir| self.mod_key_of(&Command::Move(dir)))
+        .collect();
+        if keys.is_empty() {
+            ":move".to_owned()
+        } else {
+            crate::chrome::keys_joined(&keys)
+        }
     }
 
     /// The keys that work now, for help and for a host's own panel.
@@ -1917,13 +2048,9 @@ impl<A: App> Manager<A> {
     ///
     /// The text is no command.
     pub fn command(&mut self, text: &str) -> Result<Vec<Effect<A>>, crate::command::CommandError> {
-        // The host's own commands, as the command line takes them.
-        let command: Command = match text.parse() {
-            Ok(command) => command,
-            Err(_) if self.host_takes(text) => Command::Host(text.trim().to_owned()),
-            Err(err) => return Err(err),
-        };
+        let command = self.resolve(text)?;
         self.message = None;
+        self.failure = None;
         self.run(&command);
         self.after();
         Ok(std::mem::take(&mut self.effects))
@@ -1972,14 +2099,11 @@ impl<A: App> Manager<A> {
         if let Some(mut overlay) = self.overlay.take() {
             // The way out works from anywhere: an overlay takes every key
             // but the `$mod` key that leaves.
-            let leaves = !overlay.locks()
-                && chord.modifier
-                && self.config.mode_binding(DEFAULT_MODE, &chord) == Some(&Command::Exit);
+            let leaving = (!overlay.locks()).then(|| self.leaving(chord)).flatten();
             let chord = overlay_chord(chord, overlay.passes_keys_on());
-            let flow = if leaves {
-                Flow::Run(Command::Exit)
-            } else {
-                overlay.key(chord, self)
+            let flow = match leaving {
+                Some(command) => Flow::Run(command),
+                None => overlay.key(chord, self),
             };
             if matches!(flow, Flow::Pass) {
                 overlay.closed(self);
@@ -2547,7 +2671,8 @@ impl<A: App> Manager<A> {
     /// A drag in pane `id` to `at`: past its top or its foot, it scrolls
     /// a line that way first, the pick kept to its edge.
     fn drag(&mut self, id: PaneId, at: Position) {
-        let Some(inside) = self.hits.inside_of(id) else {
+        // No room inside (a terminal two rows high): nothing to pick.
+        let Some(inside) = self.hits.inside_of(id).filter(|inside| !inside.is_empty()) else {
             return;
         };
         if at.y < inside.y {
@@ -2630,10 +2755,12 @@ impl<A: App> Manager<A> {
             self.action = Some("plain");
         }
         let Some(id) = self.tree.focused() else {
-            self.message = Some(format!(
-                "Nothing open: {}+Return opens a pane",
-                self.config.modkey.name()
-            ));
+            let open = "open"
+                .parse::<Command>()
+                .ok()
+                .and_then(|open| self.mod_key_of(&open).or_else(|| self.key_of(&open)))
+                .unwrap_or_else(|| ":open".to_owned());
+            self.message = Some(format!("Nothing open: {open} opens a pane"));
             return true;
         };
         let name = self.pane_name(id);
@@ -3169,6 +3296,8 @@ impl<A: App> Manager<A> {
         let Some(pane) = self.panes.get_mut(&id) else {
             return Err(format!("no pane {id}"));
         };
+        // What it says is its own, as a command's: not an earlier one's.
+        self.message = None;
         let mut ctx = PaneCtx {
             id,
             name: &name,
@@ -3265,6 +3394,12 @@ impl<A: App> Manager<A> {
     #[must_use]
     pub fn pane_host(&self, id: PaneId) -> Option<String> {
         self.panes.get(&id).and_then(|pane| pane.instance.host())
+    }
+
+    /// How to reach pane `id`'s host ([`crate::Component::remote`]).
+    #[must_use]
+    pub fn pane_remote(&self, id: PaneId) -> Option<Vec<String>> {
+        self.panes.get(&id).and_then(|pane| pane.instance.remote())
     }
 
     /// Where the focused pane runs, for a host to show: `⇄ web1` on
@@ -3417,7 +3552,7 @@ impl<A: App> Manager<A> {
         };
         let outcome = pane.instance.run(line, &mut ctx);
         if matches!(outcome, Outcome::Ignored) {
-            self.message = Some(Self::no_pane_command(line, &name));
+            self.fail(Self::no_pane_command(line, &name));
         }
         self.follow(id, outcome);
         self.effects.push(Effect::Save);

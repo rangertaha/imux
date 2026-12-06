@@ -115,8 +115,21 @@ impl std::str::FromStr for Role {
 }
 
 /// The topics only the host (or an admin) publishes: what the session
-/// says of itself.
-pub const HOST_TOPICS: [&str; 4] = ["session.", "client.", "pane.", "kernel."];
+/// says of itself, every event it lists (imux's `api::EVENTS`, a test
+/// holding them in step), so none can be passed off as the session's.
+pub const HOST_TOPICS: [&str; 11] = [
+    "session.",
+    "client.",
+    "pane.",
+    "kernel.",
+    "notice.",
+    "input.",
+    "chat.",
+    "note.",
+    "metrics.",
+    "usage.",
+    "operator.",
+];
 
 /// What a service tells the kernel.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -679,6 +692,17 @@ impl Kernel {
             .any(|(_, pattern)| matches(pattern, topic))
     }
 
+    /// The services subscribed to `topic`: one new among them is told
+    /// what the host tells a listener once, when it comes.
+    #[must_use]
+    pub fn listeners(&self, topic: &str) -> std::collections::BTreeSet<ServiceId> {
+        self.topics
+            .iter()
+            .filter(|(_, pattern)| matches(pattern, topic))
+            .map(|(id, _)| *id)
+            .collect()
+    }
+
     /// The host calls `method`, as number `id`: false when no service
     /// provides it. The answer comes in [`Kernel::take_host_replies`].
     pub fn call(&mut self, id: u64, method: &str, params: Value) -> bool {
@@ -1109,6 +1133,8 @@ mod tests {
         kernel.publish("session.renamed", Value::Null);
         assert_eq!(sent(&seen).len(), 1, "pane.* only");
         assert!(kernel.heard("pane.closed") && !kernel.heard("session.renamed"));
+        assert_eq!(kernel.listeners("pane.closed").len(), 1);
+        assert!(kernel.listeners("session.renamed").is_empty());
 
         // The remote calls echo: the local service answers it.
         kernel.take(

@@ -6,7 +6,9 @@
 //! scheduler (see [`Plumbing::settle`]): a source tried again lets it go
 //! unended, its next run's pipes ending it; sources whose runs are over
 //! end it (Ctrl+D, for a task's input given `eof`) and close it. Whether
-//! a source runs again is the scheduler's to say, never a reader's.
+//! a source runs again is the scheduler's to say, never a reader's. A
+//! target tried again after its sources' runs are over is given what
+//! each pipe carried in them (kept up to 16 MiB a pipe), then ended.
 
 use std::collections::HashMap;
 use std::io::{BufReader, Read, Write};
@@ -73,6 +75,31 @@ impl Target {
 /// The targets every pipe into which has ended, waiting for the
 /// scheduler's word on their sources.
 type Drained = Arc<Mutex<Vec<Arc<Target>>>>;
+
+/// The most of a pipe's output kept to give again.
+const KEPT_MOST: usize = 16 * 1024 * 1024;
+
+/// What a pipe carried in its source's last run, kept for a target tried
+/// again after that run is over: given it again, then ended, as the run
+/// gave and ended it. `None` past [`KEPT_MOST`]: too long to give again.
+#[derive(Default)]
+pub(crate) struct Carried(Option<Vec<u8>>);
+
+impl Carried {
+    fn push(&mut self, bytes: &[u8]) {
+        if let Some(kept) = &mut self.0 {
+            if kept.len() + bytes.len() > KEPT_MOST {
+                self.0 = None;
+            } else {
+                kept.extend_from_slice(bytes);
+            }
+        }
+    }
+}
+
+/// Every pipe's [`Carried`], by the pipe (two pipes between the same
+/// ends, filtered apart, kept apart), for every group's plumbing.
+pub(crate) type Kept = Arc<Mutex<HashMap<Pipe, Carried>>>;
 
 /// The programs and threads carrying a group's pipes.
 #[derive(Default)]
@@ -187,24 +214,64 @@ impl Plumbing {
         })
     }
 
+    /// Gives each pipe of `given`, its source's run over, what it carried
+    /// then (`kept`) into its target; a target no run still feeds is
+    /// left to be settled (ended) as a drained one.
+    fn give(&self, given: &[Pipe], targets: &HashMap<End, Arc<Target>>, kept: &Kept) {
+        for pipe in given {
+            let Some(sink) = targets.get(&pipe.to) else {
+                continue;
+            };
+            match kept
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .get(pipe)
+            {
+                Some(Carried(Some(bytes))) => {
+                    sink.write(bytes);
+                }
+                Some(Carried(None)) => eprintln!(
+                    "imux-dag: {} carried more than can be given again: its target starts without it",
+                    pipe.from
+                ),
+                None => {}
+            }
+            // Fed by no run still going: settled (ended) as a drained one.
+            if sink.feeding.load(Ordering::Acquire) == 0 {
+                self.drained
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .push(Arc::clone(sink));
+            }
+        }
+    }
+
     /// Connects `pipes`, their tasks in `panes`: readers on every source,
     /// writers on every target. A pipe whose task has no pane is left out.
+    /// A pipe whose source's run is over (`done`) feeds a task tried
+    /// again from what it carried then (`kept`).
     pub(crate) fn connect(
         &mut self,
         imux: &Path,
         target: Option<&str>,
         pipes: &[Pipe],
         panes: &HashMap<String, u32>,
+        done: &dyn Fn(&str) -> bool,
+        kept: &Kept,
     ) -> Result<(), String> {
         let mut targets: HashMap<End, Target> = HashMap::new();
         let mut plumbed = Vec::new();
+        let mut given = Vec::new();
         for pipe in pipes {
             let End::Task { task, stream } = &pipe.from else {
                 continue;
             };
-            let Some(&source) = panes.get(task) else {
+            let source = panes.get(task).copied();
+            // Its source's run over, into a task tried again: given what
+            // it carried. Over and into anything else: nothing to do.
+            if source.is_none() && !(done(task) && matches!(pipe.to, End::Task { .. })) {
                 continue;
-            };
+            }
             let target_end = match &pipe.to {
                 End::Task { task, stream } => match panes.get(task) {
                     Some(&pane) => Some((pane, stream.clone())),
@@ -217,19 +284,34 @@ impl Plumbing {
                 targets.insert(pipe.to.clone(), opened);
             }
             if let Some(sink) = targets.get_mut(&pipe.to) {
-                sink.feeding.fetch_add(1, Ordering::AcqRel);
                 if pipe.eof {
                     sink.eof.store(true, Ordering::Release);
                 }
-                sink.sources.push((task.clone(), source));
+                match source {
+                    Some(source) => {
+                        sink.feeding.fetch_add(1, Ordering::AcqRel);
+                        sink.sources.push((task.clone(), source));
+                        plumbed.push((source, stream.clone(), pipe.clone()));
+                    }
+                    None => given.push(pipe.clone()),
+                }
             }
-            plumbed.push((source, stream.clone(), pipe.clone()));
         }
         let targets: HashMap<End, Arc<Target>> = targets
             .into_iter()
             .map(|(end, sink)| (end, Arc::new(sink)))
             .collect();
+        self.give(&given, &targets, kept);
         for (source, stream, pipe) in plumbed {
+            // A run afresh: what it carries kept anew, for a task tried
+            // again (a pipe printed or into a file is given to none).
+            let key = pipe.clone();
+            if matches!(pipe.to, End::Task { .. }) {
+                kept.lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .insert(key.clone(), Carried(Some(Vec::new())));
+            }
+            let kept = Arc::clone(kept);
             let Some(sink) = targets.get(&pipe.to).map(Arc::clone) else {
                 continue;
             };
@@ -243,7 +325,15 @@ impl Plumbing {
             self.children.push(reader);
             let filter = pipe.filter.clone();
             self.copies.push(std::thread::spawn(move || {
-                copy(out, &sink, filter.as_deref());
+                copy(out, &sink, filter.as_deref(), |bytes| {
+                    if let Some(carried) = kept
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .get_mut(&key)
+                    {
+                        carried.push(bytes);
+                    }
+                });
                 // The last pipe into it ended: the scheduler says how.
                 if sink.feeding.fetch_sub(1, Ordering::AcqRel) == 1 {
                     drained
@@ -288,8 +378,9 @@ impl<'a> Matcher<'a> {
     }
 }
 
-/// Copies `from` to `to`, only lines holding `filter` when set.
-fn copy(from: impl Read, to: &Target, filter: Option<&str>) {
+/// Copies `from` to `to`, only lines holding `filter` when set, each
+/// piece written told to `carried`.
+fn copy(from: impl Read, to: &Target, filter: Option<&str>, mut carried: impl FnMut(&[u8])) {
     if let Some(filter) = filter {
         let mut lines = BufReader::new(from);
         let mut line = Vec::new();
@@ -300,17 +391,24 @@ fn copy(from: impl Read, to: &Target, filter: Option<&str>) {
             match imux_kernel::read::line(&mut lines, &mut line, imux_kernel::read::MOST_LINE) {
                 Ok(None) | Err(_) => break,
                 Ok(Some(ended)) => {
-                    if matcher.pass(&line, ended) && !to.write(&line) {
-                        break;
+                    if matcher.pass(&line, ended) {
+                        if !to.write(&line) {
+                            break;
+                        }
+                        carried(&line);
                     }
                 }
             }
         }
     } else {
         let mut from = from;
-        if let Err(err) =
-            imux_kernel::read::each_chunk(&mut from, 16 * 1024, |chunk| to.write(chunk))
-        {
+        if let Err(err) = imux_kernel::read::each_chunk(&mut from, 16 * 1024, |chunk| {
+            let written = to.write(chunk);
+            if written {
+                carried(chunk);
+            }
+            written
+        }) {
             eprintln!("imux-dag: a pipe's reading: {err}");
         }
     }

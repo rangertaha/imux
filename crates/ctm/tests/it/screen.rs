@@ -54,9 +54,9 @@ fn tabs_take_a_line_and_a_stack_a_line_a_pane() {
     let mut m = manager();
     press(
         &mut m,
-        "$mod+Return $mod+Return $mod+v $mod+Return $mod+Return $mod+w $mod+h",
+        "$mod+Return $mod+Return $mod+v $mod+Return $mod+Return $mod+w $mod+j",
     );
-    press(&mut m, "$mod+b $mod+Return $mod+Return $mod+s");
+    press(&mut m, "$mod+b $mod+Return $mod+Return Shift+s");
     snapshot("tabs_and_stack", &mut m);
 }
 
@@ -66,11 +66,11 @@ fn a_carousel_shows_one_pane_between_its_neighbours_titles() {
     // Four panes, a carousel of them, the second open.
     press(&mut m, "$mod+Return $mod+Return $mod+Return $mod+Return");
     assert!(m.command("layout carousel").is_ok());
-    press(&mut m, "$mod+h $mod+h");
+    press(&mut m, "$mod+j $mod+j");
     snapshot("carousel", &mut m);
     // It turns: right twice, the fourth open; its left column holds the
     // three before it, its right none.
-    press(&mut m, "$mod+l $mod+l");
+    press(&mut m, "$mod+semicolon $mod+semicolon");
     snapshot("carousel_turned", &mut m);
 }
 
@@ -94,7 +94,7 @@ fn stats_floats_over_the_tiling() {
     let mut m = manager();
     press(
         &mut m,
-        "$mod+Return $mod+Return $mod+h $mod+l $mod+h i 1 2 $mod+Escape Space s",
+        "$mod+Return $mod+Return $mod+j $mod+semicolon $mod+j i 1 2 $mod+Escape Space s",
     );
     snapshot("stats", &mut m);
 }
@@ -459,7 +459,7 @@ fn the_tour_goes_a_step_at_a_time_as_each_is_done() {
     for (keys, next) in [
         ("$mod+Return", 1),
         ("$mod+v", 2),
-        ("$mod+k", 3),
+        ("$mod+l", 3),
         ("$mod+2", 4),
     ] {
         press(&mut m, keys);
@@ -470,6 +470,9 @@ fn the_tour_goes_a_step_at_a_time_as_each_is_done() {
     assert_eq!(m.tour(), Some(4), "RESIZE does not end it");
     press(&mut m, "Escape");
     assert_eq!(m.tour(), Some(4), "nor going back to COMMAND");
+    // The way back from INPUT named as bound there: a key, never `:`.
+    let step = line(&mut m);
+    assert!(step.contains("Alt+i back to COMMAND"), "{step}");
     press(&mut m, "i");
     assert_eq!(m.tour(), None, "done");
     let done = line(&mut m);
@@ -627,4 +630,19 @@ fn the_pane_search_previews_the_pane_as_it_draws() {
         "the pane itself, not its lines: {shown}"
     );
     snapshot("pane_search", &mut m);
+}
+
+#[test]
+fn an_overlay_over_an_empty_workspace_is_drawn_inside_a_smaller_screen() {
+    let mut m = manager();
+    press(&mut m, "$mod+Return");
+    let _ = screen(&mut m, 80, 24);
+    // The pane gone: its line was the last frame's, far down.
+    ok(m.command("kill"), "kill");
+    ok(m.command("menu"), "menu");
+    let shown = screen(&mut m, 40, 10);
+    assert!(
+        shown.lines().count() <= 10,
+        "drawn within the screen: {shown}"
+    );
 }

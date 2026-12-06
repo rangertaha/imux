@@ -31,8 +31,10 @@ serde.workspace = true
 signal-hook.workspace = true
 # The pseudo-terminal each pane's program runs in.
 portable-pty = "0.9.0"
-# The screen a pane's program draws, read from its output.
-vt100 = "0.18.1"
+# The screen a pane's program draws, read from its output. Without
+# `std`, vte caps an OSC string at 1024 bytes: with it, a title never
+# ended (`printf '\e]2;'; yes A`) grows the server without end.
+vt100 = { version = "0.18.1", default-features = false }
 # Scripting: init.rn and plugins (commands, keys, hooks, panes).
 rune = "0.14.2"
 # Copy mode's searches, as nvim's `/`.

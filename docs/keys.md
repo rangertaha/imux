@@ -37,7 +37,7 @@ for word editing, and some editors and tools use it everywhere.
 | imux key | imux does | taken by |
 |---|---|---|
 | `$mod+Tab`, `$mod+Shift+Tab` | focus / workspace predicted | the window switcher on GNOME, KDE, Windows and most desktops |
-| `$mod+Space` | focus mode_toggle | the window menu on GNOME and Windows |
+| `$mod+Space` | the leader (COMMAND's Space) | the window menu on GNOME and Windows |
 | ``$mod+` `` | the cards (now COMMAND's `` ` ``, the carousel layout) | GNOME: switch between one app's windows |
 | `$mod+1`…`$mod+9` | workspaces | GNOME Terminal and Konsole: switch tabs |
 | `$mod+Return` | a new pane | WezTerm, Windows Terminal: fullscreen |
@@ -52,17 +52,16 @@ for word editing, and some editors and tools use it everywhere.
 | `$mod+b` split | back a word | back a word | | high |
 | `$mod+f` fullscreen | forward a word | forward a word | | high |
 | `$mod+d` launcher | delete a word | delete a word | | high |
-| `$mod+.` leader | last argument | last token | | high |
 | `$mod+c` collapse | capitalise a word | capitalise | fzf: cd widget | high |
 | `$mod+Left/Right` | word left/right (and macOS's Option+arrow habit) | word / prev, next dir | | high |
 | `$mod+u` undo | upcase a word | upcase | | medium |
 | `$mod+e` layout | | edit the line in `$EDITOR` | | medium |
-| `$mod+s` stacking | | prepend sudo | | medium |
+| `$mod+s` split v | | prepend sudo | | medium |
 | `$mod+p` paste, `$mod+n` label | history search (zsh) | pager, | | medium |
 | `$mod+x` cards | execute named command (zsh) | | Emacs: M-x | medium |
 | `$mod+Return` | | insert a newline | | medium |
-| `$mod+j`, `$mod+k` focus | | | LazyVim: move a line | medium, accepted |
-| `$mod+h`, `$mod+l` focus | run-help, downcase | man page, list dir | | low, accepted |
+| `$mod+j`, `$mod+k` focus left, down | | | LazyVim: move a line | medium, accepted |
+| `$mod+h` focus left (as `$mod+j`), `$mod+l` focus up | run-help, downcase | man page, list dir | | low, accepted |
 | `$mod+t`, `$mod+y`, `$mod+r`, `$mod+w`, `$mod+a`, `$mod+g` | transpose, yank-pop, revert line, copy region, accept-and-hold, glob | | | low |
 | `$mod+0`…`$mod+9` | numeric argument | | | low |
 | `$mod+/`, `$mod+?`, `$mod+-` | complete file name, list completions, negative argument | | | low |
@@ -71,7 +70,9 @@ for word editing, and some editors and tools use it everywhere.
 terminal, Helix, Kakoune, Midnight Commander, and zellij (its own Alt+n,
 Alt+hjkl, Alt+f, Alt+[ ]). Their users need `$mod` on a prefix.
 
-**Free of conflict:** plain Ctrl keys (imux binds only `$mod+Ctrl+u`),
+**Free of conflict:** plain Ctrl keys (imux binds only `$mod+Ctrl+u` and
+the ranking's `$mod+Ctrl+h j k l`; GNOME, Ubuntu, Xfce and KDE lock the
+screen on Ctrl+Alt+l),
 which leaves readline's Ctrl keys, Neovim's Ctrl+w, Ctrl+o/i and the
 like, and a nested tmux's Ctrl+b alone. Escape in INPUT goes to the
 program, as Neovim needs. Shifted Alt keys (`$mod+Shift+…`) are almost
@@ -103,7 +104,8 @@ MODES
 3. **`$mod` reaches COMMAND from any mode.** Any `$mod` key is COMMAND's
    key without `$mod`: `$mod+j` focuses left, `$mod+1` goes to
    workspace 1, from INPUT, VISUAL or RESIZE alike, as in i3. A `$mod`
-   key bound itself (`$mod+h`: the next pane beside) wins.
+   key bound itself (`$mod+h`: focus left; `$mod+b`: the next pane
+   beside) wins.
 4. **VISUAL works on the tree as Neovim works on text.** Its motions move
    along the nodes; `y`, `d` and `p` copy, take out and put them on any
    workspace; below it, a pane's reading mode (a terminal's scrollback).
@@ -145,6 +147,7 @@ copy into a config and change (a line read later wins for its key).
 | `E` | detach (i3's exit; the session runs on) | i3 |
 | `u` | undo the last close | Neovim |
 | `n` | rename the pane | |
+| `Shift+n` | line numbers in the pane, on and off | Neovim's `:set number` |
 | `:` | the command line | Neovim |
 | `/` | find a pane (Telescope's find_files over panes) | Neovim's search, Telescope |
 | `?` | help | |
@@ -157,7 +160,8 @@ And `$mod` keys, the same from every mode:
 | keys | does | familiar from |
 |---|---|---|
 | `$mod+i` (or `$mod+Esc`) | back to COMMAND (from INPUT) | `i` in, `$mod+i` out |
-| `$mod+h`, `$mod+v` | the next pane opens beside, below (`split h`, `split v`) | i3's splits |
+| `$mod+h` | focus left | Neovim's `h` |
+| `$mod+b`, `$mod+v` | the next pane opens beside, below (`split h`, `split v`) | i3's splits |
 | `$mod+:` | the command line | Neovim `:`, tmux `prefix :` |
 | `$mod+y`, `$mod+PageUp`, `$mod+/` | the scrollback (VISUAL), searching up | tmux copy mode |
 | `$mod+-` | hide the pane from this view | sway's scratchpad |
@@ -182,6 +186,7 @@ And `$mod` keys, the same from every mode:
 | `d`, `x` | delete it: out of the tree into the register, its panes running on | Neovim |
 | `p`, `P` | put what the register holds after the focused node, before it | Neovim |
 | `u` | undo the last close | Neovim |
+| `Shift+n` | line numbers in the pane, on and off | |
 | `Ctrl+u`, `Ctrl+d`, `Ctrl+b`, `Ctrl+f`, PageUp, PageDown, `Ctrl+y`, `Ctrl+e` | scroll the pane's history: into the scrollback | Neovim |
 | `Return`, `/` | into the scrollback; searching it | tmux copy mode |
 | `i` | INPUT | Neovim |
@@ -200,13 +205,13 @@ pastes the last copy; `q` or Esc go back up to VISUAL. The wheel, `$mod+y` or
 `$mod+/` take a terminal there from any mode, and back where it was
 from when it leaves.
 
-RESIZE: `j k l ;`, the arrows and `=`; Esc, Enter, `r` or `i` back to
-COMMAND.
+RESIZE: `j k l ;`, the arrows and `=`; Esc, Enter or `r` back to
+COMMAND, `i` to INPUT.
 
 ### The leader: Space in COMMAND
 
 Groups by mnemonic, as LazyVim's, each named in the panel that rises:
-`f` find (launch, open, commands, input history, notes, panes), `l`
+`f` find (launch, open, commands, input history, notes, the finder), `l`
 layout (splits, layouts, save, saved layouts), `m` modes, `?` help.
 Alone: `Space Space` launches, `n` a new note, `c` the chat, `g` the
 map, `:` the command line, `s` stats, `W` the workspace menu, `M` the
@@ -223,7 +228,7 @@ menu, `q` ends the session.
   mode, `]` paste, `d` detach, `s` sessions, `,` rename, `n`/`p` next and
   previous workspace, `o` next pane, `;` last pane, `{`/`}` swap.
 - **Setup notes, in [Systems and terminals](platforms.md#keys-and-your-desktop):** an i3 or sway desktop should keep its
-  `$mod` on Super. GNOME users should free Alt+Space or use `$mod+;`.
+  `$mod` on Super. GNOME users should free Alt+Space (the leader) or use a prefix preset.
   GNOME Terminal and Konsole users should switch off Alt+digit for tabs.
   macOS users should have the terminal send Option as Meta (iTerm2: Esc+;
   Terminal: Use Option as Meta; kitty: `macos_option_as_alt`; Ghostty:
@@ -232,7 +237,7 @@ menu, `q` ends the session.
 
 ### Later: seamless Neovim splits
 
-`$mod+hjkl` could pass to Neovim when its window has a neighbour that way
+`$mod+j k l ;` (the focus keys) could pass to Neovim when its window has a neighbour that way
 and leave Neovim at its edge, as vim-tmux-navigator does for tmux. With
 the pattern above, this is an extension, not a key change.
 
@@ -288,7 +293,7 @@ It is made to help someone who knows none of the keys:
    (`j k l ;`), and SCROLL kept vi's.
 2. (Superseded by 6.) `$mod+Space` entered COMMAND from TERM.
 3. i3's letters are the default in COMMAND (`d` the launcher, `D`
-   detaches); tmux's are the `keys tmux` preset.
+   detaches; later `E`, and `$mod+Shift+d`); tmux's are the `keys tmux` preset.
 4. One menu in place of each pane's, a right-click on a pane opening it
    there.
 5. The newcomer's hint is on by default (`hints off` to silence it).

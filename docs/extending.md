@@ -120,7 +120,7 @@ a shell.
 | `pane.streams` | viewer | `{"pane"?}` | `{"pane", "terminal", "open": [{"stream", "readers"}]}` | a terminal's number and the streams being read |
 | `pane.type` | operator | `{"pane"?, "text"}` | `{"pane"}` | types text into a pane's program |
 | `pane.keys` | operator | `{"pane"?, "keys": ["Ctrl+c", "Return"]}` | `{"pane"}` | presses keys in a pane's program, by name |
-| `pane.open` | operator | `{"kind"?, "command"?, "cwd"?, "env"?, "name"?, "hold"?, "split"?, "gate"?, "beside"?, "size"?}` | `{"pane"}` | opens a pane beside the focused one (or after `beside`, when it is tiled on the workspace showing, without going to it first): a terminal, or a `feed` pane an extension draws; `size` [rows, cols] until it is first drawn |
+| `pane.open` | operator | `{"kind"?, "command"?, "cwd"?, "env"?, "name"?, "hold"?, "split"?, "gate"?, "no_echo"?, "beside"?, "size"?}` | `{"pane"}` | opens a pane beside the focused one (or after `beside`, when it is tiled on the workspace showing, without going to it first): a terminal, or a `feed` pane an extension draws; `size` [rows, cols] until it is first drawn; `no_echo`: what is fed to its input not echoed (a program feeding it) |
 | `pane.popup` | operator | `{"command"?, "cwd"?}` | `{"pane"}` | opens a terminal floating over the tiling |
 | `pane.errors` | viewer | `{"pane"?}` | `{"panes": [{"pane", "errors", "matches", "workspace"}], "total"}` | the panes whose programs failed since they were last cleared (a hooked shell's commands, a program's exit), and those with lines matching the watch (:/ PATTERN) not yet seen: one pane's, when given; total counts the errors |
 | `usage.read` | viewer | `{}` | `{"panes": [{"pane", "name", "workspace", "score", "visits", "focus_ms", "keys"}], "keys": [{"name", "score", "uses"}], "commands": [...]}` | how each pane, key chord and command is used, as frecency (a score that halves every four hours unused), the most used first |
@@ -169,6 +169,7 @@ a shell.
 | `input.history` | `{"session", "entries": [{"id", "at_ms", "terminal", "pane", "kind", "text", "status"?, "took_ms"?}]}` | each turn, while heard: the input history's entries added or changed (a command's end fills in its status); passwords typed at a prompt too; none with input-history off |
 | `note.saved` | `{"id", "title", "text", "at_ms"}` | a note was saved (in the editor, or by note.save), looked for each second; every note when a listener comes |
 | `note.deleted` | `{"id"}` | a note was taken away |
+| `note.all` | `{"ids": [...]}` | every note's id, when a listener comes (before each note.saved): one not named was taken away while none listened |
 | `chat.say` | `{"id", "from", "name", "text", "me", "to"?, "at_ms", "agent"}` | a message said in the chat here (the pane, :me, :msg, chat.send); share chat.* over the mesh to reach other nodes, whose messages come as mesh.event.chat.say |
 | `chat.presence` | `{"key", "name", "status", "at_ms", "agent"}` | this session is in the chat: each minute once it is used there, and at each uname or status |
 | `notice.posted` | `{"id", "level", "title", "text", "pane", "pane_title", "from", "at_ms"}` | a notice was posted: by notify (from command), imux notify (cli), a service (service), a program's OSC 9 or 777 (osc), or a command of ten seconds or more ending (shell) |
@@ -215,8 +216,8 @@ Any program, in a pane or outside, publishes and subscribes to topics
 of its own with two commands, without writing a service:
 
 ```console
-$ imux sub 'chat.*'                   # prints each message as it comes
-$ imux pub chat.room hello            # from any pane: its own session
+$ imux sub 'room.*'                   # prints each message as it comes
+$ imux pub room.lobby hello           # from any pane: its own session
 $ make 2>&1 | imux pub build.log      # each line of stdin, a message
 $ imux pub --json build.done '{"ok":true,"secs":42}'
 $ imux sub --json 'build.*'           # {"topic":"build.done","data":{...}}
@@ -229,8 +230,11 @@ text); `--topic` puts the topic and a space before it, `--json` prints
 `ready` on stderr once subscribed, for a script that publishes next
 and must not lose the first message. A topic is words with
 dots between them; a pattern is `*` (every topic) or a prefix and `.*` (`build.*`), quoted so the shell leaves it alone; any other `*` is refused. The session's own topics
-(`session.`, `client.`, `pane.`, `kernel.`) can be subscribed to, but
-not published. The messages are the kernel's events, so services and
+(`session.`, `client.`, `pane.`, `kernel.`, `notice.`, `input.`,
+`chat.`, `note.`, `metrics.`, `usage.`, `operator.`: every event it
+lists) can be subscribed to, but published only by an admin service,
+never by `imux pub` or `imux channel` (a program in a pane joins as the
+owner: so it cannot pass off a message as the session's). The messages are the kernel's events, so services and
 extensions see them too, and they reach them as they reach `imux sub`.
 
 ## Feed panes

@@ -58,7 +58,7 @@ const PARTS: [(&str, &str, &[&str]); 2] = [
     (
         "notes",
         "Notes",
-        &["A second component.", "$mod+hjkl moves the focus."],
+        &["A second component.", "$mod+j k l ; moves the focus."],
     ),
 ];
 

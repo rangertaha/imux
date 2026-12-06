@@ -117,11 +117,13 @@ impl<A: App> Chooser<A> {
 
     /// The rows for what is typed now.
     /// The source matches; with nothing typed the most picked first, the
-    /// rest in the source's own order, as every finder ranks.
+    /// rest in the source's own order, as every finder ranks. Picks are
+    /// counted by a row's label, what it is: a finder whose ids are the
+    /// rows' places, made anew each time it opens, ranks the same things.
     fn rows(&mut self) -> Vec<Choice> {
         let mut rows = self.source.rows(self.query.text());
         if self.query.is_empty() && !self.boosts.is_empty() {
-            let boost = |choice: &Choice| self.boosts.get(&choice.id).copied().unwrap_or(0.0);
+            let boost = |choice: &Choice| self.boosts.get(&choice.label).copied().unwrap_or(0.0);
             rows.sort_by(|a, b| boost(b).total_cmp(&boost(a)));
         }
         rows
@@ -252,8 +254,15 @@ impl<A: App> Overlay<A> for Chooser<A> {
                 let made = self.source.create(&text);
                 return run(made, manager);
             }
-            // The dropdown's last row: add one named by what is typed.
-            (Key::Enter, _) if self.on_add(rows.len()) => {
+            // The dropdown's last row: add one named by what is typed; or
+            // nothing matches what is typed, in a list that makes one.
+            (Key::Enter, _)
+                if self.on_add(rows.len())
+                    || (rows.is_empty()
+                        && self.ticked.is_empty()
+                        && self.source.can_create()
+                        && !self.query.text().trim().is_empty()) =>
+            {
                 self.query.remember(manager);
                 let text = self.query.text().to_owned();
                 let made = self.source.create(&text);
@@ -273,8 +282,20 @@ impl<A: App> Overlay<A> for Chooser<A> {
                 if picks.is_empty() && !self.source.several() {
                     return Flow::Close;
                 }
+                // A ticked row what is typed now hides is still picked.
+                let hidden = if picks
+                    .iter()
+                    .any(|id| !rows.iter().any(|choice| &choice.id == id))
+                {
+                    self.source.rows("")
+                } else {
+                    Vec::new()
+                };
                 for id in &picks {
-                    manager.picked(self.query.what(), id);
+                    if let Some(choice) = rows.iter().chain(&hidden).find(|choice| &choice.id == id)
+                    {
+                        manager.picked(self.query.what(), &choice.label);
+                    }
                 }
                 let picked = self.source.pick(picks);
                 return match run(picked, manager) {
@@ -316,8 +337,10 @@ impl<A: App> Overlay<A> for Chooser<A> {
         let order = self.listed.map_or(Order::Up, |listed| listed.order());
         let nav = telescope::nav(chord, order);
         if chord.key != Key::Tab
-            && let Some(on) = nav
-                .and_then(|nav| nav.moved(self.on, rows.len() + usize::from(self.offers_add()), 10))
+            && let Some(on) = nav.and_then(|nav| {
+                let page = self.listed.map_or(1, |listed| listed.page());
+                nav.moved(self.on, rows.len() + usize::from(self.offers_add()), page)
+            })
         {
             self.on = on;
         } else if self.query.key(chord, manager) {
@@ -359,6 +382,15 @@ impl<A: App> Overlay<A> for Chooser<A> {
             .get(self.tab)
             .cloned()
             .unwrap_or_else(|| self.source.title());
+        // A list that makes one says how, while a name is typed.
+        let typed = self.query.text().trim();
+        let foot = (self.source.can_create() && !typed.is_empty()).then(|| {
+            let key = manager.show_chord(Chord {
+                modifier: true,
+                ..Chord::plain(Key::Enter)
+            });
+            format!("{key} makes “{typed}”")
+        });
         let look = Look {
             title: &title,
             rows: &rows,
@@ -370,7 +402,7 @@ impl<A: App> Overlay<A> for Chooser<A> {
             tab: self.tab,
             preview,
             order: Order::Up,
-            foot: None,
+            foot: foot.as_deref(),
         };
         let (cursor, listed) = telescope::draw(&look, screen, theme, buf);
         self.listed = listed;

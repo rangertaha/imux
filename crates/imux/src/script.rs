@@ -351,9 +351,28 @@ fn run_file(context: &Context, runtime: &Runtime, file: &Path) -> Result<(), Str
     if vm.lookup_function(["main"]).is_err() {
         return Ok(());
     }
-    vm.call(["main"], ())
+    rune::runtime::budget::with(MAIN_BUDGET, || vm.call(["main"], ()))
+        .call()
         .map(drop)
-        .map_err(|err| format!("{shown}: main: {err}"))
+        .map_err(|err| format!("{shown}: main: {}", spent(&err.to_string())))
+}
+
+/// The most instructions a script's `main` runs: it runs on the server's
+/// thread, every client waiting on it, so one that never returns (`loop
+/// {}`) is stopped, not left to freeze the session.
+const MAIN_BUDGET: usize = 100_000_000;
+
+/// The most instructions a script's callback runs (a segment drawn each
+/// frame, a hook, a bound key's), for the same reason.
+const CALL_BUDGET: usize = 10_000_000;
+
+/// Rune's word for a spent budget, as a person reads it.
+fn spent(err: &str) -> String {
+    if err.contains("reason `limited`") || err.contains("Limited") {
+        "stopped: it ran too long (an endless loop?)".to_owned()
+    } else {
+        err.to_owned()
+    }
 }
 
 /// Calls `f` with `args`, a failure kept to say.
@@ -362,10 +381,11 @@ fn call<T: rune::FromValue>(
     f: &Function,
     args: impl rune::runtime::GuardedArgs,
 ) -> Option<T> {
-    match f.call::<T>(args).into_result() {
+    match rune::runtime::budget::with(CALL_BUDGET, || f.call::<T>(args).into_result()).call() {
         Ok(value) => Some(value),
         Err(err) => {
-            with(|r| r.errors.push(format!("{what}: {err}")));
+            let said = format!("{what}: {}", spent(&err.to_string()));
+            with(|r| r.errors.push(said));
             None
         }
     }
@@ -657,6 +677,28 @@ mod tests {
         assert_eq!(
             take_actions(),
             [Action::Command("layout tabbed".to_owned())]
+        );
+    }
+
+    #[test]
+    fn a_script_that_never_returns_is_stopped_not_left_to_freeze_the_session() {
+        run(r#"
+            pub fn main() {
+                imux::define("spin", |args| { loop {} });
+            }
+        "#);
+        assert_eq!(take_errors(), Vec::<String>::new());
+        assert!(host("spin"));
+        let errors = take_errors();
+        assert!(
+            errors.len() == 1 && errors[0].contains("ran too long"),
+            "{errors:?}"
+        );
+        run("pub fn main() { loop {} }");
+        let errors = take_errors();
+        assert!(
+            errors.len() == 1 && errors[0].contains("ran too long"),
+            "{errors:?}"
         );
     }
 

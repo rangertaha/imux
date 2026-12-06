@@ -181,20 +181,29 @@ fn put_with_nothing_yanked_says_so() {
 }
 
 #[test]
-fn mod_h_and_mod_v_say_where_the_next_pane_opens_and_open_none() {
+fn mod_b_and_mod_v_say_where_the_next_pane_opens_and_open_none() {
     let mut m = plain_manager();
     assert!(m.command("open").is_ok());
-    press(&mut m, "$mod+h");
-    assert_eq!(m.tree().panes().len(), 1, "no pane opened");
-    assert!(m.command("open").is_ok());
-    assert_eq!(crate::shape::now(m.tree()), "h[1 2*]", "the next beside");
+    // Below first, so beside after it is a change the tree shows.
     press(&mut m, "$mod+v");
+    assert_eq!(m.tree().panes().len(), 1, "no pane opened");
+    assert_eq!(
+        m.message(),
+        Some("Split vertical: the next pane opens below")
+    );
+    assert!(m.command("open").is_ok());
+    assert_eq!(crate::shape::now(m.tree()), "v[1 2*]", "the next below");
+    press(&mut m, "$mod+b");
     assert_eq!(m.tree().panes().len(), 2, "no pane opened");
+    assert_eq!(
+        m.message(),
+        Some("Split horizontal: the next pane opens to the right")
+    );
     assert!(m.command("open").is_ok());
     assert_eq!(
         crate::shape::now(m.tree()),
-        "h[1 v[2 3*]]",
-        "the next below"
+        "v[1 h[2 3*]]",
+        "the next beside"
     );
     assert_eq!(m.mode(), DEFAULT_MODE, "still COMMAND");
 }
@@ -224,4 +233,30 @@ fn mod_i_just_after_input_ended_on_its_own_leaves_it_ended() {
     // Once taken, the next is i again.
     press(&mut m, "$mod+i");
     assert_eq!(m.mode(), INPUT_MODE);
+}
+
+#[test]
+fn mod_h_focuses_left_and_mod_b_and_mod_v_lay_out_beside_and_below() {
+    let mut m = plain_manager();
+    press(&mut m, "Return Return");
+    let right = m.tree().focused();
+    press(&mut m, "$mod+h");
+    assert_ne!(m.tree().focused(), right, "the pane to the left");
+    press(&mut m, "$mod+l $mod+semicolon");
+    assert_eq!(m.tree().focused(), right);
+    let split = |m: &mut ctm::Manager, key: &str| {
+        press(m, key);
+        m.config()
+            .binding(DEFAULT_MODE, &chord(key))
+            .map(ToString::to_string)
+    };
+    assert_eq!(split(&mut m, "$mod+b").as_deref(), Some("split h"));
+    assert_eq!(split(&mut m, "$mod+v").as_deref(), Some("split v"));
+    assert_eq!(
+        m.config()
+            .binding(DEFAULT_MODE, &chord("$mod+h"))
+            .map(ToString::to_string)
+            .as_deref(),
+        Some("focus left")
+    );
 }

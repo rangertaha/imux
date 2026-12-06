@@ -27,10 +27,12 @@ pub(crate) struct Database {
 }
 
 /// The write that keeps an input history `entry` of `session`: a row by
-/// session and number, so that a command's end fills in its row.
+/// session, time and number, so that a command's end fills in its row.
+/// Its time with its number: numbers start again with each run of a
+/// session of the same name, and a run never takes an earlier one's rows.
 pub(crate) fn typed_row(session: &Value, entry: &Value) -> (&'static str, Value) {
     (
-        "UPSERT type::record('typed', [$sess, $id]) CONTENT { session: $sess, entry: $id, kind: $kind, text: $text, pane: $pane, status: $status, took_ms: $took_ms, at: time::from_millis($at_ms) } RETURN NONE",
+        "UPSERT type::record('typed', [$sess, $at_ms, $id]) CONTENT { session: $sess, entry: $id, kind: $kind, text: $text, pane: $pane, status: $status, took_ms: $took_ms, at: time::from_millis($at_ms) } RETURN NONE",
         json!({
             "sess": session, "id": entry["id"], "kind": entry["kind"],
             "text": entry["text"], "pane": entry["pane"], "status": entry["status"],
@@ -54,8 +56,38 @@ pub(crate) fn note_row(saved: bool, note: &Value) -> (&'static str, Value) {
     }
 }
 
-/// The write that keeps a chat message, by its id (the same on every
-/// node: heard twice, kept once).
+/// The write that takes away every note but those `all` names (its
+/// `ids`): one taken away while no store was running.
+pub(crate) fn notes_only(all: &Value) -> (&'static str, Value) {
+    (
+        "DELETE note WHERE record::id(id) NOTINSIDE $ids RETURN NONE",
+        json!({ "ids": all["ids"] }),
+    )
+}
+
+/// A chat message as it is kept: one heard over the mesh from `peer`
+/// under that peer, as imux shows it (its id and sender `peer:…`), so a
+/// peer can neither write over another's message nor speak as them; its
+/// time at most a minute past `now_ms` (the time it came, when it has
+/// none), so it is let go of in its turn.
+pub(crate) fn chat_message(message: &Value, peer: Option<&str>, now_ms: u64) -> Value {
+    let mut message = message.clone();
+    if let Some(peer) = peer {
+        for field in ["id", "from"] {
+            let own = message[field].as_str().unwrap_or_default().to_owned();
+            message[field] = json!(format!("{peer}:{own}"));
+        }
+    }
+    let latest = now_ms.saturating_add(60_000);
+    let at = message["at_ms"]
+        .as_u64()
+        .map_or(now_ms, |at| at.min(latest));
+    message["at_ms"] = json!(at);
+    message
+}
+
+/// The write that keeps a chat message, by its id (heard twice, kept
+/// once; one from the mesh under its peer, by [`chat_message`]).
 pub(crate) fn chat_row(message: &Value) -> (&'static str, Value) {
     (
         "UPSERT type::record('chat', $mid) CONTENT { from: $from, name: $name, text: $text, me: $me, to: $to, agent: $agent, at: time::from_millis($at_ms) } RETURN NONE",
@@ -265,7 +297,12 @@ impl Database {
                 wheres.push(format!("{field} = ${key}"));
             }
         }
-        bound.insert("limit".to_owned(), Value::from(limit));
+        // Fetched past the limit: the same text kept once comes out after,
+        // and the limit is of the texts left.
+        bound.insert(
+            "most".to_owned(),
+            Value::from(limit.saturating_mul(20).min(20_000)),
+        );
         let filter = if wheres.is_empty() {
             String::new()
         } else {
@@ -274,7 +311,7 @@ impl Database {
         let found = self
             .query(
                 &format!(
-                    "SELECT session, entry AS id, kind, text, pane, status, took_ms, at FROM typed {filter} ORDER BY at DESC LIMIT $limit"
+                    "SELECT session, entry AS id, kind, text, pane, status, took_ms, at FROM typed {filter} ORDER BY at DESC LIMIT $most"
                 ),
                 Value::Object(bound),
             )?
@@ -288,6 +325,7 @@ impl Database {
                 .into_iter()
                 .flatten()
                 .filter(|row| seen.insert(row["text"].as_str().unwrap_or_default().to_owned()))
+                .take(limit)
                 .cloned()
                 .collect(),
         ))
@@ -536,6 +574,25 @@ mod tests {
                 .typed("", Some("paste"), None, 10)
                 .unwrap_or_default();
             assert_eq!(pastes[0]["text"], "cargo build");
+            // The session run again: its numbers start over, its rows
+            // are new ones, the first run's kept.
+            keep("s", &entry(1, "command", "ls -la", 9_000, Value::Null));
+            let found = database
+                .typed("make", None, Some("s"), 10)
+                .unwrap_or_default();
+            assert_eq!(
+                found.as_array().map(Vec::len),
+                Some(1),
+                "the first run's: {found}"
+            );
+            // The limit is of the texts left once each is kept once.
+            for n in 0..9 {
+                keep("u", &entry(n + 1, "command", "ls", 10_000 + n, Value::Null));
+            }
+            let two = database.typed("", None, Some("u"), 2).unwrap_or_default();
+            assert_eq!(two.as_array().map(Vec::len), Some(1), "only ls in u: {two}");
+            let two = database.typed("", None, None, 2).unwrap_or_default();
+            assert_eq!(two.as_array().map(Vec::len), Some(2), "{two}");
         });
     }
 
@@ -566,7 +623,30 @@ mod tests {
             keep(false, &json!({ "id": "2" }));
             let all = database.notes("", 10).unwrap_or_default();
             assert_eq!(all.as_array().map(Vec::len), Some(1), "{all}");
+            // Taken away while no store ran: gone once every note there
+            // is is told.
+            keep(
+                true,
+                &json!({ "id": "3", "title": "Plans", "text": "Plans", "at_ms": 4000 }),
+            );
+            let (query, params) = notes_only(&json!({ "ids": ["3"] }));
+            database.write(query, params);
+            let all = database.notes("", 10).unwrap_or_default();
+            assert_eq!(all.as_array().map(Vec::len), Some(1), "{all}");
+            assert_eq!(all[0]["id"], "3");
         });
+    }
+
+    #[test]
+    fn a_message_from_the_mesh_is_kept_under_its_peer_and_its_time_bounded() {
+        let said = json!({ "id": "k1-1", "from": "k1", "text": "hi", "at_ms": u64::MAX });
+        let kept = chat_message(&said, Some("peerA"), 1_000);
+        assert_eq!(kept["id"], "peerA:k1-1");
+        assert_eq!(kept["from"], "peerA:k1");
+        assert_eq!(kept["at_ms"], 61_000);
+        let here = chat_message(&json!({ "id": "k1-2", "from": "k1" }), None, 5_000);
+        assert_eq!(here["id"], "k1-2");
+        assert_eq!(here["at_ms"], 5_000, "the time it came");
     }
 
     #[test]

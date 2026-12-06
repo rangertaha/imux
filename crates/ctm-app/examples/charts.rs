@@ -3,7 +3,7 @@
 //!
 //! In a chart: `h` / `l` the cursor point to point (its values in the
 //! tooltip), `+` / `-` zoom around it, `H` / `L` pan, `0` all of it, `b`
-//! lines or bars. `$mod+hjkl` between panes; `:q` quits.
+//! lines or bars. `$mod+j k l ;` between panes; `:q` quits.
 #![allow(
     clippy::disallowed_methods,
     reason = "tests and examples write as they like"
@@ -124,7 +124,7 @@ fn main() {
     let mut demo = Demo::new(
         registry,
         "",
-        "charts: h/l cursor · +/- zoom · H/L pan · 0 all · b bars · Alt+hjkl · :q",
+        "charts: h/l cursor · +/- zoom · H/L pan · 0 all · b bars · Alt+j k l ; · :q",
     );
     demo.command("open hour");
     demo.command("split v");

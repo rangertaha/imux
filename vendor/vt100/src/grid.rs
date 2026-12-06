@@ -181,6 +181,19 @@ impl Grid {
         self.pos
     }
 
+    // imux's patch: the cursor's place as a cursor position report (DSR
+    // 6) gives it: counted from the scroll region's top in origin mode,
+    // as `set_pos` places it; the column at the last after a write there
+    // (a wrap pending).
+    pub fn reported_pos(&self) -> Pos {
+        let mut pos = self.pos;
+        if self.origin_mode {
+            pos.row = pos.row.saturating_sub(self.scroll_top);
+        }
+        pos.col = pos.col.min(self.size.cols().saturating_sub(1));
+        pos
+    }
+
     pub fn set_pos(&mut self, mut pos: Pos) {
         if self.origin_mode {
             pos.row = pos.row.saturating_add(self.scroll_top);

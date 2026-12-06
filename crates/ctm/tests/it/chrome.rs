@@ -4,7 +4,7 @@
 use ctm::{Effect, Focus, MapNode, PaneId, STATS};
 
 use crate::shape::{now, shape};
-use crate::support::{keys_of, manager, press, screen, type_in};
+use crate::support::{keys_of, manager, manager_with, press, screen, type_in};
 
 fn focused(m: &ctm::Manager) -> PaneId {
     let Some(pane) = m.tree().focused() else {
@@ -196,7 +196,8 @@ fn the_leader_lists_the_likeliest_next_key_first() {
     let (stats, help) = order(&mut m);
     assert!(help < stats, "in the config's order at first");
     for _ in 0..2 {
-        press(&mut m, "Space s $mod+Space");
+        press(&mut m, "Space s");
+        assert!(m.command("focus mode_toggle").is_ok(), "back to the tiling");
     }
     let (stats, help) = order(&mut m);
     assert!(stats < help, "s has followed Space each time");
@@ -232,16 +233,18 @@ fn label_opens_the_settings_on_the_label_with_what_it_is_now() {
     let mut m = manager();
     press(&mut m, "$mod+Return $mod+n");
     type_in(&mut m, "the wire");
-    press(&mut m, "Return Escape");
+    press(&mut m, "Return");
+    assert!(!m.overlay_open(), "named, closed");
     assert_eq!(m.pane_name(focused(&m)), "the wire");
     press(&mut m, "$mod+n");
-    assert!(screen(&mut m, 80, 24).contains("label: the wire"));
+    let shown = screen(&mut m, 80, 24);
+    assert!(shown.contains("label: the wire"), "{shown}");
     press(
         &mut m,
-        "BackSpace BackSpace BackSpace BackSpace BackSpace Return Escape",
+        "BackSpace BackSpace BackSpace BackSpace BackSpace Return",
     );
     assert_eq!(m.pane_name(focused(&m)), "the");
-    press(&mut m, "$mod+n Ctrl+u Return Escape");
+    press(&mut m, "$mod+n Ctrl+u Return");
     assert_eq!(
         m.pane_name(focused(&m)),
         "Table 1",
@@ -296,7 +299,7 @@ fn help_lists_the_keys_of_the_config_the_leader_and_the_component() {
     };
     assert!(has("COMMAND", ":", "cmdline"));
     assert!(has("leader", "Space :", "cmdline"));
-    assert!(has("any mode", "Alt+Shift+q", "kill"));
+    assert!(has("COMMAND", "Shift+q", "kill"));
     assert!(has("leader", "Space f o", "picker open"));
     assert!(has("Table · NORMAL", "3", "go to that row"));
     press(&mut m, "v");
@@ -438,7 +441,7 @@ fn the_selected_node_moves_from_the_map_by_the_same_keys_and_rules() {
     let mut m = two_workspaces();
     press(&mut m, "$mod+g");
     type_in(&mut m, "tab 3");
-    press(&mut m, "$mod+Shift+h");
+    press(&mut m, "$mod+Shift+j");
     assert_eq!(
         now(m.tree()),
         "h[1 3* 2]",
@@ -496,7 +499,7 @@ fn stats_opens_the_model_in_a_floating_pane_or_goes_to_the_one_open() {
     let mut m = manager();
     press(
         &mut m,
-        "$mod+Return $mod+Return $mod+h $mod+l $mod+h Space s",
+        "$mod+Return $mod+Return $mod+j $mod+semicolon $mod+j Space s",
     );
     assert_eq!(now(m.tree()), "h[1 2] ~3*");
     assert_eq!(m.pane_component(focused(&m)), Some(STATS));
@@ -513,10 +516,10 @@ fn stats_opens_the_model_in_a_floating_pane_or_goes_to_the_one_open() {
         "{shown}"
     );
     assert!(
-        shown.contains("Alt+h"),
+        shown.contains("Alt+j"),
         "keys are named with the real modifier: {shown}"
     );
-    press(&mut m, "$mod+Space");
+    assert!(m.command("focus mode_toggle").is_ok(), "back to the tiling");
     assert!(m.command("stats").is_ok());
     assert_eq!(now(m.tree()), "h[1 2] ~3*", "the one open gets the focus");
     assert_eq!(m.message(), Some("Stats"));
@@ -634,4 +637,133 @@ fn what_was_picked_in_a_finder_comes_first_next_time() {
         screen(&mut m, 80, 24).contains("> chart"),
         "the query recalled"
     );
+}
+
+#[test]
+fn enter_runs_the_row_moved_to_not_the_line_typed() {
+    let mut m = manager();
+    press(&mut m, "$mod+Return");
+    // `split` is vim's: `split v; open`, a pane below.
+    press(&mut m, ":");
+    type_in(&mut m, "split");
+    press(&mut m, "Return");
+    assert_eq!(m.tree().panes().len(), 2, "the line typed, as typed");
+    // The next row (Ctrl+n), then Enter: that row,
+    // which is no `split v; open`.
+    press(&mut m, ":");
+    type_in(&mut m, "split");
+    press(&mut m, "Ctrl+n Return");
+    assert_eq!(m.tree().panes().len(), 2, "the row picked, opening none");
+}
+
+#[test]
+fn the_host_s_way_out_leaves_from_inside_an_overlay_as_exit_does() {
+    let mut m = crate::support::manager_with("bindsym $mod+Shift+e host bye\n");
+    press(&mut m, "$mod+Return ?");
+    assert!(m.overlay_open(), "help is open");
+    let effects = press(&mut m, "$mod+Shift+e");
+    assert!(
+        effects.contains(&Effect::Host("bye".to_owned())),
+        "{effects:?}"
+    );
+}
+
+#[test]
+fn help_counts_its_matches_out_of_every_tab_it_searches() {
+    let mut m = manager();
+    press(&mut m, "$mod+Return ?");
+    let count = |m: &mut ctm::Manager| -> (usize, usize) {
+        let shown = screen(m, 100, 40);
+        let at = shown
+            .find(" / ")
+            .unwrap_or_else(|| panic!("a count: {shown}"));
+        let before: String = shown[..at]
+            .chars()
+            .rev()
+            .take_while(char::is_ascii_digit)
+            .collect::<Vec<_>>()
+            .into_iter()
+            .rev()
+            .collect();
+        let after: String = shown[at + 3..]
+            .chars()
+            .take_while(char::is_ascii_digit)
+            .collect();
+        (before.parse().unwrap_or(0), after.parse().unwrap_or(0))
+    };
+    let (_, tab_total) = count(&mut m);
+    type_in(&mut m, "a");
+    let (found, total) = count(&mut m);
+    assert!(found <= total, "{found} / {total}");
+    assert!(total > tab_total, "every tab's rows while finding");
+}
+
+#[test]
+fn enter_on_nothing_found_in_the_menu_closes_it_as_every_finder() {
+    let mut m = manager();
+    press(&mut m, "$mod+Return $mod+Shift+m /");
+    type_in(&mut m, "zzqqxx");
+    assert!(m.overlay_open());
+    press(&mut m, "Return");
+    assert!(!m.overlay_open(), "closed: {}", screen(&mut m, 100, 30));
+}
+
+#[test]
+fn the_map_previews_a_container_and_names_its_send_keys_as_bound() {
+    let mut m = manager_with("set $mod Ctrl+a\n");
+    press(&mut m, "Ctrl+a Return Ctrl+a Return");
+    assert!(m.command("map").is_ok());
+    // Up to the workspace row, first: what it holds.
+    press(&mut m, "Up Up");
+    let shown = screen(&mut m, 120, 30);
+    assert!(shown.contains("workspace 1"), "{shown}");
+    assert!(shown.contains("Table 1 ·"), "its panes listed: {shown}");
+    assert!(shown.contains("Ctrl+a Shift+1…0 send"), "{shown}");
+}
+
+#[test]
+fn enter_after_tab_runs_the_completion_not_a_row_of_tab_s_list() {
+    let mut m = manager();
+    press(&mut m, "$mod+Return :");
+    type_in(&mut m, "k");
+    // Tab to a completion past the first: the line is it.
+    press(&mut m, "Tab Tab");
+    let shown = screen(&mut m, 100, 30);
+    let line = shown
+        .lines()
+        .find(|line| line.starts_with(':'))
+        .unwrap_or_default()
+        .trim_end_matches(['│', ' '])
+        .trim_start_matches(':')
+        .to_owned();
+    press(&mut m, "Return");
+    assert_eq!(line, "lock", "{shown}");
+    assert_eq!(m.message(), Some("locked: it stays where it is"));
+    assert_eq!(now(m.tree()), "h[1*]", "no layout changed");
+}
+
+#[test]
+fn a_chooser_that_makes_one_says_how_and_enter_on_a_new_name_makes_it() {
+    let mut m = manager();
+    // In INPUT the pane's own keys: Ctrl+o its chooser.
+    press(&mut m, "$mod+Return i Ctrl+o");
+    assert!(m.overlay_open(), "the chooser");
+    type_in(&mut m, "delta");
+    let shown = screen(&mut m, 100, 30);
+    assert!(shown.contains("Alt+Return makes “delta”"), "{shown}");
+    press(&mut m, "Return");
+    assert!(!m.overlay_open());
+    assert_eq!(m.pane_name(focused(&m)), "new delta");
+}
+
+#[test]
+fn enter_with_rows_ticked_picks_them_though_what_is_typed_matches_none() {
+    let mut m = manager();
+    press(&mut m, "$mod+Return i Ctrl+k Tab");
+    assert!(m.overlay_open(), "the chooser, alpha ticked");
+    // Typed on to a word none has: Enter still gives what was ticked.
+    type_in(&mut m, "delta");
+    press(&mut m, "Return");
+    assert!(!m.overlay_open());
+    assert_eq!(m.pane_name(focused(&m)), "alpha");
 }

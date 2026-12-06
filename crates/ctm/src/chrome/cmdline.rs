@@ -99,10 +99,13 @@ impl CmdLine {
     }
 }
 
-/// The text a completion puts in the line: the command it runs, as
-/// written, else its label.
+/// The text a completion puts in the line: a command's name as it is
+/// typed (`gs`, `msg`, `split v`: the label it is listed by, never what
+/// it turns into, `pane send …` or `host msg`), else the command an
+/// entry runs, as written.
 fn completion(item: &Item) -> String {
     match &item.does {
+        Does::Run(_) if item.tab == PickerTab::Commands => item.label.clone(),
         Does::Run(command) => command.to_string(),
         Does::Focus(_) => item.label.clone(),
     }
@@ -176,18 +179,28 @@ impl<A: App> Overlay<A> for CmdLine {
             let typed = self.text.text().trim().to_owned();
             manager.remember_command(&typed);
             let typed = typed.as_str();
-            // The focused pane's own commands first (`define`, its kind's
-            // `pane` block), then the host's: `set tz UTC` is the host's,
-            // whatever of ctm's it might match.
-            if let Some(command) = manager.pane_command(typed) {
-                return Flow::Run(command);
+            // Read as every way of running a line reads it (the pane's,
+            // the host's, ctm's: `Manager::resolve`); a line none takes,
+            // or one whose rows the person moved down, is the row picked.
+            // A row moved to; after Tab the line is the completion, and
+            // `on` the place in Tab's list, not in these rows.
+            let picked = self.wild.is_none() && self.on > 0 && self.on < matches.len();
+            match (!picked)
+                .then(|| manager.resolve(typed))
+                .and_then(Result::ok)
+            {
+                Some(Command::Host(line)) => {
+                    manager.host_command(&line);
+                    return Flow::Close;
+                }
+                Some(command @ Command::Chain(_)) => return Flow::Run(command),
+                Some(command) if manager.pane_command(typed).is_some() => {
+                    return Flow::Run(command);
+                }
+                _ => {}
             }
-            if manager.host_takes(typed) {
-                let typed = typed.to_owned();
-                manager.host_command(&typed);
-                return Flow::Close;
-            }
-            return match matches.get(self.on.min(matches.len().saturating_sub(1))) {
+            let row = if picked { self.on } else { 0 };
+            return match matches.get(row) {
                 Some((item, _, _)) => item.flow(),
                 None if typed.is_empty() => Flow::Close,
                 None => {
@@ -201,6 +214,7 @@ impl<A: App> Overlay<A> for CmdLine {
             typing_nav(chord).and_then(|nav| nav.moved(self.on, matches.len(), Self::ROWS))
         {
             self.on = on;
+            self.wild = None;
         } else if self.text.key(chord) {
             self.on = 0;
             self.wild = None;

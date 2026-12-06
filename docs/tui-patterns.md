@@ -78,7 +78,8 @@ counted (`git.rs`). *Why:* a frame never waits on a process.
 menu, settings, chooser, the command line, the timer) implements
 `Overlay`: while open it is handed every key, and its `Flow` says
 whether it stays, closes, or closes and has the manager do something.
-The way out (`$mod+Shift+e`'s exit) works from any of them.
+The way out (`$mod+Shift+e`: ctm's exit, imux's detach) works from any
+of them but the timer, which locks every key but its unlock.
 `chrome/mod.rs`.
 
 **One list, one matcher.** Every overlay's list draws the same way (a
@@ -89,7 +90,8 @@ searching once.
 
 **Searching is pulled up, never a view.** A search floats over the
 screen as it is, as Telescope's find_files: a Results box (the best at
-the bottom, by the prompt), the prompt box under it (`> `, how many
+the bottom, by the prompt; help and the map, read as a list, run down
+from the top), the prompt box under it (`> `, how many
 match of how many), the preview beside them, each a rounded box titled
 on its top line; Esc and the screen is as it was. The pane search (`/`)
 previews a pane by drawing it: ctm draws the row's pane into a buffer
@@ -104,9 +106,11 @@ the middle (the picker, help, the finder with its preview beside); what
 continues a key rises from the command line (the which-key panel, the
 completions). *Why:* the eye goes where the next key's answer is.
 
-**Typing finds, everywhere.** In every list a printable key types into
-its search; ↑/↓ (Ctrl+p/n) move, Enter picks, Esc leaves, Tab ticks or
-steps. The menu's `/` searches the whole menu as a command palette.
+**Typing finds, in every finder.** In every finder (the launcher, help,
+the map, the choosers, the menu's `/`) a printable key types into its
+search; ↑/↓ (Ctrl+p/n) move, Enter picks, Esc leaves, Tab changes tab or
+ticks a row (never steps one). Settings, the menu, the away card and the
+explorer are moved through, not typed into. The menu's `/` searches the whole menu as a command palette.
 
 **The selection is the focus.** In the map, the node selected is the
 focused node on screen behind it, on whichever workspace. *Why:* no

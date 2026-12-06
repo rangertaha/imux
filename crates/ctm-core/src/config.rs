@@ -836,10 +836,21 @@ impl Config {
             // A bare number is milliseconds, as neovim's; a unit as any
             // time is written.
             (Block::Top, ["timeoutlen", ms]) => {
-                self.timeoutlen = match ms.parse::<u64>() {
-                    Ok(ms) => ms,
-                    Err(_) => u64::try_from(duration(ms)?.as_millis()).unwrap_or(u64::MAX),
-                };
+                let bare = !ms.chars().any(char::is_alphabetic);
+                self.timeoutlen = if bare {
+                    ms.parse::<f64>()
+                        .ok()
+                        .filter(|ms| ms.is_finite() && *ms >= 0.0)
+                        .and_then(|ms| duration(&format!("{ms}ms")).ok())
+                        .ok_or_else(|| {
+                            format!("timeoutlen is milliseconds, or a time, not {ms:?}")
+                        })?
+                } else {
+                    duration(ms)?
+                }
+                .as_millis()
+                .try_into()
+                .unwrap_or(u64::MAX);
                 Ok(Block::Top)
             }
             (Block::Top, ["map", target, keys, action]) => {

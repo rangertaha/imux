@@ -79,7 +79,13 @@ fn script(dir: &Path, name: &str, text: &str) -> String {
 /// A session with the agents extension, a git repository, and two
 /// agent scripts: one that asks to edit, one that wants to push.
 fn setup() -> (Session, PathBuf, String, String) {
-    let dir = std::env::temp_dir().join(format!("imux-agents-e2e-{}", std::process::id()));
+    setup_as("agents", "")
+}
+
+/// A session in a folder of its own (`name` in its name), the agents' settings
+/// `settings`.
+fn setup_as(name: &str, settings: &str) -> (Session, PathBuf, String, String) {
+    let dir = std::env::temp_dir().join(format!("imux-{name}-e2e-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     let repo = dir.join("repo");
     std::fs::create_dir_all(&repo).unwrap();
@@ -126,6 +132,7 @@ fn setup() -> (Session, PathBuf, String, String) {
         ),
     )
     .unwrap();
+    std::fs::write(dir.join("config/imux/agents.toml"), settings).unwrap();
     let session = Session { dir };
     assert!(
         session
@@ -194,4 +201,39 @@ fn an_agent_works_in_its_worktree_waits_is_answered_and_its_diff_is_kept() {
         .call("agent.answer", r#"{"agent":"ship","text":"y"}"#)
         .unwrap_err();
     assert!(refused.contains("waits for a person"), "{refused}");
+}
+
+#[test]
+fn an_agent_past_its_budget_that_ignores_ctrl_c_has_its_pane_closed() {
+    let (session, repo, _, _) = setup_as("budget", "time_budget = \"1s\"\n");
+    let mut spawned = Err(String::new());
+    for _ in 0..100 {
+        spawned = session.call(
+            "agent.spawn",
+            &serde_json::json!({
+                "prompt": "stay",
+                "command": ["sh", "-c", "trap '' INT; sleep 60"],
+                "cwd": repo.display().to_string(), "name": "stay",
+            })
+            .to_string(),
+        );
+        if spawned.is_ok() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    let pane = spawned.unwrap()["pane"].as_u64().unwrap();
+    session.wait_for("stay", "failed");
+    // Ctrl+c a grace long, then its pane closed: no slot held for ever.
+    let gone = (0..300).any(|_| {
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        session.call("pane.list", "{}").is_ok_and(|panes| {
+            !panes
+                .as_array()
+                .into_iter()
+                .flatten()
+                .any(|listed| listed["pane"].as_u64() == Some(pane))
+        })
+    });
+    assert!(gone, "its pane closed");
 }

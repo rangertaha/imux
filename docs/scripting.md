@@ -8,7 +8,13 @@ A session runs `~/.config/imux/init.rn`, then `~/.config/imux/plugins/*.rn`
 by name, as it starts: each script's `pub fn main()`. Scripts are
 [Rune](https://rune-rs.github.io). A script that fails does not stop the
 session: what went wrong shows on the command line, and in full in the
-session's log (`$XDG_RUNTIME_DIR/imux/NAME.log`). See `examples/rune/`.
+session's log (`$XDG_RUNTIME_DIR/imux/NAME.log`). Nor does one that
+never returns: scripts run on the session's own thread, so `main` is
+stopped after 100 million instructions and a callback (a segment, hook,
+command or key) after 10 million, and said so. One limit Rune 0.14 does
+not keep: a closure its own functions call back (`iter().map(|x| ...)`)
+runs unbudgeted, so an endless loop in one still holds the session. See
+`examples/rune/`.
 
 | function                              | does                                              |
 |---------------------------------------|---------------------------------------------------|

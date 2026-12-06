@@ -437,8 +437,7 @@ fn call(dir: &Path, start: Starter<'_>, name: &str, args: &Value) -> Result<Stri
         "start_session" => {
             // `session` as in every other tool; `name` as it was first.
             let name = match text("session").or_else(|| text("name")) {
-                Some(name) if paths::valid_name(name) => name.to_owned(),
-                Some(name) => return Err(format!("{name:?} names no session")),
+                Some(name) => crate::session_name(name)?.to_owned(),
                 None => free_name(dir),
             };
             let cwd = text("cwd").map(PathBuf::from);
@@ -448,12 +447,10 @@ fn call(dir: &Path, start: Starter<'_>, name: &str, args: &Value) -> Result<Stri
             ))
         }
         "kill_session" => {
-            let session = text("session").ok_or("which session?")?;
-            if !paths::valid_name(session) {
-                return Err(format!("{session:?} names no session"));
-            }
-            client::kill(&paths::socket(dir, session))
-                .map_err(|err| format!("session {session}: {err}"))?;
+            // As `imux kill`: its words, and back once the session has
+            // ended, so start_session after it starts it afresh.
+            let session = crate::session_name(text("session").ok_or("which session?")?)?;
+            crate::kill(dir, session)?;
             Ok(format!("session {session} ended"))
         }
         _ if name.ends_with("_agent") || name == "list_agents" || name == "agent_result" => {
@@ -522,50 +519,28 @@ fn agent_call(dir: &Path, name: &str, args: &Value) -> Result<String, String> {
 /// What tool `name`, one of a session's panes', answers for `args`.
 fn pane_call(dir: &Path, name: &str, args: &Value) -> Result<String, String> {
     let text = |key: &str| args.get(key).and_then(Value::as_str);
-    let number = |key: &str| args.get(key).and_then(Value::as_u64);
     let pane = || crate::host::pane_number(args.get("pane"));
     let shown = |value: Value| serde_json::to_string_pretty(&value).unwrap_or_default();
     match name {
         "list_panes" => Ok(shown(control(dir, args, Control::Panes)?)),
+        // Read as the API reads its methods (one parser, one set of
+        // messages): a wrongly typed argument refused, never ignored.
         "read_pane" => {
-            let answer = control(
-                dir,
-                args,
-                Control::Read {
-                    pane: pane()?,
-                    scrollback: number("scrollback").map_or(0, saturate),
-                },
-            )?;
+            let answer = control(dir, args, crate::host::control_of("pane.read", args)?)?;
             Ok(screen(&answer))
         }
         "type_text" => {
-            let mut typed = text("text").ok_or("what text?")?.to_owned();
-            if args.get("enter").and_then(Value::as_bool) == Some(true) {
-                typed.push('\n');
+            let mut asked = crate::host::control_of("pane.type", args)?;
+            if imux_kernel::params::flag(args, "enter")?
+                && let Control::Type { text, .. } = &mut asked
+            {
+                text.push('\n');
             }
-            let answer = control(
-                dir,
-                args,
-                Control::Type {
-                    pane: pane()?,
-                    text: typed,
-                },
-            )?;
+            let answer = control(dir, args, asked)?;
             Ok(format!("typed into pane {}", answer["pane"]))
         }
         "press_keys" => {
-            let keys = words(args, "keys");
-            if keys.is_empty() {
-                return Err("which keys?".to_owned());
-            }
-            let answer = control(
-                dir,
-                args,
-                Control::Keys {
-                    pane: pane()?,
-                    keys,
-                },
-            )?;
+            let answer = control(dir, args, crate::host::control_of("pane.keys", args)?)?;
             Ok(format!("pressed in pane {}", answer["pane"]))
         }
         "wait_for" => wait(dir, args, pane()?),
@@ -608,10 +583,13 @@ fn pane_call(dir: &Path, name: &str, args: &Value) -> Result<String, String> {
         }
         "run_command" => {
             // `line` as the API names it; `command` as it was first.
-            let line = text("line")
-                .or_else(|| text("command"))
-                .ok_or("what line?")?;
-            let answer = control(dir, args, Control::Command(line.to_owned()))?;
+            let mut asked = args.clone();
+            if asked.get("line").is_none()
+                && let Some(command) = args.get("command").cloned()
+            {
+                asked["line"] = command;
+            }
+            let answer = control(dir, args, crate::host::control_of("command.run", &asked)?)?;
             Ok(answer["said"]
                 .as_str()
                 .map_or_else(|| "done".to_owned(), str::to_owned))
@@ -674,10 +652,7 @@ fn free_name(dir: &Path) -> String {
 /// The socket of the session `args` names, or of the only one running.
 fn socket(dir: &Path, args: &Value) -> Result<PathBuf, String> {
     if let Some(name) = args.get("session").and_then(Value::as_str) {
-        if !paths::valid_name(name) {
-            return Err(format!("{name:?} names no session"));
-        }
-        return Ok(paths::socket(dir, name));
+        return Ok(paths::socket(dir, crate::session_name(name)?));
     }
     let live: Vec<String> = sessions(dir)
         .into_iter()
@@ -812,5 +787,19 @@ mod tests {
             panic!("an unknown method is answered");
         };
         assert_eq!(answer["error"]["code"], -32601);
+    }
+
+    #[test]
+    fn a_wrongly_typed_argument_is_refused_as_the_api_refuses_it() {
+        let dir = Path::new("/nonexistent");
+        let said = |name: &str, args: Value| {
+            super::call(dir, &nothing, name, &args)
+                .err()
+                .unwrap_or_default()
+        };
+        assert!(said("read_pane", json!({"scrollback": "10"})).contains("scrollback"));
+        assert!(said("type_text", json!({"text": "x", "enter": "yes"})).contains("enter"));
+        assert!(said("press_keys", json!({"keys": ["Return", 5]})).contains("keys"));
+        assert!(said("kill_session", json!({"session": "a/b"})).contains("letters, digits"));
     }
 }

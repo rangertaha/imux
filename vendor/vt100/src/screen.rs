@@ -638,6 +638,15 @@ impl Screen {
         (pos.row, pos.col)
     }
 
+    /// imux's patch: the cursor's place (row, col) as a cursor position
+    /// report gives it: from the scroll region's top in origin mode, and
+    /// never past the last column.
+    #[must_use]
+    pub fn cursor_reported(&self) -> (u16, u16) {
+        let pos = self.grid().reported_pos();
+        (pos.row, pos.col)
+    }
+
     /// Returns terminal escape sequences sufficient to set the current
     /// cursor state of the terminal.
     ///

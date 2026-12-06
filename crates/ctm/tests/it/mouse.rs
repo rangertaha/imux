@@ -94,7 +94,7 @@ fn a_click_focuses_the_pane_under_it() {
 #[test]
 fn a_click_on_a_tab_shows_it_and_on_a_floating_pane_takes_the_one_on_top() {
     let mut m = manager();
-    press(&mut m, "$mod+Return $mod+Return $mod+Return $mod+w $mod+h");
+    press(&mut m, "$mod+Return $mod+Return $mod+Return $mod+w $mod+j");
     assert_eq!(now(m.tree()), "t[1 2* 3]");
     // ` 1  2  3 `: the third tab from column 6.
     click(&mut m, 7, 1);
@@ -103,7 +103,8 @@ fn a_click_on_a_tab_shows_it_and_on_a_floating_pane_takes_the_one_on_top() {
         "t[1 2 3*]",
         "the third tab, on the tabs' line"
     );
-    press(&mut m, "Space s $mod+Space");
+    press(&mut m, "Space s");
+    assert!(m.command("focus mode_toggle").is_ok(), "back to the tiling");
     assert_eq!(now(m.tree()), "t[1 2 3*] ~4");
     click(&mut m, 60, 10);
     assert_eq!(
@@ -118,7 +119,7 @@ fn a_click_on_a_tab_shows_it_and_on_a_floating_pane_takes_the_one_on_top() {
 #[test]
 fn the_wheel_over_a_tabs_line_goes_from_tab_to_tab() {
     let mut m = manager();
-    press(&mut m, "$mod+Return $mod+Return $mod+Return $mod+w $mod+h");
+    press(&mut m, "$mod+Return $mod+Return $mod+Return $mod+w $mod+j");
     assert_eq!(now(m.tree()), "t[1 2* 3]");
     // Down: the next tab; up: the one before; at an end, it stays.
     wheel(&mut m, 5, 1, true);
@@ -144,7 +145,7 @@ fn a_click_on_a_floating_pane_over_a_tabs_line_takes_the_floating_pane() {
     assert_eq!(now(m.tree()), "v[1 t[2 3]] ~4*");
     // The tabs' line runs under the floating pane; a click there, within
     // the floating pane, is on it and not on the tab beneath.
-    press(&mut m, "$mod+Space");
+    assert!(m.command("focus mode_toggle").is_ok(), "back to the tiling");
     assert_eq!(now(m.tree()), "v[1 t[2 3*]] ~4");
     click(&mut m, 38, 12);
     assert_eq!(
@@ -401,8 +402,8 @@ fn a_floating_pane_is_dragged_by_its_top_border_and_moved_by_keys() {
         (before.w, before.h),
         "its size kept"
     );
-    // $mod+Shift+h j k l: a step at a time.
-    press(&mut m, "$mod+Shift+h $mod+Shift+k");
+    // $mod+Shift+j j k l: a step at a time.
+    press(&mut m, "$mod+Shift+j $mod+Shift+l");
     let moved = m
         .tree()
         .float_of(pane)
@@ -547,4 +548,20 @@ fn undo_brings_back_every_pane_of_a_closed_workspace_however_many() {
     ok(m.command("close workspace"), "it runs");
     ok(m.command("undo"), "undone");
     assert_eq!(m.tree().panes().len(), before, "every one back");
+}
+
+#[test]
+fn a_drag_in_a_pane_with_no_room_inside_does_nothing() {
+    let mut m = manager();
+    press(&mut m, "$mod+Return");
+    let _ = terminal(&mut m, 80, 2);
+    let at = |kind, column| MouseEvent {
+        kind,
+        column,
+        row: 1,
+        modifiers: KeyModifiers::NONE,
+    };
+    m.update(Event::Mouse(at(MouseEventKind::Down(MouseButton::Left), 5)));
+    m.update(Event::Mouse(at(MouseEventKind::Drag(MouseButton::Left), 6)));
+    let _ = terminal(&mut m, 80, 2);
 }
