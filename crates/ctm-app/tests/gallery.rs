@@ -82,3 +82,28 @@ fn the_spinner_draws_its_three_with_their_labels() {
         assert!(shown.contains(label), "{shown}");
     }
 }
+
+#[test]
+fn every_part_that_moves_through_rows_answers_to_the_whole_navigation() {
+    // The shared navigation was written down and no widget took it: each
+    // bound its own few keys under its own names.
+    let mut checked = Vec::new();
+    for (name, _) in parts::TABS {
+        let Some(part) = parts::part(name) else {
+            continue;
+        };
+        let keymaps = part.keymaps();
+        let Some(mode) = keymaps.default_mode().and_then(|mode| keymaps.mode(mode)) else {
+            continue;
+        };
+        let has = |action: &str| mode.binds.iter().any(|bind| bind.action == action);
+        if !has("row-down") {
+            continue;
+        }
+        for action in ctm::keymap::NAVIGATION {
+            assert!(has(action), "{name} has no {action}");
+        }
+        checked.push(name);
+    }
+    assert!(checked.len() >= 4, "parts checked: {checked:?}");
+}

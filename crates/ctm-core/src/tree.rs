@@ -360,6 +360,8 @@ pub struct FocusState {
     previous: Option<u16>,
     containers: Vec<(NodeId, usize)>,
     workspaces: Vec<(u16, Option<NodeId>, Option<PaneId>)>,
+    /// Each workspace's pane shown fullscreen: back with the focus.
+    fullscreen: Vec<(u16, PaneId)>,
 }
 
 impl FocusState {
@@ -912,6 +914,11 @@ impl Tree {
                 .iter()
                 .map(|(n, ws)| (*n, ws.scope, ws.float_focus))
                 .collect(),
+            fullscreen: self
+                .workspaces
+                .iter()
+                .filter_map(|(n, ws)| Some((*n, ws.fullscreen?)))
+                .collect(),
         }
     }
 
@@ -931,6 +938,15 @@ impl Tree {
             if let Some(ws) = self.ws_mut(*n) {
                 ws.scope = *scope;
                 ws.float_focus = *float_focus;
+            }
+        }
+        // Fullscreen as it was (a look round the map ended it), where its
+        // pane is still on that workspace.
+        for (n, pane) in &state.fullscreen {
+            if self.workspace_of(*pane) == Some(*n)
+                && let Some(ws) = self.ws_mut(*n)
+            {
+                ws.fullscreen = Some(*pane);
             }
         }
         self.tidy();
@@ -1088,6 +1104,14 @@ impl Tree {
             ws.float_focus = ws
                 .float_focus
                 .filter(|pane| ws.floating.iter().any(|f| f.pane == *pane));
+            // A floating pane shown fullscreen takes the focus back when
+            // the float over it (a popup) is gone: never a pane behind it.
+            if ws.float_focus.is_none()
+                && let Some(shown) = ws.fullscreen
+                && ws.floating.iter().any(|f| f.pane == shown)
+            {
+                ws.float_focus = Some(shown);
+            }
             let empty = tiled.is_empty() && ws.floating.is_empty() && ws.name.is_empty();
             if empty && n != self.current && self.pinned != Some(n) {
                 self.workspaces.remove(&n);

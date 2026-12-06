@@ -268,6 +268,25 @@ pub(crate) struct Pane<A: App = NoApp> {
 }
 
 impl<A: App> Pane<A> {
+    /// A pane of `instance` as `stored` keeps it: its component, label,
+    /// model and settings. Every way a stored pane comes back (restore,
+    /// undo, a layout) makes it here, so none forgets a setting.
+    pub(crate) fn restored(
+        stored: &crate::state::PaneState,
+        instance: Box<dyn Component<A>>,
+    ) -> Self {
+        let mut pane = Self::new(
+            stored.component.clone(),
+            stored.label.clone(),
+            stored.model.clone(),
+            instance,
+        );
+        pane.bar = stored.bar;
+        pane.numbers = stored.numbers;
+        pane.usage = stored.usage;
+        pane
+    }
+
     /// A pane of `instance`, registered as `component`, in its default
     /// mode.
     pub(crate) fn new(
@@ -401,6 +420,9 @@ struct Undo {
     /// The session before the kill: the tree and the closed panes come
     /// from it.
     state: State,
+    /// The panes the kill closed: the only ones undo makes again (not one
+    /// closed since another way, nor one another view showed).
+    closed: Vec<PaneId>,
 }
 
 /// Whose action the host carries out now.
@@ -1006,6 +1028,11 @@ impl<A: App> Manager<A> {
         self.theme = theme;
     }
 
+    /// The first words of the host's own commands, for completions.
+    pub(crate) fn host_command_names(&self) -> Vec<String> {
+        self.components.commands()
+    }
+
     /// Whether `text` is one of the host's commands, by its first word.
     #[must_use]
     pub fn host_takes(&self, text: &str) -> bool {
@@ -1274,6 +1301,30 @@ impl<A: App> Manager<A> {
         false
     }
 
+    /// Whether `view`, not the one in, has something due with time: a
+    /// half-typed sequence, or a mode with a `--timeout`. The host swaps
+    /// such a view in on its tick for [`Manager::tick_view`].
+    #[must_use]
+    pub fn view_waits(&self, view: &View<A>) -> bool {
+        view.sequence.is_some()
+            || self
+                .config
+                .mode_options
+                .get(&view.mode)
+                .is_some_and(|options| options.timeout.is_some())
+    }
+
+    /// What time does to the view in alone (a background client's): its
+    /// mode's timeout, its sequence's. The effects, and whether anything
+    /// changed.
+    pub fn tick_view(&mut self) -> (bool, Vec<Effect<A>>) {
+        let expired = self.expire_mode();
+        if self.sequence_timed_out() {
+            return (true, std::mem::take(&mut self.effects));
+        }
+        (expired, Vec::new())
+    }
+
     /// What the command line shows.
     #[must_use]
     pub fn message(&self) -> Option<&str> {
@@ -1366,7 +1417,9 @@ impl<A: App> Manager<A> {
         if !mouse.modifiers.contains(KeyModifiers::SHIFT)
             && let Some(id) = self.tree.focused()
             && let Some(inside) = self.hits.inside_of(id)
-            && (inside.contains(at) || self.mouse_held == Some(id))
+            // Inside it and on top there: not under a float drawn over it.
+            && (self.mouse_held == Some(id)
+                || (inside.contains(at) && self.hits.at(at) == Some(Target::Pane(id))))
             && let Some(pane) = self.panes.get_mut(&id)
         {
             let mut within = mouse;
@@ -1400,12 +1453,17 @@ impl<A: App> Manager<A> {
     fn mouse(&mut self, mouse: MouseEvent) {
         let at = Position::new(mouse.column, mouse.row);
         // An overlay takes the click: a row of a list, or outside it.
+        // The wheel moves its rows as the arrows do.
         if let Some(mut overlay) = self.overlay.take() {
-            if mouse.kind == MouseEventKind::Down(MouseButton::Left) {
-                let flow = overlay.click(at, self);
-                self.flow(flow, overlay);
-            } else {
-                self.overlay = Some(overlay);
+            let flow = match mouse.kind {
+                MouseEventKind::Down(MouseButton::Left) => Some(overlay.click(at, self)),
+                MouseEventKind::ScrollDown => Some(overlay.wheel(true, self)),
+                MouseEventKind::ScrollUp => Some(overlay.wheel(false, self)),
+                _ => None,
+            };
+            match flow {
+                Some(flow) => self.flow(flow, overlay),
+                None => self.overlay = Some(overlay),
             }
             return;
         }
@@ -1917,6 +1975,7 @@ impl<A: App> Manager<A> {
             let leaves = !overlay.locks()
                 && chord.modifier
                 && self.config.mode_binding(DEFAULT_MODE, &chord) == Some(&Command::Exit);
+            let chord = overlay_chord(chord, overlay.passes_keys_on());
             let flow = if leaves {
                 Flow::Run(Command::Exit)
             } else {
@@ -2338,6 +2397,13 @@ impl<A: App> Manager<A> {
         true
     }
 
+    /// The key bound to INPUT, as the start hint names it: what a message
+    /// tells someone to press to type into a pane.
+    fn input_key(&self) -> String {
+        self.key_of(&Command::Mode(INPUT_MODE.to_owned()))
+            .unwrap_or_else(|| ":mode input".to_owned())
+    }
+
     /// Hands pasted `text` to the focused pane, when it takes raw keys
     /// and is in INPUT: pasting is typing.
     fn paste(&mut self, text: &str) {
@@ -2347,8 +2413,7 @@ impl<A: App> Manager<A> {
         if self.mode != INPUT_MODE {
             self.message = Some(format!(
                 "Not pasted: {} types into the pane, then paste",
-                self.key_of(&Command::Mode(INPUT_MODE.to_owned()))
-                    .unwrap_or_else(|| ":mode input".to_owned())
+                self.input_key()
             ));
             return;
         }
@@ -2582,8 +2647,9 @@ impl<A: App> Manager<A> {
             // A pane that takes no keys.
             if untyped {
                 self.operator_missed(&chord.to_string());
+                let input_key = self.input_key();
                 self.message = Some(format!(
-                    "{chord}: no key in COMMAND · i types into the pane"
+                    "{chord}: no key in COMMAND · {input_key} types into the pane"
                 ));
             }
             return true;
@@ -2599,8 +2665,9 @@ impl<A: App> Manager<A> {
             Step::Pending | Step::Cancelled => return true,
             Step::Unbound(keys) => {
                 self.operator_missed(&keys);
+                let input_key = self.input_key();
                 self.message = Some(if untyped {
-                    format!("{keys}: no key in COMMAND · i types into the pane")
+                    format!("{keys}: no key in COMMAND · {input_key} types into the pane")
                 } else {
                     format!("{keys}: not a key in {}", mode.word)
                 });
@@ -2649,8 +2716,15 @@ impl<A: App> Manager<A> {
             Outcome::Browse(url) => self.effects.push(Effect::Browse(url)),
             Outcome::Host(text) => self.effects.push(Effect::Host(text)),
             Outcome::Send(msg) => self.effects.push(Effect::Send(msg)),
-            Outcome::Open { component, saved } => {
-                if self.open_saved(&component, &saved).is_some() {
+            Outcome::Open {
+                component,
+                saved,
+                typed,
+            } => {
+                if let Some(opened) = self.open_saved(&component, &saved) {
+                    if typed && self.person() {
+                        self.type_into(opened);
+                    }
                     self.effects.push(Effect::Save);
                 } else {
                     self.message = Some(format!("{component} could not be opened"));
@@ -3084,11 +3158,16 @@ impl<A: App> Manager<A> {
     }
 
     /// Runs `line` in pane `id`'s component as a program would, kept in
-    /// no history and said nowhere: whether the component took it.
-    pub fn pane_run(&mut self, id: PaneId, line: &str) -> bool {
+    /// no history and said nowhere.
+    ///
+    /// # Errors
+    ///
+    /// There is no such pane, or its component has no such command: said
+    /// as the pane's own command box says it.
+    pub fn pane_run(&mut self, id: PaneId, line: &str) -> Result<(), String> {
         let name = self.pane_name(id);
         let Some(pane) = self.panes.get_mut(&id) else {
-            return false;
+            return Err(format!("no pane {id}"));
         };
         let mut ctx = PaneCtx {
             id,
@@ -3098,9 +3177,17 @@ impl<A: App> Manager<A> {
             mode: &mut pane.mode,
         };
         let outcome = pane.instance.run(line, &mut ctx);
-        let took = !matches!(outcome, Outcome::Ignored);
+        if matches!(outcome, Outcome::Ignored) {
+            return Err(Self::no_pane_command(line, &name));
+        }
         self.follow(id, outcome);
-        took
+        Ok(())
+    }
+
+    /// What is said of `line`, no command of pane `name`'s.
+    fn no_pane_command(line: &str, name: &str) -> String {
+        let word = line.split_whitespace().next().unwrap_or(line);
+        format!("no command {word} in {name} · Space : for the app's")
     }
 
     /// Puts the focus on pane `id`, showing its workspace: whether it is
@@ -3305,12 +3392,13 @@ impl<A: App> Manager<A> {
     pub(crate) fn run_in_pane(&mut self, id: PaneId, line: &str) {
         // `:q` closes the pane from any pane's box, as vim's closes its
         // window; `:qa` ends it all.
-        if matches!(line.trim(), "q" | "quit" | "qa" | "qall") {
-            let command = if line.trim().starts_with("qa") {
-                Command::Exit
-            } else {
-                Command::Kill
-            };
+        // The same words as the command line's (`clo`, `qa!` too).
+        let quit = match line.trim() {
+            "q" | "quit" | "clo" | "close" => Some(Command::Kill),
+            "qa" | "qall" | "quitall" | "qa!" | "qall!" => Some(Command::Exit),
+            _ => None,
+        };
+        if let Some(command) = quit {
             self.run(&command);
             return;
         }
@@ -3329,10 +3417,7 @@ impl<A: App> Manager<A> {
         };
         let outcome = pane.instance.run(line, &mut ctx);
         if matches!(outcome, Outcome::Ignored) {
-            let word = line.split_whitespace().next().unwrap_or(line);
-            self.message = Some(format!(
-                "no command {word} in {name} · Space : for the app's"
-            ));
+            self.message = Some(Self::no_pane_command(line, &name));
         }
         self.follow(id, outcome);
         self.effects.push(Effect::Save);
@@ -3397,6 +3482,16 @@ impl<A: App> Manager<A> {
     /// counts the step, and the host is asked to save.
     pub(crate) fn after(&mut self) {
         self.tree.tidy();
+        // Recording is the metrics pane's: it stops when the pane goes,
+        // however it went (kill, q), not only by `:metrics`.
+        if self.metrics.on()
+            && !self
+                .panes
+                .keys()
+                .any(|pane| self.pane_component(*pane) == Some(crate::METRICS))
+        {
+            self.metrics.set_on(false);
+        }
         self.settle_focus();
         self.settle_mode(false);
         self.count_visit();
@@ -3468,6 +3563,7 @@ impl<A: App> Manager<A> {
                         state: pane.instance.save(),
                         model: pane.model.clone(),
                         bar: pane.bar,
+                        numbers: pane.numbers,
                         usage: pane.usage,
                     };
                     (*id, stored)
@@ -3524,15 +3620,7 @@ impl<A: App> Manager<A> {
             let instance = self
                 .make(&stored.component, Some(&stored.state))
                 .ok_or_else(|| StateError::Component(stored.component.clone()))?;
-            let mut pane = Pane::new(
-                stored.component.clone(),
-                stored.label.clone(),
-                stored.model.clone(),
-                instance,
-            );
-            pane.bar = stored.bar;
-            pane.usage = stored.usage;
-            panes.insert(*id, pane);
+            panes.insert(*id, Pane::restored(stored, instance));
         }
         Ok(panes)
     }
@@ -3598,4 +3686,14 @@ fn leader_path(
 /// The model's name for container `id`.
 fn container_state(id: NodeId) -> String {
     format!("c{}", id.number())
+}
+
+/// `chord` as an overlay reads it: Ctrl+c is Esc in every one, as in a
+/// shell's line, but one that `passes` keys on to the pane under it.
+fn overlay_chord(chord: Chord, passes: bool) -> Chord {
+    if !passes && chord.ctrl && !chord.alt && !chord.modifier && chord.key == Key::Char('c') {
+        Chord::plain(Key::Esc)
+    } else {
+        chord
+    }
 }

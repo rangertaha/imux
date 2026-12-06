@@ -93,6 +93,11 @@ pub(crate) struct Explorer {
     index: Option<Vec<(String, PathBuf, bool)>>,
     /// The last filter, and the places in the index it found.
     last: Option<(String, Vec<usize>)>,
+    /// The list's keys, as every list's (`gg`, `Ctrl+d`, `PageDown`).
+    nav: super::NavKeys,
+    /// Where it was drawn, the list in it and its first row: what a click
+    /// picks, and how far a page goes.
+    drawn: Option<(Rect, Rect, usize)>,
 }
 
 impl Explorer {
@@ -112,9 +117,17 @@ impl Explorer {
             listings: RefCell::new(HashMap::new()),
             index: None,
             last: None,
+            nav: super::NavKeys::default(),
+            drawn: None,
         };
         explorer.refresh();
         explorer
+    }
+
+    /// How many rows a page is: the list's height as last drawn.
+    fn page(&self) -> usize {
+        self.drawn
+            .map_or(1, |(_, list, _)| usize::from(list.height))
     }
 
     /// The folder's entries, read once.
@@ -210,9 +223,12 @@ impl Explorer {
     fn found(&mut self, query: &str) -> Vec<Node> {
         let index = self.index.take().unwrap_or_else(|| self.read_index());
         self.searched = index.len();
-        // A filter that only grew finds a part of what the last one did.
+        // A filter that only grew finds a part of what the last one did;
+        // not one that excludes (`!`), offers either (`|`) or anchors an
+        // end (`$`), where typing more can find more.
+        let narrows = |was: &str| query.starts_with(was) && !query.contains(['!', '|', '$']);
         let among: Vec<(usize, &str)> = match &self.last {
-            Some((was, places)) if query.starts_with(was.as_str()) => places
+            Some((was, places)) if narrows(was) => places
                 .iter()
                 .map(|at| (*at, index[*at].0.as_str()))
                 .collect(),
@@ -488,12 +504,15 @@ impl<A: App> Overlay<A> for Explorer {
                     self.filtering = false;
                 }
                 Key::Esc => self.filtering = false,
-                Key::Down if !chord.ctrl => {
-                    self.on = (self.on + 1).min(self.rows.len().saturating_sub(1));
-                }
-                Key::Up if !chord.ctrl => self.on = self.on.saturating_sub(1),
+                // Nothing left to take back: the filter given up, as the
+                // command line's is.
+                Key::Backspace if self.query.is_empty() => self.filtering = false,
                 _ => {
-                    if self.query.key(chord, manager) {
+                    if let Some(on) = super::typing_nav(chord)
+                        .and_then(|nav| nav.moved(self.on, self.rows.len(), self.page()))
+                    {
+                        self.on = on;
+                    } else if self.query.key(chord, manager) {
                         self.on = 0;
                         self.refresh();
                     }
@@ -501,7 +520,14 @@ impl<A: App> Overlay<A> for Explorer {
             }
             return Flow::Stay;
         }
-        let last = self.rows.len().saturating_sub(1);
+        if let Some(on) = self
+            .nav
+            .read(chord, false)
+            .and_then(|nav| nav.moved(self.on, self.rows.len(), self.page()))
+        {
+            self.on = on;
+            return Flow::Stay;
+        }
         match (chord.key, chord.ctrl) {
             (Key::Esc | Key::Char('q'), _) => {
                 if self.query.is_empty() {
@@ -511,12 +537,6 @@ impl<A: App> Overlay<A> for Explorer {
                 self.query.clear();
                 self.refresh();
             }
-            (Key::Char('j') | Key::Down, false) => self.on = (self.on + 1).min(last),
-            (Key::Char('k') | Key::Up, false) => self.on = self.on.saturating_sub(1),
-            (Key::Char('d'), true) => self.on = (self.on + 10).min(last),
-            (Key::Char('u'), true) => self.on = self.on.saturating_sub(10),
-            (Key::Char('g') | Key::Home, false) => self.on = 0,
-            (Key::Char('G') | Key::End, false) => self.on = last,
             (Key::Char('/'), false) => self.filtering = true,
             (Key::Char('r'), true) => {
                 self.forget();
@@ -614,6 +634,7 @@ impl<A: App> Overlay<A> for Explorer {
         let list = Rect::new(inner.x, inner.y + 2, inner.width, inner.height - 2);
         let height = usize::from(list.height).max(1);
         let top = (self.on + 1).saturating_sub(height);
+        self.drawn = Some((area, list, top));
         for (line, (index, node)) in self
             .rows
             .iter()
@@ -635,6 +656,38 @@ impl<A: App> Overlay<A> for Explorer {
 
     fn chip(&self) -> &'static str {
         "EXPLORE"
+    }
+
+    /// A click on a row opens it, as Enter on it; one elsewhere in it is
+    /// nothing; one outside it is Esc, as in every finder.
+    fn click(&mut self, at: Position, manager: &mut Manager<A>) -> Flow {
+        let Some((area, list, top)) = self.drawn else {
+            return Flow::Close;
+        };
+        if self.choosing.is_some() {
+            return if area.contains(at) {
+                Flow::Stay
+            } else {
+                self.choose_key(Chord::plain(Key::Esc))
+            };
+        }
+        if list.contains(at) {
+            let row = top + usize::from(at.y - list.y);
+            if row < self.rows.len() {
+                self.on = row;
+                // Opened as Enter in the list opens it, the filter kept.
+                if self.filtering {
+                    self.query.remember(manager);
+                    self.filtering = false;
+                }
+                return self.key(Chord::plain(Key::Enter), manager);
+            }
+            return Flow::Stay;
+        }
+        if area.contains(at) {
+            return Flow::Stay;
+        }
+        self.key(Chord::plain(Key::Esc), manager)
     }
 }
 

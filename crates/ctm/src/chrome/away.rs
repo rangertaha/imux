@@ -19,6 +19,8 @@ use crate::theme::Theme;
 #[derive(Default)]
 pub(crate) struct Away {
     on: usize,
+    /// Where its rows were last drawn: the card inside and its frame.
+    drawn: Option<(ratatui::layout::Rect, ratatui::layout::Rect)>,
 }
 
 /// Each workspace with something to say, and its panes' badges.
@@ -34,6 +36,10 @@ fn lines<A: App>(manager: &Manager<A>) -> Vec<(u16, String)> {
 }
 
 impl<A: App> Overlay<A> for Away {
+    fn passes_keys_on(&self) -> bool {
+        true
+    }
+
     fn key(&mut self, chord: Chord, manager: &mut Manager<A>) -> Flow {
         let lines = lines(manager);
         match chord.key {
@@ -52,6 +58,26 @@ impl<A: App> Overlay<A> for Away {
                 None => Flow::Pass,
             },
         }
+    }
+
+    /// As every finder's: a row goes as Enter does, the card elsewhere
+    /// does nothing, outside it is Esc.
+    fn click(&mut self, at: Position, manager: &mut Manager<A>) -> Flow {
+        let Some((inner, area)) = self.drawn else {
+            return Flow::Close;
+        };
+        if !area.contains(at) {
+            return Flow::Close;
+        }
+        let lines = lines(manager);
+        // The list scrolls to keep the row on in sight, as drawn.
+        let top = (self.on + 1).saturating_sub(usize::from(inner.height));
+        let row = top + usize::from(at.y.saturating_sub(inner.y));
+        if inner.contains(at) && row < lines.len() {
+            self.on = row;
+            return self.key(Chord::plain(Key::Enter), manager);
+        }
+        Flow::Stay
     }
 
     fn draw(
@@ -76,6 +102,7 @@ impl<A: App> Overlay<A> for Away {
             .saturating_add(2);
         let area = layout::overlay(screen.tiling, 48, height);
         let inner = list::frame("since you were away — Enter goes · Esc", area, theme, buf);
+        self.drawn = Some((inner, area));
         list::draw(
             &rows,
             (!lines.is_empty()).then_some(self.on),

@@ -434,15 +434,15 @@ fn the_menu_is_searched_with_a_slash_and_enter_runs_the_one_found() {
     press(&mut m, "$mod+Return");
     let _ = crate::support::screen(&mut m, 100, 30);
     click(&mut m, 1, 0);
-    crate::support::type_in(&mut m, "/split down");
+    crate::support::type_in(&mut m, "/opens below");
     let shown = crate::support::screen(&mut m, 100, 30);
     // Found at any depth, with where it is and what it runs.
-    assert!(shown.contains("Split down"), "{shown}");
+    assert!(shown.contains("Next opens below"), "{shown}");
     assert!(shown.contains("PANE"), "where it is: {shown}");
-    assert!(shown.contains("> split down"), "the query: {shown}");
+    assert!(shown.contains("> opens below"), "the query: {shown}");
     assert!(shown.contains(":split v"), "what it runs: {shown}");
     // Another: Float, found by its command's words.
-    for _ in 0.."split down".len() {
+    for _ in 0.."opens below".len() {
         press(&mut m, "BackSpace");
     }
     crate::support::type_in(&mut m, "floating");
@@ -532,4 +532,19 @@ fn a_pane_s_mode_taking_text_is_no_mode_under_visual() {
     click(&mut m, x + 1, y);
     let shown = crate::support::screen(&mut m, 100, 40);
     assert!(!shown.contains("VISUAL › INPUT"), "{shown}");
+}
+
+#[test]
+fn undo_brings_back_every_pane_of_a_closed_workspace_however_many() {
+    // Past the undo depth of kills, the first panes' entries were cut and
+    // undo left them out.
+    let mut m = manager();
+    for _ in 0..24 {
+        ok(m.command("open"), "a pane");
+    }
+    let before = m.tree().panes().len();
+    assert!(before > 20, "{before}");
+    ok(m.command("close workspace"), "it runs");
+    ok(m.command("undo"), "undone");
+    assert_eq!(m.tree().panes().len(), before, "every one back");
 }

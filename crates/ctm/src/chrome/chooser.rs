@@ -4,7 +4,7 @@
 //!
 //! Its keys are the same in every chooser: every printable key types
 //! into its search; ↑ / ↓ (or Ctrl+p / Ctrl+n) move; Enter picks; Esc
-//! leaves; Tab ticks a row where the source picks several; Ctrl+a is the
+//! leaves; Tab ticks a row where the source picks several; Alt+Enter is the
 //! source's "add" (from the search), Ctrl+t its "more"; a source without
 //! them ignores them. What a pick, an add or a more comes to is a
 //! command: one of ctm's, or the host's.
@@ -35,6 +35,9 @@ pub(crate) struct Chooser<A: App> {
     listed: Option<Listed>,
     /// The source's tab searched, of its tabs.
     tab: usize,
+    /// How much each id was picked here before, read as it is drawn or
+    /// takes a key: with nothing typed the most picked come first.
+    boosts: std::collections::HashMap<String, f64>,
 }
 
 impl<A: App> Chooser<A> {
@@ -57,7 +60,24 @@ impl<A: App> Chooser<A> {
             ticked,
             listed: None,
             tab: 0,
+            boosts: std::collections::HashMap::new(),
         }
+    }
+
+    /// Reads again how much each row was picked here.
+    fn read_boosts(&mut self, manager: &Manager<A>) {
+        let now = ctm_core::usage::now_ms();
+        self.boosts = manager
+            .model()
+            .pick_use
+            .get(self.query.what())
+            .map(|book| {
+                book.0
+                    .iter()
+                    .map(|(id, usage)| (id.clone(), super::fuzzy::boost_of(usage.score_at(now))))
+                    .collect()
+            })
+            .unwrap_or_default();
     }
 
     /// `choices` as rows: ticked or not where it picks several, the
@@ -96,8 +116,15 @@ impl<A: App> Chooser<A> {
     }
 
     /// The rows for what is typed now.
+    /// The source matches; with nothing typed the most picked first, the
+    /// rest in the source's own order, as every finder ranks.
     fn rows(&mut self) -> Vec<Choice> {
-        self.source.rows(self.query.text())
+        let mut rows = self.source.rows(self.query.text());
+        if self.query.is_empty() && !self.boosts.is_empty() {
+            let boost = |choice: &Choice| self.boosts.get(&choice.id).copied().unwrap_or(0.0);
+            rows.sort_by(|a, b| boost(b).total_cmp(&boost(a)));
+        }
+        rows
     }
 
     /// Whether the dropdown offers `+ add …` below its `count` rows.
@@ -169,14 +196,12 @@ impl<A: App> Chooser<A> {
         let inner = block.inner(area);
         ratatui::widgets::Widget::render(block, area, buf);
         // The rows in view, the selection kept in it.
-        let first = self.on.saturating_sub(usize::from(shown).saturating_sub(1));
-        let view: Vec<Row> = rows
-            .into_iter()
-            .skip(first)
-            .take(usize::from(shown))
-            .collect();
+        // As many as the box holds: on a short screen fewer than `shown`.
+        let fits = usize::from(shown.min(inner.height)).max(1);
+        let first = self.on.saturating_sub(fits - 1);
+        let view: Vec<Row> = rows.into_iter().skip(first).take(fits).collect();
         list::draw(&view, Some(self.on - first), inner, theme, buf);
-        self.listed = Some(Listed::new(inner, first, Order::Down));
+        self.listed = Some(Listed::new(area, inner, first, view.len(), Order::Down));
         if count == 0 && !self.offers_add() {
             list::line(" nothing matches", inner, theme.dim(), buf);
         }
@@ -214,9 +239,19 @@ fn run<A: App>(outcome: Outcome<A>, manager: &mut Manager<A>) -> Flow {
 
 impl<A: App> Overlay<A> for Chooser<A> {
     fn key(&mut self, chord: Chord, manager: &mut Manager<A>) -> Flow {
+        self.read_boosts(manager);
         let rows = self.rows();
         match (chord.key, chord.ctrl) {
             (Key::Esc, _) => return Flow::Close,
+            // Alt+Enter, not Ctrl+a: that is the line's start, as in
+            // every other line typed in.
+            // `$mod` is Alt by default, read as `$mod+Return`.
+            (Key::Enter, _) if chord.alt || chord.modifier => {
+                self.query.remember(manager);
+                let text = self.query.text().to_owned();
+                let made = self.source.create(&text);
+                return run(made, manager);
+            }
             // The dropdown's last row: add one named by what is typed.
             (Key::Enter, _) if self.on_add(rows.len()) => {
                 self.query.remember(manager);
@@ -237,6 +272,9 @@ impl<A: App> Overlay<A> for Chooser<A> {
                 };
                 if picks.is_empty() && !self.source.several() {
                     return Flow::Close;
+                }
+                for id in &picks {
+                    manager.picked(self.query.what(), id);
                 }
                 let picked = self.source.pick(picks);
                 return match run(picked, manager) {
@@ -265,11 +303,6 @@ impl<A: App> Overlay<A> for Chooser<A> {
                     }
                 }
                 return Flow::Stay;
-            }
-            (Key::Char('a'), true) => {
-                let text = self.query.text().to_owned();
-                let made = self.source.create(&text);
-                return run(made, manager);
             }
             (Key::Char('t'), true) => {
                 let text = self.query.text().to_owned();
@@ -300,6 +333,7 @@ impl<A: App> Overlay<A> for Chooser<A> {
         theme: &Theme,
         buf: &mut Buffer,
     ) -> Option<Position> {
+        self.read_boosts(manager);
         if let Some(cell) = self.source.anchor() {
             return Some(self.draw_dropdown(cell, screen, theme, buf));
         }
@@ -365,10 +399,18 @@ impl<A: App> Overlay<A> for Chooser<A> {
 
     /// A click on a row picks it, as Enter on it; one outside closes.
     fn click(&mut self, at: Position, manager: &mut Manager<A>) -> Flow {
-        let Some(row) = self.listed.and_then(|listed| listed.row_at(at)) else {
-            return Flow::Close;
-        };
-        self.on = row;
-        self.key(Chord::plain(Key::Enter), manager)
+        match telescope::Click::of(self.listed, at) {
+            // Where it picks several, a click ticks the row as Tab does.
+            telescope::Click::Row(row) if self.source.several() => {
+                self.on = row;
+                self.key(Chord::plain(Key::Tab), manager)
+            }
+            telescope::Click::Row(row) => {
+                self.on = row;
+                self.key(Chord::plain(Key::Enter), manager)
+            }
+            telescope::Click::Inside => Flow::Stay,
+            telescope::Click::Outside => self.key(Chord::plain(Key::Esc), manager),
+        }
     }
 }

@@ -48,6 +48,9 @@ pub enum Outcome<A: App = NoApp> {
         component: String,
         /// What it is made from.
         saved: serde_json::Value,
+        /// Whether it is typed into (an editor): opened in INPUT, as
+        /// [`Components::typed_in`] makes a component.
+        typed: bool,
     },
     /// It asks for one of the host's commands, as a line the command line
     /// would hand it ([`crate::Effect::Host`]).
@@ -235,7 +238,7 @@ pub trait ChooserSource<A: App = NoApp> {
         false
     }
 
-    /// Ctrl+a: what adding `text` comes to (a new entity named by it):
+    /// Alt+Enter: what adding `text` comes to (a new entity named by it):
     /// [`Outcome::Handled`] by default, nothing more.
     fn create(&mut self, text: &str) -> Outcome<A> {
         let _ = text;
@@ -294,7 +297,7 @@ pub trait ChooserSource<A: App = NoApp> {
     }
 
     /// Whether it can add one named by what is typed: the dropdown's last
-    /// row offers it (`+ add …`), as Ctrl+a does.
+    /// row offers it (`+ add …`), as Alt+Enter does.
     fn can_create(&self) -> bool {
         false
     }
@@ -889,6 +892,20 @@ pub trait Components<A: App = NoApp> {
     fn describe(&self, name: &str) -> Option<String> {
         let _ = name;
         None
+    }
+
+    /// Whether a session holds one component `name` at most: opening it
+    /// again goes to the one open. False by default.
+    fn single(&self, name: &str) -> bool {
+        let _ = name;
+        false
+    }
+
+    /// Whether component `name` is typed into: opened or gone to, it is
+    /// in INPUT. False by default.
+    fn typed_in(&self, name: &str) -> bool {
+        let _ = name;
+        false
     }
 
     /// Makes component `name`, from `saved` when a layout is restored.

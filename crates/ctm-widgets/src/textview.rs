@@ -368,7 +368,7 @@ pub struct ReaderWidget<A: ctm::App = ctm::NoApp> {
     reader: Reader,
     theme: Theme,
     typing: Option<String>,
-    /// How many rows it last drew: a half page.
+    /// How many rows it last drew: what half a page and a page move.
     rows: u16,
     actions: std::rc::Rc<ctm::actions::Actions<Self, A>>,
 }
@@ -395,14 +395,9 @@ impl<A: ctm::App> ReaderWidget<A> {
         use ctm::Bind;
         ctm::actions::Actions::new("reader")
             .mode(ctm::ModeMap::new("normal", "NORMAL").counts())
+            .bind_all(ctm::keymap::row_navigation(), Self::moved)
             .bind_all(
                 [
-                    Bind::motion("j", "down", "a line down"),
-                    Bind::motion("k", "up", "a line up"),
-                    Bind::act("Ctrl+d", "half-down", "half a page down"),
-                    Bind::act("Ctrl+u", "half-up", "half a page up"),
-                    Bind::motion("gg", "first", "the first line"),
-                    Bind::motion("G", "last", "the last line"),
                     Bind::act("n", "match-next", "the next match"),
                     Bind::act("N", "match-back", "the match before"),
                     Bind::act("/", "search", "search").enters_mode("search"),
@@ -421,15 +416,15 @@ impl<A: ctm::App> ReaderWidget<A> {
     }
 
     fn moved(&mut self, act: &ctm::Act, pane: &mut ctm::PaneCtx<'_>) -> ctm::Outcome<A> {
-        let times = isize::try_from(act.count.unwrap_or(1)).unwrap_or(1);
-        let half = isize::try_from(self.rows / 2).unwrap_or(1).max(1);
+        if let Some(moved) = ctm::keymap::Move::of(&act.action, act.count, usize::from(self.rows)) {
+            match moved {
+                ctm::keymap::Move::By(by) => self.reader.scroll(by),
+                ctm::keymap::Move::First => self.reader.to_end(true),
+                ctm::keymap::Move::Last => self.reader.to_end(false),
+            }
+            return ctm::Outcome::Handled;
+        }
         match act.action.as_str() {
-            "down" => self.reader.scroll(times),
-            "up" => self.reader.scroll(-times),
-            "half-down" => self.reader.scroll(half * times),
-            "half-up" => self.reader.scroll(-half * times),
-            "first" => self.reader.to_end(true),
-            "last" => self.reader.to_end(false),
             "match-next" | "match-back" => {
                 if !self.reader.next_match(act.action == "match-next") {
                     pane.say("no match");

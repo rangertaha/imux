@@ -241,6 +241,8 @@ pub struct ChoicesWidget<A: ctm::App = ctm::NoApp> {
     look: Look,
     theme: Theme,
     actions: std::rc::Rc<ctm::actions::Actions<Self, A>>,
+    /// The rows last drawn: what half a page and a page move.
+    page: usize,
 }
 
 impl<A: ctm::App> ChoicesWidget<A> {
@@ -252,6 +254,7 @@ impl<A: ctm::App> ChoicesWidget<A> {
             look,
             theme,
             actions: std::rc::Rc::new(Self::actions()),
+            page: 1,
         }
     }
 
@@ -265,22 +268,20 @@ impl<A: ctm::App> ChoicesWidget<A> {
         use ctm::Bind;
         ctm::actions::Actions::new("choices")
             .mode(ctm::ModeMap::new("normal", "NORMAL").counts())
-            .bind_all(
-                [
-                    Bind::motion("j", "down", "the option below"),
-                    Bind::motion("k", "up", "the option above"),
-                ],
-                Self::moved,
-            )
+            .bind_all(ctm::keymap::row_navigation(), Self::moved)
             .bind(Bind::act("Space", "toggle", "chosen, or not"), Self::chose)
             .bind(Bind::act("a", "all", "every option chosen"), Self::chose)
             .bind(Bind::act("n", "none", "no option chosen"), Self::chose)
     }
 
     fn moved(&mut self, act: &ctm::Act, _pane: &mut ctm::PaneCtx<'_>) -> ctm::Outcome<A> {
-        let by = isize::try_from(act.count.unwrap_or(1)).unwrap_or(1);
-        self.choices
-            .step(if act.action == "down" { by } else { -by });
+        let by = match ctm::keymap::Move::of(&act.action, act.count, self.page) {
+            Some(ctm::keymap::Move::By(by)) => by,
+            Some(ctm::keymap::Move::First) => isize::MIN,
+            Some(ctm::keymap::Move::Last) => isize::MAX,
+            None => return ctm::Outcome::Ignored,
+        };
+        self.choices.step(by);
         ctm::Outcome::Handled
     }
 
@@ -296,6 +297,7 @@ impl<A: ctm::App> ChoicesWidget<A> {
 
 impl<A: ctm::App> ctm::widget::Widget<A> for ChoicesWidget<A> {
     fn render(&mut self, area: Rect, buf: &mut Buffer, view: &ctm::PaneView<'_>) {
+        self.page = usize::from(area.height);
         ChoicesView::new(&self.choices, self.look, &self.theme)
             .focused(view.focused)
             .render(area, buf);

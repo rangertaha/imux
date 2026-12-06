@@ -32,6 +32,10 @@ pub struct PaneState {
     /// `statusbars` setting says.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bar: Option<bool>,
+    /// Its line numbers turned on or off (`:numbers`); none: as the
+    /// config says.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub numbers: Option<bool>,
     /// How much it has been used: visits, time focused, keys typed.
     #[serde(default, skip_serializing_if = "is_unused")]
     pub usage: ctm_core::usage::Usage,

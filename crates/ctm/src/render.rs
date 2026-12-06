@@ -306,10 +306,10 @@ impl<A: App> Manager<A> {
             let name = self.pane_name(placed.pane);
             let is_focused = focused == Some(placed.pane);
             let inner = self.draw_frame(placed, is_focused, theme, buf);
-            self.hits.inside(placed.pane, inner);
             // A pane too small to have an inside is its border alone: a
             // component is never handed an empty area to write past.
             if inner.is_empty() {
+                self.hits.inside(placed.pane, inner);
                 continue;
             }
             // Its status line, on its last line, when it holds the row:
@@ -338,6 +338,9 @@ impl<A: App> Manager<A> {
             } else {
                 inner
             };
+            // What its program sees, its status line not: a click there is
+            // ctm's, never a row past the program's screen.
+            self.hits.inside(placed.pane, body);
             let _span =
                 crate::trace::span_with("ctm.pane", || format!("{name} ({})", pane.component));
             let at = KeptKey::at(body, is_focused, &name, &pane.mode, themed);

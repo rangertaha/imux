@@ -132,6 +132,9 @@ impl Grid {
             self.rows.splice(0..0, pulled);
             self.rows.resize_with(size.rows().into(), new_row);
             scrollback.unbounded_len -= usize::from(num_pulled);
+            // Rows pulled back onto the screen (imux's patch): every line
+            // is numbered that much further down, as a push numbers it up.
+            scrollback.pushed = scrollback.pushed.wrapping_sub(u64::from(num_pulled));
             num_pulled
         } else {
             self.rows.resize_with(size.rows().into(), new_row);

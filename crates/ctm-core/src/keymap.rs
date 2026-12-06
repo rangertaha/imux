@@ -88,6 +88,50 @@ pub fn navigation() -> Vec<Bind> {
     .collect()
 }
 
+/// The navigation through rows alone, [`navigation`] without its
+/// sideways keys: for a pane whose `h` and `l` close and open (a tree,
+/// a list of options). Read with [`Move::of`].
+#[must_use]
+pub fn row_navigation() -> Vec<Bind> {
+    navigation()
+        .into_iter()
+        .filter(|bind| !bind.action.starts_with("column-"))
+        .collect()
+}
+
+/// Where a motion of [`navigation`] goes, in rows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Move {
+    /// That many rows on (back when negative).
+    By(isize),
+    /// The first row.
+    First,
+    /// The last row.
+    Last,
+}
+
+impl Move {
+    /// Motion `action` with `count`, in a pane showing `page` rows: none
+    /// when it is not one of the navigation's row motions.
+    #[must_use]
+    pub fn of(action: &str, count: Option<usize>, page: usize) -> Option<Self> {
+        let times = isize::try_from(count.unwrap_or(1)).unwrap_or(isize::MAX);
+        let page = isize::try_from(page.max(1)).unwrap_or(isize::MAX);
+        let half = (page / 2).max(1);
+        Some(match action {
+            "row-down" => Self::By(times),
+            "row-up" => Self::By(times.saturating_neg()),
+            "half-down" => Self::By(half.saturating_mul(times)),
+            "half-up" => Self::By(half.saturating_mul(times).saturating_neg()),
+            "page-down" => Self::By(page.saturating_mul(times)),
+            "page-up" => Self::By(page.saturating_mul(times).saturating_neg()),
+            "first" => Self::First,
+            "last" => Self::Last,
+            _ => return None,
+        })
+    }
+}
+
 /// The navigation's motions by name, which every component's default
 /// mode must have: what the lint holds each to.
 pub const NAVIGATION: [&str; 8] = [
@@ -772,6 +816,23 @@ pub fn lint_keymaps(keymaps: &Keymaps) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_row_motion_goes_its_rows_by_the_page_shown() {
+        assert_eq!(Move::of("row-down", Some(3), 20), Some(Move::By(3)));
+        assert_eq!(Move::of("row-up", None, 20), Some(Move::By(-1)));
+        assert_eq!(Move::of("half-down", None, 20), Some(Move::By(10)));
+        assert_eq!(Move::of("page-up", Some(2), 20), Some(Move::By(-40)));
+        // A page of one row, or none drawn yet, still moves.
+        assert_eq!(Move::of("half-up", None, 0), Some(Move::By(-1)));
+        assert_eq!(Move::of("last", Some(5), 20), Some(Move::Last));
+        assert_eq!(Move::of("column-left", None, 20), None);
+        assert!(
+            row_navigation()
+                .iter()
+                .all(|bind| !bind.action.starts_with("column-"))
+        );
+    }
 
     fn chords(text: &str) -> Vec<Chord> {
         match keys_of(text) {

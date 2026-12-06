@@ -16,7 +16,7 @@ $ imux ls                       # the running sessions
 $ imux attach -t work           # back to one (alias: a)
 $ imux attach -r -t work        # watch it: q or Escape detaches
 $ imux rename -t work dev       # rename one
-$ imux kill -t work             # end one, every program in it
+$ imux kill -t work             # end one (no -t: this one), its layout kept
 ```
 
 A shell script drives a session as tmux's commands do (`-t` names it:
@@ -73,10 +73,11 @@ one's size. Programs inside see `IMUX` (the socket) and `IMUX_SESSION`.
 
 A session's layout is saved as it changes, in `$XDG_STATE_HOME/imux/`
 (each terminal's program and directory). A session that was *stopped*
-(a signal, the machine going down, a crash) keeps it: `imux ls` lists
+(a signal, the machine going down, a crash), *killed* (`imux kill`,
+`:kill-session`) or *quit* (`exit`, Space q) keeps it: `imux ls` lists
 it, and `imux new -s NAME` brings its panes back (`--fresh` forgets it).
-A session that *ended* (`imux kill`, `:kill-session`, its last pane
-closed) forgets it.
+A session whose last pane closed forgets it: there is nothing to bring
+back.
 
 ## Panes and keys
 
@@ -100,7 +101,8 @@ program sees no key in COMMAND. **INPUT** (`i`) hands it every key but
 terminal that sends it as itself), and so does moving the
 focus. **VISUAL** (`v`) moves along the tree as Neovim moves along text,
 copies, deletes and puts its nodes, and goes into a terminal's
-scrollback. **RESIZE** (`r`) grows and shrinks the focused node. Any
+scrollback. **RESIZE** (`r`) grows and shrinks the focused node; Escape,
+Return or `r` again leave it, `i` to INPUT, as VISUAL is left. Any
 `$mod` key is COMMAND's key without `$mod`, from any mode (`$mod+j`,
 `$mod+1`), as in i3. `$mod` is Alt unless the config says otherwise
 (`set $mod Ctrl+a` makes it a prefix); the bar and help show the key it
@@ -113,7 +115,7 @@ elsewhere: [docs/keys.md](keys.md).
 | `Return`                | a new pane beside the focused one           |
 | `j k l ;`, arrows       | focus left/down/up/right                    |
 | `J K L`, Shift+arrows   | move the pane (right is Shift+Right: a terminal sends Shift+`;` as `:`); a floating one a step across the screen (or drag it by its top border) |
-| `1`…`0`                 | workspace 1…10; with Shift, send the pane there |
+| `1`…`0`                 | workspace 1…10 (the one showing: back to the one before, i3's `workspace back_and_forth`); with Shift, send the pane there |
 | `a`, `A`                | focus parent, child                         |
 | `h`, `b`, `\|` / `s`, `-` | the next pane opens to the right / below  |
 | `f`                     | fullscreen (zoom, no border) and back       |
@@ -419,7 +421,7 @@ Notes you write in your editor, kept and found again.
   newest saved first, with the note on beside them, as the pane finder
   shows a pane. Typing finds titles fuzzily first, then notes holding
   every word anywhere in them. Enter opens the note in your editor
-  again; Ctrl+a makes a new one titled as typed.
+  again; Alt+Enter makes a new one titled as typed.
 - **Taking one away.** `:note delete ID`.
 - **For programs and agents.** `note.list` (every word, anywhere),
   `note.read`, `note.save` (a new note without an id) and `note.delete`;
@@ -618,14 +620,15 @@ every other by how far it is from it, for a count in copy mode (`12k`).
 `numbers on` in the config numbers every pane from the start.
 
 Every finder looks and moves alike, as Telescope's do: the launcher
-(`d`), help (`?`), the node map (`/`), the menu's search, and every
+(`d`), help (`?`), the node map (`$mod+g`), the menu's search, and every
 component's chooser (find, the input history, notes). The results sit in
 one box and the prompt in another, titled by what is searched, with
 `shown / all` at its right. The tabs are under them, and the row on is
 previewed beside them when there is room. Ranked results run up from the
 prompt, the best by it, so Up goes to the next. A list in its own order
 (help's keys, the map's tree) runs down from a prompt on top. A click
-on a row picks it. What you pick in a finder ranks higher there next
+on a row picks it (ticks it, in a chooser that picks several), a click
+elsewhere in the finder does nothing, and one outside it is Esc. What you pick in a finder ranks higher there next
 time (frecency, kept with the session): first with nothing typed, and
 ahead of an equal match. The preview shows the pane itself for a pane
 (the launcher's open panes, the map's rows), and what a row is and runs
@@ -647,7 +650,14 @@ search) edits as readline's does, with a cursor:
 | `Ctrl+Up`, `Ctrl+Down`           | a finder's queries before (those beginning with what is typed), kept with the session |
 
 Up and Down move a finder's list, as `Ctrl+n`/`Ctrl+p` and
-`Ctrl+j`/`Ctrl+k` do. In the launcher, Left at the start of the query
+`Ctrl+j`/`Ctrl+k` do, PageUp and PageDown a page. In the explorer's
+list, as in settings, `j`/`k`, `gg`/`G`, `Ctrl+d`/`Ctrl+u` (half a page)
+and `Ctrl+f`/`Ctrl+b` move. Backspace on an empty line gives it up: the
+command line, a pane's command box, the explorer's filter, copy mode's
+search. Ctrl+c is Esc in every overlay (a finder, the menu, settings, the
+command line, a pane's command box) and in copy mode's search. In the
+menu Backspace goes back a level, as in the leader's panel; `q` closes
+settings, as it does the explorer and copy mode. In the launcher, Left at the start of the query
 and Right at its end turn the tab, as Tab does.
 
 ### A pane's own keys and commands
@@ -738,14 +748,17 @@ the config's `text` under them, none by default), and
 holds every key and click, `$mod`'s too, until it is done; then the line
 runs where the focused pane runs (`:!`'s way). `$mod+Ctrl+u` stops it
 early, its line not run (`unlock none` in the config takes that away);
-so does `imux cmd timer cancel` from outside. Its defaults are the config's:
+so does `imux cmd timer cancel` from outside. Its defaults are the
+config's `timer` block; the default config's runs nothing at the end
+(`exec none`) and has no colour of its own. A block of your own, for
+example:
 
 ```
 timer {
-    duration -25m           # what :timer alone runs
-    exec "notify-send 'time is up'"
+    duration -25m           # what :timer alone runs (the default)
+    exec "notify-send 'time is up'"   # none (the default): nothing run
     unlock $mod+Ctrl+u       # the one key that stops it early (the default); none: no key
-    colour #e0a030          # its digits
+    colour #e0a030          # its digits; the theme's when left out
     text "deep work"        # under them; "" (the default) for none
 }
 ```

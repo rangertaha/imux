@@ -128,6 +128,10 @@ impl Tree {
     /// Child `n` (from 1) of container `node`, focused as a unit: false
     /// when it has no such child.
     pub fn focus_child_of(&mut self, node: NodeId, n: u16) -> Option<Note> {
+        // Refused while a pane is fullscreen, as every focus key is.
+        if self.workspace(self.current)?.fullscreen.is_some() {
+            return Some(Note::FullscreenHasFocus);
+        }
         let child = *self
             .container(node)?
             .children
@@ -140,6 +144,9 @@ impl Tree {
     /// a unit.
     pub fn focus_sibling(&mut self, which: crate::command::Sibling) -> Option<Note> {
         use crate::command::Sibling;
+        if self.workspace(self.current)?.fullscreen.is_some() {
+            return Some(Note::FullscreenHasFocus);
+        }
         let node = self.scope_node()?;
         let parent = self.parent(node)?;
         let children = self.container(parent)?.children.clone();

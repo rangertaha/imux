@@ -326,6 +326,8 @@ pub struct List<A: ctm::App = ctm::NoApp> {
     model: ListModel,
     theme: Theme,
     actions: std::rc::Rc<ctm::actions::Actions<Self, A>>,
+    /// The rows last drawn: what half a page and a page move.
+    page: usize,
 }
 
 impl<A: ctm::App> List<A> {
@@ -336,6 +338,7 @@ impl<A: ctm::App> List<A> {
             model,
             theme,
             actions: std::rc::Rc::new(Self::actions()),
+            page: 1,
         }
     }
 
@@ -354,16 +357,11 @@ impl<A: ctm::App> List<A> {
         use ctm::Bind;
         ctm::actions::Actions::new("list")
             .mode(ctm::ModeMap::new("normal", "NORMAL").counts())
-            .bind(Bind::motion("j", "row-down", "the row below"), Self::rows)
-            .bind(Bind::motion("k", "row-up", "the row above"), Self::rows)
-            .bind(Bind::motion("g", "first", "the first row"), Self::rows)
-            .bind(Bind::motion("G", "last", "the last row"), Self::rows)
-            .bind(
-                Bind::motion("h", "column-left", "the column left"),
-                Self::columns,
-            )
-            .bind(
-                Bind::motion("l", "column-right", "the column right"),
+            .bind_all(ctm::keymap::row_navigation(), Self::rows)
+            .bind_all(
+                ctm::keymap::navigation()
+                    .into_iter()
+                    .filter(|bind| bind.action.starts_with("column-")),
                 Self::columns,
             )
             .bind(
@@ -373,12 +371,11 @@ impl<A: ctm::App> List<A> {
     }
 
     fn rows(&mut self, act: &ctm::Act, _pane: &mut ctm::PaneCtx<'_>) -> ctm::Outcome<A> {
-        let times = isize::try_from(act.count.unwrap_or(1)).unwrap_or(1);
-        match act.action.as_str() {
-            "row-down" => self.model.step(times),
-            "row-up" => self.model.step(-times),
-            "first" => self.model.to_end(true),
-            _ => self.model.to_end(false),
+        match ctm::keymap::Move::of(&act.action, act.count, self.page) {
+            Some(ctm::keymap::Move::By(by)) => self.model.step(by),
+            Some(ctm::keymap::Move::First) => self.model.to_end(true),
+            Some(ctm::keymap::Move::Last) => self.model.to_end(false),
+            None => return ctm::Outcome::Ignored,
         }
         ctm::Outcome::Handled
     }
@@ -396,6 +393,8 @@ impl<A: ctm::App> List<A> {
 
 impl<A: ctm::App> ctm::widget::Widget<A> for List<A> {
     fn render(&mut self, area: Rect, buf: &mut Buffer, view: &ctm::PaneView<'_>) {
+        // The header aside.
+        self.page = usize::from(area.height.saturating_sub(1));
         self.model
             .keep_in_sight(usize::from(area.height.saturating_sub(1)));
         ListView::new(&self.model, &self.theme)

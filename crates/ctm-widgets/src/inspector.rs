@@ -374,6 +374,8 @@ pub struct InspectorWidget<A: ctm::App = ctm::NoApp> {
     inspector: Inspector,
     theme: Theme,
     actions: std::rc::Rc<ctm::actions::Actions<Self, A>>,
+    /// The rows last drawn: what half a page and a page move.
+    page: usize,
 }
 
 impl<A: ctm::App> InspectorWidget<A> {
@@ -384,6 +386,7 @@ impl<A: ctm::App> InspectorWidget<A> {
             inspector,
             theme,
             actions: std::rc::Rc::new(Self::actions()),
+            page: 1,
         }
     }
 
@@ -391,13 +394,11 @@ impl<A: ctm::App> InspectorWidget<A> {
         use ctm::Bind;
         ctm::actions::Actions::new("inspector")
             .mode(ctm::ModeMap::new("normal", "NORMAL").counts())
+            .bind_all(ctm::keymap::row_navigation(), Self::moved)
             .bind_all(
                 [
-                    Bind::motion("j", "down", "the line below"),
-                    Bind::motion("k", "up", "the line above"),
-                    Bind::motion("gg", "first", "the first line"),
-                    Bind::motion("G", "last", "the last line"),
                     Bind::act("l", "open", "open it"),
+                    Bind::act("Enter", "open", "open it"),
                     Bind::act("h", "close", "close it, or up to its parent"),
                     Bind::act("zR", "open-all", "open everything"),
                     Bind::act("zM", "close-all", "close everything"),
@@ -414,13 +415,16 @@ impl<A: ctm::App> InspectorWidget<A> {
     }
 
     fn moved(&mut self, act: &ctm::Act, _pane: &mut ctm::PaneCtx<'_>) -> ctm::Outcome<A> {
-        let by = isize::try_from(act.count.unwrap_or(1)).unwrap_or(1);
         let inspector = &mut self.inspector;
+        if let Some(moved) = ctm::keymap::Move::of(&act.action, act.count, self.page) {
+            match moved {
+                ctm::keymap::Move::By(by) => inspector.step(by),
+                ctm::keymap::Move::First => inspector.to_end(true),
+                ctm::keymap::Move::Last => inspector.to_end(false),
+            }
+            return ctm::Outcome::Handled;
+        }
         match act.action.as_str() {
-            "down" => inspector.step(by),
-            "up" => inspector.step(-by),
-            "first" => inspector.to_end(true),
-            "last" => inspector.to_end(false),
             "open" => {
                 inspector.open();
             }
@@ -444,6 +448,7 @@ impl<A: ctm::App> InspectorWidget<A> {
 
 impl<A: ctm::App> ctm::widget::Widget<A> for InspectorWidget<A> {
     fn render(&mut self, area: Rect, buf: &mut Buffer, view: &ctm::PaneView<'_>) {
+        self.page = usize::from(area.height);
         InspectorView::new(&self.inspector, &self.theme)
             .focused(view.focused)
             .render(area, buf);

@@ -359,7 +359,7 @@ impl Widget for LogView<'_> {
             }
             // The filter's first match, marked.
             if !log.filter.is_empty()
-                && let Some(found) = line.text.to_lowercase().find(&log.filter)
+                && let Some(found) = find_ignoring_case(&line.text, &log.filter)
             {
                 let before = unicode_width::UnicodeWidthStr::width(&line.text[..found]);
                 let x = 6 + before;
@@ -387,6 +387,8 @@ pub struct LogWidget<A: ctm::App = ctm::NoApp> {
     theme: Theme,
     typing: Option<String>,
     actions: std::rc::Rc<ctm::actions::Actions<Self, A>>,
+    /// The rows last drawn: what half a page and a page move.
+    page: usize,
 }
 
 impl<A: ctm::App> LogWidget<A> {
@@ -398,6 +400,7 @@ impl<A: ctm::App> LogWidget<A> {
             theme,
             typing: None,
             actions: std::rc::Rc::new(Self::actions()),
+            page: 1,
         }
     }
 
@@ -416,14 +419,10 @@ impl<A: ctm::App> LogWidget<A> {
         use ctm::Bind;
         ctm::actions::Actions::new("log")
             .mode(ctm::ModeMap::new("normal", "NORMAL").counts())
-            .bind_all(
-                [
-                    Bind::motion("j", "down", "the line below"),
-                    Bind::motion("k", "up", "the line above (stops following)"),
-                    Bind::motion("gg", "first", "the first line"),
-                    Bind::motion("G", "last", "the last line, following"),
-                    Bind::act("f", "follow", "follow the end, or not"),
-                ],
+            // Up stops following; the last line follows the end.
+            .bind_all(ctm::keymap::row_navigation(), Self::moved)
+            .bind(
+                Bind::act("f", "follow", "follow the end, or not"),
                 Self::moved,
             )
             .bind_all(
@@ -450,18 +449,17 @@ impl<A: ctm::App> LogWidget<A> {
     }
 
     fn moved(&mut self, act: &ctm::Act, pane: &mut ctm::PaneCtx<'_>) -> ctm::Outcome<A> {
-        let by = isize::try_from(act.count.unwrap_or(1)).unwrap_or(1);
-        match act.action.as_str() {
-            "down" => self.log.step(by),
-            "up" => self.log.step(-by),
-            "first" => self.log.to_end(false),
-            "last" => self.log.to_end(true),
-            _ => {
-                let follow = !self.log.following();
-                self.log.set_follow(follow);
-                pane.say(if follow { "following" } else { "held" });
+        if let Some(moved) = ctm::keymap::Move::of(&act.action, act.count, self.page) {
+            match moved {
+                ctm::keymap::Move::By(by) => self.log.step(by),
+                ctm::keymap::Move::First => self.log.to_end(false),
+                ctm::keymap::Move::Last => self.log.to_end(true),
             }
+            return ctm::Outcome::Handled;
         }
+        let follow = !self.log.following();
+        self.log.set_follow(follow);
+        pane.say(if follow { "following" } else { "held" });
         ctm::Outcome::Handled
     }
 
@@ -516,6 +514,7 @@ impl<A: ctm::App> LogWidget<A> {
 
 impl<A: ctm::App> ctm::widget::Widget<A> for LogWidget<A> {
     fn render(&mut self, area: Rect, buf: &mut Buffer, view: &ctm::PaneView<'_>) {
+        self.page = usize::from(area.height);
         // A filter being typed: on the last line.
         let body = match &self.typing {
             Some(typed) if area.height > 1 => {
@@ -571,9 +570,39 @@ impl<A: ctm::App> ctm::widget::Widget<A> for LogWidget<A> {
     }
 }
 
+/// Where `lower` (lower case) first matches in `text` ignoring case: a
+/// place in `text` itself, on a character's boundary, since lowering can
+/// change a string's length (the Kelvin sign is three bytes, `k` one).
+/// The line is lowered once, each lowered byte knowing the character it
+/// came from: linear, as it runs for every line drawn.
+fn find_ignoring_case(text: &str, lower: &str) -> Option<usize> {
+    let lowered = text.to_lowercase();
+    if text.is_ascii() {
+        // Each character lowered in place: the same places in both.
+        return lowered.find(lower);
+    }
+    let mut from = Vec::with_capacity(lowered.len());
+    for (at, c) in text.char_indices() {
+        let wide: usize = c.to_lowercase().map(char::len_utf8).sum();
+        from.extend(std::iter::repeat_n(at, wide));
+    }
+    let found = lowered.find(lower)?;
+    from.get(found).copied()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_match_after_a_kelvin_sign_is_found_where_it_is() {
+        assert_eq!(
+            find_ignoring_case("\u{212A}\u{212A} error", "error"),
+            Some(7)
+        );
+        assert_eq!(find_ignoring_case("an ERROR here", "error"), Some(3));
+        assert_eq!(find_ignoring_case("none", "error"), None);
+    }
 
     #[test]
     fn levels_are_read_from_a_line_s_first_words() {

@@ -273,6 +273,8 @@ pub struct TasksWidget<A: ctm::App = ctm::NoApp> {
     cursor: usize,
     theme: Theme,
     actions: std::rc::Rc<ctm::actions::Actions<Self, A>>,
+    /// The rows last drawn: what half a page and a page move.
+    page: usize,
 }
 
 impl<A: ctm::App> TasksWidget<A> {
@@ -284,17 +286,17 @@ impl<A: ctm::App> TasksWidget<A> {
             cursor: 0,
             theme,
             actions: std::rc::Rc::new(Self::actions()),
+            page: 1,
         }
     }
 
     fn actions() -> ctm::actions::Actions<Self, A> {
         use ctm::Bind;
         ctm::actions::Actions::new("tasks")
-            .mode(ctm::ModeMap::new("normal", "NORMAL"))
+            .mode(ctm::ModeMap::new("normal", "NORMAL").counts())
+            .bind_all(ctm::keymap::row_navigation(), Self::acted)
             .bind_all(
                 [
-                    Bind::motion("j", "down", "the task below"),
-                    Bind::motion("k", "up", "the task above"),
                     Bind::act("x", "cancel", "cancel the task"),
                     Bind::act("c", "clear", "clear the finished tasks"),
                 ],
@@ -303,21 +305,27 @@ impl<A: ctm::App> TasksWidget<A> {
     }
 
     fn acted(&mut self, act: &ctm::Act, pane: &mut ctm::PaneCtx<'_>) -> ctm::Outcome<A> {
-        let list = self.tasks.list();
-        match act.action.as_str() {
-            "down" => self.cursor = (self.cursor + 1).min(list.len().saturating_sub(1)),
-            "up" => self.cursor = self.cursor.saturating_sub(1),
-            "cancel" => match list.get(self.cursor) {
+        let tasks = self.tasks.list();
+        let end = tasks.len().saturating_sub(1);
+        if let Some(moved) = ctm::keymap::Move::of(&act.action, act.count, self.page) {
+            self.cursor = match moved {
+                ctm::keymap::Move::By(by) => self.cursor.saturating_add_signed(by).min(end),
+                ctm::keymap::Move::First => 0,
+                ctm::keymap::Move::Last => end,
+            };
+            return ctm::Outcome::Handled;
+        }
+        if act.action == "cancel" {
+            match tasks.get(self.cursor) {
                 Some(task) if task.state == State::Running => {
                     self.tasks.cancel(task.id);
                     pane.say(format!("cancelling {}", task.progress.label()));
                 }
                 _ => pane.say("no task running here"),
-            },
-            _ => {
-                self.tasks.clear_finished();
-                self.cursor = 0;
             }
+        } else {
+            self.tasks.clear_finished();
+            self.cursor = 0;
         }
         ctm::Outcome::Handled
     }
@@ -325,6 +333,7 @@ impl<A: ctm::App> TasksWidget<A> {
 
 impl<A: ctm::App> ctm::widget::Widget<A> for TasksWidget<A> {
     fn render(&mut self, area: Rect, buf: &mut Buffer, view: &ctm::PaneView<'_>) {
+        self.page = usize::from(area.height);
         let list = self.tasks.list();
         self.cursor = self.cursor.min(list.len().saturating_sub(1));
         TasksView::new(&list, self.cursor, &self.theme, Instant::now())

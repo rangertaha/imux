@@ -30,6 +30,10 @@ impl TimerLock {
 }
 
 impl<A: App> Overlay<A> for TimerLock {
+    fn wheel(&mut self, _down: bool, _manager: &mut Manager<A>) -> Flow {
+        Flow::Stay
+    }
+
     /// Every key is held: the manager stops it on the config's unlock
     /// key before any reaches here.
     fn key(&mut self, _chord: Chord, _manager: &mut Manager<A>) -> Flow {

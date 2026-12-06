@@ -114,6 +114,13 @@ impl Pace {
     /// Waits for the pane to be drawn again (or a wake).
     pub async fn park(&self) {
         self.parked.store(true, Ordering::SeqCst);
+        // Drawn between the feed's last look and now: `seen` found it not
+        // parked and woke no one, so not waited on. Drawn after this, it
+        // wakes the wait (a wake with no one waiting yet is kept).
+        if self.seen.load(Ordering::SeqCst) != Seen::Unseen.value() {
+            self.parked.store(false, Ordering::SeqCst);
+            return;
+        }
         self.wake.notified().await;
         self.parked.store(false, Ordering::SeqCst);
     }

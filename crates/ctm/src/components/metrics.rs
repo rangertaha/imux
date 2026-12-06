@@ -20,6 +20,8 @@ use crate::theme::Theme;
 pub struct Metrics {
     top: usize,
     theme: Theme,
+    /// How many rows it last drew: a page.
+    page: usize,
 }
 
 impl Metrics {
@@ -30,7 +32,11 @@ impl Metrics {
             .and_then(|saved| saved.get("top")?.as_u64())
             .and_then(|top| usize::try_from(top).ok())
             .unwrap_or(0);
-        Self { top, theme }
+        Self {
+            top,
+            theme,
+            page: 1,
+        }
     }
 }
 
@@ -72,6 +78,7 @@ impl<A: App> Component<A> for Metrics {
             }
         }
         self.top = self.top.min(lines.len().saturating_sub(1));
+        self.page = usize::from(area.height).max(1);
         let total = usize::from(area.width);
         for (at, line) in lines
             .iter()
@@ -100,6 +107,11 @@ impl<A: App> Component<A> for Metrics {
                 Bind::motion("k", "up", "scroll up"),
                 Bind::motion("Up", "up", "scroll up"),
                 Bind::motion("gg", "top", "back to the top"),
+                Bind::motion("G", "bottom", "to the end"),
+                Bind::motion("Ctrl+d", "half-down", "half a page down"),
+                Bind::motion("Ctrl+u", "half-up", "half a page up"),
+                Bind::motion("PageDown", "page-down", "a page down"),
+                Bind::motion("PageUp", "page-up", "a page up"),
             ])],
         }
     }
@@ -109,8 +121,24 @@ impl<A: App> Component<A> for Metrics {
             "down" => self.top = self.top.saturating_add(act.times()),
             "up" => self.top = self.top.saturating_sub(act.times()),
             "top" => self.top = 0,
+            // Kept to what there is when drawn.
+            "bottom" => self.top = usize::MAX,
+            "half-down" => self.top = self.top.saturating_add((self.page / 2).max(1)),
+            "half-up" => self.top = self.top.saturating_sub((self.page / 2).max(1)),
+            "page-down" => self.top = self.top.saturating_add(self.page),
+            "page-up" => self.top = self.top.saturating_sub(self.page),
             _ => return Outcome::Ignored,
         }
+        Outcome::Handled
+    }
+
+    /// The wheel scrolls it as `j` and `k` do.
+    fn scroll(&mut self, down: bool, lines: usize, _pane: &mut PaneCtx<'_>) -> Outcome<A> {
+        self.top = if down {
+            self.top.saturating_add(lines)
+        } else {
+            self.top.saturating_sub(lines)
+        };
         Outcome::Handled
     }
 

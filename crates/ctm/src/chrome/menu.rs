@@ -89,8 +89,9 @@ impl Item {
 const PANE: [(&str, &str); 8] = [
     // Its name, typed on the command line (`label NAME`).
     ("Rename", "cmdline label"),
-    ("Split right", "split h"),
-    ("Split down", "split v"),
+    // Where the next pane opens, as $mod+h and $mod+v: none opened.
+    ("Next opens right", "split h"),
+    ("Next opens below", "split v"),
     ("Lock", "lock"),
     ("Float", "floating toggle"),
     ("Fullscreen", "fullscreen toggle"),
@@ -375,10 +376,10 @@ impl Menu {
 
     /// A key while searching it.
     fn finding_key<A: App>(&mut self, chord: Chord, manager: &mut Manager<A>) -> Flow {
+        let page = self.listed_found.map_or(1, |listed| listed.page());
         let Some(finding) = self.finding.as_mut() else {
             return Flow::Stay;
         };
-        let count = finding.found.len().max(1);
         match chord.key {
             Key::Esc => self.finding = None,
             Key::Enter => {
@@ -387,14 +388,13 @@ impl Menu {
                     return self.run(item, manager);
                 }
             }
-            Key::Tab if chord.shift => finding.on = (finding.on + count - 1) % count,
-            // The rows run up from the prompt: Up is the next.
-            Key::Up | Key::Tab if !chord.ctrl => finding.on = (finding.on + 1) % count,
-            Key::Down if !chord.ctrl => finding.on = (finding.on + count - 1) % count,
-            Key::Char('n') if chord.ctrl => finding.on = (finding.on + 1) % count,
-            Key::Char('p') if chord.ctrl => finding.on = (finding.on + count - 1) % count,
+            // As every finder moves: the rows run up from the prompt.
             _ => {
-                if finding.query.key(chord, manager) {
+                if let Some(on) = telescope::nav(chord, Order::Up)
+                    .and_then(|nav| nav.moved(finding.on, finding.found.len(), page))
+                {
+                    finding.on = on;
+                } else if finding.query.key(chord, manager) {
                     self.find(manager);
                 }
             }
@@ -839,7 +839,8 @@ impl<A: App> Overlay<A> for Menu {
             return Flow::Stay;
         }
         match chord.key {
-            Key::Esc => {
+            // Backspace goes back a level, as in the leader's panel.
+            Key::Esc | Key::Backspace => {
                 return if bar {
                     Flow::Close
                 } else {
@@ -852,8 +853,9 @@ impl<A: App> Overlay<A> for Menu {
             Key::Left | Key::Char('h') => {
                 self.open.pop();
             }
-            Key::Down | Key::Char('j') => self.open[depth] = (on + 1) % count,
-            Key::Up | Key::Char('k') => self.open[depth] = (on + count - 1) % count,
+            // Down and Up stop at the ends, as every list's do.
+            Key::Down | Key::Char('j') => self.open[depth] = (on + 1).min(count - 1),
+            Key::Up | Key::Char('k') => self.open[depth] = on.saturating_sub(1),
             // A plain letter: `$mod`+x and Ctrl+x are not its letter.
             Key::Char(c) if !chord.ctrl && !chord.alt && !chord.modifier => {
                 let letters = Self::letters(self.level(depth));
@@ -871,17 +873,17 @@ impl<A: App> Overlay<A> for Menu {
     }
 
     fn click(&mut self, at: Position, manager: &mut Manager<A>) -> Flow {
-        if let Some(finding) = &self.finding {
-            let Some(item) = self
-                .listed_found
-                .and_then(|listed| listed.row_at(at))
-                .and_then(|row| finding.found.get(row))
-                .map(|(_, item)| item.clone())
-            else {
-                self.finding = None;
-                return Flow::Stay;
+        if self.finding.is_some() {
+            return match telescope::Click::of(self.listed_found, at) {
+                telescope::Click::Row(row) => {
+                    if let Some(finding) = self.finding.as_mut() {
+                        finding.on = row;
+                    }
+                    self.finding_key(Chord::plain(Key::Enter), manager)
+                }
+                telescope::Click::Inside => Flow::Stay,
+                telescope::Click::Outside => self.finding_key(Chord::plain(Key::Esc), manager),
             };
-            return self.run(item, manager);
         }
         let Some(path) = self
             .drawn

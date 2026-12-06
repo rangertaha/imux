@@ -83,14 +83,14 @@ impl<A: App> Manager<A> {
     }
 
     /// Pane `pane` of `state` made again: its component from what it
-    /// saved, its label kept.
+    /// saved, its label and settings kept.
     fn pane_of(&mut self, state: &State, pane: PaneId) -> Option<PaneId> {
         let saved = state.panes.get(&pane)?;
-        let made = self.add_pane_from(&saved.component, Some(&saved.state))?;
-        if let Some(found) = self.panes.get_mut(&made) {
-            found.label.clone_from(&saved.label);
-            found.bar = saved.bar;
-        }
+        let instance = self.make(&saved.component, Some(&saved.state))?;
+        let made = self.tree.new_pane();
+        self.panes
+            .insert(made, super::Pane::restored(saved, instance));
+        self.lint_pane(made);
         Some(made)
     }
 }

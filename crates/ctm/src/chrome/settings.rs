@@ -50,6 +50,9 @@ pub(crate) struct Settings {
     colours: Colours,
     /// The navigation's pending `g`.
     nav: super::NavKeys,
+    /// Where it was drawn, its rows' box (none on the colours' tab) and
+    /// the first row shown: what a click is on.
+    drawn: Option<(Rect, Option<Rect>, usize)>,
 }
 
 impl Settings {
@@ -70,6 +73,7 @@ impl Settings {
             tab: Tab::Node,
             colours: Colours::of(manager),
             nav: super::NavKeys::default(),
+            drawn: None,
         })
     }
 
@@ -186,7 +190,8 @@ impl<A: App> Overlay<A> for Settings {
             return Flow::Stay;
         }
         if self.tab == Tab::Colours {
-            if chord.key == Key::Esc && !typing {
+            // Esc or q close, as on the Node tab: nothing typed here.
+            if matches!(chord.key, Key::Esc | Key::Char('q')) && !typing {
                 return Flow::Close;
             }
             return match self.colours.key(chord, manager) {
@@ -197,7 +202,8 @@ impl<A: App> Overlay<A> for Settings {
         let settings = self.settings();
         let setting = settings.get(self.on).copied();
         match (chord.key, setting, self.target) {
-            (Key::Esc, _, _) => return Flow::Close,
+            // q closes as in the explorer and copy mode: nothing typed here.
+            (Key::Esc | Key::Char('q'), _, _) => return Flow::Close,
             (Key::Enter | Key::Space, Some(Setting::Layout), Target::Container(node)) => {
                 let now = manager
                     .tree()
@@ -247,14 +253,22 @@ impl<A: App> Overlay<A> for Settings {
             Target::Pane(pane) => manager.pane_name(pane),
         };
         let area = layout::centred(screen.tiling);
+        self.drawn = Some((area, None, 0));
         if self.tab == Tab::Colours {
-            let inner = list::frame("Settings · Node  [Colours] — Tab", area, theme, buf);
+            let inner = list::frame(
+                "Settings · Node  [Colours] — Tab · j/k · Enter edits · t theme · r reset · Ctrl+s keeps · Esc",
+                area,
+                theme,
+                buf,
+            );
             return self.colours.draw(inner, theme, buf);
         }
         let rows = self.rows(manager);
         let title = format!("Settings · [Node]  Colours · {of} — Tab · j/k · Enter · Esc");
         let inner = list::frame(&title, area, theme, buf);
         list::draw(&rows, Some(self.on), inner, theme, buf);
+        let top = (self.on + 1).saturating_sub(usize::from(inner.height));
+        self.drawn = Some((area, Some(inner), top));
         let input = self.editing.as_ref()?;
         let at = u16::try_from(self.on)
             .unwrap_or(0)
@@ -270,5 +284,23 @@ impl<A: App> Overlay<A> for Settings {
             theme,
             buf,
         ))
+    }
+
+    /// A click on a row puts the selection on it; one elsewhere in it is
+    /// nothing; one outside is Esc, as in every finder.
+    fn click(&mut self, at: Position, manager: &mut Manager<A>) -> Flow {
+        let Some((area, rows, top)) = self.drawn else {
+            return Flow::Close;
+        };
+        if !area.contains(at) {
+            return self.key(Chord::plain(Key::Esc), manager);
+        }
+        if let Some(rows) = rows.filter(|rows| rows.contains(at) && self.editing.is_none()) {
+            let row = top + usize::from(at.y - rows.y);
+            if row < self.settings().len() {
+                self.on = row;
+            }
+        }
+        Flow::Stay
     }
 }

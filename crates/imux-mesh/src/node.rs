@@ -2108,6 +2108,11 @@ pub async fn bridge(
                     .iter()
                     .any(|allowed| imux_kernel::matches(allowed, &topic))
             }) {
+                // Ended as a line, so the next link's first is not glued
+                // to a last one sent without its newline.
+                if !line.ends_with(b"\n") {
+                    line.push(b'\n');
+                }
                 to.write_all(&line).await.map_err(|err| err.to_string())?;
                 to.flush().await.map_err(|err| err.to_string())?;
             }

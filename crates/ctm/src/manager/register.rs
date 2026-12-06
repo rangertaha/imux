@@ -33,6 +33,9 @@ pub(crate) struct Copied {
     component: String,
     label: Option<String>,
     saved: serde_json::Value,
+    /// Its status bar and line numbers, as the pane it copies has them.
+    bar: Option<bool>,
+    numbers: Option<bool>,
 }
 
 impl<A: App> Manager<A> {
@@ -58,6 +61,8 @@ impl<A: App> Manager<A> {
                         component: pane.component.clone(),
                         label: pane.label.clone(),
                         saved: pane.instance.save(),
+                        bar: pane.bar,
+                        numbers: pane.numbers,
                     },
                 ))
             })
@@ -134,6 +139,10 @@ impl<A: App> Manager<A> {
                     let copied = panes.get(&pane)?;
                     let id = self.add_pane_from(&copied.component, Some(&copied.saved))?;
                     self.set_pane_label(id, copied.label.clone());
+                    if let Some(pane) = self.panes.get_mut(&id) {
+                        pane.bar = copied.bar;
+                        pane.numbers = copied.numbers;
+                    }
                     made.push(id);
                     Some(id)
                 });

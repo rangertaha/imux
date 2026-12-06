@@ -2,10 +2,11 @@
 //! in NORMAL types one of the pane's own commands on its last row, with
 //! completions above it.
 //!
-//! `Tab` takes the completion shown and moves on to the next; `Up` and
-//! `Down` step through what was run in panes of its kind; `Ctrl+r` puts
-//! in the value under the pane's cursor; `Enter` runs; `Esc`, or
-//! Backspace on nothing, closes. The app's commands are the global
+//! `Tab` takes the completion shown and moves on to the next, `Shift+Tab`
+//! the one before; `Up` and `Down` step through what was run in panes of
+//! its kind, as the command line's do; `Ctrl+r` puts in the value under
+//! the pane's cursor; `Enter` runs; `Esc`, `Ctrl+c`, or Backspace on
+//! nothing, closes. The app's commands are the global
 //! command line's (`Space :`).
 
 use ratatui::buffer::Buffer;
@@ -29,8 +30,8 @@ pub(crate) struct PaneBox {
     on: usize,
     /// What `Tab` completed from, so a second `Tab` cycles.
     from: Option<String>,
-    /// Where `Up` / `Down` are in the history, the newest 0.
-    back: Option<usize>,
+    /// Where `Up` / `Down` are in the history, as the command line's.
+    recall: ctm_core::line::Recall,
 }
 
 impl PaneBox {
@@ -44,7 +45,7 @@ impl PaneBox {
             text: Input::of(typed),
             on: 0,
             from: None,
-            back: None,
+            recall: ctm_core::line::Recall::default(),
         }
     }
 
@@ -57,47 +58,37 @@ impl PaneBox {
     }
 
     /// `Tab`: the completion shown, then the next.
-    fn take<A: App>(&mut self, manager: &Manager<A>) {
+    /// `Tab` (or `Shift+Tab`, `back`): the next completion (the one
+    /// before).
+    fn take<A: App>(&mut self, back: bool, manager: &Manager<A>) {
         let found = self.completions(manager);
         if found.is_empty() {
             return;
         }
-        if self.from.is_none() {
+        let count = found.len();
+        let at = if self.from.is_none() {
             self.from = Some(self.text.text().to_owned());
-            self.on = 0;
-        }
-        let at = self.on % found.len();
+            if back { count - 1 } else { 0 }
+        } else if back {
+            // `on` is the one after the one shown.
+            (self.on + 2 * count - 2) % count
+        } else {
+            self.on % count
+        };
         self.text = Input::of(&found[at]);
         self.on = at + 1;
-    }
-
-    /// `Up` (`older`) or `Down`: a line run before in panes of this kind.
-    fn recall<A: App>(&mut self, older: bool, manager: &Manager<A>) {
-        let past = manager.pane_history(self.pane);
-        if past.is_empty() {
-            return;
-        }
-        self.back = match (self.back, older) {
-            (None, true) => Some(0),
-            (None, false) => return,
-            (Some(at), true) => Some((at + 1).min(past.len() - 1)),
-            (Some(0), false) => None,
-            (Some(at), false) => Some(at - 1),
-        };
-        let line = self
-            .back
-            .and_then(|at| past.get(past.len() - 1 - at))
-            .cloned()
-            .unwrap_or_default();
-        self.text = Input::of(&line);
-        self.from = None;
     }
 }
 
 impl<A: App> Overlay<A> for PaneBox {
+    fn wheel(&mut self, _down: bool, _manager: &mut Manager<A>) -> Flow {
+        Flow::Stay
+    }
+
     fn key(&mut self, chord: Chord, manager: &mut Manager<A>) -> Flow {
         match chord.key {
             Key::Esc => return Flow::Close,
+            Key::Char('c') if chord.ctrl => return Flow::Close,
             _ if chord.erases() && self.text.text().is_empty() => return Flow::Close,
             Key::Enter => {
                 let line = self.text.text().trim().to_owned();
@@ -106,9 +97,13 @@ impl<A: App> Overlay<A> for PaneBox {
                 }
                 return Flow::Close;
             }
-            Key::Tab => self.take(manager),
-            Key::Up => self.recall(true, manager),
-            Key::Down => self.recall(false, manager),
+            Key::Tab => self.take(chord.shift, manager),
+            Key::Up | Key::Down if !chord.ctrl => {
+                let history = manager.pane_history(self.pane);
+                self.recall
+                    .step(&mut self.text, chord.key == Key::Up, &history);
+                self.from = None;
+            }
             Key::Char('r') if chord.ctrl => {
                 if let Some(value) = manager.pane_value(self.pane) {
                     let text = format!("{}{value}", self.text.text());
@@ -119,7 +114,7 @@ impl<A: App> Overlay<A> for PaneBox {
             _ => {
                 if self.text.key(chord) {
                     self.from = None;
-                    self.back = None;
+                    self.recall.reset();
                     self.on = 0;
                 }
             }

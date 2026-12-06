@@ -111,22 +111,10 @@ impl ModeOptions {
     }
 }
 
-/// `3s`, `500ms`, `2m`, or `3` (seconds).
+/// A length of time, as every config line and the kernel read one
+/// ([`crate::duration`]): `3s`, `500ms`, `2m`, `1.5h`, or `3` (seconds).
 fn duration(text: &str) -> Result<std::time::Duration, String> {
-    let bad = || format!("{text}: a time, as 3s, 500ms or 2m");
-    let (number, unit) = text
-        .find(|c: char| !c.is_ascii_digit())
-        .map_or((text, ""), |at| text.split_at(at));
-    let number: u64 = number.parse().map_err(|_| bad())?;
-    match unit {
-        "" | "s" => Ok(std::time::Duration::from_secs(number)),
-        "ms" => Ok(std::time::Duration::from_millis(number)),
-        "m" => number
-            .checked_mul(60)
-            .map(std::time::Duration::from_secs)
-            .ok_or_else(bad),
-        _ => Err(bad()),
-    }
+    crate::duration::parse(text)
 }
 
 /// A colour, as `#rrggbb`.
@@ -321,7 +309,7 @@ pub struct Config {
     /// Where the bar is.
     pub bar: BarPosition,
     /// The person's own keys for components' actions, in order (`map
-    /// table.normal gh column-first`).
+    /// list.normal J row-down`).
     pub maps: Vec<Map>,
     /// How long, in milliseconds, keys pending in a pane wait before
     /// their which-key panel shows (`timeoutlen 400`, as neovim's).
@@ -583,7 +571,7 @@ impl TimerConfig {
             }
             ["exec", "none"] => self.exec = None,
             ["exec", line @ ..] if !line.is_empty() => {
-                self.exec = Some(line.join(" ").trim_matches('"').to_owned());
+                self.exec = Some(crate::command::unquoted(line.join(" ").trim()).to_owned());
             }
             ["unlock", "none"] => self.unlock = None,
             ["unlock", chord] => {
@@ -591,7 +579,7 @@ impl TimerConfig {
             }
             ["colour" | "color", colour] => self.colour = Some(colour_of(colour)?),
             ["text" | "label", text @ ..] => {
-                text.join(" ").trim_matches('"').clone_into(&mut self.text);
+                crate::command::unquoted(text.join(" ").trim()).clone_into(&mut self.text);
             }
             _ => {
                 return Err(
@@ -703,7 +691,7 @@ impl Config {
                 why,
             };
             let line = substitute(line, &vars);
-            let words: Vec<&str> = line.split_whitespace().collect();
+            let words = crate::command::words(&line);
             let was_top = matches!(block, Block::Top);
             block = next.line(block, &words, &mut vars).map_err(fail)?;
             if was_top && !matches!(block, Block::Top) {
@@ -845,19 +833,22 @@ impl Config {
                 self.numbers = *on == "on";
                 Ok(Block::Top)
             }
+            // A bare number is milliseconds, as neovim's; a unit as any
+            // time is written.
             (Block::Top, ["timeoutlen", ms]) => {
-                self.timeoutlen = ms
-                    .parse()
-                    .map_err(|_| format!("timeoutlen is milliseconds, not {ms:?}"))?;
+                self.timeoutlen = match ms.parse::<u64>() {
+                    Ok(ms) => ms,
+                    Err(_) => u64::try_from(duration(ms)?.as_millis()).unwrap_or(u64::MAX),
+                };
                 Ok(Block::Top)
             }
             (Block::Top, ["map", target, keys, action]) => {
                 self.map(target, keys, action)?;
                 Ok(Block::Top)
             }
-            (Block::Top, ["map", ..]) => Err(
-                "map takes a mode, keys and an action: map table.normal gh column-first".to_owned(),
-            ),
+            (Block::Top, ["map", ..]) => {
+                Err("map takes a mode, keys and an action: map list.normal J row-down".to_owned())
+            }
             (Block::Top, ["leader", rest @ ..]) => {
                 self.lead(rest)?;
                 Ok(Block::Top)
@@ -888,7 +879,7 @@ impl Config {
         let (component, mode) = target
             .split_once('.')
             .filter(|(component, mode)| !component.is_empty() && !mode.is_empty())
-            .ok_or("map names a component's mode: map table.normal gh column-first")?;
+            .ok_or("map names a component's mode: map list.normal J row-down")?;
         let keys = crate::keymap::keys_of(keys).map_err(|err| err.to_string())?;
         self.maps.push(Map {
             component: component.to_owned(),
@@ -927,6 +918,9 @@ impl Config {
         match (at, command == Command::Nop) {
             (Some(at), true) => drop(keys.remove(at)),
             (Some(at), false) => keys[at].1 = command,
+            // An Alt key's `nop` is kept until `$mod` is known: as `$mod`
+            // it takes away the `$mod` key bound before it.
+            (None, true) if chord.alt => keys.push((chord, command)),
             (None, true) => {}
             (None, false) => keys.push((chord, command)),
         }
@@ -959,6 +953,8 @@ impl Config {
         match (at, command == Command::Nop) {
             (Some(at), true) => drop(bound.remove(at)),
             (Some(at), false) => bound[at].1 = command,
+            // Kept until `$mod` is known, as a single Alt key's `nop` is.
+            (None, true) if keys.iter().any(|chord| chord.alt) => bound.push((keys, command)),
             (None, true) => {}
             (None, false) => bound.push((keys, command)),
         }
@@ -1069,7 +1065,33 @@ impl Config {
     /// as written it would never fire.
     fn mod_for_alt(&mut self) {
         if self.modkey != ModKey::Alt {
+            // An Alt key's `nop` kept for this: nothing to take away.
+            for keys in self.modes.values_mut() {
+                keys.retain(|(_, command)| *command != Command::Nop);
+            }
+            for bound in self.sequences.values_mut() {
+                bound.retain(|(_, command)| *command != Command::Nop);
+            }
             return;
+        }
+        // A sequence's Alt keys too (`bindsym Mod1+g g focus left`), the
+        // later line winning and a `nop` taking away, as for one key.
+        for bound in self.sequences.values_mut() {
+            for (chords, _) in bound.iter_mut() {
+                for chord in chords.iter_mut().filter(|chord| chord.alt) {
+                    chord.alt = false;
+                    chord.modifier = true;
+                }
+            }
+            let mut seen: Vec<Vec<Chord>> = Vec::new();
+            for at in (0..bound.len()).rev() {
+                if seen.contains(&bound[at].0) {
+                    bound.remove(at);
+                } else {
+                    seen.push(bound[at].0.clone());
+                }
+            }
+            bound.retain(|(_, command)| *command != Command::Nop);
         }
         for keys in self.modes.values_mut() {
             for (chord, _) in keys.iter_mut() {
@@ -1089,6 +1111,8 @@ impl Config {
                     seen.push(keys[at].0);
                 }
             }
+            // `Mod1+z nop` took `$mod+z` away above; it binds nothing.
+            keys.retain(|(_, command)| *command != Command::Nop);
         }
     }
 
@@ -1184,6 +1208,31 @@ mod tests {
 
     fn chord(text: &str) -> Chord {
         text.parse().unwrap_or(Chord::plain(Key::Esc))
+    }
+
+    #[test]
+    fn an_i3_mod1_key_is_mod_in_sequences_and_its_nop_unbinds() {
+        let mut config = Config::default();
+        assert!(config.extend("bindsym $mod+z kill").is_ok());
+        assert!(
+            config
+                .mode_binding(DEFAULT_MODE, &chord("$mod+z"))
+                .is_some()
+        );
+        let read = config.extend("bindsym Mod1+g g focus left\nbindsym Mod1+z nop");
+        assert!(read.is_ok(), "{read:?}");
+        let (_, run) = config.sequence(DEFAULT_MODE, &[chord("$mod+g"), chord("g")]);
+        assert!(run.is_some(), "the sequence fires as $mod+g g");
+        // The later line wins; a nop takes it away.
+        let read = config.extend("bindsym $mod+h h focus right\nbindsym Mod1+h h focus left");
+        assert!(read.is_ok(), "{read:?}");
+        let (_, run) = config.sequence(DEFAULT_MODE, &[chord("$mod+h"), chord("h")]);
+        assert_eq!(run.map(ToString::to_string).as_deref(), Some("focus left"));
+        assert!(config.extend("bindsym Mod1+h h nop").is_ok());
+        let (_, run) = config.sequence(DEFAULT_MODE, &[chord("$mod+h"), chord("h")]);
+        assert_eq!(run, None);
+        assert_eq!(config.mode_binding(DEFAULT_MODE, &chord("$mod+z")), None);
+        assert_eq!(config.mode_binding(DEFAULT_MODE, &chord("Alt+z")), None);
     }
 
     #[test]
@@ -1298,7 +1347,7 @@ mod tests {
             "the pane's"
         );
         assert!(
-            matches!(config.leader.get(&Key::Char('f')), Some(Leader::Group(Some(name), keys)) if name == "find" && keys.len() == 5)
+            matches!(config.leader.get(&Key::Char('f')), Some(Leader::Group(Some(name), keys)) if name == "find" && keys.len() == 6)
         );
         assert_eq!(
             config.leader.get(&Key::Char('s')),

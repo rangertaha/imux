@@ -314,6 +314,8 @@ pub struct TreeWidget<S, A: ctm::App = ctm::NoApp> {
     tree: Tree<S>,
     theme: Theme,
     actions: std::rc::Rc<ctm::actions::Actions<Self, A>>,
+    /// The rows last drawn: what half a page and a page move.
+    page: usize,
 }
 
 impl<S: TreeSource + 'static, A: ctm::App> TreeWidget<S, A> {
@@ -324,6 +326,7 @@ impl<S: TreeSource + 'static, A: ctm::App> TreeWidget<S, A> {
             tree: Tree::new(source),
             theme,
             actions: std::rc::Rc::new(Self::actions()),
+            page: 1,
         }
     }
 
@@ -336,15 +339,7 @@ impl<S: TreeSource + 'static, A: ctm::App> TreeWidget<S, A> {
         use ctm::Bind;
         ctm::actions::Actions::new("tree")
             .mode(ctm::ModeMap::new("normal", "NORMAL").counts())
-            .bind_all(
-                [
-                    Bind::motion("j", "down", "the line below"),
-                    Bind::motion("k", "up", "the line above"),
-                    Bind::motion("gg", "first", "the first line"),
-                    Bind::motion("G", "last", "the last line"),
-                ],
-                Self::moved,
-            )
+            .bind_all(ctm::keymap::row_navigation(), Self::moved)
             .bind_all(
                 [
                     Bind::act("l", "open", "open it, or into it"),
@@ -358,12 +353,11 @@ impl<S: TreeSource + 'static, A: ctm::App> TreeWidget<S, A> {
     }
 
     fn moved(&mut self, act: &ctm::Act, _pane: &mut ctm::PaneCtx<'_>) -> ctm::Outcome<A> {
-        let by = isize::try_from(act.count.unwrap_or(1)).unwrap_or(1);
-        match act.action.as_str() {
-            "down" => self.tree.step(by),
-            "up" => self.tree.step(-by),
-            "first" => self.tree.to_end(true),
-            _ => self.tree.to_end(false),
+        match ctm::keymap::Move::of(&act.action, act.count, self.page) {
+            Some(ctm::keymap::Move::By(by)) => self.tree.step(by),
+            Some(ctm::keymap::Move::First) => self.tree.to_end(true),
+            Some(ctm::keymap::Move::Last) => self.tree.to_end(false),
+            None => return ctm::Outcome::Ignored,
         }
         ctm::Outcome::Handled
     }
@@ -388,6 +382,7 @@ impl<S: TreeSource + 'static, A: ctm::App> TreeWidget<S, A> {
 
 impl<S: TreeSource + 'static, A: ctm::App> ctm::widget::Widget<A> for TreeWidget<S, A> {
     fn render(&mut self, area: Rect, buf: &mut Buffer, view: &ctm::PaneView<'_>) {
+        self.page = usize::from(area.height);
         let lines = self.tree.shown();
         TreeView::new(&lines, self.tree.cursor(), &self.theme)
             .focused(view.focused)

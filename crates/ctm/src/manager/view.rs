@@ -39,6 +39,16 @@ pub struct View<A: App = crate::NoApp> {
     pub(super) panel_since: Option<std::time::Instant>,
     pub(super) tiling: Option<ratatui::layout::Rect>,
     pub(super) hints: HashMap<PaneId, (HintsKey, Vec<(String, String)>)>,
+    // The mode's own state, the view's as the mode is: another client's
+    // keys must not end this one's INPUT or finish its sequence.
+    pub(super) mode_pane: Option<PaneId>,
+    pub(super) visual_from: Option<String>,
+    pub(super) mode_since: std::time::Instant,
+    pub(super) input_ended: Option<std::time::Instant>,
+    pub(super) sequence: Option<(Vec<crate::keys::Chord>, std::time::Instant)>,
+    pub(super) path: Option<(std::time::Instant, crate::tree::NodeId)>,
+    pub(super) walk: Option<(bool, Vec<PaneId>, std::time::Instant)>,
+    pub(super) float_grab: Option<(PaneId, ratatui::layout::Position, crate::tree::Float)>,
 }
 
 impl<A: App> View<A> {
@@ -100,6 +110,14 @@ impl<A: App> Manager<A> {
             panel_since: None,
             tiling: None,
             hints: HashMap::new(),
+            mode_pane: None,
+            visual_from: None,
+            mode_since: std::time::Instant::now(),
+            input_ended: None,
+            sequence: None,
+            path: None,
+            walk: None,
+            float_grab: None,
         }
     }
 
@@ -127,6 +145,14 @@ impl<A: App> Manager<A> {
         std::mem::swap(&mut self.panel_since, &mut view.panel_since);
         std::mem::swap(&mut self.tiling, &mut view.tiling);
         std::mem::swap(&mut self.hints, &mut view.hints);
+        std::mem::swap(&mut self.mode_pane, &mut view.mode_pane);
+        std::mem::swap(&mut self.visual_from, &mut view.visual_from);
+        std::mem::swap(&mut self.mode_since, &mut view.mode_since);
+        std::mem::swap(&mut self.input_ended, &mut view.input_ended);
+        std::mem::swap(&mut self.sequence, &mut view.sequence);
+        std::mem::swap(&mut self.path, &mut view.path);
+        std::mem::swap(&mut self.walk, &mut view.walk);
+        std::mem::swap(&mut self.float_grab, &mut view.float_grab);
         // Panes closed in another view meanwhile: gone from this one.
         let gone: Vec<PaneId> = self
             .tree
@@ -134,6 +160,12 @@ impl<A: App> Manager<A> {
             .into_iter()
             .filter(|pane| !self.panes.contains_key(pane))
             .collect();
+        // Where its last draw put things holds while its panes do: a view
+        // swapped out and back with none gone (a timeout kept on the tick)
+        // still takes clicks.
+        if !gone.is_empty() {
+            self.hits = Hits::default();
+        }
         for pane in gone {
             self.tree.forget_pane(pane);
             self.kept.remove(&pane);
@@ -144,7 +176,6 @@ impl<A: App> Manager<A> {
             self.tree.number_past(last.get());
         }
         self.tree.give_ids_past(&view.tree);
-        self.hits = Hits::default();
     }
 
     /// Takes pane `id` out of this view only: its program goes on, and it

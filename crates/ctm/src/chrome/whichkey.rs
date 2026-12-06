@@ -230,6 +230,16 @@ impl WhichKey {
 }
 
 impl<A: App> Overlay<A> for WhichKey {
+    fn wheel(&mut self, _down: bool, _manager: &mut Manager<A>) -> Flow {
+        Flow::Stay
+    }
+
+    /// On a pane's tab keys go on to the pane; the leader's own tab keeps
+    /// them, Ctrl+c its Esc.
+    fn passes_keys_on(&self) -> bool {
+        !self.on_app()
+    }
+
     fn rises(&self) -> bool {
         true
     }
@@ -255,9 +265,12 @@ impl<A: App> Overlay<A> for WhichKey {
         // A pane's tab: the leader's own keys first (Space l, Space q);
         // any other key of the pane goes on to it, as if Space had not
         // been pressed.
+        // A leader key is a plain one: Ctrl+x and `$mod`+x are not `x`,
+        // as in the menu.
+        let modified = chord.ctrl || chord.alt || chord.modifier;
         if !self.on_app() && !matches!(chord.key, Key::Esc | Key::Backspace) {
-            let leader = manager.config().leader.contains_key(&chord.key);
-            if !leader && self.firsts.contains(&chord.key) {
+            let leader = !modified && manager.config().leader.contains_key(&chord.key);
+            if !leader && (modified || self.firsts.contains(&chord.key)) {
                 return Flow::Pass;
             }
             self.on = self.tabs.len();
@@ -276,6 +289,7 @@ impl<A: App> Overlay<A> for WhichKey {
         let text = self.chord_text(chord.key);
         match self
             .level(manager)
+            .filter(|_| !modified)
             .and_then(|keys| keys.get(&chord.key))
             .cloned()
         {

@@ -275,8 +275,8 @@ pub(crate) enum Control {
     },
     /// Renames the session.
     Rename(String),
-    /// Runs one of a terminal pane's commands in it (`pipe cat >> log`,
-    /// `monitor activity`, `clear`).
+    /// Runs one of a terminal pane's commands in it (`clear`, `scroll`,
+    /// `search`, `paste`, `send`).
     Pane {
         /// The pane.
         pane: Option<u32>,

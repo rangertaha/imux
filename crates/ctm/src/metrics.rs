@@ -115,7 +115,7 @@ impl Book {
             .collect()
     }
 
-    /// Everything it holds, as JSON: what `metrics dump` writes.
+    /// Everything it holds, as JSON.
     #[must_use]
     pub fn to_json(&self) -> serde_json::Value {
         let series: serde_json::Map<String, serde_json::Value> = self

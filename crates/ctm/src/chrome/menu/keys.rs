@@ -297,8 +297,11 @@ fn capitalised(text: &str) -> String {
 fn task(command: &Command) -> &'static str {
     match command {
         Command::Chain(commands) => commands.first().map_or("Tools", task),
+        // Every way the focus goes, as `Command::action` has them.
         Command::Focus(_)
         | Command::Tab(_)
+        | Command::Matches(_)
+        | Command::Rank { .. }
         | Command::Errors(crate::command::ErrorsArg::Next | crate::command::ErrorsArg::Previous) => {
             "Focus"
         }

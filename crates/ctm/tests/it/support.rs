@@ -278,8 +278,18 @@ impl Components for Registry {
             "table" => Some("Table".to_owned()),
             "chart" => Some("Chart".to_owned()),
             "list" => Some("List".to_owned()),
+            "desk" => Some("Desk".to_owned()),
             _ => None,
         }
+    }
+
+    // `desk`: one a session, typed into, as a host's chat is.
+    fn single(&self, name: &str) -> bool {
+        name == "desk"
+    }
+
+    fn typed_in(&self, name: &str) -> bool {
+        name == "desk"
     }
 
     fn create(

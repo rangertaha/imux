@@ -119,9 +119,17 @@ impl Tree {
             .workspace(self.current)
             .and_then(|ws| ws.fullscreen)
             .filter(|shown| *shown != pane);
+        // A float over the fullscreen pane (a popup) keeps the focus too.
+        let over = self
+            .workspace(self.current)
+            .and_then(|ws| ws.float_focus)
+            .filter(|_| shown.is_some());
         self.set_focus(pane);
         if let Some(shown) = shown {
             self.set_focus(shown);
+            if let Some(over) = over {
+                self.set_focus(over);
+            }
             if let Some(ws) = self.ws_mut(self.current) {
                 ws.fullscreen = Some(shown);
             }

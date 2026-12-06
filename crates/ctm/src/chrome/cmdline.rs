@@ -145,6 +145,10 @@ impl CmdLine {
 }
 
 impl<A: App> Overlay<A> for CmdLine {
+    fn wheel(&mut self, _down: bool, _manager: &mut Manager<A>) -> Flow {
+        Flow::Stay
+    }
+
     fn key(&mut self, chord: Chord, manager: &mut Manager<A>) -> Flow {
         let matches = self.matches(manager);
         let cancel = chord.key == Key::Esc
@@ -187,7 +191,8 @@ impl<A: App> Overlay<A> for CmdLine {
                 Some((item, _, _)) => item.flow(),
                 None if typed.is_empty() => Flow::Close,
                 None => {
-                    manager.say(format!("No command “{typed}”"));
+                    // Said as every other way of running one says it.
+                    manager.say(crate::command::CommandError(typed.to_owned()).to_string());
                     Flow::Close
                 }
             };

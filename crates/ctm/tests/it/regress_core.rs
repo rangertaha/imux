@@ -202,3 +202,35 @@ fn resize_node_by_a_nan_step_keeps_the_weight_in_bounds() {
     tree.resize_node(leaf, f32::NAN);
     assert_eq!(tree.check(), Ok(()));
 }
+
+#[test]
+fn closing_a_popup_over_a_fullscreen_float_gives_it_the_focus_back() {
+    // The popup took the floats' focus from the fullscreen float and
+    // closing it left the focus on a tiled pane hidden behind it.
+    let mut tree = opened(2);
+    tree.toggle_floating();
+    tree.fullscreen_toggle();
+    let shown = tree.focused();
+    let popup = tree.new_pane();
+    tree.add_float(popup, (10, 10, 50, 50));
+    assert_eq!(tree.focused(), Some(popup));
+    tree.kill();
+    assert_eq!(tree.focused(), shown, "{}", now(&tree));
+    assert_eq!(tree.check(), Ok(()));
+}
+
+#[test]
+fn a_pane_opened_behind_leaves_a_popup_over_fullscreen_the_focus() {
+    // A pane an agent opened behind the fullscreen pane took the focus
+    // from the popup over it: the popup vanished while still open.
+    let mut tree = opened(1);
+    tree.fullscreen_toggle();
+    let shown = tree.focused();
+    let popup = tree.new_pane();
+    tree.add_float(popup, (10, 10, 50, 50));
+    open(&mut tree);
+    assert_eq!(tree.focused(), Some(popup), "{}", now(&tree));
+    assert_eq!(tree.check(), Ok(()));
+    tree.kill();
+    assert_eq!(tree.focused(), shown, "{}", now(&tree));
+}

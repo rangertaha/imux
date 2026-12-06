@@ -141,11 +141,11 @@ enum Command {
     /// Lists the running sessions
     #[command(visible_alias = "ls")]
     List,
-    /// Ends a session and every program in it
+    /// Ends a session and every program in it, its layout kept for `new`
     Kill {
-        /// Its name
-        #[arg(short = 't', long = "target", default_value = paths::DEFAULT_SESSION)]
-        name: String,
+        /// The session [default: this one, else 0]
+        #[arg(short = 't', long = "target")]
+        name: Option<String>,
     },
     /// Serves the Model Context Protocol on stdin and stdout, for an AI
     /// agent to drive sessions
@@ -224,8 +224,8 @@ enum Command {
         #[arg(trailing_var_arg = true, value_name = "COMMAND")]
         command: Vec<String>,
     },
-    /// Runs one of a terminal pane's commands in it: `pipe cat >> log`,
-    /// `monitor activity`, `clear`, `scroll`
+    /// Runs one of a terminal pane's commands in it: `clear`, `scroll`,
+    /// `search`, `paste`, `send`
     Pane {
         #[command(flatten)]
         at: At,
@@ -241,7 +241,7 @@ enum Command {
         #[command(flatten)]
         at: At,
         /// Only write stdin to it, ending with stdin
-        #[arg(short, long)]
+        #[arg(long)]
         send: bool,
         /// The stream
         stream: String,
@@ -381,7 +381,7 @@ enum Command {
         text: Vec<String>,
     },
     /// Searches the input history: what you typed and pasted, the
-    /// commands your shell ran, your snippets; the newest first
+    /// commands your shell ran, your snippets; the newest last
     History {
         /// The session [default: this one, else 0]
         #[arg(short = 't', long = "target")]
@@ -467,6 +467,16 @@ struct At {
     pane: Option<u32>,
 }
 
+/// The socket of session `name`, running: why not when it is not.
+fn live(dir: &Path, name: &str) -> Result<PathBuf, String> {
+    let socket = paths::socket(dir, name);
+    if running(&socket) {
+        Ok(socket)
+    } else {
+        Err(format!("no session {name}: `imux ls` lists them"))
+    }
+}
+
 /// The session named, else the one this runs in, else 0.
 fn target(name: Option<String>) -> Result<String, String> {
     let name = name
@@ -477,8 +487,9 @@ fn target(name: Option<String>) -> Result<String, String> {
 
 /// A key as tmux names it (`C-c`, `M-x`, `Enter`, `BSpace`, `NPage`) or
 /// as imux does (`Ctrl+c`, `Return`): imux's name, if `word` is a key and
-/// not text. A single character is text.
-fn key_name(word: &str) -> Option<String> {
+/// not text. A single character is text. Every way keys come in (`imux
+/// send`, the API's `pane.keys`, MCP's `press_keys`) reads them so.
+pub(crate) fn key_name(word: &str) -> Option<String> {
     if word.chars().count() < 2 {
         return None;
     }
@@ -808,8 +819,15 @@ fn list(dir: &Path) {
     for name in paths::sessions(dir) {
         let socket = paths::socket(dir, &name);
         let Ok(info) = client::info(&socket) else {
-            // A socket no server answers on is left from one that died.
-            let _ = std::fs::remove_file(&socket);
+            if transport::answers(&socket) {
+                // Busy (starting, restoring a big layout) or an older
+                // build's: running all the same, its socket kept.
+                println!("{name}: running, not answering");
+                any = true;
+            } else {
+                // A socket no server answers on is left from one that died.
+                let _ = std::fs::remove_file(&socket);
+            }
             continue;
         };
         any = true;
@@ -1346,10 +1364,7 @@ fn run(cli: Cli) -> Result<(), String> {
             view,
         }) => {
             let name = session_name(&name)?;
-            let socket = paths::socket(&dir, name);
-            if !running(&socket) {
-                return Err(format!("no session {name}: `imux ls` lists them"));
-            }
+            let socket = live(&dir, name)?;
             attach(&socket, name, read_only, view.as_deref())
         }
         Some(
@@ -1399,8 +1414,9 @@ fn run(cli: Cli) -> Result<(), String> {
             Ok(())
         }
         Some(Command::Kill { name }) => {
-            let name = session_name(&name)?;
-            client::kill(&paths::socket(&dir, name)).map_err(|err| format!("session {name}: {err}"))
+            let name = target(name)?;
+            let socket = live(&dir, &name)?;
+            client::kill(&socket).map_err(|err| format!("session {name}: {err}"))
         }
         Some(Command::Server {
             name,
@@ -1424,7 +1440,11 @@ fn serve(
     let saved = paths::state_dir()
         .map_err(|err| eprintln!("imux: the saved layouts' folder: {err}"))
         .ok()
-        .map(|state| paths::saved(&state, &name));
+        .map(|state| paths::saved(&state, &name))
+        // Started with a command over a saved layout: that layout is left
+        // as it is, for `imux new -s NAME` to bring back later, this
+        // session neither saving over it nor forgetting it when it ends.
+        .filter(|path| fresh || command.is_empty() || !path.exists());
     let listener = server::bind(&socket).map_err(|err| format!("{}: {err}", socket.display()))?;
     server::run(
         server::Options {

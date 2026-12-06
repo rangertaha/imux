@@ -9,6 +9,8 @@ repository.workspace = true
 authors.workspace = true
 
 [dependencies]
+# One reading of a length of time (`duration`), shared with the config.
+ctm-core.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 # A terminal's state machine: a pane's output read as text (plain.rs).

@@ -298,6 +298,8 @@ pub struct MillerWidget<S, A: ctm::App = ctm::NoApp> {
     theme: Theme,
     opened: Option<Vec<String>>,
     actions: std::rc::Rc<ctm::actions::Actions<Self, A>>,
+    /// The rows last drawn: what half a page and a page move.
+    page: usize,
 }
 
 impl<S: TreeSource + 'static, A: ctm::App> MillerWidget<S, A> {
@@ -310,6 +312,7 @@ impl<S: TreeSource + 'static, A: ctm::App> MillerWidget<S, A> {
             theme,
             opened: None,
             actions: std::rc::Rc::new(Self::actions()),
+            page: 1,
         }
     }
 
@@ -327,12 +330,9 @@ impl<S: TreeSource + 'static, A: ctm::App> MillerWidget<S, A> {
         use ctm::Bind;
         ctm::actions::Actions::new("browser")
             .mode(ctm::ModeMap::new("normal", "NORMAL").counts())
+            .bind_all(ctm::keymap::row_navigation(), Self::moved)
             .bind_all(
                 [
-                    Bind::motion("j", "down", "the node below"),
-                    Bind::motion("k", "up", "the node above"),
-                    Bind::motion("gg", "first", "the first node"),
-                    Bind::motion("G", "last", "the last node"),
                     Bind::act("l", "enter", "into it; a leaf, opened"),
                     Bind::act("Enter", "enter", "into it; a leaf, opened"),
                     Bind::act("h", "out", "up a level"),
@@ -343,13 +343,16 @@ impl<S: TreeSource + 'static, A: ctm::App> MillerWidget<S, A> {
     }
 
     fn moved(&mut self, act: &ctm::Act, pane: &mut ctm::PaneCtx<'_>) -> ctm::Outcome<A> {
-        let by = isize::try_from(act.count.unwrap_or(1)).unwrap_or(1);
         let miller = &mut self.miller;
+        if let Some(moved) = ctm::keymap::Move::of(&act.action, act.count, self.page) {
+            match moved {
+                ctm::keymap::Move::By(by) => miller.step(by),
+                ctm::keymap::Move::First => miller.to_end(true),
+                ctm::keymap::Move::Last => miller.to_end(false),
+            }
+            return ctm::Outcome::Handled;
+        }
         match act.action.as_str() {
-            "down" => miller.step(by),
-            "up" => miller.step(-by),
-            "first" => miller.to_end(true),
-            "last" => miller.to_end(false),
             "enter" => {
                 if let Some(path) = miller.enter() {
                     pane.say(format!("opened {}", path.join("/")));
@@ -368,6 +371,7 @@ impl<S: TreeSource + 'static, A: ctm::App> MillerWidget<S, A> {
 
 impl<S: TreeSource + 'static, A: ctm::App> ctm::widget::Widget<A> for MillerWidget<S, A> {
     fn render(&mut self, area: Rect, buf: &mut Buffer, view: &ctm::PaneView<'_>) {
+        self.page = usize::from(area.height);
         MillerView::new(&mut self.miller, &*self.previewer, &self.theme)
             .focused(view.focused)
             .render(area, buf);

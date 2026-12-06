@@ -200,14 +200,17 @@ pastes the last copy; `q` or Esc go back up to VISUAL. The wheel, `$mod+y` or
 `$mod+/` take a terminal there from any mode, and back where it was
 from when it leaves.
 
-RESIZE: `j k l ;`, the arrows and `=`; Esc or Enter back to COMMAND.
+RESIZE: `j k l ;`, the arrows and `=`; Esc, Enter, `r` or `i` back to
+COMMAND.
 
 ### The leader: Space in COMMAND
 
 Groups by mnemonic, as LazyVim's, each named in the panel that rises:
-`f` find (files, output, commands), `l` layout, `m` modes, `w`
-workspaces, `p` panes (status, bring, hide), `s` session (detach,
-sessions, rename), `?` help. `Space Space` launches.
+`f` find (launch, open, commands, input history, notes, panes), `l`
+layout (splits, layouts, save, saved layouts), `m` modes, `?` help.
+Alone: `Space Space` launches, `n` a new note, `c` the chat, `g` the
+map, `:` the command line, `s` stats, `W` the workspace menu, `M` the
+menu, `q` ends the session.
 
 ### Presets
 

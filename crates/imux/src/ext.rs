@@ -164,11 +164,14 @@ pub(crate) fn set_autostart(folder: &Path, name: &str, on: bool) -> Result<(), S
     let mut text = lines.join("\n");
     text.push('\n');
     Manifest::read(name, &text)?;
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "the person's own config file, rewritten in place: its mode is theirs"
-    )]
-    std::fs::write(&path, text).map_err(|err| format!("{}: {err}", path.display()))
+    // Whole or not at all (written beside, moved over), so a crash never
+    // leaves it cut short; into the file a link points at (dotfiles), its
+    // mode the person's as it was.
+    let fail = |err: std::io::Error| format!("{}: {err}", path.display());
+    let real = std::fs::canonicalize(&path).map_err(fail)?;
+    let mode = std::fs::metadata(&real).map_err(fail)?.permissions();
+    imux_kernel::dirs::write_whole(&real, text.as_bytes()).map_err(fail)?;
+    std::fs::set_permissions(&real, mode).map_err(fail)
 }
 
 /// A secret for extension `name` to join with: never guessed.

@@ -268,7 +268,17 @@ impl<'a, C: vt100::Callbacks> Lines<'a, C> {
     /// The text from `from` to `to` (either order), both ends in; whole
     /// lines when `lines`.
     pub(crate) fn between(&mut self, from: At, to: At, lines: bool) -> String {
-        let (start, end) = if from <= to { (from, to) } else { (to, from) };
+        let (mut start, mut end) = if from <= to { (from, to) } else { (to, from) };
+        // Whole lines are logical ones: the rows a wrapped line runs over,
+        // all of it, joined as any copy joins them.
+        if lines {
+            while start.line > self.first() && self.line(start.line - 1).wrapped {
+                start.line -= 1;
+            }
+            while end.line < self.last() && self.line(end.line).wrapped {
+                end.line += 1;
+            }
+        }
         let mut text = String::new();
         for n in start.line..=end.line {
             let line = self.line(n);
@@ -284,7 +294,7 @@ impl<'a, C: vt100::Callbacks> Lines<'a, C> {
             };
             // A row's blanks are its line's only where it wraps on:
             // taken off at a line's end, or the selection's.
-            let joined = n != end.line && !lines && line.wrapped;
+            let joined = n != end.line && line.wrapped;
             text.push_str(row_end(line.slice_raw(first..=last), joined));
             if n != end.line && !joined {
                 text.push('\n');
@@ -540,6 +550,18 @@ mod tests {
             lines.between(At { line: 0, col: 0 }, At { line: 2, col: 4 }, false),
             "abcdefgh\nij"
         );
+    }
+
+    #[test]
+    fn whole_lines_are_logical_lines_however_they_wrap() {
+        // A line-wise copy split a wrapped line and lost its space.
+        let mut parser = parser(3, 5, "abcd efgh\r\nij");
+        let mut lines = Lines::new(&mut parser);
+        let row = |line| At { line, col: 0 };
+        assert_eq!(lines.between(row(0), row(1), true), "abcd efgh\n");
+        // From its second row alone: the line whole.
+        assert_eq!(lines.between(row(1), row(1), true), "abcd efgh\n");
+        assert_eq!(lines.between(row(1), row(2), true), "abcd efgh\nij\n");
     }
 
     #[test]

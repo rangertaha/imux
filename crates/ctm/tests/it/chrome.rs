@@ -118,7 +118,7 @@ fn the_command_line_runs_what_is_typed() {
     press(&mut m, "colon");
     type_in(&mut m, "zzz");
     press(&mut m, "Return");
-    assert_eq!(m.message(), Some("No command “zzz”"));
+    assert_eq!(m.message(), Some("no command \"zzz\""));
     press(&mut m, "colon BackSpace");
     assert!(!m.overlay_open(), "Backspace on an empty line leaves it");
 }

@@ -60,6 +60,19 @@ impl Drop for Raw {
     }
 }
 
+/// Why the session at `socket` cannot be reached, worded as `attach`
+/// and `kill` word it.
+fn absent(socket: &Path, err: &io::Error) -> String {
+    let name = socket
+        .file_stem()
+        .map_or_else(String::new, |stem| stem.to_string_lossy().into_owned());
+    if err.kind() == io::ErrorKind::NotFound || err.kind() == io::ErrorKind::ConnectionRefused {
+        format!("no session {name}: `imux ls` lists them")
+    } else {
+        format!("session {name}: {err}")
+    }
+}
+
 /// Connects to the session at `socket`.
 pub(crate) fn connect(socket: &Path) -> io::Result<crate::transport::Stream> {
     crate::transport::connect(socket)
@@ -79,7 +92,7 @@ pub(crate) fn info(socket: &Path) -> io::Result<Info> {
 
 /// Asks the session at `socket` to do `control`: its answer, or why not.
 pub(crate) fn control(socket: &Path, control: Control) -> Result<serde_json::Value, String> {
-    let mut stream = connect(socket).map_err(|err| format!("no session answers: {err}"))?;
+    let mut stream = connect(socket).map_err(|err| absent(socket, &err))?;
     stream
         .set_read_timeout(Some(Duration::from_secs(10)))
         .map_err(|err| err.to_string())?;
@@ -101,7 +114,7 @@ pub(crate) fn stream(
     name: &str,
     send: bool,
 ) -> Result<(), String> {
-    let mut stream = connect(socket).map_err(|err| format!("no session answers: {err}"))?;
+    let mut stream = connect(socket).map_err(|err| absent(socket, &err))?;
     proto::send_request(
         &mut stream,
         &Request::Stream {
@@ -145,7 +158,7 @@ pub(crate) fn terminal_stream(
     name: &str,
     send: bool,
 ) -> Result<crate::transport::Stream, String> {
-    let mut stream = connect(socket).map_err(|err| format!("no session answers: {err}"))?;
+    let mut stream = connect(socket).map_err(|err| absent(socket, &err))?;
     proto::send_request(
         &mut stream,
         &Request::Stream {
@@ -167,7 +180,7 @@ pub(crate) fn terminal_stream(
 /// program's stdin and stdout its messages (a JSON object a line), until
 /// either side ends.
 pub(crate) fn service(socket: &Path, name: &str) -> Result<(), String> {
-    let mut stream = connect(socket).map_err(|err| format!("no session answers: {err}"))?;
+    let mut stream = connect(socket).map_err(|err| absent(socket, &err))?;
     proto::send_request(
         &mut stream,
         &Request::Service {
@@ -199,7 +212,7 @@ fn join(
     ),
     String,
 > {
-    let mut stream = connect(socket).map_err(|err| format!("no session answers: {err}"))?;
+    let mut stream = connect(socket).map_err(|err| absent(socket, &err))?;
     proto::send_request(
         &mut stream,
         &Request::Service {

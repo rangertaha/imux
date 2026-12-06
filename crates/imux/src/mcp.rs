@@ -147,7 +147,7 @@ fn tools() -> Vec<Value> {
             "start_session",
             "Starts a session in the background; the person can attach to it",
             &json!({
-                "name": { "type": "string", "description": "Its name; the first free number when left out" },
+                "session": { "type": "string", "description": "Its name, as every tool's session; the first free number when left out" },
                 "command": command,
                 "cwd": { "type": "string", "description": "Where its first pane starts" },
             }),
@@ -422,9 +422,9 @@ fn pane_tools(session: &Value, pane: &Value, command: &Value) -> Vec<Value> {
             "Runs a line of imux's command line, as $mod+: does: split h, split v, layout tabbed, workspace 2, move left, fullscreen toggle, kill",
             &json!({
                 "session": session,
-                "command": { "type": "string" },
+                "line": { "type": "string", "description": "The line, as the API's command takes it" },
             }),
-            &["command"],
+            &["line"],
         ),
     ]
 }
@@ -435,7 +435,8 @@ fn call(dir: &Path, start: Starter<'_>, name: &str, args: &Value) -> Result<Stri
     match name {
         "list_sessions" => Ok(serde_json::to_string_pretty(&sessions(dir)).unwrap_or_default()),
         "start_session" => {
-            let name = match text("name") {
+            // `session` as in every other tool; `name` as it was first.
+            let name = match text("session").or_else(|| text("name")) {
                 Some(name) if paths::valid_name(name) => name.to_owned(),
                 Some(name) => return Err(format!("{name:?} names no session")),
                 None => free_name(dir),
@@ -606,7 +607,10 @@ fn pane_call(dir: &Path, name: &str, args: &Value) -> Result<String, String> {
             ))
         }
         "run_command" => {
-            let line = text("command").ok_or("what command?")?;
+            // `line` as the API names it; `command` as it was first.
+            let line = text("line")
+                .or_else(|| text("command"))
+                .ok_or("what line?")?;
             let answer = control(dir, args, Control::Command(line.to_owned()))?;
             Ok(answer["said"]
                 .as_str()

@@ -95,7 +95,7 @@ pub(crate) const METHODS: &[Method] = &[
         Operator,
         r#"{"kind"?, "command"?, "cwd"?, "env"?, "name"?, "hold"?, "split"?, "gate"?, "beside"?, "size"?}"#,
         r#"{"pane"}"#,
-        "opens a pane beside the focused one (or `beside`): a terminal, or a `feed` pane an extension draws; `size` [rows, cols] until it is first drawn",
+        "opens a pane beside the focused one (or after `beside`, when it is tiled on the workspace showing, without going to it first): a terminal, or a `feed` pane an extension draws; `size` [rows, cols] until it is first drawn",
     ),
     method(
         "pane.popup",

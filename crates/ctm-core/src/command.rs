@@ -462,6 +462,47 @@ pub(crate) fn number_of_workspace(text: &str) -> Option<u16> {
         .filter(|n| (1..=crate::tree::Tree::WORKSPACES).contains(n))
 }
 
+/// Whether a command line starting `line` takes the rest of it as its
+/// own text, `;` and all (`notify hi; there`), not as a chain.
+fn takes_rest(line: &str) -> bool {
+    let first = line.split_whitespace().next().unwrap_or_default();
+    line.trim_start().starts_with('/')
+        || matches!(
+            first,
+            "pane" | "pane-cmdline" | "cmdline" | "watch" | "notify" | "bind" | "define" | "unbind"
+        )
+}
+
+/// `line` split at spaces, as i3 reads a line: a word in quotes is one,
+/// spaces and all (`mode "my resize"`), its quotes kept.
+pub(crate) fn words(line: &str) -> Vec<&str> {
+    let mut words = Vec::new();
+    let mut rest = line.trim_start();
+    while !rest.is_empty() {
+        let end = if let Some(quoted) = rest.strip_prefix('"') {
+            // To the quote that ends a word: one before a space or the end.
+            quoted
+                .match_indices('"')
+                .map(|(at, _)| at + 2)
+                .find(|&at| rest[at..].is_empty() || rest[at..].starts_with(char::is_whitespace))
+                .unwrap_or_else(|| rest.find(char::is_whitespace).unwrap_or(rest.len()))
+        } else {
+            rest.find(char::is_whitespace).unwrap_or(rest.len())
+        };
+        words.push(&rest[..end]);
+        rest = rest[end..].trim_start();
+    }
+    words
+}
+
+/// `text` without the one pair of quotes around the whole of it, when it
+/// has them: `"a;b"` is `a;b`, `say "hi"` is itself.
+pub(crate) fn unquoted(text: &str) -> &str {
+    text.strip_prefix('"')
+        .and_then(|inner| inner.strip_suffix('"'))
+        .unwrap_or(text)
+}
+
 impl FromStr for Command {
     type Err = CommandError;
 
@@ -475,23 +516,27 @@ impl FromStr for Command {
             ));
         }
         let first = text.split_whitespace().next().unwrap_or_default();
+        // `watch PATTERN`: the pattern as typed, spaces and all.
+        if first == "watch" {
+            let pattern = text.trim_start()["watch".len()..].trim();
+            return match pattern {
+                "" => Err(CommandError(text.trim().to_owned())),
+                "off" => Ok(Command::Watch(None)),
+                pattern => Ok(Command::Watch(Some(pattern.to_owned()))),
+            };
+        }
         // A pane's own key or command: the rest is its command, `;` and all.
         if matches!(first, "bind" | "define" | "unbind") {
             return pane_own(text.trim()).ok_or_else(|| CommandError(text.trim().to_owned()));
         }
         // Text for a pane or a command line is its own, `;` and all.
-        let parts = if matches!(
-            first,
-            "pane" | "pane-cmdline" | "cmdline" | "watch" | "notify"
-        ) {
+        let parts = if takes_rest(text) {
             vec![text.trim()]
         } else {
             chained(text)
         };
         if let [] | [_] = parts.as_slice() {
-            let words: Vec<&str> = parts
-                .first()
-                .map_or_else(Vec::new, |one| one.split_whitespace().collect());
+            let words: Vec<&str> = parts.first().map_or_else(Vec::new, |one| words(one));
             return parse(&words).ok_or_else(|| CommandError(text.trim().to_owned()));
         }
         // A part that is a chain itself (`vs`: split, then open) is laid
@@ -576,7 +621,7 @@ fn vim(words: &[&str]) -> Option<Command> {
         ["bn" | "bnext"] => Command::Focus(FocusArg::Next),
         ["bp" | "bprev" | "bprevious" | "bN" | "bNext"] => Command::Focus(FocusArg::Prev),
         ["workspace", "next"] | ["tabn" | "tabnext"] => Command::Workspace(WorkspaceArg::Next),
-        ["workspace", "prev"] | ["tabp" | "tabprevious" | "tabN" | "tabNext"] => {
+        ["workspace", "prev" | "previous"] | ["tabp" | "tabprevious" | "tabN" | "tabNext"] => {
             Command::Workspace(WorkspaceArg::Prev)
         }
         ["workspace", "new"] | ["tabnew" | "tabe" | "tabedit"] => {
@@ -609,7 +654,7 @@ fn parse(words: &[&str]) -> Option<Command> {
         }
         ["focus", "sibling", which] => Command::Focus(FocusArg::Sibling(match *which {
             "next" => Sibling::Next,
-            "prev" => Sibling::Prev,
+            "prev" | "previous" => Sibling::Prev,
             "first" => Sibling::First,
             "last" => Sibling::Last,
             _ => return None,
@@ -619,7 +664,7 @@ fn parse(words: &[&str]) -> Option<Command> {
             "child" => FocusArg::Child,
             "mode_toggle" => FocusArg::ModeToggle,
             "next" => FocusArg::Next,
-            "prev" => FocusArg::Prev,
+            "prev" | "previous" => FocusArg::Prev,
             "predicted" => FocusArg::Predicted,
             "back" => FocusArg::Back,
             "forward" => FocusArg::Forward,
@@ -710,7 +755,7 @@ fn parse(words: &[&str]) -> Option<Command> {
         ["menu", "workspace"] => Command::WorkspaceMenu,
         ["close", "workspace"] => Command::CloseWorkspace,
         ["tab", "next"] => Command::Tab(true),
-        ["tab", "previous"] => Command::Tab(false),
+        ["tab", "previous" | "prev"] => Command::Tab(false),
         ["statusbar"] => Command::StatusBar,
         ["notify", level, text @ ..] if !text.is_empty() && Level::named(level).is_some() => {
             Command::Notify {
@@ -754,7 +799,7 @@ fn parse(words: &[&str]) -> Option<Command> {
                 _ => (None, rest),
             };
             let line = line.join(" ");
-            let line = line.trim_matches('"').trim();
+            let line = unquoted(line.trim()).trim();
             Command::Timer(TimerArg::Start {
                 span,
                 exec: (!line.is_empty()).then(|| line.to_owned()),
@@ -849,7 +894,7 @@ impl fmt::Display for Command {
             Self::FloatingToggle => f.write_str("floating toggle"),
             Self::FullscreenToggle => f.write_str("fullscreen toggle"),
             // In quotes where a `;` would cut it from what follows.
-            Self::Mode(name) if name.contains(';') => write!(f, "mode \"{name}\""),
+            Self::Mode(name) if name.contains([';', ' ']) => write!(f, "mode \"{name}\""),
             Self::Mode(name) => write!(f, "mode {name}"),
             Self::Open(None) => f.write_str("open"),
             Self::Open(Some(component)) => write!(f, "open {component}"),
@@ -897,6 +942,8 @@ impl fmt::Display for Command {
             Self::Notices(NoticesArg::Clear) => f.write_str("notices clear"),
             Self::Notices(NoticesArg::Go(n)) => write!(f, "notices go {n}"),
             Self::Watch(None) => f.write_str("watch off"),
+            // The word `off` watched is written as `/` takes it.
+            Self::Watch(Some(pattern)) if pattern == "off" => f.write_str("/ off"),
             Self::Watch(Some(pattern)) => write!(f, "watch {pattern}"),
             Self::Rank { more, session } => write!(
                 f,
@@ -940,6 +987,13 @@ impl fmt::Display for Command {
             Self::Exit => f.write_str("exit"),
             Self::Nop => f.write_str("nop"),
             Self::Chain(commands) => {
+                // A chain led by a command whose text is its own (`notify
+                // hi; kill`) starts with `;`, as one is typed, so it reads
+                // back as a chain.
+                let first = commands.first().map(ToString::to_string);
+                if commands.len() > 1 && first.as_deref().is_some_and(takes_rest) {
+                    f.write_str("; ")?;
+                }
                 for (at, command) in commands.iter().enumerate() {
                     if at > 0 {
                         f.write_str("; ")?;
@@ -1023,6 +1077,59 @@ impl Command {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn again(command: &Command) -> Command {
+        command
+            .to_string()
+            .parse()
+            .unwrap_or_else(|err| panic!("{command} reads back: {err:?}"))
+    }
+
+    #[test]
+    fn a_timer_s_quoted_argument_keeps_its_closing_quote() {
+        let Ok(Command::Timer(TimerArg::Start { exec, .. })) =
+            "timer -25m notify-send \"done\"".parse::<Command>()
+        else {
+            panic!("a timer");
+        };
+        assert_eq!(exec.as_deref(), Some("notify-send \"done\""));
+        let semi: Command = "timer -1m \"x;y\"".parse().unwrap_or(Command::Kill);
+        assert_eq!(again(&semi), semi);
+    }
+
+    #[test]
+    fn watching_off_or_spaced_words_reads_back_as_it_was() {
+        for typed in ["/ off", "/ a  b", "watch a  b"] {
+            let command: Command = typed.parse().unwrap_or(Command::Kill);
+            assert!(matches!(command, Command::Watch(Some(_))), "{typed}");
+            assert_eq!(again(&command), command, "{typed}");
+        }
+        assert_eq!(
+            "watch off".parse::<Command>().ok(),
+            Some(Command::Watch(None))
+        );
+    }
+
+    #[test]
+    fn a_mode_named_with_a_space_reads_and_reads_back() {
+        assert_eq!(
+            words(r#"mode "my resize" {"#),
+            vec!["mode", r#""my resize""#, "{"]
+        );
+        let command: Command = r#"mode "my resize""#.parse().unwrap_or(Command::Kill);
+        assert_eq!(command, Command::Mode("my resize".to_owned()));
+        assert_eq!(again(&command), command);
+        assert_eq!(words(r#"exec say "hi""#), vec!["exec", "say", r#""hi""#]);
+    }
+
+    #[test]
+    fn a_chain_led_by_a_text_command_reads_back_as_a_chain() {
+        for typed in ["; notify hi; kill", "; watch off; kill", "kill; / x"] {
+            let command: Command = typed.parse().unwrap_or(Command::Kill);
+            assert!(matches!(command, Command::Chain(_)), "{typed}");
+            assert_eq!(again(&command), command, "{typed}");
+        }
+    }
 
     #[test]
     fn a_timer_counts_up_or_down_and_runs_a_line() {

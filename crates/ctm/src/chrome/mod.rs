@@ -83,11 +83,26 @@ pub(crate) trait Overlay<A: App> {
     /// Called when it goes, however it goes.
     fn closed(&mut self, _manager: &mut Manager<A>) {}
 
+    /// Whether keys it does not want go on to what is under it (the
+    /// away card, the leader's panel on a pane's tab): Ctrl+c then
+    /// reaches the pane, rather than being read as Esc.
+    fn passes_keys_on(&self) -> bool {
+        false
+    }
+
     /// Takes a left click at `at`, on the screen: by default a click
     /// anywhere closes it, as Esc would.
     fn click(&mut self, at: Position, manager: &mut Manager<A>) -> Flow {
         let _ = (at, manager);
         Flow::Close
+    }
+
+    /// Takes a turn of the wheel: by default as the arrow keys, which
+    /// move every list's row on (one that reads them otherwise, a line's
+    /// history, says nothing here).
+    fn wheel(&mut self, down: bool, manager: &mut Manager<A>) -> Flow {
+        let key = if down { Key::Down } else { Key::Up };
+        self.key(Chord::plain(key), manager)
     }
 
     /// Whether it would draw differently now with no key (an answer it
@@ -190,6 +205,11 @@ impl Query {
             book.and_then(|book| book.0.get(name))
                 .map_or(0.0, |usage| fuzzy::boost_of(usage.score_at(now)))
         }
+    }
+
+    /// The key its history and picks are kept under.
+    pub(crate) fn what(&self) -> &str {
+        &self.what
     }
 
     /// Empties it.

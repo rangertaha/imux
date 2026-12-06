@@ -247,6 +247,14 @@ impl Components for Parts {
             .map(|(_, title)| title)
     }
 
+    fn single(&self, name: &str) -> bool {
+        name == crate::chat::NAME
+    }
+
+    fn typed_in(&self, name: &str) -> bool {
+        name == crate::chat::NAME
+    }
+
     fn describe(&self, name: &str) -> Option<String> {
         if name == term::NAME {
             Some("a shell in a new pane".to_owned())
@@ -1040,11 +1048,11 @@ impl Session {
             Event::Key(key) if key.kind == KeyEventKind::Release => return,
 
             _ if self.clients.get(&id).is_some_and(|client| client.read_only) => {
-                // A watcher's `q`, Escape or `$mod+Shift+d` lets it go.
+                // A watcher's `q` or Escape lets it go, as its help says.
                 if let Event::Key(key) = event
                     && (matches!(
                         key.code,
-                        ratatui::crossterm::event::KeyCode::Char('q' | 'd' | 'D')
+                        ratatui::crossterm::event::KeyCode::Char('q')
                             | ratatui::crossterm::event::KeyCode::Esc
                     ))
                 {
@@ -1101,7 +1109,11 @@ impl Session {
     fn effects(&mut self, by: Option<u64>, effects: Vec<Effect>) {
         for effect in effects {
             match effect {
-                Effect::Exit => self.ending = Some("the session ended".to_owned()),
+                // Quit as a kill does: the layout kept to come back to.
+                Effect::Exit => {
+                    self.ending = Some("the session ended".to_owned());
+                    self.keep = true;
+                }
                 Effect::Copy(text) => self.copy(&text),
                 Effect::Host(line) => {
                     // A person's key ran it: what it opens takes the focus.
@@ -1166,7 +1178,7 @@ impl Session {
                     self.detach(id, "detached");
                 }
             }
-            KILL_SESSION => self.ending = Some("the session was killed".to_owned()),
+            KILL_SESSION => self.kill(),
             RELOAD => {
                 let said = match self.reload() {
                     Ok(()) => "the config was read again".to_owned(),
@@ -1242,7 +1254,28 @@ impl Session {
     /// something to do by now does it (a timer done runs its line).
     /// Whether anything changed.
     fn tick(&mut self) -> bool {
-        let expired = self.manager.expire_mode();
+        // Every client's view keeps time, not only the last one used: a
+        // `]` half typed elsewhere runs its own binding when it waits.
+        let mut changed = false;
+        let waiting: Vec<String> = self
+            .views
+            .iter()
+            .filter(|(_, view)| self.manager.view_waits(view))
+            .map(|(name, _)| name.clone())
+            .collect();
+        if !waiting.is_empty() {
+            let active = self.active.clone();
+            for name in waiting {
+                self.enter(&name);
+                let (ticked, effects) = self.manager.tick_view();
+                if !effects.is_empty() {
+                    self.effects(None, effects);
+                }
+                changed |= ticked;
+            }
+            self.enter(&active);
+        }
+        let expired = self.manager.expire_mode() || changed;
         let (ticked, effects) = self.manager.tick();
         if !effects.is_empty() {
             self.effects(None, effects);
@@ -1498,6 +1531,16 @@ impl Session {
     /// Note `id` in the editor, in a pane of its own: each save kept.
     fn open_note(&mut self, id: &str) -> Result<String, String> {
         let path = self.notes.path(id)?;
+        // Open already: gone to, typing into it, as the chat is.
+        if let Some(&pane) = self.notes.editors.get(id)
+            && self.manager.all_panes().contains(&pane)
+        {
+            return if self.manager.type_into(pane) {
+                Ok(String::new())
+            } else {
+                Err("note: its editor's pane could not be shown here".to_owned())
+            };
+        }
         let title = self
             .notes
             .read(id)
@@ -1517,10 +1560,14 @@ impl Session {
             name: Some(format!("note · {title}")),
             ..Spawn::default()
         };
-        self.manager
+        let pane = self
+            .manager
             .open_saved(term::NAME, &spawn.to_saved())
-            .map(|_| String::new())
-            .ok_or_else(|| "note: the editor's pane did not open".to_owned())
+            .ok_or_else(|| "note: the editor's pane did not open".to_owned())?;
+        self.notes.editors.insert(id.to_owned(), pane);
+        // An editor is typed into: INPUT, as the chat opens in.
+        self.manager.type_into(pane);
+        Ok(String::new())
     }
 
     /// `note [TITLE]`: a new note in the editor; `note open ID`;
@@ -1540,24 +1587,12 @@ impl Session {
         }
     }
 
-    /// The chat's pane, focused (opened when there is none), in INPUT.
+    /// The chat's pane, focused (opened when there is none), in INPUT:
+    /// as `open chat` does, the chat being one a session and typed in.
     fn open_chat(&mut self) -> Result<String, String> {
-        let open = self
-            .manager
-            .all_panes()
-            .into_iter()
-            .find(|&pane| self.manager.pane_component(pane) == Some(crate::chat::NAME));
-        match open {
-            Some(pane) => {
-                self.manager.focus_pane(pane);
-            }
-            None => {
-                self.manager
-                    .open_saved(crate::chat::NAME, &serde_json::Value::Null)
-                    .ok_or("chat: the pane did not open")?;
-            }
-        }
-        self.command("mode input")?;
+        self.manager
+            .open(Some(crate::chat::NAME))
+            .ok_or("chat: the pane did not open")?;
         Ok(String::new())
     }
 
@@ -2091,10 +2126,7 @@ impl Session {
 
     /// Runs `line` on ctm's command line for a script or a program.
     fn command(&mut self, line: &str) -> Result<(), String> {
-        let effects = self
-            .manager
-            .command(line)
-            .map_err(|err| format!("{line}: {err:?}"))?;
+        let effects = self.manager.command(line).map_err(|err| err.to_string())?;
         self.effects(None, effects);
         Ok(())
     }
@@ -2155,6 +2187,11 @@ impl Session {
             }
             Control::Keys { pane, keys } => {
                 let id = self.pane(pane)?;
+                // tmux's names (`C-c`, `BSpace`) as `imux send` takes them.
+                let keys: Vec<String> = keys
+                    .iter()
+                    .map(|word| crate::key_name(word).unwrap_or_else(|| word.clone()))
+                    .collect();
                 self.in_pane(id, &format!("key {}", keys.join(" ")))
             }
             Control::Command(line) => {
@@ -2188,21 +2225,18 @@ impl Session {
                     // caller's.
                     owns: None,
                 };
-                // Beside a pane named: it takes the focus first.
-                // A pane named that has gone: beside the focused one.
-                if let Some(id) = beside.and_then(|beside| self.pane(Some(beside)).ok()) {
-                    self.manager.focus_pane(id);
-                }
-                let opened = match kind.as_deref() {
-                    None | Some("terminal") => {
-                        self.manager.open_saved(term::NAME, &spawn.to_saved())
-                    }
-                    Some(crate::feed::NAME) => self
-                        .manager
-                        .open_saved(crate::feed::NAME, &json!({ "name": spawn.name })),
+                let (component, saved) = match kind.as_deref() {
+                    None | Some("terminal") => (term::NAME, spawn.to_saved()),
+                    Some(crate::feed::NAME) => (crate::feed::NAME, json!({ "name": spawn.name })),
                     Some(other) => {
                         return Err(format!("no kind of pane {other}: terminal or feed"));
                     }
+                };
+                // Beside a pane named, the focus left where it is; a pane
+                // named that has gone: beside the focused one.
+                let opened = match beside.and_then(|beside| self.pane(Some(beside)).ok()) {
+                    Some(id) => self.manager.open_saved_beside(component, &saved, id),
+                    None => self.manager.open_saved(component, &saved),
                 };
                 let id = opened.ok_or_else(|| "the pane did not open".to_owned())?;
                 Ok(json!({ "pane": id.get() }))
@@ -2612,11 +2646,9 @@ impl Session {
 
     /// Runs `line` in pane `id`'s terminal.
     fn in_pane(&mut self, id: ctm::PaneId, line: &str) -> Result<serde_json::Value, String> {
-        if self.manager.pane_run(id, line) {
-            Ok(serde_json::json!({ "pane": id.get() }))
-        } else {
-            Err(format!("pane {id} is not a terminal"))
-        }
+        self.manager
+            .pane_run(id, line)
+            .map(|()| serde_json::json!({ "pane": id.get() }))
     }
 
     /// Puts `text` on the clipboard of every client attached, by OSC 52
@@ -2659,8 +2691,15 @@ impl Session {
         }
     }
 
-    /// Keeps the layout to come back to if the session was stopped;
-    /// forgets it if the session was ended.
+    /// Ends the session, as `imux kill` and `:kill-session` do: its layout
+    /// kept, for `imux new -s NAME` to bring back as a stopped one's is.
+    fn kill(&mut self) {
+        self.ending = Some("the session was killed".to_owned());
+        self.keep = true;
+    }
+
+    /// Keeps the layout to come back to if the session was stopped,
+    /// killed or quit; forgets it when its last pane closed.
     fn finish(&mut self) {
         if self.kernel.heard("session.ending") {
             let why = self.ending.clone().unwrap_or_default();
@@ -2696,7 +2735,7 @@ impl Session {
             Msg::Info { replies } => {
                 let _ = replies.try_send(Reply::Info(self.info()));
             }
-            Msg::Kill => self.ending = Some("the session was killed".to_owned()),
+            Msg::Kill => self.kill(),
             Msg::Control {
                 control: Control::Call { method, params },
                 replies,
@@ -3730,8 +3769,6 @@ pub(crate) fn bind(socket: &Path) -> io::Result<Listener> {
     crate::transport::bind(socket)
 }
 
-/// Makes the session: its scripts run, ctm made over their config, and
-/// its first panes opened.
 /// The layout a session starts from: the one saved under its name,
 /// unless it starts afresh or with a command of its own.
 fn restoring(options: &Options, named: bool) -> Option<ctm::State> {
@@ -3795,10 +3832,14 @@ fn restore(session: &mut Session, state: ctm::State) {
         Err(err) => {
             eprintln!("imux: the saved layout: {err:?}");
             session.manager.say("the saved layout did not restore");
+            // Left as it is, not saved over by the empty session.
+            session.saved = None;
         }
     }
 }
 
+/// Makes the session: its scripts run, ctm made over their config, and
+/// its first panes opened.
 fn start(options: Options, waker: Waker) -> io::Result<(Session, Arc<Shell>)> {
     let shell = Arc::new(Shell::new(
         waker,

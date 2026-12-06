@@ -331,3 +331,19 @@ fn a_tabs_widget_in_a_column_goes_along_it_with_j_and_k() {
     press(&mut m, "$mod+Shift+l");
     assert_eq!(m.message(), Some("it stays: locked, or at its end"));
 }
+
+#[test]
+fn a_scope_on_a_container_holding_a_locked_group_kills_it_all() {
+    let mut m = manager();
+    // h[1 v[2 3]], the v group locked, the scope lifted past it to h.
+    press(
+        &mut m,
+        "$mod+Return $mod+Return $mod+v $mod+Return $mod+a $mod+Shift+x",
+    );
+    assert_eq!(now(m.tree()), "h[1 ^v[2 3*]]");
+    press(&mut m, "$mod+a");
+    assert_eq!(now(m.tree()), "^h[1 v[2 3*]]");
+    // The scope's container goes whole, not the group alone.
+    ok(m.command("kill"), "kill");
+    assert_eq!(now(m.tree()), "h[]");
+}

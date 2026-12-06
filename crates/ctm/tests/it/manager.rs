@@ -788,6 +788,24 @@ fn a_pane_anything_else_opens_goes_behind_a_fullscreen_one() {
 }
 
 #[test]
+fn a_pane_opened_beside_another_leaves_the_focus_and_fullscreen_alone() {
+    // A script opening a pane beside pane 1 focused pane 1 first: the
+    // pane shown fullscreen was left, the person's focus moved.
+    let mut m = manager();
+    m.start();
+    press(&mut m, "Return Return f");
+    let shown = focused(&m);
+    let first = m.tree().panes()[0];
+    let opened = m.open_saved_beside("table", &serde_json::Value::Null, first);
+    assert!(opened.is_some(), "opened");
+    assert_eq!(fullscreen(&m), Some(shown), "still fullscreen");
+    assert_eq!(focused(&m), shown, "the focus where the person is");
+    press(&mut m, "f");
+    assert_eq!(shape(m.tree(), 1), "h[1 3 2*]", "beside pane 1");
+    assert_eq!(m.tree().check(), Ok(()));
+}
+
+#[test]
 fn a_popup_floats_over_a_fullscreen_pane_and_gives_the_focus_back() {
     let mut m = manager();
     m.start();

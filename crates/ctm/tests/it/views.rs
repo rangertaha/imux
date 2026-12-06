@@ -1,7 +1,9 @@
 //! Views: several arrangements of one manager's panes.
 
 use crate::shape::now;
-use crate::support::{manager, press};
+use ctm::INPUT_MODE;
+
+use crate::support::{manager, ok, plain_manager, press, screen};
 
 #[test]
 fn each_view_arranges_the_shared_panes_its_own_way() {
@@ -64,4 +66,78 @@ fn a_view_takes_another_views_arrangement() {
         m.tree().panes().iter().all(|pane| pane.get() <= 3),
         "numbered past"
     );
+}
+
+#[test]
+fn another_view_s_keys_leave_this_one_s_input_mode_alone() {
+    // The pane INPUT was entered on stayed the manager's, not the view's:
+    // after another client's key, this one's next key ended its INPUT
+    // and ran as a COMMAND binding.
+    let mut m = plain_manager();
+    press(&mut m, "Return Return");
+    let mut other = m.new_view();
+    m.swap_view(&mut other);
+    press(&mut m, "Return i");
+    assert_eq!(m.mode(), INPUT_MODE);
+    m.swap_view(&mut other);
+    press(&mut m, "h");
+    m.swap_view(&mut other);
+    press(&mut m, "q");
+    assert_eq!(m.mode(), INPUT_MODE, "still typing into its pane");
+}
+
+#[test]
+fn a_one_a_session_pane_opened_again_is_gone_to_in_input_from_any_view() {
+    let mut m = manager();
+    m.set_person(true);
+    ok(m.command("open desk"), "the desk opens");
+    assert_eq!(m.mode(), INPUT_MODE, "typed into as it opens");
+    let desk = m.tree().focused();
+    ok(m.command("mode default"), "out of INPUT");
+    press(&mut m, "$mod+Return");
+    // Opened again: the one open, focused and typed into; no second.
+    ok(m.command("open desk"), "the desk again");
+    assert_eq!(m.tree().focused(), desk);
+    assert_eq!(m.mode(), INPUT_MODE);
+    assert_eq!(m.all_panes().len(), 2);
+    // From another view, which does not show it: brought there.
+    let mut other = m.new_view();
+    m.swap_view(&mut other);
+    ok(m.command("open desk"), "the desk in the other view");
+    assert_eq!(m.tree().focused(), desk);
+    assert_eq!(m.mode(), INPUT_MODE);
+    assert_eq!(m.all_panes().len(), 2);
+}
+
+#[test]
+fn a_script_opening_a_one_a_session_pane_leaves_the_person_where_they_are() {
+    let mut m = manager();
+    m.set_person(true);
+    ok(m.command("open desk"), "the desk opens");
+    ok(m.command("mode default"), "out of INPUT");
+    press(&mut m, "$mod+Return");
+    m.set_person(false);
+    let here = m.tree().focused();
+    // A script's `open desk`: the desk is open; the person stays.
+    ok(m.command("open desk"), "a script's");
+    assert_eq!(m.tree().focused(), here);
+    assert_ne!(m.mode(), INPUT_MODE);
+}
+
+#[test]
+fn a_pane_refused_for_room_in_one_view_stays_open_in_the_others() {
+    // Brought into a full view and refused, the pane was dropped from the
+    // pool: the view that showed it lost it.
+    let mut m = manager();
+    press(&mut m, "$mod+Return");
+    let shared = m.tree().focused().unwrap_or_else(|| panic!("a pane"));
+    let mut other = m.new_view();
+    m.swap_view(&mut other);
+    for _ in 0..40 {
+        let _ = m.command("open");
+        let _ = screen(&mut m, 24, 6);
+    }
+    let _ = screen(&mut m, 24, 6);
+    assert!(!m.bring_into_view(shared), "no room");
+    assert!(m.all_panes().contains(&shared), "still open");
 }

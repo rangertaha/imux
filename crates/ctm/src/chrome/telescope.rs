@@ -66,16 +66,32 @@ pub(crate) struct Look<'a> {
 /// Where a finder's rows were drawn: what a click picks.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Listed {
+    /// The whole finder: a click in it off the rows keeps it open.
+    whole: Rect,
     area: Rect,
     /// The first row shown.
     start: usize,
+    /// How many rows were drawn from it: a click past them picks none.
+    drawn: usize,
     order: Order,
 }
 
 impl Listed {
-    /// Rows drawn in `area` running `order`, `start` the first shown.
-    pub(crate) fn new(area: Rect, start: usize, order: Order) -> Self {
-        Self { area, start, order }
+    /// `drawn` rows drawn in `area` of the finder drawn in `whole`,
+    /// running `order`, `start` the first.
+    pub(crate) fn new(whole: Rect, area: Rect, start: usize, drawn: usize, order: Order) -> Self {
+        Self {
+            whole,
+            area,
+            start,
+            drawn,
+            order,
+        }
+    }
+
+    /// How many rows fit: a page.
+    pub(crate) fn page(&self) -> usize {
+        usize::from(self.area.height)
     }
 
     /// Which way they run.
@@ -83,15 +99,42 @@ impl Listed {
         self.order
     }
 
+    /// What a click at `at` is on.
+    pub(crate) fn click(&self, at: Position) -> Click {
+        match self.row_at(at) {
+            Some(row) => Click::Row(row),
+            None if self.whole.contains(at) => Click::Inside,
+            None => Click::Outside,
+        }
+    }
+
     /// The row at `at`, when one is drawn there.
     pub(crate) fn row_at(&self, at: Position) -> Option<usize> {
         if !self.area.contains(at) {
             return None;
         }
-        Some(match self.order {
-            Order::Up => self.start + usize::from(self.area.y + self.area.height - 1 - at.y),
-            Order::Down => self.start + usize::from(at.y - self.area.y),
-        })
+        let shown = usize::from(match self.order {
+            Order::Up => self.area.y + self.area.height - 1 - at.y,
+            Order::Down => at.y - self.area.y,
+        });
+        (shown < self.drawn).then_some(self.start + shown)
+    }
+}
+
+/// What a click in a finder is on, as every finder takes it: a row picks
+/// it as Enter does, the rest of the finder is left as it is, and a click
+/// outside it closes it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Click {
+    Row(usize),
+    Inside,
+    Outside,
+}
+
+impl Click {
+    /// A click at `at` on a finder drawn as `listed` (none: not drawn).
+    pub(crate) fn of(listed: Option<Listed>, at: Position) -> Self {
+        listed.map_or(Self::Outside, |listed| listed.click(at))
     }
 }
 
@@ -152,7 +195,8 @@ pub(crate) fn draw(
         ),
     };
     let inner = framed("Results", results, theme, buf);
-    let listed = draw_rows(look, inner, theme, buf);
+    let listed = draw_rows(look, inner, theme, buf)
+        .map(|(start, drawn)| Listed::new(area, inner, start, drawn, look.order));
     let typed = framed(look.title, prompt, theme, buf);
     let count = format!(" {} / {} ", look.rows.len(), look.total);
     let room = Rect::new(
@@ -204,8 +248,14 @@ fn clear_row(area: Rect, y: u16, theme: &Theme, buf: &mut Buffer) {
     buf.set_style(row, theme.plain());
 }
 
-/// The rows in the results' `inner`, the one on marked: where they went.
-fn draw_rows(look: &Look<'_>, inner: Rect, theme: &Theme, buf: &mut Buffer) -> Option<Listed> {
+/// The rows in the results' `inner`, the one on marked: the first drawn
+/// and how many were, none when there is no room.
+fn draw_rows(
+    look: &Look<'_>,
+    inner: Rect,
+    theme: &Theme,
+    buf: &mut Buffer,
+) -> Option<(usize, usize)> {
     if inner.height == 0 || inner.width == 0 {
         return None;
     }
@@ -220,7 +270,7 @@ fn draw_rows(look: &Look<'_>, inner: Rect, theme: &Theme, buf: &mut Buffer) -> O
             Order::Down => inner,
         };
         list::line(" nothing matches", at, theme.dim(), buf);
-        return None;
+        return Some((0, 0));
     }
     let height = usize::from(inner.height).max(1);
     let start = (look.on + 1).saturating_sub(height);
@@ -243,11 +293,7 @@ fn draw_rows(look: &Look<'_>, inner: Rect, theme: &Theme, buf: &mut Buffer) -> O
             crate::text::put(buf, inner.x, y, ">", 1, Theme::chip(theme.focused));
         }
     }
-    Some(Listed {
-        area: inner,
-        start,
-        order: look.order,
-    })
+    Some((start, look.rows.len().saturating_sub(start).min(height)))
 }
 
 /// The tabs' line at row `y` of `area`, `Panes | Output | History |`,

@@ -47,8 +47,20 @@ impl Rows {
     pub fn apply(&mut self, change: Change) -> Applied {
         let applied = match change {
             Change::Reset(records) => {
-                self.records = records;
-                self.reindex(0);
+                // One row an id, as upserts keep it: an id read twice is
+                // the later record in the first one's place, so a delete
+                // of it takes it away whole.
+                self.records.clear();
+                self.places.clear();
+                for record in records {
+                    if let Some(at) = self.places.get(&record.id).copied() {
+                        self.records[at] = record;
+                    } else {
+                        self.places
+                            .insert(Arc::clone(&record.id), self.records.len());
+                        self.records.push(record);
+                    }
+                }
                 Applied::Reset
             }
             Change::Upsert(record) => match self.places.get(&record.id).copied() {
@@ -157,6 +169,19 @@ mod tests {
 
     fn row(id: &str, name: &str) -> Record {
         Record::new(id, vec![Cell::text(name)])
+    }
+
+    #[test]
+    fn an_id_read_twice_is_one_row_a_delete_takes_away() {
+        let mut rows = Rows::default();
+        rows.apply(Change::Reset(vec![
+            row("a", "A"),
+            row("b", "B"),
+            row("a", "A2"),
+        ]));
+        assert_eq!(rows.records().len(), 2);
+        rows.merge(vec![row("b", "B")]);
+        assert_eq!(rows.records().len(), 1, "a gone whole");
     }
 
     #[test]

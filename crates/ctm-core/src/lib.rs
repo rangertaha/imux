@@ -47,6 +47,7 @@
 
 pub mod command;
 pub mod config;
+pub mod duration;
 pub mod floating;
 pub mod hmm;
 pub mod keymap;

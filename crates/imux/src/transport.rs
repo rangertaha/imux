@@ -195,6 +195,15 @@ pub(crate) fn answers(socket: &Path) -> bool {
 /// Listens at `socket`; a session still answering there is refused, a
 /// socket left by one gone is replaced.
 pub(crate) fn bind(socket: &Path) -> io::Result<Listener> {
+    // One server at a time looks and binds: two starting together would
+    // each find the old socket dead and the later remove the earlier's.
+    let mut name = socket.as_os_str().to_owned();
+    name.push(".lock");
+    let lock = imux_kernel::dirs::private_file(
+        &std::path::PathBuf::from(name),
+        imux_kernel::dirs::Private::Append,
+    )?;
+    lock.lock()?;
     if socket.exists() {
         if answers(socket) {
             return Err(io::Error::new(

@@ -308,11 +308,14 @@ impl<A: App> Overlay<A> for Help {
 
     /// A click on a row picks it, as Enter on it; one outside closes.
     fn click(&mut self, at: Position, manager: &mut Manager<A>) -> Flow {
-        let Some(row) = self.listed.and_then(|listed| listed.row_at(at)) else {
-            return Flow::Close;
-        };
-        self.on = row;
-        self.key(Chord::plain(Key::Enter), manager)
+        match telescope::Click::of(self.listed, at) {
+            telescope::Click::Row(row) => {
+                self.on = row;
+                self.key(Chord::plain(Key::Enter), manager)
+            }
+            telescope::Click::Inside => Flow::Stay,
+            telescope::Click::Outside => self.key(Chord::plain(Key::Esc), manager),
+        }
     }
 
     fn draw(

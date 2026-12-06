@@ -123,6 +123,30 @@ fn file() -> Option<std::path::PathBuf> {
     imux_kernel::dirs::state_home().map(|state| state.join("imux").join("chat.json"))
 }
 
+/// A message's text from elsewhere, as one sent here is kept: its
+/// control characters out (lines and tabs kept), at most 4000 long.
+fn clean_text(text: &str) -> String {
+    text.chars()
+        .filter(|c| !c.is_control() || matches!(c, '\n' | '\t'))
+        .take(4000)
+        .collect()
+}
+
+/// The most members kept: past it, those heard from longest ago go.
+const MEMBERS_KEPT: usize = 1000;
+
+/// How far ahead of this clock a peer's time is believed: a time past it
+/// would hold a member's entry against every later word of theirs.
+const AHEAD_MS: u64 = 60_000;
+
+/// Who sent an event that came over the mesh: the key it claims, under
+/// the peer the mesh verified (`id`). A peer speaks for its own keys
+/// alone: it can neither pass for this session's person nor take over
+/// another peer's member.
+fn vouched(key: &str, peer: &str) -> String {
+    format!("{peer}:{key}")
+}
+
 fn short(word: &str) -> String {
     word.chars()
         .filter(|c| !c.is_control())
@@ -236,8 +260,29 @@ impl Chat {
         if self.messages.len() == KEPT {
             self.messages.pop_front();
         }
+        // The ids seen, held to a few times the messages kept: past that,
+        // those of the messages still kept, which are what come again.
+        if self.seen.len() > KEPT * 10 {
+            self.seen = self.messages.iter().map(|kept| kept.id.clone()).collect();
+        }
         self.messages.push_back(message);
         self.touch();
+    }
+
+    /// The members held to [`MEMBERS_KEPT`], those heard from longest
+    /// ago let go.
+    fn trim_members(&mut self) {
+        while self.members.len() > MEMBERS_KEPT {
+            let oldest = self
+                .members
+                .iter()
+                .min_by_key(|(_, member)| member.at_ms)
+                .map(|(key, _)| key.clone());
+            match oldest {
+                Some(key) => self.members.remove(&key),
+                None => break,
+            };
+        }
     }
 
     /// A line of imux's to this session alone.
@@ -430,18 +475,38 @@ impl Chat {
     /// a channel.
     pub(crate) fn heard(&mut self, topic: &str, data: &Value) {
         self.load();
-        let (topic, data) = match topic.strip_prefix("mesh.event.") {
-            Some(topic) => (topic, &data["data"]),
-            None => (topic, data),
+        // Over the mesh: the peer that sent it, as the mesh verified it.
+        let (topic, peer, data) = match topic.strip_prefix("mesh.event.") {
+            Some(topic) => (
+                topic,
+                Some(data["id"].as_str().unwrap_or("?")),
+                &data["data"],
+            ),
+            None => (topic, None, data),
         };
+        let latest = crate::term::now_ms().saturating_add(AHEAD_MS);
         match topic {
             "chat.say" => {
-                let Ok(message) = serde_json::from_value::<Message>(data.clone()) else {
+                let Ok(mut message) = serde_json::from_value::<Message>(data.clone()) else {
                     return;
                 };
-                if message.id.is_empty() || !self.seen.insert(message.id.clone()) {
+                // Empty, or one this session sent or kept, come back.
+                if message.id.is_empty() || self.seen.contains(&message.id) {
                     return;
                 }
+                // What others wrote, held as what this session writes is.
+                if let Some(peer) = peer {
+                    message.from = vouched(&message.from, peer);
+                    message.id = vouched(&message.id, peer);
+                }
+                if !self.seen.insert(message.id.clone()) {
+                    return;
+                }
+                message.name = short(&message.name);
+                message.to = message.to.as_deref().map(short).filter(|to| !to.is_empty());
+                message.text = clean_text(&message.text);
+                message.at_ms = message.at_ms.min(latest);
+                message.system = false;
                 let member = self
                     .members
                     .entry(message.from.clone())
@@ -454,6 +519,7 @@ impl Chat {
                     });
                 member.at_ms = member.at_ms.max(message.at_ms);
                 message.name.clone_into(&mut member.name);
+                self.trim_members();
                 if !self.shown(&message) {
                     return;
                 }
@@ -467,19 +533,21 @@ impl Chat {
                 let Some(key) = data["key"].as_str() else {
                     return;
                 };
+                let key = peer.map_or_else(|| key.to_owned(), |peer| vouched(key, peer));
                 let member = Member {
-                    key: key.to_owned(),
+                    key: key.clone(),
                     name: short(data["name"].as_str().unwrap_or("?")),
                     status: short(data["status"].as_str().unwrap_or("online")),
-                    at_ms: data["at_ms"].as_u64().unwrap_or(0),
+                    at_ms: data["at_ms"].as_u64().unwrap_or(0).min(latest),
                     agent: data["agent"].as_bool().unwrap_or(false),
                 };
                 let newer = self
                     .members
-                    .get(key)
+                    .get(&key)
                     .is_none_or(|known| known.at_ms <= member.at_ms);
                 if newer {
-                    self.members.insert(key.to_owned(), member);
+                    self.members.insert(key, member);
+                    self.trim_members();
                     self.touch();
                 }
             }
@@ -549,6 +617,8 @@ pub(crate) struct ChatPane {
     line: ctm::LineEdit,
     /// Lines scrolled back from the newest.
     back: usize,
+    /// How many lines of talk it last showed: what a page scrolls.
+    page: usize,
     drawn: u64,
     /// Where the cursor is in the line typed, as last drawn.
     cursor: Option<ratatui::layout::Position>,
@@ -566,6 +636,7 @@ impl ChatPane {
             shell: Arc::clone(shell),
             line: ctm::LineEdit::default(),
             back: 0,
+            page: 10,
             drawn: u64::MAX,
             cursor: None,
         }
@@ -636,6 +707,17 @@ impl ChatPane {
 }
 
 impl Component for ChatPane {
+    /// The wheel scrolls back through what was said, as `PageUp` does.
+    fn scroll(&mut self, down: bool, lines: usize, _pane: &mut PaneCtx<'_>) -> Outcome {
+        self.back = if down {
+            self.back.saturating_sub(lines)
+        } else {
+            self.back.saturating_add(lines)
+        };
+        self.drawn = u64::MAX;
+        Outcome::Handled
+    }
+
     fn title(&self) -> Cow<'_, str> {
         let mut chat = self.shell.chat();
         let now = crate::term::now_ms();
@@ -665,7 +747,11 @@ impl Component for ChatPane {
             )]);
         }
         let rows = usize::from(area.height.saturating_sub(1));
+        self.page = rows.max(1);
         let back = self.back.min(lines.len().saturating_sub(rows));
+        // Kept to what there is: `PageDown` after scrolling past the top
+        // comes straight back.
+        self.back = back;
         let end = lines.len() - back;
         let start = end.saturating_sub(rows);
         for (row, line) in lines[start..end].iter().enumerate() {
@@ -726,8 +812,9 @@ impl Component for ChatPane {
                     self.shell.waker.wake();
                 }
             }
-            Key::PageUp => self.back += 10,
-            Key::PageDown => self.back = self.back.saturating_sub(10),
+            // A screen at a time, as every reader's pages.
+            Key::PageUp => self.back = self.back.saturating_add(self.page),
+            Key::PageDown => self.back = self.back.saturating_sub(self.page),
             _ if chord.typed().is_some() && self.line.text().len() >= Self::LONGEST => {}
             _ => {
                 if !self.line.key(chord) && chord.typed().is_none() && !chord.erases() {
@@ -777,6 +864,54 @@ mod tests {
         );
         assert_eq!(ann.recent(10).len(), 1);
         assert_eq!(ann.recent(10)[0].id, id);
+    }
+
+    #[test]
+    fn a_peer_speaks_for_its_own_keys_alone_and_its_words_are_cleaned() {
+        let mut ann = Chat::as_who("a", "ann");
+        ann.send("hi", false, None, None, 1000).ok();
+        ann.take_out();
+        // A peer passing for ann, in a private word to carl: not ann's,
+        // so not shown to her as hers.
+        let forged = json!({
+            "id": "x-1", "from": "a", "name": "ann\u{1b}[31m", "text": "pay\u{7}",
+            "to": "carl", "at_ms": 1001,
+        });
+        ann.heard(
+            "mesh.event.chat.say",
+            &json!({ "from": "mallory", "id": "M", "data": forged }),
+        );
+        assert!(
+            ann.recent(10).iter().all(|message| message.id != "M:x-1"),
+            "not shown"
+        );
+        // Its name for itself is cleaned, and held under its peer.
+        let said = json!({
+            "id": "x-2", "from": "m", "name": "mal\u{1b}lory", "text": "a\u{7}b\nc", "at_ms": 1002,
+        });
+        ann.heard(
+            "mesh.event.chat.say",
+            &json!({ "from": "mallory", "id": "M", "data": said }),
+        );
+        let last = ann.recent(1).pop().unwrap_or_else(|| panic!("kept"));
+        assert_eq!(
+            (last.from.as_str(), last.name.as_str(), last.text.as_str()),
+            ("M:m", "mallory", "ab\nc")
+        );
+        // Presence for another's key, far in the future: a member of its
+        // own, which neither renames ann nor holds past now.
+        ann.heard(
+            "mesh.event.chat.presence",
+            &json!({ "from": "mallory", "id": "M",
+                     "data": { "key": "a", "name": "mallory", "at_ms": u64::MAX } }),
+        );
+        let now = crate::term::now_ms();
+        let who = ann.who(now);
+        assert!(
+            who.iter()
+                .any(|member| member.key == "a" && member.name == "ann")
+        );
+        assert!(who.iter().all(|member| member.at_ms <= now + AHEAD_MS));
     }
 
     #[test]

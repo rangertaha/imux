@@ -40,6 +40,9 @@ const HOST_EVERY: std::time::Duration = std::time::Duration::from_secs(2);
 const TERMINAL: &str = "terminal";
 const SCROLL: &str = "scroll";
 
+/// What is said when there is no paste buffer, wherever one was asked for.
+const NO_BUFFER: &str = "no paste buffer: copy something in VISUAL › SCROLL (y)";
+
 /// A size as `[rows, columns]`, each 1 to 1000.
 pub(crate) const SIZE: &str = "[rows, columns], each 1 to 1000";
 
@@ -611,6 +614,7 @@ impl Terminal {
         // The screen first, and held while the program is told: what it
         // draws for the new size is never read at the old one.
         let mut parser = self.shared.parser();
+        let before = parser.screen().scrolled();
         parser.set_size(
             std::num::NonZeroU16::MIN.saturating_add(rows - 1),
             std::num::NonZeroU16::MIN.saturating_add(cols - 1),
@@ -621,7 +625,24 @@ impl Terminal {
             pixel_width: 0,
             pixel_height: 0,
         });
+        let after = parser.screen().scrolled();
         drop(parser);
+        // Reading back: the screen went to its live end as any terminal's
+        // does when resized; the view back on the lines it showed, the
+        // cursor and selection on theirs (renumbered by `sync`), in view.
+        if self.scrolling {
+            #[allow(clippy::cast_possible_wrap, reason = "a count's change, either way")]
+            let moved = after.wrapping_sub(before) as i64;
+            let offset = i64::try_from(self.offset)
+                .unwrap_or(i64::MAX)
+                .saturating_add(moved)
+                .max(0);
+            // Renumbered first: `scroll_to` takes the count as read, and
+            // after it `sync` would see nothing moved.
+            self.sync();
+            self.scroll_to(usize::try_from(offset).unwrap_or(usize::MAX));
+            self.move_to(self.copy.cursor);
+        }
     }
 
     /// Writes `bytes` to the program, back at the live screen.
@@ -707,14 +728,17 @@ impl Terminal {
             self.copy.cursor.line = self.copy.cursor.line.max(first);
             return;
         }
-        let moved = scrolled.wrapping_sub(self.scrolled);
+        // Up by the rows pushed, down by the rows a taller screen pulled
+        // back out of the scrollback.
+        #[allow(clippy::cast_possible_wrap, reason = "a count's change, either way")]
+        let moved = scrolled.wrapping_sub(self.scrolled) as i64;
         self.scrolled = scrolled;
         self.offset = now;
         if !self.scrolling || moved == 0 {
             return;
         }
         // Copy mode's places follow their lines, wherever the view is:
-        // the lines moved up, so their numbers did.
+        // the lines moved up, so their numbers did (or down).
         let lines = isize::try_from(moved).unwrap_or(isize::MAX);
         let back = |line: isize| line.saturating_sub(lines).max(first);
         self.copy.cursor.line = back(self.copy.cursor.line);
@@ -724,7 +748,7 @@ impl Terminal {
         // And so does the view: reading at the live screen, it stays on
         // the lines it showed, as it does scrolled back (where the
         // screen moves its offset itself).
-        if now == 0 {
+        if now == 0 && moved > 0 {
             self.scroll_to(usize::try_from(moved).unwrap_or(usize::MAX));
         }
     }
@@ -873,6 +897,8 @@ impl Terminal {
                 self.search_next(false, pane);
             }
             ctm::Key::Esc => self.copy.typing = None,
+            // Ctrl+c leaves as Esc, as in every line typed in.
+            ctm::Key::Char('c') if chord.ctrl => self.copy.typing = None,
             // Backspace with nothing typed gives up, as vim's does.
             _ if chord.erases() && text.is_empty() => self.copy.typing = None,
             _ => {
@@ -886,7 +912,7 @@ impl Terminal {
         match self.shell.buffer(n) {
             Some(text) => self.paste(&text),
             None => pane.say(if n == 0 {
-                "no paste buffer: copy something in SCROLL mode (y)".to_owned()
+                NO_BUFFER.to_owned()
             } else {
                 format!("no paste buffer {n}")
             }),
@@ -1118,9 +1144,12 @@ impl Terminal {
             command.extend(["sh".to_owned(), shown]);
             command
         };
+        // Named as the note's editor is; typed into, as it is.
+        let name = format!("scrollback · {}", self.title());
         Outcome::Open {
             component: NAME.to_owned(),
-            saved: serde_json::json!({ "command": command, "owns": owns }),
+            saved: serde_json::json!({ "command": command, "owns": owns, "name": name }),
+            typed: true,
         }
     }
 
@@ -2052,11 +2081,18 @@ impl Component for Terminal {
     }
 
     fn mouse(&mut self, mut mouse: ratatui::crossterm::event::MouseEvent) -> bool {
-        // On the line numbers: ctm's, as the border is.
-        if self.scrolling || mouse.column < self.gutter {
+        use ratatui::crossterm::event::MouseEventKind;
+        if self.scrolling {
             return false;
         }
-        mouse.column -= self.gutter;
+        // On the line numbers: ctm's, as the border is; but a held button
+        // dragged or let go there is the program's, at its first column,
+        // so it never misses the release.
+        let held = matches!(mouse.kind, MouseEventKind::Drag(_) | MouseEventKind::Up(_));
+        if mouse.column < self.gutter && !held {
+            return false;
+        }
+        mouse.column = mouse.column.saturating_sub(self.gutter);
         let bytes = {
             let parser = self.shared.parser();
             let screen = parser.screen();
@@ -2184,10 +2220,13 @@ impl Component for Terminal {
             "buffers" => {
                 let buffers = self.shell.buffers();
                 if buffers.is_empty() {
-                    pane.say("no paste buffers: copy something in SCROLL mode (y)");
+                    pane.say(NO_BUFFER);
                     return Outcome::Handled;
                 }
-                return Outcome::Choose(Box::new(Buffers { buffers }));
+                return Outcome::Choose(Box::new(Buffers {
+                    buffers,
+                    shell: Arc::clone(&self.shell),
+                }));
             }
             "edit" => return self.edit(),
             "reveal" => {
@@ -2389,6 +2428,9 @@ impl Component for Terminal {
 /// The paste buffers, to choose one to paste.
 struct Buffers {
     buffers: Vec<String>,
+    /// The live list, numbered anew as copies come: a pick is looked up
+    /// in it by its text, so a copy made meanwhile pastes no other.
+    shell: Arc<Shell>,
 }
 
 impl ctm::ChooserSource for Buffers {
@@ -2412,7 +2454,15 @@ impl ctm::ChooserSource for Buffers {
     }
 
     fn pick(&mut self, ids: Vec<String>) -> Outcome {
-        let Some(n) = ids.first() else {
+        let Some(text) = ids
+            .first()
+            .and_then(|n| n.parse::<usize>().ok())
+            .and_then(|n| self.buffers.get(n))
+        else {
+            return Outcome::Handled;
+        };
+        // Where the text seen is now: copies since shift the numbers.
+        let Some(n) = self.shell.buffers().iter().position(|live| live == text) else {
             return Outcome::Handled;
         };
         format!("pane paste {n}")
@@ -2570,6 +2620,71 @@ mod tests {
         screen.process(b"a\r\nb\r\n");
         assert_eq!(screen.screen().scrollback(), offset, "the offset is stuck");
         assert_eq!(screen.screen().scrolled() - scrolled, 2, "the lines moved");
+    }
+
+    #[test]
+    fn rows_a_taller_screen_pulls_back_are_counted_as_lines_moved_down() {
+        // Copy mode follows a line by `scrolled`: a taller screen pulled
+        // rows back out of the scrollback and the count stood still, so
+        // the cursor stayed on a number that now held other text.
+        let mut screen = parser(2, 10, 10);
+        screen.process(b"one\r\ntwo\r\nthree\r\nfour");
+        let line_of = |screen: &mut vt100::Parser, text: &str| {
+            let mut lines = Lines::new(screen);
+            (lines.first()..=lines.last()).find(|&n| lines.line(n).text().0.trim_end() == text)
+        };
+        let before = (screen.screen().scrolled(), line_of(&mut screen, "two"));
+        assert_eq!(before.1, Some(-1));
+        screen.set_size(
+            std::num::NonZeroU16::new(4).unwrap_or(std::num::NonZeroU16::MIN),
+            std::num::NonZeroU16::new(10).unwrap_or(std::num::NonZeroU16::MIN),
+        );
+        let after = (screen.screen().scrolled(), line_of(&mut screen, "two"));
+        assert_eq!(after.1, Some(1), "two is on the screen now");
+        #[allow(clippy::cast_possible_wrap)]
+        let moved = after.0.wrapping_sub(before.0) as i64;
+        assert_eq!(moved, -2, "two lines down, by the count");
+    }
+
+    #[test]
+    fn copy_mode_s_cursor_and_selection_stay_on_their_text_through_a_resize() {
+        // Grown, the cursor stayed on a number that held other text; and
+        // a fix that restored the view first left the places unmoved.
+        let shell = Arc::new(Shell::new(
+            ctm_data::waker::Waker::default(),
+            Vec::new(),
+            100,
+        ));
+        let spawn = Spawn {
+            command: vec!["sleep".to_owned(), "30".to_owned()],
+            ..Spawn::default()
+        };
+        let Ok(mut pane) = Terminal::spawn(spawn, &shell) else {
+            return;
+        };
+        pane.resize(2, 10);
+        pane.shared
+            .parser()
+            .process(b"\x1b[2J\x1b[Hone\r\ntwo\r\nthree\r\nfour");
+        pane.sync();
+        let on = |pane: &Terminal, line: isize| pane.line(line).text().0.trim_end().to_owned();
+        let two = (pane.copy.cursor.line..=1)
+            .chain(-10..=1)
+            .find(|&line| on(&pane, line) == "two")
+            .unwrap_or_else(|| panic!("two is somewhere"));
+        pane.scrolling = true;
+        pane.copy.cursor = At { line: two, col: 0 };
+        pane.copy.anchor = Some(At { line: two, col: 0 });
+        for (rows, cols) in [(5, 10), (2, 10), (3, 10)] {
+            pane.resize(rows, cols);
+            assert_eq!(
+                on(&pane, pane.copy.cursor.line),
+                "two",
+                "the cursor at {rows} rows"
+            );
+            let anchor = pane.copy.anchor.map_or(isize::MIN, |at| at.line);
+            assert_eq!(on(&pane, anchor), "two", "the anchor at {rows} rows");
+        }
     }
 
     #[test]

@@ -19,7 +19,7 @@ use ratatui::layout::Position;
 
 use super::list::Row;
 use super::telescope::{self, Listed, Look, Order, Preview};
-use super::{Flow, Overlay, Query, fuzzy, moved, step_of};
+use super::{Flow, Overlay, Query, fuzzy};
 use crate::app::App;
 use crate::command::Command;
 use crate::keys::{Chord, Key};
@@ -315,8 +315,11 @@ impl Map {
             }
             _ => {}
         }
-        if let Some(step) = step_of(chord) {
-            self.on = moved(self.on, step, len);
+        let page = self.listed.map_or(1, |listed| listed.page());
+        if let Some(on) =
+            telescope::nav(chord, Order::Down).and_then(|nav| nav.moved(self.on, len, page))
+        {
+            self.on = on;
         } else if self.query.key(chord, manager) {
             self.on = 0;
         } else {
@@ -339,13 +342,16 @@ impl<A: App> Overlay<A> for Map {
         self.pane_on
     }
 
-    /// A click on a row goes there, as Enter on it; one outside closes.
+    /// A click on a row goes there, as Enter on it; one outside is Esc.
     fn click(&mut self, at: Position, manager: &mut Manager<A>) -> Flow {
-        let Some(row) = self.listed.and_then(|listed| listed.row_at(at)) else {
-            return Flow::Close;
-        };
-        self.on = row;
-        self.key(Chord::plain(Key::Enter), manager)
+        match telescope::Click::of(self.listed, at) {
+            telescope::Click::Row(row) => {
+                self.on = row;
+                self.key(Chord::plain(Key::Enter), manager)
+            }
+            telescope::Click::Inside => Flow::Stay,
+            telescope::Click::Outside => self.key(Chord::plain(Key::Esc), manager),
+        }
     }
 
     fn draw(

@@ -38,6 +38,21 @@ pub(crate) const CATALOG: &[&str] = &[
     "layout toggle split",
     "layout stacking",
     "layout tabbed",
+    "layout cards",
+    "layout carousel",
+    "explore",
+    "lock",
+    "numbers",
+    "errors next",
+    "errors previous",
+    "errors clear",
+    "matches next",
+    "matches previous",
+    "watch off",
+    "notices",
+    "notices clear",
+    "timer",
+    "timer cancel",
     "split h",
     "split v",
     "fullscreen toggle",
@@ -47,7 +62,6 @@ pub(crate) const CATALOG: &[&str] = &[
     "collapse",
     "expand",
     "resize even",
-    "mode move",
     "mode resize",
     "exit",
 ];
@@ -154,6 +168,15 @@ pub(crate) fn items<A: App>(manager: &Manager<A>) -> Vec<Item> {
             label: name,
             note: format!("this pane · {command}"),
             does: Does::Run(command),
+        });
+    }
+    // The host's own (imux's `notes`, `chat`, `detach`), as typed.
+    for name in manager.host_command_names() {
+        out.push(Item {
+            tab: PickerTab::Commands,
+            note: "the host's".to_owned(),
+            does: Does::Run(Command::Host(name.clone())),
+            label: name,
         });
     }
     for text in CATALOG {
@@ -349,11 +372,14 @@ impl<A: App> Overlay<A> for Picker {
 
     /// A click on a row picks it, as Enter on it; one outside closes.
     fn click(&mut self, at: Position, manager: &mut Manager<A>) -> Flow {
-        let Some(row) = self.listed.and_then(|listed| listed.row_at(at)) else {
-            return Flow::Close;
-        };
-        self.on = row;
-        self.key(Chord::plain(Key::Enter), manager)
+        match telescope::Click::of(self.listed, at) {
+            telescope::Click::Row(row) => {
+                self.on = row;
+                self.key(Chord::plain(Key::Enter), manager)
+            }
+            telescope::Click::Inside => Flow::Stay,
+            telescope::Click::Outside => self.key(Chord::plain(Key::Esc), manager),
+        }
     }
 
     fn draw(

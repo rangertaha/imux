@@ -147,8 +147,19 @@ impl<A: App> Manager<A> {
             Command::Notices(arg) => self.notices_command(Some(*arg), None),
             Command::Matches(next) => self.go_to_matches(*next),
             Command::Rank { more, session } => self.rank_step(*more, *session),
-            Command::Yank => self.yank(),
-            Command::Delete => self.delete(),
+            // A locked group yanks and deletes as one, as `Q` closes it.
+            Command::Yank => {
+                let _ = self.as_group(|m| {
+                    m.yank();
+                    None
+                });
+            }
+            Command::Delete => {
+                let _ = self.as_group(|m| {
+                    m.delete();
+                    None
+                });
+            }
             Command::Put(before) => self.put(*before),
             Command::Scroll(down, by) => self.scroll_focused(*down, *by),
             Command::Restore => self.restore_offered(),
@@ -239,12 +250,17 @@ impl<A: App> Manager<A> {
     /// Runs `act` on the locked group the focus is in, as a whole (a move
     /// or a kill of one of its panes moves or closes it all), the focus
     /// put back where it was inside after; on the focused node else.
+    /// A scope already on a container holding the group acts on that
+    /// container: the group never narrows it.
     fn as_group(&mut self, act: impl FnOnce(&mut Self) -> Option<Note>) -> Option<Note> {
         let Some(lock) = self.tree.focused_lock() else {
             return act(self);
         };
         let n = self.tree.current();
         let before = self.tree.workspace(n).and_then(|ws| ws.scope);
+        if before.is_some_and(|scope| scope == lock || self.tree.ancestors(lock).contains(&scope)) {
+            return act(self);
+        }
         self.tree.set_workspace_scope(n, Some(lock));
         let note = act(self);
         // Moved, the group keeps its inner focus; closed, nothing to keep.
@@ -324,6 +340,14 @@ impl<A: App> Manager<A> {
     fn close_workspace(&mut self) {
         let n = self.tree.current();
         let count = self.tree.panes().len();
+        // One undo for it all, as closing a container is: the kills' own
+        // entries set aside and the state before kept.
+        let before = self.state();
+        let mut held = self.tree.tiled(n);
+        if let Some(ws) = self.tree.workspace(n) {
+            held.extend(ws.floating.iter().map(|float| float.pane));
+        }
+        let kept = std::mem::take(&mut self.undo);
         for _ in 0..=count {
             let pane = self.tree.workspace(n).and_then(|ws| {
                 ws.floating
@@ -336,6 +360,23 @@ impl<A: App> Manager<A> {
             };
             self.tree.set_focus(pane);
             self.run(&Command::Kill);
+        }
+        // The panes that went, read from the pool, not from the kills'
+        // entries, which the undo depth may have cut short.
+        self.undo = kept;
+        let closed: Vec<crate::tree::PaneId> = held
+            .into_iter()
+            .filter(|pane| !self.panes.contains_key(pane))
+            .collect();
+        if !closed.is_empty() {
+            self.undo.push(Undo {
+                label: format!("close workspace {n}"),
+                state: before,
+                closed,
+            });
+            if self.undo.len() > Self::UNDO_DEPTH {
+                self.undo.remove(0);
+            }
         }
         self.message = Some(format!("workspace {n} closed"));
     }
@@ -361,7 +402,7 @@ impl<A: App> Manager<A> {
         self.tree.add_float(pane, Self::STATS_AT);
         self.metrics.set_on(true);
         self.message = Some(if cfg!(debug_assertions) {
-            "metrics: recording · :metrics dump writes them · :metrics closes".to_owned()
+            "metrics: recording · :metrics closes".to_owned()
         } else {
             "metrics record in a debug build only".to_owned()
         });
@@ -591,14 +632,75 @@ impl<A: App> Manager<A> {
     /// else after the focused pane.
     pub fn open(&mut self, name: Option<&str>) -> Option<PaneId> {
         let name = name.map_or_else(|| self.components.default_name(), str::to_owned);
+        // One a session: the one open, wherever it is, brought here.
+        if self.components.single(&name)
+            && let Some(id) = self
+                .all_panes()
+                .into_iter()
+                .find(|pane| self.pane_component(*pane) == Some(name.as_str()))
+        {
+            // A script's or an agent's: the one open is the answer, the
+            // person's focus left where it is.
+            if !self.person() {
+                return Some(id);
+            }
+            if !self.bring_into_view(id) {
+                self.message = Some(format!("{name}: its pane could not be shown here"));
+                return None;
+            }
+            self.message = self.components.title(&name);
+            if self.components.typed_in(&name) {
+                self.type_into(id);
+            }
+            return Some(id);
+        }
         let into_container = self.tree.scoped_container().is_some();
         let Some(id) = self.add_pane(&name) else {
             self.message = Some(format!("No component {name}"));
             return None;
         };
         if !self.insert_or_refuse(id) {
+            self.panes.remove(&id);
             return None;
         }
+        self.say_opened(id, into_container);
+        if self.person() && self.components.typed_in(&name) {
+            self.type_into(id);
+        }
+        Some(id)
+    }
+
+    /// Pane `id` brought into this view, focused, in INPUT: a pane opened
+    /// or gone to to be typed into. INPUT that the move itself ended is
+    /// no reason to refuse it. Whether it could be shown.
+    pub fn type_into(&mut self, id: PaneId) -> bool {
+        if !self.bring_into_view(id) {
+            return false;
+        }
+        self.input_ended = None;
+        self.enter_mode(crate::config::INPUT_MODE);
+        true
+    }
+
+    /// Opens a new pane of component `name`, made from `saved`, where
+    /// `open` would put one, and gives it the focus: a host opening a
+    /// pane with something in it. None when there is no such component.
+    pub fn open_saved(&mut self, name: &str, saved: &serde_json::Value) -> Option<PaneId> {
+        let into_container = self.tree.scoped_container().is_some();
+        let id = self.add_pane_from(name, Some(saved))?;
+        if !self.insert_or_refuse(id) {
+            self.panes.remove(&id);
+            return None;
+        }
+        // The person's own (`exec`, a note): said as `open` says it.
+        if self.person() {
+            self.say_opened(id, into_container);
+        }
+        Some(id)
+    }
+
+    /// Says pane `id` opened, by its title.
+    fn say_opened(&mut self, id: PaneId, into_container: bool) {
         let title = self
             .panes
             .get(&id)
@@ -608,15 +710,43 @@ impl<A: App> Manager<A> {
         } else {
             format!("New pane: {}", title.unwrap_or_default())
         });
-        Some(id)
     }
 
-    /// Opens a new pane of component `name`, made from `saved`, where
-    /// `open` would put one, and gives it the focus: a host opening a
-    /// pane with something in it. None when there is no such component.
-    pub fn open_saved(&mut self, name: &str, saved: &serde_json::Value) -> Option<PaneId> {
+    /// As [`Self::open_saved`], but right after tiled pane `beside`, of
+    /// the workspace showing, without going to `beside` first: a script
+    /// opening a pane next to one moves the person no further than any
+    /// opening does (behind a pane shown fullscreen, not at all). Beside the group
+    /// `beside` is locked in, never inside it; where `open` would put it
+    /// when `beside` is not tiled here.
+    pub fn open_saved_beside(
+        &mut self,
+        name: &str,
+        saved: &serde_json::Value,
+        beside: PaneId,
+    ) -> Option<PaneId> {
+        let Some(leaf) = self
+            .tree
+            .leaf(beside)
+            .filter(|_| self.tree.workspace_of(beside) == Some(self.tree.current()))
+        else {
+            return self.open_saved(name, saved);
+        };
+        let anchor = self.tree.lock_of(leaf).unwrap_or(leaf);
         let id = self.add_pane_from(name, Some(saved))?;
-        self.insert_or_refuse(id).then_some(id)
+        let before = self.tree.clone();
+        if !self.tree.insert_pane_beside(anchor, id) {
+            self.tree.insert_pane(id);
+        }
+        if self.person() {
+            self.tree.set_focus(id);
+        }
+        if self.fits() {
+            return Some(id);
+        }
+        self.tree = before;
+        self.panes.remove(&id);
+        self.message = Some("refused: no room".to_owned());
+        None
     }
 
     /// Opens a new pane of component `name`, made from `saved`, floating
@@ -626,6 +756,12 @@ impl<A: App> Manager<A> {
         let id = self.add_pane_from(name, Some(saved))?;
         self.tree.add_float(id, crate::tree::Tree::FLOAT_DEFAULT);
         Some(id)
+    }
+
+    /// Whether what runs now is the person's: a key of theirs, or a
+    /// command one ran ([`Self::set_person`]).
+    pub(super) fn person(&self) -> bool {
+        self.via.is_some() || self.acting == Acting::Person
     }
 
     /// Whether what runs now is the person's own action (a command a key
@@ -685,14 +821,13 @@ impl<A: App> Manager<A> {
         // The person's own: it takes the focus, out of fullscreen. Any
         // other (a script's, an agent's) stays behind a pane shown
         // fullscreen, the focus left where the person is.
-        if self.via.is_some() || self.acting == Acting::Person {
+        if self.person() {
             self.tree.set_focus(id);
         }
         if self.fits() {
             return true;
         }
         self.tree = before;
-        self.panes.remove(&id);
         self.message = Some("refused: no room".to_owned());
         false
     }
@@ -736,6 +871,7 @@ impl<A: App> Manager<A> {
             self.undo.push(Undo {
                 label,
                 state: before,
+                closed: panes.clone(),
             });
             if self.undo.len() > Self::UNDO_DEPTH {
                 self.undo.remove(0);
@@ -750,13 +886,20 @@ impl<A: App> Manager<A> {
     /// now, a pane opened since stays open beside them, and no pane id is
     /// given twice.
     fn undo(&mut self) {
-        let Some(Undo { label, state }) = self.undo.pop() else {
+        let Some(Undo {
+            label,
+            state,
+            closed,
+        }) = self.undo.pop()
+        else {
             self.message = Some("Nothing to undo".to_owned());
             return;
         };
         let mut panes = std::mem::take(&mut self.panes);
         for (id, stored) in &state.panes {
-            if panes.contains_key(id) {
+            // Only what the kill closed: a pane closed since another way
+            // stays closed.
+            if panes.contains_key(id) || !closed.contains(id) {
                 continue;
             }
             let Some(instance) = self.make(&stored.component, Some(&stored.state)) else {
@@ -764,25 +907,24 @@ impl<A: App> Manager<A> {
                 self.message = Some(format!("Cannot undo: no component {}", stored.component));
                 return;
             };
-            panes.insert(*id, {
-                let mut pane = Pane::new(
-                    stored.component.clone(),
-                    stored.label.clone(),
-                    stored.model.clone(),
-                    instance,
-                );
-                pane.bar = stored.bar;
-                pane.usage = stored.usage;
-                pane
-            });
+            panes.insert(*id, Pane::restored(stored, instance));
         }
-        let opened: Vec<crate::tree::PaneId> = panes
-            .keys()
-            .filter(|id| !state.panes.contains_key(id))
-            .copied()
+        // Opened since in this view: kept in it beside them. A pane only
+        // another view shows stays out of this one.
+        let opened: Vec<crate::tree::PaneId> = self
+            .tree
+            .panes()
+            .into_iter()
+            .filter(|id| state.tree.leaf(*id).is_none() && state.tree.float(*id).is_none())
             .collect();
         let live = std::mem::replace(&mut self.tree, state.tree);
         self.tree.give_ids_past(&live);
+        // Closed since, not by this kill: gone from the tree brought back.
+        for id in self.tree.panes() {
+            if !panes.contains_key(&id) {
+                self.tree.forget_pane(id);
+            }
+        }
         if !opened.is_empty() {
             let focused = self.tree.focused();
             for id in &opened {

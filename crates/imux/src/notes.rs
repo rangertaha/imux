@@ -52,6 +52,9 @@ pub(crate) struct Notes {
     dir: Option<PathBuf>,
     /// Each note's time as last told.
     told: HashMap<String, SystemTime>,
+    /// The editor's pane each note was opened in: opened again, it is
+    /// gone to, not a second editor on the file.
+    pub(crate) editors: HashMap<String, ctm::PaneId>,
 }
 
 impl Notes {
@@ -61,6 +64,7 @@ impl Notes {
         Self {
             dir: Some(dir),
             told: HashMap::new(),
+            editors: HashMap::new(),
         }
     }
 
@@ -188,7 +192,7 @@ impl Notes {
 }
 
 /// The notes as `:notes` finds them: the titles in a list, the one on
-/// beside it; Enter opens it, Ctrl+a makes one titled as typed.
+/// beside it; Enter opens it, Alt+Enter makes one titled as typed.
 pub(crate) struct Finder {
     notes: Vec<Note>,
     now_ms: u64,
@@ -251,11 +255,11 @@ impl ChooserSource for Finder {
                 Choice {
                     id: note.id.clone(),
                     label: note.title.clone(),
-                    note: format!(
-                        "{} lines · {}",
-                        note.text.lines().count(),
-                        self.ago(note.at_ms)
-                    ),
+                    note: {
+                        let lines = note.text.lines().count();
+                        let word = if lines == 1 { "line" } else { "lines" };
+                        format!("{lines} {word} · {}", self.ago(note.at_ms))
+                    },
                     ticked: false,
                 }
             })
