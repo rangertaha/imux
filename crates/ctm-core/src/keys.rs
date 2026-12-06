@@ -207,6 +207,20 @@ impl Chord {
         self
     }
 
+    /// Whether this chord erases the character before the cursor in a
+    /// line of text: Backspace, as a terminal sends it either way (DEL,
+    /// or ^H, which comes as Ctrl+h), as readline takes both.
+    #[must_use]
+    pub fn erases(&self) -> bool {
+        !self.modifier
+            && !self.alt
+            && match self.key {
+                Key::Backspace => true,
+                Key::Char('h') => self.ctrl && !self.shift,
+                _ => false,
+            }
+    }
+
     /// The character this chord types into a line of text, when it types
     /// one: a character key or the space bar, with Shift at most.
     #[must_use]
@@ -368,6 +382,17 @@ impl FromStr for ModKey {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn backspace_erases_as_a_terminal_sends_it_either_way() {
+        let erases = |text: &str| text.parse::<Chord>().is_ok_and(|chord| chord.erases());
+        assert!(erases("BackSpace"));
+        // ^H, as many terminals send Backspace.
+        assert!(erases("Ctrl+h"));
+        assert!(!erases("h"));
+        assert!(!erases("$mod+Ctrl+h"));
+        assert!(!erases("Ctrl+Shift+h"));
+    }
 
     #[test]
     fn a_binding_reads_as_i3_writes_it_and_prints_back() {

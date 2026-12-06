@@ -265,9 +265,10 @@ struct Events {
     /// How many times the screen was made anew (a chunk it could not
     /// take): its lines' numbering starts again each time.
     resets: u64,
-    /// The exit statuses the shell said since the reader last looked
-    /// (OSC 133;D, [`crate::hooks`]): a command ended.
-    statuses: Vec<u32>,
+    /// What the program's escapes said since the reader last looked
+    /// ([`crate::osc`]): a command started or ended, its folder, a
+    /// notice, its progress.
+    oscs: Vec<crate::osc::Osc>,
 }
 
 impl vt100::Callbacks for Events {
@@ -284,8 +285,8 @@ impl vt100::Callbacks for Events {
     }
 
     fn unhandled_osc(&mut self, _: &mut vt100::Screen, params: &[&[u8]]) {
-        if let Some(status) = crate::hooks::status_of(params) {
-            self.statuses.push(status);
+        if let Some(osc) = crate::osc::parse(params) {
+            self.oscs.push(osc);
         }
     }
 
@@ -349,6 +350,14 @@ struct Shared {
     /// How many lines it showed matching the watch
     /// ([`ctm::Component::matches`]).
     matches: std::sync::atomic::AtomicU64,
+    /// When the command its shell said started began (OSC 133;C), until
+    /// it ends.
+    running_since: Mutex<Option<std::time::Instant>>,
+    /// Its progress, as it says (OSC 9;4).
+    progress: Mutex<Option<ctm::Progress>>,
+    /// The folder it says it is in (OSC 7): trusted over its process's,
+    /// which a remote shell's is not.
+    osc_cwd: Mutex<Option<PathBuf>>,
 }
 
 impl Shared {
@@ -521,6 +530,9 @@ impl Terminal {
             failures: std::sync::atomic::AtomicU64::new(0),
             watch: Mutex::new(None),
             matches: std::sync::atomic::AtomicU64::new(0),
+            running_since: Mutex::new(None),
+            progress: Mutex::new(None),
+            osc_cwd: Mutex::new(None),
         });
         read_output(
             Reader {
@@ -778,6 +790,36 @@ impl Terminal {
         Outcome::Copy(text)
     }
 
+    /// The selection (the line, with none) copied, and kept in the input
+    /// history as a snippet, its lines and all, for `:input` to paste.
+    fn keep_snippet(&mut self, pane: &mut PaneCtx<'_>) -> Outcome {
+        let cursor = self.copy.cursor;
+        let (anchor, lines) = self
+            .copy
+            .anchor
+            .map_or((cursor, true), |anchor| (anchor, self.copy.lines));
+        let text = Lines::new(&mut self.shared.parser()).between(anchor, cursor, lines);
+        self.set_scrolling(false, pane);
+        let kept = self.shell.typed().snippet(Some(self.id), &text, now_ms());
+        match kept {
+            Some(_) => {
+                let lines = text.lines().count();
+                pane.say(if lines > 1 {
+                    format!("kept a snippet of {lines} lines: :input finds it")
+                } else {
+                    "kept a snippet: :input finds it".to_owned()
+                });
+                self.shell.keep(text.clone());
+                Outcome::Copy(text)
+            }
+            None if text.trim().is_empty() => Outcome::Handled,
+            None => {
+                pane.say("not kept: the input history is off (input-history on)");
+                Outcome::Handled
+            }
+        }
+    }
+
     /// Goes to the next match of the last search (the other way when
     /// `reverse`).
     fn search_next(&mut self, reverse: bool, pane: &mut PaneCtx<'_>) {
@@ -831,7 +873,11 @@ impl Terminal {
                 self.search_next(false, pane);
             }
             ctm::Key::Esc => self.copy.typing = None,
-            ctm::Key::Backspace if text.pop().is_none() => self.copy.typing = None,
+            _ if chord.erases() => {
+                if text.pop().is_none() {
+                    self.copy.typing = None;
+                }
+            }
             ctm::Key::Char('u') if chord.ctrl => text.clear(),
             _ => {
                 if let Some(c) = chord.typed() {
@@ -1044,7 +1090,8 @@ impl Terminal {
         }
     }
 
-    /// The whole scrollback and screen, in `$EDITOR` in a pane of its own.
+    /// The whole scrollback and screen, in the editor (the config's
+    /// `editor`, `$VISUAL`, `$EDITOR`) in a pane of its own.
     fn edit(&self) -> Outcome {
         let text = text_of(&mut self.shared.parser(), usize::MAX);
         let path = std::env::temp_dir().join(format!(
@@ -1063,9 +1110,7 @@ impl Terminal {
         if std::io::Write::write_all(&mut file, text.as_bytes()).is_err() {
             return Outcome::Handled;
         }
-        let editor = std::env::var("VISUAL")
-            .or_else(|_| std::env::var("EDITOR"))
-            .unwrap_or_else(|_| if cfg!(windows) { "notepad" } else { "vi" }.to_owned());
+        let editor = self.shell.editor();
         // The file is the editor's pane's: removed when that pane goes,
         // however it goes (its editor quit, the pane closed, the session
         // ended), never left to a line its program may not reach.
@@ -1091,6 +1136,17 @@ impl Terminal {
         self.offset = parser.screen().scrollback();
         self.scrolled = parser.screen().scrolled();
         self.shared.dirty.store(true, Ordering::Relaxed);
+    }
+
+    /// Whether its program's output has ended.
+    pub(crate) fn exited(&self) -> bool {
+        self.shared.exited.load(Ordering::Acquire)
+    }
+
+    /// When its program last wrote, if it has written at all.
+    pub(crate) fn last_output_ms(&self) -> Option<u64> {
+        (self.shared.bytes.load(Ordering::Relaxed) > 0)
+            .then(|| self.shared.wrote.load(Ordering::Relaxed))
     }
 
     /// Half the screen's height, at least a line.
@@ -1177,7 +1233,7 @@ fn read_chunks(reading: &Reader, reader: &mut Box<dyn Read + Send>) {
     let mut watched = imux_kernel::plain::Plain::default();
     let _ = imux_kernel::read::each_chunk(reader, 64 * 1024, |chunk| {
         let n = chunk.len();
-        let (replies, title, rang, statuses) = {
+        let (replies, title, rang, oscs) = {
             let mut parser = reading.shared.parser();
             let bells = parser.callbacks().bells;
             let parsing = std::time::Instant::now();
@@ -1197,11 +1253,11 @@ fn read_chunks(reading: &Reader, reader: &mut Box<dyn Read + Send>) {
                 std::mem::take(&mut events.replies),
                 changed,
                 events.bells != bells,
-                std::mem::take(&mut events.statuses),
+                std::mem::take(&mut events.oscs),
             )
         };
-        for code in statuses.into_iter().filter(|code| *code != 0) {
-            failed(reading, code, "shell");
+        for osc in oscs {
+            told(reading, osc);
         }
         let streams = &reading.shell.streams;
         streams.publish(reading.id, crate::streams::OUTPUT, chunk, None);
@@ -1271,6 +1327,88 @@ fn watch_lines(reading: &Reader, text: &mut imux_kernel::plain::Plain, chunk: &[
             .shared
             .matches
             .fetch_add(found as u64, Ordering::AcqRel);
+    }
+}
+
+/// A command this long, ended, is told as a notice.
+const LONG_COMMAND: std::time::Duration = std::time::Duration::from_secs(10);
+
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// What one of the program's escapes said, acted on.
+fn told(reading: &Reader, osc: crate::osc::Osc) {
+    use crate::osc::Osc;
+    let shared = &reading.shared;
+    match osc {
+        Osc::Prompt => {
+            *lock(&shared.running_since) = None;
+        }
+        Osc::Started(cmdline) => {
+            *lock(&shared.running_since) = Some(std::time::Instant::now());
+            if let Some(cmdline) = cmdline {
+                reading
+                    .shell
+                    .typed()
+                    .command(reading.id, &cmdline, now_ms());
+            }
+        }
+        Osc::Ended(code, cmdline) => {
+            let began = lock(&shared.running_since).take();
+            {
+                let mut typed = reading.shell.typed();
+                if let Some(cmdline) = cmdline {
+                    typed.command(reading.id, &cmdline, now_ms());
+                }
+                let took = began
+                    .map(|began| u64::try_from(began.elapsed().as_millis()).unwrap_or(u64::MAX));
+                typed.ended(reading.id, code, took);
+            }
+            if code != 0 {
+                failed(reading, code, "shell");
+            }
+            if let Some(took) = began.map(|began| began.elapsed())
+                && took >= LONG_COMMAND
+            {
+                let level = if code == 0 {
+                    ctm::Level::Info
+                } else {
+                    ctm::Level::Error
+                };
+                let text = if code == 0 {
+                    format!("done after {}", took_text(took))
+                } else {
+                    format!("failed ({code}) after {}", took_text(took))
+                };
+                reading.shell.push(TermEvent::Notice {
+                    id: reading.id,
+                    level,
+                    title: None,
+                    text,
+                    from: "shell".to_owned(),
+                });
+            }
+        }
+        Osc::Cwd(path) => *lock(&shared.osc_cwd) = Some(path),
+        Osc::Progress(progress) => *lock(&shared.progress) = progress,
+        Osc::Notify { title, text } => reading.shell.push(TermEvent::Notice {
+            id: reading.id,
+            level: ctm::Level::Info,
+            title,
+            text,
+            from: "osc".to_owned(),
+        }),
+    }
+}
+
+/// A time as a person reads it: `42s`, `3m 05s`, `1h 02m`.
+pub(crate) fn took_text(took: std::time::Duration) -> String {
+    let secs = took.as_secs();
+    match secs {
+        0..60 => format!("{secs}s"),
+        60..3600 => format!("{}m {:02}s", secs / 60, secs % 60),
+        _ => format!("{}h {:02}m", secs / 3600, secs / 60 % 60),
     }
 }
 
@@ -1416,7 +1554,7 @@ fn command_for(spawn: &Spawn) -> Result<CommandBuilder, String> {
 }
 
 /// Now, in milliseconds since the Unix epoch.
-fn now_ms() -> u64 {
+pub(crate) fn now_ms() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |since| {
@@ -1773,6 +1911,11 @@ impl Component for Terminal {
                         Bind::act("y", "copy", "copy the selection"),
                         Bind::act("Return", "copy", "copy the selection"),
                         Bind::act("Y", "copy-line", "copy the line"),
+                        Bind::act(
+                            "s",
+                            "snippet",
+                            "keep the selection in the input history (:input)",
+                        ),
                         Bind::act("p", "paste", "paste the last copy, and back"),
                         Bind::act("E", "edit", "the scrollback in $EDITOR"),
                         Bind::act("q", "exit", "back up to VISUAL"),
@@ -1820,6 +1963,7 @@ impl Component for Terminal {
                 }
             }
             "copy" => return self.copy(false, pane),
+            "snippet" => return self.keep_snippet(pane),
             "copy-line" => return self.copy(true, pane),
             "paste" => {
                 self.set_scrolling(false, pane);
@@ -1875,6 +2019,8 @@ impl Component for Terminal {
         };
         match keys::encode(&chord, modes) {
             Some(bytes) => {
+                // The person's own key: kept in the input history.
+                self.shell.typed().key(self.id, &bytes, now_ms());
                 // A key a program does not read: the person sees it untaken.
                 let _ = self.send(&bytes);
                 Outcome::Handled
@@ -1884,7 +2030,11 @@ impl Component for Terminal {
     }
 
     fn cwd(&self) -> Option<PathBuf> {
-        self.program_cwd()
+        // A folder said over ssh may not be one here: then the process's.
+        lock(&self.shared.osc_cwd)
+            .clone()
+            .filter(|cwd| cwd.is_dir())
+            .or_else(|| self.program_cwd())
     }
 
     fn host(&self) -> Option<String> {
@@ -1900,6 +2050,7 @@ impl Component for Terminal {
     }
 
     fn paste(&mut self, text: &str) {
+        self.shell.typed().paste(self.id, text, now_ms());
         let bracketed = self.shared.parser().screen().bracketed_paste();
         // A paste a program does not read: the person sees it untaken.
         let _ = self.send(&pasted(text, bracketed));
@@ -2087,6 +2238,13 @@ impl Component for Terminal {
         Some(text_of(&mut self.shared.parser(), scrollback))
     }
 
+    /// What it wrote and its size: its text changes with nothing else.
+    fn text_key(&self) -> Option<u64> {
+        let (rows, cols) = self.shared.parser().screen().size();
+        let bytes = self.shared.bytes.load(Ordering::Acquire);
+        Some(bytes.wrapping_mul(1_000_003) ^ (u64::from(rows.get()) << 16 | u64::from(cols.get())))
+    }
+
     fn focus_lost(&mut self) {
         // ctm has put the pane back in its first mode.
         self.scrolling = false;
@@ -2192,6 +2350,14 @@ impl Component for Terminal {
 
     fn matches(&self) -> u64 {
         self.shared.matches.load(Ordering::Acquire)
+    }
+
+    fn progress(&self) -> Option<ctm::Progress> {
+        *lock(&self.shared.progress)
+    }
+
+    fn running(&self) -> Option<std::time::Duration> {
+        lock(&self.shared.running_since).map(|since| since.elapsed())
     }
 
     fn watch(&mut self, pattern: Option<&str>) {

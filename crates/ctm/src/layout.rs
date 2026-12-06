@@ -64,13 +64,25 @@ pub(crate) struct Placed {
     pub(crate) pane: PaneId,
     /// Its area, border and all.
     pub(crate) area: Rect,
-    /// Whether it is drawn with its title: not directly under tabs or a
-    /// stack, where its tab is its title.
-    pub(crate) titled: bool,
+    /// How it is framed.
+    pub(crate) frame: Frame,
     /// Whether it is in the focused container.
     pub(crate) scoped: bool,
     /// Whether it floats.
     pub(crate) floating: bool,
+}
+
+/// How a pane on the screen is framed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Frame {
+    /// Its lines, with its number and name in the top one.
+    Titled,
+    /// Its lines, no title: directly under tabs or a stack, where its tab
+    /// is its title.
+    Untitled,
+    /// No lines, no title: the pane shown fullscreen, the whole tiling
+    /// its own.
+    Bare,
 }
 
 /// The tabs of a tabbed container, or the titles of a stacking one.
@@ -346,21 +358,22 @@ pub(crate) fn place(tree: &Tree, n: u16, area: Rect, mins: Mins<'_>) -> Placemen
     };
     let (need_w, need_h) = min_of(tree, ws.root, mins);
     let alone = ws.fullscreen.or_else(|| {
-        // Too small for every minimum: the focused pane alone.
+        // Too small for every minimum: the tiling's focused pane alone
+        // (a floating pane may have the focus: the tiling still has one).
         (need_w > area.width || need_h > area.height)
-            .then(|| tree.focused())
+            .then(|| tree.focused_tiled(n))
             .flatten()
-            .filter(|pane| {
-                tree.leaf(*pane)
-                    .is_some_and(|leaf| tree.workspace_of_node(leaf) == Some(n))
-            })
     });
     out.too_small = ws.fullscreen.is_none() && alone.is_some();
     if let Some(pane) = alone {
         out.panes.push(Placed {
             pane,
             area,
-            titled: true,
+            frame: if ws.fullscreen == Some(pane) {
+                Frame::Bare
+            } else {
+                Frame::Titled
+            },
             scoped: false,
             floating: false,
         });
@@ -376,7 +389,7 @@ pub(crate) fn place(tree: &Tree, n: u16, area: Rect, mins: Mins<'_>) -> Placemen
         out.panes.push(Placed {
             pane: float.pane,
             area: float_area(float, area),
-            titled: true,
+            frame: Frame::Titled,
             scoped: false,
             floating: true,
         });
@@ -418,7 +431,11 @@ fn node(
             out.panes.push(Placed {
                 pane: *pane,
                 area,
-                titled,
+                frame: if titled {
+                    Frame::Titled
+                } else {
+                    Frame::Untitled
+                },
                 scoped,
                 floating: false,
             });
@@ -940,13 +957,32 @@ mod tests {
     }
 
     #[test]
+    fn a_fullscreen_pane_is_drawn_bare_and_a_pane_alone_for_room_is_not() {
+        let mut tree = opened(2);
+        tree.fullscreen_toggle();
+        let area = Rect::new(0, 1, 80, 22);
+        let placement = place(&tree, 1, area, &one);
+        assert_eq!(areas(&placement), [(2, area)]);
+        assert_eq!(
+            placement.panes[0].frame,
+            Frame::Bare,
+            "no border, no number"
+        );
+        tree.fullscreen_toggle();
+        // Too small for both: the focused one alone, framed as ever.
+        let placement = place(&tree, 1, Rect::new(0, 1, 3, 2), &Fitting);
+        assert!(placement.too_small);
+        assert_eq!(placement.panes[0].frame, Frame::Titled);
+    }
+
+    #[test]
     fn tabs_take_a_line_and_show_the_focused_child_without_its_title() {
         let mut tree = opened(3);
         tree.set_layout(crate::ops::LayoutArg::Set(Layout::TabbedH));
         tree.focus_direction(Direction::Left);
         let placement = place(&tree, 1, Rect::new(0, 1, 80, 22), &one);
         assert_eq!(areas(&placement), [(2, Rect::new(0, 2, 80, 21))]);
-        assert!(!placement.panes[0].titled);
+        assert_eq!(placement.panes[0].frame, Frame::Untitled);
         let tabs = &placement.tabs[0];
         assert_eq!(
             (tabs.area, tabs.axis),

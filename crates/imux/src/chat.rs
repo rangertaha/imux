@@ -1,0 +1,851 @@
+//! The chat: operators (and their agents) talking, over the mesh. A
+//! message is published in the session as `chat.say`, and who is here as
+//! `chat.presence`; imux-mesh carries `chat.*` to the other nodes when
+//! mesh.toml shares and subscribes to it (`share = ["chat.*"]`,
+//! `subscribe = ["chat.*"]`, each peer's `publish = ["chat.*"]`), where
+//! they come back as `mesh.event.chat.*`. imux-store keeps the messages
+//! for a while (`--chat-days`).
+//!
+//! `:chat` opens the pane: the messages, newest at the bottom, a line to
+//! type in under them (in INPUT); `:uname NAME`, `:status WORD`, `:who`,
+//! `:me ACTION`, `:msg NAME TEXT` (as `/uname`, `/status`, `/who`, `/me`,
+//! `/msg` on the pane's line). A message naming you (`@you`), or sent to
+//! you alone, posts a notice. Agents talk through `chat.send`,
+//! `chat.read`, `chat.who`.
+//!
+//! A message sent to one person (`/msg`) travels as every message does:
+//! the others' nodes do not show it, but it is not secret from them.
+
+use std::borrow::Cow;
+use std::collections::{BTreeMap, HashSet, VecDeque};
+use std::sync::Arc;
+
+use ctm::{Chord, Component, Key, Outcome, PaneCtx, PaneView};
+use ratatui::buffer::Buffer;
+use ratatui::layout::Rect;
+use ratatui::style::{Color, Modifier, Style};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+
+use crate::shell::Shell;
+
+/// The component's name: `:chat` opens one.
+pub(crate) const NAME: &str = "chat";
+/// The messages kept in the session.
+const KEPT: usize = 1000;
+/// Someone not heard from for this long is no longer here.
+const HERE_MS: u64 = 5 * 60 * 1000;
+/// How often this session says it is here, once the chat is in use.
+pub(crate) const PRESENCE_MS: u64 = 60 * 1000;
+
+/// One message.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct Message {
+    /// Its id, the same on every node.
+    pub(crate) id: String,
+    /// Who sent it, by their key.
+    pub(crate) from: String,
+    /// The name they go by.
+    pub(crate) name: String,
+    /// What it says.
+    pub(crate) text: String,
+    /// An action (`/me`): `* name text`.
+    #[serde(default)]
+    pub(crate) me: bool,
+    /// The one person it is for (`/msg`), by name.
+    #[serde(default)]
+    pub(crate) to: Option<String>,
+    /// When, in milliseconds since 1970.
+    pub(crate) at_ms: u64,
+    /// Sent by an agent.
+    #[serde(default)]
+    pub(crate) agent: bool,
+    /// Said by imux to this session alone (`:who`), never sent.
+    #[serde(default, skip_serializing)]
+    pub(crate) system: bool,
+}
+
+/// Someone in the chat.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub(crate) struct Member {
+    /// Their key.
+    pub(crate) key: String,
+    /// The name they go by.
+    pub(crate) name: String,
+    /// What they say they are (`online`, `busy`, `away`).
+    pub(crate) status: String,
+    /// When last heard from.
+    pub(crate) at_ms: u64,
+    /// An agent.
+    pub(crate) agent: bool,
+}
+
+/// Who this session is in the chat, kept across sessions.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+struct Me {
+    key: String,
+    name: String,
+    status: String,
+}
+
+/// What the chat asks of the session: published, told.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum Out {
+    /// Published as `topic`.
+    Publish(&'static str, Value),
+    /// A message for the person (naming them, or for them alone): a
+    /// notice.
+    Notice(Message),
+}
+
+/// The session's chat.
+#[derive(Debug, Default)]
+pub(crate) struct Chat {
+    me: Me,
+    loaded: bool,
+    /// Who this session is is kept in a file (never in a test).
+    persist: bool,
+    /// In use here: a pane opened, a command run; this session says it
+    /// is here from then on.
+    active: bool,
+    messages: VecDeque<Message>,
+    members: BTreeMap<String, Member>,
+    seen: HashSet<String>,
+    next: u64,
+    out: Vec<Out>,
+    /// Counted at each change, for the pane to draw again.
+    changed: u64,
+    /// When this session last said it was here.
+    said_here: u64,
+}
+
+fn file() -> Option<std::path::PathBuf> {
+    imux_kernel::dirs::state_home().map(|state| state.join("imux").join("chat.json"))
+}
+
+fn short(word: &str) -> String {
+    word.chars()
+        .filter(|c| !c.is_control())
+        .take(32)
+        .collect::<String>()
+        .trim()
+        .to_owned()
+}
+
+impl Chat {
+    /// Who this session is, read from where it was kept (a new key and
+    /// the person's login, the first time).
+    fn load(&mut self) {
+        if self.loaded {
+            return;
+        }
+        self.loaded = true;
+        self.persist = true;
+        let kept = file()
+            .and_then(|file| imux_kernel::dirs::read_kept(&file).ok())
+            .and_then(|text| serde_json::from_str::<Me>(&text).ok());
+        self.me = kept.unwrap_or_default();
+        if self.me.key.is_empty() {
+            use std::hash::{BuildHasher as _, Hasher as _};
+            let mut hasher = std::collections::hash_map::RandomState::new().build_hasher();
+            hasher.write_u64(crate::term::now_ms());
+            self.me.key = format!("{:016x}", hasher.finish());
+        }
+        if self.me.name.is_empty() {
+            self.me.name = std::env::var("USER")
+                .or_else(|_| std::env::var("USERNAME"))
+                .map_or_else(|_| "me".to_owned(), |user| short(&user));
+        }
+        if self.me.status.is_empty() {
+            "online".clone_into(&mut self.me.status);
+        }
+        self.keep();
+    }
+
+    /// Who this session is, kept for the next.
+    fn keep(&self) {
+        if !self.persist {
+            return;
+        }
+        if let Some(file) = file()
+            && let Ok(text) = serde_json::to_string(&self.me)
+        {
+            let _ = imux_kernel::dirs::write_whole(&file, text.as_bytes());
+        }
+    }
+
+    /// For a test: who this session is, nothing kept.
+    #[cfg(test)]
+    pub(crate) fn as_who(key: &str, name: &str) -> Self {
+        Self {
+            me: Me {
+                key: key.to_owned(),
+                name: name.to_owned(),
+                status: "online".to_owned(),
+            },
+            loaded: true,
+            ..Self::default()
+        }
+    }
+
+    /// The name this session goes by.
+    pub(crate) fn name(&mut self) -> String {
+        self.load();
+        self.me.name.clone()
+    }
+
+    fn touch(&mut self) {
+        self.changed += 1;
+    }
+
+    /// Counted at each change.
+    pub(crate) const fn changed(&self) -> u64 {
+        self.changed
+    }
+
+    /// In use here from now on.
+    pub(crate) fn activate(&mut self, now: u64) {
+        self.load();
+        if !self.active {
+            self.active = true;
+            self.presence(now);
+        }
+    }
+
+    fn presence(&mut self, now: u64) {
+        self.said_here = now;
+        let me = Member {
+            key: self.me.key.clone(),
+            name: self.me.name.clone(),
+            status: self.me.status.clone(),
+            at_ms: now,
+            agent: false,
+        };
+        self.members.insert(me.key.clone(), me.clone());
+        self.out.push(Out::Publish("chat.presence", json!(me)));
+    }
+
+    /// Says this session is here again, when it is time.
+    pub(crate) fn tick(&mut self, now: u64) {
+        if self.active && now.saturating_sub(self.said_here) >= PRESENCE_MS {
+            self.presence(now);
+        }
+    }
+
+    fn keep_message(&mut self, message: Message) {
+        if self.messages.len() == KEPT {
+            self.messages.pop_front();
+        }
+        self.messages.push_back(message);
+        self.touch();
+    }
+
+    /// A line of imux's to this session alone.
+    fn system(&mut self, text: &str, now: u64) {
+        let message = Message {
+            id: String::new(),
+            from: String::new(),
+            name: "imux".to_owned(),
+            text: text.to_owned(),
+            me: false,
+            to: None,
+            at_ms: now,
+            agent: false,
+            system: true,
+        };
+        self.keep_message(message);
+    }
+
+    /// Sends a message from `from` (this session's person when none:
+    /// an agent's key and name otherwise).
+    pub(crate) fn send(
+        &mut self,
+        text: &str,
+        me: bool,
+        to: Option<&str>,
+        agent: Option<&str>,
+        now: u64,
+    ) -> Result<String, String> {
+        self.activate(now);
+        let text = text.trim();
+        if text.is_empty() {
+            return Err("nothing to say".to_owned());
+        }
+        self.next += 1;
+        let (from, name) = match agent {
+            Some(agent) => (
+                format!("{}/agent/{}", self.me.key, short(agent)),
+                short(agent),
+            ),
+            None => (self.me.key.clone(), self.me.name.clone()),
+        };
+        let message = Message {
+            id: format!("{}-{now}-{}", self.me.key, self.next),
+            from,
+            name,
+            text: text.chars().take(4000).collect(),
+            me,
+            to: to.map(short).filter(|to| !to.is_empty()),
+            at_ms: now,
+            agent: agent.is_some(),
+            system: false,
+        };
+        self.seen.insert(message.id.clone());
+        self.out.push(Out::Publish("chat.say", json!(message)));
+        if message.agent {
+            // An agent here is in the chat too, and its word for the
+            // person tells them as anyone's would.
+            self.members.insert(
+                message.from.clone(),
+                Member {
+                    key: message.from.clone(),
+                    name: message.name.clone(),
+                    status: "online".to_owned(),
+                    at_ms: now,
+                    agent: true,
+                },
+            );
+            let for_me = message
+                .to
+                .as_deref()
+                .is_some_and(|to| to.eq_ignore_ascii_case(&self.me.name));
+            if for_me || self.names_me(&message) {
+                self.out.push(Out::Notice(message.clone()));
+            }
+        }
+        let id = message.id.clone();
+        self.keep_message(message);
+        Ok(id)
+    }
+
+    /// `uname NAME`.
+    pub(crate) fn rename(&mut self, name: &str, now: u64) -> Result<String, String> {
+        self.activate(now);
+        let name = short(name.trim_start_matches('@'));
+        if name.is_empty() || name.contains(char::is_whitespace) {
+            return Err("uname NAME: one word".to_owned());
+        }
+        let was = std::mem::replace(&mut self.me.name, name.clone());
+        self.keep();
+        self.presence(now);
+        self.system(&format!("{was} is {name} now"), now);
+        Ok(format!("you are {name} in the chat"))
+    }
+
+    /// `status WORD`.
+    pub(crate) fn set_status(&mut self, status: &str, now: u64) -> Result<String, String> {
+        self.activate(now);
+        let status = short(status);
+        if status.is_empty() {
+            return Err("status WORD: online, busy, away…".to_owned());
+        }
+        self.me.status.clone_from(&status);
+        self.keep();
+        self.presence(now);
+        self.touch();
+        Ok(format!("your status: {status}"))
+    }
+
+    /// Who is here: heard from in the last five minutes, by name.
+    pub(crate) fn who(&mut self, now: u64) -> Vec<Member> {
+        self.load();
+        let mut here: Vec<Member> = self
+            .members
+            .values()
+            .filter(|member| now.saturating_sub(member.at_ms) <= HERE_MS)
+            .cloned()
+            .collect();
+        if !here.iter().any(|member| member.key == self.me.key) {
+            here.push(Member {
+                key: self.me.key.clone(),
+                name: self.me.name.clone(),
+                status: self.me.status.clone(),
+                at_ms: now,
+                agent: false,
+            });
+        }
+        here.sort_by_key(|member| member.name.to_lowercase());
+        here
+    }
+
+    /// `who`: said on the pane, and as a line.
+    pub(crate) fn who_line(&mut self, now: u64) -> String {
+        self.activate(now);
+        let line = self
+            .who(now)
+            .iter()
+            .map(|member| {
+                let agent = if member.agent { " (agent)" } else { "" };
+                format!("{}{agent} {}", member.name, member.status)
+            })
+            .collect::<Vec<_>>()
+            .join(", ");
+        let line = format!("here: {line}");
+        self.system(&line, now);
+        line
+    }
+
+    /// A line typed on the pane: a message, or one of its commands.
+    pub(crate) fn typed(&mut self, line: &str, now: u64) -> Result<String, String> {
+        let line = line.trim();
+        let (word, rest) = line.split_once(' ').unwrap_or((line, ""));
+        match word {
+            "/me" => self.send(rest, true, None, None, now),
+            "/msg" => {
+                let (to, text) = rest.trim().split_once(' ').ok_or("/msg NAME TEXT")?;
+                self.send(text, false, Some(to.trim_start_matches('@')), None, now)
+            }
+            "/uname" | "/nick" => self.rename(rest, now),
+            "/status" => self.set_status(rest, now),
+            "/who" => Ok(self.who_line(now)),
+            _ => self.send(line, false, None, None, now),
+        }
+    }
+
+    /// Whether `message` is for this session's person to see: for all,
+    /// for them, or theirs.
+    fn shown(&self, message: &Message) -> bool {
+        match &message.to {
+            None => true,
+            Some(to) => {
+                to.eq_ignore_ascii_case(&self.me.name) || message.from.starts_with(&self.me.key)
+            }
+        }
+    }
+
+    /// Whether `message` names this session's person (`@name`).
+    fn names_me(&self, message: &Message) -> bool {
+        let lower = message.text.to_lowercase();
+        let at = format!("@{}", self.me.name.to_lowercase());
+        lower.match_indices(&at).any(|(i, _)| {
+            lower[i + at.len()..]
+                .chars()
+                .next()
+                .is_none_or(|c| !c.is_alphanumeric() && c != '_' && c != '-')
+        })
+    }
+
+    /// An event heard: a message or someone's presence, from this
+    /// session, the mesh (`mesh.event.chat.*`, the original inside), or
+    /// a channel.
+    pub(crate) fn heard(&mut self, topic: &str, data: &Value) {
+        self.load();
+        let (topic, data) = match topic.strip_prefix("mesh.event.") {
+            Some(topic) => (topic, &data["data"]),
+            None => (topic, data),
+        };
+        match topic {
+            "chat.say" => {
+                let Ok(message) = serde_json::from_value::<Message>(data.clone()) else {
+                    return;
+                };
+                if message.id.is_empty() || !self.seen.insert(message.id.clone()) {
+                    return;
+                }
+                let member = self
+                    .members
+                    .entry(message.from.clone())
+                    .or_insert_with(|| Member {
+                        key: message.from.clone(),
+                        name: message.name.clone(),
+                        status: "online".to_owned(),
+                        at_ms: message.at_ms,
+                        agent: message.agent,
+                    });
+                member.at_ms = member.at_ms.max(message.at_ms);
+                message.name.clone_into(&mut member.name);
+                if !self.shown(&message) {
+                    return;
+                }
+                let mine = message.from.starts_with(&self.me.key) && !message.agent;
+                if !mine && (message.to.is_some() || self.names_me(&message)) {
+                    self.out.push(Out::Notice(message.clone()));
+                }
+                self.keep_message(message);
+            }
+            "chat.presence" => {
+                let Some(key) = data["key"].as_str() else {
+                    return;
+                };
+                let member = Member {
+                    key: key.to_owned(),
+                    name: short(data["name"].as_str().unwrap_or("?")),
+                    status: short(data["status"].as_str().unwrap_or("online")),
+                    at_ms: data["at_ms"].as_u64().unwrap_or(0),
+                    agent: data["agent"].as_bool().unwrap_or(false),
+                };
+                let newer = self
+                    .members
+                    .get(key)
+                    .is_none_or(|known| known.at_ms <= member.at_ms);
+                if newer {
+                    self.members.insert(key.to_owned(), member);
+                    self.touch();
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// What the session is asked for since last taken.
+    pub(crate) fn take_out(&mut self) -> Vec<Out> {
+        std::mem::take(&mut self.out)
+    }
+
+    /// The newest messages, at most `limit`, the oldest of them first.
+    pub(crate) fn recent(&self, limit: usize) -> Vec<Message> {
+        let from = self.messages.len().saturating_sub(limit);
+        self.messages
+            .iter()
+            .skip(from)
+            .filter(|m| !m.system)
+            .cloned()
+            .collect()
+    }
+}
+
+/// The kernel's chat events, heard for the session's chat.
+pub(crate) struct Listener(pub(crate) Arc<Shell>);
+
+impl imux_kernel::Service for Listener {
+    fn name(&self) -> &str {
+        "chat"
+    }
+
+    fn start(&mut self) -> Vec<imux_kernel::ToKernel> {
+        vec![imux_kernel::ToKernel::Subscribe {
+            topics: vec!["chat.*".to_owned(), "mesh.event.chat.*".to_owned()],
+        }]
+    }
+
+    fn receive(&mut self, message: imux_kernel::FromKernel) -> Vec<imux_kernel::ToKernel> {
+        if let imux_kernel::FromKernel::Event { topic, data } = message {
+            self.0.chat().heard(&topic, &data);
+            self.0.waker.wake();
+        }
+        Vec::new()
+    }
+}
+
+/// A colour for `name`, the same on every node.
+fn colour_of(name: &str) -> Color {
+    const COLOURS: [Color; 6] = [
+        Color::Cyan,
+        Color::Green,
+        Color::Magenta,
+        Color::Yellow,
+        Color::LightBlue,
+        Color::LightRed,
+    ];
+    let sum = name.bytes().fold(0usize, |sum, b| {
+        sum.wrapping_mul(31).wrapping_add(usize::from(b))
+    });
+    COLOURS[sum % COLOURS.len()]
+}
+
+/// The chat's pane: the messages, the line typed under them.
+pub(crate) struct ChatPane {
+    shell: Arc<Shell>,
+    line: String,
+    /// Lines scrolled back from the newest.
+    back: usize,
+    drawn: u64,
+}
+
+impl ChatPane {
+    pub(crate) fn new(shell: &Arc<Shell>) -> Self {
+        shell.chat().activate(crate::term::now_ms());
+        Self {
+            shell: Arc::clone(shell),
+            line: String::new(),
+            back: 0,
+            drawn: u64::MAX,
+        }
+    }
+
+    /// A message as the lines it takes, `width` wide, with their styles.
+    fn lines_of(message: &Message, me: &str, width: usize) -> Vec<Vec<(String, Style)>> {
+        let time =
+            chrono::DateTime::from_timestamp_millis(i64::try_from(message.at_ms).unwrap_or(0))
+                .map(|at| {
+                    at.with_timezone(&chrono::Local)
+                        .format("%H:%M ")
+                        .to_string()
+                })
+                .unwrap_or_default();
+        let dim = Style::default().fg(Color::DarkGray);
+        let who = Style::default()
+            .fg(colour_of(&message.name))
+            .add_modifier(Modifier::BOLD);
+        let mentioned = !message.system
+            && message
+                .text
+                .to_lowercase()
+                .contains(&format!("@{}", me.to_lowercase()));
+        let text_style = if message.system {
+            dim.add_modifier(Modifier::ITALIC)
+        } else if mentioned {
+            Style::default().fg(Color::Black).bg(Color::Yellow)
+        } else if message.to.is_some() {
+            Style::default().fg(Color::Magenta)
+        } else {
+            Style::default()
+        };
+        let agent = if message.agent { "⚙" } else { "" };
+        let head = match (&message.to, message.me, message.system) {
+            (_, _, true) => "— ".to_owned(),
+            (_, true, _) => format!("* {agent}{} ", message.name),
+            (Some(to), _, _) => format!("{agent}{} → {to}: ", message.name),
+            (None, _, _) => format!("{agent}{}: ", message.name),
+        };
+        let mut first = vec![(time.clone(), dim), (head.clone(), who)];
+        let indent = time.chars().count() + head.chars().count();
+        let room = width.saturating_sub(indent).max(8);
+        let words: Vec<char> = message.text.chars().collect();
+        let mut out = Vec::new();
+        let mut rest: &[char] = &words;
+        let mut is_first = true;
+        loop {
+            let take = rest.len().min(room);
+            let piece: String = rest[..take].iter().collect();
+            if is_first {
+                first.push((piece, text_style));
+                out.push(std::mem::take(&mut first));
+                is_first = false;
+            } else {
+                out.push(vec![
+                    (" ".repeat(indent), Style::default()),
+                    (piece, text_style),
+                ]);
+            }
+            rest = &rest[take..];
+            if rest.is_empty() {
+                break;
+            }
+        }
+        out
+    }
+}
+
+impl Component for ChatPane {
+    fn title(&self) -> Cow<'_, str> {
+        let mut chat = self.shell.chat();
+        let now = crate::term::now_ms();
+        let here = chat.who(now).len();
+        let name = chat.name();
+        Cow::Owned(format!("chat · {name} · {here} here"))
+    }
+
+    fn render(&mut self, area: Rect, buf: &mut Buffer, _: &PaneView<'_>) {
+        if area.height == 0 || area.width == 0 {
+            return;
+        }
+        let mut chat = self.shell.chat();
+        self.drawn = chat.changed();
+        let me = chat.name();
+        let width = usize::from(area.width);
+        let mut lines: Vec<Vec<(String, Style)>> = Vec::new();
+        for message in &chat.messages {
+            lines.extend(Self::lines_of(message, &me, width));
+        }
+        drop(chat);
+        if lines.is_empty() {
+            lines.push(vec![(
+                "No messages yet: type one below (i, then Enter). /me /msg /who /uname /status"
+                    .to_owned(),
+                Style::default().fg(Color::DarkGray),
+            )]);
+        }
+        let rows = usize::from(area.height.saturating_sub(1));
+        let back = self.back.min(lines.len().saturating_sub(rows));
+        let end = lines.len() - back;
+        let start = end.saturating_sub(rows);
+        for (row, line) in lines[start..end].iter().enumerate() {
+            let y = area.y + u16::try_from(row).unwrap_or(0);
+            let mut x = area.x;
+            for (text, style) in line {
+                let left = usize::from(area.x + area.width - x);
+                let (next, _) = buf.set_stringn(x, y, text, left, *style);
+                x = next;
+                if x >= area.x + area.width {
+                    break;
+                }
+            }
+        }
+        let y = area.y + area.height - 1;
+        let prompt = format!("› {}", self.line);
+        let shown: String = {
+            let count = prompt.chars().count();
+            prompt
+                .chars()
+                .skip(count.saturating_sub(width.saturating_sub(1)))
+                .collect()
+        };
+        buf.set_stringn(
+            area.x,
+            y,
+            &shown,
+            width,
+            Style::default().add_modifier(Modifier::BOLD),
+        );
+    }
+
+    fn stale(&self) -> bool {
+        self.shell.chat().changed() != self.drawn
+    }
+
+    fn raw_keys(&self) -> bool {
+        true
+    }
+
+    fn key(&mut self, chord: Chord, pane: &mut PaneCtx<'_>) -> Outcome {
+        if chord.modifier {
+            return Outcome::Ignored;
+        }
+        match chord.key {
+            Key::Enter => {
+                let line = std::mem::take(&mut self.line);
+                if !line.trim().is_empty() {
+                    self.back = 0;
+                    let said = self.shell.chat().typed(&line, crate::term::now_ms());
+                    match said {
+                        Ok(said) if line.starts_with('/') => pane.say(said),
+                        Ok(_) => {}
+                        Err(why) => pane.say(why),
+                    }
+                    self.shell.waker.wake();
+                }
+            }
+            _ if chord.erases() => {
+                self.line.pop();
+            }
+            Key::Char('u') if chord.ctrl => self.line.clear(),
+            Key::PageUp => self.back += 10,
+            Key::PageDown => self.back = self.back.saturating_sub(10),
+            Key::Space => self.line.push(' '),
+            Key::Char(c) if !chord.ctrl && !chord.alt => {
+                let c = if chord.shift {
+                    c.to_ascii_uppercase()
+                } else {
+                    c
+                };
+                if self.line.chars().count() < 4000 {
+                    self.line.push(c);
+                }
+            }
+            _ => return Outcome::Ignored,
+        }
+        self.drawn = u64::MAX;
+        Outcome::Handled
+    }
+
+    fn paste(&mut self, text: &str) {
+        self.line.push_str(&text.replace(['\n', '\r'], " "));
+        self.drawn = u64::MAX;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn said(out: &[Out]) -> Vec<&'static str> {
+        out.iter()
+            .filter_map(|out| match out {
+                Out::Publish(topic, _) => Some(*topic),
+                Out::Notice(_) => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_message_is_published_once_and_not_kept_twice_when_it_comes_back() {
+        let mut ann = Chat::as_who("a", "ann");
+        let id = ann
+            .send("hello", false, None, None, 1000)
+            .unwrap_or_default();
+        let out = ann.take_out();
+        assert_eq!(said(&out), ["chat.presence", "chat.say"]);
+        let Out::Publish(_, data) = &out[1] else {
+            panic!("published");
+        };
+        // Back from the session itself, and from the mesh: kept once.
+        ann.heard("chat.say", data);
+        ann.heard(
+            "mesh.event.chat.say",
+            &json!({ "from": "peer", "data": data }),
+        );
+        assert_eq!(ann.recent(10).len(), 1);
+        assert_eq!(ann.recent(10)[0].id, id);
+    }
+
+    #[test]
+    fn a_mention_or_a_message_for_you_alone_is_a_notice_and_one_for_another_is_not_shown() {
+        let mut bob = Chat::as_who("b", "bob");
+        let mut ann = Chat::as_who("a", "ann");
+        ann.send("@bob can you look?", false, None, None, 1000).ok();
+        ann.send("just for carl", false, Some("carl"), None, 1001)
+            .ok();
+        ann.send("psst", false, Some("bob"), None, 1002).ok();
+        ann.send("@bobby is not bob", false, None, None, 1003).ok();
+        for out in ann.take_out() {
+            if let Out::Publish(topic, data) = out {
+                bob.heard(&format!("mesh.event.{topic}"), &json!({ "data": data }));
+            }
+        }
+        let texts: Vec<String> = bob.recent(10).into_iter().map(|m| m.text).collect();
+        assert_eq!(texts, ["@bob can you look?", "psst", "@bobby is not bob"]);
+        let notices: Vec<String> = bob
+            .take_out()
+            .into_iter()
+            .filter_map(|out| match out {
+                Out::Notice(message) => Some(message.text),
+                Out::Publish(..) => None,
+            })
+            .collect();
+        assert_eq!(notices, ["@bob can you look?", "psst"]);
+        assert_eq!(bob.who(2000).iter().filter(|m| m.name == "ann").count(), 1);
+    }
+
+    #[test]
+    fn an_agent_here_naming_the_person_tells_them_and_is_in_the_chat() {
+        let mut ann = Chat::as_who("a", "ann");
+        ann.send("@ann the build is green", false, None, Some("claude"), 1000)
+            .ok();
+        ann.send("nothing for ann", false, None, Some("claude"), 1001)
+            .ok();
+        let notices: Vec<String> = ann
+            .take_out()
+            .into_iter()
+            .filter_map(|out| match out {
+                Out::Notice(message) => Some(message.text),
+                Out::Publish(..) => None,
+            })
+            .collect();
+        assert_eq!(notices, ["@ann the build is green"]);
+        let who = ann.who(2000);
+        assert!(who.iter().any(|m| m.name == "claude" && m.agent), "{who:?}");
+    }
+
+    #[test]
+    fn the_pane_s_commands_and_who_is_here() {
+        let mut ann = Chat::as_who("a", "ann");
+        assert!(ann.typed("/uname annie", 1000).is_ok());
+        assert_eq!(ann.name(), "annie");
+        assert!(ann.typed("/uname two words", 1000).is_err());
+        assert!(ann.typed("/status busy", 1000).is_ok());
+        ann.heard(
+            "chat.presence",
+            &json!({ "key": "c", "name": "carl", "status": "away", "at_ms": 1500, "agent": false }),
+        );
+        let line = ann.typed("/who", 2000).unwrap_or_default();
+        assert_eq!(line, "here: annie busy, carl away");
+        ann.typed("/me waves", 2100).ok();
+        ann.send("done", false, None, Some("builder"), 2200).ok();
+        let recent = ann.recent(10);
+        assert!(recent.iter().any(|m| m.me && m.text == "waves"));
+        assert!(recent.iter().any(|m| m.agent && m.name == "builder"));
+        // Carl not heard from for five minutes: gone.
+        assert!(ann.who(1500 + HERE_MS + 1).iter().all(|m| m.name != "carl"));
+    }
+}

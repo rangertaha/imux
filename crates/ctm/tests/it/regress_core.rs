@@ -112,6 +112,51 @@ fn focus_does_not_leave_a_fullscreen_pane_for_a_hidden_one() {
 }
 
 #[test]
+fn a_pane_opened_behind_a_fullscreen_one_leaves_it_the_focus() {
+    // Opening a pane moved the focus to it, hidden behind the pane shown
+    // fullscreen: keys went where nothing could be seen.
+    let mut tree = opened(1);
+    tree.fullscreen_toggle();
+    open(&mut tree);
+    assert_eq!(
+        tree.focused().map(ctm::PaneId::get),
+        Some(1),
+        "{}",
+        now(&tree)
+    );
+    assert_eq!(tree.check(), Ok(()));
+    // Leaving fullscreen shows the new pane beside it, the focus kept.
+    tree.fullscreen_toggle();
+    assert_eq!(now(&tree), "h[1* 2]");
+}
+
+#[test]
+fn going_to_another_pane_on_purpose_leaves_fullscreen_to_show_it() {
+    let mut tree = opened(2);
+    tree.fullscreen_toggle();
+    let first = some(tree.tiled(1).first().copied(), "a first pane");
+    assert!(tree.set_focus(first));
+    assert_eq!(now(&tree), "h[1* 2]", "shown, not hidden behind pane 2");
+}
+
+#[test]
+fn a_pane_sent_to_a_workspace_showing_one_fullscreen_goes_behind_it() {
+    let mut tree = opened(1);
+    tree.goto_workspace(2);
+    open(&mut tree);
+    open(&mut tree);
+    tree.move_to_workspace(1);
+    tree.goto_workspace(1);
+    assert_eq!(tree.check(), Ok(()));
+    tree.goto_workspace(2);
+    tree.fullscreen_toggle();
+    tree.goto_workspace(1);
+    open(&mut tree);
+    tree.move_to_workspace(2);
+    assert_eq!(tree.check(), Ok(()), "{}", now(&tree));
+}
+
+#[test]
 fn killing_a_container_focuses_its_neighbour_not_the_first_pane() {
     let mut tree = opened(3);
     tree.split(Layout::SplitV);

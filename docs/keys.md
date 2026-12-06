@@ -194,8 +194,9 @@ moves a node to workspace 3), and leaves them yanked for the next.
 Panes deleted and never put run on, hidden, as `$mod+-` hides them.
 
 In the scrollback, vi's motions read it as Neovim reads a file (`j k`,
-`w b e`, `gg G`, `/ ? n N`), `v`/`V` select, `y` copies, `p` pastes the
-last copy; `q` or Esc go back up to VISUAL. The wheel, `$mod+y` or
+`w b e`, `gg G`, `/ ? n N`), `v`/`V` select, `y` copies, `s` keeps the
+selection in the input history as a snippet (`:input` finds it), `p`
+pastes the last copy; `q` or Esc go back up to VISUAL. The wheel, `$mod+y` or
 `$mod+/` take a terminal there from any mode, and back where it was
 from when it leaves.
 

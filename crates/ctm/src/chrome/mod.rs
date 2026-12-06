@@ -17,7 +17,7 @@ pub(crate) mod cmdline;
 pub(crate) mod colours;
 pub(crate) mod explorer;
 pub(crate) mod frame;
-pub(crate) mod fuzzy;
+pub mod fuzzy;
 pub(crate) mod help;
 pub(crate) mod list;
 pub(crate) mod map;
@@ -150,11 +150,11 @@ impl Input {
             self.text.push(c);
             return true;
         }
+        if chord.erases() {
+            self.text.pop();
+            return true;
+        }
         match (chord.key, chord.ctrl) {
-            (Key::Backspace, _) => {
-                self.text.pop();
-                true
-            }
             (Key::Char('u'), true) => {
                 self.text.clear();
                 true

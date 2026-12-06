@@ -1,5 +1,9 @@
-//! Shell integration: each command a pane's shell runs tells imux how
-//! it ended, so a failure can weigh the tree (`Component::failures`).
+//! Shell integration: each command a pane's shell runs tells imux when
+//! it started (`OSC 133;C`) and how it ended (`OSC 133;D;<status>`), so a
+//! failure can weigh the tree (`Component::failures`), a running
+//! command's time shows on its title and a long one's end is a notice;
+//! and at each prompt the folder it is in (`OSC 7`), which follows the
+//! shell over ssh where `/proc` cannot.
 //!
 //! A program's exit status goes to its parent (the shell, by `waitpid`),
 //! never through the terminal, so the shell is asked to say it: after
@@ -19,28 +23,42 @@ use std::sync::OnceLock;
 
 /// imux's `.zshenv`: `ZDOTDIR` put back, the person's `.zshenv` read,
 /// then the hooks, in an interactive shell only.
-const ZSHENV: &str = r"# imux's shell integration: each command's exit status told to the
+const ZSHENV: &str = r#"# imux's shell integration: each command's exit status told to the
 # pane (OSC 133;D). Your own files are read as ever.
 if [[ -n ${IMUX_ZDOTDIR+x} ]]; then ZDOTDIR=$IMUX_ZDOTDIR; else unset ZDOTDIR; fi
 unset IMUX_ZDOTDIR
 [[ -f ${ZDOTDIR:-$HOME}/.zshenv ]] && source ${ZDOTDIR:-$HOME}/.zshenv
 if [[ -o interactive ]]; then
-  _imux_preexec() { _imux_ran=1 }
+  _imux_preexec() {
+    _imux_ran=1
+    local c=$1
+    c=${c//\%/%25}
+    c=${c//;/%3B}
+    c=${c//$'\n'/%0A}
+    c=${c//$'\e'/%1B}
+    c=${c//$'\a'/%07}
+    printf '\e]133;C;cmdline_url=%s\a' "$c"
+  }
   _imux_precmd() {
     local s=$?
     (( ${_imux_ran:-0} )) && printf '\e]133;D;%d\a' $s
     _imux_ran=0
+    printf '\e]7;file://%s%s\a' "${HOST}" "${PWD}"
   }
   autoload -Uz add-zsh-hook
   add-zsh-hook preexec _imux_preexec
   add-zsh-hook precmd _imux_precmd
 fi
-";
+"#;
 
-/// bash's hook, as `PROMPT_COMMAND`: the status, said when the
-/// command number moved (a command ran; bash 4.4 and later), and given
-/// back for the prompt (`$?` in PS1).
-const BASH: &str = r#"_imux_s=$?; if (( BASH_VERSINFO[0] * 100 + BASH_VERSINFO[1] >= 404 )); then _imux_n='\#'; _imux_n=${_imux_n@P}; [[ -n $_imux_last && $_imux_n != "$_imux_last" ]] && printf '\e]133;D;%d\a' "$_imux_s"; _imux_last=$_imux_n; fi; (exit $_imux_s)"#;
+/// bash's hook, as `PROMPT_COMMAND`: `PS0`, shown as a command starts
+/// (bash 4.4 and later), says so (`133;C`) and marks that one ran (its
+/// `${_imux_ran:=1}` sets it in the shell itself, written inside the
+/// escape so nothing shows); the prompt then says its status with the
+/// command, from the history when it was kept there (`HISTCMD` moved: a
+/// line led by a space under `ignorespace` is not), the folder, and
+/// gives `$?` back for PS1.
+const BASH: &str = r#"_imux_s=$?; if [[ -n $_imux_ran ]]; then _imux_c=; if [[ $HISTCMD != "$_imux_h" ]]; then _imux_c=$(HISTTIMEFORMAT= builtin history 1); _imux_c=${_imux_c#*[0-9]  }; _imux_c=${_imux_c//\%/%25}; _imux_c=${_imux_c//;/%3B}; _imux_c=${_imux_c//$'\n'/%0A}; _imux_c=${_imux_c//$'\e'/%1B}; _imux_c=${_imux_c//$'\a'/%07}; fi; printf '\e]133;D;%d;cmdline_url=%s\a' "$_imux_s" "$_imux_c"; fi; _imux_h=$HISTCMD; _imux_ran=; [[ $PS0 == *'133;C'* ]] || PS0=$'\e]133;C;''${_imux_ran:=1}'$'\a'"$PS0"; printf '\e]7;file://%s%s\a' "$HOSTNAME" "$PWD"; (exit $_imux_s)"#;
 
 /// fish's hook, a `vendor_conf.d` file: `fish_postexec` comes only after
 /// a command ran.
@@ -53,8 +71,14 @@ else
 end
 set -e IMUX_XDG_DATA_DIRS
 if status is-interactive
+    function __imux_preexec --on-event fish_preexec
+        printf '\e]133;C;cmdline_url=%s\a' (string escape --style=url -- $argv)
+    end
     function __imux_postexec --on-event fish_postexec
         printf '\e]133;D;%d\a' $status
+    end
+    function __imux_cwd --on-event fish_prompt
+        printf '\e]7;file://%s%s\a' (hostname) $PWD
     end
 end
 ";
@@ -171,17 +195,6 @@ pub(crate) fn env(command: &[String]) -> Option<Vec<(String, String)>> {
     Some(env_for(shell, folder()?, |key| std::env::var(key).ok()))
 }
 
-/// The exit status a shell said, when `params` (an OSC's, split at `;`)
-/// are OSC 133;D;<status>: a command ended.
-pub(crate) fn status_of(params: &[&[u8]]) -> Option<u32> {
-    match params {
-        [b"133", d, status, ..] if d.first() == Some(&b'D') => {
-            std::str::from_utf8(status).ok()?.trim().parse().ok()
-        }
-        _ => None,
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -222,15 +235,6 @@ mod tests {
         )));
     }
 
-    #[test]
-    fn osc_133_d_says_a_status() {
-        assert_eq!(status_of(&[b"133", b"D", b"2"]), Some(2));
-        assert_eq!(status_of(&[b"133", b"D", b"0"]), Some(0));
-        assert_eq!(status_of(&[b"133", b"A"]), None);
-        assert_eq!(status_of(&[b"133", b"D"]), None, "no status, nothing said");
-        assert_eq!(status_of(&[b"7", b"file://h/x"]), None);
-    }
-
     /// Runs `shell` with its hooks on `script` and gives what it wrote.
     fn hooked(shell: Shell, program: &str, args: &[&str], script: &str) -> Option<String> {
         use std::io::Write as _;
@@ -266,7 +270,7 @@ mod tests {
     fn said(out: &str) -> Vec<String> {
         out.split("\x1b]133;D;")
             .skip(1)
-            .filter_map(|rest| rest.split('\x07').next().map(str::to_owned))
+            .filter_map(|rest| rest.split(['\x07', ';']).next().map(str::to_owned))
             .collect()
     }
 
@@ -281,6 +285,12 @@ mod tests {
             return; // No zsh here.
         };
         assert_eq!(said(&out), ["0", "1", "3"], "{out:?}");
+        assert!(out.contains("\x1b]133;C"), "a start said: {out:?}");
+        assert!(
+            out.contains("cmdline_url=(exit 3)"),
+            "the command said: {out:?}"
+        );
+        assert!(out.contains("\x1b]7;file://"), "the folder said: {out:?}");
     }
 
     #[test]
@@ -294,5 +304,11 @@ mod tests {
             return; // No bash here.
         };
         assert_eq!(said(&out), ["0", "1", "3"], "{out:?}");
+        assert!(out.contains("\x1b]133;C"), "a start said: {out:?}");
+        assert!(
+            out.contains("cmdline_url=(exit 3)"),
+            "the command said: {out:?}"
+        );
+        assert!(out.contains("\x1b]7;file://"), "the folder said: {out:?}");
     }
 }

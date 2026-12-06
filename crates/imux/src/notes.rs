@@ -1,0 +1,372 @@
+//! Notes: text the person writes in their editor, kept. Each note is a
+//! file of its own (`$XDG_DATA_HOME/imux/notes/<id>.md`, theirs alone),
+//! the editor's to write; its first line is its title. The session looks
+//! at the folder each second, and a note saved (or taken away) since is
+//! published (`note.saved`, `note.deleted`) for imux-store, which keeps
+//! them for full text search (`store.notes`). `:notes` finds them, the
+//! titles in a list and the one on beside it; Enter opens it again.
+
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::time::SystemTime;
+
+use ctm::{Choice, ChooserSource, Outcome};
+use serde::Serialize;
+
+/// A note.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub(crate) struct Note {
+    /// Its name: the file's, digits only (when it was made, in ms).
+    pub(crate) id: String,
+    /// Its first line.
+    pub(crate) title: String,
+    /// All of it.
+    pub(crate) text: String,
+    /// When it was last saved, in milliseconds since 1970.
+    pub(crate) at_ms: u64,
+}
+
+/// A note's title: its first line holding anything, a Markdown heading's
+/// `#`s taken off; `untitled` when it is empty.
+pub(crate) fn title_of(text: &str) -> String {
+    text.lines()
+        .map(|line| line.trim().trim_start_matches('#').trim())
+        .find(|line| !line.is_empty())
+        .map_or_else(|| "untitled".to_owned(), str::to_owned)
+}
+
+/// Whether `id` names a note: digits only, never a path.
+fn valid(id: &str) -> bool {
+    !id.is_empty() && id.len() <= 20 && id.bytes().all(|b| b.is_ascii_digit())
+}
+
+fn millis(time: SystemTime) -> u64 {
+    time.duration_since(SystemTime::UNIX_EPOCH)
+        .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
+}
+
+/// The notes' folder, and what of it was told.
+#[derive(Debug, Default)]
+pub(crate) struct Notes {
+    /// The folder; none: the default one.
+    dir: Option<PathBuf>,
+    /// Each note's time as last told.
+    told: HashMap<String, SystemTime>,
+}
+
+impl Notes {
+    /// The notes in folder `dir`.
+    #[cfg(test)]
+    pub(crate) fn at(dir: PathBuf) -> Self {
+        Self {
+            dir: Some(dir),
+            told: HashMap::new(),
+        }
+    }
+
+    /// The folder, made the person's alone when it is not there.
+    pub(crate) fn dir(&self) -> Result<PathBuf, String> {
+        let dir = match &self.dir {
+            Some(dir) => dir.clone(),
+            None => imux_kernel::dirs::data_home()
+                .ok_or("no data folder for notes: set XDG_DATA_HOME or HOME")?
+                .join("imux")
+                .join("notes"),
+        };
+        imux_kernel::dirs::private_dir(&dir).map_err(|err| format!("{}: {err}", dir.display()))?;
+        Ok(dir)
+    }
+
+    /// Note `id`'s file.
+    pub(crate) fn path(&self, id: &str) -> Result<PathBuf, String> {
+        if !valid(id) {
+            return Err(format!("no note {id}"));
+        }
+        Ok(self.dir()?.join(format!("{id}.md")))
+    }
+
+    /// A new note, its first line `title` when given: its name.
+    pub(crate) fn create(&self, title: &str) -> Result<String, String> {
+        let dir = self.dir()?;
+        let mut id = millis(SystemTime::now());
+        while dir.join(format!("{id}.md")).exists() {
+            id += 1;
+        }
+        let id = id.to_string();
+        let text = if title.trim().is_empty() {
+            String::new()
+        } else {
+            format!("{}\n\n", title.trim())
+        };
+        self.write(&id, &text)?;
+        Ok(id)
+    }
+
+    /// Note `id` written whole (made when new): its owner's alone.
+    pub(crate) fn write(&self, id: &str, text: &str) -> Result<(), String> {
+        let path = self.path(id)?;
+        imux_kernel::dirs::write_whole(&path, text.as_bytes())
+            .map_err(|err| format!("{}: {err}", path.display()))
+    }
+
+    /// Note `id` taken away.
+    pub(crate) fn delete(&self, id: &str) -> Result<(), String> {
+        let path = self.path(id)?;
+        std::fs::remove_file(&path).map_err(|err| format!("note {id}: {err}"))
+    }
+
+    /// Note `id`, as it is now.
+    pub(crate) fn read(&self, id: &str) -> Option<Note> {
+        let path = self.path(id).ok()?;
+        let text = imux_kernel::dirs::read_kept(&path).ok()?;
+        let at = std::fs::metadata(&path).and_then(|m| m.modified()).ok()?;
+        Some(Note {
+            id: id.to_owned(),
+            title: title_of(&text),
+            text,
+            at_ms: millis(at),
+        })
+    }
+
+    /// Every note's name and when it was saved.
+    fn times(&self) -> Vec<(String, SystemTime)> {
+        let Ok(dir) = self.dir() else {
+            return Vec::new();
+        };
+        let Ok(read) = std::fs::read_dir(dir) else {
+            return Vec::new();
+        };
+        read.filter_map(Result::ok)
+            .filter_map(|entry| {
+                let name = entry.file_name().into_string().ok()?;
+                let id = name.strip_suffix(".md")?.to_owned();
+                let at = entry.metadata().and_then(|m| m.modified()).ok()?;
+                valid(&id).then_some((id, at))
+            })
+            .collect()
+    }
+
+    /// Every note, the newest saved first.
+    pub(crate) fn all(&self) -> Vec<Note> {
+        let mut notes: Vec<Note> = self
+            .times()
+            .into_iter()
+            .filter_map(|(id, _)| self.read(&id))
+            .collect();
+        notes.sort_by(|a, b| b.at_ms.cmp(&a.at_ms).then(b.id.cmp(&a.id)));
+        notes
+    }
+
+    /// The notes saved and taken away since last told, and the times to
+    /// keep as told once they are ([`Self::told`]).
+    pub(crate) fn changes(&self) -> (Vec<Note>, Vec<String>) {
+        let now = self.times();
+        let saved = now
+            .iter()
+            .filter(|(id, at)| self.told.get(id) != Some(at))
+            .filter_map(|(id, _)| self.read(id))
+            .collect();
+        let gone = self
+            .told
+            .keys()
+            .filter(|id| !now.iter().any(|(now, _)| now == *id))
+            .cloned()
+            .collect();
+        (saved, gone)
+    }
+
+    /// The folder as it is now, told: the next changes are from here.
+    pub(crate) fn told(&mut self) {
+        self.told = self.times().into_iter().collect();
+    }
+
+    /// Nothing told yet: every note is told again (to a store that has
+    /// just come).
+    pub(crate) fn forget_told(&mut self) {
+        self.told.clear();
+    }
+}
+
+/// The notes as `:notes` finds them: the titles in a list, the one on
+/// beside it; Enter opens it, Ctrl+a makes one titled as typed.
+pub(crate) struct Finder {
+    notes: Vec<Note>,
+    now_ms: u64,
+}
+
+impl Finder {
+    pub(crate) const fn new(notes: Vec<Note>, now_ms: u64) -> Self {
+        Self { notes, now_ms }
+    }
+
+    /// The notes holding `text`: those whose title matches it fuzzily
+    /// first, best first, then those holding every word of it anywhere,
+    /// the newest first.
+    fn search(&self, text: &str) -> Vec<usize> {
+        if text.trim().is_empty() {
+            return (0..self.notes.len()).collect();
+        }
+        let query = ctm::fuzzy::Query::new(text);
+        let words: Vec<String> = text.split_whitespace().map(str::to_lowercase).collect();
+        let mut scored: Vec<(i64, usize)> = self
+            .notes
+            .iter()
+            .enumerate()
+            .filter_map(|(n, note)| {
+                if let Some(score) = crate::find::score(&query, &note.title) {
+                    return Some((score + 1000, n));
+                }
+                let lower = note.text.to_lowercase();
+                words
+                    .iter()
+                    .all(|word| lower.contains(word.as_str()))
+                    .then_some((0, n))
+            })
+            .collect();
+        scored.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
+        scored.into_iter().map(|(_, n)| n).collect()
+    }
+
+    fn ago(&self, at_ms: u64) -> String {
+        let secs = self.now_ms.saturating_sub(at_ms) / 1000;
+        match secs {
+            0..60 => format!("{secs}s"),
+            60..3600 => format!("{}m", secs / 60),
+            3600..86_400 => format!("{}h", secs / 3600),
+            _ => format!("{}d", secs / 86_400),
+        }
+    }
+}
+
+impl ChooserSource for Finder {
+    fn title(&self) -> String {
+        "Notes".to_owned()
+    }
+
+    fn rows(&mut self, text: &str) -> Vec<Choice> {
+        self.search(text)
+            .into_iter()
+            .map(|n| {
+                let note = &self.notes[n];
+                Choice {
+                    id: note.id.clone(),
+                    label: note.title.clone(),
+                    note: format!(
+                        "{} lines · {}",
+                        note.text.lines().count(),
+                        self.ago(note.at_ms)
+                    ),
+                    ticked: false,
+                }
+            })
+            .collect()
+    }
+
+    fn total(&mut self) -> Option<usize> {
+        Some(self.notes.len())
+    }
+
+    fn preview_title(&self) -> String {
+        "Note".to_owned()
+    }
+
+    fn preview(&mut self, id: &str) -> Vec<String> {
+        self.notes
+            .iter()
+            .find(|note| note.id == id)
+            .map(|note| note.text.lines().map(str::to_owned).collect())
+            .unwrap_or_default()
+    }
+
+    fn pick(&mut self, ids: Vec<String>) -> Outcome {
+        ids.first().map_or(Outcome::Handled, |id| {
+            Outcome::Host(format!("note open {id}"))
+        })
+    }
+
+    fn create(&mut self, text: &str) -> Outcome {
+        Outcome::Host(format!("note {}", text.trim()))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn notes(name: &str) -> (Notes, PathBuf) {
+        let dir = std::env::temp_dir().join(format!("imux-notes-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        (Notes::at(dir.clone()), dir)
+    }
+
+    #[test]
+    fn the_first_line_is_the_title() {
+        assert_eq!(title_of("\n# Groceries \nmilk"), "Groceries");
+        assert_eq!(title_of("  \n"), "untitled");
+        assert!(!valid("../x"));
+        assert!(!valid(""));
+    }
+
+    #[test]
+    fn a_note_made_saved_and_taken_away_is_told_once_each() {
+        let (mut n, dir) = notes("told");
+        let id = n.create("Ideas").unwrap_or_default();
+        assert_eq!(n.read(&id).map(|note| note.title), Some("Ideas".to_owned()));
+        let (saved, gone) = n.changes();
+        assert_eq!(saved.len(), 1);
+        assert_eq!(gone, Vec::<String>::new());
+        n.told();
+        assert_eq!(n.changes(), (Vec::new(), Vec::new()), "nothing new");
+        // Saved again, a second on: told again.
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        assert_eq!(n.write(&id, "Better ideas\nmore"), Ok(()));
+        let file = std::fs::File::options()
+            .append(true)
+            .open(dir.join(format!("{id}.md")));
+        if let Ok(file) = file {
+            let _ = file.set_modified(SystemTime::now() + std::time::Duration::from_secs(1));
+        }
+        let (saved, _) = n.changes();
+        assert_eq!(
+            saved.first().map(|note| note.title.as_str()),
+            Some("Better ideas")
+        );
+        n.told();
+        assert_eq!(n.delete(&id), Ok(()));
+        assert_eq!(n.changes(), (Vec::new(), vec![id]));
+        assert!(n.path("../../etc/passwd").is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_finder_finds_titles_fuzzily_then_text_anywhere() {
+        let note = |id: &str, text: &str, at_ms: u64| Note {
+            id: id.to_owned(),
+            title: title_of(text),
+            text: text.to_owned(),
+            at_ms,
+        };
+        let mut f = Finder::new(
+            vec![
+                note("3", "Deploy steps\nssh prod\nrestart nginx", 3000),
+                note("2", "Groceries\nmilk", 2000),
+                note("1", "nginx tuning\nworkers 4", 1000),
+            ],
+            10_000,
+        );
+        let labels = |f: &mut Finder, text: &str| -> Vec<String> {
+            f.rows(text).into_iter().map(|row| row.label).collect()
+        };
+        assert_eq!(
+            labels(&mut f, ""),
+            ["Deploy steps", "Groceries", "nginx tuning"]
+        );
+        // The title first, then a note holding it in its text.
+        assert_eq!(labels(&mut f, "nginx"), ["nginx tuning", "Deploy steps"]);
+        assert_eq!(f.preview("2"), ["Groceries", "milk"]);
+        assert!(
+            matches!(f.pick(vec!["2".to_owned()]), Outcome::Host(line) if line == "note open 2")
+        );
+        assert!(matches!(f.create("Todo "), Outcome::Host(line) if line == "note Todo"));
+    }
+}

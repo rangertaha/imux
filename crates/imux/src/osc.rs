@@ -1,0 +1,206 @@
+//! The operating system commands a pane's program may write, beyond a
+//! title: what its shell says of each command (OSC 133), the folder it
+//! is in (OSC 7), a notice for the person (OSC 9 as iTerm2 takes it,
+//! OSC 777 as urxvt and foot do) and how far it has got (OSC 9;4, as
+//! Windows Terminal and `ConEmu` do).
+
+use std::path::PathBuf;
+
+/// What one escape said.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Osc {
+    /// A prompt is shown (133;A).
+    Prompt,
+    /// A command started (133;C), the shell's own words for it when it
+    /// says them (`cmdline_url=`, as kitty reads it).
+    Started(Option<String>),
+    /// A command ended with this status (133;D), and its words when the
+    /// shell says them only now (bash, from its history).
+    Ended(u32, Option<String>),
+    /// The folder the program is in (7).
+    Cwd(PathBuf),
+    /// A notice: its title, if any, and text (9, 777;notify).
+    Notify {
+        /// Its title.
+        title: Option<String>,
+        /// What it says.
+        text: String,
+    },
+    /// How far it has got; none: no progress shown any more (9;4).
+    Progress(Option<ctm::Progress>),
+}
+
+fn text(bytes: &[u8]) -> String {
+    String::from_utf8_lossy(bytes).trim().to_owned()
+}
+
+/// `%20` and the like decoded, as a `file://` URL has them.
+fn unescape(path: &str) -> String {
+    let bytes = path.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%'
+            && let Some(hex) = path.get(i + 1..i + 3)
+            && let Ok(byte) = u8::from_str_radix(hex, 16)
+        {
+            out.push(byte);
+            i += 3;
+            continue;
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+/// What the escape whose parameters are `params` (split at `;`) says,
+/// when it is one of these.
+pub(crate) fn parse(params: &[&[u8]]) -> Option<Osc> {
+    match params {
+        [b"133", kind, rest @ ..] => {
+            // `cmdline_url=` with the command percent-encoded, or
+            // `cmdline=` with it as it is (a `;` in it splits it too).
+            let cmdline = rest.iter().enumerate().find_map(|(at, part)| {
+                let part = String::from_utf8_lossy(part);
+                if let Some(url) = part.strip_prefix("cmdline_url=") {
+                    Some(unescape(url))
+                } else {
+                    part.strip_prefix("cmdline=").map(|first| {
+                        std::iter::once(first.to_owned())
+                            .chain(
+                                rest[at + 1..]
+                                    .iter()
+                                    .map(|p| String::from_utf8_lossy(p).into_owned()),
+                            )
+                            .collect::<Vec<_>>()
+                            .join(";")
+                    })
+                }
+            });
+            let cmdline = cmdline.filter(|line| !line.trim().is_empty());
+            match kind.first()? {
+                b'A' => Some(Osc::Prompt),
+                b'C' => Some(Osc::Started(cmdline)),
+                b'D' => Some(Osc::Ended(
+                    rest.first()
+                        .and_then(|status| text(status).parse().ok())
+                        .unwrap_or(0),
+                    cmdline,
+                )),
+                _ => None,
+            }
+        }
+        [b"7", url, ..] => {
+            let url = text(url);
+            let rest = url.strip_prefix("file://")?;
+            // The host, then the path.
+            let path = &rest[rest.find('/')?..];
+            Some(Osc::Cwd(PathBuf::from(unescape(path))))
+        }
+        [b"777", b"notify", title, body @ ..] => Some(Osc::Notify {
+            title: Some(text(title)).filter(|title| !title.is_empty()),
+            text: body
+                .iter()
+                .map(|part| text(part))
+                .collect::<Vec<_>>()
+                .join(";"),
+        }),
+        [b"9", b"4", state, rest @ ..] => {
+            let percent = rest
+                .first()
+                .and_then(|p| text(p).parse::<u8>().ok())
+                .unwrap_or(0)
+                .min(100);
+            Some(Osc::Progress(match state.first() {
+                Some(b'1') => Some(ctm::Progress::Percent(percent)),
+                Some(b'2') => Some(ctm::Progress::Error(percent)),
+                Some(b'3') => Some(ctm::Progress::Busy),
+                Some(b'4') => Some(ctm::Progress::Paused(percent)),
+                _ => None,
+            }))
+        }
+        // ConEmu's other OSC 9s are numbered (9;1 … 9;12); iTerm2's is
+        // the text itself.
+        [b"9", first, ..] if text(first).parse::<u8>().is_ok_and(|n| n <= 12) => None,
+        [b"9", body @ ..] if !body.is_empty() => {
+            let text = body
+                .iter()
+                .map(|part| text(part))
+                .collect::<Vec<_>>()
+                .join(";");
+            (!text.is_empty()).then_some(Osc::Notify { title: None, text })
+        }
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn osc(raw: &str) -> Option<Osc> {
+        let parts: Vec<&[u8]> = raw.split(';').map(str::as_bytes).collect();
+        parse(&parts)
+    }
+
+    #[test]
+    fn a_shell_s_marks() {
+        assert_eq!(osc("133;A"), Some(Osc::Prompt));
+        assert_eq!(osc("133;C"), Some(Osc::Started(None)));
+        assert_eq!(osc("133;D;3"), Some(Osc::Ended(3, None)));
+        assert_eq!(osc("133;D"), Some(Osc::Ended(0, None)));
+        assert_eq!(
+            osc("133;C;cmdline_url=echo%20a%3Bb%0Als"),
+            Some(Osc::Started(Some("echo a;b\nls".to_owned())))
+        );
+        assert_eq!(
+            osc("133;D;1;cmdline_url=make%20test"),
+            Some(Osc::Ended(1, Some("make test".to_owned())))
+        );
+        assert_eq!(osc("133;D;0;cmdline_url="), Some(Osc::Ended(0, None)));
+        assert_eq!(
+            osc("133;C;cmdline=a; b"),
+            Some(Osc::Started(Some("a; b".to_owned())))
+        );
+    }
+
+    #[test]
+    fn a_folder_as_a_file_url() {
+        assert_eq!(
+            osc("7;file://box/home/me/My%20Code"),
+            Some(Osc::Cwd(PathBuf::from("/home/me/My Code")))
+        );
+        assert_eq!(osc("7;file:///tmp"), Some(Osc::Cwd(PathBuf::from("/tmp"))));
+        assert_eq!(osc("7;http://x/y"), None);
+    }
+
+    #[test]
+    fn notices_and_progress() {
+        assert_eq!(
+            osc("9;build done; 3 warnings"),
+            Some(Osc::Notify {
+                title: None,
+                text: "build done;3 warnings".to_owned()
+            })
+        );
+        assert_eq!(
+            osc("777;notify;CI;tests passed"),
+            Some(Osc::Notify {
+                title: Some("CI".to_owned()),
+                text: "tests passed".to_owned()
+            })
+        );
+        assert_eq!(
+            osc("9;4;1;42"),
+            Some(Osc::Progress(Some(ctm::Progress::Percent(42))))
+        );
+        assert_eq!(
+            osc("9;4;2;80"),
+            Some(Osc::Progress(Some(ctm::Progress::Error(80))))
+        );
+        assert_eq!(osc("9;4;3"), Some(Osc::Progress(Some(ctm::Progress::Busy))));
+        assert_eq!(osc("9;4;0"), Some(Osc::Progress(None)));
+        assert_eq!(osc("9;9;C:\\x"), None, "ConEmu's own");
+    }
+}

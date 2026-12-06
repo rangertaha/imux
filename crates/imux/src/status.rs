@@ -118,7 +118,7 @@ impl ChooserSource for Panes {
     }
 
     fn rows(&mut self, text: &str) -> Vec<Choice> {
-        let query: Vec<char> = text.chars().collect();
+        let query = ctm::fuzzy::Query::new(text);
         let mut found: Vec<(i64, usize)> = self
             .rows
             .iter()

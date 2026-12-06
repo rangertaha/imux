@@ -76,6 +76,10 @@ impl Tree {
     pub fn focus_mode_toggle(&mut self) -> Option<Note> {
         let tiled = self.focused_tiled(self.current).is_some();
         let ws = self.ws_mut(self.current)?;
+        // The pane shown fullscreen keeps the focus, as with `focus left`.
+        if ws.fullscreen.is_some() {
+            return Some(Note::FullscreenHasFocus);
+        }
         if ws.float_focus.take().is_some() {
             return Some(if tiled {
                 Note::FocusTiling

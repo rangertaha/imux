@@ -183,6 +183,33 @@ pub struct Choice {
     pub ticked: bool,
 }
 
+/// How far a pane's program has got, as it says (OSC 9;4, as Windows
+/// Terminal and `ConEmu` take it).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Progress {
+    /// So many percent.
+    Percent(u8),
+    /// Busy, how far not known.
+    Busy,
+    /// Stopped by an error, at so many percent.
+    Error(u8),
+    /// Paused, at so many percent.
+    Paused(u8),
+}
+
+impl Progress {
+    /// As a title shows it: `42%`, `…`, `✗42%`, `‖42%`.
+    #[must_use]
+    pub fn text(self) -> String {
+        match self {
+            Self::Percent(p) => format!("{p}%"),
+            Self::Busy => "…".to_owned(),
+            Self::Error(p) => format!("✗{p}%"),
+            Self::Paused(p) => format!("‖{p}%"),
+        }
+    }
+}
+
 /// What a chooser shows and what a pick does: a component's.
 pub trait ChooserSource<A: App = NoApp> {
     /// The chooser's title.
@@ -441,6 +468,18 @@ pub trait Component<A: App = NoApp> {
     /// (focused) or cleared. 0 by default.
     fn matches(&self) -> u64 {
         0
+    }
+
+    /// How far what it runs has got, as the program says (OSC 9;4): its
+    /// title and its workspace's number show it. None by default.
+    fn progress(&self) -> Option<Progress> {
+        None
+    }
+
+    /// How long the command it runs has been running, as its shell says
+    /// (OSC 133;C, until 133;D): its title shows it. None by default.
+    fn running(&self) -> Option<std::time::Duration> {
+        None
     }
 
     /// The pattern to watch its output for from now on (a regular
@@ -716,6 +755,14 @@ pub trait Component<A: App = NoApp> {
         None
     }
 
+    /// A key of its [`Self::text`]: while it is the same, the text is,
+    /// so what was made from it (a finder's lines) is kept instead of
+    /// read again. It must change with anything the text reads. None,
+    /// the default: read each time.
+    fn text_key(&self) -> Option<u64> {
+        None
+    }
+
     /// Whether what it shows has ended (its process exited): ctm closes
     /// its pane at the next [`crate::Manager::reap`]. False by default.
     fn ended(&self) -> bool {
@@ -851,4 +898,18 @@ pub trait Components<A: App = NoApp> {
         name: &str,
         saved: Option<&serde_json::Value>,
     ) -> Option<Box<dyn Component<A>>>;
+
+    /// The person's likely next actions (commands as the command line
+    /// writes them: `open`, `workspace new`), the likeliest first with
+    /// its chance: told once while they pause after an action, and only
+    /// when the operator's model has been right often enough
+    /// (`speculate off` never). The host may do the work one needs
+    /// early, if it is cheap and thrown away unused: nothing by default.
+    fn speculate(&mut self, guesses: &[(String, f64)]) {
+        let _ = guesses;
+    }
+
+    /// As time passes: work done early and still unused is let go when
+    /// it is old. Called each tick: cheap.
+    fn settle(&mut self) {}
 }

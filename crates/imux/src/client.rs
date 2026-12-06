@@ -10,8 +10,8 @@ use std::time::Duration;
 
 use ratatui::crossterm::cursor::{SetCursorStyle, Show};
 use ratatui::crossterm::event::{
-    self, DisableBracketedPaste, DisableMouseCapture, EnableBracketedPaste, EnableMouseCapture,
-    Event, KeyEventKind,
+    self, DisableBracketedPaste, DisableFocusChange, DisableMouseCapture, EnableBracketedPaste,
+    EnableFocusChange, EnableMouseCapture, Event, KeyEventKind,
 };
 use ratatui::crossterm::execute;
 use ratatui::crossterm::style::ResetColor;
@@ -37,6 +37,7 @@ impl Raw {
             EnterAlternateScreen,
             EnableMouseCapture,
             EnableBracketedPaste,
+            EnableFocusChange,
             SetCursorStyle::DefaultUserShape
         )?;
         Ok(guard)
@@ -48,6 +49,7 @@ impl Drop for Raw {
         let _ = execute!(
             io::stdout(),
             ResetColor,
+            DisableFocusChange,
             DisableBracketedPaste,
             DisableMouseCapture,
             LeaveAlternateScreen,

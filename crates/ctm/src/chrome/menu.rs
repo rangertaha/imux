@@ -383,7 +383,7 @@ impl Menu {
             Key::Up => finding.on = (finding.on + count - 1) % count,
             Key::Char('n') if chord.ctrl => finding.on = (finding.on + 1) % count,
             Key::Char('p') if chord.ctrl => finding.on = (finding.on + count - 1) % count,
-            Key::Backspace => {
+            _ if chord.erases() => {
                 finding.query.pop();
                 self.find();
             }

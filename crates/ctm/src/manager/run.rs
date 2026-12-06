@@ -143,6 +143,8 @@ impl<A: App> Manager<A> {
             | Command::PaneDefine(..) => self.pane_setting(command),
             Command::Errors(arg) => self.errors(*arg),
             Command::Watch(pattern) => self.set_watch(pattern.clone()),
+            Command::Notify { level, text } => self.notices_command(None, Some((*level, text))),
+            Command::Notices(arg) => self.notices_command(Some(*arg), None),
             Command::Matches(next) => self.go_to_matches(*next),
             Command::Rank { more, session } => self.rank_step(*more, *session),
             Command::Yank => self.yank(),

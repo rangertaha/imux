@@ -14,6 +14,48 @@ use crate::theme::Theme;
 
 /// Draws the bar in `area`; gives where each workspace's chip is, for a
 /// click to land on.
+/// The notices not seen, before the status (which `right` cells are
+/// left for): `⚑3`, in the most urgent one's colour; a click lists them.
+/// Its width.
+fn notices_chip<A: App>(
+    manager: &Manager<A>,
+    area: Rect,
+    right: u16,
+    room: u16,
+    theme: &Theme,
+    buf: &mut Buffer,
+    chips: &mut Vec<(Rect, Target)>,
+) -> u16 {
+    let (unseen, level) = manager.unseen_notices();
+    if unseen == 0 {
+        return 0;
+    }
+    let notices = format!(" ⚑{unseen} ");
+    let wide = cells(width(&notices)).min(room);
+    if wide == 0 {
+        return 0;
+    }
+    let x = area.x + area.width - right - wide;
+    let colour = match level {
+        Some(crate::command::Level::Error) => theme.danger,
+        Some(crate::command::Level::Warn) => theme.warning,
+        _ => theme.info,
+    };
+    crate::text::put(
+        buf,
+        x,
+        area.y,
+        &notices,
+        usize::from(wide),
+        Theme::chip(colour),
+    );
+    chips.push((
+        Rect::new(x, area.y, wide, 1).intersection(area),
+        Target::Notices,
+    ));
+    wide
+}
+
 pub(crate) fn draw<A: App>(
     manager: &Manager<A>,
     area: Rect,
@@ -52,6 +94,16 @@ pub(crate) fn draw<A: App>(
         format!(" {} ", right.join(" · "))
     };
     let clock_wide = cells(width(&clock)).min(area.width.saturating_sub(mark_wide));
+    let clock_wide = clock_wide
+        + notices_chip(
+            manager,
+            area,
+            clock_wide,
+            area.width.saturating_sub(mark_wide + clock_wide),
+            theme,
+            buf,
+            &mut chips,
+        );
     if clock_wide > 0 {
         crate::text::put(
             buf,
@@ -75,7 +127,8 @@ pub(crate) fn draw<A: App>(
         let name = chip_name(manager, n, &ws.name);
         // A workspace weighed by failures: its number in the weight's
         // colour, from anywhere.
-        let errors = manager.workspace_errors(n);
+        let errors = manager.workspace_errors(n)
+            + manager.workspace_weight(n, crate::manager::Signal::Notices);
         let matches = manager.workspace_weight(n, crate::manager::Signal::Matches);
         let weighed = if errors > 0 {
             theme.weighed(errors, crate::manager::FULL)
@@ -170,7 +223,15 @@ fn chip_name<A: App>(manager: &Manager<A>, n: u16, name: &str) -> String {
     } else {
         String::new()
     };
-    let dot = format!("{dot}{errors}{matches}");
+    let notices = if manager.workspace_weight(n, crate::manager::Signal::Notices) > 0 {
+        "⚑"
+    } else {
+        ""
+    };
+    let progress = manager
+        .workspace_progress(n)
+        .map_or_else(String::new, |progress| format!("·{}", progress.text()));
+    let dot = format!("{dot}{errors}{matches}{notices}{progress}");
     if name.is_empty() {
         format!(" {n}{dot} ")
     } else {

@@ -33,6 +33,15 @@ pub fn state_home() -> Option<PathBuf> {
     state_home_in(&system)
 }
 
+/// The data folder (what the person makes: notes): `$XDG_DATA_HOME`,
+/// else (Windows) `%APPDATA%`, else `~/.local/share`.
+#[must_use]
+pub fn data_home() -> Option<PathBuf> {
+    absolute(&system, "XDG_DATA_HOME")
+        .or_else(|| windows(&system, "APPDATA"))
+        .or_else(|| home_in(&system).map(|home| home.join(".local").join("share")))
+}
+
 /// The runtime folder (sockets): `$XDG_RUNTIME_DIR`.
 #[must_use]
 pub fn runtime_dir() -> Option<PathBuf> {

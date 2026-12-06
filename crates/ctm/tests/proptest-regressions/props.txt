@@ -6,3 +6,7 @@
 # everyone who runs the test benefits from these saved cases.
 cc 8b0a025a425063f779ac351ce342473e963d07fce6c25a04835db6bf10ff5a83 # shrinks to pressed = ["$mod+Return", "$mod+Return", "$mod+Return", "$mod+Return", "$mod+Return", "$mod+b", "$mod+m", "$mod+Return", "$mod+Return", "$mod+Return"], size = (40, 10)
 cc 4d86e67d5628578acf86c4cf27e963f2475c17631b31cf43dbf62c0ed0fdeb39 # shrinks to pressed = ["Return", "$mod+Return", "$mod+Shift+m", "$mod+a"], size = (3, 2)
+cc e580d8e96e3074f2defde4b1ecb2afc7b68ad28e2459ccf9bf15b22537db5d48 # shrinks to ops = [Open, Send(2), Workspace(2), Float, Fullscreen, ModeToggle]
+cc 23e84e6538ed3dcdff5bcbbc321fb301545adaacd0711ac18363d1e58de7fab9 # shrinks to ops = [Open, Fullscreen, Workspace(2), Open, Send(1)]
+cc a018124ed751e61abac02f226265fbcc291a4153bc65571d644f2ceb36f6b82a # shrinks to ops = [Open, Fullscreen, Workspace(2), Open, Send(1)]
+cc 4fa94c6e68994e6d45938b56c84cf0dce1f13f1acbb90f147e929de176e84a7d # shrinks to pressed = ["Shift+c", "Return", "Return", "Shift+k", "$mod+Shift+z", "Return", "e", "$mod+Shift+m", "f"], size = (12, 4)

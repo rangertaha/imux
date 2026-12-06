@@ -53,6 +53,20 @@ pub(crate) enum TermEvent {
         /// Who told: `shell` or `exit`.
         from: String,
     },
+    /// Pane `id`'s program, or its shell of a long command, has a notice
+    /// for the person.
+    Notice {
+        /// The pane, as its terminal numbers it.
+        id: u64,
+        /// How much it asks for attention.
+        level: ctm::Level,
+        /// Its title, when it has one.
+        title: Option<String>,
+        /// What it says.
+        text: String,
+        /// Who told: `osc` or `shell`.
+        from: String,
+    },
 }
 
 /// The longest unended line kept for the next read to finish.
@@ -63,6 +77,18 @@ const PARTIAL_MOST: usize = 4096;
 pub(crate) struct Shell {
     /// Wakes the session's loop.
     pub(crate) waker: Waker,
+    /// What the person typed and pasted into the terminals, and the
+    /// commands their shells ran ([`crate::typed`]).
+    typed: std::sync::Mutex<crate::typed::History>,
+    /// The config's `editor`, when it names one.
+    editor: RwLock<Option<String>>,
+    /// The chat ([`crate::chat`]).
+    chat: std::sync::Mutex<crate::chat::Chat>,
+    /// What speculation saved and wasted ([`crate::speculate`]).
+    pub(crate) speculation: std::sync::Mutex<crate::speculate::Stats>,
+    /// `find` is a likely next action: its lines made early, the next
+    /// turn ([`crate::prefetch`]).
+    pub(crate) find_likely: std::sync::atomic::AtomicBool,
     /// Added to each program's environment.
     pub(crate) env: RwLock<Vec<(String, String)>>,
     /// The lines of scrollback each terminal keeps.
@@ -170,6 +196,57 @@ impl Shell {
             scrollback,
             ..Self::default()
         }
+    }
+
+    /// The config's `editor`, kept for the panes that open one.
+    pub(crate) fn set_editor(&self, editor: Option<&str>) {
+        let mut kept = self
+            .editor
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if kept.as_deref() != editor {
+            *kept = editor.map(str::to_owned);
+        }
+    }
+
+    /// The editor to open: the config's, else `$VISUAL`, else `$EDITOR`,
+    /// else the first of nvim, vim, vi and nano on the path (notepad on
+    /// Windows).
+    pub(crate) fn editor(&self) -> String {
+        let named = self
+            .editor
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        named
+            .or_else(|| std::env::var("VISUAL").ok())
+            .or_else(|| std::env::var("EDITOR").ok())
+            .filter(|editor| !editor.trim().is_empty())
+            .unwrap_or_else(|| {
+                if cfg!(windows) {
+                    return "notepad".to_owned();
+                }
+                let path = std::env::var_os("PATH").unwrap_or_default();
+                ["nvim", "vim", "vi", "nano"]
+                    .into_iter()
+                    .find(|name| std::env::split_paths(&path).any(|dir| dir.join(name).is_file()))
+                    .unwrap_or("vi")
+                    .to_owned()
+            })
+    }
+
+    /// The chat.
+    pub(crate) fn chat(&self) -> std::sync::MutexGuard<'_, crate::chat::Chat> {
+        self.chat
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// The input history.
+    pub(crate) fn typed(&self) -> std::sync::MutexGuard<'_, crate::typed::History> {
+        self.typed
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
     /// A number for a new pane.

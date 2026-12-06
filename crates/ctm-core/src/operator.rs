@@ -387,6 +387,20 @@ impl Operator {
         }
     }
 
+    /// The next action's likeliest as the model believes now (stepped
+    /// with each action: no pass over the window), falling back on the
+    /// chain before the model is fitted. Cheap: for speculation.
+    #[must_use]
+    pub fn guesses(&self) -> Vec<(String, f64)> {
+        if self.hmm.fitted() && self.belief.len() == Hmm::STATES {
+            let guesses = self.hmm.predict_from(&self.belief);
+            if !guesses.is_empty() {
+                return guesses;
+            }
+        }
+        self.chain.next()
+    }
+
     /// The latest actions the model is fitted on, oldest first.
     #[must_use]
     pub fn window(&self) -> Vec<String> {

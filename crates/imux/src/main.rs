@@ -11,8 +11,10 @@
 
 mod api;
 mod caps;
+mod chat;
 mod client;
 mod copy;
+mod desktop;
 mod ext;
 mod feed;
 mod find;
@@ -21,15 +23,21 @@ mod host;
 mod keys;
 mod mcp;
 mod metrics;
+mod notes;
+mod osc;
 mod paths;
+mod prefetch;
 mod proto;
 mod script;
 mod server;
 mod shell;
+mod speculate;
 mod status;
 mod streams;
 mod term;
 mod transport;
+mod typed;
+mod typed_finder;
 mod wrap;
 
 use std::path::{Path, PathBuf};
@@ -356,6 +364,40 @@ enum Command {
         name: Option<String>,
         /// Its new name
         to: String,
+    },
+    /// Posts a notice: counted on the session's bar (⚑), and told to the
+    /// desktop when no one is looking. From inside a pane, about that pane
+    Notify {
+        #[command(flatten)]
+        at: At,
+        /// How much it asks for attention: info, warn or error
+        #[arg(short, long, default_value = "info")]
+        level: String,
+        /// Its title
+        #[arg(long)]
+        title: Option<String>,
+        /// What it says
+        #[arg(required = true, trailing_var_arg = true)]
+        text: Vec<String>,
+    },
+    /// Searches the input history: what you typed and pasted, the
+    /// commands your shell ran, your snippets; the newest first
+    History {
+        /// The session [default: this one, else 0]
+        #[arg(short = 't', long = "target")]
+        name: Option<String>,
+        /// Only these: line, paste, command or snippet
+        #[arg(short, long)]
+        kind: Option<String>,
+        /// How many at most
+        #[arg(short = 'n', long, default_value_t = 50)]
+        limit: usize,
+        /// Print each entry as JSON, with its time, pane and status
+        #[arg(long)]
+        json: bool,
+        /// Words each entry holds
+        #[arg(trailing_var_arg = true)]
+        words: Vec<String>,
     },
     /// Reads a session's config again
     #[command(visible_alias = "source-file")]
@@ -1090,6 +1132,80 @@ fn messages(dir: &Path, command: Command) -> Result<(), String> {
     }
 }
 
+/// `imux history`: the input history searched, the oldest of those found
+/// first so the newest is nearest the prompt, as a shell's `history`.
+fn history(dir: &Path, command: Command) -> Result<(), String> {
+    let Command::History {
+        name,
+        kind,
+        limit,
+        json,
+        words,
+    } = command
+    else {
+        return Ok(());
+    };
+    let socket = paths::socket(dir, &target(name)?);
+    let answer = client::control(
+        &socket,
+        proto::Control::History {
+            text: words.join(" "),
+            kind,
+            limit,
+        },
+    )?;
+    let entries = answer["entries"].as_array().cloned().unwrap_or_default();
+    for entry in entries.iter().rev() {
+        if json {
+            println!("{entry}");
+            continue;
+        }
+        let text = entry["text"].as_str().unwrap_or_default();
+        let mark = match entry["status"].as_u64() {
+            Some(0) | None => String::new(),
+            Some(code) => format!("  # exit {code}"),
+        };
+        println!(
+            "{:>6}  {}{mark}",
+            entry["id"].as_u64().unwrap_or_default(),
+            text.replace('\n', "\n        ")
+        );
+    }
+    Ok(())
+}
+
+/// `imux notify`: a notice posted to the session, about the pane named,
+/// else the one this runs in.
+fn notify(dir: &Path, command: Command) -> Result<(), String> {
+    let Command::Notify {
+        at,
+        level,
+        title,
+        text,
+    } = command
+    else {
+        return Ok(());
+    };
+    let socket = paths::socket(dir, &target(at.name)?);
+    // From inside a pane, and none named: about that pane.
+    let terminal = at
+        .pane
+        .is_none()
+        .then(|| std::env::var("IMUX_TERMINAL").ok()?.parse().ok())
+        .flatten();
+    client::control(
+        &socket,
+        proto::Control::Notify {
+            level,
+            title,
+            text: text.join(" "),
+            pane: at.pane,
+            terminal,
+        },
+    )
+    .map(drop)
+}
+
 fn remote(dir: &Path, command: Command) -> Result<(), String> {
     match command {
         Command::SendKeys { at, literal, keys } => {
@@ -1187,6 +1303,8 @@ fn remote(dir: &Path, command: Command) -> Result<(), String> {
             let socket = paths::socket(dir, &target(name)?);
             client::control(&socket, proto::Control::Reload).map(drop)
         }
+        command @ Command::Notify { .. } => notify(dir, command),
+        command @ Command::History { .. } => history(dir, command),
         _ => Ok(()),
     }
 }
@@ -1252,7 +1370,9 @@ fn run(cli: Cli) -> Result<(), String> {
             | Command::Channel { .. }
             | Command::Streams { .. }
             | Command::Pane { .. }
-            | Command::Reload { .. }),
+            | Command::Reload { .. }
+            | Command::Notify { .. }
+            | Command::History { .. }),
         ) => remote(&dir, command),
         Some(Command::TaskWrap { .. }) => Ok(()),
         Some(Command::Ext { name, action }) => ext_command(&dir, name, action),

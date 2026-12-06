@@ -27,8 +27,9 @@ and the extensions that join it ([architecture](architecture.md)).
 ## Tasks
 
 `make help` lists the tasks: `make check` runs what CI runs (format,
-clippy, tests), `make run SESSION=dev` starts a session from a debug
-build, `make install` puts a release build in `~/.local/bin`.
+clippy, tests), `make run` attaches to session `dev`, starting it
+from a debug build when it is not running (`SESSION=name` for another,
+`ARGS=--fresh` to start afresh), `make install` puts a release build in `~/.local/bin`.
 `docs/ui-tutorial.rst` builds a small ctm application a step at a time;
 `make example NAME=tutorial-1` runs its first step.
 

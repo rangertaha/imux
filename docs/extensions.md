@@ -429,7 +429,19 @@ dropped first; the session's metrics samples, a week of them
 (`--metrics-days 7`); and as events, how panes, keys and commands are
 used (`usage.panes`), panes failing (`pane.failed`) and the person's own
 actions (`operator.events`: keys, the mouse, the menu, the command line,
-never what is typed into a program; see [the operator](usage.md#the-operator-what-you-do-learned)).
+never what is typed into a program; see [the operator](usage.md#the-operator-what-you-do-learned));
+and the input history (`input.history`: what the person typed and
+pasted, the commands their shells ran, their snippets; a month of it,
+`--input-days 30`, searched with `store.typed` across sessions; see
+[input history](usage.md#input-history-what-you-typed-and-pasted)).
+The person's notes are kept too (`note.saved`: their title and text, for
+good, until a note is taken away), searched with `store.notes`; and
+the chat's messages (`chat.say`, here and over the mesh, each kept once
+by its id; a month of them, `--chat-days 30`), searched with
+`store.chat`.
+The input history holds what was typed at a password prompt too: the
+database is the person's alone (`0700`), and `input-history off` in the
+config keeps nothing.
 
 ```toml
 # ~/.config/imux/extensions/store.toml
@@ -438,11 +450,14 @@ role = "operator"
 ```
 
 ```console
-:history connection refused                 # where it was seen, on the command line
+:output connection refused                  # where it was seen, on the command line
 $ imux call store.search '{"text":"FAIL parser"}'  # chunks with every word, newest first
 $ imux call store.runs                      # the plans run, newest first
 $ imux call store.run '{"run":"release-1764…"}'   # a run's tasks, needs, pipes, states
 $ imux call store.events '{"topic":"agent."}'     # what agents did
+$ imux call store.typed '{"text":"cargo","kind":"command"}'  # commands run, every session
+$ imux call store.notes '{"text":"nginx"}'  # notes holding every word
+$ imux call store.chat '{"text":"deploy"}'  # chat messages holding every word
 $ imux call store.metrics '{"since":"6h"}'       # the session's metrics over time
 $ imux call store.query '{"query":"SELECT * FROM dag_task WHERE state = \"failed\""}'
 ```

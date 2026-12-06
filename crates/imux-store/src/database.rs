@@ -26,6 +26,48 @@ pub(crate) struct Database {
     next_seq: std::sync::atomic::AtomicU64,
 }
 
+/// The write that keeps an input history `entry` of `session`: a row by
+/// session and number, so that a command's end fills in its row.
+pub(crate) fn typed_row(session: &Value, entry: &Value) -> (&'static str, Value) {
+    (
+        "UPSERT type::record('typed', [$sess, $id]) CONTENT { session: $sess, entry: $id, kind: $kind, text: $text, pane: $pane, status: $status, took_ms: $took_ms, at: time::from_millis($at_ms) } RETURN NONE",
+        json!({
+            "sess": session, "id": entry["id"], "kind": entry["kind"],
+            "text": entry["text"], "pane": entry["pane"], "status": entry["status"],
+            "took_ms": entry["took_ms"], "at_ms": entry["at_ms"],
+        }),
+    )
+}
+
+/// The write that keeps a note (`saved`) or takes it away.
+pub(crate) fn note_row(saved: bool, note: &Value) -> (&'static str, Value) {
+    let params = json!({
+        "nid": note["id"], "title": note["title"], "text": note["text"], "at_ms": note["at_ms"],
+    });
+    if saved {
+        (
+            "UPSERT type::record('note', $nid) CONTENT { title: $title, text: $text, at: time::from_millis($at_ms) } RETURN NONE",
+            params,
+        )
+    } else {
+        ("DELETE type::record('note', $nid) RETURN NONE", params)
+    }
+}
+
+/// The write that keeps a chat message, by its id (the same on every
+/// node: heard twice, kept once).
+pub(crate) fn chat_row(message: &Value) -> (&'static str, Value) {
+    (
+        "UPSERT type::record('chat', $mid) CONTENT { from: $from, name: $name, text: $text, me: $me, to: $to, agent: $agent, at: time::from_millis($at_ms) } RETURN NONE",
+        json!({
+            "mid": message["id"], "from": message["from"], "name": message["name"],
+            "text": message["text"], "me": message["me"].as_bool().unwrap_or(false),
+            "to": message["to"], "agent": message["agent"].as_bool().unwrap_or(false),
+            "at_ms": message["at_ms"],
+        }),
+    )
+}
+
 /// What the database's task is given to do.
 enum Job {
     /// Written; its failure told on stderr.
@@ -133,6 +175,124 @@ impl Database {
 
     /// A write whose result nothing waits on (an event kept, a run's
     /// state): queued, done in its turn, its failure told on stderr.
+    /// The notes holding every word of `text` (case ignored, in the
+    /// title or anywhere in the text), the newest saved first: at most
+    /// `limit`.
+    pub(crate) fn notes(&self, text: &str, limit: usize) -> Result<Value, String> {
+        let mut bound = serde_json::Map::new();
+        let wheres: Vec<String> = text
+            .to_lowercase()
+            .split_whitespace()
+            .enumerate()
+            .map(|(n, word)| {
+                bound.insert(format!("w{n}"), Value::from(word));
+                format!("string::contains(string::lowercase(text), $w{n})")
+            })
+            .collect();
+        bound.insert("limit".to_owned(), Value::from(limit));
+        let filter = if wheres.is_empty() {
+            String::new()
+        } else {
+            format!("WHERE {}", wheres.join(" AND "))
+        };
+        Ok(self
+            .query(
+                &format!(
+                    "SELECT record::id(id) AS id, title, text, at FROM note {filter} ORDER BY at DESC LIMIT $limit"
+                ),
+                Value::Object(bound),
+            )?
+            .into_iter()
+            .next()
+            .unwrap_or_default())
+    }
+
+    /// The chat's messages holding every word of `text` (case ignored),
+    /// the newest first: at most `limit`.
+    pub(crate) fn chat(&self, text: &str, limit: usize) -> Result<Value, String> {
+        let mut bound = serde_json::Map::new();
+        let wheres: Vec<String> = text
+            .to_lowercase()
+            .split_whitespace()
+            .enumerate()
+            .map(|(n, word)| {
+                bound.insert(format!("w{n}"), Value::from(word));
+                format!("string::contains(string::lowercase(text), $w{n})")
+            })
+            .collect();
+        bound.insert("limit".to_owned(), Value::from(limit));
+        let filter = if wheres.is_empty() {
+            String::new()
+        } else {
+            format!("WHERE {}", wheres.join(" AND "))
+        };
+        Ok(self
+            .query(
+                &format!(
+                    "SELECT record::id(id) AS id, from, name, text, me, to, agent, at FROM chat {filter} ORDER BY at DESC LIMIT $limit"
+                ),
+                Value::Object(bound),
+            )?
+            .into_iter()
+            .next()
+            .unwrap_or_default())
+    }
+
+    /// The input history kept, the newest first: the entries holding
+    /// every word of `text` (case ignored), of `kind` and `session` when
+    /// given, each text once; at most `limit`.
+    pub(crate) fn typed(
+        &self,
+        text: &str,
+        kind: Option<&str>,
+        session: Option<&str>,
+        limit: usize,
+    ) -> Result<Value, String> {
+        let mut bound = serde_json::Map::new();
+        let mut wheres: Vec<String> = text
+            .to_lowercase()
+            .split_whitespace()
+            .enumerate()
+            .map(|(n, word)| {
+                bound.insert(format!("w{n}"), Value::from(word));
+                format!("string::contains(string::lowercase(text), $w{n})")
+            })
+            .collect();
+        // `$session` is SurrealDB's own: bound as `$sess`.
+        for (field, key, value) in [("kind", "kind", kind), ("session", "sess", session)] {
+            if let Some(value) = value {
+                bound.insert(key.to_owned(), Value::from(value));
+                wheres.push(format!("{field} = ${key}"));
+            }
+        }
+        bound.insert("limit".to_owned(), Value::from(limit));
+        let filter = if wheres.is_empty() {
+            String::new()
+        } else {
+            format!("WHERE {}", wheres.join(" AND "))
+        };
+        let found = self
+            .query(
+                &format!(
+                    "SELECT session, entry AS id, kind, text, pane, status, took_ms, at FROM typed {filter} ORDER BY at DESC LIMIT $limit"
+                ),
+                Value::Object(bound),
+            )?
+            .into_iter()
+            .next()
+            .unwrap_or_default();
+        let mut seen = std::collections::HashSet::new();
+        Ok(Value::Array(
+            found
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter(|row| seen.insert(row["text"].as_str().unwrap_or_default().to_owned()))
+                .cloned()
+                .collect(),
+        ))
+    }
+
     pub(crate) fn write(&self, query: &str, params: Value) {
         let job = Job::Write {
             query: query.to_owned(),
@@ -153,6 +313,11 @@ impl Database {
              DEFINE INDEX IF NOT EXISTS archive_seq ON archive FIELDS seq;
              DEFINE TABLE IF NOT EXISTS dag_run SCHEMALESS;
              DEFINE TABLE IF NOT EXISTS dag_task SCHEMALESS;
+             DEFINE TABLE IF NOT EXISTS note SCHEMALESS;
+             DEFINE TABLE IF NOT EXISTS typed SCHEMALESS;
+             DEFINE TABLE IF NOT EXISTS chat SCHEMALESS;
+             DEFINE INDEX IF NOT EXISTS chat_at ON chat FIELDS at;
+             DEFINE INDEX IF NOT EXISTS typed_at ON typed FIELDS at;
              DEFINE TABLE IF NOT EXISTS metric SCHEMALESS;
              DEFINE FIELD IF NOT EXISTS at ON metric DEFAULT time::now();
              DEFINE INDEX IF NOT EXISTS metric_at ON metric FIELDS at;
@@ -342,6 +507,89 @@ mod tests {
             assert_eq!(texts(&database), json!(["row 2\n", "row 3\n", "row 4\n"]));
             // What a database opened again goes on after.
             assert_eq!(database.last_seq(), Ok(Some(4)));
+        });
+    }
+
+    #[test]
+    fn the_input_history_is_kept_by_entry_its_end_filled_in_and_searched() {
+        with_database("typed", |dir| {
+            let database = Database::open(dir).unwrap_or_else(|err| panic!("open: {err}"));
+            let entry = |id: u64, kind: &str, text: &str, at: u64, status: Value| json!({ "id": id, "kind": kind, "text": text, "pane": 1, "status": status, "took_ms": null, "at_ms": at });
+            let keep = |session: &str, entry: &Value| {
+                let (query, params) = typed_row(&json!(session), entry);
+                database.write(query, params);
+            };
+            keep("s", &entry(1, "command", "make test", 1_000, Value::Null));
+            keep("s", &entry(2, "paste", "cargo build", 2_000, Value::Null));
+            keep("t", &entry(1, "command", "make test", 3_000, Value::Null));
+            // Its end: the same row.
+            keep("s", &entry(1, "command", "make test", 1_000, json!(2)));
+            let found = database.typed("MAKE", None, Some("s"), 10);
+            let found = found.unwrap_or_else(|err| panic!("typed: {err}"));
+            assert_eq!(found.as_array().map(Vec::len), Some(1), "{found}");
+            assert_eq!(found[0]["status"], 2);
+            let all = database.typed("", None, None, 10).unwrap_or_default();
+            // make test once (the newest, t's), cargo build.
+            assert_eq!(all.as_array().map(Vec::len), Some(2), "{all}");
+            assert_eq!(all[0]["session"], "t");
+            let pastes = database
+                .typed("", Some("paste"), None, 10)
+                .unwrap_or_default();
+            assert_eq!(pastes[0]["text"], "cargo build");
+        });
+    }
+
+    #[test]
+    fn notes_are_kept_written_over_found_and_taken_away() {
+        with_database("notes", |dir| {
+            let database = Database::open(dir).unwrap_or_else(|err| panic!("open: {err}"));
+            let keep = |saved: bool, note: &Value| {
+                let (query, params) = note_row(saved, note);
+                database.write(query, params);
+            };
+            keep(
+                true,
+                &json!({ "id": "1", "title": "Deploy", "text": "Deploy\nssh prod", "at_ms": 1000 }),
+            );
+            keep(
+                true,
+                &json!({ "id": "2", "title": "Groceries", "text": "Groceries\nmilk", "at_ms": 2000 }),
+            );
+            keep(
+                true,
+                &json!({ "id": "1", "title": "Deploy", "text": "Deploy\nssh staging", "at_ms": 3000 }),
+            );
+            let found = database.notes("STAGING", 10).unwrap_or_default();
+            assert_eq!(found.as_array().map(Vec::len), Some(1), "{found}");
+            assert_eq!(found[0]["id"], "1");
+            assert_eq!(database.notes("prod", 10).unwrap_or_default(), json!([]));
+            keep(false, &json!({ "id": "2" }));
+            let all = database.notes("", 10).unwrap_or_default();
+            assert_eq!(all.as_array().map(Vec::len), Some(1), "{all}");
+        });
+    }
+
+    #[test]
+    fn chat_messages_are_kept_once_and_found() {
+        with_database("chat", |dir| {
+            let database = Database::open(dir).unwrap_or_else(|err| panic!("open: {err}"));
+            let say = |id: &str, text: &str, at_ms: u64| {
+                let (query, params) = chat_row(&json!({
+                    "id": id, "from": "k1", "name": "ann", "text": text,
+                    "me": false, "to": null, "agent": false, "at_ms": at_ms,
+                }));
+                database.write(query, params);
+            };
+            say("k1-1000-1", "deploying to staging", 1000);
+            say("k1-2000-2", "@bob lunch?", 2000);
+            // Heard again (over the mesh and here): kept once.
+            say("k1-2000-2", "@bob lunch?", 2000);
+            let all = database.chat("", 10).unwrap_or_default();
+            assert_eq!(all.as_array().map(Vec::len), Some(2), "{all}");
+            assert_eq!(all[0]["text"], "@bob lunch?");
+            let found = database.chat("STAGING", 10).unwrap_or_default();
+            assert_eq!(found.as_array().map(Vec::len), Some(1), "{found}");
+            assert_eq!(found[0]["id"], "k1-1000-1");
         });
     }
 

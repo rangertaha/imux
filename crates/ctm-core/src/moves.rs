@@ -310,7 +310,10 @@ impl Tree {
         self.detach(node);
         self.set_weight(node, 1.0);
         self.attach(root, usize::MAX, node);
-        if let Some(con) = self.con_mut(root) {
+        // Focused there, unless a pane there is shown fullscreen: that
+        // one keeps the focus, what came put behind it.
+        let shown = self.workspace(n).is_some_and(|ws| ws.fullscreen.is_some());
+        if !shown && let Some(con) = self.con_mut(root) {
             con.focus = con.children.len().saturating_sub(1);
         }
         if let Some(ws) = self.ws_mut(self.current) {

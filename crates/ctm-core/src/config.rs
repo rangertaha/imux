@@ -292,6 +292,10 @@ pub fn layout_mode(layout: &str) -> String {
 
 /// What a config says.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "each is a line of the config, on or off, and none depends on another"
+)]
 pub struct Config {
     /// What `$mod` is.
     pub modkey: ModKey,
@@ -333,6 +337,25 @@ pub struct Config {
     /// published (`operator.events`), for `stats`, tips and the next
     /// action's prediction.
     pub operator: bool,
+    /// Whether the host may do the work of the person's likely next
+    /// action early, while they pause (`speculate off` stops it): only
+    /// once the operator's model has been right often enough, and only
+    /// work that is thrown away unused (a shell started for a pane
+    /// likely to open).
+    pub speculate: bool,
+    /// Whether a notice is told to the desktop too (`desktop-notices
+    /// off` stops it), when no one is attached or no attached terminal
+    /// has the focus: `notify-send`, or `osascript` on macOS.
+    pub desktop_notices: bool,
+    /// Whether what the person types and pastes into the terminals is
+    /// kept (`input-history off` stops it): their lines, pastes, the
+    /// commands their shells ran, the snippets they keep. Passwords
+    /// typed at a prompt too: everything typed.
+    pub input_history: bool,
+    /// The editor notes and the scrollback (`E`) open in (`editor nvim`,
+    /// `editor nano`): none, `$VISUAL`, `$EDITOR`, then the first of
+    /// nvim, vim, vi and nano there is.
+    pub editor: Option<String>,
     /// What a pane's status line shows, left and right (`statusline mode
     /// git path | program position`).
     pub statusline: StatusLine,
@@ -636,6 +659,10 @@ impl Config {
             timer: TimerConfig::default(),
             hints: true,
             operator: true,
+            speculate: true,
+            desktop_notices: true,
+            input_history: true,
+            editor: None,
             statusline: StatusLine::default(),
             statusbars: Bars::Focused,
             numbers: false,
@@ -787,6 +814,22 @@ impl Config {
             }
             (Block::Top, ["operator", on @ ("on" | "off")]) => {
                 self.operator = *on == "on";
+                Ok(Block::Top)
+            }
+            (Block::Top, ["speculate", on @ ("on" | "off")]) => {
+                self.speculate = *on == "on";
+                Ok(Block::Top)
+            }
+            (Block::Top, ["desktop-notices", on @ ("on" | "off")]) => {
+                self.desktop_notices = *on == "on";
+                Ok(Block::Top)
+            }
+            (Block::Top, ["input-history", on @ ("on" | "off")]) => {
+                self.input_history = *on == "on";
+                Ok(Block::Top)
+            }
+            (Block::Top, ["editor", command @ ..]) if !command.is_empty() => {
+                self.editor = Some(command.join(" "));
                 Ok(Block::Top)
             }
             (Block::Top, ["statusline", segments @ ..]) => {
@@ -1255,7 +1298,7 @@ mod tests {
             "the pane's"
         );
         assert!(
-            matches!(config.leader.get(&Key::Char('f')), Some(Leader::Group(Some(name), keys)) if name == "find" && keys.len() == 3)
+            matches!(config.leader.get(&Key::Char('f')), Some(Leader::Group(Some(name), keys)) if name == "find" && keys.len() == 5)
         );
         assert_eq!(
             config.leader.get(&Key::Char('s')),

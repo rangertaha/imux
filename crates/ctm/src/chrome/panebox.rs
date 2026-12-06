@@ -98,7 +98,7 @@ impl<A: App> Overlay<A> for PaneBox {
     fn key(&mut self, chord: Chord, manager: &mut Manager<A>) -> Flow {
         match chord.key {
             Key::Esc => return Flow::Close,
-            Key::Backspace if self.text.text.is_empty() => return Flow::Close,
+            _ if chord.erases() && self.text.text.is_empty() => return Flow::Close,
             Key::Enter => {
                 let line = self.text.text.trim().to_owned();
                 if !line.is_empty() {

@@ -163,6 +163,62 @@ fn tools() -> Vec<Value> {
     tools.extend(pane_tools(&session, &pane, &command));
     tools.extend(agent_tools(&session));
     tools.extend(perf_tools(&session));
+    tools.push(tool(
+        "search_notes",
+        "The person's notes holding every word of text (all when left out), the newest saved first: each one's id, title (its first line) and when",
+        &json!({ "session": session, "text": { "type": "string", "description": "Words each note holds" } }),
+        &[],
+    ));
+    tools.push(tool(
+        "read_note",
+        "A note, whole",
+        &json!({ "session": session, "id": { "type": "string", "description": "The note's id (search_notes)" } }),
+        &["id"],
+    ));
+    tools.push(tool(
+        "save_note",
+        "Writes a note whole, a new one when no id is given: its first line is its title",
+        &json!({
+            "session": session,
+            "text": { "type": "string", "description": "All of it" },
+            "id": { "type": "string", "description": "The note to write over" },
+        }),
+        &["text"],
+    ));
+    tools.push(tool(
+        "chat_send",
+        "Says something in the operators' chat, as an agent: every person and agent sharing the chat over the mesh sees it; @name in it tells that person",
+        &json!({
+            "session": session,
+            "text": { "type": "string", "description": "What to say" },
+            "name": { "type": "string", "description": "The name to say it as (agent by default)" },
+            "to": { "type": "string", "description": "The one person it is for, by name" },
+        }),
+        &["text"],
+    ));
+    tools.push(tool(
+        "chat_read",
+        "The operators' chat: its newest messages, the oldest of them first",
+        &json!({ "session": session, "limit": { "type": "integer", "description": "How many at most (50)" } }),
+        &[],
+    ));
+    tools.push(tool(
+        "chat_who",
+        "Who is in the operators' chat, with what each says they are (online, busy, away)",
+        &json!({ "session": session }),
+        &[],
+    ));
+    tools.push(tool(
+        "input_history",
+        "What the person typed and pasted into the session's terminals (passwords typed at a prompt too), the commands their shells ran with how each ended, and their snippets: the newest first, each text once",
+        &json!({
+            "session": session,
+            "text": { "type": "string", "description": "Words each entry holds (case ignored); all when left out" },
+            "kind": { "type": "string", "description": "Only these: line, paste, command or snippet" },
+            "limit": { "type": "integer", "description": "How many at most (default 50)" },
+        }),
+        &[],
+    ));
     tools
 }
 
@@ -403,6 +459,34 @@ fn call(dir: &Path, start: Starter<'_>, name: &str, args: &Value) -> Result<Stri
             agent_call(dir, name, args)
         }
         "perf_graph" | "perf_hot" | "perf_compare" => perf_call(dir, name, args),
+        "input_history" | "search_notes" | "read_note" | "save_note" | "chat_send"
+        | "chat_read" | "chat_who" => {
+            let method = match name {
+                "chat_send" => "chat.send",
+                "chat_read" => "chat.read",
+                "chat_who" => "chat.who",
+                "search_notes" => "note.list",
+                "read_note" => "note.read",
+                "save_note" => "note.save",
+                _ => "input.history",
+            };
+            let mut params = args.clone();
+            if let Some(params) = params.as_object_mut() {
+                params.remove("session");
+                if name == "chat_send" && !params.contains_key("name") {
+                    params.insert("name".to_owned(), json!("agent"));
+                }
+            }
+            let answer = control(
+                dir,
+                args,
+                Control::Call {
+                    method: method.to_owned(),
+                    params,
+                },
+            )?;
+            Ok(serde_json::to_string_pretty(&answer).unwrap_or_default())
+        }
         _ => pane_call(dir, name, args),
     }
 }

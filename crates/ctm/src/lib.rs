@@ -53,18 +53,19 @@ pub mod widget;
 
 pub use crate::app::{App, NoApp};
 pub use crate::chrome::frame::{Bars, Outline};
+pub use crate::chrome::fuzzy;
 pub use crate::chrome::help::{HelpRow, HelpTab};
 pub use crate::chrome::map::{MapNode, MapRow};
 pub use crate::component::{
     Choice, ChooserSource, Component, Components, Group, METRICS, MenuEntry, Outcome, PaneCtx,
-    PaneView, Panes, Pick, STATS, SegmentPane, Subject,
+    PaneView, Panes, Pick, Progress, STATS, SegmentPane, Subject,
 };
-pub use crate::manager::{Effect, Event, Manager, Signal, View};
+pub use crate::manager::{Effect, Event, Manager, Notice, Signal, View};
 pub use crate::state::{PaneState, State, StateError};
 pub use crate::theme::{Glyphs, THEMES, Theme, contrast};
 pub use ctm_core::command::{
-    Command, CommandError, ErrorsArg, FocusArg, PickerTab, ScrollBy, Sibling, TimerArg, TimerSpan,
-    WorkspaceArg,
+    Command, CommandError, ErrorsArg, FocusArg, Level, NoticesArg, PickerTab, ScrollBy, Sibling,
+    TimerArg, TimerSpan, WorkspaceArg,
 };
 pub use ctm_core::config::{
     BUILT_IN_CONFIG, BUILT_IN_MODES, BarPosition, Config, ConfigError, DEFAULT_CONFIG,

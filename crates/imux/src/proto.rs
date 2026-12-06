@@ -158,6 +158,89 @@ pub(crate) enum Control {
     /// What the person's own actions show: the next action predicted,
     /// slow paths, slips, the mouse, waits.
     Operator,
+    /// Posts a notice about pane `pane`, or the pane terminal `terminal`
+    /// is in (a program inside it posting), or none.
+    Notify {
+        /// `info`, `warn` or `error`.
+        level: String,
+        /// Its title.
+        title: Option<String>,
+        /// What it says.
+        text: String,
+        /// The pane, by number.
+        pane: Option<u32>,
+        /// The terminal, by its number among the session's.
+        terminal: Option<u64>,
+    },
+    /// The notices kept, the newest last.
+    Notices,
+    /// The input history: the newest entries first holding every word
+    /// of `text`, of `kind` when given.
+    History {
+        /// The words.
+        text: String,
+        /// `line`, `paste`, `command` or `snippet`.
+        kind: Option<String>,
+        /// How many at most.
+        limit: usize,
+    },
+    /// How the person types: speed, backspaces, pauses.
+    Typing,
+    /// Pastes input history entry `id` into pane `pane`.
+    Replay {
+        /// The entry.
+        id: u64,
+        /// The pane.
+        pane: Option<u32>,
+    },
+    /// The notes holding every word of `text`, the newest saved first.
+    NoteList {
+        /// The words.
+        text: String,
+        /// How many at most.
+        limit: usize,
+    },
+    /// Note `id`, whole.
+    NoteRead {
+        /// The note.
+        id: String,
+    },
+    /// Note `id` written whole (a new note when none).
+    NoteSave {
+        /// The note.
+        id: Option<String>,
+        /// All of it: its first line is its title.
+        text: String,
+    },
+    /// Note `id` taken away.
+    NoteDelete {
+        /// The note.
+        id: String,
+    },
+    /// `text` said in the chat: by agent `name` when given, else by
+    /// the session's person; an action (`/me`), or for `to` alone.
+    ChatSend {
+        /// What it says.
+        text: String,
+        /// The agent saying it.
+        name: Option<String>,
+        /// The one person it is for.
+        to: Option<String>,
+        /// An action.
+        me: bool,
+    },
+    /// The chat's newest messages.
+    ChatRead {
+        /// How many at most.
+        limit: usize,
+    },
+    /// Who is in the chat.
+    ChatWho,
+    /// Keeps `text` in the input history as a snippet.
+    Snippet {
+        /// The text.
+        text: String,
+    },
     /// Puts the focus on a pane, showing its workspace.
     Focus {
         /// The pane.

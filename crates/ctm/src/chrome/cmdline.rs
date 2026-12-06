@@ -174,7 +174,7 @@ impl<A: App> Overlay<A> for CmdLine {
         let matches = self.matches(manager);
         let cancel = chord.key == Key::Esc
             || (chord.ctrl && chord.key == Key::Char('c'))
-            || (chord.key == Key::Backspace && self.text.text.is_empty());
+            || (chord.erases() && self.text.text.is_empty());
         if cancel {
             return Flow::Close;
         }

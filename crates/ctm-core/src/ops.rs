@@ -108,7 +108,24 @@ impl Tree {
             let root = self.ensure_workspace(n);
             self.attach(root, usize::MAX, leaf);
         }
+        self.focus_new(pane);
+    }
+
+    /// Gives new pane `pane` the focus, unless a pane of the workspace
+    /// showing is fullscreen: that one keeps it, the new pane behind it,
+    /// beside it once fullscreen ends.
+    fn focus_new(&mut self, pane: PaneId) {
+        let shown = self
+            .workspace(self.current)
+            .and_then(|ws| ws.fullscreen)
+            .filter(|shown| *shown != pane);
         self.set_focus(pane);
+        if let Some(shown) = shown {
+            self.set_focus(shown);
+            if let Some(ws) = self.ws_mut(self.current) {
+                ws.fullscreen = Some(shown);
+            }
+        }
     }
 
     /// Puts a new pane toward `toward` of the focused pane and gives it
@@ -118,7 +135,7 @@ impl Tree {
     pub fn insert_pane_toward(&mut self, pane: PaneId, toward: Direction) {
         let leaf = self.new_leaf(pane);
         self.insert_node_toward(leaf, toward);
-        self.set_focus(pane);
+        self.focus_new(pane);
     }
 
     /// Builds `shape` and puts it beside the focused pane toward
@@ -128,7 +145,7 @@ impl Tree {
         let top = self.build(shape);
         self.insert_node_toward(top, toward);
         if let Some(first) = shape.first() {
-            self.set_focus(first);
+            self.focus_new(first);
         }
         top
     }
@@ -264,7 +281,7 @@ impl Tree {
         };
         let leaf = self.new_leaf(pane);
         self.attach(parent, index + 1, leaf);
-        self.set_focus(pane);
+        self.focus_new(pane);
         true
     }
 

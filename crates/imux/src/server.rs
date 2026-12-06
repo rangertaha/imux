@@ -61,6 +61,26 @@ const HIDE: &str = "hide";
 /// published (`perf.spans`), or not.
 const INSTRUMENT: &str = "instrument";
 const REVEAL: &str = "reveal";
+/// `input`: the input history found (as Telescope finds files), the one
+/// picked pasted into the focused terminal (`input paste N`).
+const TYPED: &str = "input";
+/// `note [TITLE]`: a new note, in the editor; `note open ID`, `note
+/// delete ID`.
+const NOTE: &str = "note";
+/// `notes`: the notes found, their titles and the one on beside them.
+const NOTES: &str = "notes";
+/// `chat`: the chat's pane, opened or gone to.
+const CHAT: &str = "chat";
+/// `uname NAME`: the name this session goes by in the chat.
+const UNAME: &str = "uname";
+/// `status WORD`: what this session says it is in the chat.
+const STATUS: &str = "status";
+/// `who`: who is in the chat.
+const WHO: &str = "who";
+/// `me TEXT`: an action said in the chat.
+const ME: &str = "me";
+/// `msg NAME TEXT`: a message for one person in the chat.
+const MSG: &str = "msg";
 /// i3's `exec` in a binding: the line run in a pane of its own.
 const EXEC: &str = "exec";
 /// Host commands a service's command line runs only as an admin.
@@ -168,11 +188,14 @@ pub(crate) struct Reloaded {
 /// The components a session opens: terminals, and the scripts' panes.
 struct Parts {
     shell: Arc<Shell>,
+    /// A shell started early for a pane likely to open.
+    warm: crate::speculate::Warm,
 }
 
 impl Components for Parts {
     fn names(&self) -> Vec<String> {
         let mut names = vec![term::NAME.to_owned()];
+        names.push(crate::chat::NAME.to_owned());
         names.extend(script::panes().into_iter().map(|(name, _)| name));
         names
     }
@@ -215,6 +238,9 @@ impl Components for Parts {
         if name == term::NAME {
             return Some("Terminal".to_owned());
         }
+        if name == crate::chat::NAME {
+            return Some("Chat".to_owned());
+        }
         script::panes()
             .into_iter()
             .find(|(known, _)| known == name)
@@ -224,6 +250,8 @@ impl Components for Parts {
     fn describe(&self, name: &str) -> Option<String> {
         if name == term::NAME {
             Some("a shell in a new pane".to_owned())
+        } else if name == crate::chat::NAME {
+            Some("the operators' chat, over the mesh".to_owned())
         } else {
             self.title(name).map(|_| "a script's pane".to_owned())
         }
@@ -238,12 +266,19 @@ impl Components for Parts {
             let named = saved.and_then(|saved| saved["name"].as_str());
             return Some(Box::new(crate::feed::Feed::new(named, &self.shell)));
         }
+        if name == crate::chat::NAME {
+            return Some(Box::new(crate::chat::ChatPane::new(&self.shell)));
+        }
         if name != term::NAME {
             let pane = script::ScriptPane::new(name)?;
             script::emit("pane-open", name);
             return Some(Box::new(pane));
         }
         let spawn = Spawn::from_saved(saved);
+        if let Some(pane) = self.warm.take(&spawn, &self.shell) {
+            script::emit("pane-open", &spawn.program());
+            return Some(Box::new(pane));
+        }
         match TermPane::spawn(spawn.clone(), &self.shell) {
             Ok(pane) => {
                 script::emit("pane-open", &spawn.program());
@@ -254,6 +289,23 @@ impl Components for Parts {
                 None
             }
         }
+    }
+
+    fn speculate(&mut self, guesses: &[(String, f64)]) {
+        self.warm.speculate(guesses, &self.shell);
+        if guesses
+            .iter()
+            .any(|(action, _)| crate::prefetch::FIND_ACTIONS.contains(&action.as_str()))
+        {
+            self.shell
+                .find_likely
+                .store(true, std::sync::atomic::Ordering::Relaxed);
+            self.shell.waker.wake();
+        }
+    }
+
+    fn settle(&mut self) {
+        self.warm.settle(&self.shell);
     }
 }
 
@@ -330,6 +382,15 @@ impl Parts {
             PANES,
             BRING,
             REVEAL,
+            TYPED,
+            NOTE,
+            NOTES,
+            CHAT,
+            UNAME,
+            STATUS,
+            WHO,
+            ME,
+            MSG,
             EXEC,
             VIEW,
             HIDE,
@@ -411,7 +472,14 @@ impl Msg {
                         | Control::Views
                         | Control::Services
                         | Control::Metrics
-                        | Control::Streams { .. },
+                        | Control::Streams { .. }
+                        | Control::Notices
+                        | Control::History { .. }
+                        | Control::Typing
+                        | Control::NoteList { .. }
+                        | Control::NoteRead { .. }
+                        | Control::ChatRead { .. }
+                        | Control::ChatWho,
                     ..
                 }
         )
@@ -500,6 +568,9 @@ impl Write for Sink {
 struct Client {
     /// Its terminal's size, columns by rows.
     size: (u16, u16),
+    /// Whether its terminal has the focus, as it reports (taken so until
+    /// it says otherwise).
+    focused: bool,
     replies: mpsc::SyncSender<Reply>,
     /// Its connection: closed when it is let go, whatever its queue.
     closer: crate::transport::Stream,
@@ -586,6 +657,17 @@ struct Session {
     unshown_ttl: Option<Duration>,
     /// What the session costs.
     metrics: crate::metrics::Metrics,
+    /// The desktop, told of notices no one is looking at.
+    desktop: crate::desktop::Desktop,
+    /// The notes' folder, and when it was last looked at.
+    notes: crate::notes::Notes,
+    notes_at: Instant,
+    /// Whether anyone heard `note.saved` when it was last looked at: a
+    /// store that comes is told every note.
+    notes_heard: bool,
+    /// What `find` lists, kept while the same, made early when `find`
+    /// is likely.
+    find: crate::prefetch::Find,
     started: u64,
     ending: Option<String>,
     /// The role of the service whose call runs now; none: a person.
@@ -898,6 +980,7 @@ impl Session {
             id,
             Client {
                 size: (cols, rows),
+                focused: true,
                 replies,
                 closer,
                 sink,
@@ -972,7 +1055,12 @@ impl Session {
             Event::Key(key) => ctm::Event::Key(key),
             Event::Mouse(mouse) => ctm::Event::Mouse(mouse),
             Event::Paste(text) => ctm::Event::Paste(text),
-            Event::FocusGained | Event::FocusLost => return,
+            Event::FocusGained | Event::FocusLost => {
+                if let Some(client) = self.clients.get_mut(&id) {
+                    client.focused = matches!(event, Event::FocusGained);
+                }
+                return;
+            }
         };
         let Some(client) = self.clients.get(&id) else {
             return;
@@ -1081,28 +1169,12 @@ impl Session {
                 };
                 self.manager.say(said);
             }
-            HIDE => {
-                // Out of this view only: it runs on, and stays in the
-                // other views that show it.
-                if let Some(id) = self.manager.tree().focused()
-                    && self.manager.hide_pane(id)
-                {
-                    let elsewhere = self.views.values().any(|view| view.shows(id));
-                    self.manager.say(if elsewhere {
-                        format!("pane {id} hidden here; other views show it")
-                    } else {
-                        let key = "$mod+Shift+i"
-                            .parse()
-                            .map(|chord| self.manager.show_chord(chord))
-                            .unwrap_or_default();
-                        format!("pane {id} hidden: it runs on, findable ({key})")
-                    });
-                }
-            }
+            HIDE => self.hide_here(),
             FIND if self.switched_off("finder") => {}
             SESSIONS if self.switched_off("sessions") => {}
             FIND => {
-                let finder = crate::find::Finder::new(self.findings());
+                let findings = self.findings();
+                let finder = crate::find::Finder::new(findings);
                 self.manager.choose(Box::new(finder));
             }
             SESSIONS => {
@@ -1134,6 +1206,10 @@ impl Session {
                         Ok(String::new())
                     }
                     BRING => self.bring(rest),
+                    TYPED => self.typed_command(rest),
+                    NOTE => self.note_command(rest),
+                    NOTES => Ok(self.notes_finder()),
+                    CHAT | UNAME | STATUS | WHO | ME | MSG => self.chat_command(word, rest),
                     VIEW => self.view_command(by, rest),
                     NEW_SESSION => self
                         .new_session(rest)
@@ -1245,8 +1321,9 @@ impl Session {
 
     /// What the finder searches: the panes, each terminal's output, and
     /// the shell's history.
-    fn findings(&self) -> Vec<crate::find::Entry> {
+    fn findings(&mut self) -> Vec<crate::find::Entry> {
         use crate::find::{Entry, Found};
+        let began = Instant::now();
         // The most used first: the order of equal matches.
         let mut panes = self.manager.all_panes();
         panes.sort_by(|a, b| {
@@ -1269,14 +1346,411 @@ impl Session {
                 }
             })
             .collect();
+        // Each pane's lines, and the history: kept while the same.
+        let (mut kept_n, mut read_n) = (0u32, 0u32);
+        let mut count = |kept: bool| {
+            if kept {
+                kept_n += 1;
+            } else {
+                read_n += 1;
+            }
+        };
         for &id in &panes {
-            if let Some(text) = self.manager.pane_text(id, usize::MAX) {
-                let title = self.manager.pane_title(id).unwrap_or_default();
-                entries.extend(crate::find::output(id.get(), &title, &text));
+            let title = self.manager.pane_title(id).unwrap_or_default();
+            let key = self.manager.pane_text_key(id);
+            let manager = &self.manager;
+            let (lines, kept) = self
+                .find
+                .outputs
+                .lines(id.get(), key, &title, || manager.pane_text(id, usize::MAX));
+            count(kept);
+            entries.extend(lines);
+        }
+        let numbers: Vec<u32> = panes.iter().map(|id| id.get()).collect();
+        self.find.outputs.keep_only(&numbers);
+        let (history, kept) = self.find.history.entries();
+        count(kept);
+        entries.extend(history);
+        let ms = u64::try_from(began.elapsed().as_millis()).unwrap_or(u64::MAX);
+        let prefetched = std::mem::take(&mut self.find.prefetched);
+        let mut stats = self
+            .shell
+            .speculation
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        stats.found(kept_n, read_n, prefetched, ms);
+        entries
+    }
+
+    /// When `find` is a likely next action (speculation): the history
+    /// read on a thread of its own, the panes whose lines changed queued;
+    /// then each turn, one queued pane's lines made, so a key never waits
+    /// for more than one.
+    fn tell_prefetch(&mut self) {
+        if self
+            .shell
+            .find_likely
+            .swap(false, std::sync::atomic::Ordering::Relaxed)
+        {
+            let started = self.find.history.prefetch();
+            let stale: Vec<u32> = self
+                .manager
+                .all_panes()
+                .into_iter()
+                .filter(|&id| {
+                    let title = self.manager.pane_title(id).unwrap_or_default();
+                    !self
+                        .find
+                        .outputs
+                        .fresh(id.get(), self.manager.pane_text_key(id), &title)
+                })
+                .map(ctm::PaneId::get)
+                .collect();
+            if started || !stale.is_empty() {
+                self.find.prefetched = true;
+                let mut stats = self
+                    .shell
+                    .speculation
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                stats.finds_prefetched += 1;
+            }
+            self.find.outputs.queue(stale);
+        }
+        let Some(pane) = self.find.outputs.next_queued() else {
+            return;
+        };
+        let Some(id) = self
+            .manager
+            .all_panes()
+            .into_iter()
+            .find(|id| id.get() == pane)
+        else {
+            return;
+        };
+        let _span = ctm::trace::span("imux.prefetch.pane");
+        let title = self.manager.pane_title(id).unwrap_or_default();
+        let key = self.manager.pane_text_key(id);
+        let manager = &self.manager;
+        let _ = self
+            .find
+            .outputs
+            .lines(pane, key, &title, || manager.pane_text(id, usize::MAX));
+        // The next pane the next turn, the loop woken for it.
+        if self.find.outputs.has_queued() {
+            self.shell.waker.wake();
+        }
+    }
+
+    /// `hide`: the focused pane out of this view only; it runs on, and
+    /// stays in the other views that show it.
+    fn hide_here(&mut self) {
+        if let Some(id) = self.manager.tree().focused()
+            && self.manager.hide_pane(id)
+        {
+            let elsewhere = self.views.values().any(|view| view.shows(id));
+            self.manager.say(if elsewhere {
+                format!("pane {id} hidden here; other views show it")
+            } else {
+                let key = "$mod+Shift+i"
+                    .parse()
+                    .map(|chord| self.manager.show_chord(chord))
+                    .unwrap_or_default();
+                format!("pane {id} hidden: it runs on, findable ({key})")
+            });
+        }
+    }
+
+    /// The notes saved and taken away since the folder was last looked
+    /// at (each second), published for the store; the config's editor
+    /// kept for the panes that open one.
+    fn tell_notes(&mut self) {
+        if self.notes_at.elapsed() < Duration::from_secs(1) {
+            return;
+        }
+        self.notes_at = Instant::now();
+        self.shell
+            .set_editor(self.manager.config().editor.as_deref());
+        let heard = self.kernel.heard("note.saved");
+        if heard && !self.notes_heard {
+            self.notes.forget_told();
+        }
+        self.notes_heard = heard;
+        if !heard {
+            return;
+        }
+        let (saved, gone) = self.notes.changes();
+        for note in saved {
+            self.kernel.publish("note.saved", serde_json::json!(note));
+        }
+        for id in gone {
+            self.kernel
+                .publish("note.deleted", serde_json::json!({ "id": id }));
+        }
+        self.notes.told();
+    }
+
+    /// Note `id` in the editor, in a pane of its own: each save kept.
+    fn open_note(&mut self, id: &str) -> Result<String, String> {
+        let path = self.notes.path(id)?;
+        let title = self
+            .notes
+            .read(id)
+            .map_or_else(|| "new note".to_owned(), |note| note.title);
+        let editor = self.shell.editor();
+        let shown = path.display().to_string();
+        let command = if cfg!(windows) {
+            crate::shell::script(&format!("{editor} \"{shown}\""))
+        } else {
+            let mut command = crate::shell::script(&format!("{editor} \"$1\""));
+            command.extend(["sh".to_owned(), shown]);
+            command
+        };
+        let spawn = Spawn {
+            command,
+            cwd: path.parent().map(std::path::Path::to_path_buf),
+            name: Some(format!("note · {title}")),
+            ..Spawn::default()
+        };
+        self.manager
+            .open_saved(term::NAME, &spawn.to_saved())
+            .map(|_| String::new())
+            .ok_or_else(|| "note: the editor's pane did not open".to_owned())
+    }
+
+    /// `note [TITLE]`: a new note in the editor; `note open ID`;
+    /// `note delete ID`.
+    fn note_command(&mut self, rest: &str) -> Result<String, String> {
+        match rest.split_once(' ').unwrap_or((rest, "")) {
+            ("open", id) => self.open_note(id.trim()),
+            ("delete", id) => {
+                let title = self.notes.read(id.trim()).map(|note| note.title);
+                self.notes.delete(id.trim())?;
+                Ok(format!("note deleted: {}", title.unwrap_or_default()))
+            }
+            _ => {
+                let id = self.notes.create(rest)?;
+                self.open_note(&id)
             }
         }
-        entries.extend(crate::find::history());
-        entries
+    }
+
+    /// The chat's pane, focused (opened when there is none), in INPUT.
+    fn open_chat(&mut self) -> Result<String, String> {
+        let open = self
+            .manager
+            .all_panes()
+            .into_iter()
+            .find(|&pane| self.manager.pane_component(pane) == Some(crate::chat::NAME));
+        match open {
+            Some(pane) => {
+                self.manager.focus_pane(pane);
+            }
+            None => {
+                self.manager
+                    .open_saved(crate::chat::NAME, &serde_json::Value::Null)
+                    .ok_or("chat: the pane did not open")?;
+            }
+        }
+        self.command("mode input")?;
+        Ok(String::new())
+    }
+
+    /// `chat`, `uname NAME`, `status WORD`, `who`, `me TEXT`, `msg NAME
+    /// TEXT`.
+    fn chat_command(&mut self, name: &str, rest: &str) -> Result<String, String> {
+        let now = crate::term::now_ms();
+        let rest = rest.trim();
+        if name == CHAT && rest.is_empty() {
+            return self.open_chat();
+        }
+        let mut chat = self.shell.chat();
+        match name {
+            UNAME => chat.rename(rest, now),
+            STATUS => chat.set_status(rest, now),
+            WHO => Ok(chat.who_line(now)),
+            ME => chat
+                .send(rest, true, None, None, now)
+                .map(|_| String::new()),
+            MSG => {
+                let (to, text) = rest.split_once(' ').ok_or("msg NAME TEXT")?;
+                chat.send(text, false, Some(to.trim_start_matches('@')), None, now)
+                    .map(|_| format!("to {to}: {}", text.trim()))
+            }
+            _ => chat
+                .send(rest, false, None, None, now)
+                .map(|_| String::new()),
+        }
+    }
+
+    /// The chat's presence said, its messages published, and a notice
+    /// for each naming this session's person or for them alone.
+    fn tell_chat(&mut self) {
+        let outs = {
+            let mut chat = self.shell.chat();
+            chat.tick(crate::term::now_ms());
+            chat.take_out()
+        };
+        if outs.is_empty() {
+            return;
+        }
+        let pane = self
+            .manager
+            .all_panes()
+            .into_iter()
+            .find(|&pane| self.manager.pane_component(pane) == Some(crate::chat::NAME));
+        for out in outs {
+            match out {
+                crate::chat::Out::Publish(topic, data) => self.kernel.publish(topic, data),
+                crate::chat::Out::Notice(message) => {
+                    let (level, title) = if message.to.is_some() {
+                        (ctm::Level::Warn, format!("chat: {} to you", message.name))
+                    } else {
+                        (ctm::Level::Info, format!("chat: {}", message.name))
+                    };
+                    self.manager
+                        .notify(level, Some(title), &message.text, pane, "chat");
+                }
+            }
+        }
+    }
+
+    /// `notes`: the finder over the notes.
+    fn notes_finder(&mut self) -> String {
+        let notes = self.notes.all();
+        if notes.is_empty() {
+            return "no notes yet: :note TITLE writes one".to_owned();
+        }
+        let finder = crate::notes::Finder::new(notes, crate::term::now_ms());
+        self.manager.choose(Box::new(finder));
+        String::new()
+    }
+
+    /// `note.*`: the notes listed, read, written, taken away.
+    fn control_notes(&mut self, control: Control) -> Result<serde_json::Value, String> {
+        use serde_json::json;
+        match control {
+            Control::NoteList { text, limit } => {
+                let words: Vec<String> = text.split_whitespace().map(str::to_lowercase).collect();
+                let notes: Vec<serde_json::Value> = self
+                    .notes
+                    .all()
+                    .into_iter()
+                    .filter(|note| {
+                        let lower = note.text.to_lowercase();
+                        words.iter().all(|word| lower.contains(word.as_str()))
+                    })
+                    .take(limit)
+                    .map(|note| {
+                        json!({ "id": note.id, "title": note.title, "at_ms": note.at_ms, "lines": note.text.lines().count() })
+                    })
+                    .collect();
+                Ok(json!({ "notes": notes }))
+            }
+            Control::NoteRead { id } => {
+                let note = self
+                    .notes
+                    .read(&id)
+                    .ok_or_else(|| format!("no note {id}"))?;
+                Ok(json!(note))
+            }
+            Control::NoteSave { id, text } => {
+                let id = if let Some(id) = id {
+                    id
+                } else {
+                    self.notes.create("")?
+                };
+                self.notes.write(&id, &text)?;
+                Ok(json!({ "id": id, "title": crate::notes::title_of(&text) }))
+            }
+            Control::NoteDelete { id } => {
+                self.notes.delete(&id)?;
+                Ok(json!({ "id": id }))
+            }
+            _ => Ok(json!({})),
+        }
+    }
+
+    /// `chat.*`: said in the chat, read, who is in it.
+    fn control_chat(&self, control: Control) -> Result<serde_json::Value, String> {
+        use serde_json::json;
+        let now = crate::term::now_ms();
+        let mut chat = self.shell.chat();
+        match control {
+            Control::ChatSend { text, name, to, me } => {
+                let id = chat.send(&text, me, to.as_deref(), name.as_deref(), now)?;
+                Ok(json!({ "id": id }))
+            }
+            Control::ChatRead { limit } => Ok(json!({
+                "me": chat.name(),
+                "messages": chat.recent(limit),
+            })),
+            Control::ChatWho => Ok(json!({ "me": chat.name(), "members": chat.who(now) })),
+            _ => Ok(json!({})),
+        }
+    }
+
+    /// `input`: the finder over the input history; `input paste N`:
+    /// entry `N` pasted into the focused terminal, in INPUT, for Enter
+    /// to run.
+    fn typed_command(&mut self, rest: &str) -> Result<String, String> {
+        let words: Vec<&str> = rest.split_whitespace().collect();
+        match words.as_slice() {
+            [] => {
+                let entries: Vec<crate::typed::Entry> = self
+                    .shell
+                    .typed()
+                    .search("", None, usize::MAX)
+                    .into_iter()
+                    .cloned()
+                    .collect();
+                if entries.is_empty() {
+                    return Ok(if self.manager.config().input_history {
+                        "nothing typed yet: i, and type into a terminal".to_owned()
+                    } else {
+                        "the input history is off (input-history on keeps it)".to_owned()
+                    });
+                }
+                let found = entries
+                    .into_iter()
+                    .map(|entry| {
+                        let pane = entry
+                            .terminal
+                            .and_then(|terminal| self.pane_of_terminal(terminal))
+                            .map(ctm::PaneId::get);
+                        crate::typed_finder::Found { entry, pane }
+                    })
+                    .collect();
+                let finder = crate::typed_finder::Finder::new(found, crate::term::now_ms());
+                self.manager.choose(Box::new(finder));
+                Ok(String::new())
+            }
+            ["paste", n] => {
+                let id: u64 = n
+                    .parse()
+                    .map_err(|_| format!("input paste {n}: which entry?"))?;
+                let text = self
+                    .shell
+                    .typed()
+                    .entry(id)
+                    .map(|entry| entry.text.clone())
+                    .ok_or_else(|| format!("no input history entry {id}"))?;
+                let pane = self
+                    .manager
+                    .tree()
+                    .focused()
+                    .filter(|pane| self.manager.pane_takes_raw(*pane))
+                    .ok_or("no terminal has the focus to paste into")?;
+                self.manager.paste_into(pane, &text);
+                self.command("mode input")?;
+                Ok(if text.contains('\n') {
+                    format!("pasted {} lines", text.lines().count())
+                } else {
+                    "pasted: Enter runs it".to_owned()
+                })
+            }
+            _ => Err("input opens the input history; input paste N pastes entry N".to_owned()),
+        }
     }
 
     /// Shows pane `number` (`reveal 3`): focused, on its workspace; with
@@ -1794,6 +2268,219 @@ impl Session {
         }
     }
 
+    /// What the person is told and what they typed: `notice.*`,
+    /// `input.*`.
+    fn control_told(&mut self, control: Control) -> Result<serde_json::Value, String> {
+        match control {
+            Control::Notify { .. } | Control::Notices => self.control_notices(control),
+            Control::NoteList { .. }
+            | Control::NoteRead { .. }
+            | Control::NoteSave { .. }
+            | Control::NoteDelete { .. } => self.control_notes(control),
+            Control::ChatSend { .. } | Control::ChatRead { .. } | Control::ChatWho => {
+                self.control_chat(control)
+            }
+            control => self.control_typed(control),
+        }
+    }
+
+    /// An input history entry as it is told: its pane named.
+    fn typed_json(&self, entry: &crate::typed::Entry) -> serde_json::Value {
+        let mut value = serde_json::to_value(entry).unwrap_or_default();
+        value["pane"] = entry
+            .terminal
+            .and_then(|terminal| self.pane_of_terminal(terminal))
+            .map(ctm::PaneId::get)
+            .into();
+        value
+    }
+
+    /// `input.*`: the input history searched, how the person types, an
+    /// entry pasted again, a snippet kept.
+    fn control_typed(&mut self, control: Control) -> Result<serde_json::Value, String> {
+        use serde_json::json;
+        match control {
+            Control::History { text, kind, limit } => {
+                let kind = kind
+                    .map(|kind| {
+                        crate::typed::Kind::named(&kind).ok_or_else(|| {
+                            format!("no kind {kind}: line, paste, command or snippet")
+                        })
+                    })
+                    .transpose()?;
+                let found: Vec<crate::typed::Entry> = self
+                    .shell
+                    .typed()
+                    .search(&text, kind, limit)
+                    .into_iter()
+                    .cloned()
+                    .collect();
+                let entries: Vec<serde_json::Value> =
+                    found.iter().map(|entry| self.typed_json(entry)).collect();
+                Ok(json!({ "entries": entries }))
+            }
+            Control::Typing => Ok(self.shell.typed().report()),
+            Control::Replay { id, pane } => {
+                let text = self
+                    .shell
+                    .typed()
+                    .entry(id)
+                    .map(|entry| entry.text.clone())
+                    .ok_or_else(|| format!("no input history entry {id}"))?;
+                let pane = self.pane(pane)?;
+                self.manager.paste_into(pane, &text);
+                Ok(json!({ "pane": pane.get(), "text": text }))
+            }
+            Control::Snippet { text } => {
+                let id = self
+                    .shell
+                    .typed()
+                    .snippet(None, &text, crate::term::now_ms());
+                let id = id.ok_or("nothing kept: no text, or input-history off")?;
+                Ok(json!({ "id": id }))
+            }
+            _ => Ok(json!({})),
+        }
+    }
+
+    /// The input history's entries added or changed since the last turn,
+    /// published (`input.history`); whether it keeps anything, as the
+    /// config says.
+    fn tell_typed(&mut self) {
+        let on = self.manager.config().input_history;
+        let posted = {
+            let mut typed = self.shell.typed();
+            typed.set_on(on);
+            typed.take_posted()
+        };
+        if posted.is_empty() || !self.kernel.heard("input.history") {
+            return;
+        }
+        let entries: Vec<serde_json::Value> =
+            posted.iter().map(|entry| self.typed_json(entry)).collect();
+        self.kernel.publish(
+            "input.history",
+            serde_json::json!({ "session": self.name, "entries": entries }),
+        );
+    }
+
+    /// How the person types, as `stats` shows it.
+    fn typing_stats(&mut self) {
+        let charts = {
+            let typed = self.shell.typed();
+            (typed.report()["stats"]["keys"].as_u64().unwrap_or(0) > 0).then(|| typed.charts())
+        };
+        let level = |level: &str, charts| ctm::LevelStats {
+            level: level.to_owned(),
+            steps: 0,
+            states: 0,
+            tried: 0,
+            hit: 0,
+            from: None,
+            next: Vec::new(),
+            most: Vec::new(),
+            actions: Vec::new(),
+            charts,
+        };
+        let mut levels: Vec<ctm::LevelStats> = charts
+            .map(|charts| level("typing · input history", charts))
+            .into_iter()
+            .collect();
+        let shells = *self
+            .shell
+            .speculation
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if shells.finds > 0 {
+            let avg =
+                u32::try_from(shells.finds_ms / u64::from(shells.finds.max(1))).unwrap_or(u32::MAX);
+            levels.push(level(
+                "speculation · find made early",
+                vec![(
+                    "find".to_owned(),
+                    vec![
+                        ("opened".to_owned(), shells.finds),
+                        ("ms (avg)".to_owned(), avg),
+                        ("made early".to_owned(), shells.finds_prefetched),
+                        ("opened ready".to_owned(), shells.finds_ready),
+                        ("lines kept".to_owned(), shells.lines_kept),
+                        ("lines read".to_owned(), shells.lines_read),
+                    ],
+                )],
+            ));
+        }
+        if shells.started > 0 {
+            let ms = u32::try_from(shells.saved_ms).unwrap_or(u32::MAX);
+            levels.push(level(
+                "speculation · shells started early",
+                vec![(
+                    "shells".to_owned(),
+                    vec![
+                        ("started".to_owned(), shells.started),
+                        ("used".to_owned(), shells.used),
+                        ("wasted".to_owned(), shells.wasted),
+                        ("ms saved".to_owned(), ms),
+                        ("held off".to_owned(), shells.held_off),
+                    ],
+                )],
+            ));
+        }
+        self.manager.set_host_stats(levels);
+    }
+
+    /// `notice.send` and `notice.list`: a notice posted, or those kept.
+    fn control_notices(&mut self, control: Control) -> Result<serde_json::Value, String> {
+        use serde_json::json;
+        match control {
+            Control::Notify {
+                level,
+                title,
+                text,
+                pane,
+                terminal,
+            } => {
+                let level = ctm::Level::named(&level)
+                    .ok_or_else(|| format!("no level {level}: info, warn or error"))?;
+                if text.trim().is_empty() {
+                    return Err("a notice needs its text".to_owned());
+                }
+                let pane = match (pane, terminal) {
+                    (Some(n), _) => Some(self.pane(Some(n))?),
+                    (None, Some(terminal)) => self.pane_of_terminal(terminal),
+                    (None, None) => None,
+                };
+                let from = if self.caller.is_some() {
+                    "service"
+                } else {
+                    "cli"
+                };
+                let id = self.manager.notify(level, title, &text, pane, from);
+                Ok(json!({ "id": id }))
+            }
+            Control::Notices => {
+                let notices: Vec<serde_json::Value> = self
+                    .manager
+                    .notices()
+                    .iter()
+                    .map(|notice| {
+                        json!({
+                            "id": notice.id,
+                            "level": notice.level.name(),
+                            "title": notice.title,
+                            "text": notice.text,
+                            "pane": notice.pane.map(ctm::PaneId::get),
+                            "from": notice.from,
+                            "at_ms": notice.at_ms,
+                            "seen": notice.seen,
+                        })
+                    })
+                    .collect();
+                Ok(json!({ "notices": notices, "unseen": self.manager.unseen_notices().0 }))
+            }
+            _ => Ok(json!({})),
+        }
+    }
+
     /// The control requests about the session rather than a pane: its
     /// kernel, its config, its name.
     fn control_session(&mut self, control: Control) -> Result<serde_json::Value, String> {
@@ -1803,7 +2490,29 @@ impl Session {
                 self.control_errors(&control)
             }
             Control::Usage => Ok(self.manager.usage_report()),
-            Control::Operator => Ok(self.manager.operator_report()),
+            Control::Operator => {
+                let mut report = self.manager.operator_report();
+                let shells = *self
+                    .shell
+                    .speculation
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                report["speculation"]["shells"] = serde_json::json!(shells);
+                Ok(report)
+            }
+            control @ (Control::Notify { .. }
+            | Control::Notices
+            | Control::History { .. }
+            | Control::Typing
+            | Control::Replay { .. }
+            | Control::Snippet { .. }
+            | Control::NoteList { .. }
+            | Control::NoteRead { .. }
+            | Control::NoteSave { .. }
+            | Control::NoteDelete { .. }
+            | Control::ChatSend { .. }
+            | Control::ChatRead { .. }
+            | Control::ChatWho) => self.control_told(control),
             Control::Pane { pane, line } => {
                 let id = self.pane(pane)?;
                 self.in_pane(id, &line)?;
@@ -1830,43 +2539,7 @@ impl Session {
                     .collect();
                 Ok(json!({ "pane": id.get(), "terminal": terminal, "open": open }))
             }
-            Control::Views => {
-                let mut names: Vec<String> = self.views.keys().cloned().collect();
-                names.push(self.active.clone());
-                names.sort();
-                let views: Vec<serde_json::Value> = names
-                    .iter()
-                    .map(|name| {
-                        let panes: Vec<u32> = if *name == self.active {
-                            self.manager.tree().panes()
-                        } else {
-                            self.views[name].tree().panes()
-                        }
-                        .into_iter()
-                        .map(ctm::PaneId::get)
-                        .collect();
-                        let clients = self.clients.values().filter(|client| client.view == *name);
-                        let followers: Vec<&str> = self
-                            .clients
-                            .values()
-                            .filter(|client| {
-                                client
-                                    .following
-                                    .as_ref()
-                                    .is_some_and(|follow| follow.view == *name)
-                            })
-                            .map(|client| client.view.as_str())
-                            .collect();
-                        json!({
-                            "view": name,
-                            "clients": clients.count(),
-                            "followed_by": followers,
-                            "panes": panes,
-                        })
-                    })
-                    .collect();
-                Ok(json!(views))
-            }
+            Control::Views => Ok(self.views_report()),
             Control::Metrics => Ok(self.sample(false)),
             Control::Services => Ok(json!({
                 "services": self.kernel.services(),
@@ -1894,6 +2567,46 @@ impl Session {
             }
             _ => Err("not a session request".to_owned()),
         }
+    }
+
+    /// The views: each one's clients, who follows it, its panes.
+    fn views_report(&self) -> serde_json::Value {
+        use serde_json::json;
+        let mut names: Vec<String> = self.views.keys().cloned().collect();
+        names.push(self.active.clone());
+        names.sort();
+        let views: Vec<serde_json::Value> = names
+            .iter()
+            .map(|name| {
+                let panes: Vec<u32> = if *name == self.active {
+                    self.manager.tree().panes()
+                } else {
+                    self.views[name].tree().panes()
+                }
+                .into_iter()
+                .map(ctm::PaneId::get)
+                .collect();
+                let clients = self.clients.values().filter(|client| client.view == *name);
+                let followers: Vec<&str> = self
+                    .clients
+                    .values()
+                    .filter(|client| {
+                        client
+                            .following
+                            .as_ref()
+                            .is_some_and(|follow| follow.view == *name)
+                    })
+                    .map(|client| client.view.as_str())
+                    .collect();
+                json!({
+                    "view": name,
+                    "clients": clients.count(),
+                    "followed_by": followers,
+                    "panes": panes,
+                })
+            })
+            .collect();
+        json!(views)
     }
 
     /// Runs `line` in pane `id`'s terminal.
@@ -2345,6 +3058,16 @@ impl Session {
                         self.failed(id, &program, code, &from);
                     }
                 }
+                TermEvent::Notice {
+                    id,
+                    level,
+                    title,
+                    text,
+                    from,
+                } => {
+                    let pane = self.pane_of_terminal(id);
+                    self.manager.notify(level, title, &text, pane, &from);
+                }
                 TermEvent::Exited { id, program, code } => {
                     script::emit("pane-exit", &program);
                     if self.kernel.heard("pane.exited") {
@@ -2376,6 +3099,11 @@ impl Session {
             self.watched += 1;
             shell.watch(pattern);
         }
+        self.tell_notices();
+        self.tell_typed();
+        self.tell_notes();
+        self.tell_chat();
+        self.tell_prefetch();
         let errors = script::take_errors();
         for error in &errors {
             eprintln!("imux: {error}");
@@ -2383,6 +3111,45 @@ impl Session {
         if let Some(last) = errors.last() {
             let first = last.lines().next().unwrap_or(last);
             self.manager.say(format!("script: {first}"));
+        }
+    }
+
+    /// The notices posted since the last turn: published
+    /// (`notice.posted`), and told to the desktop when no one is looking.
+    fn tell_notices(&mut self) {
+        let posted = self.manager.take_posted();
+        if posted.is_empty() {
+            return;
+        }
+        let looking = self
+            .clients
+            .values()
+            .any(|client| client.focused && !client.read_only);
+        for notice in &posted {
+            let title = notice.pane.and_then(|pane| self.manager.pane_title(pane));
+            if self.kernel.heard("notice.posted") {
+                self.kernel.publish(
+                    "notice.posted",
+                    serde_json::json!({
+                        "id": notice.id,
+                        "level": notice.level.name(),
+                        "title": notice.title,
+                        "text": notice.text,
+                        "pane": notice.pane.map(ctm::PaneId::get),
+                        "pane_title": title,
+                        "from": notice.from,
+                        "at_ms": notice.at_ms,
+                    }),
+                );
+            }
+            if !looking && !notice.seen && self.manager.config().desktop_notices {
+                let heading = notice
+                    .title
+                    .clone()
+                    .or(title)
+                    .unwrap_or_else(|| format!("imux {}", self.name));
+                self.desktop.tell(notice.level, &heading, &notice.text);
+            }
         }
     }
 
@@ -2491,6 +3258,7 @@ impl Session {
         if self.metrics.due() {
             let sample = self.sample(true);
             self.kernel.publish("metrics.sample", sample);
+            self.typing_stats();
             // How each pane, key and command is used, for the store.
             if self.kernel.heard("usage.panes") {
                 let usage = self.manager.usage_report();
@@ -3061,8 +3829,13 @@ fn start(options: Options, waker: Waker) -> io::Result<(Session, Arc<Shell>)> {
     });
     let parts = Parts {
         shell: Arc::clone(&shell),
+        warm: crate::speculate::Warm::default(),
     };
     let mut kernel = imux_kernel::Kernel::new(&options.name);
+    let heard_by = Arc::clone(&shell);
+    kernel.add_local(Box::new(move || {
+        Box::new(crate::chat::Listener(Arc::clone(&heard_by)))
+    }));
     kernel.set_host_methods(
         crate::api::METHODS
             .iter()
@@ -3081,6 +3854,11 @@ fn start(options: Options, waker: Waker) -> io::Result<(Session, Arc<Shell>)> {
         unshown: HashMap::new(),
         unshown_ttl: options.unshown_ttl,
         metrics: crate::metrics::Metrics::default(),
+        desktop: crate::desktop::Desktop::default(),
+        notes: crate::notes::Notes::default(),
+        notes_at: Instant::now(),
+        notes_heard: false,
+        find: crate::prefetch::Find::default(),
         started: SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map_or(0, |since| since.as_secs()),

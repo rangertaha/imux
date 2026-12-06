@@ -1,0 +1,473 @@
+//! Input history: everything the person types or pastes into a
+//! terminal, kept as the lines they entered, their pastes, the commands
+//! their shell ran (its own words, OSC 133;C's `cmdline_url`, with how
+//! each ended), and the snippets they kept from VISUAL. Searchable here
+//! (`input.history`), published for imux-store (`input.history`, kept
+//! thirty days), and measured: typing speed, backspaces, pauses.
+//!
+//! What a program asks for with its echo off (a password) is typed like
+//! anything else, and kept like anything else: `input-history off` in
+//! the config keeps nothing.
+//!
+//! Only the person's own keys and pastes count: what a script, a host or
+//! an extension types (`send`, `pane.type`) is theirs, not the person's.
+
+use std::collections::{HashMap, VecDeque};
+
+use serde::Serialize;
+use serde_json::{Value, json};
+
+/// The entries kept in the session; the store keeps more.
+const KEPT: usize = 5000;
+/// The longest line kept as it is typed.
+const LONGEST: usize = 4096;
+/// A gap between two keys this long is a pause, not typing.
+const PAUSE_MS: u64 = 2000;
+/// A command its shell said within this of a line typed in the same
+/// terminal is that line, as the shell read it.
+const SAME_MS: u64 = 3000;
+
+/// What an entry is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum Kind {
+    /// A line typed, ended by Enter.
+    Line,
+    /// Text pasted.
+    Paste,
+    /// A command its shell ran.
+    Command,
+    /// Text kept from a pane's screen (VISUAL).
+    Snippet,
+}
+
+impl Kind {
+    /// The kind named `word`.
+    pub(crate) fn named(word: &str) -> Option<Self> {
+        match word {
+            "line" | "lines" => Some(Self::Line),
+            "paste" | "pastes" => Some(Self::Paste),
+            "command" | "commands" => Some(Self::Command),
+            "snippet" | "snippets" => Some(Self::Snippet),
+            _ => None,
+        }
+    }
+}
+
+/// One entry.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub(crate) struct Entry {
+    /// Its number, counted from 1 in the session.
+    pub(crate) id: u64,
+    /// When, in milliseconds since 1970.
+    pub(crate) at_ms: u64,
+    /// The terminal it went to, by its number among the session's.
+    pub(crate) terminal: Option<u64>,
+    /// What it is.
+    pub(crate) kind: Kind,
+    /// Its text.
+    pub(crate) text: String,
+    /// How the command ended.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) status: Option<u32>,
+    /// How long the command ran.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) took_ms: Option<u64>,
+}
+
+/// A terminal's line as it is typed.
+#[derive(Debug, Default)]
+struct Typing {
+    line: String,
+    /// When its last key came.
+    last_ms: Option<u64>,
+}
+
+/// How the person types.
+#[derive(Debug, Default, Clone, Serialize)]
+struct Stats {
+    keys: u64,
+    chars: u64,
+    backspaces: u64,
+    /// Time between keys, pauses left out.
+    typing_ms: u64,
+    pauses: u64,
+    pause_ms: u64,
+    lines: u64,
+    pastes: u64,
+    pasted_chars: u64,
+    commands: u64,
+    failed: u64,
+    snippets: u64,
+}
+
+/// The session's input history.
+#[derive(Debug)]
+pub(crate) struct History {
+    on: bool,
+    entries: VecDeque<Entry>,
+    next: u64,
+    typing: HashMap<u64, Typing>,
+    /// Added or changed since last taken, for the store.
+    posted: Vec<Entry>,
+    stats: Stats,
+}
+
+impl Default for History {
+    fn default() -> Self {
+        Self {
+            on: true,
+            entries: VecDeque::new(),
+            next: 0,
+            typing: HashMap::new(),
+            posted: Vec::new(),
+            stats: Stats::default(),
+        }
+    }
+}
+
+/// The text a person's key sent, one step of editing: what it does to
+/// the line being typed.
+enum Step<'a> {
+    Text(&'a str),
+    Erase,
+    EraseWord,
+    Clear,
+    Enter,
+    Cancel,
+    Nothing,
+}
+
+fn step(bytes: &[u8]) -> Step<'_> {
+    match bytes {
+        b"\r" | b"\n" | b"\r\n" => Step::Enter,
+        [0x7f | 0x08] => Step::Erase,
+        [0x17] => Step::EraseWord,
+        [0x15] => Step::Clear,
+        [0x03] => Step::Cancel,
+        // An escape sequence (an arrow, Alt and a key), a control key:
+        // nothing the line can show.
+        [0x1b, ..] => Step::Nothing,
+        [first, ..] if *first < 0x20 => Step::Nothing,
+        _ => std::str::from_utf8(bytes).map_or(Step::Nothing, Step::Text),
+    }
+}
+
+impl History {
+    /// Whether anything is kept (`input-history off`: nothing).
+    pub(crate) fn set_on(&mut self, on: bool) {
+        if self.on && !on {
+            self.typing.clear();
+        }
+        self.on = on;
+    }
+
+    fn push(&mut self, terminal: Option<u64>, kind: Kind, text: String, now: u64) -> u64 {
+        self.next += 1;
+        let entry = Entry {
+            id: self.next,
+            at_ms: now,
+            terminal,
+            kind,
+            text,
+            status: None,
+            took_ms: None,
+        };
+        if self.entries.len() == KEPT {
+            self.entries.pop_front();
+        }
+        self.posted.push(entry.clone());
+        self.entries.push_back(entry);
+        self.next
+    }
+
+    /// The person's key, as the bytes it sent to terminal `terminal`.
+    pub(crate) fn key(&mut self, terminal: u64, bytes: &[u8], now: u64) {
+        if !self.on {
+            return;
+        }
+        let typing = self.typing.entry(terminal).or_default();
+        if let Some(last) = typing.last_ms {
+            let gap = now.saturating_sub(last);
+            if gap >= PAUSE_MS {
+                self.stats.pauses += 1;
+                self.stats.pause_ms += gap;
+            } else {
+                self.stats.typing_ms += gap;
+            }
+        }
+        typing.last_ms = Some(now);
+        self.stats.keys += 1;
+        match step(bytes) {
+            Step::Text(text) => {
+                self.stats.chars += text.chars().count() as u64;
+                if typing.line.len() + text.len() <= LONGEST {
+                    typing.line.push_str(text);
+                }
+            }
+            Step::Erase => {
+                self.stats.backspaces += 1;
+                typing.line.pop();
+            }
+            Step::EraseWord => {
+                let kept = typing.line.trim_end().rfind(' ').map_or(0, |at| at + 1);
+                typing.line.truncate(kept);
+            }
+            Step::Clear | Step::Cancel => typing.line.clear(),
+            Step::Enter => {
+                let line = std::mem::take(&mut typing.line);
+                if !line.trim().is_empty() {
+                    self.stats.lines += 1;
+                    self.push(Some(terminal), Kind::Line, line, now);
+                }
+            }
+            Step::Nothing => {}
+        }
+    }
+
+    /// The person's paste into terminal `terminal`: kept whole, and a
+    /// line's part of the line being typed.
+    pub(crate) fn paste(&mut self, terminal: u64, text: &str, now: u64) {
+        if !self.on || text.is_empty() {
+            return;
+        }
+        self.stats.pastes += 1;
+        self.stats.pasted_chars += text.chars().count() as u64;
+        let typing = self.typing.entry(terminal).or_default();
+        if text.contains('\n') {
+            typing.line.clear();
+        } else if typing.line.len() + text.len() <= LONGEST {
+            typing.line.push_str(text);
+        }
+        self.push(Some(terminal), Kind::Paste, text.to_owned(), now);
+    }
+
+    /// The command terminal `terminal`'s shell said it runs: the line
+    /// typed just before, when there is one, as the shell read it.
+    pub(crate) fn command(&mut self, terminal: u64, text: &str, now: u64) {
+        let text = text.trim();
+        if !self.on || text.is_empty() {
+            return;
+        }
+        self.stats.commands += 1;
+        let typed = self.entries.iter_mut().rev().take(8).find(|entry| {
+            entry.terminal == Some(terminal)
+                && entry.kind == Kind::Line
+                && now.saturating_sub(entry.at_ms) <= SAME_MS
+        });
+        if let Some(entry) = typed {
+            entry.kind = Kind::Command;
+            text.clone_into(&mut entry.text);
+            let entry = entry.clone();
+            self.posted.retain(|posted| posted.id != entry.id);
+            self.posted.push(entry);
+        } else {
+            self.push(Some(terminal), Kind::Command, text.to_owned(), now);
+        }
+    }
+
+    /// How terminal `terminal`'s last command ended, and how long it ran.
+    pub(crate) fn ended(&mut self, terminal: u64, status: u32, took_ms: Option<u64>) {
+        if !self.on {
+            return;
+        }
+        let Some(entry) = self
+            .entries
+            .iter_mut()
+            .rev()
+            .find(|entry| entry.terminal == Some(terminal) && entry.kind == Kind::Command)
+        else {
+            return;
+        };
+        if entry.status.is_some() {
+            return;
+        }
+        if status != 0 {
+            self.stats.failed += 1;
+        }
+        entry.status = Some(status);
+        entry.took_ms = took_ms;
+        let entry = entry.clone();
+        self.posted.retain(|posted| posted.id != entry.id);
+        self.posted.push(entry);
+    }
+
+    /// Text kept from a pane's screen. Gives its number.
+    pub(crate) fn snippet(&mut self, terminal: Option<u64>, text: &str, now: u64) -> Option<u64> {
+        if !self.on || text.trim().is_empty() {
+            return None;
+        }
+        self.stats.snippets += 1;
+        Some(self.push(terminal, Kind::Snippet, text.to_owned(), now))
+    }
+
+    /// The entries added or changed since last taken.
+    pub(crate) fn take_posted(&mut self) -> Vec<Entry> {
+        std::mem::take(&mut self.posted)
+    }
+
+    /// The newest entries first holding every word of `text` (case
+    /// ignored), of `kind` when given, each text once: at most `limit`.
+    pub(crate) fn search(&self, text: &str, kind: Option<Kind>, limit: usize) -> Vec<&Entry> {
+        let words: Vec<String> = text.split_whitespace().map(str::to_lowercase).collect();
+        let mut seen = std::collections::HashSet::new();
+        self.entries
+            .iter()
+            .rev()
+            .filter(|entry| kind.is_none_or(|kind| entry.kind == kind))
+            .filter(|entry| {
+                let lower = entry.text.to_lowercase();
+                words.iter().all(|word| lower.contains(word.as_str()))
+            })
+            .filter(|entry| seen.insert(entry.text.as_str()))
+            .take(limit)
+            .collect()
+    }
+
+    /// The entry numbered `id`.
+    pub(crate) fn entry(&self, id: u64) -> Option<&Entry> {
+        self.entries.iter().find(|entry| entry.id == id)
+    }
+
+    /// How the person types, as `input.read` answers.
+    pub(crate) fn report(&self) -> Value {
+        let s = &self.stats;
+        #[expect(clippy::cast_precision_loss, reason = "counts far below 2^52")]
+        let wpm = (s.typing_ms > 0)
+            .then(|| (s.chars as f64 / 5.0) / (s.typing_ms as f64 / 60_000.0))
+            .map(|wpm| (wpm * 10.0).round() / 10.0);
+        #[expect(clippy::cast_precision_loss, reason = "counts far below 2^52")]
+        let backspace_rate = (s.keys > 0)
+            .then(|| s.backspaces as f64 / s.keys as f64)
+            .map(|rate| (rate * 1000.0).round() / 1000.0);
+        json!({
+            "on": self.on,
+            "kept": self.entries.len(),
+            "wpm": wpm,
+            "backspace_rate": backspace_rate,
+            "stats": s,
+        })
+    }
+
+    /// How the person types, as `stats` charts it.
+    pub(crate) fn charts(&self) -> Vec<(String, Vec<(String, u32)>)> {
+        let s = &self.stats;
+        let n = |v: u64| u32::try_from(v).unwrap_or(u32::MAX);
+        let report = self.report();
+        let wpm = report["wpm"].as_f64().unwrap_or(0.0);
+        #[expect(
+            clippy::cast_possible_truncation,
+            clippy::cast_sign_loss,
+            reason = "a typing speed, rounded"
+        )]
+        let wpm = wpm.round() as u32;
+        vec![
+            (
+                "typing".to_owned(),
+                vec![
+                    ("words a minute".to_owned(), wpm),
+                    ("keys".to_owned(), n(s.keys)),
+                    ("backspaces".to_owned(), n(s.backspaces)),
+                    ("pauses (2 s or more)".to_owned(), n(s.pauses)),
+                ],
+            ),
+            (
+                "entered".to_owned(),
+                vec![
+                    ("lines".to_owned(), n(s.lines)),
+                    ("commands".to_owned(), n(s.commands)),
+                    ("commands failed".to_owned(), n(s.failed)),
+                    ("pastes".to_owned(), n(s.pastes)),
+                    ("snippets".to_owned(), n(s.snippets)),
+                ],
+            ),
+        ]
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn typed(history: &mut History, terminal: u64, text: &str, mut now: u64) -> u64 {
+        for c in text.chars() {
+            let mut buf = [0; 4];
+            let bytes: &[u8] = match c {
+                '\u{8}' => b"\x7f",
+                '\n' => b"\r",
+                c => c.encode_utf8(&mut buf).as_bytes(),
+            };
+            history.key(terminal, bytes, now);
+            now += 100;
+        }
+        now
+    }
+
+    #[test]
+    fn a_line_is_kept_as_it_was_edited_and_enter_on_nothing_keeps_nothing() {
+        let mut h = History::default();
+        typed(&mut h, 1, "ls -k\u{8}la\n\n", 1000);
+        let lines: Vec<&str> = h
+            .search("", None, 10)
+            .iter()
+            .map(|e| e.text.as_str())
+            .collect();
+        assert_eq!(lines, ["ls -la"]);
+        assert_eq!(h.stats.backspaces, 1);
+        // An arrow is nothing the line shows; Ctrl+U clears it.
+        h.key(1, b"\x1b[A", 5000);
+        typed(&mut h, 1, "oops", 5100);
+        h.key(1, &[0x15], 6000);
+        typed(&mut h, 1, "pwd\n", 6100);
+        assert_eq!(h.search("", None, 1)[0].text, "pwd");
+    }
+
+    #[test]
+    fn the_shell_s_command_takes_the_place_of_the_line_typed_and_its_end_is_kept() {
+        let mut h = History::default();
+        let now = typed(&mut h, 1, "make\n", 1000);
+        h.command(1, "make test", now + 10);
+        h.ended(1, 2, Some(1500));
+        let all = h.search("", None, 10);
+        assert_eq!(all.len(), 1, "{all:?}");
+        assert_eq!(all[0].kind, Kind::Command);
+        assert_eq!(all[0].text, "make test");
+        assert_eq!(all[0].status, Some(2));
+        // Recalled with Up: no line typed, the command kept alone.
+        h.key(1, b"\x1b[A", now + 5000);
+        h.key(1, b"\r", now + 5100);
+        h.command(1, "make test", now + 5110);
+        assert_eq!(
+            h.search("make", Some(Kind::Command), 10).len(),
+            1,
+            "each text once"
+        );
+        let posted = h.take_posted();
+        assert!(posted.iter().any(|e| e.status == Some(2)));
+    }
+
+    #[test]
+    fn pastes_and_snippets_are_kept_whole_and_off_keeps_nothing() {
+        let mut h = History::default();
+        h.paste(1, "line one\nline two\n", 1000);
+        h.snippet(Some(1), "error: x\n  at y", 2000);
+        assert_eq!(h.search("two", Some(Kind::Paste), 5).len(), 1);
+        assert_eq!(h.search("at y", Some(Kind::Snippet), 5).len(), 1);
+        h.set_on(false);
+        typed(&mut h, 1, "secret\n", 3000);
+        h.paste(1, "more", 4000);
+        assert_eq!(h.search("secret", None, 5), Vec::<&Entry>::new());
+        assert_eq!(h.report()["kept"], 2);
+    }
+
+    #[test]
+    fn typing_speed_leaves_pauses_out() {
+        let mut h = History::default();
+        // Ten characters a tenth of a second apart, a pause, ten more.
+        let now = typed(&mut h, 1, "abcdefghij", 0);
+        typed(&mut h, 1, "abcdefghij", now + 10_000);
+        assert_eq!(h.stats.pauses, 1);
+        // 20 chars = 4 words in 1.8 s of typing.
+        assert_eq!(h.report()["wpm"], 133.3);
+    }
+}

@@ -1,0 +1,84 @@
+//! Notices: posted from anywhere, counted on the bar for every client
+//! (`⚑n`, in the colour of the most urgent), a warning or an error
+//! weighing its pane until seen; `notices` lists them, Enter goes to one.
+
+use ctm::Level;
+
+use crate::support::{plain_manager, press, screen, some, type_in};
+
+/// A manager with two panes: the first, and the second focused.
+fn two() -> (ctm::Manager, ctm::PaneId, ctm::PaneId) {
+    let mut m = plain_manager();
+    press(&mut m, "Return Return");
+    let panes = m.all_panes();
+    let (first, second) = (panes[0], panes[1]);
+    assert_eq!(m.tree().focused(), Some(second));
+    (m, first, second)
+}
+
+#[test]
+fn a_notice_about_a_pane_out_of_sight_weighs_it_until_it_is_focused() {
+    let (mut m, first, second) = two();
+    m.notify(Level::Warn, None, "disk 90%", Some(first), "test");
+    m.notify(
+        Level::Error,
+        Some("ci".to_owned()),
+        "tests failed",
+        Some(first),
+        "test",
+    );
+    assert_eq!(m.unseen_notices(), (2, Some(Level::Error)));
+    assert_eq!(m.pane_notices(first), 1 + 4);
+    assert_eq!(m.pane_notices(second), 0);
+    let bar = screen(&mut m, 80, 6);
+    assert!(
+        bar.lines().next().is_some_and(|l| l.contains("⚑2")),
+        "{bar}"
+    );
+    assert!(m.focus_pane(first));
+    let _ = screen(&mut m, 80, 6);
+    assert_eq!(m.unseen_notices(), (0, None));
+    assert_eq!(m.pane_notices(first), 0);
+}
+
+#[test]
+fn one_about_the_focused_pane_is_seen_as_it_comes_and_each_is_handed_on() {
+    let (mut m, _, second) = two();
+    let id = m.notify(Level::Info, None, "build done", Some(second), "osc");
+    assert_eq!(m.unseen_notices().0, 0);
+    let posted = m.take_posted();
+    assert_eq!(posted.len(), 1);
+    assert_eq!(posted[0].id, id);
+    assert_eq!(posted[0].from, "osc");
+    assert!(m.take_posted().is_empty(), "taken once");
+}
+
+#[test]
+fn notices_lists_them_go_focuses_one_s_pane_and_clear_sees_all() {
+    let (mut m, first, _) = two();
+    let id = m.notify(Level::Warn, None, "look here", Some(first), "test");
+    m.notify(Level::Info, None, "elsewhere", None, "test");
+    press(&mut m, "colon");
+    type_in(&mut m, &format!("notices go {id}"));
+    press(&mut m, "Return");
+    assert_eq!(m.tree().focused(), Some(first));
+    assert_eq!(m.message(), Some("look here"));
+    assert_eq!(m.unseen_notices().0, 1);
+    press(&mut m, "colon");
+    type_in(&mut m, "notices clear");
+    press(&mut m, "Return");
+    assert_eq!(m.unseen_notices(), (0, None));
+    assert_eq!(some(m.notices().last(), "kept").text, "elsewhere");
+}
+
+#[test]
+fn notify_on_the_command_line_posts_one_at_its_level() {
+    let (mut m, _, _) = two();
+    press(&mut m, "colon");
+    type_in(&mut m, "notify error the build broke");
+    press(&mut m, "Return");
+    let notice = some(m.notices().last(), "posted");
+    assert_eq!(notice.level, Level::Error);
+    assert_eq!(notice.text, "the build broke");
+    assert_eq!(notice.from, "command");
+}

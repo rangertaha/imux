@@ -25,6 +25,7 @@ mod manager;
 mod modes;
 mod mouse;
 mod moves;
+mod notices;
 mod operator;
 mod pane_own;
 mod persist;

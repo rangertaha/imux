@@ -116,7 +116,7 @@ elsewhere: [docs/keys.md](keys.md).
 | `1`…`0`                 | workspace 1…10; with Shift, send the pane there |
 | `a`, `A`                | focus parent, child                         |
 | `h`, `b`, `\|` / `s`, `-` | the next pane opens to the right / below  |
-| `f`                     | fullscreen (zoom) and back                  |
+| `f`                     | fullscreen (zoom, no border) and back       |
 | `w`, `W`, `S`, `e`      | tabbed; tabs at the left; stacked; toggle split (`layout tabbed top\|left\|bottom\|right` puts tabs on any side) |
 | `x`                     | stacked cards: one open, the rest's titles above and below |
 | `Shift+z`, `` ` ``      | a carousel: one pane open and live in the middle, the two before and after it as cards behind it, smaller and fainter the farther; `j`/`;` (or a click on a card) turn it |
@@ -209,8 +209,9 @@ show as it is typed, and stay marked after it, in copy mode and out (the
 live screen too), as Neovim's `hlsearch`: each line that holds one is
 tinted, each match yellow, until `:noh` (or the next search); `v` (or Space) and `V`
 select, `o` swaps the ends; `y` (or Return) copies the selection, `Y` the
-line, to every attached terminal's clipboard and a new paste buffer; `p`
-pastes the last; `E` opens the whole scrollback in `$EDITOR`; `q` or
+line, to every attached terminal's clipboard and a new paste buffer; `s`
+keeps the selection (several lines and all) in the input history as a
+snippet, copied too, for `:input` to paste again; `p` pastes the last; `E` opens the whole scrollback in `$EDITOR`; `q` or
 Escape goes back up to VISUAL (or to the mode it was entered from). A session keeps 50 paste buffers (`:pane buffers`).
 
 `$mod+Shift+i` lists every pane with its status: active (focused, shown,
@@ -220,6 +221,17 @@ bell, copy mode, workspace, and how long since it wrote. Type to search
 it (`inactive`, `running make`, a title); Enter goes to a pane, Tab ticks
 several and Enter brings them to the focused pane as a deck of stacked
 cards (`$mod+Shift+b` brings even one). `imux panes` prints the same.
+
+Every finder and picker (the launcher, help, the menu's search, the
+command line, the pane search, `$mod+Shift+f`, `:input`, `:notes`)
+matches what you type the same way, as fzf's extended search does. Each
+word must match, in any order: its letters in order with anything
+between, placed where they score best (runs and the starts of words
+first), the letters matched coloured. `'word` matches it as typed,
+`^word` at the start, `word$` at the end, `^word$` the whole text,
+`!word` only what lacks it (`!^word`, `!word$` too), and `a | b`
+either. Smart case, a word at a time: a word with a capital matches
+case.
 
 `/` in COMMAND pulls up the pane search over whatever is on screen, as
 Telescope's find_files does for files: every pane of the session, on any
@@ -257,7 +269,8 @@ you can see it from any workspace and follow it down to the pane.
   on one pseudo-terminal and a command's exit status goes to its parent
   (the shell), never through the terminal, so imux asks the shell to say
   it: zsh, bash and fish opened in a pane get a prompt hook that writes
-  OSC 133;D;<status> after each command (nothing for an empty line), as
+  OSC 133;D;<status> after each command (nothing for an empty line),
+  OSC 133;C as one starts and OSC 7 with the folder at each prompt, as
   kitty, WezTerm and VS Code do. It goes in through the environment
   alone (zsh's `ZDOTDIR`, bash's `PROMPT_COMMAND`, fish's
   `XDG_DATA_DIRS`), each put back as the shell starts; your files are
@@ -292,6 +305,160 @@ you can see it from any workspace and follow it down to the pane.
   and a pane's events stream gets `{"event": "failed", ...}`;
   `pane.errors` lists the panes with errors or unseen matches,
   `pane.clear_errors` clears one or all (`imux call pane.errors`).
+
+## Notices, progress and running commands
+
+A notice tells you something without your having to look: it is
+counted on the bar for every client attached, and told to the desktop
+when no one is looking.
+
+- **Who posts one.** `:notify [info|warn|error] TEXT`; `imux notify
+  [--level warn] [--title T] TEXT` from any shell (from inside a pane,
+  the notice is about that pane; `-p N` names another); a script's
+  `imux::notice("warn", "disk 90%")`; an extension's `notice.send`; a
+  program's own escape, OSC 9 (`printf '\e]9;build done\a'`, as iTerm2
+  reads it) or OSC 777 (`\e]777;notify;TITLE;BODY\a`, as urxvt and
+  foot do); and a command of ten seconds or more ending in a hooked
+  shell ("done after 42s", or an error "failed (2) after 3m 05s").
+- **How it shows.** `⚑3` at the bar's right, before the clock: the
+  notices not yet seen, in the colour of the most urgent. A click there
+  (or `:notices`) lists them, the newest first; Enter goes to one's
+  pane. A warning or an error about a pane weighs it on the tree as a
+  failure does (a warning one, an error four) until it is seen: that
+  pane focused, `Shift+c` there, or `:notices clear`. A notice about the
+  focused pane is seen as it comes. The last 200 are kept.
+- **The desktop.** When no client is attached, or no attached
+  terminal has the focus (imux asks the terminal to report it), each
+  notice goes to the desktop too: `notify-send` (warnings and errors
+  as critical), or `osascript` on macOS; at most one each three
+  seconds, the next saying how many more there were.
+  `desktop-notices off` in the config keeps them on the bar.
+- **Progress.** A program that says how far it has got (OSC 9;4, as
+  Windows Terminal and ConEmu read it: `\e]9;4;1;42\a` is 42%, `;2` an
+  error, `;3` busy, `;4` paused, `;0` done) shows it on its pane's
+  title (`42%`) and on its workspace's number on the bar (`2·42%`, the
+  least advanced pane's, an error's first).
+- **Running time.** A hooked shell says when each command starts (OSC
+  133;C) as well as how it ended: while one runs past two seconds, its
+  time shows on its pane's title (`⏱1m05s`).
+- **The folder.** A hooked shell says its folder at each prompt (OSC
+  7), which imux takes over the process's own when it is a folder here
+  too: new panes open there, and a shell that `cd`s is followed at once.
+- **For programs and agents.** `notice.posted` is published as each is
+  posted; `notice.list` gives those kept (`imux call notice.list`).
+
+## Input history: what you typed and pasted
+
+Everything you type or paste into a terminal is kept, so you can find
+it again, paste it again, and see how you type. On by default;
+`input-history off` in the config keeps nothing.
+
+- **What is kept.** The lines you enter (what you typed up to Enter,
+  your backspaces and Ctrl+U applied), your pastes whole, the commands
+  your shell ran in its own words (OSC 133;C's `cmdline_url`, as kitty
+  reads it: a line recalled with Up and edited is kept as it ran) with
+  how each ended and how long it took, and the snippets you keep. A
+  line typed just before its shell says the command is that command,
+  kept once. Only your own keys and pastes count: what a script, an
+  extension or an agent types into a pane (`send`, `pane.type`) does
+  not.
+- **Passwords too.** What you type at a prompt that hides it (sudo,
+  ssh) is typed like anything else and kept like anything else. The
+  store's database is yours alone (`0700`); `input-history off` if that
+  is not what you want.
+- **The finder.** `:input` (or Space f i) finds it as Telescope finds files: the
+  entries in a list, the newest first, the prompt under it with the
+  count (`12 / 340`), the one on shown whole beside it (all the lines of
+  a paste or snippet) with when, in which pane and how it ended. A fuzzy
+  search, as the finder's; Tab goes between All, Commands, Lines, Pastes
+  and Snippets. Enter pastes it into the focused terminal and goes to
+  INPUT: it is not run until you press Enter there.
+- **Snippets.** In a terminal's scrollback (Enter from VISUAL), select
+  with `v` or `V` and press `s`: the selection, several lines and all,
+  is kept as a snippet (and copied), for `:input` to paste again.
+- **From the shell.** `imux history [-k command] [WORDS]` prints the
+  newest entries holding every word, each text once, the newest last
+  as a shell's `history` does (`--json` for times, panes and exit
+  codes); `imux call input.history '{"text":"docker","kind":"paste"}'`;
+  an agent's `input_history` tool. `input.replay` pastes an entry into
+  a pane again (as a paste: not run until Enter).
+- **Kept for longer.** The session keeps the last 5000 entries.
+  `imux-store` keeps every session's for 30 days (`--input-days`),
+  searched across sessions with `store.typed`.
+- **How you type.** `:stats` shows your words a minute (pauses of two
+  seconds or more left out), keys, backspaces and pauses, and the
+  lines, commands (failed ones too), pastes and snippets you entered;
+  `input.read` gives them as figures, with the share of keys that were
+  backspaces.
+
+## Notes
+
+Notes you write in your editor, kept and found again.
+
+- **Writing one.** `:note TITLE` (or Space n) makes a note and opens
+  it in your editor in a pane of its own: the config's `editor`, else
+  `$VISUAL`, else `$EDITOR`, else the first of nvim, vim, vi and nano
+  there is. Its first line is its title (a Markdown heading's `#`s left
+  out). Each time you save, it is kept: no command, no step of imux's.
+- **Where it is kept.** Each note is a file of its own, yours alone, in
+  `$XDG_DATA_HOME/imux/notes` (`~/.local/share/imux/notes`): your
+  editor writes it as it writes any file. With `imux-store` running,
+  each save goes to its database too (looked for each second), for full
+  text search across them (`store.notes`); a store that comes later is
+  given every note.
+- **Finding them.** `:notes` (or Space f n) lists their titles, the
+  newest saved first, with the note on beside them, as the pane finder
+  shows a pane. Typing finds titles fuzzily first, then notes holding
+  every word anywhere in them. Enter opens the note in your editor
+  again; Ctrl+a makes a new one titled as typed.
+- **Taking one away.** `:note delete ID`.
+- **For programs and agents.** `note.list` (every word, anywhere),
+  `note.read`, `note.save` (a new note without an id) and `note.delete`;
+  an agent's `search_notes`, `read_note` and `save_note` tools;
+  `note.saved` and `note.deleted` are published.
+
+## Chat
+
+Operators talking to each other, and agents with them, across the
+nodes of a mesh.
+
+- **The pane.** `:chat` (or Space c) opens the chat's pane, or goes to
+  it, in INPUT: the messages over a line to type on, Enter says it,
+  PageUp and PageDown scroll back. Lines starting with `/` are commands:
+  `/me waves`, `/msg ann are you on prod?`, `/uname james123`,
+  `/status busy`, `/who`.
+- **From the command line.** The same, as commands: `:uname james123`
+  (the name you go by, one word; your login's until you choose),
+  `:status busy` (`online`, `busy`, `away` or any word), `:who` (who has
+  been heard from in the last five minutes, with their status), `:me
+  TEXT`, `:msg NAME TEXT`, and `:chat TEXT` to say something without
+  opening the pane. Your name and status are kept in
+  `$XDG_STATE_HOME/imux/chat.json`.
+- **Mentions.** A message naming you (`@james123`), or one for you
+  alone (`:msg`), posts a notice: the bar's ⚑ chip, and the desktop when
+  no client has the focus.
+- **Over the mesh.** Messages are published as `chat.say` and
+  presence as `chat.presence`; with [imux-mesh](extensions.md#mesh-imux-mesh)
+  in the session, share them and take them from your peers:
+
+  ```toml
+  # ~/.config/imux/mesh.toml
+  subscribe = ["chat.say", "chat.presence"]
+  share = ["chat.say", "chat.presence"]
+
+  [peer.laptop]
+  id = "12D3KooW…"
+  publish = ["chat.say", "chat.presence"]
+  ```
+
+  A message for one person (`:msg`) is shown only to them, but it
+  travels to every node like any other: it is not secret.
+- **Kept.** With `imux-store` running, every message, heard here or
+  over the mesh, is kept a month (`--chat-days 30`), searched with
+  `store.chat`.
+- **For programs and agents.** `chat.send` (`name` says it as that
+  agent, marked as one; `to`, `me`), `chat.read`, `chat.who`; an agent's
+  `chat_send`, `chat_read` and `chat_who` tools.
 
 ## Use: panes, keys and commands ranked
 
@@ -370,6 +537,37 @@ seconds the actions since are published as `operator.events` (each
 one's kind, what, how, mode and milliseconds) for imux-store to keep,
 and `imux call operator.read` answers the whole report, the model's
 transition matrix and belief included, for agents.
+
+### Speculation: your next action's work done early
+
+Once the prediction has earned it (forty guesses judged, and your
+action among its first three at least 45% of the time), imux does the
+work of what you will likely do next while you pause (150 ms after an
+action, never on a key's path), and throws it away when you do
+something else. Today that is a shell: when you are likely to open a
+terminal (`open`, `workspace new`), one starts in the background, and
+the pane that opens takes it, its prompt already drawn, instead of
+waiting for your shell's rc files. One at most; let go after a minute
+unused, or when the session's environment changed since. When the
+early shells keep going unused, none is started for ten minutes.
+
+And `find` (`$mod+Shift+f`): it lists every pane's output, each line
+once, and your shells' history, which it used to read whole each time
+it opened. Each pane's lines are now kept while the pane has written
+nothing and kept its size, and the history while its files are
+unchanged: only what changed is read again (a second open in a quiet
+session takes no time at all). When `find` is your likely next action,
+what changed is read early: the history on a thread of its own, the
+panes one a turn of the loop, so a key never waits for more than one.
+
+`operator.read` says how it went (`speculation`: whether it is on and
+trusted, how often a guess told was right, and the shells started,
+used, wasted and the milliseconds saved; `find` opened, its average
+milliseconds, made early, opened with nothing left to read, and the
+lines taken as kept against read again), and `:stats` charts it.
+`speculate off` in the config stops it. For a host, the hook is
+`Components::speculate` (the likely actions, each with its chance) and
+`Components::settle` (each tick, to let early work go).
 
 ## The bar, the command line and the menu
 

@@ -53,8 +53,13 @@ doc: ## Build the API docs and open them
 
 ##@ Run
 
-run: build ## Start session SESSION from a debug build (ARGS=--fresh, ...)
-	$(CARGO) run -q -p imux -- new -s $(SESSION) $(ARGS)
+run: build ## Attach to session SESSION (dev), else start it (ARGS=--fresh)
+	@if $(CARGO) run -q -p imux -- ls 2>/dev/null \
+		| grep -q '^$(SESSION): [0-9]* pane'; then \
+		$(CARGO) run -q -p imux -- attach -t $(SESSION); \
+	else \
+		$(CARGO) run -q -p imux -- new -s $(SESSION) $(ARGS); \
+	fi
 
 attach: build ## Attach to the running session SESSION
 	$(CARGO) run -q -p imux -- attach -t $(SESSION)

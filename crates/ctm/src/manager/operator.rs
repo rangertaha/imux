@@ -14,6 +14,50 @@ use ctm_core::operator::Via;
 use ctm_core::usage::now_ms;
 use ratatui::crossterm::event::{MouseButton, MouseEvent, MouseEventKind};
 
+/// What the host was told the person would do next, and how often the
+/// person then did one of those.
+#[derive(Debug, Default)]
+pub(crate) struct Speculation {
+    /// The action (its time) the host was last told after.
+    told_for: Option<u64>,
+    /// The actions it was told of, not yet judged.
+    offered: Vec<String>,
+    /// Times told.
+    told: u32,
+    /// Times the person's next action was one told of.
+    right: u32,
+}
+
+impl Speculation {
+    /// How long the person pauses after an action before the host is
+    /// told: never on a key's path.
+    const PAUSE_MS: u64 = 150;
+    /// The model's guesses judged before it is trusted.
+    const LEAST_JUDGED: u32 = 40;
+    /// The share of actions among the model's first three guesses
+    /// before it is trusted.
+    const LEAST_TOP3: f64 = 0.45;
+    /// The least chance of a guess the host is told of.
+    const LEAST_CHANCE: f64 = 0.15;
+
+    /// Whether the model has been right often enough to act on.
+    fn trusted(record: &ctm_core::operator::Record) -> bool {
+        record.tried >= Self::LEAST_JUDGED
+            && f64::from(record.top3) / f64::from(record.tried) >= Self::LEAST_TOP3
+    }
+
+    /// The person did `action`: right when it was one told of.
+    fn judge(&mut self, action: &str) {
+        if self.offered.is_empty() {
+            return;
+        }
+        if self.offered.iter().any(|offered| offered == action) {
+            self.right = self.right.saturating_add(1);
+        }
+        self.offered.clear();
+    }
+}
+
 impl<A: App> Manager<A> {
     /// Whether the person's actions are learned from.
     pub(crate) const fn operating(&self) -> bool {
@@ -39,6 +83,7 @@ impl<A: App> Manager<A> {
             return;
         };
         let action = command.to_string();
+        self.speculation.judge(&action);
         let key = self.key_of(command);
         let mode = self.mode.clone();
         let now = now_ms();
@@ -97,6 +142,7 @@ impl<A: App> Manager<A> {
                 Some(Target::Tab(_)) => "tab".to_owned(),
                 Some(Target::Pane(_)) => "pane".to_owned(),
                 Some(Target::WorkspaceMenu) => "menu".to_owned(),
+                Some(Target::Notices) => "notices".to_owned(),
                 None => "chrome".to_owned(),
             }
         };
@@ -120,6 +166,43 @@ impl<A: App> Manager<A> {
             let _span = crate::trace::span("ctm.operator.fit");
             op.refit();
         }
+    }
+
+    /// While the person pauses after an action, and the model has been
+    /// right often enough: the host told what they will likely do next
+    /// ([`crate::Components::speculate`]), once per action. Each tick,
+    /// the host's early work let go when old.
+    pub(crate) fn speculate_idle(&mut self) {
+        self.components.settle();
+        if !(self.config.speculate && self.operating()) {
+            return;
+        }
+        let op = &self.model.operator;
+        let Some(at) = op.last_at() else {
+            return;
+        };
+        if self.speculation.told_for == Some(at)
+            || now_ms().saturating_sub(at) < Speculation::PAUSE_MS
+        {
+            return;
+        }
+        self.speculation.told_for = Some(at);
+        if !Speculation::trusted(&op.hmm_record) {
+            return;
+        }
+        let _span = crate::trace::span("ctm.speculate");
+        let guesses: Vec<(String, f64)> = op
+            .guesses()
+            .into_iter()
+            .take(3)
+            .filter(|(_, p)| *p >= Speculation::LEAST_CHANCE)
+            .collect();
+        if guesses.is_empty() {
+            return;
+        }
+        self.speculation.offered = guesses.iter().map(|(action, _)| action.clone()).collect();
+        self.speculation.told = self.speculation.told.saturating_add(1);
+        self.components.speculate(&guesses);
     }
 
     /// After an event: the mode it left the person in, and a tip due.
@@ -197,6 +280,12 @@ impl<A: App> Manager<A> {
                 "chain": top(op.chain.next()),
             },
             "accuracy": { "hmm": record(&op.hmm_record), "chain": record(&op.chain_record) },
+            "speculation": {
+                "on": self.config.speculate && self.operating(),
+                "trusted": Speculation::trusted(&op.hmm_record),
+                "told": self.speculation.told,
+                "right": self.speculation.right,
+            },
             "hmm": {
                 "states": ctm_core::hmm::Hmm::STATES,
                 "vocabulary": op.hmm.vocabulary,
@@ -223,5 +312,37 @@ impl<A: App> Manager<A> {
     /// publish (`operator.events`).
     pub fn take_operator_events(&mut self) -> Vec<ctm_core::operator::Event> {
         self.model.operator.take_unsent()
+    }
+}
+
+#[cfg(test)]
+mod speculation_tests {
+    use super::Speculation;
+    use ctm_core::operator::Record;
+
+    #[test]
+    fn the_model_is_trusted_only_once_right_often_enough() {
+        let record = |tried, top3| Record {
+            tried,
+            hit: 0,
+            top3,
+        };
+        assert!(!Speculation::trusted(&record(39, 39)));
+        assert!(!Speculation::trusted(&record(100, 44)));
+        assert!(Speculation::trusted(&record(100, 45)));
+    }
+
+    #[test]
+    fn a_guess_told_is_judged_by_the_next_action_once() {
+        let mut speculation = Speculation {
+            offered: vec!["open".to_owned(), "split v".to_owned()],
+            ..Speculation::default()
+        };
+        speculation.judge("split v");
+        speculation.judge("split v");
+        assert_eq!(speculation.right, 1);
+        speculation.offered = vec!["open".to_owned()];
+        speculation.judge("kill");
+        assert_eq!(speculation.right, 1);
     }
 }

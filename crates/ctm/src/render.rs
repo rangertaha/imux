@@ -160,6 +160,7 @@ impl<A: App> Manager<A> {
     /// Draws the whole screen into `area` of `buf`; gives where the text
     /// cursor is, when a line of text is being typed.
     pub fn render(&mut self, area: Rect, buf: &mut Buffer) -> Option<Position> {
+        self.running_drawn.set(ctm_core::usage::now_ms() / 1000);
         let _span = crate::trace::span("ctm.render");
         let theme = *self.theme();
         let screen = Screen::of(area, self.config().bar);
@@ -422,7 +423,7 @@ impl<A: App> Manager<A> {
             })
             .map(|placed| outline_path(placed.area, tiling))
             .unwrap_or_default();
-        for signal in [Signal::Matches, Signal::Errors] {
+        for signal in [Signal::Matches, Signal::Notices, Signal::Errors] {
             let mut weighed: Vec<(usize, u64, Rect)> = Vec::new();
             let mut containers = std::collections::BTreeSet::new();
             for placed in placement.panes.iter().filter(|placed| !placed.floating) {
@@ -463,6 +464,10 @@ impl<A: App> Manager<A> {
 
     /// Draws a pane's border and title; gives its inside.
     fn draw_frame(&self, placed: &Placed, focused: bool, theme: &Theme, buf: &mut Buffer) -> Rect {
+        // Fullscreen: the pane alone, no lines, no number.
+        if placed.frame == crate::layout::Frame::Bare {
+            return placed.area;
+        }
         if placed.floating {
             crate::text::clear(buf, placed.area);
         }
@@ -517,7 +522,7 @@ impl<A: App> Manager<A> {
                 .bg(ratatui::style::Color::Reset),
             )
             .style(theme.plain());
-        if placed.titled {
+        if placed.frame == crate::layout::Frame::Titled {
             let word = mode
                 .filter(|(_, _, default)| !default)
                 .map(|(word, ..)| word);
@@ -543,14 +548,12 @@ impl<A: App> Manager<A> {
             // Its errors not cleared and matches not seen, the heavier
             // signal's colour.
             let matches = self.pane_matches(placed.pane);
-            let title = match (errors, matches) {
-                (0, 0) => title,
-                (errors, 0) => format!("{title}✗{errors} "),
-                (0, matches) => format!("{title}◆{matches} "),
-                (errors, matches) => format!("{title}✗{errors} ◆{matches} "),
-            };
+            let notices = self.pane_notices(placed.pane);
+            let title = self.title_marks(title, placed.pane, (errors, matches, notices));
             let signal = if errors > 0 {
                 Some((crate::manager::Signal::Errors, errors))
+            } else if notices > 0 {
+                Some((crate::manager::Signal::Notices, notices))
             } else {
                 (matches > 0).then_some((crate::manager::Signal::Matches, matches))
             };
@@ -1168,7 +1171,9 @@ pub(crate) fn signal_colour(
     weight: u64,
 ) -> ratatui::style::Color {
     match signal {
-        crate::manager::Signal::Errors => theme.weighed(weight, crate::manager::FULL),
+        crate::manager::Signal::Errors | crate::manager::Signal::Notices => {
+            theme.weighed(weight, crate::manager::FULL)
+        }
         crate::manager::Signal::Matches => theme.info,
     }
 }
@@ -1216,4 +1221,50 @@ fn tiled_area(placement: &crate::layout::Placement, panes: &[PaneId]) -> Option<
         .filter(|placed| !placed.floating && panes.contains(&placed.pane))
         .map(|placed| placed.area)
         .reduce(Rect::union)
+}
+
+impl<A: App> Manager<A> {
+    /// A pane's title with its signals' marks: errors, matches, notices,
+    /// then its progress or its running command's time.
+    fn title_marks(
+        &self,
+        title: String,
+        id: PaneId,
+        (errors, matches, notices): (u64, u64, u64),
+    ) -> String {
+        let title = match (errors, matches) {
+            (0, 0) => title,
+            (errors, 0) => format!("{title}✗{errors} "),
+            (0, matches) => format!("{title}◆{matches} "),
+            (errors, matches) => format!("{title}✗{errors} ◆{matches} "),
+        };
+        let title = if notices > 0 {
+            format!("{title}⚑ ")
+        } else {
+            title
+        };
+        match (placed_progress(self, id), placed_running(self, id)) {
+            (Some(progress), _) => format!("{title}{progress} "),
+            (None, Some(running)) => format!("{title}⏱{running} "),
+            (None, None) => title,
+        }
+    }
+}
+
+/// Pane `id`'s progress, as its title shows it.
+fn placed_progress<A: App>(manager: &Manager<A>, id: PaneId) -> Option<String> {
+    manager
+        .pane_progress(id)
+        .map(crate::component::Progress::text)
+}
+
+/// How long pane `id`'s command has run, as its title shows it: from two
+/// seconds on, as `12s` or `3m04s`.
+fn placed_running<A: App>(manager: &Manager<A>, id: PaneId) -> Option<String> {
+    let secs = manager.pane_running(id)?.as_secs();
+    (secs >= 2).then(|| match secs {
+        0..60 => format!("{secs}s"),
+        60..3600 => format!("{}m{:02}s", secs / 60, secs % 60),
+        _ => format!("{}h{:02}m", secs / 3600, (secs % 3600) / 60),
+    })
 }

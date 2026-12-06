@@ -122,8 +122,99 @@ pub(crate) const METHODS: &[Method] = &[
         "operator.read",
         Viewer,
         "{}",
-        r#"{"on", "actions", "last", "next": {"hmm": [{"action", "p"}], "chain": [...]}, "accuracy": {"hmm", "chain"}, "hmm": {"states", "vocabulary", "transitions", "belief"}, "via", "slow", "misses", "slips", "mouse", "travel", "wait_ms", "mode_ms"}"#,
-        "what the person's own actions show (keys, the mouse, the menu, the command line; never what is typed into a program): the next action predicted by a hidden Markov model and by a Markov chain, how right each has been, actions done the slow way, keys bound to nothing, slips, the mouse by target, waits and time in each mode",
+        r#"{"on", "actions", "last", "next": {"hmm": [{"action", "p"}], "chain": [...]}, "accuracy": {"hmm", "chain"}, "hmm": {"states", "vocabulary", "transitions", "belief"}, "speculation": {"on", "trusted", "told", "right", "shells": {"started", "used", "wasted", "saved_ms", "held_off", "finds_prefetched", "finds", "finds_ms", "finds_ready", "lines_kept", "lines_read"}}, "via", "slow", "misses", "slips", "mouse", "travel", "wait_ms", "mode_ms"}"#,
+        "what the person's own actions show (keys, the mouse, the menu, the command line; never what is typed into a program): the next action predicted by a hidden Markov model and by a Markov chain, how right each has been, what speculation did early and how it paid off, actions done the slow way, keys bound to nothing, slips, the mouse by target, waits and time in each mode",
+    ),
+    method(
+        "notice.send",
+        Operator,
+        r#"{"text", "level"?, "title"?, "pane"?}"#,
+        r#"{"id"}"#,
+        "posts a notice (level info, warn or error): counted on the bar for every client, a warning or error weighing its pane until seen, told to the desktop when no one is looking",
+    ),
+    method(
+        "notice.list",
+        Viewer,
+        "{}",
+        r#"{"notices": [{"id", "level", "title", "text", "pane", "from", "at_ms", "seen"}], "unseen"}"#,
+        "the notices kept (the last 200), the oldest first, and how many are not seen",
+    ),
+    method(
+        "input.history",
+        Viewer,
+        r#"{"text"?, "kind"?, "limit"?}"#,
+        r#"{"entries": [{"id", "at_ms", "terminal", "pane", "kind", "text", "status"?, "took_ms"?}]}"#,
+        "the input history: what the person typed and pasted into the terminals (passwords typed at a prompt too), the commands their shells ran with how each ended, and their snippets; the newest first holding every word of text, of kind (line, paste, command, snippet) when given, each text once (default 50)",
+    ),
+    method(
+        "input.read",
+        Viewer,
+        "{}",
+        r#"{"on", "kept", "wpm", "backspace_rate", "stats": {"keys", "chars", "backspaces", "typing_ms", "pauses", "pause_ms", "lines", "pastes", "pasted_chars", "commands", "failed", "snippets"}}"#,
+        "how the person types: words a minute (pauses of two seconds or more left out), the share of keys that are backspaces, pauses, lines, pastes, commands",
+    ),
+    method(
+        "input.replay",
+        Operator,
+        r#"{"id", "pane"?}"#,
+        r#"{"pane", "text"}"#,
+        "pastes an input history entry into a pane's program (the focused pane's by default), as a paste: not run until Enter",
+    ),
+    method(
+        "input.snippet",
+        Operator,
+        r#"{"text"}"#,
+        r#"{"id"}"#,
+        "keeps text in the input history as a snippet",
+    ),
+    method(
+        "note.list",
+        Viewer,
+        r#"{"text"?, "limit"?}"#,
+        r#"{"notes": [{"id", "title", "at_ms", "lines"}]}"#,
+        "the person's notes holding every word of text (case ignored), the newest saved first (default 100)",
+    ),
+    method(
+        "note.read",
+        Viewer,
+        r#"{"id"}"#,
+        r#"{"id", "title", "text", "at_ms"}"#,
+        "a note, whole: its first line is its title",
+    ),
+    method(
+        "note.save",
+        Operator,
+        r#"{"text", "id"?}"#,
+        r#"{"id", "title"}"#,
+        "writes a note whole, a new one when no id is given: its first line is its title",
+    ),
+    method(
+        "note.delete",
+        Operator,
+        r#"{"id"}"#,
+        r#"{"id"}"#,
+        "takes a note away",
+    ),
+    method(
+        "chat.send",
+        Operator,
+        r#"{"text", "name"?, "to"?, "me"?}"#,
+        r#"{"id"}"#,
+        "says text in the chat, to every session sharing chat.* over the mesh: as agent name when given (shown as an agent), else as the session's person; to one person by name (to), or as an action (me)",
+    ),
+    method(
+        "chat.read",
+        Viewer,
+        r#"{"limit"?}"#,
+        r#"{"me", "messages": [{"id", "from", "name", "text", "me", "to"?, "at_ms", "agent"}]}"#,
+        "the chat's newest messages this session has, the oldest of them first (default 50); messages for another person left out",
+    ),
+    method(
+        "chat.who",
+        Viewer,
+        "{}",
+        r#"{"me", "members": [{"key", "name", "status", "at_ms", "agent"}]}"#,
+        "who has been in the chat in the last five minutes, by name",
     ),
     method(
         "pane.clear_errors",
@@ -278,6 +369,36 @@ pub(crate) const EVENTS: &[Event] = &[
         data: r#"{"pane", "terminal", "program", "code", "from", "errors", "workspace"}"#,
         about: "something a pane runs failed: a command its hooked shell said ended non-zero (from shell), or the program it was opened on (from exit); errors is the pane's weight now",
     },
+    Event {
+        topic: "input.history",
+        data: r#"{"session", "entries": [{"id", "at_ms", "terminal", "pane", "kind", "text", "status"?, "took_ms"?}]}"#,
+        about: "each turn, while heard: the input history's entries added or changed (a command's end fills in its status); passwords typed at a prompt too; none with input-history off",
+    },
+    Event {
+        topic: "note.saved",
+        data: r#"{"id", "title", "text", "at_ms"}"#,
+        about: "a note was saved (in the editor, or by note.save), looked for each second; every note when a listener comes",
+    },
+    Event {
+        topic: "note.deleted",
+        data: r#"{"id"}"#,
+        about: "a note was taken away",
+    },
+    Event {
+        topic: "chat.say",
+        data: r#"{"id", "from", "name", "text", "me", "to"?, "at_ms", "agent"}"#,
+        about: "a message said in the chat here (the pane, :me, :msg, chat.send); share chat.* over the mesh to reach other nodes, whose messages come as mesh.event.chat.say",
+    },
+    Event {
+        topic: "chat.presence",
+        data: r#"{"key", "name", "status", "at_ms", "agent"}"#,
+        about: "this session is in the chat: each minute once it is used there, and at each uname or status",
+    },
+    Event {
+        topic: "notice.posted",
+        data: r#"{"id", "level", "title", "text", "pane", "pane_title", "from", "at_ms"}"#,
+        about: "a notice was posted: by notify (from command), imux notify (cli), a service (service), a program's OSC 9 or 777 (osc), or a command of ten seconds or more ending (shell)",
+    },
 ];
 
 /// The method namespaces kept for extensions to come, and what each is
@@ -373,7 +494,7 @@ mod tests {
             assert!(
                 crate::host::control_of(
                     method.name,
-                    &serde_json::json!({"pane": 1, "text": "x", "line": "x", "name": "x"})
+                    &serde_json::json!({"pane": 1, "text": "x", "line": "x", "name": "x", "id": 1})
                 )
                 .is_ok(),
                 "{} is answered",

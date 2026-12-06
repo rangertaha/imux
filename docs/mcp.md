@@ -28,6 +28,9 @@ or `claude mcp add imux -- imux mcp`.
 | `open_pane`     | a terminal beside the focused pane (`command`, `cwd`)            |
 | `focus_pane`, `close_pane` | as named                                              |
 | `run_command`   | a line of the command line: `split v`, `layout tabbed`, `workspace 2` |
+| `search_notes`, `read_note`, `save_note` | the person's notes: found by every word, read whole, written (a new one without an `id`; its first line is its title) |
+| `chat_send`, `chat_read`, `chat_who` | the operators' chat: say something as an agent (`name`, `to` for one person; `@name` tells them), its newest messages, who is in it |
+| `input_history` | what the person typed and pasted, the commands their shells ran (with how each ended), their snippets: `text`, `kind`, `limit` |
 
 A pane is named by its number; left out, the focused one. A session left
 out is the only one running.

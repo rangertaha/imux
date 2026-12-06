@@ -121,6 +121,74 @@ impl Seen {
 /// A pane's number given as `value`: as every extension reads it.
 pub(crate) use imux_kernel::params::pane as pane_number;
 
+/// A note's id, as a string or a number.
+fn note_id(params: &Value) -> Option<String> {
+    let id = params.get("id")?;
+    id.as_str()
+        .map(str::to_owned)
+        .or_else(|| id.as_u64().map(|n| n.to_string()))
+}
+
+/// The `notice.*`, `input.*`, `note.*` and `chat.*` methods as the control
+/// requests they come to: none for another method.
+fn told_of(method: &str, params: &Value) -> Option<Result<Control, String>> {
+    use imux_kernel::params;
+    let pane = || pane_number(params.get("pane"));
+    let text = |key: &str| params::text(params, key);
+    let needs = |key: &str| text(key)?.ok_or_else(|| format!("{method} needs \"{key}\""));
+    let limit = |default: usize| {
+        params::count(params, "limit")?.map_or(Ok(default), |n| {
+            usize::try_from(n).map_err(|_| "\"limit\": too many".to_owned())
+        })
+    };
+    let needs_id = || note_id(params).ok_or_else(|| format!("{method} needs \"id\""));
+    let told = || -> Result<Option<Control>, String> {
+        Ok(Some(match method {
+            "notice.send" => Control::Notify {
+                level: text("level")?.unwrap_or_else(|| "info".to_owned()),
+                title: text("title")?,
+                text: needs("text")?,
+                pane: pane()?,
+                terminal: None,
+            },
+            "notice.list" => Control::Notices,
+            "input.history" => Control::History {
+                text: text("text")?.unwrap_or_default(),
+                kind: text("kind")?,
+                limit: limit(50)?,
+            },
+            "input.read" => Control::Typing,
+            "input.replay" => Control::Replay {
+                id: params::count(params, "id")?.ok_or_else(|| format!("{method} needs \"id\""))?,
+                pane: pane()?,
+            },
+            "input.snippet" => Control::Snippet {
+                text: needs("text")?,
+            },
+            "note.list" => Control::NoteList {
+                text: text("text")?.unwrap_or_default(),
+                limit: limit(100)?,
+            },
+            "note.read" => Control::NoteRead { id: needs_id()? },
+            "note.save" => Control::NoteSave {
+                id: note_id(params),
+                text: needs("text")?,
+            },
+            "note.delete" => Control::NoteDelete { id: needs_id()? },
+            "chat.send" => Control::ChatSend {
+                text: needs("text")?,
+                name: text("name")?,
+                to: text("to")?,
+                me: params.get("me").and_then(Value::as_bool).unwrap_or(false),
+            },
+            "chat.read" => Control::ChatRead { limit: limit(50)? },
+            "chat.who" => Control::ChatWho,
+            _ => return Ok(None),
+        }))
+    };
+    told().transpose()
+}
+
 /// The host's method `method` as the control request it comes to, with
 /// `params`: none for a method the host does not have.
 pub(crate) fn control_of(method: &str, params: &Value) -> Result<Control, String> {
@@ -131,6 +199,9 @@ pub(crate) fn control_of(method: &str, params: &Value) -> Result<Control, String
     let flag = |key: &str| params::flag(params, key);
     let needs = |key: &str| text(key)?.ok_or_else(|| format!("{method} needs \"{key}\""));
     let needs_pane = || pane()?.ok_or_else(|| format!("{method} needs \"pane\""));
+    if let Some(told) = told_of(method, params) {
+        return told;
+    }
     Ok(match method {
         "pane.list" => Control::Panes,
         "pane.read" => Control::Read {

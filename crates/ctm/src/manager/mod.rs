@@ -30,6 +30,7 @@
 
 mod layouts;
 mod messages;
+mod notices;
 mod operator;
 mod predict;
 mod register;
@@ -38,6 +39,7 @@ mod usage;
 mod view;
 mod weights;
 
+pub use notices::Notice;
 pub(crate) use usage::LITTLE;
 pub use view::View;
 pub(crate) use weights::FULL;
@@ -135,6 +137,8 @@ pub(crate) enum Target {
     Pane(PaneId),
     /// The menu's name at the bar's left end: the menu.
     WorkspaceMenu,
+    /// The notices' count on the bar: their list.
+    Notices,
 }
 
 /// One tab of the picker after Open, as the host orders them: a group
@@ -516,6 +520,19 @@ pub struct Manager<A: App = NoApp> {
     pub(crate) via: Option<ctm_core::operator::Via>,
     /// A tip to show once the event is done.
     tip: Option<String>,
+    /// What the host was told the person would likely do next, and the
+    /// guesses judged ([`Speculation`](operator::Speculation)).
+    speculation: operator::Speculation,
+    /// The host's own levels for `stats`.
+    host_stats: Vec<ctm_core::model::LevelStats>,
+    /// The notices posted, the oldest first, and the last one's number.
+    notices: Vec<Notice>,
+    notice_id: u64,
+    /// The notices posted since the host last took them.
+    posted: Vec<Notice>,
+    /// The second the screen was last drawn in: a running command's
+    /// time on its title moves on with each.
+    pub(crate) running_drawn: std::cell::Cell<u64>,
     /// When the mode that is on last took a key (or was entered): one
     /// with a `--timeout` ends that long after.
     pub(crate) mode_since: std::time::Instant,
@@ -604,6 +621,12 @@ impl<A: App> Manager<A> {
             input_ended: None,
             via: None,
             tip: None,
+            speculation: operator::Speculation::default(),
+            host_stats: Vec::new(),
+            notices: Vec::new(),
+            notice_id: 0,
+            posted: Vec::new(),
+            running_drawn: std::cell::Cell::new(0),
             histories: BTreeMap::new(),
             beside: BTreeMap::new(),
             panel_since: None,
@@ -870,6 +893,7 @@ impl<A: App> Manager<A> {
             || self.sequence.is_some()
             || self.overlay.as_ref().is_some_and(|overlay| overlay.stale())
             || self.panes.values().any(|pane| pane.instance.stale())
+            || self.running_due()
     }
 
     /// Sets whether a which-key panel rises in steps or shows at once.
@@ -1433,6 +1457,12 @@ impl<A: App> Manager<A> {
             }
             return;
         }
+        self.left_click(target, at);
+    }
+
+    /// A left click on `target` (none: nothing there), outside any pane's
+    /// own handling.
+    fn left_click(&mut self, target: Option<Target>, at: Position) {
         self.message = None;
         match target {
             Some(Target::Workspace(n)) => {
@@ -1456,6 +1486,9 @@ impl<A: App> Manager<A> {
             Some(Target::WorkspaceMenu) => {
                 self.act("click");
                 self.overlay = Some(Box::new(crate::chrome::menu::Menu::main(self)));
+            }
+            Some(Target::Notices) => {
+                self.run(&Command::Notices(crate::command::NoticesArg::List));
             }
             None => return,
         }
@@ -1981,6 +2014,7 @@ impl<A: App> Manager<A> {
     /// whether anything changed.
     pub fn tick(&mut self) -> (bool, Vec<Effect<A>>) {
         self.operator_idle();
+        self.speculate_idle();
         if self.sequence_timed_out() {
             return (true, std::mem::take(&mut self.effects));
         }
@@ -2245,7 +2279,15 @@ impl<A: App> Manager<A> {
     pub(crate) fn focused_takes_raw(&self) -> bool {
         self.tree
             .focused()
-            .and_then(|id| self.panes.get(&id))
+            .is_some_and(|id| self.pane_takes_raw(id))
+    }
+
+    /// Whether pane `id` takes every key, as a terminal does
+    /// ([`crate::Component::raw_keys`]).
+    #[must_use]
+    pub fn pane_takes_raw(&self, id: PaneId) -> bool {
+        self.panes
+            .get(&id)
             .is_some_and(|pane| pane.instance.raw_keys())
     }
 
@@ -2269,6 +2311,16 @@ impl<A: App> Manager<A> {
         };
         let outcome = pane.instance.key(chord, &mut ctx);
         self.follow(id, outcome);
+    }
+
+    /// Pastes `text` into pane `id`'s program, as if pasted there,
+    /// whatever the mode: whether it has such a pane.
+    pub fn paste_into(&mut self, id: PaneId, text: &str) -> bool {
+        let Some(pane) = self.panes.get_mut(&id) else {
+            return false;
+        };
+        pane.instance.paste(text);
+        true
     }
 
     /// Hands pasted `text` to the focused pane, when it takes raw keys
@@ -3007,6 +3059,13 @@ impl<A: App> Manager<A> {
     #[must_use]
     pub fn pane_text(&self, id: PaneId, scrollback: usize) -> Option<String> {
         self.panes.get(&id)?.instance.text(scrollback)
+    }
+
+    /// A key of pane `id`'s text ([`crate::Component::text_key`]): the
+    /// same while its text is. None when its component keeps none.
+    #[must_use]
+    pub fn pane_text_key(&self, id: PaneId) -> Option<u64> {
+        self.panes.get(&id)?.instance.text_key()
     }
 
     /// Runs `line` in pane `id`'s component as a program would, kept in

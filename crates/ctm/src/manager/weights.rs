@@ -24,6 +24,9 @@ pub enum Signal {
     Errors,
     /// Lines matching the watch, not yet seen.
     Matches,
+    /// Warnings and errors told (`notify`, a program's escape), not yet
+    /// seen.
+    Notices,
 }
 
 impl<A: App> Manager<A> {
@@ -33,6 +36,7 @@ impl<A: App> Manager<A> {
         match signal {
             Signal::Errors => self.pane_errors(id),
             Signal::Matches => self.pane_matches(id),
+            Signal::Notices => self.pane_notices(id),
         }
     }
 
@@ -68,8 +72,11 @@ impl<A: App> Manager<A> {
     /// The focused pane's matches seen: looked at, they weigh no more.
     pub(crate) fn see_matches(&mut self) {
         self.note_failures();
-        if let Some(pane) = self.tree.focused().and_then(|id| self.panes.get_mut(&id)) {
-            pane.seen_matches = pane.instance.matches();
+        if let Some(id) = self.tree.focused() {
+            if let Some(pane) = self.panes.get_mut(&id) {
+                pane.seen_matches = pane.instance.matches();
+            }
+            self.see_notices(id);
         }
     }
 
@@ -180,6 +187,7 @@ impl<A: App> Manager<A> {
             pane.cleared = pane.instance.failures();
             pane.seen_matches = pane.instance.matches();
         }
+        self.see_notices(id);
         had
     }
 

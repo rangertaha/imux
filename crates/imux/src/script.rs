@@ -8,7 +8,8 @@
 //!   (`imux::restored()`), and leave its panes be;
 //! - run ctm's commands (`imux::command("split v")`), open terminals
 //!   (`imux::open(["htop"])`), type into the focused one (`imux::send`)
-//!   and say something on the command line (`imux::notify`);
+//!   say something on the command line (`imux::notify`) and post a
+//!   notice, counted on the bar (`imux::notice("warn", "disk 90%")`);
 //! - add config lines (`imux::config`) and bind keys to its functions
 //!   (`imux::bind("$mod+t", || ...)`), while the session starts;
 //! - add commands to the command line (`imux::define("name", |args| ...)`);
@@ -111,6 +112,11 @@ fn send(text: &str) {
 
 fn notify(text: &str) {
     with(|r| r.actions.push(Action::Say(text.to_owned())));
+}
+
+fn notice(level: &str, text: &str) {
+    let line = format!("notify {level} {}", text.replace('\n', " "));
+    with(|r| r.actions.push(Action::Command(line)));
 }
 
 fn session() -> String {
@@ -245,6 +251,7 @@ fn module() -> Result<Module, rune::ContextError> {
     m.function("open", open).build()?;
     m.function("send", send).build()?;
     m.function("notify", notify).build()?;
+    m.function("notice", notice).build()?;
     m.function("session", session).build()?;
     m.function("restored", restored).build()?;
     m.function("config", config).build()?;

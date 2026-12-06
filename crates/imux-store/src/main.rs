@@ -14,7 +14,7 @@
 //!   size cap, the oldest dropped first.
 //!
 //! Methods: `store.search`, `store.events`, `store.runs`, `store.run`,
-//! `store.watch`, `store.query` (SurrealQL, for an admin); `:history TEXT`.
+//! `store.watch`, `store.query` (SurrealQL, for an admin); `:output TEXT`.
 #![cfg_attr(
     test,
     allow(clippy::disallowed_methods, reason = "tests write as they like")
@@ -41,8 +41,12 @@ use pane::{CHUNK, Flush, Pane, pieces};
 /// memory whole (an archive row up to 8 KiB).
 const MOST_ROWS: usize = 1000;
 
-const TOPICS: [&str; 14] = [
+const TOPICS: [&str; 18] = [
     "perf.spans",
+    "chat.say",
+    "note.saved",
+    "note.deleted",
+    "input.history",
     "usage.panes",
     "operator.events",
     "pane.failed",
@@ -78,6 +82,13 @@ struct Cli {
     /// How many days of events are kept
     #[arg(long, default_value_t = 30)]
     event_days: u32,
+    /// How many days of input history (what was typed and pasted, the
+    /// commands run, snippets) are kept
+    #[arg(long, default_value_t = 30)]
+    input_days: u32,
+    /// How many days of the chat's messages are kept
+    #[arg(long, default_value_t = 30)]
+    chat_days: u32,
     /// How many hours of the instrumentation's spans are kept
     #[arg(long, default_value_t = 6)]
     perf_hours: u32,
@@ -160,10 +171,17 @@ impl Retention {
     /// A row of `content` (a SurrealQL object, its values bound from
     /// `params`) written, the old taken away when it is time.
     fn write(&mut self, db: &database::Database, content: &str, params: Value) {
-        db.write(
+        self.run(
+            db,
             &format!("CREATE {} CONTENT {content} RETURN NONE", self.table),
             params,
         );
+    }
+
+    /// `query` (which writes a row of the table: an `UPSERT`) run, the
+    /// old taken away when it is time.
+    fn run(&mut self, db: &database::Database, query: &str, params: Value) {
+        db.write(query, params);
         self.since += 1;
         if self.since >= PRUNE_EVERY {
             self.since = 0;
@@ -197,6 +215,10 @@ struct Store {
     metrics: Retention,
     /// The events, kept `--event-days`.
     events: Retention,
+    /// The input history, kept `--input-days`.
+    typed: Retention,
+    /// The chat's messages, kept `--chat-days`.
+    chat: Retention,
     /// The instrumentation's spans, kept `--perf-hours`.
     perf: perf::Perf,
 }
@@ -208,6 +230,33 @@ impl Store {
         if topic == "perf.spans" {
             // Spans and the graph they grow: not an event each.
             self.perf.keep(&self.db, data);
+            return;
+        }
+        if topic == "note.saved" || topic == "note.deleted" {
+            // The notes, kept for good (the person's to take away).
+            let (query, params) = database::note_row(topic == "note.saved", data);
+            self.db.write(query, params);
+            return;
+        }
+        if topic == "chat.say" || topic == "mesh.event.chat.say" {
+            // A message by its id: heard here and over the mesh, kept
+            // once, for a while.
+            let message = if topic == "chat.say" {
+                data
+            } else {
+                &data["data"]
+            };
+            let (query, params) = database::chat_row(message);
+            self.chat.run(&self.db, query, params);
+            return;
+        }
+        if topic == "input.history" {
+            // Each entry a row of its own, by session and number: a
+            // command's end fills in its row.
+            for entry in data["entries"].as_array().into_iter().flatten() {
+                let (query, params) = database::typed_row(&data["session"], entry);
+                self.typed.run(&self.db, query, params);
+            }
             return;
         }
         if topic == "metrics.sample" {
@@ -457,6 +506,20 @@ impl Store {
                     .collect();
                 Ok(Value::Array(hits))
             }
+            "store.chat" => {
+                let text = given(params, "text")?.unwrap_or_default();
+                self.db.chat(&text, limit)
+            }
+            "store.notes" => {
+                let text = given(params, "text")?.unwrap_or_default();
+                self.db.notes(&text, limit)
+            }
+            "store.typed" => {
+                let text = given(params, "text")?.unwrap_or_default();
+                let kind = given(params, "kind")?;
+                let session = given(params, "session")?;
+                self.db.typed(&text, kind.as_deref(), session.as_deref(), limit)
+            }
             "store.events" => Ok(first(self.db.query(
                 "SELECT topic, data, at FROM event WHERE string::starts_with(topic, $topic) ORDER BY at DESC LIMIT $limit",
                 json!({ "topic": given(params, "topic")?.unwrap_or_default(), "limit": limit }),
@@ -490,7 +553,7 @@ impl Store {
                 let query = given(params, "query")?.ok_or("store.query: what query?")?;
                 Ok(Value::Array(self.db.query(&query, params["params"].clone())?))
             }
-            "command.history" => {
+            "command.output" => {
                 let text = given(params, "args")?.unwrap_or_default();
                 let hits = self.call("store.search", &json!({ "text": text, "limit": 5 }), role)?;
                 let said: Vec<String> = hits
@@ -522,13 +585,16 @@ impl Store {
     fn serve(&mut self) -> Result<(), String> {
         let methods = [
             "store.search",
+            "store.typed",
+            "store.notes",
+            "store.chat",
             "store.events",
             "store.runs",
             "store.run",
             "store.watch",
             "store.metrics",
             "store.query",
-            "command.history",
+            "command.output",
             "perf.graph",
             "perf.hot",
             "perf.compare",
@@ -538,7 +604,7 @@ impl Store {
         })?;
         self.session.call(
             "command.register",
-            json!({ "name": "history", "help": "searches the archive of panes' output: history TEXT" }),
+            json!({ "name": "output", "help": "searches the archive of panes' output: output TEXT" }),
         )?;
         loop {
             match self.session.next(Duration::from_millis(500)) {
@@ -595,6 +661,8 @@ fn main() -> ExitCode {
             archived: None,
             metrics: Retention::new("metric", format!("{}d", cli.metrics_days)),
             events: Retention::new("event", format!("{}d", cli.event_days)),
+            typed: Retention::new("typed", format!("{}d", cli.input_days)),
+            chat: Retention::new("chat", format!("{}d", cli.chat_days)),
             perf: perf::Perf::new(cli.perf_hours),
         };
         store.serve()

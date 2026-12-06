@@ -71,8 +71,8 @@ impl Finder {
 
     /// The indexes of the entries matching `text`, best first.
     fn search(&self, text: &str) -> Vec<usize> {
-        let query: Vec<char> = text.chars().collect();
-        if text.trim().is_empty() {
+        let query = ctm::fuzzy::Query::new(text);
+        if query.is_empty() {
             // Nothing typed: the panes, then the newest of the rest.
             let mut all: Vec<usize> = (0..self.entries.len())
                 .filter(|&n| self.in_tab(n))
@@ -99,121 +99,14 @@ impl Finder {
     }
 }
 
-/// How well `query` matches `text` as a fuzzy search does: each word
-/// of it (split at spaces, in any order) its characters in order, each
-/// anywhere after the last (smart case: any capital in the query matches
-/// case). Each word is placed where it scores best, not where its letters
-/// first appear: more for runs, for word starts, for an early start,
-/// less for gaps; none when a word does not match.
-pub(crate) fn score(query: &[char], text: &str) -> Option<i64> {
-    let fold = !query.iter().any(|c| c.is_uppercase());
-    let chars: Vec<char> = if fold {
-        text.chars().flat_map(char::to_lowercase).collect()
-    } else {
-        text.chars().collect()
-    };
-    let query: String = if fold {
-        query.iter().flat_map(|c| c.to_lowercase()).collect()
-    } else {
-        query.iter().collect()
-    };
-    let mut total = 0i64;
-    let mut earliest = usize::MAX;
-    let mut words = 0;
-    for word in query.split_whitespace() {
-        let word: Vec<char> = word.chars().collect();
-        let (score, first) = best_alignment(&word, &chars)?;
-        total += score;
-        earliest = earliest.min(first);
-        words += 1;
-    }
-    (words > 0).then(|| {
-        total
-            - i64::try_from(earliest.min(30)).unwrap_or(30)
-            - i64::try_from(chars.len() / 40).unwrap_or(0)
-    })
-}
-
-/// A matched character's worth, and what a run or a word start adds.
-const HIT: i64 = 10;
-const RUN: i64 = 15;
-const WORD_START: i64 = 8;
-/// A gap's cost, at most.
-const GAP_MOST: i64 = 20;
-
-/// The best placement of `word`'s characters, in order, in `text`: its
-/// score and where it starts; none when they are not all there. Dynamic
-/// programming over (query character, text position), after a quick
-/// check that they are there at all.
-fn best_alignment(word: &[char], text: &[char]) -> Option<(i64, usize)> {
-    let mut at = 0;
-    for c in text {
-        if at < word.len() && *c == word[at] {
-            at += 1;
-        }
-    }
-    if at < word.len() {
-        return None;
-    }
-    let start = |n: usize| n == 0 || !text[n - 1].is_alphanumeric();
-    let none = i64::MIN / 4;
-    // best[j]: the best score with the current query character at j, and
-    // where that placement began.
-    let mut best: Vec<(i64, usize)> = text
-        .iter()
-        .enumerate()
-        .map(|(j, c)| {
-            if *c == word[0] {
-                (HIT + if start(j) { WORD_START } else { 0 }, j)
-            } else {
-                (none, j)
-            }
-        })
-        .collect();
-    for q in &word[1..] {
-        let mut next = vec![(none, 0); text.len()];
-        // The best placement at least GAP_MOST before j: its gap costs
-        // GAP_MOST whatever its length.
-        let mut far: (i64, usize) = (none, 0);
-        for j in 1..text.len() {
-            if let Some(k) = j.checked_sub(usize::try_from(GAP_MOST).unwrap_or(20))
-                && best[k].0 > far.0
-            {
-                far = best[k];
-            }
-            if text[j] != *q {
-                continue;
-            }
-            let mut here = (none, 0);
-            if far.0 > none {
-                here = (far.0 + HIT - GAP_MOST, far.1);
-            }
-            // The nearer ones: a run just before, a gap costing its length.
-            let window = usize::try_from(GAP_MOST).unwrap_or(20).min(j);
-            for (back, &(prev, began)) in best[j - window..j].iter().rev().enumerate() {
-                if prev <= none {
-                    continue;
-                }
-                let gap = back + 1;
-                let worth = if gap == 1 {
-                    prev + HIT + RUN
-                } else {
-                    prev + HIT - i64::try_from(gap).unwrap_or(GAP_MOST)
-                };
-                if worth > here.0 {
-                    here = (worth, began);
-                }
-            }
-            if here.0 > none && start(j) {
-                here.0 += WORD_START;
-            }
-            next[j] = here;
-        }
-        best = next;
-    }
-    best.into_iter()
-        .filter(|(score, _)| *score > none)
-        .max_by(|a, b| a.0.cmp(&b.0).then(b.1.cmp(&a.1)))
+/// How well `query` matches `text`: ctm's matcher, every finder's
+/// ([`ctm::fuzzy`]: fzf's terms, smart case); none when it does not.
+pub(crate) fn score(query: &ctm::fuzzy::Query, text: &str) -> Option<i64> {
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "a score: whole, and far within i64"
+    )]
+    query.matches(text).map(|found| found.score as i64)
 }
 
 impl ChooserSource for Finder {
@@ -385,7 +278,7 @@ impl PaneFinder {
             all.sort_by(|a, b| used(*b).total_cmp(&used(*a)).then(a.cmp(b)));
             return all;
         }
-        let query: Vec<char> = text.chars().collect();
+        let query = ctm::fuzzy::Query::new(text);
         let mut scored: Vec<(i64, usize)> = self
             .panes
             .iter()
@@ -469,7 +362,7 @@ impl ChooserSource for PaneFinder {
 }
 
 /// The shell history files there are: `$HISTFILE`, zsh's, bash's, fish's.
-fn history_files() -> Vec<PathBuf> {
+pub(crate) fn history_files() -> Vec<PathBuf> {
     let home = crate::paths::home();
     let mut files: Vec<PathBuf> = std::env::var_os("HISTFILE")
         .map(PathBuf::from)
@@ -567,8 +460,8 @@ pub(crate) fn output(pane: u32, title: &str, text: &str) -> Vec<Entry> {
 mod tests {
     use super::*;
 
-    fn chars(text: &str) -> Vec<char> {
-        text.chars().collect()
+    fn chars(text: &str) -> ctm::fuzzy::Query {
+        ctm::fuzzy::Query::new(text)
     }
 
     fn pane(pane: u32, title: &str, program: &str, screen: &[&str]) -> PaneEntry {
@@ -639,18 +532,16 @@ mod tests {
 
     #[test]
     fn each_word_of_the_query_matches_in_any_order() {
-        assert!(score(&chars("push git"), "git push origin").is_some());
-        assert!(score(&chars("push git"), "git pull origin").is_none());
-        assert!(
-            score(&chars("  "), "anything").is_none(),
-            "no words: no match"
-        );
+        let q = |text: &str| ctm::fuzzy::Query::new(text);
+        assert!(score(&q("push git"), "git push origin").is_some());
+        assert!(score(&q("push git"), "git pull origin").is_none());
     }
 
     #[test]
     fn runs_and_word_starts_score_higher() {
-        let run = score(&chars("make"), "make test");
-        let spread = score(&chars("make"), "my awful kettle exploded");
+        let q = ctm::fuzzy::Query::new("make");
+        let run = score(&q, "make test");
+        let spread = score(&q, "my awful kettle exploded");
         assert!(run > spread);
     }
 

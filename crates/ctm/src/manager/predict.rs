@@ -123,10 +123,16 @@ impl<A: App> Manager<A> {
             .collect()
     }
 
+    /// Levels the host learns of its own (the input history's typing),
+    /// shown after ctm's in `stats`.
+    pub fn set_host_stats(&mut self, levels: Vec<LevelStats>) {
+        self.host_stats = levels;
+    }
+
     /// What each level of the model has learned, its states named: the
     /// nodes, the workspaces, the commands, the keys, and the component
-    /// of the pane being worked in. A pane that shows these figures
-    /// reports on the tiled pane under it, not on itself.
+    /// of the pane being worked in; then the host's. A pane that shows
+    /// these figures reports on the tiled pane under it, not on itself.
     #[must_use]
     pub fn stats(&self) -> Vec<LevelStats> {
         let focused = self.tree.focused();
@@ -170,6 +176,7 @@ impl<A: App> Manager<A> {
         if self.operating() {
             levels.extend(model.operator.stats());
         }
+        levels.extend(self.host_stats.iter().cloned());
         levels
     }
 }

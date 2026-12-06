@@ -185,6 +185,54 @@ fn span_secs(text: &str) -> Option<u64> {
     number.is_empty().then_some(secs)
 }
 
+/// How much a notice asks for attention.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
+pub enum Level {
+    /// For the record: counted on the bar, weighing nothing.
+    #[default]
+    Info,
+    /// Worth a look: weighs its pane as a failure does, in the warning's
+    /// colour.
+    Warn,
+    /// Something is wrong: weighs its pane in the danger's colour.
+    Error,
+}
+
+impl Level {
+    /// Its name: `info`, `warn`, `error`.
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Info => "info",
+            Self::Warn => "warn",
+            Self::Error => "error",
+        }
+    }
+
+    /// The level named `word`, as `notify` and the escapes take it.
+    #[must_use]
+    pub fn named(word: &str) -> Option<Self> {
+        match word.to_ascii_lowercase().as_str() {
+            "info" | "low" | "normal" => Some(Self::Info),
+            "warn" | "warning" => Some(Self::Warn),
+            "error" | "err" | "critical" => Some(Self::Error),
+            _ => None,
+        }
+    }
+}
+
+/// `notices …`: the notices posted (`notify`, a program's escape, a long
+/// command done).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum NoticesArg {
+    /// The list of them, the newest first: Enter goes to one's pane.
+    List,
+    /// Every one seen: their weight off the tree, the bar's count gone.
+    Clear,
+    /// Notice `n` seen, the focus on its pane.
+    Go(u64),
+}
+
 /// `errors …`: where the panes whose programs failed are.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ErrorsArg {
@@ -322,6 +370,16 @@ pub enum Command {
     /// pane out of sight weighing the tree as a failure does, in its own
     /// colour; `watch off` (`:/` alone): nothing watched.
     Watch(Option<String>),
+    /// `notify [info|warn|error] <text>`: a notice posted, counted on the
+    /// bar for every client, its level weighing the focused pane.
+    Notify {
+        /// How much it asks for attention.
+        level: Level,
+        /// What it says.
+        text: String,
+    },
+    /// `notices`, `notices clear`, `notices go <n>`.
+    Notices(NoticesArg),
     /// `matches next|previous`: to the next pane with matches of the
     /// watch not yet seen, or the one before (`]m`, `[m`).
     Matches(bool),
@@ -422,7 +480,10 @@ impl FromStr for Command {
             return pane_own(text.trim()).ok_or_else(|| CommandError(text.trim().to_owned()));
         }
         // Text for a pane or a command line is its own, `;` and all.
-        let parts = if matches!(first, "pane" | "pane-cmdline" | "cmdline" | "watch") {
+        let parts = if matches!(
+            first,
+            "pane" | "pane-cmdline" | "cmdline" | "watch" | "notify"
+        ) {
             vec![text.trim()]
         } else {
             chained(text)
@@ -651,6 +712,19 @@ fn parse(words: &[&str]) -> Option<Command> {
         ["tab", "next"] => Command::Tab(true),
         ["tab", "previous"] => Command::Tab(false),
         ["statusbar"] => Command::StatusBar,
+        ["notify", level, text @ ..] if !text.is_empty() && Level::named(level).is_some() => {
+            Command::Notify {
+                level: Level::named(level).unwrap_or_default(),
+                text: text.join(" "),
+            }
+        }
+        ["notify", text @ ..] if !text.is_empty() => Command::Notify {
+            level: Level::Info,
+            text: text.join(" "),
+        },
+        ["notices"] => Command::Notices(NoticesArg::List),
+        ["notices", "clear"] => Command::Notices(NoticesArg::Clear),
+        ["notices", "go", n] => Command::Notices(NoticesArg::Go(n.parse().ok()?)),
         ["watch", "off"] => Command::Watch(None),
         ["watch", pattern @ ..] if !pattern.is_empty() => Command::Watch(Some(pattern.join(" "))),
         ["rank", way @ ("more" | "less"), rest @ ..] if matches!(rest, [] | ["session"]) => {
@@ -818,6 +892,10 @@ impl fmt::Display for Command {
             Self::Errors(ErrorsArg::Next) => f.write_str("errors next"),
             Self::Errors(ErrorsArg::Previous) => f.write_str("errors previous"),
             Self::Errors(ErrorsArg::Clear) => f.write_str("errors clear"),
+            Self::Notify { level, text } => write!(f, "notify {} {text}", level.name()),
+            Self::Notices(NoticesArg::List) => f.write_str("notices"),
+            Self::Notices(NoticesArg::Clear) => f.write_str("notices clear"),
+            Self::Notices(NoticesArg::Go(n)) => write!(f, "notices go {n}"),
             Self::Watch(None) => f.write_str("watch off"),
             Self::Watch(Some(pattern)) => write!(f, "watch {pattern}"),
             Self::Rank { more, session } => write!(
@@ -887,6 +965,7 @@ impl Command {
             Self::Focus(_)
             | Self::Errors(ErrorsArg::Next | ErrorsArg::Previous)
             | Self::Matches(_)
+            | Self::Notices(NoticesArg::Go(_))
             | Self::Rank { .. } => "focus",
             Self::Move(_) => "move",
             Self::Timer(_) => "timer",
@@ -923,6 +1002,8 @@ impl Command {
             | Self::Numbers(_)
             | Self::Errors(ErrorsArg::Clear)
             | Self::Watch(_)
+            | Self::Notify { .. }
+            | Self::Notices(NoticesArg::List | NoticesArg::Clear)
             | Self::PaneBind(..)
             | Self::PaneUnbind(_)
             | Self::PaneDefine(..)
@@ -1010,6 +1091,11 @@ mod tests {
 
     /// One of every command, by its canonical text.
     const CANONICAL: &[&str] = &[
+        "notify info build done",
+        "notify error deploy failed; rolled back",
+        "notices",
+        "notices clear",
+        "notices go 3",
         "timer",
         "timer cancel",
         "timer -10m",
