@@ -423,11 +423,11 @@ pub struct Config {
     /// node's place among its parent's children, the last digit `$mod`
     /// goes to it by (`node_numbers on`; off by default).
     pub node_numbers: bool,
-    /// Whether lines are drawn at the edge of their cells (`lines edge`,
-    /// the default: a top line on its row's top, a bottom line on its
-    /// row's bottom, a side line on its column's inner side), or through
-    /// their middles as box drawing is (`lines middle`).
-    pub low_lines: bool,
+    /// i3's `focus_wrapping`: a focus key past the workspace's edge goes
+    /// round to the far side (`yes`), or stays (`no`, the default).
+    pub focus_wrapping: bool,
+    /// How panes', finders' and floats' lines are drawn (`lines`).
+    pub lines: Lines,
     /// The commands a kind of pane has of its own, by component (`pane
     /// "terminal" { command gs pane send git status\n }`): a name and the
     /// command `:name` runs while such a pane has the focus.
@@ -438,7 +438,7 @@ pub struct Config {
     /// one, those keys are its, the way out of INPUT kept.
     pub passthrough: Vec<(String, Vec<Chord>)>,
     /// What the last text read binds twice in one mode, the later line
-    /// winning: `line 12: $mod+j in COMMAND, bound on line 4 too`. Said
+    /// winning: `line 12: $mod+h in COMMAND, bound on line 4 too`. Said
     /// when a config is read, and by `keys --conflicts`.
     pub doubled: Vec<String>,
     /// Where the text being read is: empty once it is read.
@@ -593,7 +593,127 @@ pub enum Bars {
     Off,
 }
 
+/// How lines are drawn (`lines`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Lines {
+    /// Box drawing through the cells' middles, its corners rounded: the
+    /// default.
+    #[default]
+    Rounded,
+    /// Box drawing through the cells' middles, its corners square.
+    Middle,
+    /// At the edge of their cells: a top line on its row's top, a bottom
+    /// line on its row's bottom, a side line on its column's inner side;
+    /// the corners left blank.
+    Edge,
+}
+
+impl Lines {
+    /// Its name, as the config writes it.
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Rounded => "rounded",
+            Self::Middle => "middle",
+            Self::Edge => "edge",
+        }
+    }
+}
+
+/// A setting `:set` changes and the config keeps: its name as a config
+/// line starts, its value as one would write it now, and the values it
+/// takes (none listed: any, as `timeoutlen` or `editor`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Setting {
+    /// Its name, the config line's first word.
+    pub name: &'static str,
+    /// Its value now, as the config writes it.
+    pub value: String,
+    /// The values it takes, when they are few.
+    pub choices: &'static [&'static str],
+}
+
+/// The words for on and off.
+const ON_OFF: &[&str] = &["on", "off"];
+
+impl Config {
+    /// The settings `:set` changes, each with its value now: one config
+    /// line each, at the top level.
+    #[must_use]
+    pub fn settings(&self) -> Vec<Setting> {
+        let on = |on: bool| if on { "on" } else { "off" }.to_owned();
+        let setting = |name, value, choices| Setting {
+            name,
+            value,
+            choices,
+        };
+        vec![
+            setting(
+                "theme",
+                self.theme.clone().unwrap_or_else(|| THEMES[0].to_owned()),
+                &THEMES,
+            ),
+            setting(
+                "statusbars",
+                self.statusbars.name().to_owned(),
+                &["all", "focused", "off"],
+            ),
+            setting(
+                "lines",
+                self.lines.name().to_owned(),
+                &["rounded", "middle", "edge"],
+            ),
+            setting(
+                "focus_wrapping",
+                if self.focus_wrapping { "yes" } else { "no" }.to_owned(),
+                &["yes", "no"],
+            ),
+            setting("numbers", on(self.numbers), ON_OFF),
+            setting("node_numbers", on(self.node_numbers), ON_OFF),
+            setting("hints", on(self.hints), ON_OFF),
+            setting("operator", on(self.operator), ON_OFF),
+            setting("speculate", on(self.speculate), ON_OFF),
+            setting("desktop-notices", on(self.desktop_notices), ON_OFF),
+            setting("input-history", on(self.input_history), ON_OFF),
+            setting("timeoutlen", self.timeoutlen.to_string(), &[]),
+            setting(
+                "editor",
+                self.editor.clone().unwrap_or_else(|| "none".to_owned()),
+                &[],
+            ),
+        ]
+    }
+
+    /// This config with setting `name` set to `value`, as the config line
+    /// `name value` sets it.
+    ///
+    /// # Errors
+    ///
+    /// No such setting, or a value it does not take.
+    pub fn with_setting(&self, name: &str, value: &str) -> Result<Self, String> {
+        let names: Vec<&str> = self.settings().iter().map(|setting| setting.name).collect();
+        if !names.contains(&name) {
+            return Err(format!("no setting {name}: {}", names.join(", ")));
+        }
+        let mut config = self.clone();
+        config
+            .extend(&format!("{name} {value}\n"))
+            .map_err(|err| err.why)?;
+        Ok(config)
+    }
+}
+
 impl Bars {
+    /// The setting's name, as `statusbars` writes it.
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::All => "all",
+            Self::Focused => "focused",
+            Self::Off => "off",
+        }
+    }
+
     /// The setting named `name` (`all`, `focused`, `off`).
     #[must_use]
     pub fn named(name: &str) -> Option<Self> {
@@ -753,7 +873,8 @@ impl Config {
             statusbars: Bars::Off,
             numbers: false,
             node_numbers: false,
-            low_lines: true,
+            focus_wrapping: false,
+            lines: Lines::Rounded,
             pane_commands: BTreeMap::new(),
             passthrough: Vec::new(),
             doubled: Vec::new(),
@@ -1021,15 +1142,22 @@ impl Config {
                 self.numbers = *on == "on";
                 Ok(Block::Top)
             }
+            (Block::Top, ["focus_wrapping", on @ ("yes" | "no" | "on" | "off")]) => {
+                self.focus_wrapping = matches!(*on, "yes" | "on");
+                Ok(Block::Top)
+            }
             (Block::Top, ["node_numbers", on @ ("on" | "off")]) => {
                 self.node_numbers = *on == "on";
                 Ok(Block::Top)
             }
             (Block::Top, ["lines", at]) => {
-                self.low_lines = match *at {
-                    "edge" => true,
-                    "middle" => false,
-                    other => return Err(format!("lines is edge or middle, not {other}")),
+                self.lines = match *at {
+                    "rounded" => Lines::Rounded,
+                    "middle" => Lines::Middle,
+                    "edge" => Lines::Edge,
+                    other => {
+                        return Err(format!("lines is rounded, middle or edge, not {other}"));
+                    }
                 };
                 Ok(Block::Top)
             }
@@ -1951,13 +2079,16 @@ mod tests {
             (DEFAULT_MODE, "i", "mode input"),
             (DEFAULT_MODE, "v", "mode visual"),
             (DEFAULT_MODE, "r", "mode resize"),
-            (DEFAULT_MODE, "j", "focus left"),
-            (DEFAULT_MODE, "semicolon", "focus right"),
+            (DEFAULT_MODE, "h", "focus left"),
+            (DEFAULT_MODE, "j", "focus down"),
+            (DEFAULT_MODE, "l", "focus right"),
+            (DEFAULT_MODE, "Shift+h", "move left"),
+            (DEFAULT_MODE, "Shift+l", "move right"),
             (DEFAULT_MODE, "Shift+Right", "move right"),
             (DEFAULT_MODE, "Return", "open"),
             (DEFAULT_MODE, "3", "workspace 3"),
             (DEFAULT_MODE, "Shift+0", "move container to workspace 10"),
-            (DEFAULT_MODE, "h", "split h"),
+            (DEFAULT_MODE, "b", "split h"),
             (DEFAULT_MODE, "s", "split v"),
             (DEFAULT_MODE, "Shift+s", "layout stacking"),
             (DEFAULT_MODE, "Shift+space", "floating toggle"),
@@ -1991,7 +2122,7 @@ mod tests {
         for mode in [DEFAULT_MODE, INPUT_MODE, VISUAL_MODE, "resize"] {
             assert_eq!(
                 config
-                    .mode_binding(mode, &chord("$mod+j"))
+                    .mode_binding(mode, &chord("$mod+h"))
                     .map(ToString::to_string)
                     .as_deref(),
                 Some("focus left"),
@@ -2128,7 +2259,7 @@ mod tests {
                 .binding(DEFAULT_MODE, &chord("k"))
                 .map(ToString::to_string)
                 .as_deref(),
-            Some("focus down"),
+            Some("focus up"),
             "the default's other keys stay"
         );
         assert_eq!(
@@ -2312,8 +2443,9 @@ mod tests {
             "not a name"
         );
         assert!(Config::parse("statusbars some\n").is_err());
-        assert!(Config::default().low_lines);
-        assert!(Config::parse("lines middle\n").is_ok_and(|config| !config.low_lines));
+        assert_eq!(Config::default().lines, Lines::Rounded);
+        assert!(Config::parse("lines middle\n").is_ok_and(|config| config.lines == Lines::Middle));
+        assert!(Config::parse("lines edge\n").is_ok_and(|config| config.lines == Lines::Edge));
         assert!(Config::parse("lines top\n").is_err());
         // The defaults, as the default config shows them commented out.
         let shown = "statusline mode | percent\n";
@@ -2364,10 +2496,13 @@ mod tests {
             ("$mod+Return", "open"),
             ("$mod+Shift+q", "kill"),
             ("$mod+d", "picker launch"),
-            ("$mod+j", "focus left"),
-            ("$mod+semicolon", "focus right"),
-            ("$mod+colon", "move right"),
-            ("$mod+h", "split h"),
+            ("$mod+h", "focus left"),
+            ("$mod+j", "focus down"),
+            ("$mod+k", "focus up"),
+            ("$mod+l", "focus right"),
+            ("$mod+Shift+h", "move left"),
+            ("$mod+Shift+l", "move right"),
+            ("$mod+b", "split h"),
             ("$mod+v", "split v"),
             ("$mod+f", "fullscreen toggle"),
             ("$mod+s", "layout stacking"),
@@ -2391,8 +2526,8 @@ mod tests {
             );
         }
         // COMMAND's plain keys are not reached with $mod: in INPUT these
-        // are the program's (readline's Alt+b, Alt+u, Alt+c).
-        for keys in ["$mod+b", "$mod+u", "$mod+c", "$mod+x", "$mod+Tab"] {
+        // are the program's (readline's Alt+u, Alt+c).
+        for keys in ["$mod+u", "$mod+c", "$mod+x", "$mod+Tab"] {
             assert_eq!(
                 config.mode_binding(INPUT_MODE, &chord(keys)),
                 None,
@@ -2442,7 +2577,11 @@ mod tests {
             named("$mod+f"),
             Some(("fullscreen toggle".to_owned(), "readline: forward a word"))
         );
-        assert_eq!(named("$mod+b"), None, "the program's");
+        assert_eq!(
+            named("$mod+b"),
+            Some(("split h".to_owned(), "readline: back a word"))
+        );
+        assert_eq!(named("$mod+u"), None, "the program's");
         // With a prefix for $mod no Alt key is taken.
         let prefixed = Config::parse("set $mod Ctrl+a\n").unwrap_or_else(|err| panic!("{err}"));
         assert_eq!(prefixed.shadowed(), Vec::new());

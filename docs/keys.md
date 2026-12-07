@@ -54,8 +54,9 @@ for word editing, and some editors and tools use it everywhere.
 | `$mod+e` layout | | edit the line in `$EDITOR` | | medium |
 | `$mod+s` stacked | | prepend sudo | | medium |
 | `$mod+Return` | | insert a newline | | medium |
-| `$mod+j`, `$mod+k` focus left, down | | | LazyVim: move a line | medium, accepted |
-| `$mod+h` split, `$mod+l` focus up | run-help, downcase | man page, list dir | | low, accepted |
+| `$mod+b` split beside | back a word | back a word | | high, accepted (asked for) |
+| `$mod+j`, `$mod+k` focus down, up | | | LazyVim: move a line | medium, accepted |
+| `$mod+h`, `$mod+l` focus left, right | run-help, downcase | man page, list dir | | low, accepted |
 | `$mod+r`, `$mod+w`, `$mod+a`, `$mod+g` | revert line, copy region, accept-and-hold, glob | | | low |
 | `$mod+0`…`$mod+9` | numeric argument | | nano: blocks, paragraphs, copy, comment | low |
 | `$mod+o` the leader | | | nano: tabs to spaces | low |
@@ -70,7 +71,7 @@ prefix (they reach it after the prefix, in INPUT, as typed). **lynx**
 binds none.
 
 Since the `$mod` layer holds i3's keys alone, the rest are the
-program's again in INPUT: `Alt+b`, `Alt+c`, `Alt+u`, `Alt+t`, `Alt+y`,
+program's again in INPUT: `Alt+c`, `Alt+u`, `Alt+t`, `Alt+y`,
 `Alt+x`, `Alt+p`, `Alt+/`, `Alt+-`, `Alt+Tab`. `imux keys --conflicts`
 lists those still taken, by your config; `passthrough` gives a program
 the rest.
@@ -116,10 +117,11 @@ KEYS, in three layers
    many terminals send `$mod+Esc` as two Escapes, which read as one
    plain Esc, the program's, and `$mod+i` reaches imux in every
    terminal. Pasting is typing: it goes in in INPUT.
-3. **The `$mod` layer is i3's keys, and only those.** `$mod+j` focuses
-   left, `$mod+1` goes to workspace 1, `$mod+h` splits, from INPUT,
-   VISUAL or RESIZE alike, as in i3. Any other `$mod` key is the
-   program's in INPUT (readline's `Alt+b` and `Alt+f` move by words).
+3. **The `$mod` layer is i3's keys, and only those**, with vim's
+   `h j k l` where i3 has `j k l ;`. `$mod+h` focuses left, `$mod+1`
+   goes to workspace 1, `$mod+b` splits beside (i3's `$mod+h`), from
+   INPUT, VISUAL or RESIZE alike, as in i3. Any other `$mod` key is the
+   program's in INPUT (readline's `Alt+f` moves a word on).
    imux's own keys are the leader's (below): `Space` in COMMAND,
    `$mod+o` from every mode, the same tree, one key and back where you
    were, INPUT too. `imux keys --conflicts` lists the `$mod` keys a
@@ -144,10 +146,10 @@ block; `?` shows every key as bound.
 | keys | does | familiar from |
 |---|---|---|
 | `i`, `v`, `r` | INPUT, VISUAL, RESIZE | Neovim |
-| `j k l ;`, arrows | focus left, down, up, right | i3 |
-| `J K L`, Shift+arrows | move the pane (right is Shift+Right: a terminal sends Shift+`;` as `:`) | i3 |
+| `h j k l`, arrows | focus left, down, up, right | vim, i3 |
+| `H J K L`, Shift+arrows | move the pane | vim, i3 |
 | `1`…`0`, `Shift+1`…`0` | workspace; send the pane there | i3 |
-| `h`, `s` | split: beside, below | i3's `h` |
+| `b`, `s` | split: beside, below | i3's `h` |
 | `w`, `S`, `e` | tabbed, stacked, toggle split | i3 |
 | `f` | fullscreen | i3 |
 | `Shift+Space` | floating | i3 |
@@ -173,10 +175,10 @@ program's.
 | keys | does | familiar from |
 |---|---|---|
 | `$mod+Return` | a new pane | i3 |
-| `$mod+j k l ;`, `$mod+arrows` | focus left, down, up, right | i3 |
-| `$mod+Shift+j k l`, `$mod+:`, `$mod+Shift+arrows` | move (`$mod+:` is i3's `$mod+Shift+;` as a terminal sends it) | i3 |
+| `$mod+h j k l`, `$mod+arrows` | focus left, down, up, right | vim, i3 |
+| `$mod+Shift+h j k l`, `$mod+Shift+arrows` | move | vim, i3 |
 | `$mod+1`…`0`, `$mod+Shift+1`…`0` | workspace; send the node there | i3 |
-| `$mod+h`, `$mod+v` | the next pane opens beside, below (`split h`, `split v`) | i3 |
+| `$mod+b`, `$mod+v` | the next pane opens beside, below (`split h`, `split v`) | i3's `$mod+h` |
 | `$mod+f` | fullscreen | i3 |
 | `$mod+s`, `$mod+w`, `$mod+e` | stacked, tabbed, toggle split | i3 |
 | `$mod+Shift+Space`, `$mod+Space` | floating; focus between floating and tiled | i3 |
@@ -205,7 +207,7 @@ without leaving the program for long. `imux keys` lists the whole tree.
 | `g`, `v` | the map; the next key to the program as typed |
 | `y`, `/` | the scrollback, a search in it |
 | `f` find | `f` launch, `o` open, `c` commands, `i` what was typed, `n` the notes, `p` find in the panes, `a` the panes, `b` a paste buffer |
-| `l` layout | `v`, `b` split below, beside; `e` toggle split; `s`, `w`, `t` stacked, tabbed, tabs left; `c` cards, `z` the carousel; `f`, `u` collapse, expand |
+| `l` layout | `v`, `b` split below, beside; `e` toggle split; `s`, `w`, `t` stacked, tabbed, tabs left; `c` cards, `z` the carousel; `f`, `u` collapse, expand; `x` explode, implode |
 | `n` navigate | `h`, `l` the pane next less, more used here; `j`, `k` down, up the session's ranking; `o`, `O` focus back, forward; `p`, `P` focus, workspace predicted; `w`, `b` next, previous workspace; `]`, `[` the next, previous pane |
 | `e` errors | `n`, `p` the next, previous pane with errors (any workspace); `c` clear the focused pane's; `m`, `M` the next, previous with unseen matches of the watch (`:/ PATTERN`) |
 | `s` session | `s` stats, `m` the menu, `w` the workspaces, `,` settings of the focused node, `S` the sessions, `d` detach, `q` end the session |
@@ -293,9 +295,9 @@ COMMAND, `i` to INPUT.
 
 ### Later: seamless Neovim splits
 
-`$mod+j k l ;` (the focus keys) could pass to Neovim when its window has a neighbour that way
+`$mod+h j k l` (the focus keys) could pass to Neovim when its window has a neighbour that way
 and leave Neovim at its edge, as vim-tmux-navigator does for tmux.
-`passthrough nvim $mod+j $mod+k $mod+l $mod+semicolon` gives Neovim
+`passthrough nvim $mod+h $mod+j $mod+k $mod+l` gives Neovim
 those keys today, always; at its edge is still to come.
 
 ## One menu, made to teach

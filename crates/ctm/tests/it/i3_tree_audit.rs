@@ -449,14 +449,15 @@ fn i3_commands_parse() {
 
 // ---------------------------------------------------------------- default keys
 
-/// i3's default config (etc/config): $mod+h split h, $mod+s layout
-/// stacking, $mod+space focus `mode_toggle`, $mod+Shift+semicolon move right.
+/// i3's default config (etc/config), with vim's h j k l where i3 has
+/// j k l ;: $mod+b split h (i3's $mod+h), $mod+s layout stacking,
+/// $mod+space focus `mode_toggle`, $mod+Shift+l move right.
 #[test]
-fn i3_default_mod_h_splits_horizontally() {
+fn mod_b_splits_horizontally() {
     let mut m = manager();
     press(&mut m, "$mod+Return $mod+Return $mod+v $mod+Return");
     assert_eq!(now(m.tree()), "h[1 v[2 3*]]");
-    press(&mut m, "$mod+h $mod+Return");
+    press(&mut m, "$mod+b $mod+Return");
     assert_eq!(now(m.tree()), "h[1 v[2 h[3 4*]]]");
 }
 
@@ -470,9 +471,9 @@ fn i3_default_mod_s_is_layout_stacking() {
 }
 
 #[test]
-fn i3_default_mod_shift_semicolon_moves_right() {
+fn mod_shift_l_moves_right() {
     let mut m = manager();
-    press(&mut m, "$mod+Return $mod+Return $mod+j $mod+colon");
+    press(&mut m, "$mod+Return $mod+Return $mod+h $mod+Shift+l");
     assert_eq!(now(m.tree()), "h[2 1*]");
 }
 

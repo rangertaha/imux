@@ -16,8 +16,8 @@ fn what(what: What) -> &'static str {
 
 fn container_kind(layout: Layout) -> &'static str {
     match layout {
-        Layout::SplitH => "horizontal split",
-        Layout::SplitV => "vertical split",
+        Layout::SplitH => "hsplit",
+        Layout::SplitV => "vsplit",
         Layout::TabbedH => "tabbed container",
         Layout::TabbedV => "tabs at the left",
         Layout::TabbedB => "tabs at the bottom",
@@ -194,14 +194,7 @@ impl<A: App> Manager<A> {
             Note::AlreadyFolded => "Already folded".to_owned(),
             Note::Folded(count) => format!("Folded {count} nodes into tabs"),
             Note::NotFolded => "Not inside a folded container".to_owned(),
-            Note::Unfolded(layout) => format!(
-                "Unfolded to a {} split",
-                if *layout == Layout::SplitV {
-                    "vertical"
-                } else {
-                    "horizontal"
-                }
-            ),
+            Note::Unfolded(layout) => format!("Unfolded to {}", layout.long_name()),
             Note::Killed(panes, true) => {
                 format!(
                     "Closed the container: {} pane(s) (undo brings them back)",

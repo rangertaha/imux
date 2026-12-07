@@ -1,7 +1,7 @@
 //! An ordered list a person rearranges: one entry with the focus, each
 //! entry movable among the others and lockable in its place. A widget's
-//! parts or tabs are kept in one, so `$mod+j k l ;` goes along them,
-//! `$mod+Shift+j k l Right` moves one and `lock` locks one (the scope's items).
+//! parts or tabs are kept in one, so `$mod+h j k l` goes along them,
+//! `$mod+Shift+h j k l` moves one and `lock` locks one (the scope's items).
 //!
 //! Its arrangement, each entry by the place it was added at and whether
 //! it is locked, is what a pane saves to bring the order back.

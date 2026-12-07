@@ -95,7 +95,7 @@ fn a_click_focuses_the_pane_under_it() {
 fn a_click_on_a_tab_shows_it_and_on_a_floating_pane_takes_the_one_on_top() {
     // Each node by its place, as node_numbers on shows it.
     let mut m = manager_with("node_numbers on\n");
-    press(&mut m, "$mod+Return $mod+Return $mod+Return $mod+w $mod+j");
+    press(&mut m, "$mod+Return $mod+Return $mod+Return $mod+w $mod+h");
     assert_eq!(now(m.tree()), "h[t[1 2* 3]]");
     // ` 1  2  3 `: the third tab from column 6.
     click(&mut m, 7, 1);
@@ -120,7 +120,7 @@ fn a_click_on_a_tab_shows_it_and_on_a_floating_pane_takes_the_one_on_top() {
 #[test]
 fn the_wheel_over_a_tabs_line_goes_from_tab_to_tab() {
     let mut m = manager();
-    press(&mut m, "$mod+Return $mod+Return $mod+Return $mod+w $mod+j");
+    press(&mut m, "$mod+Return $mod+Return $mod+Return $mod+w $mod+h");
     assert_eq!(now(m.tree()), "h[t[1 2* 3]]");
     // Down: the next tab; up: the one before; at an end, it stays.
     wheel(&mut m, 5, 1, true);
@@ -137,7 +137,7 @@ fn the_wheel_over_a_tabs_line_goes_from_tab_to_tab() {
 #[test]
 fn the_wheel_over_a_tabs_line_past_its_labels_goes_from_tab_to_tab_too() {
     let mut m = manager();
-    press(&mut m, "$mod+Return $mod+Return $mod+Return $mod+w $mod+j");
+    press(&mut m, "$mod+Return $mod+Return $mod+Return $mod+w $mod+h");
     assert_eq!(now(m.tree()), "h[t[1 2* 3]]");
     wheel(&mut m, 75, 1, true);
     assert_eq!(
@@ -152,7 +152,7 @@ fn a_click_on_a_floating_pane_over_a_tabs_line_takes_the_floating_pane() {
     let mut m = manager();
     press(
         &mut m,
-        "$mod+Return $mod+v $mod+Return $mod+h $mod+Return $mod+w",
+        "$mod+Return $mod+v $mod+Return $mod+b $mod+Return $mod+w",
     );
     assert_eq!(now(m.tree()), "v[1 t[2 3*]]");
     press(&mut m, "Space s s");
@@ -277,10 +277,10 @@ fn the_bar_s_mark_opens_the_workspace_menu_and_it_goes_to_one() {
 #[test]
 fn close_workspace_closes_every_pane_of_the_one_showing() {
     let mut m = manager();
-    press(
-        &mut m,
-        "$mod+Return $mod+Return Space s s $mod+2 $mod+Return $mod+1",
-    );
+    press(&mut m, "$mod+Return $mod+Return Space s s $mod+2");
+    // Workspace 2 made with a pane of its own; back by name (`$mod+1`
+    // straight after `$mod+2` would walk down its tree).
+    ok(m.command("workspace 1"), "back");
     assert_eq!(m.tree().panes().len(), 4);
     ok(m.command("close workspace"), "it runs");
     assert_eq!(m.tree().panes().len(), 1, "workspace 2's pane alone");
@@ -320,7 +320,7 @@ fn a_pane_is_renamed_from_its_menu() {
     press(&mut m, "Return");
     let shown = crate::support::screen(&mut m, 80, 24);
     assert!(
-        shown.contains("▔ build logs") || shown.contains(" build logs ▔"),
+        shown.contains("─ build logs") || shown.contains(" build logs ─"),
         "its title: {shown}"
     );
     assert!(!m.overlay_open(), "the command line closed");
@@ -389,8 +389,8 @@ fn a_floating_pane_is_dragged_by_its_top_border_and_moved_by_keys() {
         .enumerate()
         .skip(1)
         .find_map(|(row, line)| {
-            // Its corner blank, then its title.
-            line.find("  Float ")
+            // Its corner, then its title.
+            line.find("╭ Float ")
                 .map(|at| (row, line[..at].chars().count() + 12))
         })
         .unwrap_or_else(|| panic!("a floating pane's top border: {shown}"));
@@ -428,7 +428,7 @@ fn a_floating_pane_is_dragged_by_its_top_border_and_moved_by_keys() {
         "its size kept"
     );
     // $mod+Shift+j j k l: a step at a time.
-    press(&mut m, "$mod+Shift+j $mod+Shift+l");
+    press(&mut m, "$mod+Shift+h $mod+Shift+k");
     let moved = m
         .tree()
         .float_of(pane)
@@ -512,7 +512,7 @@ fn the_menu_s_keys_list_every_key_by_mode_and_task() {
         .lines()
         .find(|line| line.contains("Focus left"))
         .unwrap_or_else(|| panic!("focus left: {shown}"));
-    assert!(line.contains("j, Left"), "{shown}");
+    assert!(line.contains("h, Left"), "{shown}");
     // Every mode on KEYS, each with the key into it; the leader,
     // COMMAND's Space, inside COMMAND; VISUAL's register.
     click(&mut m, 1, 0);
@@ -601,7 +601,7 @@ fn a_pane_s_action_from_the_menu_does_what_its_key_does() {
     let _ = crate::support::screen(&mut m, 100, 30);
     // The menu's search finds the action gt runs: the next tab.
     click(&mut m, 1, 0);
-    crate::support::type_in(&mut m, "/next tab");
+    crate::support::type_in(&mut m, "/sibling next");
     let shown = crate::support::screen(&mut m, 100, 30);
     assert!(shown.contains("1 / "), "found: {shown}");
     press(&mut m, "Return");
@@ -775,7 +775,7 @@ mod gestures {
     #[test]
     fn the_wheel_down_at_the_last_shown_tab_stays() {
         let (mut m, seen) = prog_manager();
-        press(&mut m, "Return Return Return $mod+w $mod+j");
+        press(&mut m, "Return Return Return $mod+w $mod+h");
         seen.borrow_mut().hidden.push(3);
         let _ = terminal(&mut m, 80, 24);
         assert_eq!(now(m.tree()), "h[t[1 2* 3]]");
@@ -880,4 +880,49 @@ mod gestures {
             "a drag of a press an overlay took picks in no pane"
         );
     }
+}
+
+#[test]
+fn explode_outlines_each_group_with_a_gap_and_a_click_on_it_selects_it() {
+    let mut m = manager();
+    press(&mut m, "$mod+Return $mod+Return $mod+v $mod+Return");
+    assert_eq!(now(m.tree()), "h[1 v[2 3*]]");
+    // Above the command line's row (a message there comes and goes).
+    let tiling = |shown: String| shown.lines().take(23).collect::<Vec<_>>().join("\n");
+    let flat = tiling(crate::support::screen(&mut m, 80, 24));
+    press(&mut m, "Space l x");
+    let shown = crate::support::screen(&mut m, 80, 24);
+    let rows: Vec<&str> = shown.lines().collect();
+    // The column's outline, named, from the tiling's top; its panes a
+    // cell inside it, each boxed: pane 2 closed below, pane 3 above.
+    // The cell a text starts at (the lines' glyphs are bytes apart).
+    let at = |row: usize, text: &str| {
+        rows[row]
+            .find(text)
+            .map(|byte| rows[row][..byte].chars().count())
+    };
+    let group = crate::support::some(at(1, "vsplit (2)"), "the group's name on its outline");
+    assert!(rows[3].contains("──"), "pane 2's top, a gap in: {shown}");
+    assert!(rows[2].starts_with('│'), "pane 1's left side: {shown}");
+    // Every pane closed on all four sides: pane 1's bottom at the foot,
+    // and the group's.
+    assert!(rows[23].starts_with('╰'), "{shown}");
+    assert!(rows[23].ends_with('╯'), "{shown}");
+    // A click on the outline selects the group, its panes the focus's.
+    let column = u16::try_from(group).unwrap_or(0);
+    click(&mut m, column + 2, 1);
+    assert_eq!(
+        m.tree()
+            .scoped_container()
+            .map(|node| m.container_name(node))
+            .as_deref(),
+        Some("vsplit (2)")
+    );
+    // a and A as ever: up from a pane is its group.
+    press(&mut m, "$mod+j a");
+    assert!(m.tree().scoped_container().is_some());
+    // Imploded: as it was.
+    assert!(m.command("implode").is_ok());
+    press(&mut m, "A $mod+semicolon");
+    assert_eq!(tiling(crate::support::screen(&mut m, 80, 24)), flat);
 }

@@ -2494,37 +2494,25 @@ impl Component for Terminal {
 
     fn commands(&self) -> Vec<(String, String)> {
         vec![
-            (
-                "scroll".to_owned(),
-                "copy mode: read back, search, select and copy".to_owned(),
-            ),
+            ("scroll".to_owned(), "read back, search, copy".to_owned()),
             (
                 "search [regex]".to_owned(),
-                "copy mode, searching up (a regex, smart case); matches stay marked".to_owned(),
+                "search back (regex)".to_owned(),
             ),
-            (
-                "nohl".to_owned(),
-                "the search's marks off, until the next search".to_owned(),
-            ),
+            ("nohl".to_owned(), "clear the search marks".to_owned()),
             (
                 "paste [n]".to_owned(),
-                "type paste buffer n (0, the newest, by default)".to_owned(),
+                "paste buffer n (0: newest)".to_owned(),
             ),
-            (
-                "buffers".to_owned(),
-                "choose a paste buffer to paste".to_owned(),
-            ),
-            (
-                "edit".to_owned(),
-                "the scrollback in your editor".to_owned(),
-            ),
+            ("buffers".to_owned(), "pick a buffer to paste".to_owned()),
+            ("edit".to_owned(), "scrollback in $EDITOR".to_owned()),
             (
                 "send <text>".to_owned(),
-                "type text into the program (\\n is Return)".to_owned(),
+                "type text (\\n: Return)".to_owned(),
             ),
             (
                 "key <keys>".to_owned(),
-                "press keys in the program (Return, Ctrl+c, Up)".to_owned(),
+                "press keys (Ctrl+c, Up)".to_owned(),
             ),
             ("clear".to_owned(), "forget the scrollback".to_owned()),
         ]

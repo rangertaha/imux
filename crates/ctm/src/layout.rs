@@ -130,6 +130,9 @@ pub(crate) struct Placement {
     pub(crate) tabs: Vec<Tabs>,
     /// A carousel's cards behind its open one, the farthest first.
     pub(crate) behind: Vec<Behind>,
+    /// Exploded (`explode`), each container's outline under the
+    /// workspace, the outer first: the container and its outline.
+    pub(crate) groups: Vec<(NodeId, Rect)>,
     /// Whether the tiling was too small for every pane's minimum, and
     /// the focused pane is shown alone.
     pub(crate) too_small: bool,
@@ -157,7 +160,17 @@ pub(crate) trait Sizes {
     fn caption_width(&self, _pane: PaneId) -> u16 {
         8
     }
+
+    /// Whether the tree is drawn exploded (`explode`): each container
+    /// under the workspace outlined, its children a cell inside it, each
+    /// pane boxed on all four sides.
+    fn exploded(&self) -> bool {
+        false
+    }
 }
+
+/// An exploded container's outline and the gap inside it, each side.
+pub(crate) const EXPLODED: u16 = 2;
 
 /// The widest a column of tabs is.
 pub(crate) const TAB_COLUMN_MAX: u16 = 20;
@@ -249,8 +262,25 @@ pub(crate) fn min_of(tree: &Tree, id: NodeId, mins: Mins<'_>) -> (u16, u16) {
     match tree.node(id).map(|found| &found.kind) {
         Some(Kind::Pane(pane)) => {
             let (w, h) = mins.least(*pane);
-            (w.saturating_add(BORDER), h.saturating_add(BORDER))
+            // Boxed when exploded: a line each side, not two.
+            let border = if mins.exploded() { 2 * BORDER } else { BORDER };
+            (w.saturating_add(border), h.saturating_add(border))
         }
+        Some(Kind::Container(_)) if mins.exploded() && tree.place(id).is_some() => {
+            let (w, h) = min_inside(tree, id, mins);
+            (
+                w.saturating_add(2 * EXPLODED),
+                h.saturating_add(2 * EXPLODED),
+            )
+        }
+        Some(Kind::Container(_)) => min_inside(tree, id, mins),
+        None => (0, 0),
+    }
+}
+
+/// The smallest container `id`'s inside can be: its children's.
+fn min_inside(tree: &Tree, id: NodeId, mins: Mins<'_>) -> (u16, u16) {
+    match tree.node(id).map(|found| &found.kind) {
         Some(Kind::Container(con)) => {
             let children: Vec<(u16, u16)> = con
                 .children
@@ -285,7 +315,7 @@ pub(crate) fn min_of(tree: &Tree, id: NodeId, mins: Mins<'_>) -> (u16, u16) {
                 ),
             }
         }
-        None => (0, 0),
+        _ => (0, 0),
     }
 }
 
@@ -422,6 +452,33 @@ pub(crate) fn place(tree: &Tree, n: u16, area: Rect, mins: Mins<'_>) -> Placemen
     out
 }
 
+/// `mins`, but exploded: what a preview of a node lays its subtree out
+/// with, whether the screen is exploded or not.
+struct Exploded<'a>(Mins<'a>);
+
+impl Sizes for Exploded<'_> {
+    fn least(&self, pane: PaneId) -> (u16, u16) {
+        self.0.least(pane)
+    }
+
+    fn caption_width(&self, pane: PaneId) -> u16 {
+        self.0.caption_width(pane)
+    }
+
+    fn exploded(&self) -> bool {
+        true
+    }
+}
+
+/// Node `id` and what is under it laid out in `area`, exploded: each
+/// container outlined with a gap inside (`id` too, unless a workspace's
+/// root), each pane boxed. The map's preview of the node on.
+pub(crate) fn place_subtree(tree: &Tree, id: NodeId, area: Rect, mins: Mins<'_>) -> Placement {
+    let mut out = Placement::default();
+    node(tree, id, area, true, false, None, &Exploded(mins), &mut out);
+    out
+}
+
 /// The area of floating pane `float` over `tiling`.
 fn float_area(float: &Float, tiling: Rect) -> Rect {
     let part = |whole: u16, hundredths: u16| -> u16 {
@@ -434,6 +491,33 @@ fn float_area(float: &Float, tiling: Rect) -> Rect {
         part(tiling.height, float.h).max(1),
     )
     .intersection(tiling)
+}
+
+/// Exploded (`explode`), a container under the workspace is outlined
+/// (put in `out`) and its children go a gap inside the outline: the area
+/// left them, none when none is. Else `area` as it is.
+fn exploded_inside(
+    tree: &Tree,
+    id: NodeId,
+    area: Rect,
+    mins: Mins<'_>,
+    out: &mut Placement,
+) -> Option<Rect> {
+    let container = matches!(
+        tree.node(id).map(|found| &found.kind),
+        Some(Kind::Container(_))
+    );
+    if !(mins.exploded() && container && tree.place(id).is_some()) {
+        return Some(area);
+    }
+    out.groups.push((id, area));
+    let inside = Rect::new(
+        area.x.saturating_add(EXPLODED),
+        area.y.saturating_add(EXPLODED),
+        area.width.saturating_sub(2 * EXPLODED),
+        area.height.saturating_sub(2 * EXPLODED),
+    );
+    (!inside.is_empty()).then_some(inside)
 }
 
 #[expect(clippy::too_many_arguments, reason = "one recursive walk's state")]
@@ -451,6 +535,9 @@ fn node(
         return;
     }
     let scoped = scoped || scope == Some(id);
+    let Some(area) = exploded_inside(tree, id, area, mins, out) else {
+        return;
+    };
     let con = match tree.node(id).map(|found| &found.kind) {
         Some(Kind::Pane(pane)) => {
             out.panes.push(Placed {

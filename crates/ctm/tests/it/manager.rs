@@ -19,13 +19,13 @@ fn mod_keys_run_tree_commands_and_ask_the_host_to_save() {
     assert_eq!(now(m.tree()), "h[1 v[2 3*]]");
     assert!(effects.contains(&Effect::Save));
     assert_eq!(m.message(), Some("New pane: Table"));
-    press(&mut m, "$mod+j");
+    press(&mut m, "$mod+h");
     assert_eq!(now(m.tree()), "h[1* v[2 3]]");
     press(&mut m, "$mod+Shift+Right");
     assert_eq!(now(m.tree()), "h[v[2 3 1*]]");
     assert_eq!(
         m.message(),
-        Some("Moved the pane right into the vertical split (down the tree)")
+        Some("Moved the pane right into the vsplit (down the tree)")
     );
     assert_eq!(m.tree().check(), Ok(()));
 }
@@ -46,7 +46,7 @@ fn every_other_key_goes_to_the_component_of_the_focused_pane_in_input() {
     let second = focused(&m);
     assert_eq!(keys_of(&m, second), "jkG");
     // The focus moved: INPUT ended with it.
-    press(&mut m, "$mod+j a");
+    press(&mut m, "$mod+h a");
     assert_eq!(keys_of(&m, focused(&m)), "", "a is COMMAND's");
     press(&mut m, "i a");
     assert_eq!(keys_of(&m, focused(&m)), "a");
@@ -119,7 +119,7 @@ fn a_binding_mode_reads_its_own_keys_and_the_mod_keys() {
         "and does not reach the component"
     );
     // $mod keys work in a mode, and the mode goes along with the focus.
-    press(&mut m, "$mod+j");
+    press(&mut m, "$mod+h");
     assert_eq!(now(m.tree()), "h[1 2* 3]");
     assert_eq!(m.mode(), "resize");
     press(&mut m, "Escape");
@@ -170,7 +170,7 @@ fn with_a_prefix_the_key_after_it_is_the_mod_key() {
     press(&mut m, "Ctrl+a");
     assert!(m.prefix_pending());
     assert_eq!(m.message(), Some("Ctrl+a: waiting for a key"));
-    press(&mut m, "j");
+    press(&mut m, "h");
     assert_eq!(now(m.tree()), "h[1* 2]");
     press(&mut m, "i h");
     assert_eq!(
@@ -251,14 +251,14 @@ fn a_label_names_the_focused_pane_or_container() {
     let Some(Focus::Node(root)) = m.tree().scope() else {
         panic!("the root is the focused node");
     };
-    assert_eq!(m.container_name(root), "desk split horizontal (2)");
+    assert_eq!(m.container_name(root), "desk hsplit (2)");
     assert!(m.command("label").is_ok());
     // Named by typing: Enter names it and closes, as the command line.
     assert!(m.overlay_open(), "the label to type");
     press(&mut m, "Ctrl+u");
     crate::support::type_in(&mut m, "bench");
     press(&mut m, "Return");
-    assert_eq!(m.container_name(root), "bench split horizontal (2)");
+    assert_eq!(m.container_name(root), "bench hsplit (2)");
     assert!(!m.overlay_open(), "closed once named");
 }
 
@@ -275,7 +275,7 @@ fn the_model_counts_each_step_command_and_key() {
     let mut m = manager();
     press(&mut m, "$mod+Return $mod+Return");
     for _ in 0..3 {
-        press(&mut m, "$mod+j $mod+semicolon");
+        press(&mut m, "$mod+h $mod+l");
     }
     let model = m.model();
     assert_eq!(
@@ -287,7 +287,7 @@ fn the_model_counts_each_step_command_and_key() {
         model.commands.following("focus left"),
         [("focus right".to_owned(), 1.0)]
     );
-    assert_eq!(model.keys.following("$mod+;"), [("$mod+j".to_owned(), 1.0)]);
+    assert_eq!(model.keys.following("$mod+l"), [("$mod+h".to_owned(), 1.0)]);
     assert_eq!(
         model
             .nodes
@@ -322,9 +322,9 @@ fn focus_predicted_goes_where_the_focus_usually_goes_from_here() {
         Some("Next pane: Table 1 (nothing learned from here yet)")
     );
     for _ in 0..3 {
-        press(&mut m, "$mod+semicolon $mod+semicolon $mod+j $mod+j");
+        press(&mut m, "$mod+l $mod+l $mod+h $mod+h");
     }
-    press(&mut m, "$mod+semicolon $mod+semicolon");
+    press(&mut m, "$mod+l $mod+l");
     assert_eq!(now(m.tree()), "h[1 2 3*]");
     press(&mut m, "Space n p");
     assert_eq!(now(m.tree()), "h[1 2* 3]", "from 3 it has always gone to 2");
@@ -342,11 +342,12 @@ fn focus_predicted_goes_where_the_focus_usually_goes_from_here() {
 #[test]
 fn workspace_predicted_goes_to_the_workspace_that_usually_follows() {
     let mut m = manager();
-    press(&mut m, "$mod+Return $mod+2 $mod+Return $mod+3 $mod+Return");
+    // Workspaces 2 and 3 made by going to them, each a pane of its own.
+    press(&mut m, "$mod+Return $mod+2 $mod+3");
     for _ in 0..2 {
         press(&mut m, "$mod+1 $mod+3 $mod+2");
     }
-    press(&mut m, "$mod+1 Space n P");
+    press(&mut m, "$mod+1 $mod+2 $mod+1 Space n P");
     assert_eq!(m.tree().current(), 3);
     assert_eq!(
         m.message(),
@@ -378,7 +379,7 @@ fn stats_gives_each_level_s_figures_with_its_states_named() {
     let mut m = manager();
     press(
         &mut m,
-        "$mod+Return $mod+Return $mod+j $mod+semicolon $mod+j i $mod+a 1 2",
+        "$mod+Return $mod+Return $mod+h $mod+l $mod+h i $mod+a 1 2",
     );
     let stats = m.stats();
     let levels: Vec<&str> = stats.iter().map(|level| level.level.as_str()).collect();
@@ -535,42 +536,42 @@ fn a_note_reads_as_a_sentence_on_the_command_line() {
     for (keys, said) in [
         // Up has nothing that way (right wraps round: i3's
         // focus_wrapping).
-        ("$mod+l", "No pane up"),
+        ("$mod+k", "No pane up"),
         (
             "$mod+Shift+Right",
             "Already at the right edge of the workspace",
         ),
-        ("$mod+Shift+j", "Moved the pane left: swapped"),
+        ("$mod+Shift+h", "Moved the pane left: swapped"),
         ("$mod+w", "Layout of the pane's container: tabbed"),
         ("$mod+e", "Layout of the pane's container: split h"),
         ("Space l f", "Folded 2 nodes into tabs"),
-        ("Space l u", "Unfolded to a horizontal split"),
+        ("Space l u", "Unfolded to hsplit"),
         (
             "$mod+a",
-            "Focus: container split horizontal (2) · Alt+Shift+a goes back down",
+            "Focus: container hsplit (2) · Alt+Shift+a goes back down",
         ),
         // `layout tabbed` put the workspace's panes in a container of
         // their own (i3's `con_set_layout` on a workspace): one more up.
         (
             "$mod+a",
-            "Focus: container split horizontal (2) · Alt+Shift+a goes back down",
+            "Focus: container hsplit (2) · Alt+Shift+a goes back down",
         ),
         ("$mod+a", "The workspace: the top of the tree"),
-        ("$mod+Shift+j", "The workspace does not move"),
+        ("$mod+Shift+h", "The workspace does not move"),
         (
             "Shift+a",
-            "Focus: container split horizontal (2) · Alt+Shift+a goes back down",
+            "Focus: container hsplit (2) · Alt+Shift+a goes back down",
         ),
         ("Shift+a", "Focus: Table 2"),
         (
             "$mod+Shift+Space",
-            "Floating: Alt+Shift+j k l : moves it · resize mode sizes it · Alt+Shift+Space back to the tiling",
+            "Floating: Alt+Shift+h j k l moves it · resize mode sizes it · Alt+Shift+Space back to the tiling",
         ),
         (
-            "$mod+j",
+            "$mod+h",
             "A floating pane: Alt+Ctrl+t goes back to the tiling",
         ),
-        ("$mod+Shift+j", "Floating at 18%, 14%"),
+        ("$mod+Shift+h", "Floating at 18%, 14%"),
         ("$mod+Ctrl+t", "Focus: tiling"),
         ("$mod+v", "Split vertical: the next pane opens below"),
     ] {
@@ -586,7 +587,7 @@ fn viterbi_names_the_likeliest_path_of_nodes_for_a_run_of_actions() {
     let mut m = manager();
     press(&mut m, "$mod+Return $mod+Return");
     for _ in 0..4 {
-        press(&mut m, "$mod+j q $mod+semicolon");
+        press(&mut m, "$mod+h q $mod+l");
     }
     assert_eq!(
         m.decode(&["plain", "focus", "focus"]),
@@ -600,13 +601,13 @@ fn viterbi_names_the_likeliest_path_of_nodes_for_a_run_of_actions() {
 fn focus_back_and_forward_walk_the_panes_focused_as_vim_s_jump_list() {
     let mut m = manager();
     // Three panes, the third focused; then the first.
-    press(&mut m, "$mod+Return $mod+Return $mod+Return $mod+j $mod+j");
+    press(&mut m, "$mod+Return $mod+Return $mod+Return $mod+h $mod+h");
     let first = m.tree().focused();
     let third = {
-        press(&mut m, "$mod+semicolon $mod+semicolon");
+        press(&mut m, "$mod+l $mod+l");
         m.tree().focused()
     };
-    press(&mut m, "$mod+j $mod+j");
+    press(&mut m, "$mod+h $mod+h");
     assert_eq!(m.tree().focused(), first);
     // Back: where it was before, the third; forward: the first again.
     press(&mut m, "Space n o");
@@ -620,7 +621,7 @@ fn focus_back_and_forward_walk_the_panes_focused_as_vim_s_jump_list() {
     press(&mut m, "Space n O");
     assert_eq!(m.message(), Some("no later pane"));
     // A new focus cuts what was ahead.
-    press(&mut m, "Space n o Space n o $mod+j");
+    press(&mut m, "Space n o Space n o $mod+h");
     press(&mut m, "Space n O");
     assert_eq!(m.message(), Some("no later pane"));
     let _ = third;
@@ -688,7 +689,7 @@ fn mod_digits_walk_down_the_tree_and_tree_mode_moves_as_vim() {
     // 1 beside a column of 2 over 3.
     press(&mut m, "$mod+Return $mod+Return $mod+v $mod+Return");
     assert_eq!(crate::shape::now(m.tree()), "h[1 v[2 3*]]");
-    press(&mut m, "$mod+j");
+    press(&mut m, "$mod+h");
     assert_eq!(crate::shape::now(m.tree()), "h[1* v[2 3]]");
     // $mod+1 2 2: workspace 1, its second child (the column), that one's
     // second: pane 3.
@@ -698,7 +699,8 @@ fn mod_digits_walk_down_the_tree_and_tree_mode_moves_as_vim() {
     std::thread::sleep(std::time::Duration::from_millis(1100));
     press(&mut m, "$mod+2");
     assert_eq!(m.tree().current(), 2);
-    press(&mut m, "$mod+1");
+    // Made with a pane of its own: `$mod+1` now would walk down its tree.
+    assert!(m.command("workspace 1").is_ok());
     // VISUAL: h up to the column, k to its sibling (pane 1), g, digits.
     press(&mut m, "v");
     assert_eq!(m.mode(), "visual");
@@ -1188,4 +1190,85 @@ fn a_pane_s_description_is_kept_and_read_but_never_shown() {
     // Taken away by describe alone.
     assert!(m.command("describe").is_ok());
     assert_eq!(m.pane_description(pane), None);
+}
+
+#[test]
+fn set_changes_a_setting_here_and_asks_the_host_to_keep_it() {
+    let mut m = manager();
+    assert!(!m.config().hints, "off by default");
+    // A name alone: its value now, and what it takes.
+    assert!(m.command("set hints").is_ok());
+    assert_eq!(m.message(), Some("hints off (on, off)"));
+    // A name and a value: set here, handed to the host to keep.
+    let effects = m.command("set hints on").unwrap_or_default();
+    assert!(m.config().hints);
+    assert!(
+        effects.contains(&Effect::Host("setting hints on".to_owned())),
+        "{effects:?}"
+    );
+    let _ = m.command("set lines middle");
+    assert_eq!(m.config().lines, ctm::config::Lines::Middle);
+    // Refused, as the config refuses it: nothing set, nothing kept.
+    let effects = m.command("set lines thick").unwrap_or_default();
+    assert!(
+        !effects
+            .iter()
+            .any(|effect| matches!(effect, Effect::Host(_)))
+    );
+    assert!(
+        m.message()
+            .is_some_and(|said| said.contains("rounded, middle or edge"))
+    );
+    let _ = m.command("set nosuch on");
+    assert!(
+        m.message()
+            .is_some_and(|said| said.starts_with("no setting nosuch: theme, statusbars")),
+        "{:?}",
+        m.message()
+    );
+    // Every setting with its value, in the command line's completions.
+    press(&mut m, "colon");
+    crate::support::type_in(&mut m, "set ");
+    let shown = crate::support::screen(&mut m, 100, 40);
+    assert!(
+        shown.contains("set hints") && shown.contains("on · on|off"),
+        "{shown}"
+    );
+    press(&mut m, "Escape colon");
+    crate::support::type_in(&mut m, "set lines ");
+    let shown = crate::support::screen(&mut m, 100, 40);
+    assert!(
+        shown.contains("set lines edge") && shown.contains("set lines middle"),
+        "{shown}"
+    );
+}
+
+#[test]
+fn a_workspace_made_by_going_to_it_starts_with_a_pane() {
+    let mut m = manager();
+    press(&mut m, "$mod+Return");
+    assert!(m.command("workspace 2").is_ok());
+    assert_eq!(
+        m.tree().tiled(2).len(),
+        1,
+        "a pane of the default component"
+    );
+    assert_eq!(
+        m.tree()
+            .focused()
+            .and_then(|pane| m.tree().workspace_of(pane)),
+        Some(2),
+        "focused"
+    );
+    // Back to one that is there: nothing more opened, on either.
+    assert!(m.command("workspace 1").is_ok());
+    assert!(m.command("workspace 2").is_ok());
+    assert_eq!(m.tree().tiled(1).len(), 1);
+    assert_eq!(m.tree().tiled(2).len(), 1);
+    // `workspace new` opens its one pane, not two.
+    assert!(m.command("workspace new").is_ok());
+    assert_eq!(m.tree().tiled(3).len(), 1);
+    // A pane sent to a workspace makes it without opening another.
+    assert!(m.command("move container to workspace 5").is_ok());
+    assert_eq!(m.tree().tiled(5).len(), 1);
 }

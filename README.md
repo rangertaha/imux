@@ -9,9 +9,9 @@ programs and AI agents drive it from the outside.
 
 - **Tiling as i3 does it, modal as Neovim.** COMMAND, the default
   mode, holds i3's keys without `$mod`: `Return` opens a terminal,
-  `j k l ;` move the focus, `1…0` switch workspaces. `i` types into the
+  `h j k l` move the focus, `1…0` switch workspaces. `i` types into the
   terminal, which then keeps every key your shell or Neovim uses but
-  i3's own `$mod` keys (`Alt+b`, `Alt+f` are the shell's);
+  imux's own `$mod` keys (`Alt+f` is the shell's);
   `$mod+Esc` comes back. imux's other keys are one leader's tree,
   `Space` in COMMAND and `$mod+o` from any mode, its keys shown as you
   go. The map (`$mod+g`) yanks, deletes and puts

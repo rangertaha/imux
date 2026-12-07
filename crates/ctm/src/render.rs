@@ -86,6 +86,10 @@ impl Kept {
 /// focus (`paced`): ten a second, where output pours in.
 const PACED: std::time::Duration = std::time::Duration::from_millis(100);
 
+/// How long a focus key's edge stays lit after its last press: past a
+/// keyboard's repeat delay, so a held key keeps it lit.
+pub const EDGE_FLASH: std::time::Duration = std::time::Duration::from_millis(600);
+
 /// Draws a pane's component in `key.area`, or puts back its cells as it
 /// last drew them, while nothing they were drawn at changed: its own
 /// [`crate::Component::drawn_key`] (none: drawn every frame, as is one
@@ -222,6 +226,10 @@ impl<A: App> Manager<A> {
                 .and_then(|id| self.panes.get(&id))
                 .and_then(|pane| pane.instance.cursor());
         };
+        // A node previewed as a tree (the map's), under the overlay.
+        if let Some((node, area)) = overlay.preview_tree(self, &screen) {
+            self.draw_tree_preview(node, area, &theme, buf);
+        }
         let cursor = {
             let _span = crate::trace::span_with("ctm.overlay", || overlay.chip().to_owned());
             self.shot = overlay
@@ -231,6 +239,162 @@ impl<A: App> Manager<A> {
         };
         self.overlay = Some(overlay);
         cursor
+    }
+
+    /// The edge a focus key ran into, lit in the accent along the side
+    /// of the pane it was pressed on, for [`EDGE_FLASH`] after the last
+    /// press: a held key's repeats keep it lit, its release lets it go
+    /// (a terminal says no release; the repeats stopping is it).
+    fn draw_edge_flash(
+        &mut self,
+        placement: &crate::layout::Placement,
+        theme: &Theme,
+        buf: &mut Buffer,
+    ) {
+        let Some((pane, dir, at)) = self.edge_flash else {
+            return;
+        };
+        if at.elapsed() > EDGE_FLASH {
+            self.edge_flash = None;
+            return;
+        }
+        let Some(placed) = placement
+            .panes
+            .iter()
+            .find(|placed| placed.pane == pane && !placed.floating)
+        else {
+            return;
+        };
+        let area = placed.area.intersection(buf.area);
+        if area.is_empty() {
+            return;
+        }
+        // The side's cells, each with the eighth of a block that hugs it.
+        let (cells, glyph) = match dir {
+            crate::tree::Direction::Left => (Rect { width: 1, ..area }, "\u{258f}"),
+            crate::tree::Direction::Right => (
+                Rect {
+                    x: area.right() - 1,
+                    width: 1,
+                    ..area
+                },
+                "\u{2595}",
+            ),
+            crate::tree::Direction::Up => (Rect { height: 1, ..area }, "\u{2594}"),
+            crate::tree::Direction::Down => (
+                Rect {
+                    y: area.bottom() - 1,
+                    height: 1,
+                    ..area
+                },
+                "\u{2581}",
+            ),
+        };
+        for y in cells.top()..cells.bottom() {
+            for x in cells.left()..cells.right() {
+                if let Some(cell) = buf.cell_mut(Position::new(x, y)) {
+                    cell.set_symbol(glyph).set_fg(theme.focused);
+                }
+            }
+        }
+    }
+
+    /// Exploded (`explode`), each container's outline, the outer first:
+    /// its name on its top line, the selected one (the focused
+    /// container) in the mode's colour and bold, the one the focus is in
+    /// in the accent, the rest faint. A click on its outline or the gap
+    /// inside selects it; the panes, put after, keep their own clicks.
+    fn draw_groups(
+        &mut self,
+        placement: &crate::layout::Placement,
+        hits: bool,
+        theme: &Theme,
+        buf: &mut Buffer,
+    ) {
+        let selected = self.tree().scoped_container();
+        let focused = self.tree().focused();
+        for (node, area) in &placement.groups {
+            let area = area.intersection(buf.area);
+            if area.is_empty() {
+                continue;
+            }
+            let holds_focus =
+                focused.is_some_and(|pane| self.tree().panes_under(*node).contains(&pane));
+            let style = if selected == Some(*node) {
+                Theme::coloured(self.mode_colour_for_lines(theme).unwrap_or(theme.focused))
+                    .add_modifier(Modifier::BOLD)
+            } else if holds_focus {
+                Theme::coloured(theme.focused)
+            } else {
+                Theme::coloured(theme.unfocused)
+            };
+            let name = format!(" {} ", self.container_name(*node));
+            let block = Block::new()
+                .borders(Borders::ALL)
+                .border_set(theme.lines())
+                .border_style(style.bg(ratatui::style::Color::Reset))
+                .title(Span::styled(name, style));
+            ratatui::widgets::Widget::render(block, area, buf);
+            if hits {
+                self.hits.put(area, Target::Group(*node));
+            }
+        }
+    }
+
+    /// Node `node` and what is under it over `area` (the workspace's
+    /// area, the map open): laid out as `explode` draws it, each group
+    /// outlined and named, each pane boxed with its name and drawn as it
+    /// shows (at the size it was last drawn at, never resized: as much of
+    /// its foot as fits), the focused pane's box in the accent.
+    fn draw_tree_preview(
+        &mut self,
+        node: crate::chrome::map::MapNode,
+        area: Rect,
+        theme: &Theme,
+        buf: &mut Buffer,
+    ) {
+        let area = area.intersection(buf.area);
+        if area.is_empty() {
+            return;
+        }
+        crate::text::clear(buf, area);
+        buf.set_style(area, theme.plain());
+        let (placement, panes) = match node {
+            crate::chrome::map::MapNode::Float(pane) => {
+                (crate::layout::Placement::default(), vec![(pane, area)])
+            }
+            crate::chrome::map::MapNode::Node(id) => {
+                let placement = crate::layout::place_subtree(self.tree(), id, area, &*self);
+                let panes = placement
+                    .panes
+                    .iter()
+                    .map(|placed| (placed.pane, placed.area))
+                    .collect();
+                (placement, panes)
+            }
+        };
+        self.draw_groups(&placement, false, theme, buf);
+        let focused = self.tree().focused();
+        for (pane, at) in panes {
+            let style = if focused == Some(pane) {
+                Theme::coloured(theme.focused).add_modifier(Modifier::BOLD)
+            } else {
+                Theme::coloured(theme.unfocused)
+            };
+            let block = Block::new()
+                .borders(Borders::ALL)
+                .border_set(theme.lines())
+                .border_style(style.bg(ratatui::style::Color::Reset))
+                .title(Span::styled(format!(" {} ", self.pane_name(pane)), style));
+            let inner = block.inner(at);
+            ratatui::widgets::Widget::render(block, at, buf);
+            if inner.is_empty() {
+                continue;
+            }
+            if let Some(shot) = self.pane_shot(pane.get(), inner) {
+                crate::chrome::telescope::draw_shot(&shot, inner, buf);
+            }
+        }
     }
 
     /// Pane `number` drawn by its component into a buffer of its own, as
@@ -302,6 +466,7 @@ impl<A: App> Manager<A> {
             .map(|placed| placed.pane)
             .filter(|id| self.pane_heat(*id) < crate::manager::LITTLE && !self.pane_weighed(*id))
             .collect();
+        self.draw_groups(&placement, true, theme, buf);
         let mut took = Vec::new();
         let mut outlined = false;
         for placed in &placement.panes {
@@ -368,6 +533,7 @@ impl<A: App> Manager<A> {
         if !outlined {
             self.draw_lines(&placement, area, theme, buf);
         }
+        self.draw_edge_flash(&placement, theme, buf);
         // A pane not drawn this frame keeps nothing.
         self.kept
             .retain(|id, _| placement.panes.iter().any(|placed| placed.pane == *id));
@@ -401,15 +567,79 @@ impl<A: App> Manager<A> {
         theme: &Theme,
         buf: &mut Buffer,
     ) {
+        self.join_lines(placement, theme, buf);
         if self.shows.outline == crate::chrome::frame::Outline::All {
             self.draw_labels_alone(placement, theme, buf);
-        } else {
+        } else if !self.exploded {
+            // Exploded, each group's own outline says which is selected.
             self.draw_outline(placement, tiling, theme, buf);
         }
         self.draw_weights(placement, tiling, theme, buf);
         // Over the outline and the weights: how far each has got.
         for placed in placement.panes.iter().filter(|placed| !placed.floating) {
             self.draw_progress(placed, theme, buf);
+        }
+    }
+
+    /// Where the tiled panes' box-drawn lines meet, the glyph that joins
+    /// them: a top line running into a side line makes `├`, `┤`, `┬`,
+    /// `┴` or `┼`, never a gap or a corner pointing away. Only the
+    /// panes' own lines are joined: a program's box drawing beside them
+    /// stays as it drew it. `lines edge` has no joins (its corners are
+    /// blank); exploded, every pane is boxed apart.
+    fn join_lines(&self, placement: &crate::layout::Placement, theme: &Theme, buf: &mut Buffer) {
+        if self.exploded || theme.line_style == crate::config::Lines::Edge {
+            return;
+        }
+        let mut cells = std::collections::BTreeSet::new();
+        for placed in &placement.panes {
+            if placed.floating || placed.frame == crate::layout::Frame::Bare {
+                continue;
+            }
+            let area = placed.area;
+            if self.top_line(placed) {
+                cells.extend((area.x..area.right()).map(|x| (x, area.y)));
+            }
+            if !self.at_right_edge(placed) {
+                let x = area.right().saturating_sub(1);
+                cells.extend((area.y..area.bottom()).map(|y| (x, y)));
+            }
+        }
+        let arms_at = |x: u16, y: u16| {
+            cells
+                .contains(&(x, y))
+                .then(|| buf.cell((x, y)).map(|cell| arms(cell.symbol())))
+                .flatten()
+                .unwrap_or(0)
+        };
+        let rounded = theme.line_style == crate::config::Lines::Rounded;
+        let mut joined = Vec::new();
+        for &(x, y) in &cells {
+            let own = arms_at(x, y);
+            if own == 0 {
+                continue;
+            }
+            let mut all = own;
+            if y > 0 && arms_at(x, y - 1) & DOWN != 0 {
+                all |= UP;
+            }
+            if arms_at(x, y + 1) & UP != 0 {
+                all |= DOWN;
+            }
+            if x > 0 && arms_at(x - 1, y) & RIGHT != 0 {
+                all |= LEFT;
+            }
+            if arms_at(x + 1, y) & LEFT != 0 {
+                all |= RIGHT;
+            }
+            if all != own {
+                joined.push((x, y, all));
+            }
+        }
+        for (x, y, all) in joined {
+            if let Some(cell) = buf.cell_mut((x, y)) {
+                cell.set_symbol(glyph(all, rounded));
+            }
         }
     }
 
@@ -564,7 +794,7 @@ impl<A: App> Manager<A> {
         // A tiled pane the tiling's whole width (alone, or in a column)
         // has nothing beside it to part from: no right line, its program
         // given the column.
-        let sides = if placed.floating {
+        let sides = if placed.floating || self.exploded {
             Borders::ALL
         } else {
             let mut sides = Borders::NONE;
@@ -901,6 +1131,7 @@ impl<A: App> Manager<A> {
     /// it) unless it has a name of its own to show.
     fn top_line(&self, placed: &Placed) -> bool {
         placed.floating
+            || self.exploded
             || self.tiling.is_none_or(|tiling| placed.area.y != tiling.y)
             || self.pane_frame_caption(placed.pane).is_some()
     }
@@ -1240,6 +1471,55 @@ fn card_edge(buf: &mut Buffer, area: Rect, label: &str, focused: bool, theme: &T
     crate::text::put(buf, area.x, area.y, &line, usize::from(area.width), edge);
     let room = usize::from(area.width.saturating_sub(4));
     crate::text::put(buf, area.x + 2, area.y, fit(label, room), room, edge);
+}
+
+/// A box-drawn line's arm upward, in [`arms`].
+const UP: u8 = 1;
+/// Its arm downward.
+const DOWN: u8 = 2;
+/// Its arm to the left.
+const LEFT: u8 = 4;
+/// Its arm to the right.
+const RIGHT: u8 = 8;
+
+/// The arms of a thin box-drawn `symbol` (square or rounded), none for
+/// anything else.
+fn arms(symbol: &str) -> u8 {
+    match symbol {
+        "─" => LEFT | RIGHT,
+        "│" => UP | DOWN,
+        "┌" | "╭" => DOWN | RIGHT,
+        "┐" | "╮" => DOWN | LEFT,
+        "└" | "╰" => UP | RIGHT,
+        "┘" | "╯" => UP | LEFT,
+        "├" => UP | DOWN | RIGHT,
+        "┤" => UP | DOWN | LEFT,
+        "┬" => DOWN | LEFT | RIGHT,
+        "┴" => UP | LEFT | RIGHT,
+        "┼" => UP | DOWN | LEFT | RIGHT,
+        _ => 0,
+    }
+}
+
+/// The thin box-drawn glyph with `arms`; its corners `rounded` or not.
+fn glyph(arms: u8, rounded: bool) -> &'static str {
+    match (arms, rounded) {
+        (a, _) if a == LEFT | RIGHT || a == LEFT || a == RIGHT => "─",
+        (a, true) if a == DOWN | RIGHT => "╭",
+        (a, true) if a == DOWN | LEFT => "╮",
+        (a, true) if a == UP | RIGHT => "╰",
+        (a, true) if a == UP | LEFT => "╯",
+        (a, false) if a == DOWN | RIGHT => "┌",
+        (a, false) if a == DOWN | LEFT => "┐",
+        (a, false) if a == UP | RIGHT => "└",
+        (a, false) if a == UP | LEFT => "┘",
+        (a, _) if a == UP | DOWN | RIGHT => "├",
+        (a, _) if a == UP | DOWN | LEFT => "┤",
+        (a, _) if a == DOWN | LEFT | RIGHT => "┬",
+        (a, _) if a == UP | LEFT | RIGHT => "┴",
+        (a, _) if a == UP | DOWN | LEFT | RIGHT => "┼",
+        _ => "│",
+    }
 }
 
 /// Whether `symbol` is a line of any kind: box drawing (double, rounded

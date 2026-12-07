@@ -44,6 +44,7 @@ pub mod memo;
 pub mod metrics;
 pub mod persist;
 mod render;
+pub use crate::render::EDGE_FLASH;
 pub mod state;
 pub mod text;
 pub mod theme;

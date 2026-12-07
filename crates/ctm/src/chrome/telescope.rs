@@ -344,7 +344,7 @@ fn draw_preview(preview: &[String], title: &str, area: Rect, theme: &Theme, buf:
 /// A pane as it drew itself (`shot`), in `inner`: its rows from the top,
 /// its blank rows at the end left off; the last of them where they are
 /// more than fit (a terminal's prompt is at its bottom), cut at the right.
-fn draw_shot(shot: &Buffer, inner: Rect, buf: &mut Buffer) {
+pub(crate) fn draw_shot(shot: &Buffer, inner: Rect, buf: &mut Buffer) {
     let area = shot.area;
     let blank = |y: u16| {
         (area.x..area.x + area.width).all(|x| {

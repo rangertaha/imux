@@ -18,7 +18,7 @@ fn a_mode_shows_in_the_border_s_line_its_title_and_the_bar() {
     // NORMAL's plain line: the focus shows by its colour alone.
     let normal = screen(&mut m, 60, 12);
     assert!(
-        normal.contains('▔') && !normal.contains("INPUT"),
+        normal.contains('─') && !normal.contains("INPUT"),
         "{normal}"
     );
     assert_eq!(m.chip(), "COMMAND");
@@ -29,13 +29,13 @@ fn a_mode_shows_in_the_border_s_line_its_title_and_the_bar() {
     assert!(!input.contains('═'), "INPUT's line thin: {input}");
     // Its number alone on its line, no mode word.
     assert!(
-        input.contains(" 1 ▔") && !input.contains("INPUT"),
+        input.contains(" 1 ─") && !input.contains("INPUT"),
         "its number, not its mode: {input}"
     );
     assert_eq!(m.chip(), "INPUT");
     // Escape is the pane's in INPUT: its own mode ends.
     press(&mut m, "Escape");
-    assert!(screen(&mut m, 60, 12).contains('▔'));
+    assert!(screen(&mut m, 60, 12).contains('─'));
     press(&mut m, "$mod+Escape");
     assert_eq!(m.chip(), "COMMAND");
 }

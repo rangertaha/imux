@@ -84,6 +84,63 @@ pub(crate) fn draw(rows: &[Row], on: Option<usize>, area: Rect, theme: &Theme, b
     }
 }
 
+/// Draws `rows` in `area` as two columns, as a command line's menu
+/// shows them: each label, then its note where the widest label ends,
+/// so the notes read down one edge; scrolled so `on` shows.
+pub(crate) fn draw_columns(
+    rows: &[Row],
+    on: Option<usize>,
+    area: Rect,
+    theme: &Theme,
+    buf: &mut Buffer,
+) {
+    let height = usize::from(area.height);
+    let top = on.map_or(0, |on| (on + 1).saturating_sub(height));
+    let inner = usize::from(area.width.saturating_sub(2));
+    let labels = rows.iter().map(|row| width(&row.label)).max().unwrap_or(0);
+    let label_width = labels.min(inner);
+    let note_room = inner.saturating_sub(label_width + 2);
+    for (line, (index, row)) in rows.iter().enumerate().skip(top).take(height).enumerate() {
+        let selected = on == Some(index);
+        let base = if selected {
+            Theme::chip(theme.focused)
+        } else {
+            theme.plain()
+        };
+        let y = area.y + cells(line);
+        buf.set_style(Rect::new(area.x, y, area.width, 1), base);
+        let label = fit(&row.label, label_width);
+        let marked = if selected {
+            base.add_modifier(Modifier::UNDERLINED)
+        } else {
+            Theme::coloured(theme.focused)
+        };
+        let spans: Vec<Span<'_>> = label
+            .chars()
+            .enumerate()
+            .map(|(at, c)| {
+                Span::styled(
+                    c.to_string(),
+                    if row.hits.contains(&at) { marked } else { base },
+                )
+            })
+            .collect();
+        crate::text::put_line(buf, area.x + 1, y, &Line::from(spans), cells(label_width));
+        if note_room > 0 {
+            let note_style = if selected { base } else { theme.dim() };
+            let note_x = area.x + 1 + cells(label_width + 2);
+            crate::text::put(
+                buf,
+                note_x,
+                y,
+                fit(&row.note, note_room),
+                note_room,
+                note_style,
+            );
+        }
+    }
+}
+
 /// Clears `area` and draws a bordered box titled `title` there; gives
 /// the inside.
 pub(crate) fn frame(title: &str, area: Rect, theme: &Theme, buf: &mut Buffer) -> Rect {

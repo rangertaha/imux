@@ -11,7 +11,7 @@
 
 use ratatui::style::{Color, Modifier, Style};
 
-use crate::config::{Config, Rgb, Role};
+use crate::config::{Config, Lines, Rgb, Role};
 
 /// The colours ctm draws with.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -58,10 +58,8 @@ pub struct Theme {
     pub series: [Color; 5],
     /// The glyphs drawn for states and marks: one of the two sets.
     pub glyphs: &'static Glyphs,
-    /// Whether single lines are drawn at the edge of their cells (`lines
-    /// edge`, the default), or through their
-    /// middles as box drawing is (`lines middle`): [`Theme::lines`].
-    pub low_lines: bool,
+    /// How single lines are drawn (`lines`): [`Theme::lines`].
+    pub line_style: Lines,
     /// Whether colours are off (`NO_COLOR`): every style keeps its
     /// weight, and selection is reversed rather than coloured.
     pub no_colour: bool,
@@ -229,7 +227,7 @@ impl Theme {
             Color::Rgb(0xb4, 0x8c, 0xff),
         ],
         glyphs: Glyphs::UNICODE,
-        low_lines: true,
+        line_style: Lines::Rounded,
         no_colour: false,
     };
     /// The `amber` palette.
@@ -267,7 +265,7 @@ impl Theme {
             Color::Rgb(0xe0, 0x6c, 0x75),
         ],
         glyphs: Glyphs::UNICODE,
-        low_lines: true,
+        line_style: Lines::Rounded,
         no_colour: false,
     };
     /// The `mono` palette.
@@ -305,7 +303,7 @@ impl Theme {
             Color::Rgb(0xdc, 0xdc, 0xdc),
         ],
         glyphs: Glyphs::UNICODE,
-        low_lines: true,
+        line_style: Lines::Rounded,
         no_colour: false,
     };
     /// The `light` palette.
@@ -343,7 +341,7 @@ impl Theme {
             Color::Rgb(0x1a, 0x5f, 0xb4),
         ],
         glyphs: Glyphs::UNICODE,
-        low_lines: true,
+        line_style: Lines::Rounded,
         no_colour: false,
     };
 
@@ -381,24 +379,30 @@ impl Theme {
             .unwrap_or_default()
             .with_colours(&config.colours)
             .with_clear(&config.clear)
-            .with_low_lines(config.low_lines)
+            .with_lines(config.lines)
     }
 
-    /// This theme with its single lines low (`lines edge`) or not.
+    /// This theme with its single lines drawn as `line_style` says.
     #[must_use]
-    pub const fn with_low_lines(self, low_lines: bool) -> Self {
-        Self { low_lines, ..self }
+    pub const fn with_lines(self, line_style: Lines) -> Self {
+        Self { line_style, ..self }
     }
 
-    /// The single lines a pane, a finder or a float is framed by. Low
-    /// (`lines edge`): eighth blocks at the edge of their cells, a top
-    /// line on its row's top, a bottom line on its row's bottom, a side
-    /// line on its column's inner side; the corners left blank. Else,
-    /// or with the plain glyphs, box drawing's.
+    /// The single lines a pane, a finder or a float is framed by.
+    /// Rounded (`lines rounded`, the default): box drawing's, its corners
+    /// rounded. Middle: box drawing's, square. Edge: eighth blocks at the
+    /// edge of their cells, a top line on its row's top, a bottom line on
+    /// its row's bottom, a side line on its column's inner side; the
+    /// corners left blank. With the plain glyphs, square box drawing's.
     #[must_use]
     pub fn lines(&self) -> ratatui::symbols::border::Set<'static> {
-        if !self.low_lines || std::ptr::eq(self.glyphs, Glyphs::ASCII) {
+        if std::ptr::eq(self.glyphs, Glyphs::ASCII) {
             return ratatui::symbols::border::PLAIN;
+        }
+        match self.line_style {
+            Lines::Rounded => return ratatui::symbols::border::ROUNDED,
+            Lines::Middle => return ratatui::symbols::border::PLAIN,
+            Lines::Edge => {}
         }
         // No corners: the lines stop short of them.
         ratatui::symbols::border::Set {

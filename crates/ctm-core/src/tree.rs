@@ -252,12 +252,12 @@ impl Layout {
         }
     }
 
-    /// Its name in full, as lists show it: `split horizontal`.
+    /// Its name in full, as lists show it: `hsplit`, as i3's `splith`.
     #[must_use]
     pub const fn long_name(self) -> &'static str {
         match self {
-            Self::SplitH => "split horizontal",
-            Self::SplitV => "split vertical",
+            Self::SplitH => "hsplit",
+            Self::SplitV => "vsplit",
             Self::TabbedH => "tabbed",
             Self::TabbedV => "tabbed left",
             Self::TabbedB => "tabbed bottom",

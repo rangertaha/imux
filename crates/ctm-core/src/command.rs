@@ -338,6 +338,14 @@ pub enum Command {
     Map,
     /// `settings`: opens the settings of the focused node.
     Settings,
+    /// `explode`, `implode`, `explode toggle` (none): the tree drawn
+    /// exploded, each container outlined with a gap inside it and each
+    /// pane boxed, or back as it was.
+    Explode(Option<bool>),
+    /// `set [NAME [VALUE]]`: a setting of the config set for this
+    /// session and kept in the config file (as vim's `:set`); `set NAME`
+    /// says its value, `set` alone offers them all.
+    Set(String),
     /// `help`: lists the keys.
     Help,
     /// `tour`: a short guided tour of the keys, a step at a time on the
@@ -657,11 +665,12 @@ pub const WORDS: &[&str] = &[
     "collapse",
     "define",
     "delete",
+    "describe",
     "errors",
     "exec",
     "exit",
     "expand",
-    "describe",
+    "explode",
     "explore",
     "files",
     "floating",
@@ -670,6 +679,7 @@ pub const WORDS: &[&str] = &[
     "h",
     "help",
     "host",
+    "implode",
     "kill",
     "label",
     "layout",
@@ -706,6 +716,7 @@ pub const WORDS: &[&str] = &[
     "restore",
     "scroll",
     "session",
+    "set",
     "settings",
     "sp",
     "split",
@@ -976,6 +987,10 @@ fn parse(src: &str, words: &[&str]) -> Option<Command> {
         ["map"] => Command::Map,
         ["explore" | "Explore" | "Ex" | "Explorer" | "Lexplore" | "Lex"] => Command::Explore,
         ["settings"] => Command::Settings,
+        ["explode"] => Command::Explode(Some(true)),
+        ["implode"] => Command::Explode(Some(false)),
+        ["explode", "toggle"] => Command::Explode(None),
+        ["set", setting @ ..] => Command::Set(as_written(setting)),
         ["stats"] => Command::Stats,
         ["metrics"] => Command::Metrics,
         ["lock"] => Command::Lock,
@@ -1164,6 +1179,11 @@ impl fmt::Display for Command {
             Self::Map => f.write_str("map"),
             Self::Explore => f.write_str("explore"),
             Self::Settings => f.write_str("settings"),
+            Self::Explode(Some(true)) => f.write_str("explode"),
+            Self::Explode(Some(false)) => f.write_str("implode"),
+            Self::Explode(None) => f.write_str("explode toggle"),
+            Self::Set(setting) if setting.is_empty() => f.write_str("set"),
+            Self::Set(setting) => write!(f, "set {setting}"),
             Self::Help => f.write_str("help"),
             Self::Tour(true) => f.write_str("tour"),
             Self::Tour(false) => f.write_str("tour stop"),
@@ -1267,7 +1287,7 @@ impl Command {
             Self::Leader => crate::model::PREFIX,
             Self::Workspace(_) | Self::RenameWorkspace(_) => "workspace",
             Self::Split(_) => "split",
-            Self::Layout(_) => "layout",
+            Self::Layout(_) | Self::Explode(_) => "layout",
             Self::Kill => "kill",
             Self::Resize(..) | Self::ResizeEven => "resize",
             Self::FloatingToggle => "float",
@@ -1285,6 +1305,7 @@ impl Command {
             | Self::Picker(_)
             | Self::Map
             | Self::Settings
+            | Self::Set(_)
             | Self::Help
             | Self::Tour(_)
             | Self::Stats
@@ -1570,6 +1591,12 @@ mod tests {
         "map",
         "explore",
         "settings",
+        "set",
+        "set hints on",
+        "set editor code --wait",
+        "explode",
+        "implode",
+        "explode toggle",
         "help",
         "tour",
         "tour stop",

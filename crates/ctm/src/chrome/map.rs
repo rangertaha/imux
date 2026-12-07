@@ -1,6 +1,7 @@
 //! The map: the trees of every workspace as one list, in a panel that
 //! slides up from the command line as the leader's does, the node on
-//! previewed above it.
+//! previewed above it over the workspace's area: the node and the panes
+//! under it laid out as `explode` draws them, each pane as it shows.
 //!
 //! A workspace after the other, each container with its layout, each
 //! pane, the floating ones last. Its keys are vim's: `j` `k` down and up
@@ -28,7 +29,7 @@ use ratatui::layout::Position;
 use ratatui::layout::Rect;
 use ratatui::text::{Line, Span};
 
-use super::telescope::{self, Listed, Order, Preview};
+use super::telescope::{self, Listed, Order};
 use super::{Flow, Overlay};
 use crate::app::App;
 use crate::command::Command;
@@ -60,7 +61,7 @@ pub struct MapRow {
     pub depth: usize,
     /// Its name.
     pub name: String,
-    /// What it is: `pane · table`, `split horizontal · 2`.
+    /// What it is: `pane · table`, `hsplit · 2`.
     pub what: String,
     /// Whether it is the pane that has the focus.
     pub focused: bool,
@@ -158,8 +159,6 @@ pub(crate) struct Map {
     note: Option<String>,
     /// Where its rows were drawn: what a click picks.
     listed: Option<Listed>,
-    /// The pane the row on is, by number: previewed as it draws.
-    pane_on: Option<u32>,
     /// Whether Enter kept where the browsing went: closed any other way
     /// (Esc, the way out, another overlay opened), the focus goes back.
     kept: bool,
@@ -167,6 +166,32 @@ pub(crate) struct Map {
 
 /// The tallest the panel rises: this share of the tiling, in tenths.
 const PANEL_TENTHS: u32 = 4;
+
+/// The panel over `tiling` for `count` rows: as tall as its rows and its
+/// rule, up to a share of the tiling, risen so far from the command line.
+fn panel_area<A: App>(manager: &Manager<A>, tiling: Rect, count: usize) -> Rect {
+    let most = u16::try_from(u32::from(tiling.height) * PANEL_TENTHS / 10)
+        .unwrap_or(tiling.height)
+        .max(3)
+        .min(tiling.height);
+    // Its rows, the divider above them and the status line below.
+    let full = crate::text::cells(count + 2)
+        .clamp(3, most.max(3))
+        .min(tiling.height);
+    #[allow(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "a share of a height that fits in u16"
+    )]
+    let high = ((f32::from(full) * manager.panel_rise().clamp(0.0, 1.0)).ceil() as u16)
+        .clamp(1, full.max(1));
+    Rect::new(
+        tiling.x,
+        tiling.y + tiling.height.saturating_sub(high),
+        tiling.width,
+        high.min(tiling.height),
+    )
+}
 
 impl Map {
     /// The map, opened where the focus is. The workspace showing stays
@@ -182,11 +207,9 @@ impl Map {
             origin,
             note: None,
             listed: None,
-            pane_on: None,
             kept: false,
         };
         map.on = Self::row_of_focus(manager, &rows(manager));
-        map.pane_on = map.pane_now(manager);
         map
     }
 
@@ -258,33 +281,6 @@ impl Map {
         }
     }
 
-    /// What `row`, a container or a workspace, is and holds: its
-    /// preview.
-    fn holds<A: App>(manager: &Manager<A>, row: &MapRow) -> (String, Vec<String>) {
-        let all = self::rows(manager);
-        let mut lines = vec![
-            format!("  {}", row.what),
-            format!("  workspace {}", row.workspace),
-            String::new(),
-        ];
-        if let Some(at) = all.iter().position(|listed| listed.node == row.node) {
-            lines.extend(
-                all[at + 1..]
-                    .iter()
-                    .take_while(|below| below.depth > row.depth)
-                    .map(|below| {
-                        format!(
-                            "  {}{} · {}",
-                            "  ".repeat(below.depth - row.depth - 1),
-                            below.name,
-                            below.what
-                        )
-                    }),
-            );
-        }
-        (row.name.clone(), lines)
-    }
-
     /// Runs `change` on the tree from the node on, and stays on what has
     /// the focus after it: where Escape puts it back from now on.
     fn change<A: App>(
@@ -332,14 +328,6 @@ impl Map {
             self.node_on(manager).map(as_focus).into_iter().collect()
         } else {
             marked
-        }
-    }
-
-    /// The pane the row on is, by number, as the rows are now.
-    fn pane_now<A: App>(&self, manager: &Manager<A>) -> Option<u32> {
-        match self.node_on(manager)? {
-            MapNode::Float(pane) => Some(pane.get()),
-            MapNode::Node(node) => manager.tree().pane_at(node).map(PaneId::get),
         }
     }
 
@@ -487,11 +475,14 @@ impl Map {
     /// is its rule): the row on kept in view, `>` before it, `+` before
     /// each marked.
     fn draw_rows(&mut self, rows: &[MapRow], area: Rect, theme: &Theme, buf: &mut Buffer) {
+        // Between the divider and the status line (none on a panel too
+        // short for it).
+        let foot = u16::from(area.height >= 3);
         let inner = Rect::new(
             area.x,
             area.y + 1,
             area.width,
-            area.height.saturating_sub(1),
+            area.height.saturating_sub(1 + foot),
         );
         if inner.is_empty() {
             self.listed = None;
@@ -539,6 +530,32 @@ impl Map {
 
 /// The `$mod` keys that send a node to a workspace, as bound:
 /// `Alt+Shift+1…0`.
+/// The hints of `hints` (a key, what it does, how much it is needed)
+/// that fit in `width` cells on a status line, in their order: a space
+/// first, each `key does` two spaces apart; the least needed left out
+/// until the rest fit.
+fn fit_hints<'a>(hints: &[(&'a str, &'a str, u8)], width: usize) -> Vec<(&'a str, &'a str)> {
+    let cost = |(key, does, _): &(&str, &str, u8)| {
+        crate::text::width(key) + 1 + crate::text::width(does) + 2
+    };
+    let mut kept: Vec<&(&str, &str, u8)> = hints.iter().collect();
+    // The last hint's two trailing spaces may run past the edge.
+    while kept.iter().map(|hint| cost(hint)).sum::<usize>() + 1 > width + 2 {
+        let Some(least) = kept
+            .iter()
+            .enumerate()
+            .min_by_key(|(_, hint)| hint.2)
+            .map(|(at, _)| at)
+        else {
+            break;
+        };
+        kept.remove(least);
+    }
+    kept.into_iter()
+        .map(|(key, does, _)| (*key, *does))
+        .collect()
+}
+
 fn send_keys<A: App>(manager: &Manager<A>) -> Option<String> {
     let key = |n: u16| manager.mod_key_of(&Command::MoveToWorkspace(n));
     let first = key(1)?;
@@ -566,13 +583,23 @@ impl<A: App> Overlay<A> for Map {
     }
 
     fn key(&mut self, chord: Chord, manager: &mut Manager<A>) -> Flow {
-        let flow = self.take_key(chord, manager);
-        self.pane_on = self.pane_now(manager);
-        flow
+        self.take_key(chord, manager)
     }
 
-    fn preview_pane(&mut self) -> Option<u32> {
-        self.pane_on
+    /// The node on, over the tiling above the panel: the workspace's
+    /// area given to it while the map is open.
+    fn preview_tree(&self, manager: &Manager<A>, screen: &Screen) -> Option<(MapNode, Rect)> {
+        let rows = rows(manager);
+        let node = rows.get(self.on.min(rows.len().saturating_sub(1)))?.node;
+        let panel = panel_area(manager, screen.tiling, rows.len());
+        let tiling = screen.tiling;
+        let area = Rect::new(
+            tiling.x,
+            tiling.y,
+            tiling.width,
+            panel.y.saturating_sub(tiling.y),
+        );
+        (!area.is_empty()).then_some((node, area))
     }
 
     /// A click on a row goes there, as Enter on it; one outside is Esc.
@@ -598,30 +625,7 @@ impl<A: App> Overlay<A> for Map {
         self.on = self.on.min(rows.len().saturating_sub(1));
         self.marked
             .retain(|node| rows.iter().any(|row| row.node == *node));
-        self.pane_on = self.pane_now(manager);
-        let tiling = screen.tiling;
-        // The panel: as tall as its rows and its rule, up to a share of
-        // the tiling, risen so far from the command line.
-        let most = u16::try_from(u32::from(tiling.height) * PANEL_TENTHS / 10)
-            .unwrap_or(tiling.height)
-            .max(3)
-            .min(tiling.height);
-        let full = crate::text::cells(rows.len() + 1)
-            .clamp(2, most.max(2))
-            .min(tiling.height);
-        #[allow(
-            clippy::cast_possible_truncation,
-            clippy::cast_sign_loss,
-            reason = "a share of a height that fits in u16"
-        )]
-        let high = ((f32::from(full) * manager.panel_rise().clamp(0.0, 1.0)).ceil() as u16)
-            .clamp(1, full.max(1));
-        let panel = Rect::new(
-            tiling.x,
-            tiling.y + tiling.height.saturating_sub(high),
-            tiling.width,
-            high.min(tiling.height),
-        );
+        let panel = panel_area(manager, screen.tiling, rows.len());
         if panel.is_empty() {
             return None;
         }
@@ -636,14 +640,12 @@ impl<A: App> Overlay<A> for Map {
             modifier: true,
             ..Chord::plain(Key::Char('h'))
         });
-        let send = send_keys(manager).map_or_else(String::new, |keys| format!(" · {keys} send"));
-        let keys = format!(
-            "Map{marks} · hjkl · HJKL mark · y yank · d delete · p P put · {mover} j k l move{send} · Enter stays · Esc back "
+        // The divider at the panel's top, as the leader's: the map, its
+        // marks, what the last change said.
+        let title = self.note.as_ref().map_or_else(
+            || format!("Map{marks} "),
+            |note| format!("Map{marks} · {note} "),
         );
-        let title = self
-            .note
-            .clone()
-            .map_or(keys, |note| format!("Map{marks} · {note} "));
         let label = format!("─ {title}");
         let rule = format!(
             "{label}{}",
@@ -659,28 +661,47 @@ impl<A: App> Overlay<A> for Map {
             )),
             panel.width,
         );
-        self.draw_rows(&rows, panel, theme, buf);
-        // The node on, previewed above the panel once it has risen.
-        let above = Rect::new(
-            tiling.x + tiling.width / 8,
-            tiling.y + 1,
-            tiling.width - tiling.width / 4,
-            panel.y.saturating_sub(tiling.y + 2),
-        );
-        if above.height >= 4 && above.width >= 20 {
-            let on = rows.get(self.on);
-            let preview = match (manager.shot.as_ref(), on) {
-                (Some(shot), Some(row)) if self.pane_on.is_some() => {
-                    Preview::Shot(row.name.clone(), shot)
-                }
-                (_, Some(row)) if self.pane_on.is_none() => {
-                    let (name, lines) = Self::holds(manager, row);
-                    Preview::Lines(name, lines)
-                }
-                _ => Preview::None,
-            };
-            telescope::draw_preview_in(&preview, above, theme, buf);
+        // The status line at its foot, its background the terminal's own:
+        // the keys, each in the accent, what
+        // it does after it; as many as fit, the least needed left out
+        // first.
+        if panel.height >= 3 {
+            let send = send_keys(manager);
+            let move_keys = format!("{mover}jkl");
+            let mut hints = vec![
+                ("hjkl", "go", 8),
+                ("HJKL", "mark", 3),
+                ("y", "yank", 4),
+                ("d", "cut", 2),
+                ("p P", "put", 5),
+                (move_keys.as_str(), "move", 6),
+            ];
+            if let Some(keys) = send.as_deref() {
+                hints.push((keys, "send", 0));
+            }
+            hints.extend([("Enter", "stay", 1), ("Esc", "back", 7)]);
+            let mut spans = vec![Span::styled(" ", theme.on_bar())];
+            for (key, does) in fit_hints(&hints, usize::from(panel.width)) {
+                spans.push(Span::styled(
+                    key.to_owned(),
+                    Theme::coloured(theme.focused).bg(theme.bar),
+                ));
+                spans.push(Span::styled(
+                    format!(" {does}  "),
+                    theme.dim().bg(theme.bar),
+                ));
+            }
+            // On the terminal's own background, as the bar is.
+            let foot = panel.y + panel.height - 1;
+            buf.set_style(
+                Rect::new(panel.x, foot, panel.width, 1),
+                theme.plain().bg(theme.bar),
+            );
+            crate::text::put_line(buf, panel.x, foot, &Line::from(spans), panel.width);
         }
+        self.draw_rows(&rows, panel, theme, buf);
+        // The node on is previewed over the workspace's area above the
+        // panel, drawn before it (`preview_tree`).
         None
     }
 

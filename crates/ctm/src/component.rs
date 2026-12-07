@@ -562,8 +562,8 @@ pub trait Component<A: App = NoApp> {
 
     /// Whether it has items the scope can be on, below the pane: fields,
     /// columns, tabs, parts. Its pane's scope starts on them; the focus keys
-    /// (`$mod+j k l ;`) go from item to item ([`Component::focus_item`]),
-    /// the move keys (`$mod+Shift+j k l Right`) move one ([`Component::move_item`]), `lock` locks one. False
+    /// (`$mod+h j k l`) go from item to item ([`Component::focus_item`]),
+    /// the move keys (`$mod+Shift+h j k l`) move one ([`Component::move_item`]), `lock` locks one. False
     /// by default.
     fn has_items(&self) -> bool {
         false
@@ -923,6 +923,12 @@ pub trait Components<A: App = NoApp> {
     /// the host ([`crate::Effect::Host`]). None by default.
     fn commands(&self) -> Vec<String> {
         Vec::new()
+    }
+
+    /// What the host's command `name` does, in a few words: the command
+    /// line's menu shows it beside the name. None by default.
+    fn command_about(&self, _name: &str) -> Option<String> {
+        None
     }
 
     /// Commands the host takes that are no person's to type (a script's

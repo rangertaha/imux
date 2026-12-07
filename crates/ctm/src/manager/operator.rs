@@ -144,6 +144,7 @@ impl<A: App> Manager<A> {
                 Some(Target::Pane(_)) => "pane".to_owned(),
                 Some(Target::Menu) => "menu".to_owned(),
                 Some(Target::Notices) => "notices".to_owned(),
+                Some(Target::Group(_)) => "group".to_owned(),
                 None => "chrome".to_owned(),
             }
         };

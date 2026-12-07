@@ -54,9 +54,9 @@ fn tabs_take_a_line_and_a_stack_a_line_a_pane() {
     let mut m = manager();
     press(
         &mut m,
-        "$mod+Return $mod+Return $mod+v $mod+Return $mod+Return $mod+w $mod+j",
+        "$mod+Return $mod+Return $mod+v $mod+Return $mod+Return $mod+w $mod+h",
     );
-    press(&mut m, "$mod+h $mod+Return $mod+Return Shift+s");
+    press(&mut m, "$mod+b $mod+Return $mod+Return Shift+s");
     snapshot("tabs_and_stack", &mut m);
 }
 
@@ -66,11 +66,11 @@ fn a_carousel_shows_one_pane_between_its_neighbours_titles() {
     // Four panes, a carousel of them, the second open.
     press(&mut m, "$mod+Return $mod+Return $mod+Return $mod+Return");
     assert!(m.command("layout carousel").is_ok());
-    press(&mut m, "$mod+j $mod+j");
+    press(&mut m, "$mod+h $mod+h");
     snapshot("carousel", &mut m);
     // It turns: right twice, the fourth open; its left column holds the
     // three before it, its right none.
-    press(&mut m, "$mod+semicolon $mod+semicolon");
+    press(&mut m, "$mod+l $mod+l");
     snapshot("carousel_turned", &mut m);
 }
 
@@ -94,7 +94,7 @@ fn stats_floats_over_the_tiling() {
     let mut m = manager();
     press(
         &mut m,
-        "$mod+Return $mod+Return $mod+j $mod+semicolon $mod+j i 1 2 $mod+Escape Space s s",
+        "$mod+Return $mod+Return $mod+h $mod+l $mod+h i 1 2 $mod+Escape Space s s",
     );
     snapshot("stats", &mut m);
 }
@@ -104,7 +104,7 @@ fn the_map_lists_every_workspace_over_the_tiling() {
     let mut m = manager_with("workspace 2 mail\n");
     press(
         &mut m,
-        "$mod+Return $mod+Return $mod+v $mod+Return $mod+2 $mod+Return $mod+g",
+        "$mod+Return $mod+Return $mod+v $mod+Return $mod+2 $mod+g",
     );
     snapshot("map", &mut m);
 }
@@ -165,7 +165,7 @@ fn colours_tell_the_focused_pane_and_the_edge_the_next_pane_opens_at() {
     // h[1* 2]: pane 1's right line is the only line (none at the screen's
     // edges), in the accent, the edge the next pane opens at below its
     // first row.
-    press(&mut m, "$mod+Return $mod+Return $mod+j");
+    press(&mut m, "$mod+Return $mod+Return $mod+h");
     assert_eq!(
         colour_at(&mut m, 39, 1),
         Some(theme.focused),
@@ -194,7 +194,7 @@ fn the_panes_of_a_focused_container_are_outlined_as_one() {
         "pane 1, outside it"
     );
     // Pane 2 at the top right has no line; pane 3's top line is in it.
-    let Some(y) = (2..24u16).find(|y| symbol_at(&mut m, 60, *y) == "▔") else {
+    let Some(y) = (2..24u16).find(|y| symbol_at(&mut m, 60, *y) == "─") else {
         panic!("pane 3's top line: {}", screen(&mut m, 80, 24));
     };
     assert_eq!(
@@ -209,7 +209,7 @@ fn the_config_s_colours_are_the_ones_drawn() {
     let mut m = manager_with("client.focused #ff0000\nclient.unfocused #00ff00\n");
     m.set_borders(ctm::Outline::All);
     // h[1 2* 3]: pane 1's right line unfocused, pane 2's focused.
-    press(&mut m, "$mod+Return $mod+Return $mod+Return $mod+j");
+    press(&mut m, "$mod+Return $mod+Return $mod+Return $mod+h");
     // Their first rows: below them the focused one's is the indicator.
     assert_eq!(colour_at(&mut m, 26, 1), Some(Color::Rgb(0, 0xff, 0)));
     assert_eq!(colour_at(&mut m, 52, 1), Some(Color::Rgb(0xff, 0, 0)));
@@ -230,11 +230,11 @@ fn by_default_the_focused_pane_alone_is_outlined_in_the_accent() {
     // outline; pane 1's right line is faint. Its colour shows the focus,
     // the lines' weight kept, on the terminal's own background.
     // At the screen's top no top lines; at its right edge none.
-    assert_eq!(symbol_at(&mut m, 52, 1), "▏", "{}", screen(&mut m, 80, 24));
+    assert_eq!(symbol_at(&mut m, 52, 1), "│", "{}", screen(&mut m, 80, 24));
     assert_eq!(colour_at(&mut m, 52, 5), Some(theme.focused));
-    assert_eq!(symbol_at(&mut m, 52, 5), "▏");
+    assert_eq!(symbol_at(&mut m, 52, 5), "│");
     assert_eq!(symbol_at(&mut m, 79, 5), " ", "no line at the edge");
-    assert_eq!(symbol_at(&mut m, 26, 5), "▏", "pane 1's: faint");
+    assert_eq!(symbol_at(&mut m, 26, 5), "│", "pane 1's: faint");
     assert_eq!(colour_at(&mut m, 26, 5), Some(theme.unfocused));
     assert_eq!(background_at(&mut m, 52, 5), Some(Color::Reset));
     // The titles stay: pane 1's name on its line.
@@ -242,12 +242,23 @@ fn by_default_the_focused_pane_alone_is_outlined_in_the_accent() {
 }
 
 #[test]
-fn lines_sit_on_their_cells_edge_or_through_their_middle() {
-    // lines edge, the default: the top line on its row's top, the
-    // right line on its column's inner side.
+fn lines_are_rounded_or_square_or_sit_on_their_cells_edge() {
     // h[1 v[2 3]]: pane 3's top line, pane 1's right line.
     let keys = "$mod+Return $mod+Return $mod+v $mod+Return";
+    // lines rounded, the default: box drawing, pane 3's top line joined
+    // to pane 1's right line where they meet.
     let mut m = manager();
+    press(&mut m, keys);
+    let shown = screen(&mut m, 80, 24);
+    assert!(shown.contains("├───") && !shown.contains('▔'), "{shown}");
+    assert_eq!(symbol_at(&mut m, 39, 5), "│");
+    // A floating pane's corners rounded.
+    press(&mut m, "$mod+Shift+space");
+    let shown = screen(&mut m, 80, 24);
+    assert!(shown.contains('╭') && shown.contains('╯'), "{shown}");
+    // lines edge: the top line on its row's top, the right line on its
+    // column's inner side.
+    let mut m = manager_with("lines edge\n");
     press(&mut m, keys);
     let shown = screen(&mut m, 80, 24);
     assert!(shown.contains("▔▔▔") && !shown.contains('─'), "{shown}");
@@ -288,11 +299,11 @@ fn a_mode_s_line_is_thin_in_the_mode_s_colour() {
     // v[1 2*] in INPUT: pane 2's top line thin, in INPUT's colour.
     press(&mut m, "$mod+Return $mod+v $mod+Return i");
     let shown = screen(&mut m, 80, 24);
-    let Some(row) = shown.lines().skip(2).position(|line| line.starts_with('▔')) else {
+    let Some(row) = shown.lines().skip(2).position(|line| line.starts_with('─')) else {
         panic!("pane 2's top line: {shown}");
     };
     let y = u16::try_from(row + 2).unwrap_or(0);
-    assert_eq!(symbol_at(&mut m, 40, y), "▔", "{shown}");
+    assert_eq!(symbol_at(&mut m, 40, y), "─", "{shown}");
     assert_eq!(colour_at(&mut m, 40, y), Some(theme.indicator));
 }
 
@@ -546,7 +557,7 @@ fn each_container_round_the_focus_is_outlined_a_shade_fainter() {
     // round that, each fainter.
     press(
         &mut m,
-        "$mod+Return $mod+Return $mod+v $mod+Return $mod+h $mod+Return",
+        "$mod+Return $mod+Return $mod+v $mod+Return $mod+b $mod+Return",
     );
     assert_ne!(
         colour_at(&mut m, 60, 1),
@@ -597,7 +608,7 @@ fn a_layout_takes_the_container_in_scope_only() {
             .lines()
             .skip(1)
             .take(22)
-            .map(|line| line.chars().take(40).collect())
+            .map(|line| line.chars().take(39).collect())
             .collect()
     };
     assert_eq!(left(&before), left(&after), "pane 1's half: {after}");
@@ -719,4 +730,49 @@ fn every_overlay_s_chip_is_in_the_indicator_whatever_its_word() {
         };
         assert_eq!(buffer[(x, y)].style().bg, Some(theme.indicator), "{word}");
     }
+}
+
+#[test]
+fn a_focus_key_with_no_pane_that_way_lights_that_edge_while_held() {
+    let column = |shown: &str, x: usize| -> String {
+        shown
+            .lines()
+            .skip(2)
+            .take(5)
+            .filter_map(|row| row.chars().nth(x))
+            .collect()
+    };
+    let mut m = crate::support::manager();
+    crate::support::press(&mut m, "Return Return");
+    let calm = crate::support::screen(&mut m, 80, 24);
+    assert!(!calm.contains('\u{2595}'), "{calm}");
+    // Right from the right pane: no pane that way, the focus stays
+    // (`focus_wrapping no`), and the right edge is lit.
+    let right = m.tree().focused();
+    crate::support::press(&mut m, "l");
+    assert_eq!(m.tree().focused(), right, "no wrapping by default");
+    let lit = crate::support::screen(&mut m, 80, 24);
+    assert_eq!(column(&lit, 79), "\u{2595}".repeat(5), "{lit}");
+    assert!(m.animating(), "drawn again until it goes");
+    // Left: a pane that way, nothing lit.
+    crate::support::press(&mut m, "h");
+    let moved = crate::support::screen(&mut m, 80, 24);
+    assert!(!moved.contains('\u{2595}'), "{moved}");
+    // Left from the left pane: its left edge; let go, it goes.
+    crate::support::press(&mut m, "h");
+    let left = crate::support::screen(&mut m, 80, 24);
+    assert_eq!(column(&left, 0), "\u{258f}".repeat(5), "{left}");
+    std::thread::sleep(ctm::EDGE_FLASH + std::time::Duration::from_millis(50));
+    let gone = crate::support::screen(&mut m, 80, 24);
+    assert!(!column(&gone, 0).contains('\u{258f}'), "{gone}");
+    assert!(!m.animating());
+    // With `focus_wrapping yes`, i3's: round to the far side, the edge
+    // crossed lit all the same.
+    let mut m = crate::support::manager_with("focus_wrapping yes\n");
+    crate::support::press(&mut m, "Return Return");
+    let right = m.tree().focused();
+    crate::support::press(&mut m, "l");
+    assert_ne!(m.tree().focused(), right, "wrapped");
+    let lit = crate::support::screen(&mut m, 80, 24);
+    assert_eq!(column(&lit, 79), "\u{2595}".repeat(5), "{lit}");
 }

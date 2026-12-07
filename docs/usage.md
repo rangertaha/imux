@@ -17,6 +17,7 @@ $ imux attach -t work           # back to one (alias: a)
 $ imux attach -r -t work        # watch it: q or Escape detaches
 $ imux rename -t work dev       # rename one
 $ imux kill -t work             # end one (no -t: this one), its layout kept; returns once it has ended
+$ imux forget work play         # delete saved sessions' layouts (a running one is refused)
 ```
 
 A shell script drives a session as tmux's commands do (`-t` names it:
@@ -75,7 +76,8 @@ A session's layout is saved as it changes, in `$XDG_STATE_HOME/imux/`
 (each terminal's program and directory). A session that was *stopped*
 (a signal, the machine going down, a crash), *killed* (`imux kill`,
 `:kill-session`) or *quit* (`exit`, Space s q) keeps it: `imux ls` lists
-it, and `imux new -s NAME` brings its panes back (`--fresh` forgets it).
+it, and `imux new -s NAME` brings its panes back (`--fresh` forgets it;
+`imux forget NAME` deletes it without starting one).
 A session whose last pane closed forgets it: there is nothing to bring
 back.
 
@@ -107,9 +109,9 @@ MODES
 └── RESIZE              r
 ```
 
-A pane starts in **COMMAND**, which holds every i3 key without `$mod`:
-`j k l ;` move the focus (i3's `$mod+j` is `j`), `Shift` with them moves
-the pane, digits are workspaces, `Return` opens a pane. A terminal's
+A pane starts in **COMMAND**, which holds every i3 key without `$mod`,
+with vim's `h j k l` where i3 has `j k l ;`: `h j k l` move the focus
+(`$mod+h` is `h`), `Shift` with them moves the pane, digits are workspaces, `Return` opens a pane. A terminal's
 program sees no key in COMMAND. **INPUT** (`i`) hands it every key but
 the `$mod` layer's, Escape included; `$mod+Esc` comes back (`$mod+i` too, for a
 terminal that sends `$mod+Esc` as two Escapes), and so does moving the
@@ -119,9 +121,9 @@ scrollback. **RESIZE** (`r`) grows and shrinks the focused node (a step
 that would leave panes shorter of their least size than they are is
 refused: "no room"); Escape,
 Return or `r` again leave it, `i` to INPUT, as VISUAL is left. The
-`$mod` layer is i3's keys (`$mod+j`, `$mod+1`, `$mod+Shift+q`), the
-same from any mode, as in i3; in INPUT any other `$mod` key is the
-program's (a shell's `Alt+b`). imux's own keys are the **leader**'s:
+`$mod` layer is i3's keys (`$mod+h`, `$mod+1`, `$mod+Shift+q`; `$mod+b`
+splits beside, as i3's `$mod+h`), the same from any mode, as in i3; in
+INPUT any other `$mod` key is the program's (a shell's `Alt+f`). imux's own keys are the **leader**'s:
 `Space` in COMMAND, `$mod+o` from every mode, the same tree, one key
 and back where you were, INPUT too. Three layers, then: `$mod`'s,
 COMMAND's, the leader's. A mode of the config's own shows its keys
@@ -134,14 +136,14 @@ elsewhere: [docs/keys.md](keys.md).
 |------------------------|---------------------------------------------|
 | `i`, `v`, `r`           | INPUT, VISUAL, RESIZE                       |
 | `Return`                | a new pane beside the focused one           |
-| `j k l ;`, arrows       | focus left/down/up/right                    |
-| `J K L`, Shift+arrows   | move the pane (right is Shift+Right: a terminal sends Shift+`;` as `:`); a floating one a step across the screen (or drag it by its top border) |
+| `h j k l`, arrows       | focus left/down/up/right                    |
+| `H J K L`, Shift+arrows | move the pane; a floating one a step across the screen (or drag it by its top border) |
 | `1`…`0`                 | workspace 1…10 (the one showing: back to the one before, i3's `workspace back_and_forth`); with Shift, send the pane there (a floating one floats there; a locked one stays) |
 | `a`, `A`                | focus parent, child                         |
-| `h` / `s`               | the next pane opens to the right / below    |
+| `b` / `s`               | the next pane opens to the right / below    |
 | `f`                     | fullscreen (zoom, no border) and back       |
 | `w`, `S`, `e`           | tabbed; stacked; toggle split (`layout tabbed top\|left\|bottom\|right` puts tabs on any side) |
-| `Space l z`             | a carousel: one pane open and live in the middle, the two before and after it as cards behind it, smaller and fainter the farther; `j`/`;` (or a click on a card) turn it |
+| `Space l z`             | a carousel: one pane open and live in the middle, the two before and after it as cards behind it, smaller and fainter the farther; `h`/`l` (or a click on a card) turn it |
 | `Space t e`, `:Ex`      | the explorer: the files under the pane's directory as a tree (as snacks.nvim's); `j`/`k`, `l` opens, `h` closes, `-` goes up, `/` filters; Enter on a file offers its name, its path (from here, from home), its URI, typed into the terminal |
 | `Shift+Space`           | floating                                    |
 | `Q`                     | close the pane                              |
@@ -152,8 +154,14 @@ elsewhere: [docs/keys.md](keys.md).
 | `/`                     | find a pane, as Telescope finds files       |
 | `Space`, `:`, `?`       | the leader; the command line; help          |
 
+A focus key (`h j k l`, the arrows, with `$mod` or without) with no
+pane that way lights that edge of the pane in the accent while the key
+is held (a moment past its last repeat), and the focus stays: imux's
+default is `focus_wrapping no`; `focus_wrapping yes` in the config
+goes round to the far side, as i3's default does.
+
 A pane shown fullscreen is the one with the focus: what the focus is
-on is what is seen. Focus keys (`j k l ;`, `Space n ]`) are refused while
+on is what is seen. Focus keys (`h j k l`, `Space n ]`) are refused while
 it is; going to another pane on purpose (the finder, a click, a notice)
 ends fullscreen and shows that pane. A pane you open (`Return`, the
 launcher, the command line) ends it too and takes the focus; one an
@@ -164,9 +172,9 @@ closing it gives the focus back.
 | the `$mod` layer, any mode | does                                     |
 |------------------------|---------------------------------------------|
 | `$mod+Return`, `$mod+Shift+q` | a new pane; close                    |
-| `$mod+j k l ;`, arrows | focus; with Shift (`$mod+:` for right), move |
+| `$mod+h j k l`, arrows | focus; with Shift, move                     |
 | `$mod+1`…`0`, with Shift | workspace; send the node there            |
-| `$mod+h`, `$mod+v`      | the next pane opens beside, below (no pane opened) |
+| `$mod+b`, `$mod+v`      | the next pane opens beside, below (no pane opened) |
 | `$mod+f`, `$mod+s`, `$mod+w`, `$mod+e` | fullscreen; stacked, tabbed, toggle split |
 | `$mod+Shift+Space`, `$mod+Space` | floating; focus between floating and tiled |
 | `$mod+a`, `$mod+d`, `$mod+r` | focus parent; the launcher; RESIZE    |
@@ -183,7 +191,7 @@ closing it gives the focus back.
 | `Space`, `p`, `:`, `?`  | the launcher; the commands; the command line; help |
 | `g`, `v`; `y`, `/`      | the map; the next key to the program as typed; the scrollback, searching up |
 | `f` find               | `f` launch, `o` open, `c` commands, `i` what was typed, `n` the notes, `p` find (panes, every pane's output, shell history), `a` the panes and their status, `b` a paste buffer |
-| `l` layout             | `v`, `b` split below, beside; `e` toggle split; `s` stacked, `w` tabbed, `t` tabs at the left; `c` stacked cards (one open, the rest's titles above and below), `z` the carousel; `f`, `u` collapse, expand |
+| `l` layout             | `v`, `b` split below, beside; `e` toggle split; `s` stacked, `w` tabbed, `t` tabs at the left; `c` stacked cards (one open, the rest's titles above and below), `z` the carousel; `f`, `u` collapse, expand; `x` explode, implode |
 | `n` navigate           | `h`, `l` the pane next less, more used on this workspace (frecency); `j`, `k` down, up the session's ranking, switching workspace; `o`, `O` focus back, forward; `p`, `P` focus predicted, workspace predicted; `w`, `b` the next workspace, the one before; `]`, `[` the next pane, the one before |
 | `e` errors             | `n`, `p` the next pane with errors, the one before, on any workspace; `c` clear the focused pane's (and matches); `m`, `M` the next, previous pane with unseen matches of the watch |
 | `s` session            | `s` stats; `m` the menu; `w` the workspaces; `,` the focused node's settings; `S` the sessions (switch, or type a new name and Alt+Enter); `d` detach; `q` end the session |
@@ -221,8 +229,12 @@ config is said when it is read.
 | `$mod+h j k l`          | move the node on, as on screen              |
 | `Return`; `Esc`, `q`    | stay there; marks off, then back            |
 
-The map slides up from the command line, the node on previewed above
-it; it has no search. Nodes are copied, deleted and put there, and only
+The map slides up from the command line, a divider on its top with
+its marks, a status line of its keys below (as many as fit: on a narrow
+screen the least needed are left out, the send keys first). Above it, in place of the
+workspace, the node on is drawn: each pane under it boxed and named, its
+screen inside, the focused one in the accent. Containers are named by
+their layout (`hsplit · 2`, `vsplit · 3`, `tabbed · 2`). It has no search. Nodes are copied, deleted and put there, and only
 there. A yank keeps how to make each pane again: every put opens new
 panes in the same shape, with the same programs in the same folders. A
 delete takes the panes themselves: the first put moves them (`d`, then
@@ -230,6 +242,17 @@ delete takes the panes themselves: the first put moves them (`d`, then
 next. Deleted panes never put run on, hidden, as `Space t -` hides them.
 
 ## Layouts
+
+**Exploded.** `:explode` (`Space l x`, again or `:implode` to put it
+back) draws the tree's structure: every container under the workspace
+outlined, its name on its top line (`vsplit (2)`), its children
+a cell's gap inside it, and every pane boxed on all four sides, so each
+group and what it holds stand apart. The selected group (`a` up to it,
+`A` back down, as ever) is outlined in the mode's colour and bold, the
+one holding the focus in the accent, the rest faint; a click on a
+group's outline (or the gap inside it) selects it, a click in a pane
+that pane. It is a way of drawing, not a layout: every command does what
+it does, the panes only smaller while it lasts.
 
 The lines show where the focus is: the focused pane's outline in the
 accent, a focused container's (`a` in COMMAND climbs to it) round its
@@ -241,7 +264,7 @@ outlines meet they are one line, the inner one's colour.
 A container is split (horizontal or vertical), tabbed, stacked, or a
 **carousel**: the open pane in front, the two before and after it as
 cards behind it, smaller the farther; a click on a card turns it
-(`` ` `` in COMMAND).
+(`Space l z`).
 
 ![The carousel layout](img/carousel.svg)
 
@@ -271,7 +294,10 @@ The tree behaves as i3's does, rule for rule:
   in a container first, whichever way.
 * **Workspaces**: `workspace N` on N stays (`workspace back_and_forth`
   goes back); an empty workspace goes when left, named or not, and is
-  made again, with its name, when gone to. `move container to
+  made again, with its name, when gone to. Unlike i3, a workspace made by
+  going to it (`$mod+3`, `workspace 3`, `workspace new`) starts with a
+  terminal, focused: never an empty screen; one made by sending a pane
+  there holds that pane alone. `move container to
   workspace N` puts the node after the pane focused there; with the
   workspace focused it sends all of it, floating panes too.
 * **Resize** gives a node ten points of its container from its
@@ -710,11 +736,16 @@ statusline mode | percent # the default; all of them:
                           # mode git path status | keys program host position percent
 statusbars focused        # all, focused (the others' rows blank) or off
 node_numbers off          # on: a node's place on its title, tab and corner
-lines edge                # panes', finders' and floats' lines on their cells'
-                          # edge: a top line on its row's top, a bottom line
-                          # on its bottom, a side line on its inner side;
-                          # middle: through the cells, as box drawing
+lines rounded             # panes', finders' and floats' lines: rounded (the
+                          # default), box drawing with rounded corners; middle,
+                          # box drawing with square ones; edge, on their cells'
+                          # edge (a top line on its row's top, a bottom line on
+                          # its bottom, a side line on its inner side, no corners)
 ```
+
+With `rounded` or `middle`, where the tiled panes' lines meet they are
+joined (`├`, `┤`, `┬`, `┴`, `┼`); a program's own box drawing beside them
+is left as it drew it.
 
 A segment the config names that is none of these is a plugin's
 (`imux::segment`, [scripting](scripting.md)).
@@ -762,7 +793,10 @@ every pane, as vim's `/`). On the command line they do on an empty line
 (and go on through the history once stepped to); with something typed
 they step its completions, as Tab and Shift+Tab do. Its menu is as
 narrow as Neovim's, from where the typing starts, what begins with what
-is typed first. Up and Down move a finder's
+is typed first: two columns, each name as typed (`term`, `chat`,
+`search [regex]`) and what it does in a few words beside it (a command
+of ctm's, its key; a setting, its value and choices; `noh` `= nohl`),
+as wide as they need, nothing cut. Up and Down move a finder's
 list, as `Ctrl+n`/`Ctrl+p` and
 `Ctrl+j`/`Ctrl+k` do, PageUp and PageDown a page. In the explorer's
 list, as in settings, `j`/`k`, `gg`/`G`, `Ctrl+d`/`Ctrl+u` (half a page)
@@ -893,12 +927,24 @@ opens a window. An extension binds keys in a mode of its own with
 
 A config in i3's grammar is read from `$XDG_CONFIG_HOME/imux/config`
 (`set $mod Ctrl+a` for a tmux-style prefix; `set $scrollback 5000` for
-more than the 2000 lines a terminal keeps by default). imux does not write
-one: without it, the defaults apply. A session reads it again when it
+more than the 2000 lines a terminal keeps by default). Without it, the
+defaults apply; imux writes to it only when you `:set` a setting (below).
+A session reads it again when it
 changes, or on `:reload`: everything in it applies at once, but
 `$scrollback`, which terminals opened from then on keep, and workspace
 names: a workspace renamed while the session runs keeps its name until
 its own `workspace N NAME` line changes.
+
+`:set NAME VALUE` changes a setting at once and keeps it in that file:
+its own line there (unindented) changed in place, or one added at the
+end. `:set NAME` says its value now and what it takes; `:set` alone
+opens the command line on `set `, whose completions list every setting
+with its value now (`set hints   off · on|off`), and once a name is
+typed, each value it takes (`now` beside the one it has). The settings:
+`theme`, `statusbars`, `lines`, `focus_wrapping`, `numbers`,
+`node_numbers`, `hints`, `operator`, `speculate`, `desktop-notices`,
+`input-history`, `timeoutlen` and `editor`. A value the config would
+refuse is refused, and nothing is written.
 
 A `#` starts a comment at a line's start, or standing alone as a word
 after one (`statusbars focused  # all, focused or off`), outside quotes:

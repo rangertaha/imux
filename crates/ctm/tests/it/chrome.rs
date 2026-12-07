@@ -211,7 +211,7 @@ fn settings_change_the_focused_container_s_layout_label_and_size() {
     );
     let shown = screen(&mut m, 120, 24);
     assert!(
-        shown.contains("Settings · [Node]  Colours · container split vertical (2)"),
+        shown.contains("Settings · [Node]  Colours · container vsplit (2)"),
         "{shown}"
     );
     press(&mut m, "Return");
@@ -283,9 +283,8 @@ fn help_lists_the_keys_of_the_config_the_leader_and_the_component() {
     let Some(left) = shown
         .lines()
         .nth(top)
-        // Its corner blank, the cell before its line's first.
-        .and_then(|line| line.chars().position(|c| c == '▔' || c == '┌'))
-        .map(|first| first.saturating_sub(1))
+        // Its rounded corner, its first cell.
+        .and_then(|line| line.chars().position(|c| c == '╭'))
     else {
         panic!("{shown}");
     };
@@ -318,10 +317,7 @@ fn help_lists_the_keys_of_the_config_the_leader_and_the_component() {
 /// focus.
 fn two_workspaces() -> ctm::Manager {
     let mut m = manager();
-    press(
-        &mut m,
-        "$mod+Return $mod+Return $mod+v $mod+Return $mod+2 $mod+Return",
-    );
+    press(&mut m, "$mod+Return $mod+Return $mod+v $mod+Return $mod+2");
     m
 }
 
@@ -342,16 +338,37 @@ fn the_map_lists_every_workspace_s_tree() {
         ]
     );
     let whats: Vec<String> = m.map().into_iter().map(|row| row.what).collect();
-    assert_eq!(whats[0], "split horizontal · 2");
+    assert_eq!(whats[0], "hsplit · 2");
     assert_eq!(whats[6], "pane · table · floating");
     press(&mut m, "$mod+g");
     // Wide enough for the notes beside the preview.
     let shown = screen(&mut m, 160, 30);
     assert!(
-        shown.contains("Map · hjkl") && shown.contains("└ Table 3"),
+        shown.contains("─ Map ─") && shown.contains("hjkl go") && shown.contains("└ Table 3"),
         "{shown}"
     );
     assert!(shown.contains("◂ focused"));
+    // Wide, every key on its status line; at 80 columns the least needed
+    // left out, the rest whole.
+    assert!(
+        shown.contains("send") && shown.contains("Esc back"),
+        "{shown}"
+    );
+    let narrow = screen(&mut m, 80, 30);
+    let Some(foot) = narrow.lines().find(|line| line.contains("hjkl go")) else {
+        panic!("{narrow}");
+    };
+    assert!(
+        foot.contains("HJKL mark") && foot.contains("Esc back") && !foot.contains("send"),
+        "{narrow}"
+    );
+    // On the terminal's own background, as the bar is.
+    let terminal = crate::support::terminal(&mut m, 80, 30);
+    let buffer = terminal.backend().buffer();
+    assert!(
+        (0..80).all(|x| buffer[(x, 29)].bg == ratatui::style::Color::Reset),
+        "{narrow}"
+    );
 }
 
 #[test]
@@ -493,7 +510,7 @@ fn the_map_deletes_and_puts_nodes_and_visual_mode_does_not() {
 fn the_selected_node_moves_from_the_map_by_the_same_keys_and_rules() {
     let mut m = two_workspaces();
     press(&mut m, "$mod+g k k");
-    press(&mut m, "$mod+Shift+j");
+    press(&mut m, "$mod+Shift+h");
     assert_eq!(
         now(m.tree()),
         "h[1 3* v[2]]",
@@ -527,7 +544,8 @@ fn the_selected_node_moves_from_the_map_by_the_same_keys_and_rules() {
 #[test]
 fn an_empty_workspace_the_map_opened_on_stays_listed_until_the_map_closes() {
     let mut m = two_workspaces();
-    press(&mut m, "$mod+3 $mod+g");
+    // Workspace 3 made with a pane of its own, closed: empty, showing.
+    press(&mut m, "$mod+3 $mod+Shift+q $mod+g");
     assert!(map_names(&m).contains(&"workspace 3".to_owned()));
     press(&mut m, "Up");
     assert_eq!(m.tree().current(), 2);
@@ -551,7 +569,7 @@ fn stats_opens_the_model_in_a_floating_pane_or_goes_to_the_one_open() {
     let mut m = manager();
     press(
         &mut m,
-        "$mod+Return $mod+Return $mod+j $mod+semicolon $mod+j Space s s",
+        "$mod+Return $mod+Return $mod+h $mod+l $mod+h Space s s",
     );
     assert_eq!(now(m.tree()), "h[1 2] ~3*");
     assert_eq!(m.pane_component(focused(&m)), Some(STATS));
@@ -568,7 +586,7 @@ fn stats_opens_the_model_in_a_floating_pane_or_goes_to_the_one_open() {
         "{shown}"
     );
     assert!(
-        shown.contains("Alt+j"),
+        shown.contains("Alt+h"),
         "keys are named with the real modifier: {shown}"
     );
     assert!(m.command("focus mode_toggle").is_ok(), "back to the tiling");
@@ -777,7 +795,13 @@ fn the_map_previews_a_container_and_names_its_send_keys_as_bound() {
     press(&mut m, "g g");
     let shown = screen(&mut m, 120, 30);
     assert!(shown.contains("workspace 1"), "{shown}");
-    assert!(shown.contains("Table 1 ·"), "its panes listed: {shown}");
+    // Its panes laid out over the workspace's area, each boxed and
+    // named, above the panel.
+    let above: String = shown.lines().take(8).collect::<Vec<_>>().join("\n");
+    assert!(
+        above.contains(" Table 1 ") && above.contains(" Table 2 "),
+        "{shown}"
+    );
     assert!(shown.contains("Ctrl+a Shift+1…0 send"), "{shown}");
 }
 

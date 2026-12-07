@@ -88,7 +88,7 @@ impl<A: App> Manager<A> {
         format!("locked: {}", self.unlocks())
     }
 
-    /// How a lock comes off: `$mod+Shift+l unlocks it`, or `:lock`'s.
+    /// How a lock comes off: `Space t l unlocks it`, or `:lock`'s.
     pub(super) fn unlocks(&self) -> String {
         format!("{} unlocks it", self.key_or_command(&Command::Lock))
     }
@@ -327,6 +327,12 @@ impl<A: App> Manager<A> {
             Command::Map => {
                 let map = Map::open(self);
                 self.open_overlay(Box::new(map));
+            }
+            Command::Set(line) => self.set(line),
+            Command::Explode(on) => {
+                // Seen at once: nothing said, the command line's row
+                // (over the tiling's last) left to the outlines.
+                self.exploded = on.unwrap_or(!self.exploded);
             }
             Command::Settings | Command::Label(None) => {
                 let Some(settings) = Settings::of_focused(self) else {
@@ -634,7 +640,7 @@ impl<A: App> Manager<A> {
         }
     }
 
-    /// `$mod+j k l ;`: from item to item while the scope is on items; past
+    /// `$mod+h j k l`: from item to item while the scope is on items; past
     /// the last that way (or from a pane), on to the pane that way, its
     /// cursor on the first item seen coming in from this side.
     fn focus_toward(&mut self, dir: crate::tree::Direction) -> Option<Note> {
@@ -646,7 +652,11 @@ impl<A: App> Manager<A> {
             return None;
         }
         let before = self.tree.focused();
-        let note = self.tree.focus_direction(dir);
+        // No pane that way: its edge lit while the key is held.
+        self.edge_flash = before
+            .filter(|_| self.tree.at_edge(dir))
+            .map(|pane| (pane, dir, std::time::Instant::now()));
+        let note = self.tree.focus_toward(dir, self.config.focus_wrapping);
         if self.tree.focused() != before {
             self.items = true;
             let from = opposite(dir);
@@ -677,6 +687,53 @@ impl<A: App> Manager<A> {
             if matches!(moved, None | Some(Note::TopOfTree)) {
                 return;
             }
+        }
+    }
+
+    /// `set [NAME [VALUE]]`: alone, the command line offering every
+    /// setting; a name, its value said; a name and a value, set here and
+    /// handed to the host to keep in the config file (`setting NAME
+    /// VALUE`), which a host without one leaves.
+    fn set(&mut self, line: &str) {
+        let line = line.trim();
+        let Some((name, value)) = line
+            .split_once(char::is_whitespace)
+            .map(|(name, value)| (name, value.trim()))
+            .or((!line.is_empty()).then_some((line, "")))
+        else {
+            self.open_overlay(Box::new(crate::chrome::cmdline::CmdLine::typed("set ")));
+            return;
+        };
+        if value.is_empty() {
+            match self.config.settings().into_iter().find(|s| s.name == name) {
+                Some(setting) => {
+                    let choices = if setting.choices.is_empty() {
+                        String::new()
+                    } else {
+                        format!(" ({})", setting.choices.join(", "))
+                    };
+                    self.message = Some(format!("{name} {}{choices}", setting.value));
+                }
+                None => self.fail(format!(
+                    "no setting {name}: {}",
+                    self.config
+                        .settings()
+                        .iter()
+                        .map(|setting| setting.name)
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                )),
+            }
+            return;
+        }
+        match self.config.with_setting(name, value) {
+            Ok(config) => {
+                self.set_config(config);
+                self.message = Some(format!("{name} {value}"));
+                self.effects
+                    .push(Effect::Host(format!("setting {name} {value}")));
+            }
+            Err(why) => self.fail(why),
         }
     }
 
@@ -718,6 +775,26 @@ impl<A: App> Manager<A> {
     }
 
     fn workspace(&mut self, arg: WorkspaceArg) -> Option<Note> {
+        let from = self.tree.current();
+        self.go_to_workspace(arg);
+        // A workspace made by going to it starts with a pane of the
+        // default component (a terminal), as `workspace new` does: never
+        // an empty screen to open one in.
+        let at = self.tree.current();
+        if at != from
+            && self
+                .tree
+                .panes()
+                .into_iter()
+                .all(|pane| self.tree.workspace_of(pane) != Some(at))
+        {
+            self.open(None);
+        }
+        None
+    }
+
+    /// Goes to the workspace `arg` names, made if need be.
+    fn go_to_workspace(&mut self, arg: WorkspaceArg) {
         match arg {
             WorkspaceArg::Number(n) => self.tree.goto_workspace(n),
             WorkspaceArg::BackAndForth => self.tree.back_and_forth(),
@@ -746,7 +823,6 @@ impl<A: App> Manager<A> {
                 }
             }
         }
-        None
     }
 
     fn enter_mode(&mut self, name: &str) {

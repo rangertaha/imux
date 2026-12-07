@@ -73,6 +73,8 @@ const HIDE: &str = "hide";
 /// `instrument [on|off]`: the architecture's spans recorded and
 /// published (`perf.spans`), or not.
 const INSTRUMENT: &str = "instrument";
+/// `setting NAME VALUE`: what `:set` set, kept in the config file.
+const SETTING: &str = "setting";
 const REVEAL: &str = "reveal";
 /// `input`: the input history found (as Telescope finds files), the one
 /// picked pasted into the focused terminal (`input paste N`).
@@ -292,10 +294,10 @@ impl Components for Parts {
 
     fn title(&self, name: &str) -> Option<String> {
         if name == term::NAME {
-            return Some("Terminal".to_owned());
+            return Some("term".to_owned());
         }
         if name == crate::chat::NAME {
-            return Some("Chat".to_owned());
+            return Some("chat".to_owned());
         }
         script::panes()
             .into_iter()
@@ -312,6 +314,10 @@ impl Components for Parts {
             .iter()
             .map(|&name| name.to_owned())
             .collect()
+    }
+
+    fn command_about(&self, name: &str) -> Option<String> {
+        host_command_about(name).map(str::to_owned)
     }
 
     fn hidden_commands(&self) -> Vec<String> {
@@ -331,9 +337,9 @@ impl Components for Parts {
 
     fn describe(&self, name: &str) -> Option<String> {
         if name == term::NAME {
-            Some("a shell in a new pane".to_owned())
+            Some("a new shell pane".to_owned())
         } else if name == crate::chat::NAME {
-            Some("the operators' chat, over the mesh".to_owned())
+            Some("the operators' chat".to_owned())
         } else {
             self.title(name).map(|_| "a script's pane".to_owned())
         }
@@ -464,7 +470,41 @@ pub(crate) fn own_command(name: &str) -> bool {
 
 /// The host's words a person never types (a script's bound key runs as
 /// `rune-bind N`): read by the host all the same, so no one may take them.
-const HIDDEN_COMMANDS: [&str; 1] = [script::BIND];
+/// What the host command `name` does, in a few words, as the command
+/// line's menu shows it beside the name.
+fn host_command_about(name: &str) -> Option<&'static str> {
+    Some(match name {
+        DETACH => "leave, the session runs on",
+        KILL_SESSION => "end this session",
+        RELOAD => "read the config again",
+        RENAME => "rename this session",
+        SESSIONS => "list the sessions",
+        SWITCH => "go to another session",
+        NEW_SESSION => "start another session",
+        POPUP => "a floating shell",
+        FIND => "find a pane",
+        PANES => "list the panes",
+        BRING => "bring a pane here",
+        REVEAL => "show a hidden pane",
+        TYPED => "find what you typed",
+        NOTE => "write a note",
+        NOTES => "find your notes",
+        CHAT => "the operators' chat",
+        UNAME => "your name in the chat",
+        STATUS => "your status in the chat",
+        WHO => "who is in the chat",
+        ME => "an action in the chat",
+        MSG => "message one person",
+        EXEC => "run a line in a pane",
+        VIEW => "switch views",
+        HIDE => "hide this pane",
+        INSTRUMENT => "record timings on/off",
+        _ => return None,
+    })
+}
+
+/// `setting` is `:set`'s own step, keeping what it set: never typed.
+const HIDDEN_COMMANDS: [&str; 2] = [script::BIND, SETTING];
 
 /// Whether `name` is one word the command line reads back as written:
 /// letters, digits, -, _ and . (a command's or a pane's name).
@@ -1446,6 +1486,7 @@ impl Session {
         }
         match line.trim() {
             line if line.split_whitespace().next() == Some(INSTRUMENT) => self.instrument(line),
+            line if line.split_whitespace().next() == Some(SETTING) => self.keep_setting(line),
             DETACH => {
                 let ids: Vec<u64> = match by {
                     Some(id) => vec![id],
@@ -2427,6 +2468,59 @@ impl Session {
                 .say(format!("the {name} is switched off (service {name} off)"));
         }
         off
+    }
+
+    /// `setting NAME VALUE` (`:set` ran): the line written into the
+    /// config file, in place of the setting's own line there or at its
+    /// end, then the file read again (the watch told it is read).
+    fn keep_setting(&mut self, line: &str) {
+        let Some((name, value)) = line
+            .trim()
+            .strip_prefix(SETTING)
+            .map(str::trim)
+            .and_then(|rest| rest.split_once(char::is_whitespace))
+        else {
+            self.manager.fail("setting NAME VALUE".to_owned());
+            return;
+        };
+        let Some((path, _)) = &self.watch else {
+            self.manager.fail(format!(
+                "{name} {value}: for this session (no config file to keep it in)"
+            ));
+            return;
+        };
+        // A config linked from elsewhere (dotfiles) is written where the
+        // link leads, the link kept.
+        let path = std::fs::canonicalize(path).unwrap_or_else(|_| path.clone());
+        let text = std::fs::read_to_string(&path).unwrap_or_default();
+        let written = imux_kernel::dirs::private_file(&path, imux_kernel::dirs::Private::Replace)
+            .and_then(|mut file| {
+                std::io::Write::write_all(
+                    &mut file,
+                    with_setting_line(&text, name, value.trim()).as_bytes(),
+                )
+            });
+        if let Err(err) = written {
+            self.manager.fail(format!(
+                "{name} {value}: not kept in {}: {err}",
+                path.display()
+            ));
+            return;
+        }
+        if let Err(why) = self.reload() {
+            self.manager.fail(why);
+            return;
+        }
+        if let Some((_, seen)) = &mut self.watch {
+            *seen = std::fs::metadata(&path)
+                .and_then(|meta| meta.modified())
+                .ok();
+        }
+        self.manager.say(format!(
+            "{name} {}: kept in {}",
+            value.trim(),
+            path.display()
+        ));
     }
 
     /// Reads the config again if its file changed since it was last read.
@@ -4843,6 +4937,16 @@ pub(crate) fn run(options: Options, listener: Listener) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     #[test]
+    fn every_host_command_offered_says_what_it_does_and_setting_is_hidden() {
+        for name in super::Parts::host_commands() {
+            let about = super::host_command_about(name).unwrap_or_else(|| panic!("{name}"));
+            assert!(about.len() <= 28, "{name}: short, never cut: {about}");
+        }
+        assert!(!super::Parts::host_commands().contains(&super::SETTING));
+        assert!(super::HIDDEN_COMMANDS.contains(&super::SETTING));
+    }
+
+    #[test]
     fn keys_bound_by_calls_read_again_as_they_meant_live() {
         let live = ctm::Config::default();
         let mut bound = super::BoundKeys::default();
@@ -5083,5 +5187,57 @@ mod drawn {
             }
         }
         Ok(())
+    }
+}
+
+/// Config `text` with setting `name` given `value`: its own line at the
+/// top level (unindented, uncommented, the name its first word) changed
+/// in place, any later one of it taken out; none there, the line added
+/// at the end.
+pub(crate) fn with_setting_line(text: &str, name: &str, value: &str) -> String {
+    let line = format!("{name} {value}");
+    let mut out: Vec<String> = Vec::new();
+    let mut placed = false;
+    for kept in text.lines() {
+        let own =
+            !kept.starts_with(char::is_whitespace) && kept.split_whitespace().next() == Some(name);
+        if !own {
+            out.push(kept.to_owned());
+        } else if !placed {
+            out.push(line.clone());
+            placed = true;
+        }
+    }
+    if !placed {
+        out.push(line);
+    }
+    let mut written = out.join("\n");
+    written.push('\n');
+    written
+}
+
+#[cfg(test)]
+mod setting_tests {
+    use super::with_setting_line;
+
+    #[test]
+    fn a_setting_takes_its_own_line_or_goes_at_the_end() {
+        let config = "# hints off\nhints off\nbar {\n    hints x\n}\nhints on\n";
+        // Its line changed in place, the later one gone; a comment and a
+        // block's line kept.
+        assert_eq!(
+            with_setting_line(config, "hints", "on"),
+            "# hints off\nhints on\nbar {\n    hints x\n}\n"
+        );
+        assert_eq!(
+            with_setting_line("theme tron\n", "lines", "middle"),
+            "theme tron\nlines middle\n"
+        );
+        assert_eq!(with_setting_line("", "lines", "edge"), "lines edge\n");
+        // A name only begins another's: `hints` is not `hints2`.
+        assert_eq!(
+            with_setting_line("hintsy on\n", "hints", "on"),
+            "hintsy on\nhints on\n"
+        );
     }
 }

@@ -5,7 +5,8 @@
 //! nearest container that runs along the direction and has a child that
 //! way, then down into that child through each container's last focused
 //! child, to a pane. Past the edge it wraps (i3's `focus_wrapping yes`):
-//! to the far end of the innermost container running that way. On a
+//! to the far end of the innermost container running that way; with
+//! `focus_wrapping no` (imux's default) it stays. On a
 //! floating pane left and right go round the floating panes.
 //!
 //! **Move** (`tree_move`) acts on the focused node, a pane or a whole
@@ -30,6 +31,12 @@ impl Tree {
     /// `focus left|right|up|down`: the pane that way, from the focused
     /// node (a container focused lands on a pane too).
     pub fn focus_direction(&mut self, dir: Direction) -> Option<Note> {
+        self.focus_toward(dir, true)
+    }
+
+    /// `focus left|right|up|down`, wrapping past the edge (`wrap`, i3's
+    /// `focus_wrapping yes`) or staying there, the way said.
+    pub fn focus_toward(&mut self, dir: Direction, wrap: bool) -> Option<Note> {
         let pane = self.focused()?;
         if let Some((n, _)) = self.float(pane) {
             return self.focus_float_beside(n, pane, dir);
@@ -38,12 +45,46 @@ impl Tree {
             return Some(Note::FullscreenHasFocus);
         }
         let from = self.scope_node()?;
-        let Some(target) = self.tree_next(from, dir) else {
+        let Some(target) = self
+            .tree_next(from, dir)
+            .filter(|_| wrap || !self.at_edge(dir))
+        else {
             return Some(Note::NoPane(dir));
         };
         let leaf = self.focused_leaf_under(target)?;
         self.set_focus(self.pane_at(leaf)?);
         None
+    }
+
+    /// Whether the focused node is at the workspace's edge toward `dir`:
+    /// tiled, and no container above it runs that way with a child past
+    /// it, so `focus dir` finds no pane there (it wraps, or stays).
+    #[must_use]
+    pub fn at_edge(&self, dir: Direction) -> bool {
+        let Some(pane) = self.focused() else {
+            return false;
+        };
+        if self.float(pane).is_some()
+            || self
+                .workspace(self.current)
+                .is_none_or(|ws| ws.fullscreen.is_some())
+        {
+            return false;
+        }
+        let Some(mut child) = self.scope_node() else {
+            return false;
+        };
+        while let Some((parent, index)) = self.place(child) {
+            if let Some(con) = self.container(parent)
+                && con.children.len() > 1
+                && con.layout.axis() == dir.axis()
+                && step(index, dir).is_some_and(|at| at < con.children.len())
+            {
+                return false;
+            }
+            child = parent;
+        }
+        true
     }
 
     /// i3's `get_tree_next`: the node beside `from` in direction `dir`,

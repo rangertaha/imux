@@ -39,16 +39,15 @@ fn i3_s_keys_are_command_s_without_mod_and_with_it_from_any_mode() {
     press(&mut m, "Return Return");
     assert_eq!(m.tree().panes().len(), 2, "Return opens");
     let right = m.tree().focused();
-    // The probe binds j itself: COMMAND's j gives way to it; $mod+j is
-    // the $mod layer's, i3's focus left.
-    press(&mut m, "$mod+j");
+    // $mod+h is the $mod layer's focus left, whatever the probe binds.
+    press(&mut m, "$mod+h");
     assert_ne!(m.tree().focused(), right);
     press(&mut m, "Right");
     assert_eq!(m.tree().focused(), right, "Right is COMMAND's");
     press(&mut m, "Shift+q");
     assert_eq!(m.tree().panes().len(), 1, "Shift+q kills");
     // From VISUAL and RESIZE as well, the mode kept.
-    press(&mut m, "Return v $mod+j");
+    press(&mut m, "Return v $mod+h");
     assert_ne!(m.tree().focused(), right);
     assert_eq!(m.mode(), VISUAL_MODE);
 }
@@ -61,7 +60,9 @@ fn the_default_config_has_the_four_modes_and_no_other() {
         (DEFAULT_MODE, "i", "mode input"),
         (DEFAULT_MODE, "v", "mode visual"),
         (DEFAULT_MODE, "r", "mode resize"),
-        (DEFAULT_MODE, "h", "split h"),
+        (DEFAULT_MODE, "h", "focus left"),
+        (DEFAULT_MODE, "Shift+l", "move right"),
+        (DEFAULT_MODE, "b", "split h"),
         (DEFAULT_MODE, "s", "split v"),
         (DEFAULT_MODE, "Shift+s", "layout stacking"),
         (DEFAULT_MODE, "Shift+q", "kill"),
@@ -116,7 +117,7 @@ fn input_hands_every_key_to_the_pane_and_ends_when_the_focus_moves() {
     assert_eq!(m.mode(), DEFAULT_MODE);
     // A $mod key moving the focus ends INPUT: the pane come to starts
     // in COMMAND.
-    press(&mut m, "i $mod+j");
+    press(&mut m, "i $mod+h");
     assert_ne!(m.tree().focused(), Some(right));
     assert_eq!(m.mode(), DEFAULT_MODE);
 }
@@ -169,7 +170,8 @@ fn yank_and_put_make_a_copy_delete_and_put_move_the_panes_themselves() {
     assert_eq!(m.tree().workspace_of(copy), Some(2));
     // Put again: a copy of it.
     press(&mut m, "Shift+p");
-    assert_eq!(m.tree().tiled(2).len(), 2);
+    // Workspace 2's own pane, made with it, the moved one and the copy.
+    assert_eq!(m.tree().tiled(2).len(), 3);
     assert_eq!(m.tree().tiled(2).last().copied(), Some(copy), "before it");
 }
 
@@ -178,8 +180,9 @@ fn a_container_is_yanked_and_put_whole() {
     let mut m = plain_manager();
     press(&mut m, "Return Return s Return");
     press(&mut m, "$mod+g h y Return $mod+3 $mod+g p");
-    assert_eq!(m.tree().tiled(3).len(), 2, "both panes of the v container");
-    assert_eq!(m.tree().panes().len(), 5);
+    // Workspace 3's own pane, made with it, and both of the v container.
+    assert_eq!(m.tree().tiled(3).len(), 3, "both panes of the v container");
+    assert_eq!(m.tree().panes().len(), 6);
 }
 
 #[test]
@@ -202,7 +205,7 @@ fn mod_b_and_mod_v_say_where_the_next_pane_opens_and_open_none() {
     );
     assert!(m.command("open").is_ok());
     assert_eq!(crate::shape::now(m.tree()), "v[1 2*]", "the next below");
-    press(&mut m, "$mod+h");
+    press(&mut m, "$mod+b");
     assert_eq!(m.tree().panes().len(), 2, "no pane opened");
     assert_eq!(
         m.message(),
@@ -234,7 +237,7 @@ fn mod_i_just_after_input_ended_on_its_own_leaves_it_ended() {
     press(&mut m, "Return Return i");
     assert_eq!(m.mode(), INPUT_MODE);
     // The focus moves (as a pane opening takes it): INPUT ends.
-    press(&mut m, "$mod+j");
+    press(&mut m, "$mod+h");
     assert_eq!(m.mode(), DEFAULT_MODE);
     // $mod+i, pressed to leave INPUT as the person saw it, stays out.
     press(&mut m, "$mod+i");
@@ -245,13 +248,13 @@ fn mod_i_just_after_input_ended_on_its_own_leaves_it_ended() {
 }
 
 #[test]
-fn mod_keys_are_i3_s_h_lays_out_beside_v_below_and_j_focuses_left() {
+fn mod_keys_b_lays_out_beside_v_below_and_h_focuses_left() {
     let mut m = plain_manager();
     press(&mut m, "Return Return");
     let right = m.tree().focused();
-    press(&mut m, "$mod+j");
+    press(&mut m, "$mod+h");
     assert_ne!(m.tree().focused(), right, "the pane to the left");
-    press(&mut m, "$mod+l $mod+semicolon");
+    press(&mut m, "$mod+k $mod+l");
     assert_eq!(m.tree().focused(), right);
     let split = |m: &mut ctm::Manager, key: &str| {
         press(m, key);
@@ -259,8 +262,14 @@ fn mod_keys_are_i3_s_h_lays_out_beside_v_below_and_j_focuses_left() {
             .binding(DEFAULT_MODE, &chord(key))
             .map(ToString::to_string)
     };
-    assert_eq!(split(&mut m, "$mod+h").as_deref(), Some("split h"));
+    assert_eq!(split(&mut m, "$mod+b").as_deref(), Some("split h"));
     assert_eq!(split(&mut m, "$mod+v").as_deref(), Some("split v"));
-    // imux's own split keys are not i3's: $mod+b is the program's.
-    assert_eq!(m.config().mode_binding(INPUT_MODE, &chord("$mod+b")), None);
+    // From INPUT too: the $mod layer is imux's there.
+    assert_eq!(
+        m.config()
+            .mode_binding(INPUT_MODE, &chord("$mod+b"))
+            .map(ToString::to_string)
+            .as_deref(),
+        Some("split h")
+    );
 }

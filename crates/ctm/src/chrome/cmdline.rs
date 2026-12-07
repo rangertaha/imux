@@ -72,10 +72,13 @@ impl CmdLine {
             }
             Does::Focus(_) => 0.0,
         };
-        let offered: Vec<Item> = items(manager)
+        let mut offered: Vec<Item> = items(manager)
             .into_iter()
             .filter(|item| item.tab != PickerTab::Open || !query.is_empty())
             .collect();
+        if !query.is_empty() {
+            offered.extend(settings(manager, self.text.text().trim_start()));
+        }
         let mut found: Vec<(Item, Vec<usize>, f64)> =
             fuzzy::filter(query, offered, |item| &item.label)
                 .into_iter()
@@ -147,9 +150,73 @@ impl CmdLine {
             };
             found.insert(0, (whole, Vec::new(), 0.0));
         }
+        // One row a name: the launcher's `chat` and the host's are one
+        // to whoever types it.
+        let mut seen = std::collections::HashSet::new();
+        found.retain(|(item, _, _)| seen.insert(item.label.clone()));
         found.truncate(Self::ROWS);
         found
     }
+}
+
+/// What a row of the menu says of `item`, short: what it does, as the
+/// line is read. A pane's own command, its terminal's description; one
+/// of the config's that runs another listed, `= that` (`noh` is
+/// `= nohl`); a component, what it opens; the host's, what it does; a
+/// command of ctm's, its key.
+fn short_note(item: &Item, listed: &[(Item, Vec<usize>, f64)]) -> String {
+    let note = item.note.as_str();
+    let note = note.strip_prefix("this pane · ").unwrap_or(note);
+    let note = note.strip_suffix(" · default").unwrap_or(note);
+    // `pane nohl`: the config's name for a command listed itself.
+    if let Some(name) = note.strip_prefix("pane ")
+        && listed.iter().any(|(other, _, _)| {
+            other.label.split_whitespace().next() == Some(name) && other.label != item.label
+        })
+    {
+        return format!("= {name}");
+    }
+    note.to_owned()
+}
+
+/// The settings `:set` changes, each with its value now: `set NAME`
+/// (Tab puts `set NAME ` in the line); once a setting's name is typed,
+/// `set NAME VALUE` for each value it takes, the one it has marked.
+fn settings<A: App>(manager: &Manager<A>, query: &str) -> Vec<Item> {
+    let item = |label: String, note: String, line: &str, completes| Item {
+        tab: PickerTab::Commands,
+        label,
+        note,
+        does: Does::Run(crate::command::Command::Set(line.to_owned())),
+        completes,
+    };
+    let mut out = Vec::new();
+    for setting in manager.config().settings() {
+        let named = format!("set {} ", setting.name);
+        if query.starts_with(&named) {
+            for choice in setting.choices {
+                let now = if *choice == setting.value { "now" } else { "" };
+                out.push(item(
+                    format!("set {} {choice}", setting.name),
+                    now.to_owned(),
+                    &format!("{} {choice}", setting.name),
+                    None,
+                ));
+            }
+        }
+        let choices = if setting.choices.is_empty() {
+            String::new()
+        } else {
+            format!(" · {}", setting.choices.join("|"))
+        };
+        out.push(item(
+            format!("set {}", setting.name),
+            format!("{}{choices}", setting.value),
+            setting.name,
+            Some(named),
+        ));
+    }
+    out
 }
 
 /// The text a completion puts in the line: a command's name as it is
@@ -307,15 +374,10 @@ impl<A: App> Overlay<A> for CmdLine {
                 } else {
                     String::new()
                 };
-                let key = if item.note.is_empty() {
-                    String::new()
-                } else {
-                    format!(" · {}", item.note)
-                };
                 Row {
                     label: item.label.clone(),
                     hits: hits.clone(),
-                    note: format!("{likely}{}{key}", item.tab.word()),
+                    note: format!("{likely}{}", short_note(item, &matches)),
                 }
             })
             .collect();
@@ -325,11 +387,14 @@ impl<A: App> Overlay<A> for CmdLine {
         // wide as its rows need, never the whole line.
         let y = screen.line.y - height;
         let tiling = screen.tiling;
-        let needs = rows
-            .iter()
-            .map(|row| crate::text::width(&row.label) + crate::text::width(&row.note) + 5)
-            .max()
-            .unwrap_or(0);
+        // As wide as the widest label and the widest note beside it.
+        let widest = |part: fn(&Row) -> &str| {
+            rows.iter()
+                .map(|row| crate::text::width(part(row)))
+                .max()
+                .unwrap_or(0)
+        };
+        let needs = widest(|row| &row.label) + 2 + widest(|row| &row.note) + 2;
         let wide = cells(needs).max(Self::NARROWEST).min(tiling.width);
         let x = (screen.line.x + 1)
             .min((tiling.x + tiling.width).saturating_sub(wide))
@@ -337,7 +402,7 @@ impl<A: App> Overlay<A> for CmdLine {
         let menu = Rect::new(x, y, wide, height);
         crate::text::clear(buf, menu);
         buf.set_style(menu, theme.on_bar());
-        list::draw(&rows, Some(self.on), menu, theme, buf);
+        list::draw_columns(&rows, Some(self.on), menu, theme, buf);
         crate::text::clear(buf, screen.line);
         buf.set_style(screen.line, theme.plain());
         Some(list::input(":", &self.text, "", screen.line, theme, buf))

@@ -208,7 +208,7 @@ pub(crate) fn items<A: App>(manager: &Manager<A>) -> Vec<Item> {
     for name in manager.host_command_names() {
         out.push(Item {
             tab: PickerTab::Commands,
-            note: "the host's".to_owned(),
+            note: manager.host_command_about(&name).unwrap_or_default(),
             does: Does::Run(Command::Host(name.clone())),
             label: name,
             completes: None,

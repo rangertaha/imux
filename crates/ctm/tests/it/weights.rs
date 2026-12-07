@@ -74,7 +74,7 @@ fn jobs(config: &str) -> (Manager, Counts) {
         panic!("the test's config reads");
     };
     let mut m = Manager::new(config, Box::new(Parts(Rc::clone(&counts))));
-    press(&mut m, "Return Return 2 Return 1");
+    press(&mut m, "Return Return 2 1");
     assert!(m.command("focus left").is_ok());
     assert_eq!(counts.borrow().len(), 3, "three panes");
     (m, counts)
@@ -168,7 +168,7 @@ fn a_failing_pane_s_lines_take_its_weight_s_colour_up_to_the_workspace_s_edge() 
     let (mut m, counts) = jobs("");
     // A pane right of pane 2: its right line is its own, apart from the
     // focused pane 1's outline (a pane at the screen's edge has none).
-    press(&mut m, "$mod+semicolon Return $mod+j $mod+j");
+    press(&mut m, "$mod+l Return $mod+h $mod+h");
     counts.borrow()[1].set(4);
     let area = Rect::new(0, 0, 80, 12);
     let mut buf = Buffer::empty(area);

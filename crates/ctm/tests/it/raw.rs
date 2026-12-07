@@ -130,17 +130,18 @@ fn in_input_a_mod_key_the_mod_layer_lacks_is_the_program_s() {
     let (mut m, seen) = raw_manager();
     press(&mut m, "Return Return i");
     let right = m.tree().focused();
-    // readline's Alt+b, Alt+u: no key of i3's, so the program's, as typed.
-    press(&mut m, "$mod+b $mod+u");
-    assert_eq!(seen.borrow().keys, ["Alt+b", "Alt+u"]);
+    // readline's Alt+u, Alt+c: no key of the $mod layer's, so the
+    // program's, as typed.
+    press(&mut m, "$mod+u $mod+c");
+    assert_eq!(seen.borrow().keys, ["Alt+u", "Alt+c"]);
     assert_eq!(m.mode(), "input");
     assert!(m.message().is_none(), "{:?}", m.message());
     // An i3 key is imux's: the focus moves, nothing typed.
-    press(&mut m, "$mod+j");
+    press(&mut m, "$mod+h");
     assert_ne!(m.tree().focused(), right);
     assert_eq!(seen.borrow().keys.len(), 2);
     // In COMMAND no key is the program's, $mod's neither.
-    press(&mut m, "$mod+b");
+    press(&mut m, "$mod+u");
     assert_eq!(seen.borrow().keys.len(), 2);
 }
 
@@ -150,15 +151,15 @@ fn passthrough_gives_a_program_the_mod_layer_and_keeps_the_way_out() {
     press(&mut m, "Return Return i");
     let right = m.tree().focused();
     seen.borrow_mut().program = Some("nvim".to_owned());
-    press(&mut m, "$mod+j $mod+Shift+1");
-    assert_eq!(seen.borrow().keys, ["Alt+j", "Alt+!"]);
+    press(&mut m, "$mod+h $mod+Shift+1");
+    assert_eq!(seen.borrow().keys, ["Alt+h", "Alt+!"]);
     assert_eq!(m.tree().focused(), right, "nvim's, not imux's");
     // The way out of INPUT is never passed on.
     press(&mut m, "$mod+Escape");
     assert_eq!(m.mode(), "default");
     // Another program: the $mod layer is imux's again.
     seen.borrow_mut().program = Some("zsh".to_owned());
-    press(&mut m, "i $mod+j");
+    press(&mut m, "i $mod+h");
     assert_ne!(m.tree().focused(), right);
     assert_eq!(seen.borrow().keys.len(), 2);
 }
@@ -168,16 +169,16 @@ fn pass_sends_the_next_key_as_typed_a_mod_key_too() {
     let (mut m, seen) = raw_manager();
     press(&mut m, "Return Return i");
     let right = m.tree().focused();
-    press(&mut m, "$mod+Shift+Escape $mod+j");
-    assert_eq!(seen.borrow().keys, ["Alt+j"]);
+    press(&mut m, "$mod+Shift+Escape $mod+h");
+    assert_eq!(seen.borrow().keys, ["Alt+h"]);
     assert_eq!(m.tree().focused(), right);
-    // Only the one: the next $mod+j is imux's.
-    press(&mut m, "$mod+j");
+    // Only the one: the next $mod+h is imux's.
+    press(&mut m, "$mod+h");
     assert_ne!(m.tree().focused(), right);
     // From the leader, as vim's Ctrl+v: $mod+o v (INPUT again first:
     // the focus moving ended it).
-    press(&mut m, "i $mod+o v $mod+semicolon");
-    assert_eq!(seen.borrow().keys, ["Alt+j", "Alt+;"]);
+    press(&mut m, "i $mod+o v $mod+l");
+    assert_eq!(seen.borrow().keys, ["Alt+h", "Alt+l"]);
     assert_eq!(m.mode(), "input");
 }
 

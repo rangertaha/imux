@@ -155,6 +155,8 @@ pub(crate) enum Target {
     Menu,
     /// The notices' count on the bar: their list.
     Notices,
+    /// An exploded container's outline: the container, selected.
+    Group(NodeId),
 }
 
 /// One tab of the picker after Open, as the host orders them: a group
@@ -644,6 +646,13 @@ pub struct Manager<A: App = NoApp> {
     /// When the which-key panel (the leader's or a pane's) was first
     /// drawn, while it shows: how far it has risen.
     pub(crate) panel_since: Option<std::time::Instant>,
+    /// The edge a focus key ran into (no pane that way): the pane it
+    /// was pressed on, the side, and when, lit while the key is held
+    /// (its repeats light it again).
+    pub(crate) edge_flash: Option<(PaneId, crate::tree::Direction, std::time::Instant)>,
+    /// Whether the tree is drawn exploded (`explode`): every container
+    /// outlined, a gap inside it, each pane boxed.
+    pub(crate) exploded: bool,
     /// Whether a panel rises in steps (the host's `smooth`), or at once.
     smooth: bool,
     /// What the keymap lint found in the person's `map` lines, said at
@@ -733,6 +742,8 @@ impl<A: App> Manager<A> {
             histories: BTreeMap::new(),
             beside: BTreeMap::new(),
             panel_since: None,
+            edge_flash: None,
+            exploded: false,
             smooth: false,
             lint_said: None,
             theme,
@@ -987,7 +998,9 @@ impl<A: App> Manager<A> {
     /// again soon while one is.
     #[must_use]
     pub fn animating(&self) -> bool {
-        self.panes.values().any(|pane| pane.instance.animating()) || self.panel_rise() < 1.0
+        self.panes.values().any(|pane| pane.instance.animating())
+            || self.panel_rise() < 1.0
+            || self.edge_flash.is_some()
     }
 
     /// Opens a chooser over `source`, as a component's
@@ -1067,6 +1080,10 @@ impl<A: App> crate::layout::Sizes for Manager<A> {
 
     fn caption_width(&self, pane: PaneId) -> u16 {
         u16::try_from(crate::text::width(&self.pane_caption(pane))).unwrap_or(u16::MAX)
+    }
+
+    fn exploded(&self) -> bool {
+        self.exploded
     }
 }
 
@@ -1167,6 +1184,11 @@ impl<A: App> Manager<A> {
     /// The first words of the host's own commands, for completions.
     pub(crate) fn host_command_names(&self) -> Vec<String> {
         self.components.commands()
+    }
+
+    /// What the host's command `name` does, in a few words.
+    pub(crate) fn host_command_about(&self, name: &str) -> Option<String> {
+        self.components.command_about(name)
     }
 
     /// What a typed line runs. Every way of running a line (the command
@@ -2030,6 +2052,10 @@ impl<A: App> Manager<A> {
             }
             Some(Target::Notices) => {
                 self.run(&Command::Notices(crate::command::NoticesArg::List));
+            }
+            Some(Target::Group(node)) => {
+                self.act("click");
+                let _ = self.tree.focus_node(node);
             }
             None => return,
         }

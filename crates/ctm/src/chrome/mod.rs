@@ -31,9 +31,10 @@ pub(crate) mod timer;
 pub(crate) mod whichkey;
 
 use ratatui::buffer::Buffer;
-use ratatui::layout::Position;
+use ratatui::layout::{Position, Rect};
 
 use crate::app::App;
+use crate::chrome::map::MapNode;
 use crate::command::Command;
 use crate::keys::{Chord, Key};
 use crate::layout::Screen;
@@ -137,6 +138,13 @@ pub(crate) trait Overlay<A: App> {
     /// Whether it is a which-key panel, which rises from the command line.
     fn rises(&self) -> bool {
         false
+    }
+
+    /// The node it previews as a tree, and where: the node and the panes
+    /// under it laid out there, each pane drawn as it shows, before the
+    /// overlay draws (the map's preview over the workspace's area).
+    fn preview_tree(&self, _manager: &Manager<A>, _screen: &Screen) -> Option<(MapNode, Rect)> {
+        None
     }
 
     /// Whether it holds every key, `$mod`'s way out included (the

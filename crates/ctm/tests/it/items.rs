@@ -33,13 +33,13 @@ fn focus_goes_item_to_item_then_on_to_the_next_pane() {
     let mut m = table_and_list();
     assert!(m.on_items(), "a pane the focus comes to: on its items");
     assert_eq!(m.scoped_item().as_deref(), Some("a"));
-    press(&mut m, "$mod+semicolon");
+    press(&mut m, "$mod+l");
     assert_eq!(m.scoped_item().as_deref(), Some("b"));
     // Past the first item, on to the pane to the left (it has none).
-    press(&mut m, "$mod+j $mod+j");
+    press(&mut m, "$mod+h $mod+h");
     assert_eq!(m.scoped_item(), None);
     // Back in from the left: the first item from that side.
-    press(&mut m, "$mod+semicolon");
+    press(&mut m, "$mod+l");
     assert_eq!(m.scoped_item().as_deref(), Some("a"));
     // The bar names no layout path.
     assert!(
@@ -63,12 +63,12 @@ fn a_move_moves_the_item_strictly_and_a_locked_one_keeps_its_place() {
     assert_eq!(list_line(&mut m), "list: b  c [a]");
     assert_eq!(now(m.tree()), before);
     // c locked; a moved left jumps over it, c keeps the middle.
-    press(&mut m, "$mod+j Space t x");
+    press(&mut m, "$mod+h Space t x");
     assert_eq!(m.message(), Some("locked: it stays where it is"));
-    press(&mut m, "$mod+semicolon");
-    press(&mut m, "$mod+Shift+j");
+    press(&mut m, "$mod+l");
+    press(&mut m, "$mod+Shift+h");
     assert_eq!(list_line(&mut m), "list:[a] #c  b");
-    press(&mut m, "$mod+semicolon $mod+Shift+Right");
+    press(&mut m, "$mod+l $mod+Shift+Right");
     assert_eq!(
         list_line(&mut m),
         "list: a [#c] b",
@@ -82,12 +82,12 @@ fn focus_parent_lifts_the_scope_to_the_pane_and_child_takes_it_back() {
     press(&mut m, "$mod+a");
     assert!(!m.on_items());
     // The pane moves now, not the item.
-    press(&mut m, "$mod+Shift+j");
+    press(&mut m, "$mod+Shift+h");
     assert_eq!(list_line(&mut m), "list:[a] b  c");
     press(&mut m, "Shift+a");
     assert!(m.on_items());
     // Another pane: the scope on its items again.
-    press(&mut m, "$mod+a $mod+semicolon $mod+j");
+    press(&mut m, "$mod+a $mod+l $mod+h");
     assert!(m.on_items());
 }
 
@@ -120,11 +120,11 @@ fn tabs_are_a_container_across_h_and_l_go_tab_to_tab() {
     let mut m = tabbed_lists();
     let second = m.tree().focused();
     // Past the second tab's first item: the tab to its left, on its last.
-    press(&mut m, "$mod+j");
+    press(&mut m, "$mod+h");
     assert_ne!(m.tree().focused(), second, "{}", now(m.tree()));
     assert_eq!(m.scoped_item().as_deref(), Some("c"));
     // Past its last item: back to the second tab, on its first.
-    press(&mut m, "$mod+semicolon");
+    press(&mut m, "$mod+l");
     assert_eq!(m.tree().focused(), second);
     assert_eq!(m.scoped_item().as_deref(), Some("a"));
 }
@@ -134,18 +134,18 @@ fn j_and_k_leave_the_tabs_for_what_is_above_or_below() {
     let mut m = tabbed_lists();
     let second = m.tree().focused();
     // The tab itself moved down: out of the tabs, below them.
-    press(&mut m, "$mod+a $mod+Shift+k");
+    press(&mut m, "$mod+a $mod+Shift+j");
     let shape = now(m.tree());
     assert_eq!(m.tree().focused(), second, "{shape}");
     // Up: into the tabs above; down: back to it.
-    press(&mut m, "$mod+l");
-    assert_ne!(m.tree().focused(), second, "into the tabs: {shape}");
     press(&mut m, "$mod+k");
+    assert_ne!(m.tree().focused(), second, "into the tabs: {shape}");
+    press(&mut m, "$mod+j");
     assert_eq!(m.tree().focused(), second, "{shape}");
     // Back into the tabs, a move along them: the tab's place among them.
-    press(&mut m, "$mod+a $mod+Shift+l");
+    press(&mut m, "$mod+a $mod+Shift+k");
     let before = now(m.tree());
-    press(&mut m, "$mod+Shift+j");
+    press(&mut m, "$mod+Shift+h");
     assert_ne!(now(m.tree()), before, "the tab moved left: {before}");
     assert_eq!(m.tree().focused(), second);
 }
@@ -162,7 +162,7 @@ fn a_locked_pane_stays_and_another_moving_past_jumps_its_place() {
     let mut m = three_tables();
     let before = now(m.tree());
     // The middle one locked: it does not move.
-    press(&mut m, "$mod+j Space t x");
+    press(&mut m, "$mod+h Space t x");
     assert_eq!(m.message(), Some("locked: it stays where it is"));
     let middle = m.tree().focused();
     assert!(middle.is_some_and(|pane| m.tree().pane_locked(pane)));
@@ -173,7 +173,7 @@ fn a_locked_pane_stays_and_another_moving_past_jumps_its_place() {
         "a locked pane stays"
     );
     // The last moved left jumps over it: first and last swap.
-    press(&mut m, "$mod+semicolon $mod+Shift+j");
+    press(&mut m, "$mod+l $mod+Shift+h");
     let after = now(m.tree());
     assert_ne!(after, before);
     let tree = m.tree();
@@ -196,7 +196,7 @@ fn a_locked_pane_stays_and_another_moving_past_jumps_its_place() {
     let saved = ok(serde_json::to_string(m.tree()), "the tree saves");
     assert!(saved.contains("locked_panes"), "{saved}");
     // The moved one is first now: the locked one to its right.
-    press(&mut m, "$mod+semicolon Space t x");
+    press(&mut m, "$mod+l Space t x");
     assert_eq!(m.message(), Some("unlocked"));
 }
 
@@ -248,15 +248,15 @@ fn a_stack_s_parts_are_items_moved_locked_and_saved() {
     let mut m = manager();
     ok(m.command("open stack"), "a stack opens");
     assert_eq!(m.scoped_item().as_deref(), Some("part 1"));
-    press(&mut m, "$mod+semicolon");
+    press(&mut m, "$mod+l");
     assert_eq!(m.scoped_item().as_deref(), Some("part 2"));
     // Part 2 moved right, past part 3.
     press(&mut m, "$mod+Shift+Right");
     assert_eq!(parts_line(&mut m), "one three two");
     // Part 3 locked; part 1 moved right jumps it.
-    press(&mut m, "$mod+j Space t x");
+    press(&mut m, "$mod+h Space t x");
     assert_eq!(m.scoped_item().as_deref(), Some("part 3 · locked"));
-    press(&mut m, "$mod+j $mod+Shift+Right");
+    press(&mut m, "$mod+h $mod+Shift+Right");
     assert_eq!(parts_line(&mut m), "two three one");
     // The session saved and restored: the order and the lock with it.
     let Some(text) = m.state().to_json() else {
@@ -268,7 +268,7 @@ fn a_stack_s_parts_are_items_moved_locked_and_saved() {
     assert_eq!(parts_line(&mut again), "two three one");
     // On its first part, the locked one next.
     assert_eq!(again.scoped_item().as_deref(), Some("part 2"));
-    press(&mut again, "$mod+semicolon");
+    press(&mut again, "$mod+l");
     assert_eq!(again.scoped_item().as_deref(), Some("part 3 · locked"));
 }
 
@@ -292,13 +292,13 @@ fn vertical_tabs_are_a_column_at_the_left_j_and_k_along_it() {
     // The shown pane, the third, beside the column.
     assert!(rows[1].contains(" Table 3"), "{shown}");
     // j and k go tab to tab; h and l leave for what is beside.
-    press(&mut m, "$mod+l");
+    press(&mut m, "$mod+k");
     assert_eq!(now(m.tree()), "h[T[1 2* 3]]");
     assert_eq!(m.message(), None);
-    press(&mut m, "$mod+j");
+    press(&mut m, "$mod+h");
     assert_eq!(now(m.tree()), "h[T[1 2* 3]]", "nothing to the left");
     // Moved along the column: its place among the tabs.
-    press(&mut m, "$mod+Shift+l");
+    press(&mut m, "$mod+Shift+k");
     assert_eq!(now(m.tree()), "h[T[2* 1 3]]");
     // The bar names no layout.
     assert!(
@@ -322,11 +322,11 @@ fn a_tabs_widget_in_a_column_goes_along_it_with_j_and_k() {
     );
     assert!(row(&shown, 2).trim_end() == " TWO", "{shown}");
     assert_eq!(m.scoped_item().as_deref(), Some("ONE"));
-    press(&mut m, "$mod+k");
+    press(&mut m, "$mod+j");
     assert_eq!(m.scoped_item().as_deref(), Some("TWO"));
     assert!(row(&screen(&mut m, 60, 8), 1).contains("second"));
     // Moved down past THREE; h and l are not along the column.
-    press(&mut m, "$mod+Shift+k");
+    press(&mut m, "$mod+Shift+j");
     let shown = screen(&mut m, 60, 8);
     assert!(
         row(&shown, 2).trim_end() == " THREE" && row(&shown, 3).trim_end() == " TWO",

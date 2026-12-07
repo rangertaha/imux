@@ -75,7 +75,7 @@ fn on_a_top_line(m: &mut Manager, colour: ratatui::style::Color) -> usize {
         .filter(|y| {
             (0..80).any(|x| {
                 buf.cell((x, *y))
-                    .is_some_and(|cell| cell.fg == colour && cell.symbol() == "▔")
+                    .is_some_and(|cell| cell.fg == colour && cell.symbol() == "─")
             })
         })
         .count()

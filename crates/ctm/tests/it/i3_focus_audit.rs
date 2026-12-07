@@ -27,8 +27,10 @@ fn bound_in(mode: &str, keys: &str) -> String {
 // ---------------------------------------------------------------- keys
 
 #[test]
-fn key_mod_h_is_split_h() {
-    assert_eq!(bound("$mod+h"), "split h");
+fn key_mod_b_is_split_h() {
+    // i3's $mod+h; $mod+h is vim's focus left here.
+    assert_eq!(bound("$mod+b"), "split h");
+    assert_eq!(bound("$mod+h"), "focus left");
 }
 
 #[test]
@@ -95,7 +97,8 @@ fn focus_right_at_the_edge_wraps() {
 
 #[test]
 fn focus_down_at_the_edge_wraps_in_the_inner_column() {
-    let mut m = manager();
+    // i3's default; imux's is `focus_wrapping no`.
+    let mut m = manager_with("focus_wrapping yes\n");
     press(&mut m, "$mod+Return $mod+Return");
     let _ = m.command("split v");
     press(&mut m, "$mod+Return");
@@ -194,6 +197,8 @@ fn a_named_empty_workspace_is_removed_when_left() {
     let mut m = manager();
     press(&mut m, "$mod+Return");
     let _ = m.command("workspace 2");
+    // Made with a pane of its own: closed, the workspace is empty.
+    let _ = m.command("kill");
     let _ = m.command("rename workspace to mail");
     let _ = m.command("workspace 1");
     assert!(m.tree().workspace(2).is_none());
@@ -253,16 +258,16 @@ fn rename_workspace_forms_parse() {
 #[test]
 fn move_to_workspace_lands_after_the_target_s_focused_window() {
     let mut m = manager();
-    // workspace 2: h[1 v[2* 3]]
+    // workspace 2: h[1 v[2* 3]] (its first pane its own, made with it)
     let _ = m.command("workspace 2");
-    press(&mut m, "$mod+Return $mod+Return");
+    press(&mut m, "$mod+Return");
     let _ = m.command("split v");
     press(&mut m, "$mod+Return");
     let panes = m.tree().panes();
     assert!(m.focus_pane(panes[1]));
     assert_eq!(now(m.tree()), "h[1 v[2* 3]]");
+    // Workspace 1, empty and so gone, made again with pane 4.
     let _ = m.command("workspace 1");
-    press(&mut m, "$mod+Return");
     let _ = m.command("move container to workspace 2");
     let _ = m.command("workspace 2");
     assert_eq!(now(m.tree()), "h[1 v[2 4* 3]]");

@@ -89,7 +89,7 @@ impl Colours {
             .map_or(self.before, |named| {
                 named
                     .with_glyphs(self.before.glyphs)
-                    .with_low_lines(self.before.low_lines)
+                    .with_lines(self.before.line_style)
             });
         // A role reset is the theme `t` chose, else the config's.
         let reset = self.theme.and_then(Theme::named).unwrap_or(self.configured);

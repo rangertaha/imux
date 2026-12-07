@@ -150,6 +150,13 @@ enum Command {
         #[arg(short = 't', long = "target")]
         name: Option<String>,
     },
+    /// Forgets saved sessions: their layouts, which `new` would restore,
+    /// deleted (a running session is refused: kill it first)
+    Forget {
+        /// The saved sessions, by name, as `ls` lists them
+        #[arg(required = true)]
+        names: Vec<String>,
+    },
     /// Serves the Model Context Protocol on stdin and stdout, for an AI
     /// agent to drive sessions
     Mcp,
@@ -511,6 +518,44 @@ pub(crate) fn kill(dir: &Path, name: &str) -> Result<(), String> {
         std::thread::sleep(std::time::Duration::from_millis(20));
     }
     Ok(())
+}
+
+/// `imux forget`: the saved layouts of `names` deleted from the state
+/// folder, each said.
+fn forget_saved(dir: &Path, names: &[String]) -> Result<(), String> {
+    let state = paths::state_dir().map_err(|err| format!("saved sessions: {err}"))?;
+    for said in forget(dir, &state, names)? {
+        println!("{said}");
+    }
+    Ok(())
+}
+
+/// Deletes the saved layouts of sessions `names` (in `state`), each
+/// said as it goes. Every name is checked before any is deleted: one
+/// running (its socket in `dir` answering; its layout would be saved
+/// again), not a session's name, or with nothing saved refuses them all.
+fn forget(dir: &Path, state: &Path, names: &[String]) -> Result<Vec<String>, String> {
+    for name in names {
+        if !paths::valid_name(name) {
+            return Err(format!("{name:?} names no session"));
+        }
+        if running(&paths::socket(dir, name)) {
+            return Err(format!(
+                "session {name} is running: imux kill -t {name} first (its layout is kept), then forget it"
+            ));
+        }
+        if !paths::saved(state, name).exists() {
+            return Err(format!("no saved session {name} (imux ls lists them)"));
+        }
+    }
+    names
+        .iter()
+        .map(|name| {
+            std::fs::remove_file(paths::saved(state, name))
+                .map(|()| format!("forgot {name}"))
+                .map_err(|err| format!("session {name}: {err}"))
+        })
+        .collect()
 }
 
 /// The socket of session `name`, running: why not when it is not.
@@ -1795,10 +1840,8 @@ fn run(cli: Cli) -> Result<(), String> {
             list(&dir);
             Ok(())
         }
-        Some(Command::Kill { name }) => {
-            let name = target(name)?;
-            kill(&dir, &name)
-        }
+        Some(Command::Kill { name }) => kill(&dir, &target(name)?),
+        Some(Command::Forget { names }) => forget_saved(&dir, &names),
         Some(Command::Server {
             name,
             fresh,
@@ -1954,6 +1997,37 @@ mod tests {
     use super::*;
 
     #[test]
+    fn forget_deletes_saved_layouts_and_refuses_what_is_not_saved() {
+        let root = std::env::temp_dir().join(format!("imux-forget-{}", std::process::id()));
+        let (dir, state) = (root.join("run"), root.join("state"));
+        for folder in [&dir, &state] {
+            assert!(std::fs::create_dir_all(folder).is_ok());
+        }
+        for name in ["work", "play"] {
+            assert!(std::fs::write(paths::saved(&state, name), "{}").is_ok());
+        }
+        let names = |names: &[&str]| {
+            names
+                .iter()
+                .map(|&name| name.to_owned())
+                .collect::<Vec<_>>()
+        };
+        // One name not saved: none is forgotten.
+        assert_eq!(
+            forget(&dir, &state, &names(&["work", "gone"])),
+            Err("no saved session gone (imux ls lists them)".to_owned())
+        );
+        assert_eq!(paths::saved_sessions(&state), ["play", "work"]);
+        assert!(forget(&dir, &state, &names(&["../play"])).is_err());
+        assert_eq!(
+            forget(&dir, &state, &names(&["work"])),
+            Ok(vec!["forgot work".to_owned()])
+        );
+        assert_eq!(paths::saved_sessions(&state), ["play"]);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
     fn keys_lists_the_modes_and_conflicts_what_may_get_in_the_way() {
         let mut config = ctm::Config::default();
         assert_eq!(config.extend(DEFAULTS), Ok(()));
@@ -1988,7 +2062,11 @@ mod tests {
                 .contains("Alt+f: fullscreen toggle here, in INPUT too; readline: forward a word"),
             "{conflicts}"
         );
-        assert!(!conflicts.contains("Alt+b"), "the program's: {conflicts}");
+        assert!(
+            conflicts.contains("Alt+b: split h here, in INPUT too; readline: back a word"),
+            "{conflicts}"
+        );
+        assert!(!conflicts.contains("Alt+u"), "the program's: {conflicts}");
     }
 
     #[test]
