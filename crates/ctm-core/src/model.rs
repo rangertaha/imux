@@ -38,6 +38,10 @@ pub const PREDICT: &str = "predict";
 pub const PREDICT_WORKSPACE: &str = "predict-ws";
 /// The action recorded for a step nothing named.
 pub const COMMAND: &str = "command";
+/// The action of a prefix (the leader, opened by Space or `$mod+o`): no
+/// step of its own, as if nothing were named. The key that ends it names
+/// the step, so `Space n p` is learned as `focus predicted` would be.
+pub const PREFIX: &str = "prefix";
 
 /// How many times each of some things was seen.
 pub type Counts = BTreeMap<String, u32>;
@@ -405,6 +409,7 @@ impl Model {
     pub fn observe(&mut self, node: Option<&str>, workspace: &str, action: Option<&str>) {
         let moved =
             node != self.nodes.at.as_deref() || Some(workspace) != self.workspaces.at.as_deref();
+        let action = action.filter(|action| *action != PREFIX);
         if action.is_none() && !moved {
             return;
         }
@@ -461,6 +466,17 @@ mod tests {
         for state in states {
             table.observe(state, Some("go"), true);
         }
+    }
+
+    #[test]
+    fn a_prefix_is_no_step_of_its_own() {
+        let mut model = Model::default();
+        model.observe(Some("p1"), "1", Some("new"));
+        let steps = model.steps;
+        model.observe(Some("p1"), "1", Some(PREFIX));
+        assert_eq!(model.steps, steps, "the leader opened: nothing learned");
+        model.observe(Some("p2"), "1", Some("focus"));
+        assert_eq!(model.nodes.following("p1"), [("p2".to_owned(), 1.0)]);
     }
 
     #[test]

@@ -14,7 +14,9 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-use ctm::{Act, Bind, Border, Chord, Component, Keymaps, ModeMap, Outcome, PaneCtx, PaneView};
+use ctm::{
+    Act, Bind, Border, Chord, Component, Keymaps, ModeMap, Outcome, PaneCtx, PaneView, Pick,
+};
 use portable_pty::{Child, CommandBuilder, MasterPty, PtySize, native_pty_system};
 use ratatui::buffer::Buffer;
 use ratatui::layout::{Position, Rect};
@@ -433,6 +435,12 @@ pub(crate) struct Terminal {
     resets: (u64, u64),
     /// Copy mode's cursor, selection and search.
     copy: Copy,
+    /// Where the mouse last went down in it, a cell of its inside (the
+    /// gutter's too): a drag selects from there.
+    press: Option<ratatui::layout::Position>,
+    /// The line numbers' gutter's width, as last drawn: the mouse's
+    /// cells are the pane's inside's, the screen's start right of it.
+    gutter: u16,
     /// The program's directory as last asked, and when: asked at most
     /// every [`CWD_EVERY`] where asking runs a program.
     cwd: std::cell::RefCell<Option<(std::time::Instant, Option<PathBuf>)>>,
@@ -587,6 +595,8 @@ impl Terminal {
             scrolled: 0,
             resets: (0, 0),
             copy: Copy::default(),
+            press: None,
+            gutter: 0,
             cwd: std::cell::RefCell::new(None),
             host: std::cell::RefCell::new(None),
             shell: Arc::clone(shell),
@@ -725,6 +735,53 @@ impl Terminal {
     /// The view's offset, as a line number's.
     fn offset_signed(&self) -> isize {
         isize::try_from(self.offset).unwrap_or(isize::MAX)
+    }
+
+    /// The line and column under `cell`, a cell of the pane's inside, in
+    /// the view as it is.
+    fn at_cell(&self, cell: ratatui::layout::Position) -> At {
+        At {
+            line: self.view().0 + isize::from(cell.y.cast_signed()),
+            col: cell.x.saturating_sub(self.gutter),
+        }
+    }
+
+    /// The mouse picks: a drag selects from where it went down to here,
+    /// into SCROLL mode (VISUAL › SCROLL) if not there, where `y` copies
+    /// and `p` pastes as from the keys; a Shift+click takes the selection
+    /// from its start (the cursor, without one) to here.
+    fn mouse_select(&mut self, cell: ratatui::layout::Position, how: Pick, pane: &mut PaneCtx<'_>) {
+        let from = match how {
+            Pick::Drag => self.press.unwrap_or(cell),
+            Pick::Extend | Pick::Toggle => cell,
+        };
+        if !self.scrolling {
+            if how != Pick::Drag {
+                return;
+            }
+            self.set_scrolling(true, pane);
+        }
+        self.select_cells(from, cell, how);
+    }
+
+    /// In SCROLL mode, the selection from `from` (a drag's press), else
+    /// from the selection's start or the cursor, to `cell`.
+    fn select_cells(
+        &mut self,
+        from: ratatui::layout::Position,
+        cell: ratatui::layout::Position,
+        how: Pick,
+    ) {
+        self.sync();
+        if self.copy.anchor.is_none() {
+            self.copy.lines = false;
+            self.copy.anchor = Some(match how {
+                Pick::Drag => self.at_cell(from),
+                Pick::Extend | Pick::Toggle => self.copy.cursor,
+            });
+        }
+        self.move_to(self.at_cell(cell));
+        self.shared.dirty.store(true, Ordering::Relaxed);
     }
 
     /// Catches up with output that arrived while reading back: the view
@@ -2017,18 +2074,13 @@ fn number(line: isize, on: isize, first: isize, wide: usize) -> (String, bool) {
 }
 
 impl Component for Terminal {
+    /// The name it was spawned with, else its program's (`zsh`): never
+    /// the title the program sets (a shell's `user@host:~/dir`), which
+    /// is kept for its events and reports alone.
     fn title(&self) -> Cow<'_, str> {
-        if let Some(name) = &self.spawn.name {
-            return Cow::Owned(name.clone());
-        }
-        let title = self
-            .shared
-            .title
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        match title.as_deref() {
-            Some(title) if !title.trim().is_empty() => Cow::Owned(title.to_owned()),
-            _ => Cow::Owned(self.spawn.program()),
+        match &self.spawn.name {
+            Some(name) => Cow::Owned(name.clone()),
+            None => Cow::Owned(self.spawn.program()),
         }
     }
 
@@ -2046,6 +2098,7 @@ impl Component for Terminal {
     fn render(&mut self, area: Rect, buf: &mut Buffer, pane: &PaneView<'_>) {
         // Line numbers in a gutter on the left, the screen beside it.
         let gutter = self.margin(area, pane);
+        self.gutter = gutter;
         let numbered = Rect::new(area.x, area.y, gutter, area.height);
         let area = Rect::new(area.x + gutter, area.y, area.width - gutter, area.height);
         // Shown in several views, it is sized by one: elsewhere it is
@@ -2364,6 +2417,38 @@ impl Component for Terminal {
             }
             None => false,
         }
+    }
+
+    /// A press: kept, a drag selects from it. In SCROLL mode the cursor
+    /// goes there, the selection dropped.
+    fn click(
+        &mut self,
+        at: ratatui::layout::Position,
+        _double: bool,
+        _pane: &mut PaneCtx<'_>,
+    ) -> Outcome {
+        self.press = Some(at);
+        if !self.scrolling {
+            return Outcome::Ignored;
+        }
+        self.sync();
+        self.copy.anchor = None;
+        self.move_to(self.at_cell(at));
+        self.shared.dirty.store(true, Ordering::Relaxed);
+        Outcome::Handled
+    }
+
+    fn select(
+        &mut self,
+        at: ratatui::layout::Position,
+        how: Pick,
+        pane: &mut PaneCtx<'_>,
+    ) -> Outcome {
+        if how == Pick::Toggle {
+            return Outcome::Ignored;
+        }
+        self.mouse_select(at, how, pane);
+        Outcome::Handled
     }
 
     fn scroll(&mut self, down: bool, lines: usize, pane: &mut PaneCtx<'_>) -> Outcome {
@@ -3107,6 +3192,42 @@ mod tests {
             let anchor = pane.copy.anchor.map_or(isize::MIN, |at| at.line);
             assert_eq!(on(&pane, anchor), "two", "the anchor at {rows} rows");
         }
+    }
+
+    #[test]
+    fn a_drag_selects_from_its_press_and_a_shift_click_extends_it() {
+        let shell = Arc::new(Shell::new(
+            ctm_data::waker::Waker::default(),
+            Vec::new(),
+            100,
+        ));
+        let spawn = Spawn {
+            command: vec!["sleep".to_owned(), "30".to_owned()],
+            ..Spawn::default()
+        };
+        let Ok(mut pane) = Terminal::spawn(spawn, &shell) else {
+            return;
+        };
+        pane.resize(3, 20);
+        pane.shared
+            .parser()
+            .process(b"\x1b[2J\x1b[Hone two\r\nthree four\r\nfive");
+        pane.sync();
+        pane.scrolling = true;
+        let cell = |x, y| ratatui::layout::Position::new(x, y);
+        // Down on `two`, dragged to `three`'s end: the selection between.
+        pane.select_cells(cell(4, 0), cell(4, 1), Pick::Drag);
+        assert_eq!(pane.copy.anchor, Some(pane.at_cell(cell(4, 0))));
+        assert_eq!(pane.copy.cursor, pane.at_cell(cell(4, 1)));
+        // Shift+click: the same start, a new end.
+        pane.select_cells(cell(0, 2), cell(3, 2), Pick::Extend);
+        assert_eq!(pane.copy.anchor, Some(pane.at_cell(cell(4, 0))));
+        assert_eq!(pane.copy.cursor, pane.at_cell(cell(3, 2)));
+        // The gutter's columns are no text: a cell's column is the
+        // screen's, right of it.
+        pane.gutter = 3;
+        assert_eq!(pane.at_cell(cell(5, 0)).col, 2);
+        assert_eq!(pane.at_cell(cell(1, 0)).col, 0);
     }
 
     #[test]

@@ -84,9 +84,17 @@ pub(crate) fn draw<A: App>(
         Rect::new(area.x, area.y, mark_wide, 1).intersection(area),
         Target::Menu,
     )];
-    // The mode, at the right end, in its colour.
+    // The mode, at the right end, in its colour: its first letter alone
+    // (C, I, V, R; a config mode's own), the colour telling the
+    // rest.
     let word = manager.chip();
-    let mode = format!(" {word} ");
+    let letter: String = word
+        .chars()
+        .next()
+        .into_iter()
+        .flat_map(char::to_uppercase)
+        .collect();
+    let mode = format!(" {letter} ");
     let mode_wide = cells(width(&mode)).min(area.width.saturating_sub(mark_wide));
     if mode_wide > 0 {
         crate::text::put(
@@ -99,12 +107,7 @@ pub(crate) fn draw<A: App>(
         );
     }
     // The time, left of it; the chips stop short of it.
-    let time = manager.clock();
-    let clock = if time.is_empty() {
-        String::new()
-    } else {
-        format!(" {time} ")
-    };
+    let clock = clock_text(manager);
     let clock_wide = cells(width(&clock)).min(area.width.saturating_sub(mark_wide + mode_wide));
     // The notices just left of the time: each drawn in its own cells,
     // where its target is.
@@ -166,6 +169,22 @@ pub(crate) fn draw<A: App>(
     }
     crate::text::put_line(buf, room.x, room.y, &Line::from(spans), room.width);
     chips
+}
+
+/// The bar's time, and before it how long the focused pane's command
+/// has run (no mark: ` 1m05s 12:14 `); empty with neither.
+fn clock_text<A: App>(manager: &Manager<A>) -> String {
+    let time = manager.clock();
+    let running = manager
+        .tree()
+        .focused()
+        .and_then(|id| crate::render::placed_running(manager, id));
+    match (running, time.is_empty()) {
+        (Some(running), false) => format!(" {running} {time} "),
+        (Some(running), true) => format!(" {running} "),
+        (None, false) => format!(" {time} "),
+        (None, true) => String::new(),
+    }
 }
 
 /// The chip's style for the mode's `word`, on the bar and on a pane's

@@ -115,6 +115,22 @@ impl<A: App> Manager<A> {
     /// Runs `command`: the model's chain of commands counts it, and its
     /// action is the step's unless one was named already.
     pub(crate) fn run(&mut self, command: &Command) {
+        // The one gate on nesting: a command that puts containers deeper
+        // than they may go is put back and refused, whatever made them.
+        let (before, nesting) = (self.tree.clone(), self.tree.nesting());
+        self.run_command(command);
+        let now = self.tree.nesting();
+        if now > crate::tree::MAX_NESTING && now > nesting {
+            self.tree = before;
+            self.fail(format!(
+                "containers nest {} deep at most",
+                crate::tree::MAX_NESTING
+            ));
+        }
+    }
+
+    /// Runs `command`, its nesting not yet checked ([`Self::run`]).
+    fn run_command(&mut self, command: &Command) {
         let _span = crate::trace::span_with("ctm.command", || command.to_string());
         if self.action.is_none() {
             self.action = Some(command.action());
@@ -277,6 +293,16 @@ impl<A: App> Manager<A> {
             Command::Scroll(down, by) => self.scroll_focused(*down, *by),
             Command::Restore => self.restore_offered(),
             Command::Label(Some(text)) => self.label(text),
+            Command::Describe(text) => {
+                let text = text
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|text| !text.is_empty());
+                match self.tree.focused().and_then(|id| self.panes.get_mut(&id)) {
+                    Some(pane) => pane.description = text.map(str::to_owned),
+                    None => self.fail("no pane to describe"),
+                }
+            }
             Command::Stats => self.open_stats(),
             Command::Metrics => self.toggle_metrics(),
             Command::Exit => self.effects.push(Effect::Exit),

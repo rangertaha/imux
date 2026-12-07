@@ -6,12 +6,11 @@ use ratatui::buffer::Buffer;
 use ratatui::layout::{Position, Rect};
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, BorderType, Borders, Widget};
+use ratatui::widgets::{Block, Borders, Widget};
 
 use crate::app::App;
 use crate::chrome::bar;
 use crate::component::{PaneView, STATS};
-use crate::keymap::Border;
 use crate::layout::{Placed, Screen, Tabs, place};
 use crate::manager::{Manager, Target};
 use crate::text::{cells, fit};
@@ -186,6 +185,15 @@ impl<A: App> Manager<A> {
         for (area, target) in drawn {
             self.hits.put(area, target);
         }
+        // Over the bar: the progress of panes whose top line it is.
+        for (cells, colour) in self.bar_progress.take() {
+            buf.set_style(
+                cells,
+                Style::default()
+                    .underline_color(colour)
+                    .add_modifier(Modifier::UNDERLINED),
+            );
+        }
         self.draw_line(screen.line, &theme, buf);
         // A which-key panel, the leader's or a pane's: timed from when it
         // first shows, so it rises from the command line.
@@ -269,6 +277,7 @@ impl<A: App> Manager<A> {
         // workspace has no pane's line, never the last frame's (a row
         // past this size, in another view).
         self.focus_bar = None;
+        self.bar_progress.borrow_mut().clear();
         // Nothing open: an empty screen; the picker or `?` says what to do.
         if placement.panes.is_empty() {
             return;
@@ -398,6 +407,46 @@ impl<A: App> Manager<A> {
             self.draw_outline(placement, tiling, theme, buf);
         }
         self.draw_weights(placement, tiling, theme, buf);
+        // Over the outline and the weights: how far each has got.
+        for placed in placement.panes.iter().filter(|placed| !placed.floating) {
+            self.draw_progress(placed, theme, buf);
+        }
+    }
+
+    /// Pane `placed`'s progress (OSC 9;4, `imux progress`) on its top
+    /// line alone: as much of the line as it has got, in its state's
+    /// colour (going in the success colour, stopped by an error in the
+    /// danger's, paused in the warning's, busy with no end known the
+    /// whole line in the info colour); the title's letters as they are.
+    fn draw_progress(&self, placed: &Placed, theme: &Theme, buf: &mut Buffer) {
+        use crate::component::Progress;
+        let Some(progress) = self.pane_progress(placed.pane) else {
+            return;
+        };
+        let (colour, percent) = match progress {
+            Progress::Percent(p) => (theme.ok, p),
+            Progress::Error(p) => (theme.danger, p),
+            Progress::Paused(p) => (theme.warning, p),
+            Progress::Busy => (theme.info, 100),
+        };
+        let area = placed.area;
+        let filled = u32::from(area.width) * u32::from(percent.min(100)) / 100;
+        let filled = u16::try_from(filled).unwrap_or(area.width);
+        // No top line (at the tiling's top): on the bar's row above it,
+        // drawn once the bar is; a bar at the foot has no row there.
+        if !self.top_line(placed) {
+            let bar_above = self.config().bar == crate::config::BarPosition::Top;
+            if let Some(y) = area.y.checked_sub(1).filter(|_| bar_above) {
+                self.bar_progress
+                    .borrow_mut()
+                    .push((Rect::new(area.x, y, filled, 1), colour));
+            }
+            return;
+        }
+        let style = Theme::coloured(colour).bg(ratatui::style::Color::Reset);
+        for x in area.x..area.x + filled {
+            recolour(buf, x, area.y, style);
+        }
     }
 
     /// The tree's weights on its lines: each tiled pane weighed, and
@@ -502,29 +551,34 @@ impl<A: App> Manager<A> {
         // Only the selected node outlined (`:set borders focus`): every
         // tiled pane's lines faint here, the outline drawn over after.
         let faint = !placed.floating && self.shows.outline == crate::chrome::frame::Outline::Focus;
-        // The mode is shown by the border's line and its word in the
-        // title, never by a colour alone.
-        let mode = self.pane_mode(placed.pane);
-        let line = match mode
-            .as_ref()
-            .map_or(Border::Single, |(_, border, _)| *border)
-        {
-            // Every corner square: `Rounded` draws as `Single` does.
-            Border::Single | Border::Rounded => BorderType::Plain,
-            Border::Double => BorderType::Double,
-            Border::Thick => BorderType::Thick,
+        // The focused pane's lines in its mode's colour, as the bar's
+        // letter is: every mode's line thin, the colour telling it.
+        let colour = if focused && !placed.scoped && !placed.floating {
+            self.mode_colour_for_lines(theme).unwrap_or(colour)
+        } else {
+            colour
         };
         // A top line (the title's) and a right line alone: the data runs
         // to the pane's left edge, and the next pane's top line closes it.
         // A floating pane has no neighbour to close it: all four sides.
+        // A tiled pane the tiling's whole width (alone, or in a column)
+        // has nothing beside it to part from: no right line, its program
+        // given the column.
         let sides = if placed.floating {
             Borders::ALL
         } else {
-            Borders::TOP | Borders::RIGHT
+            let mut sides = Borders::NONE;
+            if self.top_line(placed) {
+                sides |= Borders::TOP;
+            }
+            if !self.at_right_edge(placed) {
+                sides |= Borders::RIGHT;
+            }
+            sides
         };
         let mut block = Block::new()
             .borders(sides)
-            .border_type(line)
+            .border_set(theme.lines())
             // The lines on the terminal's own background, not the ground.
             .border_style(
                 if faint {
@@ -536,28 +590,23 @@ impl<A: App> Manager<A> {
             )
             .style(theme.plain());
         if placed.frame == crate::layout::Frame::Titled {
-            let word = mode
-                .filter(|(_, _, default)| !default)
-                .map(|(word, ..)| word);
-            // Its number and the name it was given; its mode when not the
-            // default.
-            let title = format!(
-                " {}{} ",
-                self.pane_caption(placed.pane),
-                word.map(|word| format!(" · {word}")).unwrap_or_default()
-            );
-            // A locked group's mark, on its first pane; a locked pane's.
-            let title =
-                if self.tree().heads_a_lock(placed.pane) || self.tree().pane_locked(placed.pane) {
-                    format!(" {}{title}", theme.glyphs.locked)
-                } else {
-                    title
-                };
-            // An unfocused pane's badge counts what needs attention in it.
-            let title = match self.pane_badge(placed.pane) {
-                Some((badge, _)) => format!("{title}{badge} "),
-                None => title,
-            };
+            // Each part followed by a space: a locked group's mark (on its
+            // first pane) or a locked pane's, the name it was given (never
+            // its program's, nor its mode: the line's weight shows that),
+            // an unfocused pane's badge, then its marks.
+            let mut title = " ".to_owned();
+            if self.tree().heads_a_lock(placed.pane) || self.tree().pane_locked(placed.pane) {
+                title.push_str(theme.glyphs.locked);
+                title.push(' ');
+            }
+            if let Some(caption) = self.pane_frame_caption(placed.pane) {
+                title.push_str(&caption);
+                title.push(' ');
+            }
+            if let Some((badge, _)) = self.pane_badge(placed.pane) {
+                title.push_str(&badge);
+                title.push(' ');
+            }
             // Its errors not cleared and matches not seen, the heavier
             // signal's colour.
             let matches = self.pane_matches(placed.pane);
@@ -581,12 +630,20 @@ impl<A: App> Manager<A> {
                     _ => theme.dim(),
                 }
             };
-            block = block.title(Span::styled(title, style));
+            // Nothing to say, or no top line to say it on: none.
+            if !title.trim().is_empty() && sides.contains(Borders::TOP) {
+                block = block.title(Span::styled(title, style));
+            }
         }
         let inner = block.inner(placed.area);
         block.render(placed.area, buf);
         if focused && !placed.floating && !placed.scoped {
             self.draw_indicator(placed, theme, buf);
+        }
+        // A floating pane's progress as it is drawn; a tiled one's over
+        // the outline ([`Self::draw_lines`]).
+        if placed.floating {
+            self.draw_progress(placed, theme, buf);
         }
         inner
     }
@@ -629,7 +686,7 @@ impl<A: App> Manager<A> {
     /// A carousel's card behind the open one: faint, its pane's
     /// name on its top line and its last lines inside.
     fn draw_behind(&self, behind: &crate::layout::Behind, theme: &Theme, buf: &mut Buffer) {
-        use ratatui::widgets::{Block, BorderType, Widget as _};
+        use ratatui::widgets::{Block, Widget as _};
         let area = behind.area;
         if area.is_empty() {
             return;
@@ -641,7 +698,7 @@ impl<A: App> Manager<A> {
             .map(|pane| format!(" {} ", self.pane_caption(pane)))
             .unwrap_or_default();
         let block = Block::bordered()
-            .border_type(BorderType::Plain)
+            .border_set(theme.lines())
             .border_style(border)
             .title(Span::styled(title, border))
             .style(theme.plain());
@@ -700,7 +757,11 @@ impl<A: App> Manager<A> {
             let Some(placed) = pane else {
                 return;
             };
-            (placed.area, theme.focused)
+            // In the mode's colour, as its frame is drawn.
+            (
+                placed.area,
+                self.mode_colour_for_lines(theme).unwrap_or(theme.focused),
+            )
         } else {
             let area = scoped
                 .iter()
@@ -825,6 +886,35 @@ impl<A: App> Manager<A> {
         }
     }
 
+    /// Whether tiled pane `placed` reaches the tiling's right edge:
+    /// nothing right of it to part from, so no right line, its program
+    /// given the column.
+    fn at_right_edge(&self, placed: &Placed) -> bool {
+        !placed.floating
+            && self
+                .tiling
+                .is_some_and(|tiling| placed.area.right() == tiling.right())
+    }
+
+    /// Whether tiled pane `placed` has a top line: not at the tiling's
+    /// top (the bar is the line above it there, its progress drawn on
+    /// it) unless it has a name of its own to show.
+    fn top_line(&self, placed: &Placed) -> bool {
+        placed.floating
+            || self.tiling.is_none_or(|tiling| placed.area.y != tiling.y)
+            || self.pane_frame_caption(placed.pane).is_some()
+    }
+
+    /// The colour the focused pane's lines take for the mode, as the
+    /// bar's letter has it: none in COMMAND (the accent, as ever).
+    fn mode_colour_for_lines(&self, theme: &Theme) -> Option<ratatui::style::Color> {
+        let word = self.chip();
+        if word == "COMMAND" {
+            return None;
+        }
+        crate::chrome::bar::mode_style(self, &word, theme).bg
+    }
+
     /// Marks the edge of the focused pane the next pane opens at: its
     /// last row underlined in a vertical split or a stack (it has no
     /// bottom line), its right line otherwise.
@@ -847,7 +937,9 @@ impl<A: App> Manager<A> {
                     .underline_color(theme.indicator)
                     .add_modifier(Modifier::UNDERLINED),
             );
-        } else {
+        } else if !self.at_right_edge(placed) {
+            // On its right line; with none (the tiling's whole width), its
+            // program's last column is no line to colour.
             let edge = Rect::new(area.x + area.width - 1, area.y + 1, 1, area.height - 1);
             buf.set_style(edge, Theme::coloured(theme.indicator));
         }
@@ -1138,19 +1230,32 @@ fn card_edge(buf: &mut Buffer, area: Rect, label: &str, focused: bool, theme: &T
         theme.dim()
     };
     let inside = usize::from(area.width.saturating_sub(2));
-    let line = format!("┌{}┐", "─".repeat(inside));
+    let lines = theme.lines();
+    let line = format!(
+        "{}{}{}",
+        lines.top_left,
+        lines.horizontal_top.repeat(inside),
+        lines.top_right
+    );
     crate::text::put(buf, area.x, area.y, &line, usize::from(area.width), edge);
     let room = usize::from(area.width.saturating_sub(4));
     crate::text::put(buf, area.x + 2, area.y, fit(label, room), room, edge);
 }
 
-/// Whether `symbol` is a box-drawing line of any kind (double, rounded
-/// too).
+/// Whether `symbol` is a line of any kind: box drawing (double, rounded
+/// too) or `lines edge`'s eighth blocks.
 fn is_line(symbol: &str) -> bool {
-    symbol
-        .chars()
-        .next()
-        .is_some_and(|c| ('\u{2500}'..='\u{257f}').contains(&c))
+    symbol.chars().next().is_some_and(|c| {
+        ('\u{2500}'..='\u{257f}').contains(&c)
+            || [
+                crate::theme::LOW_TOP,
+                crate::theme::LOW_BOTTOM,
+                crate::theme::LOW_LEFT,
+                crate::theme::LOW_RIGHT,
+            ]
+            .iter()
+            .any(|low| low.starts_with(c))
+    })
 }
 
 /// The cells of `area`'s outline within `tiling`: its top row and right
@@ -1260,10 +1365,10 @@ impl<A: App> Manager<A> {
         } else {
             title
         };
-        match (placed_progress(self, id), placed_running(self, id)) {
-            (Some(progress), _) => format!("{title}{progress} "),
-            (None, Some(running)) => format!("{title}⏱{running} "),
-            (None, None) => title,
+        // How long its command has run is on the bar, before the clock.
+        match placed_progress(self, id) {
+            Some(progress) => format!("{title}{progress} "),
+            None => title,
         }
     }
 }
@@ -1275,9 +1380,9 @@ fn placed_progress<A: App>(manager: &Manager<A>, id: PaneId) -> Option<String> {
         .map(crate::component::Progress::text)
 }
 
-/// How long pane `id`'s command has run, as its title shows it: from two
-/// seconds on, as `12s` or `3m04s`.
-fn placed_running<A: App>(manager: &Manager<A>, id: PaneId) -> Option<String> {
+/// How long pane `id`'s command has run, as the bar shows it before the
+/// clock: from two seconds on, as `12s` or `3m04s`.
+pub(crate) fn placed_running<A: App>(manager: &Manager<A>, id: PaneId) -> Option<String> {
     let secs = manager.pane_running(id)?.as_secs();
     (secs >= 2).then(|| match secs {
         0..60 => format!("{secs}s"),

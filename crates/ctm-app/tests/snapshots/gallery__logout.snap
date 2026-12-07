@@ -2,19 +2,19 @@
 source: crates/ctm-app/tests/gallery.rs
 expression: drawn(name)
 ---
-MENU  1                                                         COMMAND
- logout 1 ─────────────────────────────────────────────────────────────┐
-                                                                       │
-             ┌ Log out ─────────────────────────────────┐              │
-             │                                          │              │
-             │ Log out ada?                             │              │
-             │                                          │              │
-             │ Your panes keep running; log in again to │              │
-             │ see them.                                │              │
-             │                                          │              │
-             │ Logging out in 1:00                      │              │
-             │                                          │              │
-             │                    [ Log out ] [ Stay ]  │              │
-             └──────────────────────────────────────────┘              │
-                                                                       │
+MENU  1                                                               C
+
+
+              ┌ Log out ─────────────────────────────────┐
+              │                                          │
+              │ Log out ada?                             │
+              │                                          │
+              │ Your panes keep running; log in again to │
+              │ see them.                                │
+              │                                          │
+              │ Logging out in 1:00                      │
+              │                                          │
+              │                    [ Log out ] [ Stay ]  │
+              └──────────────────────────────────────────┘
+
 New pane: logout

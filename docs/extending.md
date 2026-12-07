@@ -120,7 +120,7 @@ segment is an extension's own, so only an extension makes one).
 <!-- api:begin -->
 | method | role | parameters | answer | does |
 |---|---|---|---|---|
-| `pane.list` | viewer | `{}` | `[{"pane", "workspace", "title", "kind", "focused", "shown", "views", "status"}]` | every pane of the session's pool, the views showing it, its status (a terminal's program, whether it runs a command, exit code) |
+| `pane.list` | viewer | `{}` | `[{"pane", "workspace", "title", "description", "kind", "focused", "shown", "views", "status"}]` | every pane of the session's pool, its description (describe, never shown), the views showing it, its status (a terminal's program, whether it runs a command, exit code) |
 | `pane.read` | viewer | `{"pane"?, "scrollback"?}` | `{"pane", "text"}` | what a pane shows, as text, with scrollback lines before it |
 | `pane.streams` | viewer | `{"pane"?}` | `{"pane", "terminal", "open": [{"stream", "readers"}]}` | a terminal's number and the streams being read |
 | `pane.type` | operator | `{"pane"?, "text"}` | `{"pane"}` | types text into a pane's program |
@@ -143,7 +143,7 @@ segment is an extension's own, so only an extension makes one).
 | `chat.send` | operator | `{"text", "name"?, "to"?, "me"?}` | `{"id"}` | says text in the chat, to every session sharing chat.* over the mesh: as agent name when given (shown as an agent), else as the session's person; to one person by name (to), or as an action (me) |
 | `chat.read` | viewer | `{"limit"?}` | `{"me", "messages": [{"id", "from", "name", "text", "me", "to"?, "at_ms", "agent"}]}` | the chat's newest messages this session has, the oldest of them first (default 50); messages for another person left out |
 | `chat.who` | viewer | `{}` | `{"me", "members": [{"key", "name", "status", "at_ms", "agent"}]}` | who has been in the chat in the last five minutes, by name |
-| `pane.clear_errors` | operator | `{"pane"?}` | `{"cleared"}` | clears a pane's errors (every pane's, when none is given): its weight off the tree, as Shift+c |
+| `pane.clear_errors` | operator | `{"pane"?}` | `{"cleared"}` | clears a pane's errors (every pane's, when none is given): its weight off the tree, as Space e c |
 | `pane.focus` | operator | `{"pane"}` | `{"pane"}` | focuses a pane, showing its workspace |
 | `pane.close` | operator | `{"pane"}` | `{"pane"}` | closes a pane, ending its program |
 | `pane.run` | operator | `{"pane"?, "line"}` | `{"pane", "said"}` | runs one of a terminal pane's commands (`clear`, `scroll`, `paste`) |

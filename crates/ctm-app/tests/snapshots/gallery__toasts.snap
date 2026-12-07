@@ -2,19 +2,19 @@
 source: crates/ctm-app/tests/gallery.rs
 expression: drawn(name)
 ---
-MENU  1                                                         COMMAND
- toasts 1 ─────────────────────────────────────────────────────────────┐
-                                     ┌────────────────────────────────┐│
-                                     │ ⚠ the server is slow to answer ││
-                                     └────────────────────────────────┘│
-                                                            ┌─────────┐│
-                                                            │ ✓ saved ││
-                                                            └─────────┘│
-                                                                       │
-                                                                       │
-                                                                       │
-                                                                       │
-                                                                       │
-                                                                       │
-                                                                       │
+MENU  1                                                               C
+                                      ┌────────────────────────────────┐
+                                      │ ⚠ the server is slow to answer │
+                                      └────────────────────────────────┘
+                                                             ┌─────────┐
+                                                             │ ✓ saved │
+                                                             └─────────┘
+
+
+
+
+
+
+
+
 New pane: toasts

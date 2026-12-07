@@ -57,29 +57,22 @@ bindsym $mod+Shift+c host reload
 bindsym $mod+Shift+e host detach
 # The terminal's scrollback, below VISUAL: q or Escape back up.
 bindsym $mod+Prior pane scroll
-# imux's in the open mode ($mod+o, then the key).
-mode \"open\" {
-    # The scrollback, and a search in it.
-    bindsym y pane scroll
-    bindsym slash pane search
-    # Find in the panes, their output and the shell's history.
-    bindsym f host find
-    # The panes and how each is: Enter goes to one; Tab ticks, Enter
-    # brings.
-    bindsym i host panes
-    bindsym b host panes bring
-    # The sessions: choose one to switch to, or name a new one.
-    bindsym Shift+s host sessions
-    # Choose a paste buffer to type into the focused terminal.
-    bindsym p pane buffers
-    # What was typed, the notes, the chat.
-    bindsym h host input
-    bindsym n host notes
-    bindsym t host chat
-    # Out of this view only: the pane runs on, findable (i).
-    bindsym minus host hide
-    bindsym Shift+d host detach
-}
+# imux's in the leader's tree (Space, or $mod+o from every mode).
+# The scrollback, and a search in it.
+leader y pane scroll
+leader slash pane search
+# Find: in the panes, their output and the shell's history; the panes
+# and how each is (Enter goes to one; Tab ticks, Enter brings); the
+# paste buffers, to type one into the focused terminal.
+leader f a host panes
+leader f b pane buffers
+# Out of this view only: the pane runs on, findable (Space f a); bring
+# panes here.
+leader t minus host hide
+leader t b host panes bring
+# The sessions: choose one to switch to, or name a new one; detach.
+leader s S host sessions
+leader s d host detach
 # imux's COMMAND keys (docs/keys.md): p pastes the last copy, / finds
 # a pane as Telescope finds files, and i3's Shift+e leaves: the session
 # runs on.
@@ -415,6 +408,15 @@ enum Command {
         /// Words each entry holds
         #[arg(trailing_var_arg = true)]
         words: Vec<String>,
+    },
+    /// Shows how far a script has got on its pane's top line (OSC 9;4,
+    /// written to the terminal it runs in): `imux progress 42`, `busy`,
+    /// `error 80`, `paused 50`, `done`
+    Progress {
+        /// A percent (0 to 100), or busy, error, paused or done
+        state: String,
+        /// The percent an error or a pause stopped at
+        percent: Option<u8>,
     },
     /// Lists the keys the config binds, by mode
     Keys {
@@ -917,7 +919,34 @@ fn keys_listed(config: &Config, conflicts: bool) -> String {
             let _ = writeln!(out, "  {:<22} {command}", keys.join(" "));
         }
     }
+    // The third layer: the leader's tree, Space in COMMAND and $mod+o.
+    if !config.leader.is_empty() {
+        let _ = writeln!(out, "LEADER (Space, {})", shown("$mod+o"));
+        leader_listed(&config.leader, "Space", &mut out);
+    }
     out
+}
+
+/// Each key of the leader's tree under `path`, with what it runs; a
+/// group's name, then its keys.
+fn leader_listed(
+    keys: &std::collections::BTreeMap<ctm::Key, ctm::Leader>,
+    path: &str,
+    out: &mut String,
+) {
+    use std::fmt::Write as _;
+    for (key, does) in keys {
+        let at = format!("{path} {key}");
+        match does {
+            ctm::Leader::Run(command) => {
+                let _ = writeln!(out, "  {at:<22} {command}");
+            }
+            ctm::Leader::Group(name, inner) => {
+                let _ = writeln!(out, "  {at:<22} +{}", name.as_deref().unwrap_or("…"));
+                leader_listed(inner, &at, out);
+            }
+        }
+    }
 }
 
 /// A time as a config writes it (`90s`, `10m`, `24h`, `7d`, seconds):
@@ -1481,6 +1510,47 @@ fn history(dir: &Path, command: Command) -> Result<(), String> {
     Ok(())
 }
 
+/// `imux progress`'s escape, OSC 9;4 as Windows Terminal and `ConEmu`
+/// read it: `42` going at 42%, `busy`, `error [N]`, `paused [N]`, `done`.
+fn progress_escape(state: &str, percent: Option<u8>) -> Result<String, String> {
+    let (code, at) = match state {
+        "done" | "clear" => (0, 0),
+        "busy" => (3, 0),
+        "error" => (2, percent.unwrap_or(0)),
+        "paused" => (4, percent.unwrap_or(0)),
+        number => match number.trim_end_matches('%').parse::<u8>() {
+            Ok(at) if at <= 100 => (1, at),
+            _ => {
+                return Err(format!(
+                    "progress is a percent (0 to 100), busy, error, paused or done, not {number}"
+                ));
+            }
+        },
+    };
+    Ok(format!("\x1b]9;4;{code};{at}\x07"))
+}
+
+/// Writes `text` to the terminal this runs in (its controlling one, so
+/// a script's piped output is left alone), else to standard output.
+fn write_to_terminal(text: &str) -> Result<(), String> {
+    use std::io::Write as _;
+    #[allow(
+        clippy::disallowed_methods,
+        reason = "the terminal, opened to write to it, never a file made"
+    )]
+    let written = std::fs::OpenOptions::new()
+        .write(true)
+        .open("/dev/tty")
+        .and_then(|mut tty| tty.write_all(text.as_bytes()));
+    if written.is_ok() {
+        return Ok(());
+    }
+    let mut out = std::io::stdout();
+    out.write_all(text.as_bytes())
+        .and_then(|()| out.flush())
+        .map_err(|err| format!("progress not written: {err}"))
+}
+
 /// `imux notify`: a notice posted to the session, about the pane named,
 /// else the one this runs in.
 fn notify(dir: &Path, command: Command) -> Result<(), String> {
@@ -1692,6 +1762,10 @@ fn run(cli: Cli) -> Result<(), String> {
             | Command::History { .. }),
         ) => remote(&dir, command),
         Some(Command::TaskWrap { .. }) => Ok(()),
+        Some(Command::Progress { state, percent }) => {
+            let escape = progress_escape(&state, percent)?;
+            write_to_terminal(&escape)
+        }
         Some(Command::Keys { conflicts }) => {
             let settings = config(cli.config.as_ref())?;
             print!("{}", keys_listed(&settings.config, conflicts));
@@ -1864,6 +1938,19 @@ fn main() -> ExitCode {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn progress_is_written_as_osc_9_4() {
+        let said = |state: &str, at| super::progress_escape(state, at);
+        assert_eq!(said("42", None), Ok("\x1b]9;4;1;42\x07".to_owned()));
+        assert_eq!(said("42%", None), Ok("\x1b]9;4;1;42\x07".to_owned()));
+        assert_eq!(said("busy", None), Ok("\x1b]9;4;3;0\x07".to_owned()));
+        assert_eq!(said("error", Some(80)), Ok("\x1b]9;4;2;80\x07".to_owned()));
+        assert_eq!(said("paused", Some(5)), Ok("\x1b]9;4;4;5\x07".to_owned()));
+        assert_eq!(said("done", None), Ok("\x1b]9;4;0;0\x07".to_owned()));
+        assert!(said("101", None).is_err());
+        assert!(said("soon", None).is_err());
+    }
+
     use super::*;
 
     #[test]
@@ -1871,15 +1958,20 @@ mod tests {
         let mut config = ctm::Config::default();
         assert_eq!(config.extend(DEFAULTS), Ok(()));
         assert!(config.doubled.is_empty(), "{:?}", config.doubled);
-        // imux's own keys: i3's $mod+Shift+e detaches, OPEN holds the rest.
+        // imux's own keys: i3's $mod+Shift+e detaches, the leader holds
+        // the rest.
         let listed = keys_listed(&config, false);
         assert!(
             listed.contains("Alt+Shift+e            host detach"),
             "{listed}"
         );
-        assert!(listed.contains("OPEN\n"), "{listed}");
+        assert!(listed.contains("LEADER (Space, Alt+o)\n"), "{listed}");
         assert!(
-            listed.contains("  f                      host find"),
+            listed.contains("  Space f p              host find"),
+            "{listed}"
+        );
+        assert!(
+            listed.contains("  Space f a              host panes"),
             "{listed}"
         );
         assert_eq!(

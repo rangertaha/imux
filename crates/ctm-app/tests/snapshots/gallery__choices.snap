@@ -2,19 +2,19 @@
 source: crates/ctm-app/tests/gallery.rs
 expression: drawn(name)
 ---
-MENU  1                                                         COMMAND
- choices 1 ────────────────────────────────────────────────────────────┐
-[x] Reuters                                                            │
-[ ] AP                                                                 │
-[ ] Bloomberg                                                          │
-( ) error                                                              │
-(•) warn                                                               │
-( ) info                                                               │
-━● Live updates                                                        │
-                                                                       │
-                                                                       │
-                                                                       │
-                                                                       │
-                                                                       │
-                                                                       │
+MENU  1                                                               C
+[x] Reuters
+[ ] AP
+[ ] Bloomberg
+( ) error
+(•) warn
+( ) info
+━● Live updates
+
+
+
+
+
+
+
 New pane: choices

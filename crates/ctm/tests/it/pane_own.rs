@@ -121,7 +121,7 @@ fn a_pane_s_own_command_runs_by_every_way_to_the_pane() {
 
 #[test]
 fn a_pane_s_keys_and_commands_are_read_as_its_kind_s_block_reads_them() {
-    let mut m = manager_with("pane \"table\" {\n    bindsym x split v; open\n}\n");
+    let mut m = manager_with("pane \"table\" {\n    bindsym f split v; open\n}\n");
     press(&mut m, "Return");
     // Alt as `$mod`, as the config reads it: the key that arrives.
     assert!(m.command("bind Alt+g split h; open").is_ok());
@@ -137,10 +137,10 @@ fn a_pane_s_keys_and_commands_are_read_as_its_kind_s_block_reads_them() {
         m.message()
     );
     // Its kind's key let go here as its own is.
-    assert!(m.command("unbind x").is_ok());
-    assert_eq!(m.message(), Some("x let go"));
-    press(&mut m, "x");
-    assert_eq!(m.tree().panes().len(), 2, "x no longer opens one here");
+    assert!(m.command("unbind f").is_ok());
+    assert_eq!(m.message(), Some("f let go"));
+    press(&mut m, "f");
+    assert_eq!(m.tree().panes().len(), 2, "f no longer opens one here");
     // A name of ctm's is the pane's own here: looked up first, as every
     // way to the pane looks it up.
     let before = m.tree().panes().len();

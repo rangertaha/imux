@@ -94,7 +94,7 @@ fn stats_floats_over_the_tiling() {
     let mut m = manager();
     press(
         &mut m,
-        "$mod+Return $mod+Return $mod+j $mod+semicolon $mod+j i 1 2 $mod+Escape Space s",
+        "$mod+Return $mod+Return $mod+j $mod+semicolon $mod+j i 1 2 $mod+Escape Space s s",
     );
     snapshot("stats", &mut m);
 }
@@ -129,7 +129,7 @@ fn help_and_settings_are_lists_over_the_tiling() {
     let mut m = manager();
     press(&mut m, "$mod+Return $mod+Return ?");
     snapshot("help", &mut m);
-    press(&mut m, "Escape $mod+a comma");
+    press(&mut m, "Escape $mod+a Space s comma");
     snapshot("settings", &mut m);
 }
 
@@ -145,7 +145,7 @@ fn a_small_screen_is_drawn_without_a_panic() {
     let mut m = manager();
     press(
         &mut m,
-        "$mod+Return $mod+Return $mod+v $mod+Return $mod+w Space s $mod+g",
+        "$mod+Return $mod+Return $mod+v $mod+Return $mod+w Space s s $mod+g",
     );
     for (width, height) in [(1, 1), (2, 2), (10, 3), (20, 5), (40, 8)] {
         let _ = terminal(&mut m, width, height);
@@ -162,27 +162,24 @@ fn colours_tell_the_focused_pane_and_the_edge_the_next_pane_opens_at() {
     let theme = Theme::default();
     let mut m = manager();
     m.set_borders(ctm::Outline::All);
-    press(&mut m, "$mod+Return $mod+Return");
+    // h[1* 2]: pane 1's right line is the only line (none at the screen's
+    // edges), in the accent, the edge the next pane opens at below its
+    // first row.
+    press(&mut m, "$mod+Return $mod+Return $mod+j");
     assert_eq!(
         colour_at(&mut m, 39, 1),
-        Some(theme.unfocused),
-        "pane 1's corner"
-    );
-    assert_eq!(
-        colour_at(&mut m, 79, 1),
         Some(theme.focused),
-        "pane 2's corner"
+        "pane 1's line"
     );
     assert_eq!(
-        colour_at(&mut m, 79, 10),
+        colour_at(&mut m, 39, 10),
         Some(theme.indicator),
         "its right edge: a horizontal split"
     );
-    assert!(!underlined_at(&mut m, 60, 23), "not its bottom");
+    assert!(!underlined_at(&mut m, 20, 23), "not its bottom");
     // A key clears the message drawn over the tiling's last row.
     press(&mut m, "$mod+v i j");
-    assert!(underlined_at(&mut m, 60, 23), "after split v, its last row");
-    assert_eq!(colour_at(&mut m, 79, 10), Some(theme.focused));
+    assert!(underlined_at(&mut m, 20, 23), "after split v, its last row");
 }
 
 #[test]
@@ -196,20 +193,14 @@ fn the_panes_of_a_focused_container_are_outlined_as_one() {
         Some(theme.unfocused),
         "pane 1, outside it"
     );
+    // Pane 2 at the top right has no line; pane 3's top line is in it.
+    let Some(y) = (2..24u16).find(|y| symbol_at(&mut m, 60, *y) == "▔") else {
+        panic!("pane 3's top line: {}", screen(&mut m, 80, 24));
+    };
     assert_eq!(
-        colour_at(&mut m, 79, 1),
-        Some(theme.scope),
-        "pane 2, inside it"
-    );
-    assert_eq!(
-        colour_at(&mut m, 79, 12),
+        colour_at(&mut m, 60, y),
         Some(theme.scope),
         "pane 3, inside it"
-    );
-    assert_eq!(
-        colour_at(&mut m, 79, 15),
-        Some(theme.scope),
-        "no edge is marked: the container is the node"
     );
 }
 
@@ -217,9 +208,11 @@ fn the_panes_of_a_focused_container_are_outlined_as_one() {
 fn the_config_s_colours_are_the_ones_drawn() {
     let mut m = manager_with("client.focused #ff0000\nclient.unfocused #00ff00\n");
     m.set_borders(ctm::Outline::All);
-    press(&mut m, "$mod+Return $mod+Return");
-    assert_eq!(colour_at(&mut m, 39, 1), Some(Color::Rgb(0, 0xff, 0)));
-    assert_eq!(colour_at(&mut m, 79, 1), Some(Color::Rgb(0xff, 0, 0)));
+    // h[1 2* 3]: pane 1's right line unfocused, pane 2's focused.
+    press(&mut m, "$mod+Return $mod+Return $mod+Return $mod+j");
+    // Their first rows: below them the focused one's is the indicator.
+    assert_eq!(colour_at(&mut m, 26, 1), Some(Color::Rgb(0, 0xff, 0)));
+    assert_eq!(colour_at(&mut m, 52, 1), Some(Color::Rgb(0xff, 0, 0)));
 }
 
 /// The symbol drawn at `x`, `y` on an 80 by 24 screen.
@@ -236,16 +229,35 @@ fn by_default_the_focused_pane_alone_is_outlined_in_the_accent() {
     // h[1 2 3*]: pane 2's right line is pane 3's left edge, so it is the
     // outline; pane 1's right line is faint. Its colour shows the focus,
     // the lines' weight kept, on the terminal's own background.
-    assert_eq!(symbol_at(&mut m, 52, 1), "┐", "{}", screen(&mut m, 80, 24));
+    // At the screen's top no top lines; at its right edge none.
+    assert_eq!(symbol_at(&mut m, 52, 1), "▏", "{}", screen(&mut m, 80, 24));
     assert_eq!(colour_at(&mut m, 52, 5), Some(theme.focused));
-    assert_eq!(symbol_at(&mut m, 52, 5), "│");
-    // Its own right line: the edge the next pane opens at, its colour.
-    assert_eq!(symbol_at(&mut m, 79, 5), "│");
-    assert_eq!(symbol_at(&mut m, 26, 5), "│", "pane 1's: faint");
+    assert_eq!(symbol_at(&mut m, 52, 5), "▏");
+    assert_eq!(symbol_at(&mut m, 79, 5), " ", "no line at the edge");
+    assert_eq!(symbol_at(&mut m, 26, 5), "▏", "pane 1's: faint");
     assert_eq!(colour_at(&mut m, 26, 5), Some(theme.unfocused));
-    assert_eq!(background_at(&mut m, 79, 5), Some(Color::Reset));
+    assert_eq!(background_at(&mut m, 52, 5), Some(Color::Reset));
     // The titles stay: pane 1's name on its line.
     assert!(screen(&mut m, 80, 24).contains("Table 1"));
+}
+
+#[test]
+fn lines_sit_on_their_cells_edge_or_through_their_middle() {
+    // lines edge, the default: the top line on its row's top, the
+    // right line on its column's inner side.
+    // h[1 v[2 3]]: pane 3's top line, pane 1's right line.
+    let keys = "$mod+Return $mod+Return $mod+v $mod+Return";
+    let mut m = manager();
+    press(&mut m, keys);
+    let shown = screen(&mut m, 80, 24);
+    assert!(shown.contains("▔▔▔") && !shown.contains('─'), "{shown}");
+    assert_eq!(symbol_at(&mut m, 39, 5), "▏");
+    // lines middle: box drawing, as it was.
+    let mut m = manager_with("lines middle\n");
+    press(&mut m, keys);
+    let shown = screen(&mut m, 80, 24);
+    assert!(shown.contains("───") && !shown.contains('▔'), "{shown}");
+    assert_eq!(symbol_at(&mut m, 39, 5), "│");
 }
 
 #[test]
@@ -261,9 +273,7 @@ fn a_focused_container_is_outlined_round_its_whole_area() {
         Some(theme.scope),
         "its left: {shown}"
     );
-    assert_eq!(colour_at(&mut m, 79, 15), Some(theme.scope), "its right");
-    assert_eq!(colour_at(&mut m, 60, 1), Some(theme.scope), "its top");
-    assert_eq!(symbol_at(&mut m, 60, 1), "─", "a line's weight kept");
+    // At the screen's top and right edge it has no lines of its own.
     assert_eq!(
         colour_at(&mut m, 60, 13),
         Some(theme.unfocused),
@@ -272,11 +282,18 @@ fn a_focused_container_is_outlined_round_its_whole_area() {
 }
 
 #[test]
-fn a_mode_s_own_line_stays_in_the_outline() {
+fn a_mode_s_line_is_thin_in_the_mode_s_colour() {
+    let theme = Theme::default();
     let mut m = manager();
-    // The probe's INPUT draws double lines: recoloured, not made heavy.
-    press(&mut m, "$mod+Return i i");
-    assert_eq!(symbol_at(&mut m, 40, 1), "═", "{}", screen(&mut m, 80, 24));
+    // v[1 2*] in INPUT: pane 2's top line thin, in INPUT's colour.
+    press(&mut m, "$mod+Return $mod+v $mod+Return i");
+    let shown = screen(&mut m, 80, 24);
+    let Some(row) = shown.lines().skip(2).position(|line| line.starts_with('▔')) else {
+        panic!("pane 2's top line: {shown}");
+    };
+    let y = u16::try_from(row + 2).unwrap_or(0);
+    assert_eq!(symbol_at(&mut m, 40, y), "▔", "{shown}");
+    assert_eq!(colour_at(&mut m, 40, y), Some(theme.indicator));
 }
 
 #[test]
@@ -410,7 +427,8 @@ fn the_explorer_shows_a_tree_and_offers_a_files_path_to_insert() {
 
 #[test]
 fn the_start_hint_greets_until_a_first_mod_key_and_hints_off_silences_it() {
-    let mut m = crate::support::manager();
+    // Off by default; `hints on` asks for it.
+    let mut m = crate::support::manager_with("hints on\n");
     let first = crate::support::screen(&mut m, 80, 24);
     let last = first.lines().last().unwrap_or_default().to_owned();
     // The menu's name as the bar shows it, not a name of its own.
@@ -435,6 +453,9 @@ fn the_start_hint_greets_until_a_first_mod_key_and_hints_off_silences_it() {
     let mut quiet = crate::support::manager_with("hints off\n");
     let shown = crate::support::screen(&mut quiet, 80, 24);
     assert!(!shown.contains("for the menu"), "{shown}");
+    let mut default = crate::support::manager();
+    let shown = crate::support::screen(&mut default, 80, 24);
+    assert!(!shown.contains("for the menu"), "off by default: {shown}");
 }
 
 #[test]
@@ -655,7 +676,7 @@ fn an_overlay_over_an_empty_workspace_is_drawn_inside_a_smaller_screen() {
 
 #[test]
 fn in_input_the_start_hint_says_the_way_back_not_the_way_in() {
-    let mut m = crate::support::manager();
+    let mut m = crate::support::manager_with("hints on\n");
     crate::support::press(&mut m, "i");
     assert_eq!(m.mode(), ctm::INPUT_MODE);
     let shown = crate::support::screen(&mut m, 80, 24);
@@ -683,15 +704,15 @@ fn every_overlay_s_chip_is_in_the_indicator_whatever_its_word() {
         if command == "cmdline" {
             continue;
         }
-        // On the bar, right of the time.
+        // On the bar, right of the time: its first letter alone.
+        let letter = word.chars().next().unwrap_or(' ');
         let drawn = terminal(&mut m, 80, 24);
         let buffer = drawn.backend().buffer();
         let found = (0..24u16).find_map(|y| {
             let row: String = (0..80u16)
                 .map(|x| buffer[(x, y)].symbol().to_owned())
                 .collect();
-            row.find(&format!(" {word} "))
-                .map(|at| (u16::try_from(row[..at].chars().count()).unwrap_or(0) + 1, y))
+            row.ends_with(&format!(" {letter} ")).then_some((78, y))
         });
         let Some((x, y)) = found else {
             panic!("{word} on the bar");

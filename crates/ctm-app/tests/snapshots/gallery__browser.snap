@@ -2,19 +2,19 @@
 source: crates/ctm-app/tests/gallery.rs
 expression: drawn(name)
 ---
-MENU  1                                                         COMMAND
- browser 1 ────────────────────────────────────────────────────────────┐
-               crates/                       ctm/                      │
-               docs/                         ctm-widgets/              │
-               README.md                                               │
-                                                                       │
-                                                                       │
-                                                                       │
-                                                                       │
-                                                                       │
-                                                                       │
-                                                                       │
-                                                                       │
-                                                                       │
-                                                                       │
+MENU  1                                                               C
+               crates/                       ctm/
+               docs/                         ctm-widgets/
+               README.md
+
+
+
+
+
+
+
+
+
+
+
 New pane: browser

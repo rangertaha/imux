@@ -2,19 +2,19 @@
 source: crates/ctm-app/tests/gallery.rs
 expression: drawn(name)
 ---
-MENU  1                                                         COMMAND
- dialog 1 ─────────────────────────────────────────────────────────────┐
-                                                                       │
-                                                                       │
-                                                                       │
-                                                                       │
-              ╔ Delete ═════════════════════════════════╗              │
-              ║ Delete Ada Okafor? It cannot be undone. ║              │
-              ║                                         ║              │
-              ║                         [ Yes ] [ No ]  ║              │
-              ╚═════════════════════════════════════════╝              │
-                                                                       │
-                                                                       │
-                                                                       │
-                                                                       │
+MENU  1                                                               C
+
+
+
+
+
+              ╔ Delete ═════════════════════════════════╗
+              ║ Delete Ada Okafor? It cannot be undone. ║
+              ║                                         ║
+              ║                         [ Yes ] [ No ]  ║
+              ╚═════════════════════════════════════════╝
+
+
+
+
 New pane: dialog

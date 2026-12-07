@@ -12,8 +12,9 @@ programs and AI agents drive it from the outside.
   `j k l ;` move the focus, `1…0` switch workspaces. `i` types into the
   terminal, which then keeps every key your shell or Neovim uses but
   i3's own `$mod` keys (`Alt+b`, `Alt+f` are the shell's);
-  `$mod+Esc` comes back. imux's other keys wait in a mode for one key
-  (`$mod+o`) or more (`$mod+n`). The map (`$mod+g`) yanks, deletes and puts
+  `$mod+Esc` comes back. imux's other keys are one leader's tree,
+  `Space` in COMMAND and `$mod+o` from any mode, its keys shown as you
+  go. The map (`$mod+g`) yanks, deletes and puts
   panes across workspaces by vim's keys; VISUAL (`v`) reads back the
   scrollback.
 - **Sessions that last.** Detach, reattach, survive a crash or a reboot
@@ -23,10 +24,10 @@ programs and AI agents drive it from the outside.
   every command, and says each one's key and `:command` as you pick it.
 - **It shows you where to look.** A command that fails, or a line
   matching `:/ ERROR`, weighs its pane: the borders above it and its
-  workspace's number on the bar turn toward red (`2✗3`); `]e` goes
-  there, `Shift+c` clears it. `/` finds any pane by name, program or
+  workspace's number on the bar turn toward red (`2✗3`); `Space e n`
+  goes there, `Space e c` clears it. `/` finds any pane by name, program or
   folder, previewed live, and the panes you use most come first:
-  `$mod+n` then `h l j k` walk them by use.
+  `Space n` then `h l j k` walk them by use.
 - **Scriptable from anywhere.** `imux send-keys`, `capture`, `open`,
   pane streams, `imux pub` and `imux sub` messages, Rune scripts, and a
   kernel that extensions in any language join.

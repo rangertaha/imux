@@ -328,6 +328,7 @@ fn task(command: &Command) -> &'static str {
         | Command::Undo
         | Command::Restore
         | Command::Label(_)
+        | Command::Describe(_)
         | Command::Lock
         | Command::StatusBar
         | Command::Errors(_)

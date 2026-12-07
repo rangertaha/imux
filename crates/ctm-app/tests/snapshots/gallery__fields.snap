@@ -2,19 +2,19 @@
 source: crates/ctm-app/tests/gallery.rs
 expression: drawn(name)
 ---
-MENU  1                                                         COMMAND
- fields 1 ─────────────────────────────────────────────────────────────┐
- name:        Ada Okafor       title:       Minister of                │
- nationality: Nigeria          born:        1952-03-01                 │
-                                                                       │
-                                                                       │
-                                                                       │
-                                                                       │
-                                                                       │
-                                                                       │
-                                                                       │
-                                                                       │
-                                                                       │
-                                                                       │
-                                                                       │
+MENU  1                                                               C
+ name:        Ada Okafor       title:       Minister of
+ nationality: Nigeria          born:        1952-03-01
+
+
+
+
+
+
+
+
+
+
+
+
 New pane: fields

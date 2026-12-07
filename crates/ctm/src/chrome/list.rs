@@ -89,6 +89,7 @@ pub(crate) fn draw(rows: &[Row], on: Option<usize>, area: Rect, theme: &Theme, b
 pub(crate) fn frame(title: &str, area: Rect, theme: &Theme, buf: &mut Buffer) -> Rect {
     crate::text::clear(buf, area);
     let block = Block::bordered()
+        .border_set(theme.lines())
         .border_style(Theme::coloured(theme.focused))
         .title(Span::styled(
             format!(" {title} "),

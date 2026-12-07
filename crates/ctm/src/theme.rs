@@ -58,10 +58,25 @@ pub struct Theme {
     pub series: [Color; 5],
     /// The glyphs drawn for states and marks: one of the two sets.
     pub glyphs: &'static Glyphs,
+    /// Whether single lines are drawn at the edge of their cells (`lines
+    /// edge`, the default), or through their
+    /// middles as box drawing is (`lines middle`): [`Theme::lines`].
+    pub low_lines: bool,
     /// Whether colours are off (`NO_COLOR`): every style keeps its
     /// weight, and selection is reversed rather than coloured.
     pub no_colour: bool,
 }
+
+/// `lines edge`'s glyphs: a top line on its row's top eighth, a bottom
+/// line on its bottom eighth, a left line on its column's right eighth,
+/// a right line on its left eighth.
+pub const LOW_TOP: &str = "\u{2594}";
+/// A bottom line's, on its row's bottom eighth.
+pub const LOW_BOTTOM: &str = "\u{2581}";
+/// A left line's, on its column's right eighth.
+pub const LOW_LEFT: &str = "\u{2595}";
+/// A right line's, on its column's left eighth.
+pub const LOW_RIGHT: &str = "\u{258f}";
 
 /// The glyphs drawn for states and marks: Unicode, or plain stand-ins
 /// for a terminal or font without them.
@@ -214,6 +229,7 @@ impl Theme {
             Color::Rgb(0xb4, 0x8c, 0xff),
         ],
         glyphs: Glyphs::UNICODE,
+        low_lines: true,
         no_colour: false,
     };
     /// The `amber` palette.
@@ -251,6 +267,7 @@ impl Theme {
             Color::Rgb(0xe0, 0x6c, 0x75),
         ],
         glyphs: Glyphs::UNICODE,
+        low_lines: true,
         no_colour: false,
     };
     /// The `mono` palette.
@@ -288,6 +305,7 @@ impl Theme {
             Color::Rgb(0xdc, 0xdc, 0xdc),
         ],
         glyphs: Glyphs::UNICODE,
+        low_lines: true,
         no_colour: false,
     };
     /// The `light` palette.
@@ -325,6 +343,7 @@ impl Theme {
             Color::Rgb(0x1a, 0x5f, 0xb4),
         ],
         glyphs: Glyphs::UNICODE,
+        low_lines: true,
         no_colour: false,
     };
 
@@ -362,6 +381,36 @@ impl Theme {
             .unwrap_or_default()
             .with_colours(&config.colours)
             .with_clear(&config.clear)
+            .with_low_lines(config.low_lines)
+    }
+
+    /// This theme with its single lines low (`lines edge`) or not.
+    #[must_use]
+    pub const fn with_low_lines(self, low_lines: bool) -> Self {
+        Self { low_lines, ..self }
+    }
+
+    /// The single lines a pane, a finder or a float is framed by. Low
+    /// (`lines edge`): eighth blocks at the edge of their cells, a top
+    /// line on its row's top, a bottom line on its row's bottom, a side
+    /// line on its column's inner side; the corners left blank. Else,
+    /// or with the plain glyphs, box drawing's.
+    #[must_use]
+    pub fn lines(&self) -> ratatui::symbols::border::Set<'static> {
+        if !self.low_lines || std::ptr::eq(self.glyphs, Glyphs::ASCII) {
+            return ratatui::symbols::border::PLAIN;
+        }
+        // No corners: the lines stop short of them.
+        ratatui::symbols::border::Set {
+            top_left: " ",
+            top_right: " ",
+            bottom_left: " ",
+            bottom_right: " ",
+            vertical_left: LOW_LEFT,
+            vertical_right: LOW_RIGHT,
+            horizontal_top: LOW_TOP,
+            horizontal_bottom: LOW_BOTTOM,
+        }
     }
 
     /// This theme with `roles` drawn on the terminal's own colour.

@@ -198,6 +198,7 @@ impl<A: App> Chooser<A> {
         let area = Rect::new(x, y, width, height.min(tiling.height));
         crate::text::clear(buf, area);
         let block = ratatui::widgets::Block::bordered()
+            .border_set(theme.lines())
             .border_style(Theme::coloured(theme.focused))
             .style(theme.plain());
         let inner = block.inner(area);

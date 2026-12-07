@@ -37,7 +37,8 @@ for word editing, and some editors and tools use it everywhere.
 | imux key | imux does | taken by |
 |---|---|---|
 | `$mod+Space` | focus between floating and tiled (i3's) | the window menu on GNOME and Windows |
-| `$mod+1`…`$mod+9` | workspaces | GNOME Terminal and Konsole: switch tabs |
+| `$mod+1`…`$mod+9`, `$mod+0` | workspaces | GNOME Terminal and Konsole: switch tabs (while there are tabs) |
+| `$mod+Esc`, `$mod+Shift+Esc` | leave INPUT; the next key as typed | GNOME: cycle windows (`$mod+i` leaves INPUT too) |
 | `$mod+Return` | a new pane | WezTerm, Windows Terminal: fullscreen |
 | `$mod+arrows` | focus | Windows Terminal: focus among its own panes |
 | everything on `$mod` | | i3 or sway with `$mod` set to Alt |
@@ -52,12 +53,21 @@ for word editing, and some editors and tools use it everywhere.
 | `$mod+Left/Right` | word left/right (and macOS's Option+arrow habit) | word / prev, next dir | | high |
 | `$mod+e` layout | | edit the line in `$EDITOR` | | medium |
 | `$mod+s` stacked | | prepend sudo | | medium |
-| `$mod+n` NAV | history search (zsh) | | | medium |
 | `$mod+Return` | | insert a newline | | medium |
 | `$mod+j`, `$mod+k` focus left, down | | | LazyVim: move a line | medium, accepted |
 | `$mod+h` split, `$mod+l` focus up | run-help, downcase | man page, list dir | | low, accepted |
 | `$mod+r`, `$mod+w`, `$mod+a`, `$mod+g` | revert line, copy region, accept-and-hold, glob | | | low |
-| `$mod+0`…`$mod+9` | numeric argument | | | low |
+| `$mod+0`…`$mod+9` | numeric argument | | nano: blocks, paragraphs, copy, comment | low |
+| `$mod+o` the leader | | | nano: tabs to spaces | low |
+
+**nano** binds some thirty Alt keys (`Alt+u` undoes, `Alt+e` redoes,
+`Alt+6` copies, `Alt+a` marks), so the default config says
+`passthrough nano`: while it runs in INPUT every `$mod` key is nano's,
+the way out (`$mod+Esc`, `$mod+i`) imux's. **vim and Neovim** bind no
+Meta key by default; Alt there is only the habit of Alt+key as Esc then
+key. **tmux** inside a pane loses only the `M-` keys that follow its
+prefix (they reach it after the prefix, in INPUT, as typed). **lynx**
+binds none.
 
 Since the `$mod` layer holds i3's keys alone, the rest are the
 program's again in INPUT: `Alt+b`, `Alt+c`, `Alt+u`, `Alt+t`, `Alt+y`,
@@ -87,9 +97,11 @@ MODES
 ├── INPUT               i
 ├── VISUAL              v
 └── RESIZE              r     ($mod+r)
-    and the default config's own, to keep $mod's keys few:
-    OPEN                $mod+o, one key and back
-    NAV                 $mod+n
+
+KEYS, in three layers
+├── $mod                i3's keys, the same from every mode
+├── COMMAND             i3's keys without $mod, and i v r : ? into the rest
+└── the leader          Space in COMMAND, $mod+o from every mode: one tree
 ```
 
 1. **COMMAND, the default, is imux's.** Every i3 key, without `$mod`:
@@ -108,11 +120,10 @@ MODES
    left, `$mod+1` goes to workspace 1, `$mod+h` splits, from INPUT,
    VISUAL or RESIZE alike, as in i3. Any other `$mod` key is the
    program's in INPUT (readline's `Alt+b` and `Alt+f` move by words).
-   imux's own keys are COMMAND's plain keys, or a mode's: OPEN
-   (`$mod+o`, one key and back where you were), NAV (`$mod+n`); a
-   mode of the config's own shows its keys after a pause.
-   `imux keys --conflicts` lists the `$mod` keys a shell or an editor
-   binds too.
+   imux's own keys are the leader's (below): `Space` in COMMAND,
+   `$mod+o` from every mode, the same tree, one key and back where you
+   were, INPUT too. `imux keys --conflicts` lists the `$mod` keys a
+   shell, an editor or the desktop binds too.
 4. **VISUAL moves on the tree as Neovim moves in text.** Its motions go
    along the nodes; below it, a pane's reading mode (a terminal's
    scrollback). Nodes are copied, taken out and put in the map
@@ -136,36 +147,24 @@ block; `?` shows every key as bound.
 | `j k l ;`, arrows | focus left, down, up, right | i3 |
 | `J K L`, Shift+arrows | move the pane (right is Shift+Right: a terminal sends Shift+`;` as `:`) | i3 |
 | `1`…`0`, `Shift+1`…`0` | workspace; send the pane there | i3 |
-| `Tab`, `Shift+Tab` | focus predicted, workspace predicted (no desktop takes them here) | |
-| `o`, `O`, `Ctrl+o` | focus back, forward, back | Neovim's jump list |
-| `]`, `[` | focus the next, previous pane | |
-| `]e`, `[e` | the next, previous pane with errors, on any workspace | nvim's diagnostics |
-| `Shift+c` | clear the focused pane's errors and matches | |
-| `]m`, `[m` | the next, previous pane with unseen matches of the watch (`:/ PATTERN`) | |
 | `h`, `s` | split: beside, below | i3's `h` |
-| `b`, `\|`, `-` | split: beside, beside, below (as they look) | common tmux configs |
-| `w`, `S`, `e`, `W` | tabbed, stacked, toggle split, tabs left | i3 |
-| `x`, `Z` and `` ` `` | stacked cards; the carousel: the open pane live, its neighbours as cards behind it | |
+| `w`, `S`, `e` | tabbed, stacked, toggle split | i3 |
 | `f` | fullscreen | i3 |
 | `Shift+Space` | floating | i3 |
-| `c`, `z` | collapse, expand | |
-| `Shift+x` | lock the focused node | |
-| `\\` | the explorer | |
-| `Shift+m` | the menu | |
 | `a`, `A` | focus parent, child | i3 |
 | `d` | the launcher | i3 (dmenu) |
 | `Return` | a new pane | i3 |
 | `Q` | close the pane | i3 |
 | `E` | detach (i3's exit; the session runs on) | i3 |
 | `u` | undo the last close | Neovim |
-| `n` | rename the pane | |
-| `Shift+n` | line numbers in the pane, on and off | Neovim's `:set number` |
 | `:` | the command line | Neovim |
 | `/` | find a pane (Telescope's find_files over panes) | Neovim's search, Telescope |
 | `?` | help | |
 | `Space` | the leader and its panel | LazyVim |
 | `p` | paste the last copy into the terminal | Neovim, tmux `]` |
-| `,` | settings of the focused node | |
+
+Nothing else: imux's other keys are the leader's. `u`, and imux's `p`
+and `/`, are the plain keys kept beside i3's.
 
 And the `$mod` layer, i3's keys, the same from every mode. In INPUT
 these and INPUT's own are imux's; any other `$mod` key is the
@@ -189,48 +188,36 @@ program's.
 | `$mod+r` | RESIZE | i3 |
 | `$mod+Esc` (or `$mod+i`) | back to COMMAND from INPUT; `$mod+i` into INPUT from the others | Esc out, as from every mode |
 | `$mod+g` | the map | |
-| `$mod+o` | OPEN, for one key | |
-| `$mod+n` | NAV | |
+| `$mod+o` | the leader, from every mode: one key, then back | |
 | `$mod+Shift+Esc` | the next key to the program as typed, a `$mod` key too | vim's `Ctrl+v` |
 | `$mod+PageUp` | the scrollback (VISUAL) | tmux copy mode |
 
-### OPEN (`$mod+o`): one key, then back
+### The leader: Space in COMMAND, `$mod+o` from every mode
 
-Entered from INPUT, it goes back to INPUT after its key: a finder or
-the command line without leaving the program for long. Escape, or a key
-it lacks, only goes back. Its keys show after a pause.
+One tree, LazyVim's way: a panel rises with the keys that can follow,
+a group marked `+`; Backspace goes back a level, Esc out. Opened from
+INPUT, the key run leaves INPUT as it was: a finder or the command line
+without leaving the program for long. `imux keys` lists the whole tree.
 
 | keys | does |
 |---|---|
-| `o`, `d` (`Space`), `c` | open a pane, the launcher, the commands |
-| `:` | the command line |
-| `g`, `e`, `m`, `w` | the map, the explorer, the menu, the workspaces |
-| `s`, `?` | stats, help |
-| `v` | the next key to the program as typed |
+| `Space`, `p`, `:`, `?` | the launcher, the commands, the command line, help |
+| `g`, `v` | the map; the next key to the program as typed |
 | `y`, `/` | the scrollback, a search in it |
-| `f`, `i`, `b` | find; the panes; bring panes |
-| `Shift+s`, `p` | the sessions; a paste buffer |
-| `h`, `n`, `t` | what was typed, the notes, the chat |
-| `-` | hide the pane from this view |
-| `Shift+d` | detach |
-
-### NAV (`$mod+n`): going about, until Escape
-
-| keys | does | familiar from |
-|---|---|---|
-| `h`, `l` | the pane next less, more used on this workspace | zoxide's frecency |
-| `j`, `k` | down, up the session's ranking by use | |
-| `o`, `O` | focus back, forward | Neovim's jump list |
-| `Tab`, `Shift+Tab` | focus predicted, workspace predicted | |
-| `w`, `b` | the next, previous workspace | |
-| `]`, `[`, `]e`, `[e`, `]m`, `[m` | panes in turn; with errors; with matches | |
-| `i`, `Esc`, `Return`, `n` | INPUT; back to COMMAND | |
+| `f` find | `f` launch, `o` open, `c` commands, `i` what was typed, `n` the notes, `p` find in the panes, `a` the panes, `b` a paste buffer |
+| `l` layout | `v`, `b` split below, beside; `e` toggle split; `s`, `w`, `t` stacked, tabbed, tabs left; `c` cards, `z` the carousel; `f`, `u` collapse, expand |
+| `n` navigate | `h`, `l` the pane next less, more used here; `j`, `k` down, up the session's ranking; `o`, `O` focus back, forward; `p`, `P` focus, workspace predicted; `w`, `b` next, previous workspace; `]`, `[` the next, previous pane |
+| `e` errors | `n`, `p` the next, previous pane with errors (any workspace); `c` clear the focused pane's; `m`, `M` the next, previous with unseen matches of the watch (`:/ PATTERN`) |
+| `s` session | `s` stats, `m` the menu, `w` the workspaces, `,` settings of the focused node, `S` the sessions, `d` detach, `q` end the session |
+| `t` tools | `l` label the pane, `x` lock the node, `N` line numbers, `n` a new note, `c` the chat, `e` the explorer, `-` hide the pane from this view, `b` bring panes |
+| `m` mode | `i`, `v`, `r`: INPUT, VISUAL, RESIZE |
 
 ### A program that wants `$mod`
 
 `passthrough nvim` gives nvim every `$mod` key while it runs in INPUT
 in the focused terminal (`passthrough vim $mod+h $mod+l`: those only);
-the way out of INPUT stays imux's. For one key, `$mod+Shift+Esc` (or
+the way out of INPUT stays imux's. The default config passes nano its
+own. For one key, `$mod+Shift+Esc` (or
 `$mod+o v`) sends the next key as typed.
 
 ### The map (`$mod+g`): nodes copied, moved and put
@@ -258,7 +245,7 @@ to make each pane again: each put opens new ones, in the same shape,
 with the same programs and folders. A delete takes the panes themselves:
 the first put moves them there (`d`, `G` to a node of workspace 3, `p`),
 and leaves them yanked for the next. Panes deleted and never put run on,
-hidden, as `$mod+o -` hides them.
+hidden, as `Space t -` hides them.
 
 ### VISUAL: the tree, and the scrollback below it
 
@@ -285,15 +272,6 @@ mode, and back where it was from when it leaves.
 
 RESIZE: `j k l ;`, the arrows and `=`; Esc, Enter or `r` back to
 COMMAND, `i` to INPUT.
-
-### The leader: Space in COMMAND
-
-Groups by mnemonic, as LazyVim's, each named in the panel that rises:
-`f` find (launch, open, commands, input history, notes, the finder), `l`
-layout (splits, layouts, save, saved layouts), `m` modes, `?` help.
-Alone: `Space Space` launches, `n` a new note, `c` the chat, `g` the
-map, `:` the command line, `s` stats, `W` the workspace menu, `M` the
-menu, `q` ends the session.
 
 ### Presets
 
@@ -324,7 +302,7 @@ those keys today, always; at its edge is still to come.
 
 Each pane had its own `MENU`, and the bar a second for the
 workspaces. Built: **one menu**, `M` on the bar, opened by a click,
-`Shift+m` or `Space M` in COMMAND, or `$mod+o m`. It always applies to the active pane;
+`Space s m` in COMMAND, or `$mod+o s m` from any mode. It always applies to the active pane;
 a right-click on a pane focuses it and opens the same menu. The
 mark on each pane's title goes, which gives the title its room back.
 
@@ -363,8 +341,8 @@ It is made to help someone who knows none of the keys:
   run; `:tour stop` ends it.
 - **A hint for newcomers:** until a first `$mod` key or the menu, the
   command line's row says, at start, `i types into the pane · ? help ·
-  click M for the menu`, with the keys as they are bound. `hints off`
-  in the config silences it.
+  click M for the menu`, with the keys as they are bound, with `hints on`
+  in the config (off by default since 2026-12-07).
 
 ## Decisions the owner made
 
@@ -376,7 +354,8 @@ It is made to help someone who knows none of the keys:
    detaches; later `E`, and `$mod+Shift+d`); tmux's are the `keys tmux` preset.
 4. One menu in place of each pane's, a right-click on a pane opening it
    there.
-5. The newcomer's hint is on by default (`hints off` to silence it).
+5. The newcomer's hint was on by default; since 2026-12-07 it is off
+   (`hints on` asks for it, and for the tips).
 6. (2026-12-05) Four modes: COMMAND (the default, where a pane starts),
    INPUT (`i`, left by `$mod+Esc`), VISUAL (`v`: the tree's motions,
    `y`/`d`/`p` on nodes across workspaces, the scrollback below it) and
@@ -404,3 +383,11 @@ It is made to help someone who knows none of the keys:
    `passthrough PROGRAM [KEYS]` gives a program `$mod` keys, `pass`
    (`$mod+Shift+Esc`) the next key, and `imux keys --conflicts` lists
    keys bound twice and the `$mod` keys shells and editors use.
+10. (2026-12-07) Three layers of keys: `$mod` (i3's), COMMAND (i3's
+    without `$mod`, the mode keys, `:`, `?`, `u`; imux's `p`, `/`) and
+    one leader, `Space` in COMMAND and `$mod+o` from every mode, the
+    same tree (`f` find, `l` layout, `n` navigate, `e` errors, `s`
+    session, `t` tools, `m` mode). OPEN and NAV went into it, and
+    COMMAND's other keys of imux's own (`x`, `c`, `z`, `o`, `Tab`,
+    `]`, `[`, `n`, `,`, `\`, `Shift+m` …). `passthrough nano` is in the
+    default config; `--conflicts` names nano's keys and the desktop's.

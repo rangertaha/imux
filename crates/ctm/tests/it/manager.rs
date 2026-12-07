@@ -311,7 +311,7 @@ fn the_model_counts_each_step_command_and_key() {
 fn focus_predicted_goes_where_the_focus_usually_goes_from_here() {
     let mut m = manager();
     press(&mut m, "$mod+Return $mod+Return $mod+Return");
-    press(&mut m, "Tab");
+    press(&mut m, "Space n p");
     assert_eq!(
         now(m.tree()),
         "h[1* 2 3]",
@@ -326,7 +326,7 @@ fn focus_predicted_goes_where_the_focus_usually_goes_from_here() {
     }
     press(&mut m, "$mod+semicolon $mod+semicolon");
     assert_eq!(now(m.tree()), "h[1 2 3*]");
-    press(&mut m, "Tab");
+    press(&mut m, "Space n p");
     assert_eq!(now(m.tree()), "h[1 2* 3]", "from 3 it has always gone to 2");
     assert_eq!(m.message(), Some("Predicted next pane: Table 2 (100%)"));
     assert_eq!(
@@ -335,7 +335,7 @@ fn focus_predicted_goes_where_the_focus_usually_goes_from_here() {
         "its own suggestion is not learned"
     );
     let mut alone = manager();
-    press(&mut alone, "$mod+Return Tab");
+    press(&mut alone, "$mod+Return Space n p");
     assert_eq!(alone.message(), Some("No other pane to go to"));
 }
 
@@ -346,17 +346,17 @@ fn workspace_predicted_goes_to_the_workspace_that_usually_follows() {
     for _ in 0..2 {
         press(&mut m, "$mod+1 $mod+3 $mod+2");
     }
-    press(&mut m, "$mod+1 Shift+Tab");
+    press(&mut m, "$mod+1 Space n P");
     assert_eq!(m.tree().current(), 3);
     assert_eq!(
         m.message(),
         Some("Predicted next workspace: 3 (67%)"),
         "from 1 it went to 3 twice and to 2 once"
     );
-    press(&mut m, "Shift+Tab");
+    press(&mut m, "Space n P");
     assert_eq!(m.tree().current(), 2);
     let mut alone = manager();
-    press(&mut alone, "$mod+Return Shift+Tab");
+    press(&mut alone, "$mod+Return Space n P");
     assert_eq!(alone.message(), Some("No other workspace to go to"));
 }
 
@@ -543,8 +543,8 @@ fn a_note_reads_as_a_sentence_on_the_command_line() {
         ("$mod+Shift+j", "Moved the pane left: swapped"),
         ("$mod+w", "Layout of the pane's container: tabbed"),
         ("$mod+e", "Layout of the pane's container: split h"),
-        ("c", "Folded 2 nodes into tabs"),
-        ("z", "Unfolded to a horizontal split"),
+        ("Space l f", "Folded 2 nodes into tabs"),
+        ("Space l u", "Unfolded to a horizontal split"),
         (
             "$mod+a",
             "Focus: container split horizontal (2) · Alt+Shift+a goes back down",
@@ -609,19 +609,19 @@ fn focus_back_and_forward_walk_the_panes_focused_as_vim_s_jump_list() {
     press(&mut m, "$mod+j $mod+j");
     assert_eq!(m.tree().focused(), first);
     // Back: where it was before, the third; forward: the first again.
-    press(&mut m, "o");
+    press(&mut m, "Space n o");
     assert_ne!(m.tree().focused(), first, "back a step");
-    press(&mut m, "o");
-    press(&mut m, "o");
-    press(&mut m, "Shift+o");
-    press(&mut m, "Shift+o");
-    press(&mut m, "Shift+o");
+    press(&mut m, "Space n o");
+    press(&mut m, "Space n o");
+    press(&mut m, "Space n O");
+    press(&mut m, "Space n O");
+    press(&mut m, "Space n O");
     assert_eq!(m.tree().focused(), first, "forward to where it was");
-    press(&mut m, "Shift+o");
+    press(&mut m, "Space n O");
     assert_eq!(m.message(), Some("no later pane"));
     // A new focus cuts what was ahead.
-    press(&mut m, "o o $mod+j");
-    press(&mut m, "Shift+o");
+    press(&mut m, "Space n o Space n o $mod+j");
+    press(&mut m, "Space n O");
     assert_eq!(m.message(), Some("no later pane"));
     let _ = third;
 }
@@ -1137,4 +1137,55 @@ fn down_and_up_step_the_command_line_s_completions_once_something_is_typed() {
     crate::support::type_in(&mut m, "layout tabbed");
     press(&mut m, "Return colon Up");
     assert!(line(&mut m).contains(":layout tabbed"));
+}
+
+#[test]
+fn containers_nest_ten_deep_at_most() {
+    let mut m = manager();
+    press(&mut m, "$mod+Return $mod+Return");
+    // Split the other way and open a pane: a container one deeper each
+    // time, until the tenth; the next split is refused, the tree as it was.
+    for turn in 0..14 {
+        let split = if turn % 2 == 0 { "split v" } else { "split h" };
+        let before = m.tree().nesting();
+        let _ = m.command(split);
+        press(&mut m, "$mod+Return");
+        assert!(m.tree().nesting() <= ctm::tree::MAX_NESTING, "turn {turn}");
+        if before == ctm::tree::MAX_NESTING {
+            assert_eq!(m.tree().nesting(), before, "turn {turn}");
+        }
+    }
+    assert_eq!(m.tree().nesting(), ctm::tree::MAX_NESTING);
+    let _ = m.command("split v");
+    assert_eq!(m.message(), Some("containers nest 10 deep at most"));
+}
+
+#[test]
+fn a_pane_s_description_is_kept_and_read_but_never_shown() {
+    let mut m = manager();
+    press(&mut m, "$mod+Return $mod+Return");
+    let pane = focused(&m);
+    assert!(m.command("describe tails the build's logs").is_ok());
+    assert_eq!(
+        m.pane_description(pane).as_deref(),
+        Some("tails the build's logs")
+    );
+    let shown = crate::support::screen(&mut m, 80, 24);
+    assert!(!shown.contains("tails"), "never on the screen: {shown}");
+    // Kept with the session.
+    let Some(text) = m.state().to_json() else {
+        panic!("a session is JSON");
+    };
+    let Ok(read) = State::from_json(&text) else {
+        panic!("its JSON reads back");
+    };
+    let mut again = manager();
+    assert_eq!(again.restore(read), Ok(Vec::new()));
+    assert_eq!(
+        again.pane_description(focused(&again)).as_deref(),
+        Some("tails the build's logs")
+    );
+    // Taken away by describe alone.
+    assert!(m.command("describe").is_ok());
+    assert_eq!(m.pane_description(pane), None);
 }

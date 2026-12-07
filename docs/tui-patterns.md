@@ -15,7 +15,8 @@ in [keys](keys.md).
 **Four modes, one chip.** COMMAND (the default: i3's keys without
 `$mod`), INPUT (`i`: every key the pane's), VISUAL (`v`: vim's motions on
 the tree) and RESIZE (`r`, the config's own). The bar's chip and the
-focused pane's status line name the mode in its colour: COMMAND in the
+focused pane's status line show the mode by its first letter (C, I, V,
+R) in its colour: COMMAND in the
 accent, INPUT (and PREFIX, PROMPT) in the indicator, the rest in their
 own (`mode "x" --colour`). *Why:* a key means one thing in one mode, and
 the screen always says which. `crates/ctm-core/src/modes.config`,
@@ -162,7 +163,7 @@ The weight colours the lines of the pane and of each container above it
 workspace's edge to the pane), the workspace's number on the bar, and
 the pane's title, each kind its own colour and mark with its count
 (`✗2`, `◆3`), never by colour alone, failures over matches where they
-meet; `]e` and `]m` follow them, `Shift+c` clears. The component only
+meet; `Space e n` and `Space e m` follow them, `Space e c` clears. The component only
 counts (`Component::failures`, `Component::matches`); ctm owns the
 weights and the cleared and seen marks. *Why:* attention that leads to
 its cause from anywhere, without stealing the focus.

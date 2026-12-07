@@ -2,19 +2,19 @@
 source: crates/ctm-app/tests/gallery.rs
 expression: drawn(name)
 ---
-MENU  1                                                         COMMAND
- textarea 1 ───────────────────────────────────────────────────────────┐
-1 Port strike, Santos                                                  │
-2                                                                      │
-3 The union called it on November 20.                                  │
-                                                                       │
-                                                                       │
-                                                                       │
-                                                                       │
-                                                                       │
-                                                                       │
-                                                                       │
-                                                                       │
-                                                                       │
-                                                                       │
+MENU  1                                                               C
+1 Port strike, Santos
+2
+3 The union called it on November 20.
+
+
+
+
+
+
+
+
+
+
+
 New pane: textarea

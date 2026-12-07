@@ -32,6 +32,7 @@ mod notices;
 mod operator;
 mod pane_own;
 mod persist;
+mod progress;
 mod props;
 mod quoting;
 mod raw;

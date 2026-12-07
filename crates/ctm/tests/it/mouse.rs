@@ -104,7 +104,7 @@ fn a_click_on_a_tab_shows_it_and_on_a_floating_pane_takes_the_one_on_top() {
         "h[t[1 2 3*]]",
         "the third tab, on the tabs' line"
     );
-    press(&mut m, "Space s");
+    press(&mut m, "Space s s");
     assert!(m.command("focus mode_toggle").is_ok(), "back to the tiling");
     assert_eq!(now(m.tree()), "h[t[1 2 3*]] ~4");
     click(&mut m, 60, 10);
@@ -155,7 +155,7 @@ fn a_click_on_a_floating_pane_over_a_tabs_line_takes_the_floating_pane() {
         "$mod+Return $mod+v $mod+Return $mod+h $mod+Return $mod+w",
     );
     assert_eq!(now(m.tree()), "v[1 t[2 3*]]");
-    press(&mut m, "Space s");
+    press(&mut m, "Space s s");
     assert_eq!(now(m.tree()), "v[1 t[2 3]] ~4*");
     // The tabs' line runs under the floating pane; a click there, within
     // the floating pane, is on it and not on the tab beneath.
@@ -236,7 +236,7 @@ fn a_click_on_the_bar_goes_to_that_workspace_and_a_click_off_an_overlay_closes_i
 #[test]
 fn a_click_on_a_vertical_tab_shows_it_and_the_wheel_steps_them() {
     let mut m = manager();
-    press(&mut m, "$mod+Return $mod+Return $mod+Return Shift+w");
+    press(&mut m, "$mod+Return $mod+Return $mod+Return Space l t");
     assert_eq!(now(m.tree()), "h[T[1 2 3*]]");
     // The column at the left, a tab a row under the bar.
     click(&mut m, 2, 1);
@@ -279,7 +279,7 @@ fn close_workspace_closes_every_pane_of_the_one_showing() {
     let mut m = manager();
     press(
         &mut m,
-        "$mod+Return $mod+Return Space s $mod+2 $mod+Return $mod+1",
+        "$mod+Return $mod+Return Space s s $mod+2 $mod+Return $mod+1",
     );
     assert_eq!(m.tree().panes().len(), 4);
     ok(m.command("close workspace"), "it runs");
@@ -320,7 +320,7 @@ fn a_pane_is_renamed_from_its_menu() {
     press(&mut m, "Return");
     let shown = crate::support::screen(&mut m, 80, 24);
     assert!(
-        shown.contains("┐ build logs") || shown.contains(" build logs ─"),
+        shown.contains("▔ build logs") || shown.contains(" build logs ▔"),
         "its title: {shown}"
     );
     assert!(!m.overlay_open(), "the command line closed");
@@ -372,6 +372,8 @@ fn a_floating_pane_is_dragged_by_its_top_border_and_moved_by_keys() {
     let mut m = manager();
     press(&mut m, "$mod+Return $mod+Return");
     assert!(m.command("floating toggle").is_ok());
+    // Named, so its top line has a title to find it by.
+    assert!(m.command("label Float").is_ok());
     let pane = m
         .tree()
         .focused()
@@ -387,7 +389,8 @@ fn a_floating_pane_is_dragged_by_its_top_border_and_moved_by_keys() {
         .enumerate()
         .skip(1)
         .find_map(|(row, line)| {
-            line.find("┌ Table 2 ")
+            // Its corner blank, then its title.
+            line.find("  Float ")
                 .map(|at| (row, line[..at].chars().count() + 12))
         })
         .unwrap_or_else(|| panic!("a floating pane's top border: {shown}"));

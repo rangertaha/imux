@@ -505,7 +505,8 @@ pub trait Component<A: App = NoApp> {
     }
 
     /// How long the command it runs has been running, as its shell says
-    /// (OSC 133;C, until 133;D): its title shows it. None by default.
+    /// (OSC 133;C, until 133;D): the bar shows the focused pane's
+    /// before the clock. None by default.
     fn running(&self) -> Option<std::time::Duration> {
         None
     }

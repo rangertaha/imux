@@ -2576,6 +2576,7 @@ impl Session {
                             "pane": id.get(),
                             "workspace": tree.workspace_of(id),
                             "title": self.manager.pane_title(id),
+                            "description": self.manager.pane_description(id),
                             "kind": self.manager.pane_component(id),
                             "focused": Some(id) == focused,
                             "shown": self.manager.pane_shown(id),

@@ -2,19 +2,19 @@
 source: crates/ctm-app/tests/gallery.rs
 expression: drawn(name)
 ---
-MENU  1                                                         COMMAND
- tree 1 ───────────────────────────────────────────────────────────────┐
-▸ crates                                                               │
-▸ docs                                                                 │
-  README.md                                                            │
-                                                                       │
-                                                                       │
-                                                                       │
-                                                                       │
-                                                                       │
-                                                                       │
-                                                                       │
-                                                                       │
-                                                                       │
-                                                                       │
+MENU  1                                                               C
+▸ crates
+▸ docs
+  README.md
+
+
+
+
+
+
+
+
+
+
+
 New pane: tree

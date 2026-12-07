@@ -24,6 +24,9 @@ pub struct PaneState {
     pub component: String,
     /// The label the person gave it.
     pub label: Option<String>,
+    /// What it is for, as it was described (`describe`): never shown.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
     /// What its component saved.
     pub state: serde_json::Value,
     /// Its own model.

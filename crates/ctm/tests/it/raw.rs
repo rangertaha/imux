@@ -174,16 +174,44 @@ fn pass_sends_the_next_key_as_typed_a_mod_key_too() {
     // Only the one: the next $mod+j is imux's.
     press(&mut m, "$mod+j");
     assert_ne!(m.tree().focused(), right);
-    // From the open mode, as vim's Ctrl+v: $mod+o v (INPUT again first:
+    // From the leader, as vim's Ctrl+v: $mod+o v (INPUT again first:
     // the focus moving ended it).
     press(&mut m, "i $mod+o v $mod+semicolon");
     assert_eq!(seen.borrow().keys, ["Alt+j", "Alt+;"]);
     assert_eq!(m.mode(), "input");
 }
 
+/// A config's mode for one key, as `mode --once` enters it.
+const ONCE: &str =
+    "mode \"open\" {\n    bindsym c picker commands\n}\nbindsym $mod+o mode --once \"open\"\n";
+
+#[test]
+fn the_leader_opens_from_input_runs_one_key_and_leaves_input_as_it_was() {
+    let (mut m, seen) = raw_manager();
+    press(&mut m, "Return i $mod+o");
+    assert!(m.overlay_open(), "the leader's panel");
+    assert_eq!(m.mode(), "input");
+    // Its p: the command picker, INPUT still.
+    press(&mut m, "p");
+    assert!(m.overlay_open(), "the command picker");
+    assert_eq!(m.mode(), "input");
+    press(&mut m, "Escape");
+    // Escape: only out, nothing typed.
+    press(&mut m, "$mod+o Escape");
+    assert!(!m.overlay_open());
+    assert_eq!(m.mode(), "input");
+    assert!(seen.borrow().keys.is_empty(), "{:?}", seen.borrow().keys);
+    // A group, then one of its keys: Space t l labels the pane.
+    press(&mut m, "$mod+o t l");
+    assert!(m.overlay_open(), "the label's settings");
+    press(&mut m, "Escape");
+    assert_eq!(m.mode(), "input");
+    assert!(seen.borrow().keys.is_empty(), "{:?}", seen.borrow().keys);
+}
+
 #[test]
 fn a_mode_entered_once_runs_one_key_then_goes_back_where_it_was() {
-    let (mut m, seen) = raw_manager();
+    let (mut m, seen) = raw_manager_with(ONCE);
     press(&mut m, "Return i $mod+o");
     assert_eq!(m.mode(), "open");
     // A key of its: run, and back to INPUT.
@@ -205,7 +233,7 @@ fn a_mode_entered_once_runs_one_key_then_goes_back_where_it_was() {
 
 #[test]
 fn a_config_s_mode_shows_its_keys_after_a_pause() {
-    let (mut m, _) = raw_manager_with("timeoutlen 0\n");
+    let (mut m, _) = raw_manager_with(&format!("timeoutlen 0\n{ONCE}"));
     press(&mut m, "Return $mod+r");
     let (title, rows) = some(m.pending_panel(), "RESIZE's hint");
     assert_eq!(title, "RESIZE");
@@ -299,7 +327,7 @@ fn the_bar_says_input_the_idle_command_line_is_hidden_and_the_mouse_is_the_pane_
     let drawn = screen(&mut m, 60, 12);
     let bar = drawn.lines().next().unwrap_or_default();
     assert!(
-        bar.contains("INPUT") && !bar.contains("pane 1"),
+        bar.trim_end().ends_with(" I") && !bar.contains("pane 1"),
         "the bar lean, the mode at its right end: {drawn}"
     );
     let last = drawn.lines().last().unwrap_or_default();
@@ -359,7 +387,7 @@ fn the_keys_menu_shows_command_s_plain_keys_as_running_in_a_terminal_pane() {
     press(&mut m, "Return");
     // COMMAND's `?` runs help in a terminal pane too: its program sees
     // keys only in INPUT.
-    press(&mut m, "Shift+m slash h e l p");
+    press(&mut m, "Space s m slash h e l p");
     let found = screen(&mut m, 120, 40);
     assert!(
         found.contains("Help                  KEYS › COMMAND › Tool"),

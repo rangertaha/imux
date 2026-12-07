@@ -33,6 +33,7 @@ pub(crate) enum Register {
 pub(crate) struct Copied {
     component: String,
     label: Option<String>,
+    description: Option<String>,
     saved: serde_json::Value,
     /// Its status bar and line numbers, as the pane it copies has them.
     bar: Option<bool>,
@@ -92,6 +93,7 @@ impl<A: App> Manager<A> {
                     Copied {
                         component: pane.component.clone(),
                         label: pane.label.clone(),
+                        description: pane.description.clone(),
                         saved: pane.instance.save(),
                         bar: pane.bar,
                         numbers: pane.numbers,
@@ -204,6 +206,7 @@ impl<A: App> Manager<A> {
                         let id = self.made(&copied.component, Some(&copied.saved))?;
                         self.set_pane_label(id, copied.label.clone());
                         if let Some(pane) = self.panes.get_mut(&id) {
+                            pane.description.clone_from(&copied.description);
                             pane.bar = copied.bar;
                             pane.numbers = copied.numbers;
                         }

@@ -22,7 +22,7 @@ use ratatui::buffer::Buffer;
 use ratatui::layout::{Alignment, Position, Rect};
 use ratatui::style::Modifier;
 use ratatui::text::Span;
-use ratatui::widgets::{Block, BorderType, Widget as _};
+use ratatui::widgets::{Block, Widget as _};
 
 use super::{Flow, Overlay, Query, fuzzy};
 use crate::app::App;
@@ -489,12 +489,12 @@ fn quoted(text: &str, home: bool) -> String {
     format!("{lead}'{}'", rest.replace('\'', r"'\''"))
 }
 
-/// Clears `area` and draws a box with square corners there, `title`
+/// Clears `area` and draws a box with square corners (its lines the theme's) there, `title`
 /// centred on its top line; gives the inside.
 fn framed(title: &str, area: Rect, theme: &Theme, buf: &mut Buffer) -> Rect {
     crate::text::clear(buf, area);
     let block = Block::bordered()
-        .border_type(BorderType::Plain)
+        .border_set(theme.lines())
         .border_style(Theme::coloured(theme.focused))
         .title(Span::styled(
             format!(" {title} "),

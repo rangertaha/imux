@@ -59,8 +59,8 @@ pub(crate) const METHODS: &[Method] = &[
         "pane.list",
         Viewer,
         "{}",
-        r#"[{"pane", "workspace", "title", "kind", "focused", "shown", "views", "status"}]"#,
-        "every pane of the session's pool, the views showing it, its status (a terminal's program, whether it runs a command, exit code)",
+        r#"[{"pane", "workspace", "title", "description", "kind", "focused", "shown", "views", "status"}]"#,
+        "every pane of the session's pool, its description (describe, never shown), the views showing it, its status (a terminal's program, whether it runs a command, exit code)",
     ),
     method(
         "pane.read",
@@ -221,7 +221,7 @@ pub(crate) const METHODS: &[Method] = &[
         Operator,
         r#"{"pane"?}"#,
         r#"{"cleared"}"#,
-        "clears a pane's errors (every pane's, when none is given): its weight off the tree, as Shift+c",
+        "clears a pane's errors (every pane's, when none is given): its weight off the tree, as Space e c",
     ),
     method(
         "pane.focus",

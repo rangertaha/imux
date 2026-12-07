@@ -2,7 +2,7 @@
 //! COMMAND, the default, holds every i3 key without `$mod`; INPUT (`i`)
 //! hands every key but the `$mod` layer's to the pane, `$mod+Escape`
 //! back; VISUAL (`v`) moves on the tree's nodes as vim moves; RESIZE
-//! (`r`) is the config's own, as OPEN and NAV are. The `$mod` layer is
+//! (`r`) is the config's own. The `$mod` layer is
 //! i3's keys, from any mode.
 
 use ctm::{Chord, DEFAULT_MODE, INPUT_MODE, VISUAL_MODE};
@@ -82,13 +82,8 @@ fn the_default_config_has_the_four_modes_and_no_other() {
     for gone in ["move", "tree", "command"] {
         assert!(!config.modes.contains_key(gone), "no {gone} mode");
     }
-    // Besides RESIZE, the config's own modes keep $mod's keys few: OPEN
-    // for one key, NAV.
-    for (key, command) in [
-        ("$mod+r", "mode resize"),
-        ("$mod+o", "mode --once open"),
-        ("$mod+n", "mode nav"),
-    ] {
+    // Besides RESIZE's key, $mod+o: the leader, the third layer.
+    for (key, command) in [("$mod+r", "mode resize"), ("$mod+o", "leader")] {
         assert_eq!(
             config
                 .binding(DEFAULT_MODE, &chord(key))
@@ -225,7 +220,7 @@ fn mod_b_and_mod_v_say_where_the_next_pane_opens_and_open_none() {
 #[test]
 fn shift_n_turns_the_focused_pane_s_line_numbers_on_and_off() {
     let mut m = plain_manager();
-    press(&mut m, "Return Shift+n");
+    press(&mut m, "Return Space t N");
     assert_eq!(m.message(), Some("line numbers on"));
     press(&mut m, "v Shift+n");
     assert_eq!(m.message(), Some("line numbers off"), "in VISUAL too");

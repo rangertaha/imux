@@ -2,19 +2,19 @@
 source: crates/ctm-app/tests/gallery.rs
 expression: drawn(name)
 ---
-MENU  1                                                         COMMAND
- form 1 ───────────────────────────────────────────────────────────────┐
-Name*                                                                  │
-Age                                                                    │
-Follow   ━●                                                            │
-Alerts   ‹ all ›                                                       │
-                                                                       │
-         [ Submit ] [ Cancel ]                                         │
-                                                                       │
-                                                                       │
-                                                                       │
-                                                                       │
-                                                                       │
-                                                                       │
-                                                                       │
+MENU  1                                                               C
+Name*
+Age
+Follow   ━●
+Alerts   ‹ all ›
+
+         [ Submit ] [ Cancel ]
+
+
+
+
+
+
+
+
 New pane: form

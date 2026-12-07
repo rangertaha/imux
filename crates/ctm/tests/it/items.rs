@@ -14,7 +14,7 @@ fn list_line(m: &mut ctm::Manager) -> String {
         .find_map(|line| {
             let at = line.find("list:")?;
             let rest = &line[at..];
-            let end = rest.find(['│', '┃']).unwrap_or(rest.len());
+            let end = rest.find(['▏', '│', '┃']).unwrap_or(rest.len());
             Some(rest[..end].trim_end().to_owned())
         })
         .unwrap_or_default()
@@ -63,7 +63,7 @@ fn a_move_moves_the_item_strictly_and_a_locked_one_keeps_its_place() {
     assert_eq!(list_line(&mut m), "list: b  c [a]");
     assert_eq!(now(m.tree()), before);
     // c locked; a moved left jumps over it, c keeps the middle.
-    press(&mut m, "$mod+j Shift+x");
+    press(&mut m, "$mod+j Space t x");
     assert_eq!(m.message(), Some("locked: it stays where it is"));
     press(&mut m, "$mod+semicolon");
     press(&mut m, "$mod+Shift+j");
@@ -97,7 +97,7 @@ fn a_locked_container_is_no_level_of_its_own() {
     // h[1 v[2 3]], the v container locked.
     press(
         &mut m,
-        "$mod+Return $mod+Return $mod+v $mod+Return $mod+a Shift+x",
+        "$mod+Return $mod+Return $mod+v $mod+Return $mod+a Space t x",
     );
     let tree = m.tree();
     let root = tree.workspace(tree.current()).map(|ws| ws.root);
@@ -162,7 +162,7 @@ fn a_locked_pane_stays_and_another_moving_past_jumps_its_place() {
     let mut m = three_tables();
     let before = now(m.tree());
     // The middle one locked: it does not move.
-    press(&mut m, "$mod+j Shift+x");
+    press(&mut m, "$mod+j Space t x");
     assert_eq!(m.message(), Some("locked: it stays where it is"));
     let middle = m.tree().focused();
     assert!(middle.is_some_and(|pane| m.tree().pane_locked(pane)));
@@ -196,18 +196,18 @@ fn a_locked_pane_stays_and_another_moving_past_jumps_its_place() {
     let saved = ok(serde_json::to_string(m.tree()), "the tree saves");
     assert!(saved.contains("locked_panes"), "{saved}");
     // The moved one is first now: the locked one to its right.
-    press(&mut m, "$mod+semicolon Shift+x");
+    press(&mut m, "$mod+semicolon Space t x");
     assert_eq!(m.message(), Some("unlocked"));
 }
 
 #[test]
 fn lock_on_a_container_locks_it_as_a_group() {
     let mut m = three_tables();
-    press(&mut m, "$mod+v $mod+Return $mod+a Shift+x");
+    press(&mut m, "$mod+v $mod+Return $mod+a Space t x");
     assert_eq!(m.message(), Some("locked: it moves and closes as one"));
     assert!(m.tree().focused_lock().is_some());
     // Inside it, which the scope passes over, lock frees it.
-    press(&mut m, "Shift+x");
+    press(&mut m, "Space t x");
     assert_eq!(m.message(), Some("unlocked"));
     assert!(m.tree().focused_lock().is_none());
 }
@@ -218,7 +218,7 @@ fn a_pane_moving_toward_a_locked_group_does_not_go_into_it() {
     // h[1 v[2 3]], the v group locked.
     press(
         &mut m,
-        "$mod+Return $mod+Return $mod+v $mod+Return $mod+a Shift+x",
+        "$mod+Return $mod+Return $mod+v $mod+Return $mod+a Space t x",
     );
     let before = now(m.tree()).replace(['*', '^'], "");
     // Pane 1, moved right: the group is jumped, and nothing is past it.
@@ -254,7 +254,7 @@ fn a_stack_s_parts_are_items_moved_locked_and_saved() {
     press(&mut m, "$mod+Shift+Right");
     assert_eq!(parts_line(&mut m), "one three two");
     // Part 3 locked; part 1 moved right jumps it.
-    press(&mut m, "$mod+j Shift+x");
+    press(&mut m, "$mod+j Space t x");
     assert_eq!(m.scoped_item().as_deref(), Some("part 3 · locked"));
     press(&mut m, "$mod+j $mod+Shift+Right");
     assert_eq!(parts_line(&mut m), "two three one");
@@ -276,14 +276,17 @@ fn a_stack_s_parts_are_items_moved_locked_and_saved() {
 fn vertical_tabs_are_a_column_at_the_left_j_and_k_along_it() {
     // Each node by its place, as node_numbers on shows it.
     let mut m = manager_with("node_numbers on\n");
-    press(&mut m, "$mod+Return $mod+Return $mod+Return Shift+w");
+    press(&mut m, "$mod+Return $mod+Return $mod+Return Space l t");
     assert_eq!(now(m.tree()), "h[T[1 2 3*]]");
     let shown = screen(&mut m, 60, 8);
     // The column: a pane a row, by its number, down the left; the shown
     // pane beside it.
     let rows: Vec<&str> = shown.lines().skip(1).take(4).collect();
     for (row, number) in rows[..3].iter().zip(["1", "2", "3"]) {
-        assert!(row.starts_with(&format!(" {number} ")), "{shown}");
+        assert!(
+            format!("{row} ").starts_with(&format!(" {number} ")),
+            "{shown}"
+        );
     }
     assert!(!rows[3].starts_with(" 4 "), "three tabs: {shown}");
     // The shown pane, the third, beside the column.
@@ -314,19 +317,19 @@ fn a_tabs_widget_in_a_column_goes_along_it_with_j_and_k() {
     let row = |shown: &str, at: usize| shown.lines().nth(at).unwrap_or_default().to_owned();
     // A tab a row down the left, the shown part beside the first.
     assert!(
-        row(&shown, 2).starts_with(" ONE ") && row(&shown, 2).contains("first"),
+        row(&shown, 1).starts_with(" ONE ") && row(&shown, 1).contains("first"),
         "{shown}"
     );
-    assert!(row(&shown, 3).starts_with(" TWO "), "{shown}");
+    assert!(row(&shown, 2).trim_end() == " TWO", "{shown}");
     assert_eq!(m.scoped_item().as_deref(), Some("ONE"));
     press(&mut m, "$mod+k");
     assert_eq!(m.scoped_item().as_deref(), Some("TWO"));
-    assert!(row(&screen(&mut m, 60, 8), 2).contains("second"));
+    assert!(row(&screen(&mut m, 60, 8), 1).contains("second"));
     // Moved down past THREE; h and l are not along the column.
     press(&mut m, "$mod+Shift+k");
     let shown = screen(&mut m, 60, 8);
     assert!(
-        row(&shown, 3).starts_with(" THREE ") && row(&shown, 4).starts_with(" TWO "),
+        row(&shown, 2).trim_end() == " THREE" && row(&shown, 3).trim_end() == " TWO",
         "{shown}"
     );
     press(&mut m, "$mod+Shift+Right");
@@ -339,7 +342,7 @@ fn a_scope_on_a_container_holding_a_locked_group_kills_it_all() {
     // h[1 v[2 3]], the v group locked, the scope lifted past it to h.
     press(
         &mut m,
-        "$mod+Return $mod+Return $mod+v $mod+Return $mod+a Shift+x",
+        "$mod+Return $mod+Return $mod+v $mod+Return $mod+a Space t x",
     );
     assert_eq!(now(m.tree()), "h[1 ^v[2 3*]]");
     press(&mut m, "$mod+a");

@@ -2,19 +2,19 @@
 source: crates/ctm-app/tests/gallery.rs
 expression: drawn(name)
 ---
-MENU  1                                                         COMMAND
- list 1 ───────────────────────────────────────────────────────────────┐
-NAME          NATIONALITY    BORN    TITLE                             │
-Ada Okafor    Nigeria        1952    Minister of Energy                │
-Bo Lindqvist  Sweden         1968    Port director                     │
-Chen Wei      China          1975    Shipping analyst                  │
-                                                                       │
-                                                                       │
-                                                                       │
-                                                                       │
-                                                                       │
-                                                                       │
-                                                                       │
-                                                                       │
-                                                                       │
+MENU  1                                                               C
+NAME          NATIONALITY    BORN    TITLE
+Ada Okafor    Nigeria        1952    Minister of Energy
+Bo Lindqvist  Sweden         1968    Port director
+Chen Wei      China          1975    Shipping analyst
+
+
+
+
+
+
+
+
+
+
 New pane: list

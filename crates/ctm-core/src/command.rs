@@ -328,6 +328,10 @@ pub enum Command {
     /// `label [TEXT]`: names the focused node, asking for the name when
     /// none is given.
     Label(Option<String>),
+    /// `describe [TEXT]`: gives the focused pane a description, never
+    /// shown on the screen (`pane.list`, MCP's `list_panes` read it);
+    /// without text, takes it away.
+    Describe(Option<String>),
     /// `picker [TAB]`: opens the picker.
     Picker(PickerTab),
     /// `map`: opens the map of every workspace.
@@ -657,6 +661,7 @@ pub const WORDS: &[&str] = &[
     "exec",
     "exit",
     "expand",
+    "describe",
     "explore",
     "files",
     "floating",
@@ -959,6 +964,7 @@ fn parse(src: &str, words: &[&str]) -> Option<Command> {
         }
         ["restore"] => Command::Restore,
         ["label", ..] => Command::Label(rest(1)),
+        ["describe", ..] => Command::Describe(rest(1)),
         ["picker"] => Command::Picker(PickerTab::Launch),
         ["picker", tab] => Command::Picker(match *tab {
             "start" => PickerTab::Start,
@@ -1152,6 +1158,8 @@ impl fmt::Display for Command {
             Self::Restore => f.write_str("restore"),
             Self::Label(None) => f.write_str("label"),
             Self::Label(Some(text)) => write!(f, "label {}", text_arg(text)),
+            Self::Describe(None) => f.write_str("describe"),
+            Self::Describe(Some(text)) => write!(f, "describe {}", text_arg(text)),
             Self::Picker(tab) => write!(f, "picker {}", tab.word()),
             Self::Map => f.write_str("map"),
             Self::Explore => f.write_str("explore"),
@@ -1256,6 +1264,7 @@ impl Command {
             Self::Timer(_) => "timer",
             Self::MoveToWorkspace(_) => "send",
             Self::Workspace(WorkspaceArg::Predicted) => crate::model::PREDICT_WORKSPACE,
+            Self::Leader => crate::model::PREFIX,
             Self::Workspace(_) | Self::RenameWorkspace(_) => "workspace",
             Self::Split(_) => "split",
             Self::Layout(_) => "layout",
@@ -1271,6 +1280,7 @@ impl Command {
             Self::Yank | Self::Delete | Self::Put(_) => "register",
             Self::Scroll(..) => "scroll",
             Self::Label(_) => "label",
+            Self::Describe(_) => "describe",
             Self::Restore
             | Self::Picker(_)
             | Self::Map
@@ -1293,7 +1303,6 @@ impl Command {
             | Self::PaneBind(..)
             | Self::PaneUnbind(_)
             | Self::PaneDefine(..)
-            | Self::Leader
             | Self::CommandLine(_)
             | Self::Host(_)
             | Self::PaneCommandLine(_)
@@ -1552,6 +1561,8 @@ mod tests {
         "restore",
         "label",
         "label the wire",
+        "describe",
+        "describe the build's logs",
         "picker start",
         "picker open",
         "picker launch",

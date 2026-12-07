@@ -107,14 +107,14 @@ fn bracket_e_goes_to_the_panes_with_errors_and_shift_c_clears_one() {
     let (mut m, counts) = jobs("");
     counts.borrow()[1].set(1);
     counts.borrow()[2].set(2);
-    press(&mut m, "bracketright e");
+    press(&mut m, "Space e n");
     assert_eq!(m.tree().focused(), Some(pane(&m, 2)));
-    press(&mut m, "bracketright e");
+    press(&mut m, "Space e n");
     assert_eq!(m.tree().focused(), Some(pane(&m, 3)), "on workspace 2");
     assert_eq!(m.tree().current(), 2);
-    press(&mut m, "bracketleft e");
+    press(&mut m, "Space e p");
     assert_eq!(m.tree().focused(), Some(pane(&m, 2)), "and back");
-    press(&mut m, "Shift+c");
+    press(&mut m, "Space e c");
     assert_eq!(m.pane_errors(pane(&m, 2)), 0, "cleared");
     assert_eq!(m.workspace_errors(1), 0);
     assert!(
@@ -130,7 +130,10 @@ fn bracket_e_goes_to_the_panes_with_errors_and_shift_c_clears_one() {
 
 #[test]
 fn bracket_alone_still_focuses_the_next_after_another_key_or_the_wait() {
-    let (mut m, _) = jobs("timeoutlen 0\n");
+    // A config's `]` alone and `] e` (COMMAND binds neither now: the
+    // leader's Space n ] and Space e n).
+    let keys = "bindsym bracketright focus pane next\nbindsym bracketright e errors next\n";
+    let (mut m, _) = jobs(&format!("timeoutlen 0\n{keys}"));
     // `]` then a key that is no sequence: `]`'s own, then the key's.
     press(&mut m, "bracketright");
     assert_eq!(m.tree().focused(), Some(pane(&m, 1)), "waiting");
@@ -140,7 +143,7 @@ fn bracket_alone_still_focuses_the_next_after_another_key_or_the_wait() {
         Some(pane(&m, 2)),
         "focus next, past the wait"
     );
-    let (mut m, _) = jobs("");
+    let (mut m, _) = jobs(keys);
     press(&mut m, "bracketright l");
     assert_eq!(
         m.tree().focused(),
@@ -163,6 +166,9 @@ fn the_weights_show_on_the_workspace_chips_and_the_titles() {
 #[test]
 fn a_failing_pane_s_lines_take_its_weight_s_colour_up_to_the_workspace_s_edge() {
     let (mut m, counts) = jobs("");
+    // A pane right of pane 2: its right line is its own, apart from the
+    // focused pane 1's outline (a pane at the screen's edge has none).
+    press(&mut m, "$mod+semicolon Return $mod+j $mod+j");
     counts.borrow()[1].set(4);
     let area = Rect::new(0, 0, 80, 12);
     let mut buf = Buffer::empty(area);
@@ -173,7 +179,7 @@ fn a_failing_pane_s_lines_take_its_weight_s_colour_up_to_the_workspace_s_edge() 
         .flat_map(Rect::columns)
         .filter(|at| {
             buf.cell(*at)
-                .is_some_and(|cell| cell.fg == hot && "─│┐┘┌└┬┴├┤┼".contains(cell.symbol()))
+                .is_some_and(|cell| cell.fg == hot && "─│┐┘┌└┬┴├┤┼▁▔▏▕".contains(cell.symbol()))
         })
         .count();
     assert!(
@@ -207,7 +213,7 @@ fn a_watch_marks_the_panes_whose_output_matches_until_they_are_seen() {
     let top = shown.lines().next().unwrap_or_default();
     assert!(top.contains(" 2✗1◆10"), "{top}");
     // ]m goes there; looked at, its matches are seen.
-    press(&mut m, "bracketright m");
+    press(&mut m, "Space e m");
     assert_eq!(m.tree().focused(), Some(pane(&m, 3)));
     let _ = screen(&mut m, 80, 12);
     assert_eq!(m.workspace_weight(2, ctm::Signal::Matches), 0);
@@ -230,26 +236,24 @@ fn rank_keys_walk_the_panes_by_use_and_the_ranking_holds_while_walking() {
     assert!(m.pane_usage(pane(&m, 2)) > m.pane_usage(pane(&m, 1)));
     assert_eq!(m.ranked(Some(1)).first(), Some(&pane(&m, 2)));
     // From pane 1, the more used is pane 2; less from there, round to 1:
-    // NAV's keys.
-    press(&mut m, "$mod+n l");
-    assert_eq!(m.mode(), "nav");
+    // The leader's Space n: navigate.
+    press(&mut m, "Space n l");
     assert_eq!(m.tree().focused(), Some(pane(&m, 2)));
     assert!(
         m.message().is_some_and(|said| said.contains("#1 of 2")),
         "{:?}",
         m.message()
     );
-    press(&mut m, "h");
+    press(&mut m, "Space n h");
     assert_eq!(m.tree().focused(), Some(pane(&m, 1)));
     // The session's ranking takes in workspace 2.
-    press(&mut m, "j");
+    press(&mut m, "Space n j");
     assert_eq!(
         m.tree().focused(),
         Some(pane(&m, 3)),
         "least used, on workspace 2"
     );
     assert_eq!(m.tree().current(), 2);
-    press(&mut m, "Escape");
     assert_eq!(m.mode(), "default");
     // Tab with nothing learned: the most used other pane.
     let report = m.usage_report();

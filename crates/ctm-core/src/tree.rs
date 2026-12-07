@@ -397,6 +397,10 @@ impl fmt::Display for Invalid {
 
 impl std::error::Error for Invalid {}
 
+/// How deep containers may go in containers below a workspace's root
+/// ([`Tree::nesting`]).
+pub const MAX_NESTING: usize = 10;
+
 /// The tree: every workspace's nodes in one arena, and which workspace is
 /// showing.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -782,6 +786,19 @@ impl Tree {
             at = *self.container(at)?.children.get(index)?;
         }
         Some(at)
+    }
+
+    /// How deep containers go in containers below a workspace's root,
+    /// the deepest of every workspace: 0 for panes straight in the root,
+    /// 1 for a container in it, and so on. At most [`MAX_NESTING`]: a
+    /// command that would go deeper is refused.
+    #[must_use]
+    pub fn nesting(&self) -> usize {
+        self.containers()
+            .into_iter()
+            .map(|id| self.ancestors(id).len())
+            .max()
+            .unwrap_or(0)
     }
 
     /// Every container, a workspace after the other, each before what it

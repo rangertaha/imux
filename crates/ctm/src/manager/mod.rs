@@ -248,6 +248,8 @@ pub(crate) struct Pane<A: App = NoApp> {
     pub(crate) component: String,
     /// The label the person gave it.
     pub(crate) label: Option<String>,
+    /// What it is for, as it was described (`describe`): never shown.
+    pub(crate) description: Option<String>,
     /// Its own model, which its component feeds.
     pub(crate) model: Table,
     /// The component.
@@ -300,6 +302,7 @@ impl<A: App> Pane<A> {
         pane.bar = stored.bar;
         pane.numbers = stored.numbers;
         pane.usage = stored.usage;
+        pane.description.clone_from(&stored.description);
         pane
     }
 
@@ -319,6 +322,7 @@ impl<A: App> Pane<A> {
         Self {
             component,
             label,
+            description: None,
             model,
             instance,
             mode,
@@ -528,6 +532,11 @@ pub struct Manager<A: App = NoApp> {
     /// Where the focused pane's status line was drawn last: the command
     /// line takes it over (`:` types there, a message shows there).
     pub(crate) focus_bar: Option<ratatui::layout::Rect>,
+    /// The progress of panes with no top line (at the tiling's top),
+    /// drawn on the bar's row over their columns once the bar is: each
+    /// the columns filled and its colour.
+    pub(crate) bar_progress:
+        std::cell::RefCell<Vec<(ratatui::layout::Rect, ratatui::style::Color)>>,
     /// The keys likely next, as last worked out, and for what pane, mode
     /// and last key.
     hints: HashMap<PaneId, (HintsKey, Vec<(String, String)>)>,
@@ -685,6 +694,7 @@ impl<A: App> Manager<A> {
             shows: Shows::default(),
             statusbars,
             focus_bar: None,
+            bar_progress: std::cell::RefCell::default(),
             hints: HashMap::new(),
             metrics: crate::metrics::Book::default(),
             status: String::new(),
@@ -831,6 +841,13 @@ impl<A: App> Manager<A> {
     #[must_use]
     pub fn pane_label(&self, id: PaneId) -> Option<String> {
         self.panes.get(&id)?.label.clone()
+    }
+
+    /// What pane `id` is for, as it was described (`describe`): for
+    /// whoever asks (`pane.list`), never shown on the screen.
+    #[must_use]
+    pub fn pane_description(&self, id: PaneId) -> Option<String> {
+        self.panes.get(&id)?.description.clone()
     }
 
     pub(crate) fn set_pane_label(&mut self, id: PaneId, label: Option<String>) {
@@ -1400,7 +1417,7 @@ impl<A: App> Manager<A> {
         self.pane_panel().or_else(|| self.mode_panel())
     }
 
-    /// A mode of the config's own (RESIZE, OPEN, MOVE) with no key for
+    /// A mode of the config's own (RESIZE) with no key for
     /// `timeoutlen`: its keys, as which-key shows the leader's. The
     /// built-in modes' keys are many and known: `?` lists them.
     fn mode_panel(&self) -> Option<(String, Vec<(String, String)>)> {
@@ -1765,6 +1782,23 @@ impl<A: App> Manager<A> {
             Some(label) => format!("{number} · {label}"),
             None => number,
         }
+    }
+
+    /// What pane `id`'s top line names it by: the name it was given
+    /// alone, never what it holds (`zsh 1`) or its mode; with
+    /// `node_numbers on` its place before it (`2 · build logs`, `2`).
+    /// None: its line unbroken.
+    #[must_use]
+    pub fn pane_frame_caption(&self, id: PaneId) -> Option<String> {
+        let label = self.panes.get(&id).and_then(|pane| pane.label.clone());
+        if !self.config.node_numbers {
+            return label;
+        }
+        let number = self.node_label(id);
+        Some(match label {
+            Some(label) => format!("{number} · {label}"),
+            None => number,
+        })
     }
 
     /// What pane `id`'s title numbers it by: its place among its
@@ -4287,6 +4321,7 @@ impl<A: App> Manager<A> {
                     let stored = PaneState {
                         component: pane.component.clone(),
                         label: pane.label.clone(),
+                        description: pane.description.clone(),
                         state: pane.instance.save(),
                         model: pane.model.clone(),
                         bar: pane.bar,

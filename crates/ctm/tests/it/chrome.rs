@@ -155,7 +155,7 @@ fn the_leader_reads_its_keys_and_says_when_one_is_not_bound() {
     let shown = screen(&mut m, 80, 24);
     assert!(shown.contains("Actions [App] · Tab"), "{shown}");
     assert!(
-        shown.contains("[App]") && shown.contains("+find") && shown.contains("s stats"),
+        shown.contains("[App]") && shown.contains("+find") && shown.contains("s +session"),
         "{shown}"
     );
     press(&mut m, "f");
@@ -190,22 +190,25 @@ fn the_leader_lists_the_likeliest_next_key_first() {
         press(m, "Space");
         let shown = screen(m, 80, 24);
         press(m, "Escape");
-        (shown.find("s stats"), shown.find("? help"))
+        (shown.find("g map"), shown.find("? help"))
     };
-    let (stats, help) = order(&mut m);
-    assert!(help < stats, "in the config's order at first");
+    let (map, help) = order(&mut m);
+    assert!(help < map, "in the config's order at first");
     for _ in 0..2 {
-        press(&mut m, "Space s");
-        assert!(m.command("focus mode_toggle").is_ok(), "back to the tiling");
+        press(&mut m, "Space g Escape");
+        assert!(!m.overlay_open(), "back to the tiling");
     }
-    let (stats, help) = order(&mut m);
-    assert!(stats < help, "s has followed Space each time");
+    let (map, help) = order(&mut m);
+    assert!(map < help, "g has followed Space each time");
 }
 
 #[test]
 fn settings_change_the_focused_container_s_layout_label_and_size() {
     let mut m = manager();
-    press(&mut m, "$mod+Return $mod+v $mod+Return $mod+a comma");
+    press(
+        &mut m,
+        "$mod+Return $mod+v $mod+Return $mod+a Space s comma",
+    );
     let shown = screen(&mut m, 120, 24);
     assert!(
         shown.contains("Settings · [Node]  Colours · container split vertical (2)"),
@@ -230,12 +233,12 @@ fn settings_change_the_focused_container_s_layout_label_and_size() {
 #[test]
 fn label_opens_the_settings_on_the_label_with_what_it_is_now() {
     let mut m = manager();
-    press(&mut m, "$mod+Return n");
+    press(&mut m, "$mod+Return Space t l");
     type_in(&mut m, "the wire");
     press(&mut m, "Return");
     assert!(!m.overlay_open(), "named, closed");
     assert_eq!(m.pane_name(focused(&m)), "the wire");
-    press(&mut m, "n");
+    press(&mut m, "Space t l");
     let shown = screen(&mut m, 80, 24);
     assert!(shown.contains("label: the wire"), "{shown}");
     press(
@@ -243,14 +246,14 @@ fn label_opens_the_settings_on_the_label_with_what_it_is_now() {
         "BackSpace BackSpace BackSpace BackSpace BackSpace Return",
     );
     assert_eq!(m.pane_name(focused(&m)), "the");
-    press(&mut m, "n Ctrl+u Return");
+    press(&mut m, "Space t l Ctrl+u Return");
     assert_eq!(
         m.pane_name(focused(&m)),
         "Table 1",
         "an empty label takes the name away"
     );
     let mut empty = manager();
-    press(&mut empty, "comma");
+    press(&mut empty, "Space s comma");
     assert_eq!(empty.message(), Some("Nothing to configure"));
 }
 
@@ -280,7 +283,9 @@ fn help_lists_the_keys_of_the_config_the_leader_and_the_component() {
     let Some(left) = shown
         .lines()
         .nth(top)
-        .and_then(|line| line.chars().position(|c| c == '┌'))
+        // Its corner blank, the cell before its line's first.
+        .and_then(|line| line.chars().position(|c| c == '▔' || c == '┌'))
+        .map(|first| first.saturating_sub(1))
     else {
         panic!("{shown}");
     };
@@ -546,7 +551,7 @@ fn stats_opens_the_model_in_a_floating_pane_or_goes_to_the_one_open() {
     let mut m = manager();
     press(
         &mut m,
-        "$mod+Return $mod+Return $mod+j $mod+semicolon $mod+j Space s",
+        "$mod+Return $mod+Return $mod+j $mod+semicolon $mod+j Space s s",
     );
     assert_eq!(now(m.tree()), "h[1 2] ~3*");
     assert_eq!(m.pane_component(focused(&m)), Some(STATS));
@@ -752,13 +757,13 @@ fn help_counts_its_matches_out_of_every_tab_it_searches() {
 #[test]
 fn enter_on_nothing_found_in_the_menu_closes_it_as_every_finder() {
     let mut m = manager();
-    press(&mut m, "$mod+Return Shift+m /");
+    press(&mut m, "$mod+Return Space s m /");
     type_in(&mut m, "zzqqxx");
     assert!(m.overlay_open());
     press(&mut m, "Return");
     assert!(!m.overlay_open(), "closed: {}", screen(&mut m, 100, 30));
     // And what was typed kept, as every finder keeps it: Ctrl+Up again.
-    press(&mut m, "Shift+m / Ctrl+Up");
+    press(&mut m, "Space s m / Ctrl+Up");
     let shown = screen(&mut m, 100, 30);
     assert!(shown.contains("zzqqxx"), "{shown}");
 }
@@ -826,7 +831,7 @@ fn enter_with_rows_ticked_picks_them_though_what_is_typed_matches_none() {
 #[test]
 fn colours_kept_stay_when_the_config_is_read_again() {
     let mut m = manager();
-    press(&mut m, "$mod+Return comma Tab");
+    press(&mut m, "$mod+Return Space s comma Tab");
     let shown = screen(&mut m, 120, 24);
     assert!(shown.contains("Ctrl+s keeps"), "{shown}");
     let before = *m.theme();
@@ -871,7 +876,7 @@ fn a_colour_reset_shows_the_config_s_as_keeping_it_would() {
     let configured = *m.theme();
     let first = crate::support::some(ctm::Role::all().next(), "a role");
     // `r` on the first role: the config's amber shows, not tron's.
-    press(&mut m, "$mod+Return comma Tab r");
+    press(&mut m, "$mod+Return Space s comma Tab r");
     assert_eq!(m.theme().colour(first), configured.colour(first));
 }
 
@@ -881,7 +886,7 @@ fn a_colour_reset_kept_is_the_config_s_own_line_as_it_showed() {
     let focused = ctm::Role::Focused;
     let configured = m.theme().colour(focused);
     assert_eq!(configured, ratatui::style::Color::Rgb(0xff, 0, 0));
-    press(&mut m, "$mod+Return comma Tab");
+    press(&mut m, "$mod+Return Space s comma Tab");
     assert_eq!(ctm::Role::all().next(), Some(focused), "on the first role");
     press(&mut m, "r");
     assert_eq!(m.theme().colour(focused), configured, "shown");
@@ -924,10 +929,10 @@ fn nothing_opens_over_the_timer() {
 fn settings_change_a_locked_container_no_more_than_its_commands_do() {
     let mut m = manager();
     press(&mut m, "$mod+Return $mod+Return $mod+v $mod+Return $mod+a");
-    press(&mut m, "Shift+x");
+    press(&mut m, "Space t x");
     assert!(m.tree().focused_lock().is_some(), "{:?}", m.message());
     let locked = now(m.tree());
-    press(&mut m, "comma Return");
+    press(&mut m, "Space s comma Return");
     assert_eq!(
         now(m.tree()),
         locked,

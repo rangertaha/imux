@@ -375,7 +375,8 @@ pub struct Config {
     /// The timer's defaults.
     pub timer: TimerConfig,
     /// Whether the command line greets someone new at start with the
-    /// keys to begin with, until a first `$mod` key (`hints off`).
+    /// keys to begin with, until a first `$mod` key, and tips the slow way
+    /// (`hints on`; off by default).
     pub hints: bool,
     /// Whether the person's own actions are learned from (`operator
     /// off` stops it): keys, the mouse, the menu and the command line,
@@ -422,6 +423,11 @@ pub struct Config {
     /// node's place among its parent's children, the last digit `$mod`
     /// goes to it by (`node_numbers on`; off by default).
     pub node_numbers: bool,
+    /// Whether lines are drawn at the edge of their cells (`lines edge`,
+    /// the default: a top line on its row's top, a bottom line on its
+    /// row's bottom, a side line on its column's inner side), or through
+    /// their middles as box drawing is (`lines middle`).
+    pub low_lines: bool,
     /// The commands a kind of pane has of its own, by component (`pane
     /// "terminal" { command gs pane send git status\n }`): a name and the
     /// command `:name` runs while such a pane has the focus.
@@ -735,7 +741,7 @@ impl Config {
             maps: Vec::new(),
             timeoutlen: 400,
             timer: TimerConfig::default(),
-            hints: true,
+            hints: false,
             operator: true,
             speculate: true,
             desktop_notices: true,
@@ -747,6 +753,7 @@ impl Config {
             statusbars: Bars::Off,
             numbers: false,
             node_numbers: false,
+            low_lines: true,
             pane_commands: BTreeMap::new(),
             passthrough: Vec::new(),
             doubled: Vec::new(),
@@ -1016,6 +1023,14 @@ impl Config {
             }
             (Block::Top, ["node_numbers", on @ ("on" | "off")]) => {
                 self.node_numbers = *on == "on";
+                Ok(Block::Top)
+            }
+            (Block::Top, ["lines", at]) => {
+                self.low_lines = match *at {
+                    "edge" => true,
+                    "middle" => false,
+                    other => return Err(format!("lines is edge or middle, not {other}")),
+                };
                 Ok(Block::Top)
             }
             // A bare number is milliseconds, as neovim's; a unit as any
@@ -1574,23 +1589,29 @@ fn sendable(chord: Chord) -> Result<Chord, String> {
     }
 }
 
-/// The Alt keys shells (readline, zsh's line editor) and editors (emacs)
-/// bind by default: what a `$mod` key bound with `$mod` as Alt takes
-/// from a program in INPUT.
+/// The Alt keys shells (readline, zsh's line editor), editors (emacs,
+/// nano: `passthrough nano` gives it them back) and the desktop (GNOME,
+/// its terminal with tabs) bind by default: what a `$mod` key bound with
+/// `$mod` as Alt takes from a program in INPUT, or never gets past the
+/// desktop. vim's and tmux's defaults bind none (tmux's `M-` keys follow
+/// its prefix).
 const ALT_KEYS: &[(&str, &str)] = &[
     ("Alt+b", "readline: back a word"),
     ("Alt+f", "readline: forward a word"),
     ("Alt+d", "readline: delete the word after"),
     ("Alt+Backspace", "readline: delete the word before"),
     ("Alt+t", "readline: swap two words"),
-    ("Alt+u", "readline: upper-case a word"),
-    ("Alt+l", "readline: lower-case a word"),
+    ("Alt+u", "readline: upper-case a word; nano: undo"),
+    ("Alt+l", "readline: lower-case a word; nano: hard wrapping"),
     ("Alt+c", "readline: capitalise a word"),
     ("Alt+y", "readline: the yank before"),
     ("Alt+period", "readline: the last command's last word"),
     ("Alt+underscore", "readline: the last command's last word"),
-    ("Alt+r", "readline: the line as it was"),
-    ("Alt+n", "readline: search history forward"),
+    ("Alt+r", "readline: the line as it was; nano: replace"),
+    (
+        "Alt+n",
+        "readline: search history forward; nano: line numbers",
+    ),
     ("Alt+p", "readline: search history back"),
     ("Alt+less", "readline: the first line of history"),
     ("Alt+greater", "readline: the last line of history"),
@@ -1598,17 +1619,55 @@ const ALT_KEYS: &[(&str, &str)] = &[
     ("Alt+asterisk", "readline: every completion typed in"),
     ("Alt+numbersign", "readline: comment the line out"),
     ("Alt+backslash", "readline: delete the spaces around"),
-    ("Alt+h", "zsh: help on the command"),
+    ("Alt+h", "zsh: help on the command; nano: smart home"),
     ("Alt+q", "zsh: push the line, type another"),
-    ("Alt+a", "zsh: run the line, keep it"),
+    ("Alt+a", "zsh: run the line, keep it; nano: mark"),
     ("Alt+m", "zsh: copy the word before"),
     ("Alt+x", "emacs: run a command by name"),
-    ("Alt+w", "emacs: copy the region"),
-    ("Alt+g", "emacs: go to a line (bash: list a glob)"),
+    ("Alt+w", "emacs: copy the region; nano: find the next"),
+    ("Alt+g", "emacs, nano: go to a line (bash: list a glob)"),
     ("Alt+v", "emacs: a page up"),
-    ("Alt+semicolon", "emacs: comment"),
+    ("Alt+semicolon", "emacs: comment; nano: run the macro"),
     ("Alt+percent", "emacs: replace"),
     ("Alt+slash", "emacs: complete a word (bash: a file name)"),
+    ("Alt+e", "nano: redo"),
+    ("Alt+i", "nano: auto-indent"),
+    ("Alt+j", "nano: justify the file"),
+    ("Alt+k", "nano: cut to the end"),
+    ("Alt+o", "nano: tabs to spaces"),
+    ("Alt+s", "nano: soft wrapping"),
+    ("Alt+colon", "nano: record a macro"),
+    ("Alt+space", "GNOME: the window menu (nano: back a word)"),
+    ("Alt+Escape", "GNOME: the windows in turn"),
+    ("Alt+Shift+Escape", "GNOME: the windows in turn, back"),
+    ("Alt+1", "readline: a count; GNOME Terminal: its first tab"),
+    ("Alt+2", "readline: a count; GNOME Terminal: its second tab"),
+    (
+        "Alt+3",
+        "readline: a count; nano: comment; GNOME Terminal: a tab",
+    ),
+    ("Alt+4", "readline: a count; GNOME Terminal: its fourth tab"),
+    ("Alt+5", "readline: a count; GNOME Terminal: its fifth tab"),
+    (
+        "Alt+6",
+        "readline: a count; nano: copy; GNOME Terminal: a tab",
+    ),
+    (
+        "Alt+7",
+        "readline: a count; nano: a block up; GNOME Terminal: a tab",
+    ),
+    (
+        "Alt+8",
+        "readline: a count; nano: a block down; GNOME Terminal: a tab",
+    ),
+    (
+        "Alt+9",
+        "readline: a count; nano: a paragraph; GNOME Terminal: a tab",
+    ),
+    (
+        "Alt+0",
+        "readline: a count; nano: a paragraph; GNOME Terminal: a tab",
+    ),
 ];
 
 /// Takes away the key at `path` in `keys`, and each group it leaves
@@ -1926,20 +1985,10 @@ mod tests {
             .map(String::as_str)
             .filter(|name| !name.contains(':'))
             .collect();
-        // The four, and the config's own that keep $mod's keys few.
-        assert_eq!(
-            modes,
-            [
-                DEFAULT_MODE,
-                INPUT_MODE,
-                "nav",
-                "open",
-                "resize",
-                VISUAL_MODE
-            ]
-        );
-        // The $mod layer, i3's keys, from any mode.
-        for mode in [DEFAULT_MODE, INPUT_MODE, VISUAL_MODE, "resize", "nav"] {
+        // The four: the rest of ctm's keys are the leader's.
+        assert_eq!(modes, [DEFAULT_MODE, INPUT_MODE, "resize", VISUAL_MODE]);
+        // The $mod layer, i3's keys, from any mode; $mod+o the leader.
+        for mode in [DEFAULT_MODE, INPUT_MODE, VISUAL_MODE, "resize"] {
             assert_eq!(
                 config
                     .mode_binding(mode, &chord("$mod+j"))
@@ -1957,9 +2006,24 @@ mod tests {
         assert!(
             matches!(config.leader.get(&Key::Char('f')), Some(Leader::Group(Some(name), keys)) if name == "find" && keys.len() == 6)
         );
+        assert!(
+            matches!(config.leader.get(&Key::Char('s')), Some(Leader::Group(Some(name), keys)) if name == "session" && keys.get(&Key::Char('s')) == Some(&Leader::Run(Command::Stats)))
+        );
         assert_eq!(
-            config.leader.get(&Key::Char('s')),
-            Some(&Leader::Run(Command::Stats))
+            config
+                .mode_binding(INPUT_MODE, &chord("$mod+o"))
+                .map(ToString::to_string)
+                .as_deref(),
+            Some("leader")
+        );
+        // COMMAND keeps i3's keys, the modes' and the leader's: no
+        // more of ctm's own but undo.
+        for gone in ["x", "o", "Tab", "n", "comma", "bracketright", "Shift+m"] {
+            assert_eq!(config.binding(DEFAULT_MODE, &chord(gone)), None, "{gone}");
+        }
+        assert!(
+            config.passes("nano", &chord("$mod+u")),
+            "nano's own Alt keys"
         );
         assert_eq!(
             config.leader.get(&Key::Space),
@@ -1978,19 +2042,14 @@ mod tests {
             config.sequence(DEFAULT_MODE, &[g, x]),
             (false, Some(&Command::Kill))
         );
-        // The built-in ]e, beside ]'s own focus pane next.
-        let built: Chord = "bracketright"
-            .parse()
+        // A key bound alone, and as the first of a sequence: g alone
+        // still runs, g x the sequence.
+        let config = Config::parse("bindsym g focus parent\nbindsym g x kill\n")
             .unwrap_or_else(|err| panic!("{err:?}"));
-        let e: Chord = "e".parse().unwrap_or_else(|err| panic!("{err:?}"));
-        let config = Config::default();
-        assert!(config.binding(DEFAULT_MODE, &built).is_some());
+        assert!(config.binding(DEFAULT_MODE, &g).is_some());
         assert_eq!(
-            config
-                .sequence(DEFAULT_MODE, &[built, e])
-                .1
-                .map(ToString::to_string),
-            Some("errors next".to_owned())
+            config.sequence(DEFAULT_MODE, &[g, x]).1,
+            Some(&Command::Kill)
         );
         // A mistyped command is still the mistake it was.
         assert!(Config::parse("bindsym x layut cards\n").is_err());
@@ -2253,6 +2312,9 @@ mod tests {
             "not a name"
         );
         assert!(Config::parse("statusbars some\n").is_err());
+        assert!(Config::default().low_lines);
+        assert!(Config::parse("lines middle\n").is_ok_and(|config| !config.low_lines));
+        assert!(Config::parse("lines top\n").is_err());
         // The defaults, as the default config shows them commented out.
         let shown = "statusline mode | percent\n";
         let Ok(shown) = Config::parse(shown) else {

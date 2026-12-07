@@ -81,12 +81,16 @@ impl Colours {
     }
 
     /// The theme the tab shows: the one `t` chose (else the one open),
-    /// with the roles changed over it, the glyphs kept.
+    /// with the roles changed over it, the glyphs and lines kept.
     fn draft(&self) -> Theme {
         let base = self
             .theme
             .and_then(Theme::named)
-            .map_or(self.before, |named| named.with_glyphs(self.before.glyphs));
+            .map_or(self.before, |named| {
+                named
+                    .with_glyphs(self.before.glyphs)
+                    .with_low_lines(self.before.low_lines)
+            });
         // A role reset is the theme `t` chose, else the config's.
         let reset = self.theme.and_then(Theme::named).unwrap_or(self.configured);
         let mut theme = base;
