@@ -7,7 +7,7 @@ use ratatui::buffer::Buffer;
 use ratatui::layout::Position;
 
 use super::list::{self, Row};
-use super::{Flow, Overlay, moved, step_of};
+use super::{Flow, NavKeys, Overlay};
 use crate::app::App;
 use crate::command::{Command, WorkspaceArg};
 use crate::keys::{Chord, Key};
@@ -36,6 +36,10 @@ fn lines<A: App>(manager: &Manager<A>) -> Vec<(u16, String)> {
 }
 
 impl<A: App> Overlay<A> for Away {
+    fn kind(&self) -> &'static str {
+        "away"
+    }
+
     fn passes_keys_on(&self) -> bool {
         true
     }
@@ -48,9 +52,14 @@ impl<A: App> Overlay<A> for Away {
                 None => Flow::Close,
             },
             Key::Esc => Flow::Close,
-            _ => match step_of(chord) {
-                Some(step) => {
-                    self.on = moved(self.on, step, lines.len());
+            // Moved as every list moves (j k, the arrows, Ctrl+n Ctrl+p,
+            // Home End, the pages).
+            _ => match NavKeys::default()
+                .read(chord, false)
+                .and_then(|nav| nav.moved(self.on, lines.len(), lines.len()))
+            {
+                Some(on) => {
+                    self.on = on;
                     Flow::Stay
                 }
                 // Nothing needs the card: any other key puts it away and

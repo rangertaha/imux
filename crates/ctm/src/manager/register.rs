@@ -136,7 +136,7 @@ impl<A: App> Manager<A> {
                 let mut made = Vec::new();
                 let placed = shape.map(&mut |pane| {
                     let copied = panes.get(&pane)?;
-                    let id = self.add_pane_from(&copied.component, Some(&copied.saved))?;
+                    let id = self.made(&copied.component, Some(&copied.saved))?;
                     self.set_pane_label(id, copied.label.clone());
                     if let Some(pane) = self.panes.get_mut(&id) {
                         pane.bar = copied.bar;
@@ -161,7 +161,7 @@ impl<A: App> Manager<A> {
             for id in made {
                 self.panes.remove(&id);
             }
-            self.message = Some("refused: no room".to_owned());
+            self.fail(Self::NO_ROOM);
             return;
         }
         let n = shape.panes().len();

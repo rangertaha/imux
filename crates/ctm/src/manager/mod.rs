@@ -87,8 +87,9 @@ pub(crate) struct Hits {
     /// Every target, in the order drawn: the last under a point is the
     /// one on top, and the one hit.
     targets: Vec<(Rect, Target)>,
-    /// Each pane's inside, as drawn: where a click in it lands.
-    insides: Vec<(PaneId, Rect)>,
+    /// Each pane's inside, as drawn: where a click in it lands, and the
+    /// part of it its program shows (past its margin).
+    insides: Vec<(PaneId, Rect, Rect)>,
 }
 
 impl Hits {
@@ -97,9 +98,12 @@ impl Hits {
         self.targets.push((area, target));
     }
 
-    /// Records that pane `pane`'s inside was drawn in `area`.
-    pub(crate) fn inside(&mut self, pane: PaneId, area: Rect) {
-        self.insides.push((pane, area));
+    /// Records that pane `pane`'s inside was drawn in `area`, its first
+    /// `margin` columns its own ([`crate::Component::margin`]).
+    pub(crate) fn inside(&mut self, pane: PaneId, area: Rect, margin: u16) {
+        let margin = margin.min(area.width);
+        let program = Rect::new(area.x + margin, area.y, area.width - margin, area.height);
+        self.insides.push((pane, area, program));
     }
 
     /// Pane `pane`'s inside, as drawn.
@@ -107,8 +111,18 @@ impl Hits {
         self.insides
             .iter()
             .rev()
-            .find(|(id, _)| *id == pane)
-            .map(|(_, area)| *area)
+            .find(|(id, _, _)| *id == pane)
+            .map(|(_, area, _)| *area)
+    }
+
+    /// The part of pane `pane`'s inside its program shows, as drawn in
+    /// this view: where a mouse reaches it.
+    pub(crate) fn program_of(&self, pane: PaneId) -> Option<Rect> {
+        self.insides
+            .iter()
+            .rev()
+            .find(|(id, _, _)| *id == pane)
+            .map(|(_, _, program)| *program)
     }
 
     /// What is on top at `at`.
@@ -456,9 +470,9 @@ pub struct Manager<A: App = NoApp> {
     /// it has not, a host's that could not be done): said, and kept for
     /// a caller to answer with ([`Manager::take_failure`]).
     failure: Option<String>,
-    /// The pane whose component took the mouse's button down: its drag
-    /// and release are its too, outside it.
-    mouse_held: Option<PaneId>,
+    /// Who took the mouse's button down, until it comes up: the drag and
+    /// release are theirs alone, wherever they fall.
+    mouse_held: Option<Gesture>,
     undo: Vec<Undo>,
     /// The colours kept in Settings › Colours (Ctrl+s): a theme, and each
     /// role's colour (none: the theme's own), read over the config each
@@ -476,15 +490,9 @@ pub struct Manager<A: App = NoApp> {
     effects: Vec<Effect<A>>,
     /// The overlay that is open, which takes every key.
     pub(crate) overlay: Option<Box<dyn Overlay<A>>>,
-    /// The last click, when and where: a second soon after on the same
-    /// cell is a double click.
-    last_click: Option<(std::time::Instant, Position)>,
-    /// The pane a left button went down in, while it is held: where its
-    /// drag picks.
-    dragging: Option<PaneId>,
-    /// A floating pane held by its top border: it, where the button went
-    /// down, and where it was then.
-    float_grab: Option<(PaneId, Position, crate::tree::Float)>,
+    /// The last click on a pane, when, which and where: a second soon
+    /// after on the same cell of the same pane is a double click.
+    last_click: Option<(std::time::Instant, PaneId, Position)>,
     /// The panes focused, in turn: `focus back` and `focus forward` walk
     /// it.
     jumps: Jumps,
@@ -557,6 +565,10 @@ pub struct Manager<A: App = NoApp> {
     visual_from: Option<String>,
     /// What `yank` or `delete` put in the register, for `put`.
     pub(crate) register: Option<register::Register>,
+    /// The workspace names the config gave before it was last put in
+    /// place: a view renames only what the config changed, a name given
+    /// at runtime (`rename workspace`) kept otherwise.
+    config_names_before: BTreeMap<u16, String>,
     /// What the command line's row says to someone new: the start hint,
     /// the tour's step, or nothing.
     pub(crate) guide: crate::tour::Guide,
@@ -646,8 +658,6 @@ impl<A: App> Manager<A> {
             effects: Vec::new(),
             overlay: None,
             last_click: None,
-            dragging: None,
-            float_grab: None,
             jumps: Jumps::default(),
             shows: Shows::default(),
             statusbars,
@@ -673,6 +683,7 @@ impl<A: App> Manager<A> {
             mode_pane: None,
             visual_from: None,
             register: None,
+            config_names_before: BTreeMap::new(),
             guide: crate::tour::Guide::Greeting,
             mode_since: std::time::Instant::now(),
             input_ended: None,
@@ -1127,13 +1138,32 @@ impl<A: App> Manager<A> {
     ///
     /// A command of it is none of them.
     pub fn resolve(&self, text: &str) -> Result<Command, crate::command::CommandError> {
+        self.read_line(text, true)
+    }
+
+    /// [`Self::resolve`] for a line kept to run later wherever the focus
+    /// is (a key bound by a program, `keys.bind`): the host's commands,
+    /// else ctm's, read now; no pane's own looked up, as no pane is the
+    /// one it will run on.
+    ///
+    /// # Errors
+    ///
+    /// A command of it is none of them.
+    pub fn resolve_anywhere(&self, text: &str) -> Result<Command, crate::command::CommandError> {
+        self.read_line(text, false)
+    }
+
+    /// The one reader of a line: [`Self::resolve`] with the focused
+    /// pane's own commands looked up first when `pane`.
+    fn read_line(&self, text: &str, pane: bool) -> Result<Command, crate::command::CommandError> {
         let typed = text.trim();
-        if let Some(command) = self.pane_command(typed) {
+        let pane_command = |part: &str| pane.then(|| self.pane_command(part)).flatten();
+        if let Some(command) = pane_command(typed) {
             return Ok(command);
         }
         let parts = crate::command::parts(typed);
         if parts.len() <= 1 {
-            return self.resolve_one(typed);
+            return self.resolve_one(typed, pane);
         }
         let mut commands = Vec::new();
         let text = self.components.text_commands();
@@ -1141,12 +1171,12 @@ impl<A: App> Manager<A> {
             // A host command that takes text takes the rest of the line
             // (`msg bob ok; q`: no `q` run).
             let first = part.split_whitespace().next().unwrap_or_default();
-            if self.pane_command(part).is_none() && text.iter().any(|name| name == first) {
+            if pane_command(part).is_none() && text.iter().any(|name| name == first) {
                 let at = part.as_ptr() as usize - typed.as_ptr() as usize;
                 commands.push(Command::Host(typed[at..].to_owned()));
                 break;
             }
-            match self.resolve_one(part)? {
+            match self.resolve_one(part, pane)? {
                 Command::Chain(inner) => commands.extend(inner),
                 command => commands.push(command),
             }
@@ -1158,9 +1188,10 @@ impl<A: App> Manager<A> {
         })
     }
 
-    /// One command of a line: the pane's own, the host's, else ctm's.
-    fn resolve_one(&self, part: &str) -> Result<Command, crate::command::CommandError> {
-        if let Some(command) = self.pane_command(part) {
+    /// One command of a line: the pane's own (when `pane`), the host's,
+    /// else ctm's.
+    fn resolve_one(&self, part: &str, pane: bool) -> Result<Command, crate::command::CommandError> {
+        if let Some(command) = pane.then(|| self.pane_command(part)).flatten() {
             return Ok(command);
         }
         if self.host_takes(part) {
@@ -1170,10 +1201,11 @@ impl<A: App> Manager<A> {
         // `scroll`), as its pane's box would run it.
         part.parse().or_else(|err| {
             let first = part.split_whitespace().next().unwrap_or_default();
-            if self
-                .component_commands()
-                .iter()
-                .any(|(usage, _)| usage.split_whitespace().next() == Some(first))
+            if pane
+                && self
+                    .component_commands()
+                    .iter()
+                    .any(|(usage, _)| usage.split_whitespace().next() == Some(first))
             {
                 Ok(Command::Pane(part.to_owned()))
             } else {
@@ -1226,11 +1258,6 @@ impl<A: App> Manager<A> {
         if let Some(id) = self.tree.focused() {
             self.follow(id, outcome);
         }
-    }
-
-    /// Hands `text`, one of the host's commands, to the host.
-    pub(crate) fn host_command(&mut self, text: &str) {
-        self.effects.push(Effect::Host(text.to_owned()));
     }
 
     /// The keys pending, as typed: a sequence of the mode's (`]`), else
@@ -1529,7 +1556,8 @@ impl<A: App> Manager<A> {
             pane.made = std::cell::OnceCell::new();
         }
         self.statusbars = config.statusbars;
-        self.config = config;
+        let before = std::mem::replace(&mut self.config, config);
+        self.config_names_before = before.workspaces;
         self.view_reconfigured();
     }
 
@@ -1547,8 +1575,21 @@ impl<A: App> Manager<A> {
     /// read let go; its mode kept while the config still has it (a
     /// reload while typing in INPUT leaves it INPUT), else COMMAND.
     fn view_reconfigured(&mut self) {
+        // Only what the config changed: a workspace whose line is new or
+        // says another name named so, one whose line went unnamed (unless
+        // it was renamed since); a name given at runtime kept.
+        let before = &self.config_names_before;
         for (n, name) in &self.config.workspaces {
-            self.tree.name_workspace(*n, name);
+            if before.get(n) != Some(name) {
+                self.tree.name_workspace(*n, name);
+            }
+        }
+        for (n, was) in before {
+            if !self.config.workspaces.contains_key(n)
+                && self.tree.workspace(*n).is_some_and(|ws| &ws.name == was)
+            {
+                self.tree.name_workspace(*n, "");
+            }
         }
         self.hints.clear();
         self.kept.clear();
@@ -1704,34 +1745,37 @@ impl<A: App> Manager<A> {
 
     /// A left click goes to what is under it, as the last draw placed it;
     /// the wheel scrolls the pane under it, without focusing it.
-    /// Hands `mouse`, at `at` on the screen, to the focused pane's
-    /// component when it is inside it (or its button went down there):
+    /// Offers `mouse`, at `at` on the screen, to the focused pane's
+    /// component when it falls on what its program shows, on top there:
     /// whether it took it. Shift keeps the mouse ctm's.
-    fn mouse_to_pane(&mut self, mouse: MouseEvent, at: Position) -> bool {
-        if !mouse.modifiers.contains(KeyModifiers::SHIFT)
-            && let Some(id) = self.tree.focused()
-            && let Some(inside) = self.hits.inside_of(id)
-            // Inside it and on top there: not under a float drawn over it.
-            && (self.mouse_held == Some(id)
-                || (inside.contains(at) && self.hits.at(at) == Some(Target::Pane(id))))
-            && let Some(pane) = self.panes.get_mut(&id)
-        {
-            let mut within = mouse;
-            within.column =
-                at.x.saturating_sub(inside.x)
-                    .min(inside.width.saturating_sub(1));
-            within.row =
-                at.y.saturating_sub(inside.y)
-                    .min(inside.height.saturating_sub(1));
-            if pane.instance.mouse(within) {
-                self.mouse_held = match mouse.kind {
-                    MouseEventKind::Down(_) | MouseEventKind::Drag(_) => Some(id),
-                    _ => None,
-                };
-                return true;
-            }
-        }
-        false
+    fn offer_to_pane(&mut self, mouse: MouseEvent, at: Position) -> Option<PaneId> {
+        let id = self.tree.focused()?;
+        let area = self.hits.program_of(id)?;
+        (!mouse.modifiers.contains(KeyModifiers::SHIFT)
+            && area.contains(at)
+            // On top there: not under a float drawn over it.
+            && self.hits.at(at) == Some(Target::Pane(id))
+            && self.send_mouse(id, mouse, at, area))
+        .then_some(id)
+    }
+
+    /// Hands `mouse`, at `at` on the screen, to pane `id`'s component, as
+    /// a cell of what its program shows (held to it): as drawn in this
+    /// view, else as it was at the press (`was`: it left the view since).
+    /// Whether it took it.
+    fn send_mouse(&mut self, id: PaneId, mouse: MouseEvent, at: Position, was: Rect) -> bool {
+        let inside = self.hits.program_of(id).unwrap_or(was);
+        let Some(pane) = self.panes.get_mut(&id) else {
+            return false;
+        };
+        let mut within = mouse;
+        within.column =
+            at.x.saturating_sub(inside.x)
+                .min(inside.width.saturating_sub(1));
+        within.row =
+            at.y.saturating_sub(inside.y)
+                .min(inside.height.saturating_sub(1));
+        pane.instance.mouse(within)
     }
 
     /// A right-click on a pane its program does not take: the pane
@@ -1744,11 +1788,31 @@ impl<A: App> Manager<A> {
         }
     }
 
+    /// A press starts a gesture ([`Gesture`]) that whoever took it keeps
+    /// until the release, the one record of a press: its drag and
+    /// release are its taker's alone, wherever they fall and whatever
+    /// opened or moved since (a program is told of its release over an
+    /// overlay, its pane gone from view; nothing of a press ctm or an
+    /// overlay took).
     fn mouse(&mut self, mouse: MouseEvent) {
         let at = Position::new(mouse.column, mouse.row);
+        let gesture = match mouse.kind {
+            MouseEventKind::Drag(_) | MouseEventKind::Up(_) => self.mouse_held,
+            _ => None,
+        };
+        if matches!(mouse.kind, MouseEventKind::Up(_)) {
+            self.mouse_held = None;
+        }
+        if let Some(Gesture::Pane(id, was)) = gesture {
+            self.send_mouse(id, mouse, at, was);
+            return;
+        }
         // An overlay takes the click: a row of a list, or outside it.
         // The wheel moves its rows as the arrows do.
         if let Some(mut overlay) = self.overlay.take() {
+            if let MouseEventKind::Down(_) = mouse.kind {
+                self.mouse_held = Some(Gesture::Ctm);
+            }
             let flow = match mouse.kind {
                 MouseEventKind::Down(MouseButton::Left) => Some(overlay.click(at, self)),
                 MouseEventKind::ScrollDown => Some(overlay.wheel(true, self)),
@@ -1761,10 +1825,29 @@ impl<A: App> Manager<A> {
             }
             return;
         }
-        if self.mouse_to_pane(mouse, at) {
+        match (mouse.kind, gesture) {
+            (MouseEventKind::Drag(MouseButton::Left), Some(Gesture::Float(pane, from, float))) => {
+                self.drag_float((pane, from, float), at);
+                return;
+            }
+            (MouseEventKind::Drag(MouseButton::Left), Some(Gesture::Pick(pane))) => {
+                self.drag(pane, at);
+                return;
+            }
+            // The rest of a press ctm took: its own.
+            (MouseEventKind::Drag(_) | MouseEventKind::Up(_), Some(_)) => return,
+            _ => {}
+        }
+        if let Some(id) = self.offer_to_pane(mouse, at) {
+            if let MouseEventKind::Down(_) = mouse.kind {
+                let was = self.hits.program_of(id).unwrap_or_default();
+                self.mouse_held = Some(Gesture::Pane(id, was));
+            }
             return;
         }
-        self.mouse_held = None;
+        if let MouseEventKind::Down(_) = mouse.kind {
+            self.mouse_held = Some(Gesture::Ctm);
+        }
         if mouse.kind == MouseEventKind::Down(MouseButton::Right) {
             self.right_click(at);
             return;
@@ -1773,26 +1856,9 @@ impl<A: App> Manager<A> {
             MouseEventKind::Down(MouseButton::Left) => None,
             MouseEventKind::ScrollDown => Some(true),
             MouseEventKind::ScrollUp => Some(false),
-            MouseEventKind::Drag(MouseButton::Left) => {
-                if let Some(grab) = self.float_grab {
-                    self.drag_float(grab, at);
-                    return;
-                }
-                if let Some(pane) = self.dragging {
-                    self.drag(pane, at);
-                }
-                return;
-            }
-            MouseEventKind::Up(MouseButton::Left) => {
-                self.dragging = None;
-                self.float_grab = None;
-                return;
-            }
             _ => return,
         };
         let target = self.hits.at(at);
-        self.dragging = None;
-        self.float_grab = None;
         if down.is_none() && self.grab_float(target, at) {
             return;
         }
@@ -1813,7 +1879,7 @@ impl<A: App> Manager<A> {
                 self.after();
                 return;
             }
-            self.dragging = Some(pane);
+            self.mouse_held = Some(Gesture::Pick(pane));
         }
         if let Some(down) = down {
             match target {
@@ -1831,6 +1897,10 @@ impl<A: App> Manager<A> {
     /// own handling.
     fn left_click(&mut self, target: Option<Target>, at: Position) {
         self.message = None;
+        // A double click is two on one pane: anything else between ends it.
+        if !matches!(target, Some(Target::Pane(_))) {
+            self.last_click = None;
+        }
         match target {
             Some(Target::Workspace(n)) => {
                 self.run(&Command::Workspace(crate::command::WorkspaceArg::Number(n)));
@@ -1907,26 +1977,7 @@ impl<A: App> Manager<A> {
     /// Runs action `action` of pane `pane`'s component, as its key would,
     /// and does what it asks.
     pub(crate) fn act_on_pane(&mut self, pane: PaneId, action: &str) {
-        let name = self.pane_name(pane);
-        let Some(found) = self.panes.get_mut(&pane) else {
-            return;
-        };
-        let before = found.mode.clone();
-        let mut ctx = PaneCtx {
-            id: pane,
-            name: &name,
-            model: &mut found.model,
-            message: &mut self.message,
-            mode: &mut found.mode,
-            failed: None,
-        };
-        let outcome = found
-            .instance
-            .act(&crate::keymap::Act::named(action), &mut ctx);
-        if found.mode != before {
-            self.reader.reset();
-        }
-        self.follow(pane, outcome);
+        self.pane_act(pane, &crate::keymap::Act::named(action));
     }
 
     /// Whether pane `pane` gives its last line to a status line: the one
@@ -2041,18 +2092,15 @@ impl<A: App> Manager<A> {
     /// `bind`, `unbind`, `define`: the focused pane's own keys and
     /// commands, while it runs.
     pub(crate) fn pane_own(&mut self, command: &Command) {
-        // Read as the config's `pane` block reads its keys and commands:
-        // a key no terminal sends refused, Alt as `$mod`; a name of ctm's
-        // refused, as it would never run.
+        // Read as the config's `pane` block reads its keys: a key no
+        // terminal sends refused, Alt as `$mod`. A name of ctm's is the
+        // pane's own here, looked up first as every way to it looks up.
         let chord = match command {
             Command::PaneBind(chord, _) | Command::PaneUnbind(chord) => {
                 match self.config.binding_chord(*chord) {
                     Ok(chord) => Some(chord),
                     Err(why) => return self.fail(why),
                 }
-            }
-            Command::PaneDefine(name, _) if crate::command::is_word(name) => {
-                return self.fail(format!("{name} is ctm's own command: it would never run"));
             }
             _ => None,
         };
@@ -2222,10 +2270,10 @@ impl<A: App> Manager<A> {
             return;
         }
         let now = std::time::Instant::now();
-        let double = self
-            .last_click
-            .is_some_and(|(when, was)| was == at && now.duration_since(when) < Self::DOUBLE);
-        self.last_click = if double { None } else { Some((now, at)) };
+        let double = self.last_click.is_some_and(|(when, on, was)| {
+            on == pane && was == at && now.duration_since(when) < Self::DOUBLE
+        });
+        self.last_click = if double { None } else { Some((now, pane, at)) };
         let within = Position::new(at.x - inside.x, at.y - inside.y);
         let name = self.pane_name(pane);
         let Some(found) = self.panes.get_mut(&pane) else {
@@ -2526,9 +2574,7 @@ impl<A: App> Manager<A> {
             Flow::Paste(pane, text) => {
                 overlay.closed(self);
                 self.tree.set_focus(pane);
-                if let Some(pane) = self.panes.get_mut(&pane) {
-                    pane.instance.paste(&text);
-                }
+                self.paste_in(pane, &text, false);
             }
         }
         self.after();
@@ -2705,6 +2751,28 @@ impl<A: App> Manager<A> {
             .is_some_and(|id| self.pane_takes_raw(id))
     }
 
+    /// Whether text put back goes into pane `id`
+    /// ([`crate::Component::takes_paste`]).
+    #[must_use]
+    pub fn pane_takes_paste(&self, id: PaneId) -> bool {
+        self.panes
+            .get(&id)
+            .is_some_and(|pane| pane.instance.takes_paste())
+    }
+
+    /// Whether pane `id`'s component has a command of its own named
+    /// `word` (a terminal's and a feed's `send` and `key`): what a call
+    /// typing into a pane asks first.
+    #[must_use]
+    pub fn pane_has_command(&self, id: PaneId, word: &str) -> bool {
+        self.panes.get(&id).is_some_and(|pane| {
+            pane.instance
+                .commands()
+                .iter()
+                .any(|(name, _)| name.split_whitespace().next() == Some(word))
+        })
+    }
+
     /// Whether pane `id` takes every key, as a terminal does
     /// ([`crate::Component::raw_keys`]).
     #[must_use]
@@ -2740,10 +2808,39 @@ impl<A: App> Manager<A> {
     /// Pastes `text` into pane `id`'s program, as if pasted there,
     /// whatever the mode: whether it has such a pane.
     pub fn paste_into(&mut self, id: PaneId, text: &str) -> bool {
+        self.paste_in(id, text, false)
+    }
+
+    /// Hands `text` to pane `id`'s component as a paste (the person's own
+    /// when `person`), with the pane's context: the one way text is
+    /// pasted into a pane, so a mode it leaves (copy mode, as typing
+    /// leaves it) and a failure are its pane's. Whether it has such a pane.
+    fn paste_in(&mut self, id: PaneId, text: &str, person: bool) -> bool {
+        let name = self.pane_name(id);
         let Some(pane) = self.panes.get_mut(&id) else {
             return false;
         };
-        pane.instance.paste(text);
+        let before = pane.mode.clone();
+        let mut ctx = PaneCtx {
+            id,
+            name: &name,
+            model: &mut pane.model,
+            message: &mut self.message,
+            mode: &mut pane.mode,
+            failed: None,
+        };
+        if person {
+            pane.instance.person_pasted(text, &mut ctx);
+        } else {
+            pane.instance.paste(text, &mut ctx);
+        }
+        let failed = ctx.failed.take();
+        if pane.mode != before {
+            self.reader.reset();
+        }
+        if let Some(why) = failed {
+            self.fail(why);
+        }
         true
     }
 
@@ -2767,8 +2864,8 @@ impl<A: App> Manager<A> {
             ));
             return;
         }
-        if let Some(pane) = self.tree.focused().and_then(|id| self.panes.get_mut(&id)) {
-            pane.instance.person_pasted(text);
+        if let Some(id) = self.tree.focused() {
+            self.paste_in(id, text, true);
         }
     }
 
@@ -2799,21 +2896,27 @@ impl<A: App> Manager<A> {
         if ended.is_empty() {
             return false;
         }
-        let was = self.tree.focused();
         for id in ended {
-            // Not in this view (a float is in it): gone from the pool.
-            if self.tree.leaf(id).is_none() && self.tree.float(id).is_none() {
-                self.panes.remove(&id);
-                continue;
-            }
-            self.tree.set_focus(id);
-            let _ = self.kill();
-        }
-        if let Some(was) = was.filter(|was| self.panes.contains_key(was)) {
-            self.tree.set_focus(was);
+            self.close_one(id);
         }
         self.after();
         true
+    }
+
+    /// Closes pane `id` as `kill` closes it (undo brings it back, the
+    /// groups it heads go with it), the focus kept where it was when
+    /// that pane stays: how a program closes a pane (`pane.close`), as a
+    /// pane's own end closes it.
+    pub fn close_pane(&mut self, id: PaneId) {
+        self.reap_these(vec![id]);
+    }
+
+    /// Pane `id` closed as `kill` closes it, nothing else moved; one
+    /// this view does not show gone from the pool.
+    fn close_one(&mut self, id: PaneId) {
+        if self.kill_of(id).is_none() {
+            self.panes.remove(&id);
+        }
     }
 
     /// Whether the focused pane, in the mode it is in, binds a sequence
@@ -2870,7 +2973,7 @@ impl<A: App> Manager<A> {
         {
             return false;
         }
-        self.float_grab = Some((pane, at, float));
+        self.mouse_held = Some(Gesture::Float(pane, at, float));
         self.tree.set_focus(pane);
         self.after();
         true
@@ -2992,7 +3095,6 @@ impl<A: App> Manager<A> {
             self.message = Some(format!("Nothing open: {open} opens a pane"));
             return true;
         };
-        let name = self.pane_name(id);
         let Some(pane) = self.panes.get_mut(&id) else {
             return true;
         };
@@ -3031,6 +3133,30 @@ impl<A: App> Manager<A> {
             }
             Step::Act(act) => act,
         };
+        self.pane_act(id, &act);
+        true
+    }
+
+    /// Runs `act` in pane `id` as its key would, the one way an action
+    /// reaches a pane (its key, the menu's rows): `gt`, `gT` and `zS` are
+    /// ctm's in every pane; any other the component's, a mode it does
+    /// not have put back, and what it asks done.
+    fn pane_act(&mut self, id: PaneId, act: &crate::keymap::Act) {
+        // `gt` / `gT`: ctm's, in every pane.
+        if matches!(act.action.as_str(), "tab-next" | "tab-previous") {
+            self.step_tab(act.action == "tab-next");
+            return;
+        }
+        // `zS`: ctm's, in every pane.
+        if act.action == "status-bar" {
+            self.toggle_bar();
+            return;
+        }
+        let name = self.pane_name(id);
+        let Some(pane) = self.panes.get_mut(&id) else {
+            return;
+        };
+        let keymaps = pane.keymaps(&self.config);
         let before = pane.mode.clone();
         let mut ctx = PaneCtx {
             id,
@@ -3040,18 +3166,8 @@ impl<A: App> Manager<A> {
             mode: &mut pane.mode,
             failed: None,
         };
-        // `gt` / `gT`: ctm's, in every pane.
-        if matches!(act.action.as_str(), "tab-next" | "tab-previous") {
-            self.step_tab(act.action == "tab-next");
-            return true;
-        }
-        // `zS`: ctm's, in every pane.
-        if act.action == "status-bar" {
-            self.toggle_bar();
-            return true;
-        }
         let span = crate::trace::span_with("ctm.act", || format!("{} ({name})", act.action));
-        let outcome = pane.instance.act(&act, &mut ctx);
+        let outcome = pane.instance.act(act, &mut ctx);
         drop(span);
         if keymaps.mode(&pane.mode).is_none() {
             // A mode the component does not have: back to what it was.
@@ -3061,7 +3177,6 @@ impl<A: App> Manager<A> {
             self.reader.reset();
         }
         self.follow(id, outcome);
-        true
     }
 
     /// Does what pane `id`'s component's outcome asks: a command run, a
@@ -3084,9 +3199,9 @@ impl<A: App> Manager<A> {
                         let _ = self.type_into(opened);
                     }
                     self.effects.push(Effect::Save);
-                } else {
-                    self.message = Some(format!("{component} could not be opened"));
                 }
+                // Not opened: its failure said already (no room, could not
+                // be made), by open_saved.
             }
             Outcome::Choose(source) => {
                 self.open_overlay(Box::new(crate::chrome::chooser::Chooser::new(source)));
@@ -3130,7 +3245,7 @@ impl<A: App> Manager<A> {
             for pane in made {
                 self.panes.remove(&pane);
             }
-            self.message = Some("that could not be opened".to_owned());
+            self.fail("that could not be opened");
             return;
         };
         let before = self.tree.clone();
@@ -3154,7 +3269,7 @@ impl<A: App> Manager<A> {
             for pane in made {
                 self.panes.remove(&pane);
             }
-            self.message = Some("refused: no room".to_owned());
+            self.fail(Self::NO_ROOM);
             return;
         }
         self.tree.set_focus(from);
@@ -3190,7 +3305,7 @@ impl<A: App> Manager<A> {
     fn make_shape(&mut self, group: &Panes, made: &mut Vec<PaneId>) -> Option<Shape> {
         match group {
             Panes::Pane { name, saved } => {
-                let pane = self.add_pane_from(name, Some(saved))?;
+                let pane = self.made(name, Some(saved))?;
                 made.push(pane);
                 Some(Shape::pane(pane))
             }
@@ -3208,6 +3323,7 @@ impl<A: App> Manager<A> {
                     layout,
                     parts,
                     locked: false,
+                    owns: crate::ops::Owns::default(),
                 })
             }
             Panes::TabbedH(parts) => {
@@ -3219,13 +3335,20 @@ impl<A: App> Manager<A> {
                     layout: crate::tree::Layout::TabbedH,
                     parts,
                     locked: false,
+                    owns: crate::ops::Owns::default(),
                 })
             }
             Panes::Locked(inner) => match self.make_shape(inner, made)? {
-                Shape::Container { layout, parts, .. } => Some(Shape::Container {
+                Shape::Container {
+                    layout,
+                    parts,
+                    owns,
+                    ..
+                } => Some(Shape::Container {
                     layout,
                     parts,
                     locked: true,
+                    owns,
                 }),
                 pane @ Shape::Pane { .. } => Some(pane),
             },
@@ -3329,10 +3452,7 @@ impl<A: App> Manager<A> {
             if !self.all_hidden(current) {
                 continue;
             }
-            let Some(at) = (1..children.len())
-                .map(|step| (shown + step) % children.len())
-                .find(|at| !self.all_hidden(children[*at]))
-            else {
+            let Some(at) = self.shown_tab(id, shown, true, true) else {
                 continue;
             };
             let focused_in = self
@@ -3351,9 +3471,28 @@ impl<A: App> Manager<A> {
         }
     }
 
-    /// `gt` / `gT`: the next or the previous tab of the nearest tabbed
-    /// (or stacked) container: one above the focused pane, or one beside
-    /// it in a container above (a detail's tabs, from its fields).
+    /// The tab of container `id` next after (`forward`) or before tab
+    /// `at` whose panes do not step aside, the line's own order: past an
+    /// end round to the other (`wrap`), or none. The one way the wheel,
+    /// `gt`/`gT` and a tab stepping aside find a tab, as the line shows
+    /// them.
+    fn shown_tab(&self, id: NodeId, at: usize, forward: bool, wrap: bool) -> Option<usize> {
+        let children = &self.tree.container(id)?.children;
+        let count = children.len();
+        (1..count)
+            .filter_map(|step| match (forward, wrap) {
+                (true, true) => Some((at + step) % count),
+                (false, true) => Some((at + count - step % count) % count),
+                (true, false) => Some(at + step).filter(|next| *next < count),
+                (false, false) => at.checked_sub(step),
+            })
+            .find(|next| {
+                children
+                    .get(*next)
+                    .is_some_and(|child| !self.all_hidden(*child))
+            })
+    }
+
     /// A turn of the wheel over the tabs' line of the container holding
     /// `node`: down the next tab, up the one before, staying at an end.
     fn wheel_tabs(&mut self, node: NodeId, down: bool) {
@@ -3364,15 +3503,12 @@ impl<A: App> Manager<A> {
             return;
         };
         let shown = con.focus.min(con.children.len().saturating_sub(1));
-        let next = if down {
-            (shown + 1).min(con.children.len().saturating_sub(1))
-        } else {
-            shown.saturating_sub(1)
-        };
-        if next == shown {
+        let Some(next) = self.shown_tab(container, shown, down, false) else {
             return;
-        }
-        let child = con.children[next];
+        };
+        let Some(child) = self.tree.container(container).map(|con| con.children[next]) else {
+            return;
+        };
         if let Some(pane) = self
             .tree
             .focused_leaf_under(child)
@@ -3383,6 +3519,9 @@ impl<A: App> Manager<A> {
         }
     }
 
+    /// `gt` / `gT`: the next or the previous tab of the nearest tabbed
+    /// (or stacked) container: one above the focused pane, or one beside
+    /// it in a container above (a detail's tabs, from its fields).
     fn step_tab(&mut self, forward: bool) {
         let Some(leaf) = self.tree.focused().and_then(|pane| self.tree.leaf(pane)) else {
             return;
@@ -3415,30 +3554,12 @@ impl<A: App> Manager<A> {
             }
             below = above;
         }
-        let Some((tabs, at, count)) = found.filter(|(_, _, count)| *count > 0) else {
+        let Some((tabs, at, _)) = found.filter(|(_, _, count)| *count > 0) else {
             self.message = Some("no tabs here".to_owned());
             return;
         };
         // The next tab that does not step aside.
-        let children = self
-            .tree
-            .container(tabs)
-            .map(|con| con.children.clone())
-            .unwrap_or_default();
-        let next = (1..=count)
-            .map(|step| {
-                if forward {
-                    (at + step) % count
-                } else {
-                    (at + count * step - step) % count
-                }
-            })
-            .find(|next| {
-                children
-                    .get(*next)
-                    .is_some_and(|child| !self.all_hidden(*child))
-            })
-            .unwrap_or(at);
+        let next = self.shown_tab(tabs, at, forward, true).unwrap_or(at);
         let target = self
             .tree
             .container(tabs)
@@ -3525,17 +3646,46 @@ impl<A: App> Manager<A> {
     /// There is no such pane, or its component has no such command: said
     /// as the pane's own command box says it.
     pub fn pane_run(&mut self, id: PaneId, line: &str) -> Result<(), String> {
-        let name = line.trim();
-        let own = self
-            .pane_owns_of(id)
-            .1
-            .into_iter()
-            .find(|(known, _)| known == name)
-            .map(|(_, command)| command);
-        match own {
+        match self.pane_line_command(id, line) {
             Some(command) => self.pane_run_command(id, &command),
             None => self.pane_run_component(id, line),
         }
+    }
+
+    /// The command `line` typed to pane `id` runs, if it is one of ctm's
+    /// rather than the component's: the pane's own command of that name
+    /// first (as the command line looks it up), else a quitting word
+    /// (`q`, `qa`). What a caller is checked against before it runs.
+    #[must_use]
+    pub fn pane_line_command(&self, id: PaneId, line: &str) -> Option<Command> {
+        self.pane_own_command(id, line).or_else(|| quit_word(line))
+    }
+
+    /// The command pane `id`'s own command `line` runs, if it is one.
+    fn pane_own_command(&self, id: PaneId, line: &str) -> Option<Command> {
+        let name = line.trim();
+        self.pane_owns_of(id)
+            .1
+            .into_iter()
+            .find(|(known, _)| known == name)
+            .map(|(_, command)| command)
+    }
+
+    /// [`Self::pane_run`] for a program (`imux pane`, `pane.run`), as
+    /// [`Self::command`] runs a line: what was said before forgotten,
+    /// and what it leaves for the host to do handed back with whether it
+    /// failed, so a pane's command that runs ctm's or the host's is done
+    /// and told now, never with the next call.
+    pub fn pane_line(&mut self, id: PaneId, line: &str) -> (Vec<Effect<A>>, Result<(), String>) {
+        self.message = None;
+        self.failure = None;
+        let ran = self.pane_run(id, line);
+        self.after();
+        let failed = self.failure.take();
+        (
+            std::mem::take(&mut self.effects),
+            ran.and_then(|()| failed.map_or(Ok(()), Err)),
+        )
     }
 
     /// Runs `command`, one of pane `id`'s own, for pane `id`, as the
@@ -3809,18 +3959,6 @@ impl<A: App> Manager<A> {
     }
 
     fn run_typed_in_pane(&mut self, id: PaneId, line: &str, own: bool) {
-        // `:q` closes the pane from any pane's box, as vim's closes its
-        // window; `:qa` ends it all.
-        // The same words as the command line's (`clo`, `qa!` too).
-        let quit = match line.trim() {
-            "q" | "quit" | "clo" | "close" => Some(Command::Kill),
-            "qa" | "qall" | "quitall" | "qa!" | "qall!" => Some(Command::Exit),
-            _ => None,
-        };
-        if let Some(command) = quit {
-            self.run(&command);
-            return;
-        }
         let kind = self.pane_kind(id);
         self.remember(&kind, line);
         // Run as a call runs it ([`Self::pane_run`]): one path, so what
@@ -3965,7 +4103,7 @@ impl<A: App> Manager<A> {
     pub fn state(&self) -> State {
         State {
             version: VERSION,
-            tree: self.tree.clone(),
+            tree: self.settled_tree(),
             panes: self
                 .panes
                 .iter()
@@ -3994,6 +4132,16 @@ impl<A: App> Manager<A> {
                 .copied()
                 .filter(|id| self.tree.leaf(*id).is_none() && self.tree.float(*id).is_none())
                 .collect(),
+            deleted: match &self.register {
+                // Kept to the panes still running (one closed since goes).
+                Some(register::Register::Deleted(shape)) => shape.map(&mut |pane| {
+                    (self.panes.contains_key(&pane)
+                        && self.tree.leaf(pane).is_none()
+                        && self.tree.float(pane).is_none())
+                    .then_some(pane)
+                }),
+                _ => None,
+            },
         }
     }
 
@@ -4010,19 +4158,11 @@ impl<A: App> Manager<A> {
         let (mut panes, said) = self.make_panes(&state)?;
         // The overlay open shows the session replaced: closed over it
         // (the map's browsing undone there), never over the one restored.
-        if let Some(mut open) = self.overlay.take() {
+        // The timer is no view of it: it stays until it is done.
+        if self.overlay.as_ref().is_some_and(|open| !open.locks())
+            && let Some(mut open) = self.overlay.take()
+        {
             open.closed(self);
-        }
-        self.tree = state.tree;
-        // A pane none could be made for is left out, the rest kept.
-        let left_out: Vec<PaneId> = self
-            .tree
-            .panes()
-            .into_iter()
-            .filter(|pane| !panes.contains_key(pane))
-            .collect();
-        for pane in left_out {
-            self.tree.forget_pane(pane);
         }
         // Each pane's own model starts the session in no state, as the
         // session's levels do: the first step is not a transition from
@@ -4031,16 +4171,38 @@ impl<A: App> Manager<A> {
             pane.model.leave();
         }
         self.panes = panes;
+        // The view's state starts anew over the session restored: nothing
+        // keyed by the replaced session's panes is kept, and new panes
+        // are numbered past every pane stored (one kept unshown too).
+        self.fresh_view(state.tree);
+        self.focus_since = None;
+        // What was deleted and not put, its panes made again: a put
+        // places them.
+        self.register = state
+            .deleted
+            .and_then(|shape| {
+                shape.map(&mut |pane| {
+                    (self.panes.contains_key(&pane) && !self.tree.panes().contains(&pane))
+                        .then_some(pane)
+                })
+            })
+            .map(register::Register::Deleted);
+        // A pane none could be made for is left out, the rest kept.
+        let left_out: Vec<PaneId> = self
+            .tree
+            .panes()
+            .into_iter()
+            .filter(|pane| !self.panes.contains_key(pane))
+            .collect();
+        for pane in left_out {
+            self.tree.forget_pane(pane);
+        }
         self.model = state.model;
         self.histories = state.histories;
         self.model.begin_session();
         // The session restored is no longer offered: `restore` would bring
         // the file back over the live one.
         self.offered = None;
-        // What was closed before belongs to the session this one replaces.
-        self.undo.clear();
-        DEFAULT_MODE.clone_into(&mut self.mode);
-        self.prefix_pending = false;
         Ok(said)
     }
 
@@ -4126,6 +4288,17 @@ impl<A: App> Manager<A> {
 /// not be as saved.
 type MadePanes<A> = (BTreeMap<PaneId, Pane<A>>, Vec<String>);
 
+/// What a quitting word typed to a pane runs: `q` closes the pane, as
+/// vim's closes its window, `qa` ends it all; the command line's words
+/// (`clo`, `qa!` too). Read the same by the pane's box and by a call.
+fn quit_word(line: &str) -> Option<Command> {
+    match line.trim() {
+        "q" | "quit" | "clo" | "close" => Some(Command::Kill),
+        "qa" | "qall" | "quitall" | "qa!" | "qall!" => Some(Command::Exit),
+        _ => None,
+    }
+}
+
 /// Where `command` is under the leader's `keys`, as the keys to press
 /// after Space.
 fn leader_path(
@@ -4154,4 +4327,21 @@ fn overlay_chord(chord: Chord, passes: bool) -> Chord {
     } else {
         chord
     }
+}
+
+/// Who took a mouse button's press, until its release: the one record
+/// of a press.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Gesture {
+    /// A pane's program, with what it showed at the press: its drag and
+    /// release are its own.
+    Pane(PaneId, Rect),
+    /// ctm's drag in a pane: picking its text.
+    Pick(PaneId),
+    /// A floating pane held by its top border: it, where the button went
+    /// down, and where it was then.
+    Float(PaneId, Position, crate::tree::Float),
+    /// ctm otherwise (a click, a pick, an overlay): no program hears the
+    /// rest.
+    Ctm,
 }

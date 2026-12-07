@@ -245,19 +245,11 @@ impl Reader {
         let Some(wanted) = &self.search else {
             return Vec::new();
         };
-        let fold = !wanted.chars().any(char::is_uppercase);
         self.document
             .lines
             .iter()
             .enumerate()
-            .filter(|(_, line)| {
-                let text = line.text();
-                if fold {
-                    text.to_lowercase().contains(wanted.as_str())
-                } else {
-                    text.contains(wanted.as_str())
-                }
-            })
+            .filter(|(_, line)| !found_in(wanted, &line.text()).is_empty())
             .map(|(at, _)| at)
             .collect()
     }
@@ -327,7 +319,7 @@ impl Widget for ReaderView<'_> {
             .iter()
             .position(|(line, _)| *line >= self.reader.top)
             .unwrap_or(0);
-        let wanted = self.reader.search.as_deref().map(str::to_lowercase);
+        let wanted = self.reader.search.as_deref();
         for (y, (_, row)) in (area.y..area.bottom()).zip(rows.iter().skip(first)) {
             let mut x = area.x;
             for (text, role) in &row.spans {
@@ -338,17 +330,16 @@ impl Widget for ReaderView<'_> {
                     break;
                 }
             }
-            if let Some(wanted) = wanted.as_deref().filter(|wanted| !wanted.is_empty()) {
+            // Marked where the search found it, by the one matcher.
+            if let Some(wanted) = wanted {
                 let text = row.text();
-                let lower = text.to_lowercase();
-                let mut from = 0;
-                while let Some(found) = lower[from..].find(wanted) {
-                    let start = from + found;
+                for (start, end) in found_in(wanted, &text) {
                     let before = text.get(..start).map_or(0, UnicodeWidthStr::width);
+                    let width = text.get(start..end).map_or(0, UnicodeWidthStr::width);
                     let mark = Rect::new(
                         area.x + u16::try_from(before).unwrap_or(0),
                         y,
-                        u16::try_from(wanted.width()).unwrap_or(0),
+                        u16::try_from(width).unwrap_or(0),
                         1,
                     )
                     .intersection(area);
@@ -356,11 +347,48 @@ impl Widget for ReaderView<'_> {
                         mark,
                         Theme::coloured(self.theme.warning).add_modifier(Modifier::REVERSED),
                     );
-                    from = start + wanted.len().max(1);
                 }
             }
         }
     }
+}
+
+/// Where `wanted` is in `text`, by smart case (case ignored when it is
+/// all lower case): each place's byte range, none overlapping. What a
+/// search finds and what it marks, read one way.
+fn found_in(wanted: &str, text: &str) -> Vec<(usize, usize)> {
+    if wanted.is_empty() {
+        return Vec::new();
+    }
+    let fold = !wanted.chars().any(char::is_uppercase);
+    let at = |from: usize| -> Option<usize> {
+        let mut rest = text[from..].chars();
+        let mut len = 0;
+        for want in wanted.chars() {
+            let have = rest.next()?;
+            let same = if fold {
+                have.to_lowercase().eq(want.to_lowercase())
+            } else {
+                have == want
+            };
+            if !same {
+                return None;
+            }
+            len += have.len_utf8();
+        }
+        Some(from + len)
+    };
+    let mut found = Vec::new();
+    let mut from = 0;
+    while from < text.len() {
+        if let Some(end) = at(from) {
+            found.push((from, end));
+            from = end;
+        } else {
+            from += text[from..].chars().next().map_or(1, char::len_utf8);
+        }
+    }
+    found
 }
 
 /// A reader as a part of a pane, with its keys.
@@ -723,6 +751,13 @@ mod markdown {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_search_marks_only_what_it_found_by_smart_case() {
+        assert_eq!(found_in("foo", "Foo foo"), [(0, 3), (4, 7)]);
+        assert_eq!(found_in("Foo", "Foo foo"), [(0, 3)], "a capital: case kept");
+        assert_eq!(found_in("é", "Éa é"), [(0, 2), (4, 6)]);
+    }
 
     #[test]
     fn lines_wrap_between_words_and_a_long_word_is_cut() {

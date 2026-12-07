@@ -83,20 +83,6 @@ fn held() -> &'static Mutex<(std::collections::VecDeque<Record>, u64)> {
     HELD_SPANS.get_or_init(Mutex::default)
 }
 
-/// The process's start, by both clocks: an `Instant` turned into time
-/// since the epoch.
-fn epoch() -> &'static (Instant, u64) {
-    static EPOCH: OnceLock<(Instant, u64)> = OnceLock::new();
-    EPOCH.get_or_init(|| {
-        let since = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map_or(0, |since| {
-                u64::try_from(since.as_micros()).unwrap_or(u64::MAX)
-            });
-        (Instant::now(), since)
-    })
-}
-
 /// Whether spans are recorded.
 #[must_use]
 pub fn on() -> bool {
@@ -129,7 +115,6 @@ fn open(node: &'static str, detail: Option<String>) -> Span {
     if !on() {
         return Span(None);
     }
-    let _ = epoch();
     let id = NEXT.fetch_add(1, Ordering::Relaxed);
     let parent = OPEN.with(|open| {
         let mut open = open.borrow_mut();
@@ -171,11 +156,15 @@ impl Drop for Span {
         if !on() {
             return;
         }
-        let (start, since) = *epoch();
-        let at_us = since.saturating_add(
-            u64::try_from(open.began.saturating_duration_since(start).as_micros())
-                .unwrap_or(u64::MAX),
-        );
+        // The wall clock read now, less how long it took: an `Instant`
+        // counted from the process's start stops while the machine
+        // sleeps, and would put every span after a sleep in the past.
+        let now_us = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |since| {
+                u64::try_from(since.as_micros()).unwrap_or(u64::MAX)
+            });
+        let at_us = now_us.saturating_sub(u64::try_from(took.as_micros()).unwrap_or(u64::MAX));
         let thread = std::thread::current();
         let record = Record {
             id: open.id,
@@ -241,6 +230,24 @@ mod tests {
         assert_eq!(draw.detail.as_deref(), Some("pane 1"));
         assert_eq!(key.path, "t.loop/t.key", "a sibling, not inside draw");
         assert!(outer.took_us >= draw.took_us);
+    }
+
+    #[test]
+    fn a_span_is_timed_by_the_wall_clock_as_it_ends() {
+        let _turn = ONE_AT_A_TIME.lock().unwrap_or_else(PoisonError::into_inner);
+        set_on(true);
+        {
+            let _span = span("t.wall");
+        }
+        let (spans, _) = drain();
+        set_on(false);
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |since| {
+                u64::try_from(since.as_micros()).unwrap_or(u64::MAX)
+            });
+        let at = spans.first().map_or(0, |span| span.at_us);
+        assert!(now >= at && now - at < 1_000_000, "{at} by {now}");
     }
 
     #[test]

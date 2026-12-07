@@ -17,6 +17,21 @@ fn modifier(chord: &Chord) -> Option<u8> {
     (n > 0).then_some(n + 1)
 }
 
+/// The key word `word` names, as imux names it (`Ctrl+c`) or tmux does
+/// (`C-c`, `BSpace`), when it is one a terminal sends; else why not. The
+/// one reader of a key word: `imux send`, `pane.keys` (MCP's
+/// `press_keys` too) and a terminal's `key` command, so a word one takes
+/// every other takes, and one checked before anything is sent.
+pub(crate) fn key_word(word: &str) -> Result<Chord, String> {
+    let name = crate::key_name(word).unwrap_or_else(|| word.to_owned());
+    name.parse::<Chord>()
+        .ok()
+        .filter(|chord| {
+            !name.contains(char::is_whitespace) && encode(chord, Modes::default()).is_some()
+        })
+        .ok_or_else(|| format!("no key {word}"))
+}
+
 /// The bytes `chord` sends to a program in a terminal in `modes`; none
 /// for a chord no terminal sends.
 pub(crate) fn encode(chord: &Chord, modes: Modes) -> Option<Vec<u8>> {

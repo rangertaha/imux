@@ -73,6 +73,10 @@ pub struct State {
     /// The panes open that no view shows.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub unshown: BTreeSet<PaneId>,
+    /// What `delete` took out and no `put` placed yet, in its shape: its
+    /// panes run on unshown, and a put after a restore places them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub deleted: Option<crate::ops::Shape>,
 }
 
 /// Why a stored session is refused.
@@ -93,6 +97,9 @@ pub enum StateError {
     Panes,
     /// It names a component the host does not have.
     Component(String),
+    /// It needs more workspaces than are free: how many, and how many
+    /// are.
+    Workspaces(usize, usize),
 }
 
 impl fmt::Display for StateError {
@@ -112,6 +119,9 @@ impl fmt::Display for StateError {
             Self::Component(name) => {
                 write!(f, "the state names a component that is not here: {name}")
             }
+            Self::Workspaces(needs, free) => {
+                write!(f, "it needs {needs} workspaces and {free} are free")
+            }
         }
     }
 }
@@ -127,10 +137,17 @@ impl State {
     pub fn from_json(text: &str) -> Result<Self, StateError> {
         // Only where reading stopped: the error's own text can quote the
         // document, which holds whatever a component saved.
-        let state: Self = serde_json::from_str(text).map_err(|stopped| StateError::Unreadable {
-            line: stopped.line(),
-            column: stopped.column(),
-        })?;
+        let mut state: Self =
+            serde_json::from_str(text).map_err(|stopped| StateError::Unreadable {
+                line: stopped.line(),
+                column: stopped.column(),
+            })?;
+        // What an older build stored is made what this one would store
+        // first: a rule added to the tree's check never strands a file.
+        state.tree.upgrade();
+        for tree in state.views.values_mut() {
+            tree.upgrade();
+        }
         state.check()?;
         Ok(state)
     }
@@ -162,6 +179,15 @@ impl State {
         // somewhere, or kept unshown.
         let accounted: BTreeSet<PaneId> = shown.union(&self.unshown).copied().collect();
         if !shown.is_subset(&stored) || stored != accounted {
+            return Err(StateError::Panes);
+        }
+        // What was deleted is stored, and shown nowhere.
+        if self.deleted.as_ref().is_some_and(|shape| {
+            shape
+                .panes()
+                .iter()
+                .any(|pane| !stored.contains(pane) || shown.contains(pane))
+        }) {
             return Err(StateError::Panes);
         }
         Ok(())

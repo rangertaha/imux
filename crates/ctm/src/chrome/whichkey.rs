@@ -232,6 +232,10 @@ impl WhichKey {
 }
 
 impl<A: App> Overlay<A> for WhichKey {
+    fn kind(&self) -> &'static str {
+        "leader"
+    }
+
     fn wheel(&mut self, _down: bool, _manager: &mut Manager<A>) -> Flow {
         Flow::Stay
     }
@@ -269,7 +273,12 @@ impl<A: App> Overlay<A> for WhichKey {
         // been pressed.
         // A leader key is a plain one: Ctrl+x and `$mod`+x are not `x`,
         // as in the menu.
-        let modified = chord.ctrl || chord.alt || chord.modifier;
+        // Shift with a key that is no character is no leader key either
+        // (Shift+Up is not Up), as the config refuses it.
+        let modified = chord.ctrl
+            || chord.alt
+            || chord.modifier
+            || (chord.shift && !matches!(chord.key, Key::Char(_)));
         if !self.on_app() && !matches!(chord.key, Key::Esc | Key::Backspace) {
             let leader = !modified && manager.config().leader.contains_key(&chord.key);
             if !leader && (modified || self.firsts.contains(&chord.key)) {
@@ -312,6 +321,8 @@ impl<A: App> Overlay<A> for WhichKey {
                     .chain(std::iter::once(chord.key))
                     .map(key_name)
                     .collect();
+                // A miss, as a key bound to nothing in a mode is.
+                manager.operator_missed(&format!("SPC {}", keys.join(" ")));
                 manager.say(format!("SPC {}: not bound", keys.join(" ")));
                 Flow::Close
             }

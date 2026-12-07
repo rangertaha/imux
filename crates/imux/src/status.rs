@@ -145,6 +145,11 @@ impl Panes {
 }
 
 impl ChooserSource for Panes {
+    /// One list, gone to or brought from: one history and one ranking.
+    fn key(&self) -> String {
+        "Panes".to_owned()
+    }
+
     fn title(&self) -> String {
         if self.bring {
             "Bring panes here as cards (Tab ticks)".to_owned()

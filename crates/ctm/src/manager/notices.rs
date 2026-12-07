@@ -283,14 +283,11 @@ impl<A: App> ChooserSource<A> for NoticeList {
     }
 
     fn rows(&mut self, text: &str) -> Vec<Choice> {
-        let words: Vec<String> = text.split_whitespace().map(str::to_lowercase).collect();
-        self.rows
-            .iter()
-            .filter(|row| {
-                let hay = format!("{} {}", row.label, row.note).to_lowercase();
-                words.iter().all(|word| hay.contains(word))
-            })
-            .cloned()
+        // Found as every list finds, by what each row shows: the one
+        // fuzzy matcher, smart case, its letters the ones coloured.
+        crate::chrome::fuzzy::filter(text.trim(), self.rows.clone(), |row| &row.label)
+            .into_iter()
+            .map(|(row, _)| row)
             .collect()
     }
 

@@ -486,12 +486,82 @@ pub(crate) fn words(line: &str) -> Vec<&str> {
     words
 }
 
+/// The text of `src` that `part` spans, as written, spaces and quotes
+/// kept: `part` words of `src` as [`words`] cut it (`exec printf 'a  b'`
+/// keeps its two spaces). The words joined by one space when they are
+/// not of `src`.
+pub(crate) fn span<'a>(src: &'a str, part: &[&str]) -> std::borrow::Cow<'a, str> {
+    let (Some(first), Some(last)) = (part.first(), part.last()) else {
+        return std::borrow::Cow::Borrowed("");
+    };
+    let base = src.as_ptr().addr();
+    let start = first.as_ptr().addr().wrapping_sub(base);
+    let end = last
+        .as_ptr()
+        .addr()
+        .wrapping_sub(base)
+        .wrapping_add(last.len());
+    match src.get(start..end) {
+        Some(text) if start <= end => std::borrow::Cow::Borrowed(text),
+        _ => std::borrow::Cow::Owned(part.join(" ")),
+    }
+}
+
+/// The text words `part` of `src` give as one argument (a name, a
+/// timer's text): as written ([`span`]), trimmed, one pair of quotes
+/// around the whole of it taken off. The one reader of a text argument,
+/// the command line's and the config's alike.
+pub(crate) fn text_of(src: &str, part: &[&str]) -> String {
+    unquoted(span(src, part).trim()).to_owned()
+}
+
 /// `text` without the one pair of quotes around the whole of it, when it
 /// has them: `"a;b"` is `a;b`, `say "hi"` is itself.
-pub(crate) fn unquoted(text: &str) -> &str {
+///
+/// The one rule of a quoted whole, the command line's, the config's and
+/// `exec`'s: a pair of quotes comes off only when no quote inside is
+/// unescaped (`"a; b"`, `"say \\"hi\\""`); `"a" "b"` and `"my "big" one"`
+/// are words quoted each, kept as written.
+#[must_use]
+pub fn unquoted(text: &str) -> &str {
+    let one_whole = |inner: &str| {
+        let mut escaped = false;
+        inner.chars().all(|c| {
+            let ok = c != '"' || escaped;
+            escaped = c == '\\' && !escaped;
+            ok
+        })
+    };
     text.strip_prefix('"')
         .and_then(|inner| inner.strip_suffix('"'))
+        .filter(|inner| one_whole(inner))
         .unwrap_or(text)
+}
+
+/// `text` written as a text argument [`text_of`] reads back as itself:
+/// bare when it reads so, else in quotes (a `;`, a space or a quote at
+/// an end, nothing at all), as [`unquoted`] takes them off. The one
+/// writer of what `text_of` reads. A text with a quote of its own that
+/// would need quotes is none `text_of` gives (its quotes are kept whole,
+/// a `;` cut by the chain before): written bare.
+pub(crate) fn text_arg(text: &str) -> std::borrow::Cow<'_, str> {
+    text_arg_unless(text, |_| false)
+}
+
+/// As [`text_arg`], quoted too where `also` says the bare text would read
+/// otherwise (the timer's: a span, `cancel`).
+fn text_arg_unless(text: &str, also: impl Fn(&str) -> bool) -> std::borrow::Cow<'_, str> {
+    let bare = !text.is_empty()
+        && !text.contains(';')
+        && text.trim() == text
+        && unquoted(text) == text
+        && !also(text);
+    let quoted = format!("\"{text}\"");
+    if bare || unquoted(&quoted) != text {
+        std::borrow::Cow::Borrowed(text)
+    } else {
+        std::borrow::Cow::Owned(quoted)
+    }
 }
 
 impl FromStr for Command {
@@ -527,8 +597,8 @@ impl FromStr for Command {
             chained(text)
         };
         if let [] | [_] = parts.as_slice() {
-            let words: Vec<&str> = parts.first().map_or_else(Vec::new, |one| words(one));
-            return parse(&words).ok_or_else(|| CommandError(text.trim().to_owned()));
+            let one = parts.first().copied().unwrap_or_default();
+            return parse(one, &words(one)).ok_or_else(|| CommandError(text.trim().to_owned()));
         }
         // A part that is a chain itself (`vs`: split, then open) is laid
         // in this one, as its text reads back.
@@ -711,15 +781,12 @@ fn chained(text: &str) -> Vec<&str> {
 /// Neovim's names for what imux does, as its command line takes them:
 /// `:q` closes a pane as vim closes a window, `:vs` opens one beside,
 /// `:tabnew` a workspace (vim's tabs).
-fn vim(words: &[&str]) -> Option<Command> {
+fn vim(src: &str, words: &[&str]) -> Option<Command> {
     Some(match words {
         // `:!make test`: run where the focused pane runs, in a pane.
-        [first, rest @ ..] if first.starts_with('!') => {
-            let line = std::iter::once(&first[1..])
-                .chain(rest.iter().copied())
-                .filter(|word| !word.is_empty())
-                .collect::<Vec<_>>()
-                .join(" ");
+        [first, ..] if first.starts_with('!') => {
+            let line = span(src, words);
+            let line = line[1..].trim();
             if line.is_empty() {
                 return None;
             }
@@ -753,14 +820,19 @@ fn vim(words: &[&str]) -> Option<Command> {
 }
 
 #[expect(clippy::too_many_lines, reason = "the grammar: an arm a command")]
-fn parse(words: &[&str]) -> Option<Command> {
-    if let Some(command) = vim(words) {
+/// Reads `words`, cut from `src` ([`words`]): a command taking the
+/// rest of the line takes it as written ([`span`]).
+fn parse(src: &str, words: &[&str]) -> Option<Command> {
+    if let Some(command) = vim(src, words) {
         return Some(command);
     }
+    let as_written = |part: &[&str]| span(src, part).into_owned();
+    // A name the rest of the line gives, as written, one pair of quotes
+    // around the whole of it taken off (`rename workspace to "my mail"`).
     let rest = |from: usize| {
         words
             .get(from..)
-            .map(|rest| rest.join(" "))
+            .map(|rest| text_of(src, rest))
             .filter(|s| !s.is_empty())
     };
     Some(match words {
@@ -875,18 +947,18 @@ fn parse(words: &[&str]) -> Option<Command> {
         ["notify", level, text @ ..] if !text.is_empty() && Level::named(level).is_some() => {
             Command::Notify {
                 level: Level::named(level).unwrap_or_default(),
-                text: text.join(" "),
+                text: as_written(text),
             }
         }
         ["notify", text @ ..] if !text.is_empty() => Command::Notify {
             level: Level::Info,
-            text: text.join(" "),
+            text: as_written(text),
         },
         ["notices"] => Command::Notices(NoticesArg::List),
         ["notices", "clear"] => Command::Notices(NoticesArg::Clear),
         ["notices", "go", n] => Command::Notices(NoticesArg::Go(n.parse().ok()?)),
         ["watch", "off"] => Command::Watch(None),
-        ["watch", pattern @ ..] if !pattern.is_empty() => Command::Watch(Some(pattern.join(" "))),
+        ["watch", pattern @ ..] if !pattern.is_empty() => Command::Watch(Some(as_written(pattern))),
         ["rank", way @ ("more" | "less"), rest @ ..] if matches!(rest, [] | ["session"]) => {
             Command::Rank {
                 more: *way == "more",
@@ -902,8 +974,8 @@ fn parse(words: &[&str]) -> Option<Command> {
         ["numbers", "on"] => Command::Numbers(Some(true)),
         ["numbers", "off"] => Command::Numbers(Some(false)),
         ["leader"] => Command::Leader,
-        ["cmdline", typed @ ..] => Command::CommandLine(typed.join(" ")),
-        ["host", said @ ..] if !said.is_empty() => Command::Host(said.join(" ")),
+        ["cmdline", typed @ ..] => Command::CommandLine(as_written(typed)),
+        ["host", said @ ..] if !said.is_empty() => Command::Host(as_written(said)),
         // i3's `exec`: the host runs it (imux, in a pane of its own).
         ["timer", "cancel" | "stop"] => Command::Timer(TimerArg::Cancel),
         ["timer", rest @ ..] => {
@@ -913,7 +985,7 @@ fn parse(words: &[&str]) -> Option<Command> {
                 }
                 _ => (None, rest),
             };
-            let line = line.join(" ");
+            let line = as_written(line);
             let line = unquoted(line.trim()).trim();
             Command::Timer(TimerArg::Start {
                 span,
@@ -921,10 +993,10 @@ fn parse(words: &[&str]) -> Option<Command> {
             })
         }
         ["exec", line @ ..] if !line.is_empty() => {
-            Command::Host(format!("exec {}", line.join(" ")))
+            Command::Host(format!("exec {}", as_written(line)))
         }
-        ["pane-cmdline", typed @ ..] => Command::PaneCommandLine(typed.join(" ")),
-        ["pane", line @ ..] if !line.is_empty() => Command::Pane(line.join(" ")),
+        ["pane-cmdline", typed @ ..] => Command::PaneCommandLine(as_written(typed)),
+        ["pane", line @ ..] if !line.is_empty() => Command::Pane(as_written(line)),
         ["exit"] => Command::Exit,
         ["nop"] => Command::Nop,
         _ => return None,
@@ -970,7 +1042,7 @@ impl fmt::Display for Command {
             Self::Workspace(WorkspaceArg::Next) => f.write_str("workspace next"),
             Self::Workspace(WorkspaceArg::Prev) => f.write_str("workspace prev"),
             Self::Workspace(WorkspaceArg::New) => f.write_str("workspace new"),
-            Self::RenameWorkspace(name) => write!(f, "rename workspace to {name}"),
+            Self::RenameWorkspace(name) => write!(f, "rename workspace to {}", text_arg(name)),
             Self::Split(layout) => {
                 write!(
                     f,
@@ -1012,7 +1084,7 @@ impl fmt::Display for Command {
             Self::Mode(name) if name.contains([';', ' ']) => write!(f, "mode \"{name}\""),
             Self::Mode(name) => write!(f, "mode {name}"),
             Self::Open(None) => f.write_str("open"),
-            Self::Open(Some(component)) => write!(f, "open {component}"),
+            Self::Open(Some(component)) => write!(f, "open {}", text_arg(component)),
             Self::Collapse => f.write_str("collapse"),
             Self::Expand => f.write_str("expand"),
             Self::Undo => f.write_str("undo"),
@@ -1031,7 +1103,7 @@ impl fmt::Display for Command {
             }
             Self::Restore => f.write_str("restore"),
             Self::Label(None) => f.write_str("label"),
-            Self::Label(Some(text)) => write!(f, "label {text}"),
+            Self::Label(Some(text)) => write!(f, "label {}", text_arg(text)),
             Self::Picker(tab) => write!(f, "picker {}", tab.word()),
             Self::Map => f.write_str("map"),
             Self::Explore => f.write_str("explore"),
@@ -1085,14 +1157,10 @@ impl fmt::Display for Command {
                 if let Some(exec) = exec {
                     // In quotes where it would not read back as the line
                     // it is: cut at a `;`, taken for a span or for cancel.
-                    let bare = !exec.contains(';')
-                        && !exec.starts_with(['+', '-'])
-                        && !matches!(exec.as_str(), "cancel" | "stop");
-                    if bare {
-                        write!(f, " {exec}")?;
-                    } else {
-                        write!(f, " \"{exec}\"")?;
-                    }
+                    let read_otherwise = |text: &str| {
+                        text.starts_with(['+', '-']) || matches!(text, "cancel" | "stop")
+                    };
+                    write!(f, " {}", text_arg_unless(exec, read_otherwise))?;
                 }
                 Ok(())
             }
@@ -1329,6 +1397,16 @@ mod tests {
     }
 
     #[test]
+    fn only_one_pair_of_quotes_around_the_whole_comes_off() {
+        assert_eq!(unquoted("\"a b\""), "a b");
+        assert_eq!(unquoted("\"a\" \"b\""), "\"a\" \"b\"");
+        assert_eq!(unquoted("\"my \"big\" one\""), "\"my \"big\" one\"");
+        assert_eq!(unquoted("\"say \\\"hi\\\"\""), "say \\\"hi\\\"");
+        let label: Command = "label \"x\" and \"y\"".parse().unwrap_or(Command::Nop);
+        assert_eq!(label, Command::Label(Some("\"x\" and \"y\"".to_owned())));
+    }
+
+    #[test]
     fn a_command_written_out_reads_back_as_itself() {
         for text in [
             "timer -5m \"make; make test\"",
@@ -1337,6 +1415,20 @@ mod tests {
             "mode \"a;b\"",
             "vs; label code",
             "sp; vs",
+            // A text argument: one pair of quotes off as read, put back
+            // as written when it would not read back bare.
+            "rename workspace to \"a;b\"",
+            "rename workspace to \" a \"",
+            "rename workspace to \"a\" \"b\"",
+            "label \"a;b\"",
+            "label \"x\" and \"y\"",
+            "open \"chat\"",
+            // Quotes inside: words quoted each, kept whole as written.
+            "rename workspace to \"my \"big\" one\"",
+            "label a\";b",
+            "rename workspace to 5\";x",
+            "timer \"\"x\"\"",
+            "timer +5m \"say \\\"hi\\\"; done\"",
         ] {
             let command: Command = text.parse().unwrap_or(Command::Nop);
             assert_ne!(command, Command::Nop, "{text}");

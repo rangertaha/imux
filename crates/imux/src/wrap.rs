@@ -72,7 +72,7 @@ pub(crate) fn run(split: bool, gate: bool, no_echo: bool, command: &[String]) ->
     let _ = no_echo;
     let here = here();
     if gate && let Some((socket, terminal)) = &here {
-        match client::terminal_stream(socket, *terminal, "gate", false) {
+        match client::terminal_stream(socket, *terminal, crate::streams::GATE, false) {
             // Waits for the first byte written to it, or its end.
             Ok(mut stream) => {
                 let _ = imux_kernel::read::each_chunk(&mut stream, 64, |_| false);

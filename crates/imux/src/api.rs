@@ -95,7 +95,7 @@ pub(crate) const METHODS: &[Method] = &[
         Operator,
         r#"{"kind"?, "command"?, "cwd"?, "env"?, "name"?, "hold"?, "split"?, "gate"?, "no_echo"?, "beside"?, "size"?}"#,
         r#"{"pane"}"#,
-        "opens a pane beside the focused one (or after `beside`, when it is tiled on the workspace showing, without going to it first): a terminal, or a `feed` pane an extension draws; `size` [rows, cols] until it is first drawn; `no_echo`: what is fed to its input not echoed (a program feeding it)",
+        "opens a pane beside the focused one (or after `beside`, when it is tiled on the workspace showing, without going to it first): a terminal (the default), a `feed` pane an extension draws, or any other kind `:open` names (`chat`, a script's pane); `size` [rows, cols] until it is first drawn; `no_echo`: what is fed to its input not echoed (a program feeding it)",
     ),
     method(
         "pane.popup",
@@ -157,8 +157,8 @@ pub(crate) const METHODS: &[Method] = &[
         "input.replay",
         Operator,
         r#"{"id", "pane"?}"#,
-        r#"{"pane", "text"}"#,
-        "pastes an input history entry into a pane's program (the focused pane's by default), as a paste: not run until Enter",
+        r#"{"pane", "text", "said"}"#,
+        "puts an input history entry back into a pane that takes a paste (the focused pane by default: a terminal, the chat's line) as `:input paste N` does: a paste, its last line end dropped so it is not run until Enter (copy mode left; the focused pane in INPUT)",
     ),
     method(
         "input.snippet",
@@ -276,8 +276,8 @@ pub(crate) const METHODS: &[Method] = &[
         "session.rename",
         Admin,
         r#"{"name"}"#,
-        r#"{"session"}"#,
-        "renames the session",
+        r#"{"session", "said"}"#,
+        "renames the session; `said` is what it says of it",
     ),
     method(
         "session.reload",
@@ -297,8 +297,8 @@ pub(crate) const METHODS: &[Method] = &[
         "kernel.services",
         Viewer,
         "{}",
-        r#"{"services": [{"id", "name", "remote", "role", "topics", "methods"}], "programs"}"#,
-        "the kernel's services and the programs kept running",
+        r#"{"services": [{"id", "name", "remote", "role", "topics", "methods", "protocol", "capabilities"}], "programs", "extensions": [{"name", "role", "description", "command", "autostart", "running", "log"}], "built_ins": [{"name", "on"}]}"#,
+        "the kernel's services, the programs kept running, the extensions and the built-ins",
     ),
 ];
 
@@ -397,7 +397,7 @@ pub(crate) const EVENTS: &[Event] = &[
     Event {
         topic: "notice.posted",
         data: r#"{"id", "level", "title", "text", "pane", "pane_title", "from", "at_ms"}"#,
-        about: "a notice was posted: by notify (from command), imux notify (cli), a service (service), a program's OSC 9 or 777 (osc), or a command of ten seconds or more ending (shell)",
+        about: "a notice was posted: by notify (from command), imux notify (cli), a service (service), a script's imux::notice (script), a program's OSC 9 or 777 (osc), or a command of ten seconds or more ending (shell)",
     },
     Event {
         topic: "perf.spans",

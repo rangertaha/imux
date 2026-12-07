@@ -38,6 +38,9 @@ pub(crate) struct Chooser<A: App> {
     /// How much each id was picked here before, read as it is drawn or
     /// takes a key: with nothing typed the most picked come first.
     boosts: std::collections::HashMap<String, f64>,
+    /// How many rows there were as it opened: the `all` of `shown / all`
+    /// when its source keeps no count.
+    all: usize,
 }
 
 impl<A: App> Chooser<A> {
@@ -46,13 +49,16 @@ impl<A: App> Chooser<A> {
 
     /// The chooser over `source`, its ticks the source's current picks.
     pub(crate) fn new(mut source: Box<dyn ChooserSource<A>>) -> Self {
-        let ticked = source
-            .rows("")
+        let every = source.rows("");
+        // Counted once, as it opens: `shown / all` for a source that
+        // keeps no count of its own.
+        let all = every.len();
+        let ticked = every
             .into_iter()
             .filter(|choice| choice.ticked)
             .map(|choice| choice.id)
             .collect();
-        let query = Query::new(&format!("choose:{}", source.title()));
+        let query = Query::new(&format!("choose:{}", source.key()));
         Self {
             source,
             query,
@@ -61,6 +67,7 @@ impl<A: App> Chooser<A> {
             listed: None,
             tab: 0,
             boosts: std::collections::HashMap::new(),
+            all,
         }
     }
 
@@ -96,9 +103,7 @@ impl<A: App> Chooser<A> {
                     "[ ] "
                 };
                 let label = format!("{tick}{}", choice.label);
-                // The letters the search matched, coloured.
-                let hits =
-                    super::fuzzy::fuzzy(&query, &label).map_or_else(Vec::new, |found| found.hits);
+                let Row { label, hits, .. } = Row::matched(label, "", &query);
                 Row {
                     label,
                     hits,
@@ -240,6 +245,10 @@ fn run<A: App>(outcome: Outcome<A>, manager: &mut Manager<A>) -> Flow {
 }
 
 impl<A: App> Overlay<A> for Chooser<A> {
+    fn kind(&self) -> &'static str {
+        "chooser"
+    }
+
     fn key(&mut self, chord: Chord, manager: &mut Manager<A>) -> Flow {
         self.read_boosts(manager);
         let rows = self.rows();
@@ -397,7 +406,7 @@ impl<A: App> Overlay<A> for Chooser<A> {
             on: self.on,
             query: &self.query,
             hint: if several { "Tab ticks" } else { "" },
-            total: self.source.total().unwrap_or(rows.len()),
+            total: self.source.total().unwrap_or(self.all.max(rows.len())),
             tabs: &tabs,
             tab: self.tab,
             preview,

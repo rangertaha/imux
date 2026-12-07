@@ -15,7 +15,7 @@ use super::list::{self, Row};
 use super::picker::{Does, Item, items};
 use super::{Flow, Input, Overlay, fuzzy, typing_nav};
 use crate::app::App;
-use crate::command::{Command, PickerTab};
+use crate::command::PickerTab;
 use crate::keys::{Chord, Key};
 use crate::layout::Screen;
 use crate::manager::Manager;
@@ -153,6 +153,14 @@ impl CmdLine {
 }
 
 impl<A: App> Overlay<A> for CmdLine {
+    fn kind(&self) -> &'static str {
+        "command line"
+    }
+
+    fn via(&self) -> ctm_core::operator::Via {
+        ctm_core::operator::Via::Line
+    }
+
     fn wheel(&mut self, _down: bool, _manager: &mut Manager<A>) -> Flow {
         Flow::Stay
     }
@@ -190,18 +198,14 @@ impl<A: App> Overlay<A> for CmdLine {
             // A row moved to; after Tab the line is the completion, and
             // `on` the place in Tab's list, not in these rows.
             let picked = self.wild.is_none() && self.on > 0 && self.on < matches.len();
-            match (!picked)
+            // A whole line read: run as read, as every way runs it
+            // (counted, the host's too), never a fuzzy row in its place
+            // (the pane's `search foo`, ctm's `split v`).
+            if let Some(command) = (!picked)
                 .then(|| manager.resolve(typed))
                 .and_then(Result::ok)
             {
-                Some(Command::Host(line)) => {
-                    manager.host_command(&line);
-                    return Flow::Close;
-                }
-                // A whole line read: run as read, never a fuzzy row in
-                // its place (the pane's `search foo`, ctm's `split v`).
-                Some(command) => return Flow::Run(command),
-                None => {}
+                return Flow::Run(command);
             }
             let row = if picked { self.on } else { 0 };
             return match matches.get(row) {

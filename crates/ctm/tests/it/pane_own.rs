@@ -141,12 +141,60 @@ fn a_pane_s_keys_and_commands_are_read_as_its_kind_s_block_reads_them() {
     assert_eq!(m.message(), Some("x let go"));
     press(&mut m, "x");
     assert_eq!(m.tree().panes().len(), 2, "x no longer opens one here");
-    // A name of ctm's would never run: refused, here and in the config.
-    let _ = m.command("define split h");
-    assert!(
-        m.message().is_some_and(|said| said.contains("ctm's own")),
-        "{:?}",
-        m.message()
+    // A name of ctm's is the pane's own here: looked up first, as every
+    // way to the pane looks it up.
+    let before = m.tree().panes().len();
+    assert!(m.command("define kill split h; open").is_ok());
+    assert!(m.command("kill").is_ok());
+    assert_eq!(
+        m.tree().panes().len(),
+        before + 1,
+        "the pane's kill, not ctm's"
     );
-    assert!(ctm::Config::parse("pane \"table\" {\n    command kill split h\n}\n").is_err());
+    assert!(ctm::Config::parse("pane \"table\" {\n    command kill split h\n}\n").is_ok());
+}
+
+#[test]
+fn a_call_s_pane_line_is_done_and_told_with_the_call() {
+    let mut m = plain_manager();
+    press(&mut m, "Return");
+    let Some(first) = m.tree().focused() else {
+        panic!("a pane has the focus");
+    };
+    assert!(m.command("define rn host renamed").is_ok());
+    // What it leaves for the host comes back with it, not with the next.
+    let (effects, ran) = m.pane_line(first, "rn");
+    assert_eq!(ran, Ok(()));
+    assert!(
+        effects
+            .iter()
+            .any(|effect| matches!(effect, ctm::Effect::Host(said) if said == "renamed")),
+        "{effects:?}"
+    );
+    // Nothing said before it is its answer.
+    assert!(m.command("define other host x").is_ok());
+    let _ = m.pane_line(first, "rn");
+    assert_ne!(m.message(), Some("defined other"));
+    // The quitting words read as the pane's box reads them.
+    let (_, quit) = m.pane_line(first, "q");
+    assert_eq!(quit, Ok(()));
+    assert!(m.tree().panes().is_empty(), "q closed it");
+}
+
+#[test]
+fn a_pane_s_own_q_comes_before_the_quitting_word_every_way() {
+    let mut m = plain_manager();
+    press(&mut m, "Return");
+    let Some(first) = m.tree().focused() else {
+        panic!("a pane has the focus");
+    };
+    assert!(m.command("define q split h; open").is_ok());
+    // From a call: the pane's q, not ctm's.
+    let (_, ran) = m.pane_line(first, "q");
+    assert_eq!(ran, Ok(()));
+    assert_eq!(m.tree().panes().len(), 2, "the pane's q opened one");
+    // What a caller is checked against is the pane's q too.
+    assert_ne!(m.pane_line_command(first, "q"), Some(ctm::Command::Kill));
+    // A word it does not own is still the quitting word.
+    assert_eq!(m.pane_line_command(first, "qa"), Some(ctm::Command::Exit));
 }

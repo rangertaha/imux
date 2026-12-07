@@ -36,6 +36,7 @@ pub mod process;
 pub mod read;
 pub mod stream;
 pub mod supervisor;
+pub mod typed;
 pub mod wire;
 
 use std::collections::{BTreeMap, HashMap, VecDeque};
@@ -116,8 +117,10 @@ impl std::str::FromStr for Role {
 
 /// The topics only the host (or an admin) publishes: what the session
 /// says of itself, every event it lists (imux's `api::EVENTS`, a test
-/// holding them in step), so none can be passed off as the session's.
-pub const HOST_TOPICS: [&str; 12] = [
+/// holding them in step), so none can be passed off as the session's;
+/// and `mesh.`, what imux-mesh (an admin) says its peers said, so no
+/// operator passes off a message as a verified peer's (`mesh.event.chat.say`).
+pub const HOST_TOPICS: [&str; 13] = [
     "session.",
     "client.",
     "pane.",
@@ -130,6 +133,7 @@ pub const HOST_TOPICS: [&str; 12] = [
     "usage.",
     "operator.",
     "perf.",
+    "mesh.",
 ];
 
 /// What a service tells the kernel.
@@ -222,6 +226,11 @@ pub enum FromKernel {
     Refused {
         /// Why, in words.
         message: String,
+        /// The topic of the publish refused, when a publish was: one
+        /// message dropped, which a sender goes on past (a channel is not
+        /// ended by it); none for what was refused as a whole.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        topic: Option<String>,
     },
     /// An event of a topic it subscribes to.
     Event {
@@ -378,6 +387,40 @@ pub fn matches(pattern: &str, topic: &str) -> bool {
 pub fn valid_pattern(pattern: &str) -> bool {
     let rest = pattern.strip_suffix(".*").unwrap_or(pattern);
     pattern == "*" || (!rest.is_empty() && !rest.contains('*'))
+}
+
+/// Whether `pattern` may be subscribed to, said one way wherever it is
+/// asked (the kernel, so `imux subscribe`; `imux channel`; the mesh's
+/// channels and its config).
+///
+/// # Errors
+///
+/// It is no pattern: why.
+pub fn pattern_allowed(pattern: &str) -> Result<(), String> {
+    if valid_pattern(pattern) {
+        Ok(())
+    } else {
+        Err(format!(
+            "{pattern:?} is no pattern: a topic, `*`, or a prefix and `.*` (`build.*`)"
+        ))
+    }
+}
+
+/// Whether `topic` may be published to: a word, dots between its parts,
+/// never empty nor a pattern (no subscriber's `build.*` matches a
+/// message sent to `build.*` as a topic).
+///
+/// # Errors
+///
+/// It is no topic: why.
+pub fn topic_allowed(topic: &str) -> Result<(), String> {
+    if topic.is_empty() || topic.contains('*') || topic.chars().any(char::is_whitespace) {
+        Err(format!(
+            "{topic:?} is no topic: a word, dots between its parts (`build.done`)"
+        ))
+    } else {
+        Ok(())
+    }
 }
 
 /// How long a call routed to a provider is waited for: then its caller
@@ -795,6 +838,9 @@ impl Kernel {
     /// why.
     fn refusal(&self, role: Role, message: &ToKernel) -> Result<(), String> {
         match message {
+            ToKernel::Publish { topic, .. } if topic_allowed(topic).is_err() => {
+                topic_allowed(topic)
+            }
             ToKernel::Publish { topic, .. }
                 if HOST_TOPICS.iter().any(|prefix| topic.starts_with(prefix)) =>
             {
@@ -803,15 +849,9 @@ impl Kernel {
             ToKernel::Publish { topic, .. } => {
                 Self::allowed(role, Role::Operator, &format!("publishing {topic}"))
             }
-            ToKernel::Subscribe { topics } => topics.iter().try_for_each(|topic| {
-                if valid_pattern(topic) {
-                    Ok(())
-                } else {
-                    Err(format!(
-                        "{topic:?} is no pattern: a topic, `*`, or a prefix and `.*` (`build.*`)"
-                    ))
-                }
-            }),
+            ToKernel::Subscribe { topics } => {
+                topics.iter().try_for_each(|topic| pattern_allowed(topic))
+            }
             ToKernel::Provide { methods, .. } => methods.iter().try_for_each(|method| {
                 let needs = if self.host_methods.contains(method) {
                     Role::Admin
@@ -841,7 +881,14 @@ impl Kernel {
                     id,
                     result: Err(why),
                 },
-                _ => FromKernel::Refused { message: why },
+                ToKernel::Publish { topic, .. } => FromKernel::Refused {
+                    message: why,
+                    topic: Some(topic),
+                },
+                _ => FromKernel::Refused {
+                    message: why,
+                    topic: None,
+                },
             };
             self.deliver(from, told);
             return;
@@ -937,7 +984,13 @@ impl Kernel {
         if !taken.is_empty() && role < Role::Admin {
             let names: Vec<&str> = taken.iter().map(|m| m.as_str()).collect();
             let message = format!("{} provided by another service", names.join(", "));
-            self.deliver(from, FromKernel::Refused { message });
+            self.deliver(
+                from,
+                FromKernel::Refused {
+                    message,
+                    topic: None,
+                },
+            );
             return;
         }
         for method in methods {
@@ -1142,6 +1195,36 @@ mod tests {
     }
 
     #[test]
+    fn a_topic_published_to_is_a_word_never_a_pattern() {
+        let kernel = Kernel::new("work");
+        for topic in ["", "build.*", "a*b", "a b"] {
+            let publish = ToKernel::Publish {
+                topic: topic.to_owned(),
+                data: Value::Null,
+            };
+            assert!(kernel.refusal(Role::Admin, &publish).is_err(), "{topic:?}");
+        }
+        let fine = ToKernel::Publish {
+            topic: "build.done".to_owned(),
+            data: Value::Null,
+        };
+        assert_eq!(kernel.refusal(Role::Operator, &fine), Ok(()));
+    }
+
+    #[test]
+    fn what_a_mesh_peer_said_is_published_by_an_admin_alone() {
+        let kernel = Kernel::new("work");
+        // imux-mesh (an admin) says what a verified peer said; an operator
+        // saying it would pass off its message as the peer's.
+        let forged = ToKernel::Publish {
+            topic: "mesh.event.chat.say".to_owned(),
+            data: Value::Null,
+        };
+        assert!(kernel.refusal(Role::Operator, &forged).is_err());
+        assert_eq!(kernel.refusal(Role::Admin, &forged), Ok(()));
+    }
+
+    #[test]
     fn events_reach_subscribers_and_calls_their_providers() {
         let mut kernel = Kernel::new("work");
         let seen = Arc::new(Mutex::new(Vec::new()));
@@ -1253,6 +1336,35 @@ mod tests {
         kernel.tick(Instant::now() + MOST_WAIT);
         assert_eq!(kernel.services()[0].name, "faulty", "made again");
         assert!(kernel.heard("boom"));
+    }
+
+    #[test]
+    fn a_publish_refused_names_its_topic_and_a_subscribe_refused_none() {
+        let mut kernel = Kernel::new("s");
+        let wire = Arc::new(Mutex::new(Vec::new()));
+        let viewer = kernel.add_remote("viewer", Box::new(Wire(Arc::clone(&wire))), Role::Viewer);
+        sent(&wire);
+        kernel.take(
+            viewer,
+            ToKernel::Publish {
+                topic: "crew.x".to_owned(),
+                data: Value::Null,
+            },
+        );
+        assert!(
+            matches!(sent(&wire).as_slice(), [FromKernel::Refused { topic: Some(topic), .. }] if topic == "crew.x"),
+            "one message dropped: a sender goes on past it"
+        );
+        kernel.take(
+            viewer,
+            ToKernel::Subscribe {
+                topics: vec!["*.x".to_owned()],
+            },
+        );
+        assert!(matches!(
+            sent(&wire).as_slice(),
+            [FromKernel::Refused { topic: None, .. }]
+        ));
     }
 
     #[test]

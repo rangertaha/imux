@@ -27,7 +27,7 @@ pub enum Dimension {
 }
 
 /// A subtree to place: panes, made already, in splits and tabs.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum Shape {
     /// A pane, and whether it is locked in its place (`lock`): its lock
     /// goes where it goes (undone, cut and put, saved).
@@ -45,7 +45,40 @@ pub enum Shape {
         parts: Vec<(f32, Shape)>,
         /// Whether it is locked: it moves and closes as one.
         locked: bool,
+        /// The rest a container owns (its label, its split before tabs,
+        /// the child it shows): carried wherever the shape goes.
+        owns: Owns,
     },
+}
+
+/// Where a floating pane sits: x, y, width, height.
+pub type FloatAt = (u16, u16, u16, u16);
+
+/// What a container owns beside its layout, parts and lock: kept by a
+/// [`Shape`] so a container undone, put or added comes back whole.
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct Owns {
+    /// Its label.
+    pub label: Option<String>,
+    /// The split it had before it became tabbed or stacking.
+    pub last_split: Option<Layout>,
+    /// The child it last focused (the one its tabs show).
+    pub focus: usize,
+    /// Made by `split` and waiting for a second node.
+    pub keep: bool,
+}
+
+impl Owns {
+    /// What container `con` owns.
+    #[must_use]
+    pub fn of(con: &crate::tree::Container) -> Self {
+        Self {
+            label: con.label.clone(),
+            last_split: con.last_split,
+            focus: con.focus,
+            keep: con.keep,
+        }
+    }
 }
 
 impl Shape {
@@ -92,14 +125,27 @@ impl Shape {
                 layout,
                 parts,
                 locked,
+                owns,
             } => {
-                let parts: Vec<(f32, Self)> = parts
-                    .iter()
-                    .filter_map(|(share, part)| Some((*share, part.map(to)?)))
-                    .collect();
-                (!parts.is_empty()).then_some(Self::Container {
+                // The child shown stays the one shown: counted among the
+                // parts kept (the next kept when it went).
+                let mut focus = 0;
+                let mut kept = Vec::new();
+                for (at, (share, part)) in parts.iter().enumerate() {
+                    if at == owns.focus {
+                        focus = kept.len();
+                    }
+                    if let Some(part) = part.map(to) {
+                        kept.push((*share, part));
+                    }
+                }
+                (!kept.is_empty()).then(|| Self::Container {
                     layout: *layout,
-                    parts,
+                    owns: Owns {
+                        focus: focus.min(kept.len() - 1),
+                        ..owns.clone()
+                    },
+                    parts: kept,
                     locked: *locked,
                 })
             }
@@ -155,11 +201,17 @@ impl Tree {
     /// Puts a new pane in the tiling of the workspace showing and gives
     /// it the focus: inside the focused container when one is focused,
     /// else right after the focused tiled pane, else in the empty root.
+    /// Never into a locked group: beside it (every caller, a float tiled
+    /// again too, gets this one rule).
     pub fn insert_pane(&mut self, pane: PaneId) {
         let n = self.current;
         let leaf = self.new_leaf(pane);
-        let beside = self.focused_tiled(n).and_then(|focused| self.leaf(focused));
-        if let Some(into) = self.scoped_container() {
+        let scoped = self.scoped_container();
+        let beside = scoped
+            .or_else(|| self.focused_tiled(n).and_then(|focused| self.leaf(focused)))
+            .map(|node| self.outside_lock(node));
+        let into = scoped.filter(|scoped| self.lock_of(*scoped).is_none());
+        if let Some(into) = into {
             self.attach(into, usize::MAX, leaf);
         } else if let Some((parent, index)) = beside.and_then(|beside| self.place(beside)) {
             self.attach(parent, index + 1, leaf);
@@ -241,6 +293,7 @@ impl Tree {
                     .filter_map(|child| Some((self.node(*child)?.weight, self.shape_of(*child)?)))
                     .collect(),
                 locked: con.locked,
+                owns: Owns::of(con),
             }),
         }
     }
@@ -255,7 +308,8 @@ impl Tree {
         let top = self.build(shape);
         let beside = self
             .scope_node()
-            .or_else(|| self.focused_tiled(n).and_then(|pane| self.leaf(pane)));
+            .or_else(|| self.focused_tiled(n).and_then(|pane| self.leaf(pane)))
+            .map(|node| self.outside_lock(node));
         if let Some((parent, index)) = beside.and_then(|node| self.place(node)) {
             self.attach(parent, if before { index } else { index + 1 }, top);
         } else {
@@ -271,6 +325,48 @@ impl Tree {
         top
     }
 
+    /// A saved workspace made again as workspace `n`, which shows: its
+    /// tiling `shape` as its root (a container's layout, lock and all it
+    /// owns), its floating panes at their places, its name, its pane
+    /// shown fullscreen. The first pane has the focus; tidied, so what
+    /// it leaves is as minimal as any tree.
+    pub fn graft_workspace(
+        &mut self,
+        n: u16,
+        shape: Option<&Shape>,
+        floats: &[(PaneId, FloatAt)],
+        name: &str,
+        fullscreen: Option<PaneId>,
+    ) {
+        self.goto_workspace(n);
+        let root = self.ensure_workspace(n);
+        match shape {
+            Some(container @ Shape::Container { .. }) => self.fill(root, container),
+            Some(pane) => {
+                let top = self.build(pane);
+                self.attach(root, usize::MAX, top);
+            }
+            None => {}
+        }
+        if let Some(first) = shape.and_then(Shape::first) {
+            self.set_focus(first);
+        }
+        for (pane, at) in floats {
+            self.add_float(*pane, *at);
+        }
+        if !name.is_empty() {
+            self.name_workspace(n, name);
+        }
+        // Shown fullscreen, it has the focus (as `fullscreen` gives it).
+        if let Some(pane) = fullscreen.filter(|pane| self.workspace_of(*pane) == Some(n)) {
+            self.set_focus(pane);
+            if let Some(ws) = self.ws_mut(n) {
+                ws.fullscreen = Some(pane);
+            }
+        }
+        self.tidy();
+    }
+
     /// `shape`'s nodes, built and not yet placed: its top node.
     fn build(&mut self, shape: &Shape) -> NodeId {
         match shape {
@@ -279,23 +375,40 @@ impl Tree {
                 self.set_pane_locked(*pane, *locked);
                 leaf
             }
-            Shape::Container {
-                layout,
-                parts,
-                locked,
-            } => {
-                let con = self.new_container(*layout, None);
-                if *locked {
-                    self.set_locked(con, true);
-                }
-                for (share, part) in parts {
-                    let child = self.build(part);
-                    self.attach(con, usize::MAX, child);
-                    self.set_weight(child, *share);
-                }
+            Shape::Container { .. } => {
+                let con = self.new_container(Layout::SplitH, None);
+                self.fill(con, shape);
                 con
             }
         }
+    }
+
+    /// Container `con`, empty, made what container shape `shape` is: its
+    /// layout, lock and all it owns, its parts built into it. The one way
+    /// a container shape is made (built new, or a workspace's root).
+    fn fill(&mut self, con: NodeId, shape: &Shape) {
+        let Shape::Container {
+            layout,
+            parts,
+            locked,
+            owns,
+        } = shape
+        else {
+            return;
+        };
+        for (share, part) in parts {
+            let child = self.build(part);
+            self.attach(con, usize::MAX, child);
+            self.set_weight(child, *share);
+        }
+        if let Some(made) = self.con_mut(con) {
+            made.layout = *layout;
+            made.label.clone_from(&owns.label);
+            made.last_split = owns.last_split;
+            made.keep = owns.keep;
+            made.focus = owns.focus.min(made.children.len().saturating_sub(1));
+        }
+        self.set_locked(con, *locked);
     }
 
     /// Puts node `node`, built and not yet placed, beside the focused
@@ -308,7 +421,10 @@ impl Tree {
             Axis::Vertical => Layout::SplitV,
         };
         let after = matches!(toward, Direction::Right | Direction::Down);
-        let beside = self.focused_tiled(n).and_then(|focused| self.leaf(focused));
+        let beside = self
+            .focused_tiled(n)
+            .and_then(|focused| self.leaf(focused))
+            .map(|leaf| self.outside_lock(leaf));
         let placed = beside.and_then(|beside| {
             let (parent, index) = self.place(beside)?;
             if self
@@ -333,6 +449,7 @@ impl Tree {
     /// made around it. The first pane has the focus; gives the top node.
     pub fn insert_shape_below(&mut self, shape: &Shape, above: NodeId) -> NodeId {
         let top = self.build(shape);
+        let above = self.outside_lock(above);
         let placed = self.place(above).and_then(|(parent, index)| {
             if self
                 .container(parent)
@@ -357,6 +474,7 @@ impl Tree {
     /// gives it the focus: a host opening something next to a container
     /// of its own. False when `beside` is not a tiled node with a parent.
     pub fn insert_pane_beside(&mut self, beside: NodeId, pane: PaneId) -> bool {
+        let beside = self.outside_lock(beside);
         let Some((parent, index)) = self.place(beside) else {
             return false;
         };
@@ -374,11 +492,21 @@ impl Tree {
         if let Some(node) = self.scoped_container() {
             return Some(self.kill_container(node));
         }
+        self.close_pane(pane)
+    }
+
+    /// Closes pane `pane`, tiled or floating, wherever it is: the focus,
+    /// the fullscreen pane, the scope and the workspace gone back to stay
+    /// as they are unless they were on it. The note names it.
+    pub fn close_pane(&mut self, pane: PaneId) -> Option<Note> {
         if let Some((n, _)) = self.float(pane) {
             let ws = self.ws_mut(n)?;
             ws.floating.retain(|float| float.pane != pane);
-            ws.float_focus = None;
-        } else if let Some(leaf) = self.leaf(pane) {
+            if ws.float_focus == Some(pane) {
+                ws.float_focus = None;
+            }
+        } else {
+            let leaf = self.leaf(pane)?;
             self.detach(leaf);
             self.free(leaf);
         }
@@ -695,7 +823,8 @@ impl Tree {
         let Some(con) = self.container(parent) else {
             return Vec::new();
         };
-        let pair = (con.children.len() == 2 && self.parent(parent).is_some()).then_some(con.layout);
+        // A root too: its other child takes its place when it goes.
+        let pair = (con.children.len() == 2).then_some(con.layout);
         let near = [
             index.checked_sub(1).map(|prev| (prev, false)),
             Some((index + 1, true)),
@@ -730,8 +859,25 @@ impl Tree {
             // Not as deep now: beside what it is in.
             match self.parent(sibling) {
                 Some(parent) if self.parent(parent).is_some() => sibling = parent,
+                // The sibling took the root's place (the pair of a root
+                // dissolved): beside the whole root, split as it was.
+                Some(root) if beside.pair.is_some() => {
+                    sibling = root;
+                    break;
+                }
                 _ => break,
             }
+        }
+        if self.place(sibling).is_none()
+            && let Some(layout) = beside.pair
+        {
+            let root = self.wrap(sibling, layout)?;
+            let at = if beside.before {
+                0
+            } else {
+                self.container(root)?.children.len()
+            };
+            return Some((root, at));
         }
         if !locked && let Some(lock) = self.parent(sibling).and_then(|parent| self.lock_of(parent))
         {
@@ -765,22 +911,12 @@ impl Tree {
         // A workspace's whole tiling, on one empty now: its root again.
         let root = self.ensure_workspace(spot.workspace);
         if spot.beside.is_empty()
-            && let Shape::Container {
-                layout,
-                parts,
-                locked,
-            } = &spot.shape
+            && matches!(spot.shape, Shape::Container { .. })
             && self
                 .container(root)
                 .is_some_and(|con| con.children.is_empty())
         {
-            self.set_container_layout(root, *layout);
-            self.set_locked(root, *locked);
-            for (share, part) in parts {
-                let child = self.build(part);
-                self.attach(root, usize::MAX, child);
-                self.set_weight(child, *share);
-            }
+            self.fill(root, &spot.shape);
             if let Some(first) = spot.shape.first() {
                 self.set_focus(first);
             }
@@ -800,5 +936,34 @@ impl Tree {
         if let Some(first) = spot.shape.first() {
             self.set_focus(first);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_shape_mapped_keeps_the_child_it_shows_when_one_before_goes() {
+        let mut tree = Tree::new();
+        let [a, b, c] = [tree.new_pane(), tree.new_pane(), tree.new_pane()];
+        let shape = Shape::Container {
+            layout: Layout::TabbedH,
+            parts: vec![
+                (1.0, Shape::pane(a)),
+                (1.0, Shape::pane(b)),
+                (1.0, Shape::pane(c)),
+            ],
+            locked: false,
+            owns: Owns {
+                focus: 1,
+                ..Owns::default()
+            },
+        };
+        let mapped = shape.map(&mut |pane| (pane != a).then_some(pane));
+        let Some(Shape::Container { parts, owns, .. }) = mapped else {
+            panic!("a container still");
+        };
+        assert_eq!(parts[owns.focus].1.first(), Some(b), "b still shown");
     }
 }

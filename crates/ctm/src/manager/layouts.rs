@@ -6,47 +6,57 @@
 
 use super::Manager;
 use crate::app::App;
-use crate::ops::Shape;
 use crate::state::{State, StateError};
-use crate::tree::{Kind, NodeId, PaneId};
+use crate::tree::PaneId;
 
 impl<A: App> Manager<A> {
-    /// Adds `state`'s workspaces after the open ones and shows the first:
-    /// the workspaces made. Refused when it does not read as a session.
+    /// Adds `state`'s workspaces to the free ones and shows the first:
+    /// the workspaces made. Refused when it does not read as a session,
+    /// or needs more workspaces than are free.
     pub fn add_layout(&mut self, state: &State) -> Result<Vec<u16>, StateError> {
         state.check()?;
-        let mut next = self.tree.workspaces().map(|(n, _)| n).max().unwrap_or(0) + 1;
-        let mut made = Vec::new();
-        let saved: Vec<_> = state
+        // Each to a free number of the ten, or none made.
+        let taken: Vec<u16> = self.tree.workspaces().map(|(n, _)| n).collect();
+        let mut free = (1..=crate::tree::Tree::WORKSPACES).filter(|n| !taken.contains(n));
+        let needs = state
             .tree
             .workspaces()
-            .map(|(_, ws)| (ws.root, ws.name.clone(), ws.floating.clone()))
-            .collect();
-        for (root, name, floating) in saved {
-            let shape = self.shape_of(state, root);
-            let floats: Vec<_> = floating
+            .filter(|(n, ws)| !state.tree.tiled(*n).is_empty() || !ws.floating.is_empty())
+            .count();
+        if needs > free.clone().count() {
+            return Err(StateError::Workspaces(needs, free.count()));
+        }
+        let mut made = Vec::new();
+        for (_, ws) in state.tree.workspaces() {
+            // Each pane made again, and which saved pane it was.
+            let mut ids = std::collections::BTreeMap::new();
+            let mut make_again = |pane: PaneId| {
+                let made = self.pane_of(state, pane)?;
+                ids.insert(pane, made);
+                Some(made)
+            };
+            let shape = state
+                .tree
+                .shape_of(ws.root)
+                .and_then(|shape| shape.map(&mut make_again));
+            let floats: Vec<_> = ws
+                .floating
                 .iter()
                 .filter_map(|float| {
-                    let pane = self.pane_of(state, float.pane)?;
-                    Some((pane, (float.x, float.y, float.w, float.h)))
+                    Some((
+                        make_again(float.pane)?,
+                        (float.x, float.y, float.w, float.h),
+                    ))
                 })
                 .collect();
             if shape.is_none() && floats.is_empty() {
                 continue;
             }
-            self.tree.goto_workspace(next);
-            if let Some(shape) = &shape {
-                self.tree
-                    .insert_shape_toward(shape, crate::tree::Direction::Right);
-            }
-            for (pane, at) in floats {
-                self.tree.add_float(pane, at);
-            }
-            if !name.is_empty() {
-                self.tree.name_workspace(next, &name);
-            }
+            let Some(next) = free.next() else { break };
+            let fullscreen = ws.fullscreen.and_then(|pane| ids.get(&pane).copied());
+            self.tree
+                .graft_workspace(next, shape.as_ref(), &floats, &ws.name, fullscreen);
             made.push(next);
-            next += 1;
         }
         // Shows the first (going to the one showing would go back).
         if let Some(first) = made.first()
@@ -56,33 +66,6 @@ impl<A: App> Manager<A> {
         }
         self.effects.push(super::Effect::Save);
         Ok(made)
-    }
-
-    /// Node `node` of `state`'s tree as a shape of panes made again; none
-    /// when nothing under it can be made.
-    fn shape_of(&mut self, state: &State, node: NodeId) -> Option<Shape> {
-        match &state.tree.node(node)?.kind {
-            Kind::Pane(pane) => self.pane_of(state, *pane).map(|made| Shape::Pane {
-                pane: made,
-                locked: state.tree.pane_locked(*pane),
-            }),
-            Kind::Container(con) => {
-                let parts: Vec<(f32, Shape)> = con
-                    .children
-                    .clone()
-                    .into_iter()
-                    .filter_map(|child| {
-                        let weight = state.tree.node(child).map_or(1.0, |found| found.weight);
-                        Some((weight, self.shape_of(state, child)?))
-                    })
-                    .collect();
-                (!parts.is_empty()).then_some(Shape::Container {
-                    layout: con.layout,
-                    parts,
-                    locked: con.locked,
-                })
-            }
-        }
     }
 
     /// Pane `pane` of `state` made again: its component from what it

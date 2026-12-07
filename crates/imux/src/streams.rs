@@ -20,6 +20,9 @@ use std::sync::{Arc, Mutex, OnceLock, PoisonError, mpsc};
 pub(crate) const OUTPUT: &str = "output";
 pub(crate) const INPUT: &str = "input";
 pub(crate) const EVENTS: &str = "events";
+/// The channel a gated pane's program waits on (`imux task-wrap`): it
+/// starts at the first byte written there, or the channel's end.
+pub(crate) const GATE: &str = "gate";
 
 /// Whether stream `name` is written by the pane alone: its reader sends
 /// nothing and never closes its side while it reads, so its connection
@@ -33,6 +36,11 @@ const BACKLOG: usize = 4096;
 
 /// Where a program's input goes.
 pub(crate) type Writer = Arc<Mutex<Box<dyn Write + Send>>>;
+
+/// How long a stream connection waits for room for one write of input
+/// before the program is taken for one not reading it: the connection
+/// closed, the rest not written.
+const STALLED: std::time::Duration = std::time::Duration::from_secs(30);
 
 /// The most input queued for a program that is not reading it.
 const QUEUED_MOST: usize = 4 * 1024 * 1024;
@@ -422,7 +430,16 @@ impl Hub {
     /// Sends `bytes` to every reader of terminal `term`'s stream `name`
     /// but connection `from`. A reader too far behind misses them; one
     /// gone is dropped.
+    ///
+    /// A gate opens once, for good: written, it ends with what was written
+    /// as its last words, so a reader joining after (the wrapper, slow to
+    /// start) is let through at once, never kept waiting by a write that
+    /// came before it ([`GATE`]).
     pub(crate) fn publish(&self, term: u64, name: &str, bytes: &[u8], from: Option<u64>) {
+        if name == GATE && !bytes.is_empty() {
+            self.end(term, GATE, Some(bytes));
+            return;
+        }
         if !self.any.load(Ordering::Relaxed) || bytes.is_empty() {
             return;
         }
@@ -460,22 +477,44 @@ impl Hub {
         self.publish(term, EVENTS, line.as_bytes(), None);
     }
 
-    /// Writes `bytes` to terminal `term`'s program: whether it is there.
-    pub(crate) fn input(&self, term: u64, bytes: &[u8]) -> bool {
-        let writer = self
-            .inputs
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .get(&term)
-            .cloned();
-        let Some(writer) = writer else {
-            return false;
-        };
-        let mut writer = writer.lock().unwrap_or_else(PoisonError::into_inner);
-        writer
-            .write_all(bytes)
-            .and_then(|()| writer.flush())
-            .is_ok()
+    /// Writes `bytes` to terminal `term`'s program, as typed (false when
+    /// it is gone or its input closed), waiting while its queue is full
+    /// rather than refused: a stream connection's (`imux stream -p N
+    /// input`, a dag pipe), on a thread of its own, so a writer quicker
+    /// than the program is held back, the socket pushing back on it,
+    /// never cut off with the rest lost. The session's loop never waits.
+    /// A program that takes nothing for [`STALLED`] is not reading: the
+    /// write is refused, and its connection let go (its client gone or
+    /// not, never a thread kept for ever).
+    pub(crate) fn input_waiting(&self, term: u64, bytes: &[u8]) -> bool {
+        let since = std::time::Instant::now();
+        loop {
+            let writer = self
+                .inputs
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .get(&term)
+                .cloned();
+            let Some(writer) = writer else {
+                return false;
+            };
+            let written = {
+                let mut writer = writer.lock().unwrap_or_else(PoisonError::into_inner);
+                writer.write_all(bytes).and_then(|()| writer.flush())
+            };
+            match written {
+                Ok(()) => return true,
+                // Full: the lock let go while it waits, so typing and the
+                // session's own writes go on meanwhile.
+                Err(err)
+                    if err.kind() == std::io::ErrorKind::WouldBlock
+                        && since.elapsed() < STALLED =>
+                {
+                    std::thread::sleep(std::time::Duration::from_millis(10));
+                }
+                Err(_) => return false,
+            }
+        }
     }
 
     /// Terminal `term`'s streams with readers, and how many each has.
@@ -495,6 +534,54 @@ impl Hub {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_stream_connection_waits_for_a_slow_program_and_loses_nothing() {
+        /// A program reading its input slowly.
+        struct Slow(Arc<std::sync::atomic::AtomicUsize>);
+        impl Write for Slow {
+            fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+                std::thread::sleep(std::time::Duration::from_millis(2));
+                self.0
+                    .fetch_add(bytes.len(), std::sync::atomic::Ordering::Relaxed);
+                Ok(bytes.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        let got = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let hub = Hub::default();
+        let queued = Queued::new(Box::new(Slow(Arc::clone(&got))), "slow".to_owned());
+        hub.add_terminal(7, Arc::new(Mutex::new(Box::new(queued))));
+        // More than the queue holds, sent faster than it is read.
+        let chunk = vec![b'x'; 16 * 1024];
+        let total = 6 * 1024 * 1024 / chunk.len();
+        for n in 0..total {
+            assert!(hub.input_waiting(7, &chunk), "chunk {n} of {total} refused");
+        }
+        let since = std::time::Instant::now();
+        while got.load(std::sync::atomic::Ordering::Relaxed) < total * chunk.len() {
+            assert!(
+                since.elapsed() < std::time::Duration::from_secs(30),
+                "all read"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+    }
+
+    #[test]
+    fn a_gate_opened_before_its_reader_joins_lets_it_through() {
+        let hub = Hub::default();
+        hub.add_terminal(9, Arc::new(Mutex::new(Box::new(Vec::new()))));
+        // A reader of another stream, as imux-mesh run waits for.
+        let (_out, _out_feed) = hub.subscribe(9, OUTPUT);
+        hub.publish(9, GATE, b"go", None);
+        // The wrapper, slow to start, joins after.
+        let (_wrapper, mut gate) = hub.subscribe(9, GATE);
+        assert_eq!(gate.recv().as_deref(), Some(&b"go"[..]), "let through");
+        assert!(gate.recv().is_none(), "open for good");
+    }
 
     #[test]
     fn input_to_a_program_not_reading_is_queued_then_refused_never_waited_for() {
@@ -558,11 +645,11 @@ mod tests {
         let hub = Hub::default();
         let sink: Writer = Arc::new(Mutex::new(Box::new(Vec::new())));
         hub.add_terminal(3, sink);
-        assert!(hub.input(3, b"ls\r"));
+        assert!(hub.input_waiting(3, b"ls\r"));
         let (_r_rx, mut rx) = hub.subscribe(3, OUTPUT);
         hub.remove_terminal(3);
         assert!(rx.recv().is_none(), "the reader is let go");
-        assert!(!hub.input(3, b"ls\r"));
+        assert!(!hub.input_waiting(3, b"ls\r"));
         assert!(!hub.has(3));
         // A reader that found it before it went, joining after: ended
         // at once, not left waiting for ever.

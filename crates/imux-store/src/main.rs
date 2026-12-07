@@ -137,9 +137,9 @@ fn default_db() -> Option<PathBuf> {
 
 /// The SurrealQL that finds the newest chunks holding each of `words`,
 /// and its parameters: each word bound, never written into the query.
-fn search_query(words: &[&str], limit: usize) -> (String, Value) {
+fn search_query(words: &[&str], session: &str, limit: usize) -> (String, Value) {
     let mut bound = serde_json::Map::new();
-    let wheres: Vec<String> = words
+    let mut wheres: Vec<String> = words
         .iter()
         .enumerate()
         .map(|(n, word)| {
@@ -147,6 +147,9 @@ fn search_query(words: &[&str], limit: usize) -> (String, Value) {
             format!("string::contains(string::lowercase(text), $w{n})")
         })
         .collect();
+    // `$session` is SurrealDB's own: bound as `$sess`.
+    bound.insert("sess".to_owned(), Value::from(session));
+    wheres.push("session = $sess".to_owned());
     bound.insert("limit".to_owned(), Value::from(limit));
     (
         format!(
@@ -188,6 +191,9 @@ struct Retention {
     table: &'static str,
     /// How long its rows are kept, as SurrealQL takes it (`30d`).
     kept: String,
+    /// The field its rows are timed by: `at`, a datetime; or `at_us`,
+    /// microseconds since 1970 (spans, as ctm times them).
+    clock: &'static str,
     /// Rows written since the old ones were last taken away.
     since: u32,
     /// When the old were last taken away.
@@ -204,6 +210,7 @@ impl Retention {
         Self {
             table,
             kept,
+            clock: "at",
             // The first write of a run takes the old away: a store that
             // runs for fewer than PRUNE_EVERY writes still keeps no more
             // than it says.
@@ -219,15 +226,23 @@ impl Retention {
         }
     }
 
+    /// A table timed in microseconds since 1970 (`at_us`).
+    fn in_micros(mut self) -> Self {
+        self.clock = "at_us";
+        self
+    }
+
     /// The rows older than kept taken away.
     fn prune(&mut self, db: &database::Database) {
         self.since = 0;
         self.pruned = Some(std::time::Instant::now());
+        let cut = if self.clock == "at" {
+            "time::now() - <duration>$kept"
+        } else {
+            "time::unix(time::now() - <duration>$kept) * 1000000"
+        };
         db.write(
-            &format!(
-                "DELETE {} WHERE at < time::now() - <duration>$kept",
-                self.table
-            ),
+            &format!("DELETE {} WHERE {} < {cut}", self.table, self.clock),
             json!({ "kept": self.kept }),
         );
     }
@@ -246,6 +261,11 @@ impl Retention {
     /// old taken away when it is time.
     fn run(&mut self, db: &database::Database, query: &str, params: Value) {
         db.write(query, params);
+        self.wrote(db);
+    }
+
+    /// A write of its rows counted, the old taken away when it is time.
+    fn wrote(&mut self, db: &database::Database) {
         self.since += 1;
         if self.since >= PRUNE_EVERY {
             self.prune(db);
@@ -276,8 +296,9 @@ struct Store {
     typed: Retention,
     /// The chat's messages, kept `--chat-days`.
     chat: Retention,
-    /// The instrumentation's spans, kept `--perf-hours`.
-    perf: perf::Perf,
+    /// `perf.spans`' spans, kept `--perf-hours`: taken away by the clock
+    /// as every table is, instrumentation on or off.
+    spans: Retention,
 }
 
 impl Store {
@@ -286,7 +307,8 @@ impl Store {
     fn keep(&mut self, topic: &str, data: &Value) {
         if topic == "perf.spans" {
             // Spans and the graph they grow: not an event each.
-            self.perf.keep(&self.db, data);
+            perf::Perf::keep(&self.db, data);
+            self.spans.wrote(&self.db);
             return;
         }
         if topic == "note.saved" || topic == "note.deleted" {
@@ -319,14 +341,19 @@ impl Store {
         }
         if topic == "metrics.sample" {
             // A series of its own, kept for a while: not an event.
+            // Said with its session, as every row a session's is.
+            let mut data = data.clone();
+            if let Some(sample) = data.as_object_mut() {
+                sample.insert("session".to_owned(), Value::from(self.session.name.clone()));
+            }
             self.metrics
                 .write(&self.db, "$data", json!({ "data": data }));
             return;
         }
         self.events.write(
             &self.db,
-            "{ topic: $topic, data: $data, at: time::now() }",
-            json!({ "topic": topic, "data": data }),
+            "{ session: $sess, topic: $topic, data: $data, at: time::now() }",
+            json!({ "sess": self.session.name, "topic": topic, "data": data }),
         );
         match topic {
             "dag.run" if data["tasks"].is_array() => self.run_graph(data),
@@ -506,7 +533,7 @@ impl Store {
             // No row over a chunk, so that the cap, in chunks, holds the
             // archive to its megabytes.
             let rows = pieces(&text);
-            let wrote = match self.db.add_rows(pane, &title, &rows) {
+            let wrote = match self.db.add_rows(&self.session.name, pane, &title, &rows) {
                 Ok(()) => {
                     archived += rows.len();
                     text.len()
@@ -534,6 +561,37 @@ impl Store {
         self.archived = Some(archived);
     }
 
+    /// `store.search`: the newest chunks of session `session`'s archive
+    /// holding every word, anywhere, in any order, with their lines that
+    /// hold the most.
+    fn search(&mut self, params: &Value, session: &str, limit: usize) -> Result<Value, String> {
+        self.archive(Flush::Lines);
+        let text = imux_kernel::params::text(params, "text")?
+            .unwrap_or_default()
+            .to_lowercase();
+        let words: Vec<&str> = text.split_whitespace().collect();
+        if words.is_empty() {
+            return Err("store.search: what text?".to_owned());
+        }
+        let (query, bound) = search_query(&words, session, limit);
+        let found = self
+            .db
+            .query(&query, bound)?
+            .into_iter()
+            .next()
+            .unwrap_or(Value::Null);
+        let hits: Vec<Value> = found
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|chunk| {
+                let lines = matching_lines(chunk["text"].as_str().unwrap_or_default(), &text, &words);
+                json!({ "pane": chunk["pane"], "title": chunk["title"], "at": chunk["at"], "lines": lines })
+            })
+            .collect();
+        Ok(Value::Array(hits))
+    }
+
     /// Answers call `method` from a caller of `role`.
     fn call(&mut self, method: &str, params: &Value, role: Role) -> Result<Value, String> {
         use imux_kernel::params::text as given;
@@ -542,28 +600,11 @@ impl Store {
         if let Some(answer) = perf::Perf::call(&self.db, method, params, limit) {
             return answer;
         }
+        // The archive, the events and the metrics are a session's: this
+        // one's unless a call names another (a pane's number is its own).
+        let session = given(params, "session")?.unwrap_or_else(|| self.session.name.clone());
         match method {
-            "store.search" => {
-                self.archive(Flush::Lines);
-                let text = given(params, "text")?.unwrap_or_default().to_lowercase();
-                let words: Vec<&str> = text.split_whitespace().collect();
-                if words.is_empty() {
-                    return Err("store.search: what text?".to_owned());
-                }
-                // Every word, anywhere in a chunk, in any order.
-                let (query, bound) = search_query(&words, limit);
-                let found = first(self.db.query(&query, bound)?);
-                let hits: Vec<Value> = found
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .map(|chunk| {
-                        let lines = matching_lines(chunk["text"].as_str().unwrap_or_default(), &text, &words);
-                        json!({ "pane": chunk["pane"], "title": chunk["title"], "at": chunk["at"], "lines": lines })
-                    })
-                    .collect();
-                Ok(Value::Array(hits))
-            }
+            "store.search" => self.search(params, &session, limit),
             "store.chat" => {
                 let text = given(params, "text")?.unwrap_or_default();
                 self.db.chat(&text, limit)
@@ -574,17 +615,21 @@ impl Store {
             }
             "store.typed" => {
                 let text = given(params, "text")?.unwrap_or_default();
-                let kind = given(params, "kind")?;
+                // Named as input.history names it: one or many, refused
+                // when it is none.
+                let kind = given(params, "kind")?
+                    .map(|kind| imux_kernel::typed::kind(&kind))
+                    .transpose()?;
                 let session = given(params, "session")?;
-                self.db.typed(&text, kind.as_deref(), session.as_deref(), limit)
+                self.db.typed(&text, kind, session.as_deref(), limit)
             }
             "store.events" => Ok(first(self.db.query(
-                "SELECT topic, data, at FROM event WHERE string::starts_with(topic, $topic) ORDER BY at DESC LIMIT $limit",
-                json!({ "topic": given(params, "topic")?.unwrap_or_default(), "limit": limit }),
+                "SELECT topic, data, at FROM event WHERE session = $sess AND string::starts_with(topic, $topic) ORDER BY at DESC LIMIT $limit",
+                json!({ "topic": given(params, "topic")?.unwrap_or_default(), "sess": session, "limit": limit }),
             )?)),
             "store.metrics" => Ok(first(self.db.query(
-                "SELECT at, fps, frames, draw_us, input_to_frame_us, bytes_in, bytes_out, messages, clients, rss_kb, cpu_ms FROM metric WHERE at > time::now() - <duration>$since ORDER BY at DESC LIMIT $limit",
-                json!({ "since": given(params, "since")?.unwrap_or_else(|| "1h".to_owned()), "limit": limit }),
+                "SELECT at, fps, frames, draw_us, input_to_frame_us, bytes_in, bytes_out, messages, clients, rss_kb, cpu_ms FROM metric WHERE session = $sess AND at > time::now() - <duration>$since ORDER BY at DESC LIMIT $limit",
+                json!({ "since": given(params, "since")?.unwrap_or_else(|| "1h".to_owned()), "sess": session, "limit": limit }),
             )?)),
             "store.runs" => Ok(first(self.db.query(
                 "SELECT record::id(id) AS run, plan, state, began, ended FROM dag_run ORDER BY began DESC LIMIT $limit",
@@ -724,6 +769,7 @@ impl Store {
                 &mut self.events,
                 &mut self.typed,
                 &mut self.chat,
+                &mut self.spans,
             ] {
                 table.prune_due(&self.db);
             }
@@ -763,7 +809,7 @@ fn main() -> ExitCode {
             events: Retention::new("event", format!("{}d", cli.event_days)),
             typed: Retention::new("typed", format!("{}d", cli.input_days)),
             chat: Retention::new("chat", format!("{}d", cli.chat_days)),
-            perf: perf::Perf::new(cli.perf_hours),
+            spans: Retention::new("span", format!("{}h", cli.perf_hours)).in_micros(),
         };
         store.serve()
     };
@@ -779,6 +825,29 @@ fn main() -> ExitCode {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn old_spans_are_taken_away_by_the_clock_as_every_table_s_rows() -> Result<(), String> {
+        let folder = std::env::temp_dir().join(format!("imux-store-spans-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&folder);
+        let db = database::Database::open(&folder.join("db"))?;
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |since| {
+                u64::try_from(since.as_micros()).unwrap_or(u64::MAX)
+            });
+        db.query(
+            "CREATE span CONTENT { at_us: $old, node: 'old' }; CREATE span CONTENT { at_us: $now, node: 'new' }",
+            json!({ "old": now - 7 * 3_600_000_000, "now": now }),
+        )?;
+        let mut spans = Retention::new("span", "6h".to_owned()).in_micros();
+        spans.prune_due(&db);
+        let left = db.query("SELECT VALUE node FROM span", json!({}))?;
+        drop(db);
+        let _ = std::fs::remove_dir_all(&folder);
+        assert_eq!(left, [json!(["new"])]);
+        Ok(())
+    }
 
     #[test]
     fn a_table_no_longer_written_still_loses_its_old_rows() -> Result<(), String> {
@@ -802,12 +871,17 @@ mod tests {
 
     #[test]
     fn a_search_finds_every_word_in_any_order_each_bound() {
-        let (query, bound) = search_query(&["cargo", "error"], 5);
+        let (query, bound) = search_query(&["cargo", "error"], "s", 5);
         assert!(
             query.contains("$w0) AND string::contains(string::lowercase(text), $w1)"),
             "{query}"
         );
         assert_eq!(bound["w1"], "error");
+        assert!(
+            query.contains("session = $sess"),
+            "a pane's number is its session's"
+        );
+        assert_eq!(bound["sess"], "s");
         assert_eq!(bound["limit"], 5);
         let chunk = "compiling\nerror: cargo failed\nwarning: unused\ncargo build\nerror[E0308]";
         assert_eq!(

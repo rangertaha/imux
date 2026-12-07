@@ -218,6 +218,13 @@ pub trait ChooserSource<A: App = NoApp> {
     /// The chooser's title.
     fn title(&self) -> String;
 
+    /// What its typed lines and picks are kept under (Ctrl+Up's history,
+    /// the rows picked first): a name that stays, whatever its title says
+    /// now. Its title by default.
+    fn key(&self) -> String {
+        self.title()
+    }
+
     /// The rows for `text`, as typed so far: a source that searches something
     /// slow answers from what it has, its search running on its own, and is
     /// asked again at each key and draw.
@@ -648,6 +655,16 @@ pub trait Component<A: App = NoApp> {
         Outcome::Ignored
     }
 
+    /// How many columns at the left of `area` it draws as its own (line
+    /// numbers), not its program's, drawn in `view`: a mouse there is
+    /// ctm's, and a mouse past them reaches [`Component::mouse`] from
+    /// its first column. A function of what it is handed, never of its
+    /// last draw: a pane shown in two views has a margin in each. None
+    /// by default.
+    fn margin(&self, _area: Rect, _view: &PaneView<'_>) -> u16 {
+        0
+    }
+
     /// A key of everything it draws: while it is the same (and its
     /// pane's area, focus, name, mode and the theme are), the pane keeps
     /// the cells it drew last instead of drawing again. It must change
@@ -728,6 +745,15 @@ pub trait Component<A: App = NoApp> {
         false
     }
 
+    /// Whether text put back into it ([`Component::paste`]: a finder's
+    /// pick, `input.replay`) goes in, whatever mode it is in now: a
+    /// terminal in copy mode takes it, leaving copy mode as typing does.
+    /// Said by what does something with a paste: false by default (the
+    /// default `paste` drops it, so a put back would be lost unsaid).
+    fn takes_paste(&self) -> bool {
+        false
+    }
+
     /// Takes `chord`, pressed while it takes raw keys
     /// ([`Component::raw_keys`]). Ignored by default.
     fn key(&mut self, chord: crate::keys::Chord, pane: &mut PaneCtx<'_>) -> Outcome<A> {
@@ -736,16 +762,17 @@ pub trait Component<A: App = NoApp> {
     }
 
     /// Takes text pasted while its pane has the focus and it takes raw
-    /// keys. Ignored by default.
-    fn paste(&mut self, text: &str) {
-        let _ = text;
+    /// keys, with its pane's context (a mode it leaves, as typing does,
+    /// or a failure said). Ignored by default.
+    fn paste(&mut self, text: &str, pane: &mut PaneCtx<'_>) {
+        let _ = (text, pane);
     }
 
     /// Takes text the person pasted (their terminal's paste, not text a
     /// command, a script or a pick puts in): [`Self::paste`] by default;
     /// a component keeping what the person types tells the two apart here.
-    fn person_pasted(&mut self, text: &str) {
-        self.paste(text);
+    fn person_pasted(&mut self, text: &str, pane: &mut PaneCtx<'_>) {
+        self.paste(text, pane);
     }
 
     /// The directory it works in (a terminal's program's): where the

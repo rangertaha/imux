@@ -190,3 +190,23 @@ fn mod1_binding_replaces_the_default_mod_binding() {
     press(&mut m, "Alt+z");
     assert_eq!(m.mode(), "resize");
 }
+
+#[test]
+fn a_config_put_in_place_renames_only_what_it_changed() {
+    let mut m = crate::support::manager_with("workspace 1 one\nworkspace 2 two\n");
+    crate::support::press(&mut m, "$mod+Return");
+    let _ = m.command("rename workspace to mine");
+    let name = |m: &ctm::Manager, n: u16| m.tree().workspace(n).map(|ws| ws.name.clone());
+    // The same config again (a key bound by a program): the rename kept.
+    m.set_config(m.config().clone());
+    assert_eq!(name(&m, 1).as_deref(), Some("mine"));
+    // A config that renames 2 and drops 1's line: 2 renamed, 1 kept as
+    // renamed at runtime.
+    let config = ctm::Config::parse("workspace 2 deux\n").unwrap_or_else(|err| panic!("{err:?}"));
+    m.set_config(config);
+    assert_eq!(name(&m, 1).as_deref(), Some("mine"));
+    assert_eq!(name(&m, 2).as_deref(), Some("deux"));
+    // Its line gone, a name the config gave goes with it.
+    m.set_config(ctm::Config::default());
+    assert_eq!(name(&m, 2).as_deref().unwrap_or(""), "", "unnamed");
+}

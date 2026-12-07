@@ -471,6 +471,11 @@ $ imux call store.metrics '{"since":"6h"}'       # the session's metrics over ti
 $ imux call store.query '{"query":"SELECT * FROM dag_task WHERE state = \"failed\""}'
 ```
 
+The archive, the events and the metrics are each session's: a call
+answers with this session's, or another's when it names one
+(`{"session":"work"}`), a pane's number being its session's own. The
+input history (`store.typed`) is every session's unless one is named.
+
 A search finds the chunks holding every word of it, in any order, and
 shows the lines with the most of them. Output is archived a line at a
 time: a chunk ends at a line's end, and an escape sequence or a

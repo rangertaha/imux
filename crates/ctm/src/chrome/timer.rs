@@ -30,6 +30,10 @@ impl TimerLock {
 }
 
 impl<A: App> Overlay<A> for TimerLock {
+    fn kind(&self) -> &'static str {
+        "timer"
+    }
+
     fn wheel(&mut self, _down: bool, _manager: &mut Manager<A>) -> Flow {
         Flow::Stay
     }

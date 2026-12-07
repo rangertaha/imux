@@ -65,7 +65,7 @@ pub use crate::state::{PaneState, State, StateError};
 pub use crate::theme::{Glyphs, THEMES, Theme, contrast};
 pub use ctm_core::command::{
     Command, CommandError, ErrorsArg, FocusArg, Level, NoticesArg, PickerTab, ScrollBy, Sibling,
-    TimerArg, TimerSpan, WorkspaceArg,
+    TimerArg, TimerSpan, WorkspaceArg, unquoted,
 };
 pub use ctm_core::config::{
     BUILT_IN_CONFIG, BUILT_IN_MODES, BarPosition, Config, ConfigError, DEFAULT_CONFIG,
@@ -74,7 +74,7 @@ pub use ctm_core::config::{
 };
 pub use ctm_core::keymap::{Act, Bind, Border, Keymaps, ModeMap, Motion};
 pub use ctm_core::keys::{Chord, Key, KeyError, ModKey};
-pub use ctm_core::line::LineEdit;
+pub use ctm_core::line::{LineEdit, Recall};
 pub use ctm_core::model::{LevelStats, Model, Table};
 pub use ctm_core::note::{Note, Resized, What};
 pub use ctm_core::ops::{Dimension, LayoutArg};

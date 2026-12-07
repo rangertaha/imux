@@ -110,3 +110,12 @@ pub enum Note {
     /// These panes were closed; whether as a container.
     Killed(Vec<PaneId>, bool),
 }
+
+impl Note {
+    /// Whether it says a step was refused (a lock keeps the node where
+    /// it is): what fails the call that asked, as every refusal does.
+    #[must_use]
+    pub const fn refused(&self) -> bool {
+        matches!(self, Self::PaneLocked | Self::InLockedGroup)
+    }
+}

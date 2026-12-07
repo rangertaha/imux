@@ -109,6 +109,9 @@ pub(crate) struct Shell {
     pub(crate) retitled: AtomicU64,
     /// What copy mode copied, the newest first: the paste buffers.
     buffers: Mutex<Vec<String>>,
+    /// The copy mode searches typed, the oldest first: one history for
+    /// every pane, as vim's `/` keeps one.
+    searches: Mutex<Vec<String>>,
     /// Each terminal's named streams, for programs outside.
     pub(crate) streams: crate::streams::Hub,
     /// The commands extensions registered: name, the service, the
@@ -288,6 +291,27 @@ impl Shell {
         buffers.retain(|kept| *kept != text);
         buffers.insert(0, text);
         buffers.truncate(BUFFERS);
+    }
+
+    /// The copy mode searches typed, the oldest first.
+    pub(crate) fn searches(&self) -> Vec<String> {
+        self.searches
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
+    /// A copy mode search typed, kept last in their history, once.
+    pub(crate) fn searched(&self, text: &str) {
+        if text.trim().is_empty() {
+            return;
+        }
+        let mut searches = self.searches.lock().unwrap_or_else(PoisonError::into_inner);
+        searches.retain(|old| old != text);
+        searches.push(text.to_owned());
+        if searches.len() > 100 {
+            searches.remove(0);
+        }
     }
 
     /// The paste buffers, the newest first.
@@ -489,6 +513,15 @@ pub(crate) fn escape(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_copy_search_is_kept_last_once() {
+        let shell = Shell::default();
+        for text in ["error", "warn", "", "error"] {
+            shell.searched(text);
+        }
+        assert_eq!(shell.searches(), ["warn", "error"]);
+    }
 
     #[test]
     fn every_character_escaped_survives_the_command_line_s_words() {

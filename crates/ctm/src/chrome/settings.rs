@@ -187,6 +187,10 @@ impl Settings {
 }
 
 impl<A: App> Overlay<A> for Settings {
+    fn kind(&self) -> &'static str {
+        "settings"
+    }
+
     fn closed(&mut self, manager: &mut Manager<A>) {
         self.colours.closed(manager);
     }

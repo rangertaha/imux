@@ -308,7 +308,7 @@ impl<A: App> Manager<A> {
             // A pane too small to have an inside is its border alone: a
             // component is never handed an empty area to write past.
             if inner.is_empty() {
-                self.hits.inside(placed.pane, inner);
+                self.hits.inside(placed.pane, inner, 0);
                 continue;
             }
             // Its status line, on its last line, when it holds the row:
@@ -339,7 +339,8 @@ impl<A: App> Manager<A> {
             };
             // What its program sees, its status line not: a click there is
             // ctm's, never a row past the program's screen.
-            self.hits.inside(placed.pane, body);
+            self.hits
+                .inside(placed.pane, body, pane.instance.margin(body, &view));
             let _span =
                 crate::trace::span_with("ctm.pane", || format!("{name} ({})", pane.component));
             let at = KeptKey::at(body, is_focused, &name, &pane.mode, themed);
@@ -1035,7 +1036,14 @@ impl<A: App> Manager<A> {
             return crate::chrome::statusline::Parts::default();
         };
         let instance = &pane.instance;
-        let cwd = if wants(&Segment::Git) || wants(&Segment::Path) {
+        // Read once, for whatever on the line shows it: git, the path,
+        // a script's segment (handed it as `pane.cwd`).
+        let own_segment = shows
+            .left
+            .iter()
+            .chain(&shows.right)
+            .any(|segment| matches!(segment, Segment::Own(_)));
+        let cwd = if wants(&Segment::Git) || wants(&Segment::Path) || own_segment {
             instance.cwd()
         } else {
             None

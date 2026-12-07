@@ -91,12 +91,13 @@ impl Tree {
         if ws.fullscreen.is_some() {
             return Some(Note::FullscreenHasFocus);
         }
-        if ws.float_focus.take().is_some() {
-            return Some(if tiled {
-                Note::FocusTiling
-            } else {
-                Note::NoTiled
-            });
+        if ws.float_focus.is_some() {
+            // Nothing tiled to go to: the float keeps the focus.
+            if !tiled {
+                return Some(Note::NoTiled);
+            }
+            ws.float_focus = None;
+            return Some(Note::FocusTiling);
         }
         let Some(top) = ws.floating.last() else {
             return Some(Note::NoFloating);

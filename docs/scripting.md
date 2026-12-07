@@ -22,7 +22,7 @@ runs unbudgeted, so an endless loop in one still holds the session. See
 | `imux::open(["htop"])`, `open([])`    | a terminal running a program, or the shell        |
 | `imux::send(text)`                    | types into the focused terminal (`"\n"` is Return) |
 | `imux::notify(text)`                  | says it on the command line                       |
-| `imux::notice(level, text)`           | posts a notice (`"info"`, `"warn"`, `"error"`), counted on the bar, about no pane: as an extension's `notice.send`; an unknown level or empty text is said, not posted |
+| `imux::notice(level, text)`           | posts a notice (`"info"`, `"warn"`, `"error"`), counted on the bar, about no pane, its `from` `script` (an extension's `notice.send` is `service`); an unknown level or empty text is said, not posted |
 | `imux::session()`                     | the session's name                                |
 | `imux::restored()`                    | whether it came back from a saved layout          |
 | `imux::config(line)`                  | a config line, in i3's grammar (while starting)   |

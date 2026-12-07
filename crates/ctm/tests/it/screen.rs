@@ -400,6 +400,13 @@ fn the_explorer_shows_a_tree_and_offers_a_files_path_to_insert() {
     // 3: the filename typed into the pane, the explorer gone.
     press(&mut m, "3");
     assert!(!m.overlay_open());
+    // A filter that finds nothing: Enter on no row closes it, as every
+    // finder closes.
+    m.explore(root.clone());
+    press(&mut m, "slash");
+    type_in(&mut m, "zzqqxx");
+    press(&mut m, "Return Return");
+    assert!(!m.overlay_open(), "{}", screen(&mut m, 100, 30));
     let _ = std::fs::remove_dir_all(&root);
 }
 

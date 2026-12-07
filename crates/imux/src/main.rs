@@ -68,7 +68,7 @@ bindsym $mod+Shift+b host panes bring
 bindsym $mod+minus host hide
 # Find in the panes, their output and the shell's history.
 bindsym $mod+Shift+f host find
-# The last copy, typed into the focused terminal; or choose one.
+# Choose a paste buffer to type into the focused terminal.
 bindsym $mod+Shift+p pane buffers
 # imux's COMMAND keys (docs/keys.md): p pastes the last copy, / finds
 # a pane as Telescope finds files, and i3's Shift+e leaves: the session
@@ -226,7 +226,7 @@ enum Command {
         command: Vec<String>,
     },
     /// Runs one of a terminal pane's commands in it: `scroll`, `search`,
-    /// `nohl`, `paste`, `buffers`, `send TEXT`, `key KEYS`, `clear`
+    /// `nohl`, `paste`, `buffers`, `send TEXT`, `key KEYS`, `clear`, `edit`
     Pane {
         #[command(flatten)]
         at: At,
@@ -563,6 +563,15 @@ fn send_keys(
     words: &[String],
     literal: bool,
 ) -> Result<(), String> {
+    // Every key read before anything is sent: a word that is no key
+    // fails the whole, nothing typed (as `pane.keys`), never half a line.
+    if !literal {
+        for word in words {
+            if key_name(word).is_some() {
+                keys::key_word(word)?;
+            }
+        }
+    }
     let mut text = String::new();
     let flush = |text: &mut String| -> Result<(), String> {
         if text.is_empty() {
@@ -620,14 +629,22 @@ struct Settings {
     warnings: Vec<String>,
 }
 
-/// imux's own keywords: lines ctm keeps for it, read as every line is.
-const OWN_WORDS: [&str; 2] = ["exec-service", "service"];
+/// imux's own keywords and variables: lines ctm keeps for it, read as
+/// every line is.
+const OWN_WORDS: [&str; 4] = ["exec-service", "service", "$scrollback", "$unshown_ttl"];
 
-/// What imux's own lines (`exec-service`, `service`), as ctm read them
-/// ([`Config::host_lines`]), say; refused as ctm refuses a line, by its
-/// number.
+/// What imux's own lines (`exec-service`, `service`, its variables), as
+/// ctm read them ([`Config::host_lines`]), say, from imux's defaults;
+/// refused as ctm refuses a line, by its number.
 fn own_lines(lines: &[(usize, Vec<String>)]) -> Result<Own, ctm::ConfigError> {
     let mut own = Own::default();
+    own_lines_over(lines, &mut own)?;
+    Ok(own)
+}
+
+/// [`own_lines`] over `own`, what came before (the file, under a
+/// script's lines): each line taking over what it says.
+fn own_lines_over(lines: &[(usize, Vec<String>)], own: &mut Own) -> Result<(), ctm::ConfigError> {
     for (at, line) in lines {
         let refused = |why: String| ctm::ConfigError { line: *at, why };
         let mut words = line.iter().map(String::as_str);
@@ -666,30 +683,133 @@ fn own_lines(lines: &[(usize, Vec<String>)]) -> Result<Own, ctm::ConfigError> {
                     own.off.push(name.to_owned());
                 }
             }
-            _ => {}
+            // imux's variables, the last line winning.
+            Some("set") => {
+                let name = words.next().unwrap_or_default();
+                let value = words.collect::<Vec<_>>().join(" ");
+                match name {
+                    "$scrollback" => {
+                        own.scrollback = value
+                            .parse()
+                            .map_err(|_| refused("$scrollback is a number of lines".to_owned()))?;
+                    }
+                    "$unshown_ttl" => {
+                        own.unshown_ttl = duration(&value)
+                            .map_err(|err| refused(format!("$unshown_ttl: {err}")))?;
+                    }
+                    _ => {}
+                }
+            }
+            // Every other line handed here does not read, as ctm says of
+            // its own (a variable without `set`: `$scrollback 5000`).
+            _ => {
+                let text = line.join(" ");
+                return Err(refused(match line.first() {
+                    Some(name) if name.starts_with('$') => {
+                        format!("{text:?} does not read here: set {name} VALUE")
+                    }
+                    _ => format!("{text:?} does not read here"),
+                }));
+            }
         }
     }
-    Ok(own)
+    Ok(())
 }
 
-/// A config's lines that are imux's own, not ctm's.
-#[derive(Debug, Default, PartialEq, Eq)]
-struct Own {
+/// `lines` (a script's config lines, keys bound at run time) read over
+/// `config` as the file's lines are, imux's own among them taken over
+/// `own`: the one way a line added to the config is read, at start and
+/// on reload. Each line that did not read, with why.
+pub(crate) fn extend_with(
+    config: &mut Config,
+    lines: &[String],
+    own: &mut Own,
+) -> Vec<(String, String)> {
+    let mut refused = Vec::new();
+    config.host_words = OWN_WORDS.map(str::to_owned).to_vec();
+    for line in lines {
+        config.host_lines.clear();
+        let read = config
+            .extend_lines(line)
+            .map_err(|err| err.to_string())
+            .and_then(|()| own_lines_over(&config.host_lines, own).map_err(|err| err.to_string()));
+        if let Err(why) = read {
+            refused.push((line.clone(), why));
+        }
+    }
+    config.host_words.clear();
+    config.host_lines.clear();
+    refused
+}
+
+/// `extensions` with one a name, the first of a name kept (the file's
+/// exec-service line before a manifest, both before a script's line):
+/// two would share one supervisor slot, and stopping one would stop the
+/// other. Each left out is said. Every source goes through here, at start
+/// and on reload.
+pub(crate) fn one_a_name(
+    extensions: Vec<ext::Manifest>,
+    warnings: &mut Vec<String>,
+) -> Vec<ext::Manifest> {
+    let mut kept: Vec<ext::Manifest> = Vec::new();
+    for manifest in extensions {
+        if kept.iter().any(|given| given.name == manifest.name) {
+            warnings.push(format!(
+                "extension {}: one runs a name, the first given (the config's exec-service line, then a manifest, then a script's)",
+                manifest.name
+            ));
+        } else {
+            kept.push(manifest);
+        }
+    }
+    kept
+}
+
+/// A config's lines that are imux's own, not ctm's: what each says, or
+/// imux's default where none does.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct Own {
     /// `exec-service NAME CMD…`.
-    services: Vec<(String, Vec<String>)>,
+    pub(crate) services: Vec<(String, Vec<String>)>,
     /// `service NAME off`: built-ins switched off.
-    off: Vec<String>,
+    pub(crate) off: Vec<String>,
+    /// `set $scrollback N`.
+    pub(crate) scrollback: usize,
+    /// `set $unshown_ttl TIME`: none for ever.
+    pub(crate) unshown_ttl: Option<std::time::Duration>,
+}
+
+impl Own {
+    /// The extensions its `exec-service` lines name.
+    pub(crate) fn manifests(&self) -> Vec<ext::Manifest> {
+        self.services
+            .iter()
+            .map(|(name, command)| ext::Manifest::from_line(name, command.clone()))
+            .collect()
+    }
+}
+
+impl Default for Own {
+    fn default() -> Self {
+        Self {
+            services: Vec::new(),
+            off: Vec::new(),
+            scrollback: term::SCROLLBACK,
+            unshown_ttl: Some(std::time::Duration::from_hours(24)),
+        }
+    }
 }
 
 /// ctm's defaults, imux's, then the person's file; the extensions from
 /// the config and the manifests.
 fn config(named: Option<&PathBuf>) -> Result<Settings, String> {
+    let own = Own::default();
     let mut settings = Settings {
         config: Config::default(),
-        scrollback: term::SCROLLBACK,
+        scrollback: own.scrollback,
         extensions: Vec::new(),
         off: Vec::new(),
-        unshown_ttl: Some(std::time::Duration::from_hours(24)),
+        unshown_ttl: own.unshown_ttl,
         warnings: Vec::new(),
     };
     settings
@@ -716,39 +836,16 @@ fn config(named: Option<&PathBuf>) -> Result<Settings, String> {
             .map(|(name, command)| ext::Manifest::from_line(&name, command))
             .collect();
         settings.off = own.off;
-        // Refused by line, as every config line is.
-        let at = |line: usize, why: String| {
-            format!("{}: {}", path.display(), ctm::ConfigError { line, why })
-        };
-        if let Some((line, ttl)) = variable(&text, "$unshown_ttl") {
-            settings.unshown_ttl =
-                duration(ttl).map_err(|err| at(line, format!("$unshown_ttl: {err}")))?;
-        }
-        if let Some((line, lines)) = variable(&text, "$scrollback") {
-            settings.scrollback = lines
-                .parse()
-                .map_err(|_| at(line, "$scrollback is a number of lines".to_owned()))?;
-        }
+        settings.scrollback = own.scrollback;
+        settings.unshown_ttl = own.unshown_ttl;
     }
     if let Some(dir) = config_dir() {
         let (manifests, errors) = ext::load(&ext::folder(&dir));
         settings.warnings.extend(errors);
-        // One extension a name: the config's exec-service line before a
-        // manifest of the same name (two would share one supervisor slot).
-        for manifest in manifests {
-            if settings
-                .extensions
-                .iter()
-                .any(|given| given.name == manifest.name)
-            {
-                settings.warnings.push(format!(
-                    "extension {}: the config's exec-service line runs, not its manifest",
-                    manifest.name
-                ));
-            } else {
-                settings.extensions.push(manifest);
-            }
-        }
+        // The config's exec-service line before a manifest of its name.
+        let mut all = std::mem::take(&mut settings.extensions);
+        all.extend(manifests);
+        settings.extensions = one_a_name(all, &mut settings.warnings);
     }
     Ok(settings)
 }
@@ -758,20 +855,6 @@ fn config(named: Option<&PathBuf>) -> Result<Settings, String> {
 fn duration(text: &str) -> Result<Option<std::time::Duration>, String> {
     let time = imux_kernel::duration::parse(text)?;
     Ok((!time.is_zero()).then_some(time))
-}
-
-/// The value the last `set NAME value` of `text` gives variable `name`,
-/// and its line's number (from 1).
-fn variable<'a>(text: &'a str, name: &str) -> Option<(usize, &'a str)> {
-    text.lines()
-        .enumerate()
-        .filter_map(|(at, line)| {
-            let mut words = ctm::uncommented(line).split_whitespace();
-            (words.next() == Some("set") && words.next() == Some(name))
-                .then(|| words.next().map(|value| (at + 1, value)))
-                .flatten()
-        })
-        .last()
 }
 
 /// Refuses to attach from inside a session, as tmux does.
@@ -787,7 +870,8 @@ fn running(socket: &Path) -> bool {
     client::connect(socket).is_ok()
 }
 /// Starts session `name`'s server apart from this terminal, and waits
-/// until it answers.
+/// until it answers: what is to be said of how it started, for each
+/// caller to say its own way (`imux new` on stderr, MCP in its answer).
 fn start(
     dir: &Path,
     name: &str,
@@ -795,10 +879,11 @@ fn start(
     config: Option<&PathBuf>,
     fresh: bool,
     cwd: Option<&Path>,
-) -> Result<(), String> {
+) -> Result<Option<String>, String> {
     let socket = paths::socket(dir, name);
     if running(&socket) {
-        return Err(format!("session {name} is running already"));
+        // Said as a rename onto a taken name says it.
+        return Err(format!("there is a session {name} already"));
     }
     let log = paths::log(dir, name);
     // What a session says may be anything: its owner's alone.
@@ -836,12 +921,11 @@ fn start(
     let since = Instant::now();
     while since.elapsed() < Duration::from_secs(5) {
         if running(&socket) {
-            if left {
-                eprintln!(
-                    "imux: session {name}'s saved layout is left as it is, and this session not kept (--fresh starts over it)"
-                );
-            }
-            return Ok(());
+            return Ok(left.then(|| {
+                format!(
+                    "session {name}'s saved layout is left as it is, and this session not kept (--fresh starts over it)"
+                )
+            }));
         }
         if let Ok(Some(status)) = child.try_wait() {
             let said = std::fs::read_to_string(&log).unwrap_or_default();
@@ -940,7 +1024,7 @@ pub(crate) fn session_name(name: &str) -> Result<&str, String> {
         Ok(name)
     } else {
         Err(format!(
-            "{name:?} names no session: letters, digits, '-', '_' and '.'"
+            "{name:?} names no session: letters, digits, '-', '_' and '.', not first"
         ))
     }
 }
@@ -1488,7 +1572,9 @@ fn run(cli: Cli) -> Result<(), String> {
             if !detached {
                 not_nested()?;
             }
-            start(&dir, &name, &command, cli.config.as_ref(), fresh, None)?;
+            if let Some(note) = start(&dir, &name, &command, cli.config.as_ref(), fresh, None)? {
+                eprintln!("imux: {note}");
+            }
             if detached {
                 return Ok(());
             }
@@ -1575,7 +1661,9 @@ fn attach_first(dir: &Path, config: Option<&PathBuf>) -> Result<(), String> {
         }
     } else {
         not_nested()?;
-        start(dir, name, &[], config, false, None)?;
+        if let Some(note) = start(dir, name, &[], config, false, None)? {
+            eprintln!("imux: {note}");
+        }
     }
     attach(&socket, name, false, None)
 }
@@ -1777,6 +1865,10 @@ mod tests {
                 "config line 1: exec-service NAME COMMAND…: a name and a command",
             ),
             (
+                "$scrollback 50000\n",
+                "config line 1: \"$scrollback 50000\" does not read here: set $scrollback VALUE",
+            ),
+            (
                 "exec-service ../x run\n",
                 "config line 1: exec-service ../x: a name is letters, digits, -, _ and .",
             ),
@@ -1795,10 +1887,66 @@ mod tests {
     }
 
     #[test]
-    fn variables_are_read_last_one_winning() {
-        let text = "set $mod Alt\nset $scrollback 500\n# set $scrollback 9\nset $scrollback 800\n";
-        assert_eq!(variable(text, "$scrollback"), Some((4, "800")));
-        assert_eq!(variable(text, "$nothing"), None);
+    fn one_extension_runs_a_name_the_first_given() {
+        let made =
+            |name: &str, command: &str| ext::Manifest::from_line(name, vec![command.to_owned()]);
+        let mut warnings = Vec::new();
+        let kept = one_a_name(
+            vec![made("foo", "a"), made("bar", "c"), made("foo", "b")],
+            &mut warnings,
+        );
+        assert_eq!(kept.len(), 2);
+        assert_eq!(kept[0].command, ["a"], "the file's line, not the script's");
+        assert_eq!(warnings.len(), 1, "{warnings:?}");
+    }
+
+    #[test]
+    fn a_script_s_lines_say_what_the_file_can() {
+        let mut config = Config::default();
+        let mut own = Own {
+            scrollback: 2000,
+            ..Own::default()
+        };
+        let lines = [
+            "service finder off".to_owned(),
+            "set $scrollback 99".to_owned(),
+            "service nope off".to_owned(),
+            "bindsym $mod+F7 kill".to_owned(),
+        ];
+        let refused = extend_with(&mut config, &lines, &mut own);
+        assert_eq!(own.off, ["finder"]);
+        assert_eq!(own.scrollback, 99, "over the file's");
+        assert_eq!(refused.len(), 1, "{refused:?}");
+        assert!(refused[0].1.contains("built-ins"), "{refused:?}");
+        assert!(config.host_lines.is_empty() && config.host_words.is_empty());
+    }
+
+    #[test]
+    fn imux_s_variables_are_read_as_every_variable_is() {
+        let mut config = Config {
+            host_words: OWN_WORDS.map(str::to_owned).to_vec(),
+            ..Config::default()
+        };
+        let text = "set $lines 5000\nset $scrollback 500\n# set $scrollback 9\nset $scrollback $lines\nset $unshown_ttl \"2h\"\n";
+        config.extend(text).unwrap_or_else(|err| panic!("{err}"));
+        let own = own_lines(&config.host_lines).unwrap_or_else(|err| panic!("{err}"));
+        assert_eq!(own.scrollback, 5000, "the last line, its variable put in");
+        assert_eq!(
+            own.unshown_ttl,
+            Some(std::time::Duration::from_hours(2)),
+            "unquoted"
+        );
+        let mut bad = Config {
+            host_words: OWN_WORDS.map(str::to_owned).to_vec(),
+            ..Config::default()
+        };
+        bad.extend("\nset $scrollback lots\n")
+            .unwrap_or_else(|err| panic!("{err}"));
+        let refused = own_lines(&bad.host_lines).err().map(|err| err.to_string());
+        assert!(
+            refused.is_some_and(|said| said.contains("line 2")),
+            "refused by its line"
+        );
     }
 
     #[test]

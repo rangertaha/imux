@@ -110,8 +110,8 @@ impl<A: App> Manager<A> {
             ),
             Note::ScopePane(pane) => format!("Focus: {}", self.pane_name(*pane)),
             Note::RootDoesNotMove => "The workspace does not move".to_owned(),
-            Note::PaneLocked => "locked: it stays where it is · lock unlocks it".to_owned(),
-            Note::InLockedGroup => "locked: its group moves as one · lock unlocks it".to_owned(),
+            Note::PaneLocked => format!("locked: it stays where it is · {}", self.unlocks()),
+            Note::InLockedGroup => format!("locked: its group moves as one · {}", self.unlocks()),
             Note::Swapped(kind, dir) => {
                 format!("Moved the {} {}: swapped", what(*kind), dir.word())
             }

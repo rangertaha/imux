@@ -4,8 +4,8 @@
 
 use std::io::{self, Write};
 use std::path::Path;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use ratatui::crossterm::cursor::{SetCursorStyle, Show};
@@ -229,7 +229,7 @@ fn join(
     let mut reader = io::BufReader::new(stream.try_clone().map_err(|err| err.to_string())?);
     match imux_kernel::wire::read_from_kernel(&mut reader) {
         Ok(Some(imux_kernel::FromKernel::Welcome { .. })) => Ok((stream, reader)),
-        Ok(Some(imux_kernel::FromKernel::Refused { message })) => Err(message),
+        Ok(Some(imux_kernel::FromKernel::Refused { message, .. })) => Err(message),
         _ => Err("the session's kernel did not take this program".to_owned()),
     }
 }
@@ -269,7 +269,7 @@ pub(crate) fn publish(
     let _ = writer.get_ref().shutdown(std::net::Shutdown::Write);
     // What the kernel said back, to its end: a refusal is an error.
     while let Ok(Some(said)) = imux_kernel::wire::read_from_kernel(&mut reader) {
-        if let imux_kernel::FromKernel::Refused { message } = said {
+        if let imux_kernel::FromKernel::Refused { message, .. } = said {
             return Err(message);
         }
     }
@@ -357,7 +357,7 @@ pub(crate) fn subscribe(
                     return Ok(());
                 }
             }
-            imux_kernel::FromKernel::Refused { message } => return Err(message),
+            imux_kernel::FromKernel::Refused { message, .. } => return Err(message),
             _ => {}
         }
     }
@@ -375,12 +375,9 @@ pub(crate) fn subscribe(
 /// either side ends. Its own messages are not sent back to it: a channel
 /// bridged both ways (two sessions over the mesh) does not echo.
 pub(crate) fn channel(socket: &Path, topics: &[String]) -> Result<(), String> {
-    if let Some(bad) = topics
+    topics
         .iter()
-        .find(|topic| !imux_kernel::valid_pattern(topic))
-    {
-        return Err(format!("{bad}: not a topic (`crew`, `crew.*`)"));
-    }
+        .try_for_each(|topic| imux_kernel::pattern_allowed(topic))?;
     let (stream, mut reader) = join(socket, "imux-channel")?;
     let mut writer = io::BufWriter::new(stream.try_clone().map_err(|err| err.to_string())?);
     imux_kernel::wire::write(
@@ -400,14 +397,8 @@ pub(crate) fn channel(socket: &Path, topics: &[String]) -> Result<(), String> {
                 continue;
             };
             let topic = message["topic"].as_str().unwrap_or_default();
-            if !topics_in
-                .iter()
-                .any(|pattern| imux_kernel::matches(pattern, topic))
-            {
-                eprintln!("imux channel: {topic:?} is not one of this channel's topics");
-                continue;
-            }
-            if let Err(why) = not_the_sessions(topic) {
+            // A line refused is said and skipped: never the channel's end.
+            if let Err(why) = channel_may_publish(&topics_in, topic) {
                 eprintln!("imux channel: {why}");
                 continue;
             }
@@ -436,11 +427,31 @@ pub(crate) fn channel(socket: &Path, topics: &[String]) -> Result<(), String> {
                     break;
                 }
             }
-            imux_kernel::FromKernel::Refused { message } => return Err(message),
+            // A publish refused (a role that may not, say) is one line
+            // dropped and said: only a refusal of the channel ends it.
+            imux_kernel::FromKernel::Refused {
+                message,
+                topic: Some(_),
+            } => eprintln!("imux channel: {message}"),
+            imux_kernel::FromKernel::Refused { message, .. } => return Err(message),
             _ => {}
         }
     }
     Ok(())
+}
+
+/// Whether a channel of `topics` may publish to `topic`: every rule the
+/// session would refuse it by, asked first, so a refusal is one line
+/// skipped and never the channel (or a mesh bridge over it) ended.
+fn channel_may_publish(topics: &[String], topic: &str) -> Result<(), String> {
+    imux_kernel::topic_allowed(topic)?;
+    if !topics
+        .iter()
+        .any(|pattern| imux_kernel::matches(pattern, topic))
+    {
+        return Err(format!("{topic:?} is not one of this channel's topics"));
+    }
+    not_the_sessions(topic)
 }
 
 /// Sends what stdin reads to `stream` as it arrives, until either ends.
@@ -476,11 +487,31 @@ pub(crate) enum Left {
     Switch(String),
 }
 
+/// Set when a signal asks the client to end (`kill`, a hang-up, a
+/// supervisor stopping it): it ends as it does when let go, its terminal
+/// put back, never killed with it raw. Registered once, for every attach.
+fn stopped() -> &'static Arc<AtomicBool> {
+    static STOPPED: OnceLock<Arc<AtomicBool>> = OnceLock::new();
+    STOPPED.get_or_init(|| {
+        let flag = Arc::new(AtomicBool::new(false));
+        #[cfg(unix)]
+        for signal in [
+            signal_hook::consts::SIGTERM,
+            signal_hook::consts::SIGHUP,
+            signal_hook::consts::SIGQUIT,
+        ] {
+            let _ = signal_hook::flag::register(signal, Arc::clone(&flag));
+        }
+        flag
+    })
+}
+
 /// Attaches this terminal to the session at `socket` until it lets the
 /// client go: why it did.
 pub(crate) fn attach(socket: &Path, read_only: bool, view: Option<&str>) -> io::Result<Left> {
     let mut stream = connect(socket)?;
     let (cols, rows) = terminal::size()?;
+    let stop = stopped();
     let raw = Raw::on()?;
     proto::send_request(
         &mut stream,
@@ -499,6 +530,13 @@ pub(crate) fn attach(socket: &Path, read_only: bool, view: Option<&str>) -> io::
         let done = Arc::clone(&done);
         std::thread::spawn(move || {
             while !done.load(Ordering::Relaxed) {
+                if stop.load(Ordering::Relaxed) {
+                    // Asked to end: the connection closed both ways, so
+                    // the replies' read ends too, and all goes as a
+                    // detach goes.
+                    let _ = stream.shutdown(std::net::Shutdown::Both);
+                    return;
+                }
                 match event::poll(POLL) {
                     Ok(false) => continue,
                     Ok(true) => {}
@@ -544,5 +582,8 @@ pub(crate) fn attach(socket: &Path, read_only: bool, view: Option<&str>) -> io::
     done.store(true, Ordering::Relaxed);
     let _ = input.join();
     drop(raw);
+    if stop.load(Ordering::Relaxed) {
+        return Ok(Left::Because("the client was stopped".to_owned()));
+    }
     Ok(why)
 }

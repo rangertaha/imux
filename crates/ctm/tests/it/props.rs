@@ -29,6 +29,7 @@ enum Op {
     Expand,
     Workspace(u16),
     Send(u16),
+    Lock,
 }
 
 fn direction() -> impl Strategy<Value = Direction> {
@@ -65,6 +66,7 @@ fn op() -> impl Strategy<Value = Op> {
         1 => Just(Op::Expand),
         2 => (1..4u16).prop_map(Op::Workspace),
         2 => (1..4u16).prop_map(Op::Send),
+        1 => Just(Op::Lock),
     ]
 }
 
@@ -97,8 +99,27 @@ fn run(tree: &mut Tree, panes: &mut BTreeSet<PaneId>, op: Op) {
         Op::Expand => drop(tree.expand()),
         Op::Workspace(n) => tree.goto_workspace(n),
         Op::Send(n) => drop(tree.move_to_workspace(n)),
+        Op::Lock => lock(tree),
     }
     tree.tidy();
+}
+
+/// `lock` as the manager runs it: the group the focus is in freed, else
+/// the container holding the focused tiled pane locked (never the root).
+fn lock(tree: &mut Tree) {
+    if let Some(lock) = tree.focused_lock() {
+        tree.set_locked(lock, false);
+        return;
+    }
+    let root = tree.workspace(tree.current()).map(|ws| ws.root);
+    let parent = tree
+        .focused()
+        .filter(|pane| tree.float(*pane).is_none())
+        .and_then(|pane| tree.leaf(pane))
+        .and_then(|leaf| tree.parent(leaf));
+    if let Some(parent) = parent.filter(|parent| Some(*parent) != root) {
+        tree.set_locked(parent, true);
+    }
 }
 
 proptest! {
@@ -225,8 +246,14 @@ proptest! {
                 }
             }
         }
+        // A save reads the tree as the overlay open would leave it closed
+        // (the map's browsing undone): compared closed.
+        let state = m.state();
+        while m.overlay_open() {
+            press(&mut m, "Escape");
+        }
         let mut again = manager();
-        prop_assert!(again.restore(m.state()).is_ok(), "the session reads back");
+        prop_assert!(again.restore(state).is_ok(), "the session reads back");
         prop_assert_eq!(now(again.tree()), now(m.tree()));
     }
 }

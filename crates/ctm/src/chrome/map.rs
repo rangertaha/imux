@@ -335,7 +335,13 @@ impl Map {
                     Some((row, _)) if !self.query.is_empty() => {
                         self.query.picked(manager, &row.name);
                     }
-                    _ => self.query.remember(manager),
+                    Some(_) => self.query.remember(manager),
+                    // Nothing matches: closed as Esc closes it, the
+                    // browsing undone, as every finder closes on it.
+                    None => {
+                        self.query.remember(manager);
+                        return Flow::Close;
+                    }
                 }
                 self.select(manager);
                 let (from, before) = (self.origin.current(), self.origin.previous());
@@ -367,6 +373,10 @@ impl Map {
 }
 
 impl<A: App> Overlay<A> for Map {
+    fn kind(&self) -> &'static str {
+        "map"
+    }
+
     fn key(&mut self, chord: Chord, manager: &mut Manager<A>) -> Flow {
         let flow = self.take_key(chord, manager);
         self.pane_on = self.pane_now(manager);
@@ -462,9 +472,16 @@ impl<A: App> Overlay<A> for Map {
     }
 
     fn closed(&mut self, manager: &mut Manager<A>) {
-        if !self.kept {
-            manager.tree_mut().restore_focus(&self.origin);
+        if self.kept {
+            manager.tree_mut().pin(None);
+        } else {
+            Overlay::<A>::settle(self, manager.tree_mut());
         }
-        manager.tree_mut().pin(None);
+    }
+
+    fn settle(&self, tree: &mut crate::tree::Tree) {
+        tree.restore_focus(&self.origin);
+        tree.pin(None);
+        tree.tidy();
     }
 }

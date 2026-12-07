@@ -336,7 +336,7 @@ when no one is looking.
   reads it) or OSC 777 (`\e]777;notify;TITLE;BODY\a`, as urxvt and
   foot do); and a command of ten seconds or more ending in a hooked
   shell ("done after 42s", or an error "failed (2) after 3m 05s").
-- **How it shows.** `⚑3` at the bar's right, before the clock: the
+- **How it shows.** `⚑3` at the bar's right, before the extensions' segments and the clock: the
   notices not yet seen, in the colour of the most urgent. A click there
   (or `:notices`) lists them, the newest first; Enter goes to one's
   pane. A warning or an error about a pane weighs it on the tree as a
@@ -414,7 +414,8 @@ it again, paste it again, and see how you type. On by default;
 Notes you write in your editor, kept and found again.
 
 - **Writing one.** `:note TITLE` (or Space n) makes a note and opens
-  it in your editor in a pane of its own: the config's `editor`, else
+  it in your editor in a pane of its own: the config's `editor` (a line
+  the shell reads: `editor code --wait`, a path with spaces quoted), else
   `$VISUAL`, else `$EDITOR`, else the first of nvim, vim, vi and nano
   there is. Its first line is its title (a Markdown heading's `#`s left
   out). Each time you save, it is kept: no command, no step of imux's.
@@ -637,8 +638,9 @@ prompt, the best by it, so Up goes to the next. A list in its own order
 (help's keys, the map's tree) runs down from a prompt on top. A click
 on a row picks it (ticks it, in a chooser that picks several), a click
 elsewhere in the finder does nothing, and one outside it is Esc. What you pick in a finder ranks higher there next
-time (frecency, kept with the session): first with nothing typed, and
-ahead of an equal match. The preview shows the pane itself for a pane
+time (frecency, kept with the session): first with nothing typed (but
+in a list in its own order, help's and the map's), and ahead of an equal
+match. The preview shows the pane itself for a pane
 (the launcher's open panes, the map's rows), and what a row is and runs
 otherwise.
 
@@ -657,7 +659,10 @@ search) edits as readline's does, with a cursor:
 | `Ctrl+u`                         | erase back to the start                |
 | `Ctrl+Up`, `Ctrl+Down`           | a finder's queries before (those beginning with what is typed), kept with the session |
 
-Up and Down move a finder's list, as `Ctrl+n`/`Ctrl+p` and
+Up and Down step through the lines typed before where there is no list
+to move: the command line, a pane's command box, and copy mode's search
+(one history for every pane, as vim's `/`). Up and Down move a finder's
+list, as `Ctrl+n`/`Ctrl+p` and
 `Ctrl+j`/`Ctrl+k` do, PageUp and PageDown a page. In the explorer's
 list, as in settings, `j`/`k`, `gg`/`G`, `Ctrl+d`/`Ctrl+u` (half a page)
 and `Ctrl+f`/`Ctrl+b` move. Backspace on an empty line gives it up: the
@@ -682,7 +687,9 @@ pane "terminal" {
 
 Its keys come before COMMAND's while such a pane has the focus (a `$mod`
 key works from any mode, a plain one in COMMAND); its commands run as
-`:gs`, offered first among the command line's completions. One pane can
+`:gs`, offered first among the command line's completions. A pane's own
+command comes before ctm's of the same name (one named `q` runs, not the
+quitting `q`), from the command line, the pane's box and a call alike. One pane can
 have its own while it runs: `:bind ctrl+g pane send make\n`, `:unbind
 ctrl+g`, `:define t pane send cargo test\n` (a script: `imux::command`
 with the same lines). The KEYS menu lists them under "This pane's own".
@@ -788,7 +795,9 @@ A config in i3's grammar is read from `$XDG_CONFIG_HOME/imux/config`
 more than the 2000 lines a terminal keeps by default). imux does not write
 one: without it, the defaults apply. A session reads it again when it
 changes, or on `:reload`: everything in it applies at once, but
-`$scrollback`, which terminals opened from then on keep.
+`$scrollback`, which terminals opened from then on keep, and workspace
+names: a workspace renamed while the session runs keeps its name until
+its own `workspace N NAME` line changes.
 
 A `#` starts a comment at a line's start, or standing alone as a word
 after one (`statusbars focused  # all, focused or off`), outside quotes:
@@ -806,7 +815,9 @@ or none comes.
 `map COMPONENT.MODE KEYS ACTION` binds a component's action, its keys
 written as a sequence is (`map list.normal Ctrl+d Enter page-down`, or
 characters run together: `map list.normal gg top`). `leader KEYS COMMAND`
-binds a key under Space; a key is a plain one, or one with Shift
-(`leader W …` or `leader Shift+w …`, the same key). `nop` takes a key
+binds a key under Space; a key is a plain one, or a letter with Shift
+(`leader W …` or `leader Shift+w …`, the same key; a sign is written as
+the character it is, `leader < …`). Esc and Backspace are the panel's
+own, and so is Tab as a first key (it turns the panel's tabs). `nop` takes a key
 away wherever it is bound, a default one too: `bindsym $mod+q nop`,
 `leader q nop` (and a group of the leader left with no key with it).

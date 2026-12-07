@@ -394,7 +394,14 @@ impl Database {
 
     /// Rows of what pane `pane` wrote, `texts` in order: all written in
     /// one transaction, one round trip, or none.
-    pub(crate) fn add_rows(&self, pane: u32, title: &str, texts: &[&str]) -> Result<(), String> {
+    /// Each row says its session: a pane's number is the session's own.
+    pub(crate) fn add_rows(
+        &self,
+        session: &str,
+        pane: u32,
+        title: &str,
+        texts: &[&str],
+    ) -> Result<(), String> {
         if texts.is_empty() {
             return Ok(());
         }
@@ -406,10 +413,10 @@ impl Database {
         self.query(
             "BEGIN TRANSACTION;
              FOR $row IN $rows {
-                 CREATE archive CONTENT { seq: $row.seq, pane: $row.pane, title: $row.title, text: $row.text, at: time::now() } RETURN NONE;
+                 CREATE archive CONTENT { seq: $row.seq, session: $sess, pane: $row.pane, title: $row.title, text: $row.text, at: time::now() } RETURN NONE;
              };
              COMMIT TRANSACTION;",
-            json!({ "rows": rows }),
+            json!({ "rows": rows, "sess": session }),
         )?;
         // Taken only once written: a failed batch leaves no gap.
         self.next_seq.store(
@@ -453,13 +460,12 @@ impl Database {
     /// the architecture's graph grown by them: each node a `perf_node`,
     /// each parent's node to its child's a `perf_calls` edge counting the
     /// calls and their time (`edges`: `{ from, to, count, took_us }`).
-    /// Spans begun before `cut_us` are dropped when it is given.
+    /// Their old are taken away by the clock, as every kept table's.
     pub(crate) fn add_spans(
         &self,
         session: &str,
         spans: &[Value],
         edges: &[Value],
-        cut_us: Option<u64>,
     ) -> Result<(), String> {
         let nodes: std::collections::BTreeSet<&str> = spans
             .iter()
@@ -480,9 +486,8 @@ impl Database {
                          CONTENT { id: $id, count: $edge.count, took_us: $edge.took_us, seen: time::now() } RETURN NONE;
                  };
              };
-             IF $cut != NONE { DELETE span WHERE at_us < $cut RETURN NONE; };
              COMMIT TRANSACTION;",
-            json!({ "of": session, "spans": spans, "nodes": nodes, "edges": edges, "cut": cut_us }),
+            json!({ "of": session, "spans": spans, "nodes": nodes, "edges": edges }),
         )
         .map(drop)
     }
@@ -537,8 +542,8 @@ mod tests {
             // Written at once: one time, maybe, each its own place.
             let rows: Vec<String> = (0..5).map(|n| format!("row {n}\n")).collect();
             let rows: Vec<&str> = rows.iter().map(String::as_str).collect();
-            assert_eq!(database.add_rows(1, "t", &rows[..2]), Ok(()));
-            assert_eq!(database.add_rows(1, "t", &rows[2..]), Ok(()));
+            assert_eq!(database.add_rows("s", 1, "t", &rows[..2]), Ok(()));
+            assert_eq!(database.add_rows("s", 1, "t", &rows[2..]), Ok(()));
             assert_eq!(database.archive_rows(), Ok(5));
             assert_eq!(database.drop_oldest(2), Ok(()));
             assert_eq!(database.archive_rows(), Ok(3));
@@ -710,23 +715,13 @@ mod tests {
                 span(2, "ctm.render", Some("imux.draw"), 101),
             ];
             assert_eq!(
-                database.add_spans(
-                    "s",
-                    &first,
-                    edge.as_array().map_or(&[][..], Vec::as_slice),
-                    None
-                ),
+                database.add_spans("s", &first, edge.as_array().map_or(&[][..], Vec::as_slice),),
                 Ok(())
             );
-            // Again: the same edge counts twice; the oldest span cut.
+            // Again: the same edge counts twice.
             let again = [span(3, "ctm.render", Some("imux.draw"), 200)];
             assert_eq!(
-                database.add_spans(
-                    "s",
-                    &again,
-                    edge.as_array().map_or(&[][..], Vec::as_slice),
-                    Some(101)
-                ),
+                database.add_spans("s", &again, edge.as_array().map_or(&[][..], Vec::as_slice),),
                 Ok(())
             );
             let found = database
@@ -739,11 +734,7 @@ mod tests {
                 )
                 .unwrap_or_else(|err| panic!("{err}"));
             assert_eq!(found.len(), 4, "{found:?}");
-            assert_eq!(
-                found[0].as_array().map(Vec::len),
-                Some(2),
-                "the one before 101 cut: {found:?}"
-            );
+            assert_eq!(found[0].as_array().map(Vec::len), Some(3), "{found:?}");
             assert_eq!(found[1], json!([["ctm.render"]]), "{found:?}");
             assert_eq!(found[2], json!([2]), "{found:?}");
             assert_eq!(found[3], json!(["s"]), "{found:?}");
@@ -789,7 +780,7 @@ mod bench {
         for batch in rows.chunks(100) {
             let batch: Vec<&str> = batch.iter().map(String::as_str).collect();
             database
-                .add_rows(1, "t", &batch)
+                .add_rows("s", 1, "t", &batch)
                 .unwrap_or_else(|err| panic!("{err}"));
         }
         println!("filled 5000 rows in {:?}", began.elapsed());

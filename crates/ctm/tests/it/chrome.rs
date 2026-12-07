@@ -705,6 +705,10 @@ fn enter_on_nothing_found_in_the_menu_closes_it_as_every_finder() {
     assert!(m.overlay_open());
     press(&mut m, "Return");
     assert!(!m.overlay_open(), "closed: {}", screen(&mut m, 100, 30));
+    // And what was typed kept, as every finder keeps it: Ctrl+Up again.
+    press(&mut m, "$mod+Shift+m / Ctrl+Up");
+    let shown = screen(&mut m, 100, 30);
+    assert!(shown.contains("zzqqxx"), "{shown}");
 }
 
 #[test]
@@ -858,6 +862,10 @@ fn nothing_opens_over_the_timer() {
     let chip = m.chip();
     let _ = m.command("help");
     assert_eq!(m.chip(), chip, "the timer still holds the screen");
+    // Nor does a restore close it: it is no view of the session replaced.
+    let state = m.state();
+    assert!(m.restore(state).is_ok());
+    assert_eq!(m.chip(), chip, "the timer stays through a restore");
 }
 
 #[test]
@@ -905,4 +913,32 @@ fn tab_completes_a_pane_s_own_command_to_its_name_whatever_it_runs() {
         .trim_start_matches(':')
         .to_owned();
     assert_eq!(line, "tq", "{shown}");
+}
+
+/// Enter on no row in the map closes it as Esc does, the browsing undone,
+/// as every finder closes on nothing.
+#[test]
+fn enter_on_nothing_in_the_map_puts_the_focus_back() {
+    let mut m = crate::support::manager();
+    crate::support::press(&mut m, "$mod+Return $mod+Return");
+    let before = m.tree().focused();
+    crate::support::press(&mut m, "$mod+g");
+    crate::support::type_in(&mut m, "table 1");
+    assert_ne!(m.tree().focused(), before, "browsing moved the focus");
+    crate::support::type_in(&mut m, "zzzq");
+    crate::support::press(&mut m, "Return");
+    assert!(!m.overlay_open());
+    assert_eq!(m.tree().focused(), before, "put back");
+}
+
+/// The menu's item of the workspace showing is where it is: Enter on it
+/// leaves the workspace as it is (`workspace N` on it would go back).
+#[test]
+fn the_menus_current_workspace_does_nothing() {
+    let mut m = crate::support::manager();
+    crate::support::press(&mut m, "$mod+Return $mod+2 $mod+Return $mod+1");
+    assert_eq!(m.tree().current(), 1);
+    let _ = m.command("menu workspace");
+    crate::support::press(&mut m, "Return");
+    assert_eq!(m.tree().current(), 1, "still on the one showing");
 }

@@ -486,20 +486,40 @@ impl Chat {
         line
     }
 
-    /// A line typed on the pane: a message, or one of its commands.
+    /// One of the chat's commands, by its word (`uname`, `status`,
+    /// `who`, `me`, `msg`; any other word a message to all): what to say
+    /// of it. The `:` line and the pane's `/word` alike.
+    pub(crate) fn command(&mut self, word: &str, rest: &str, now: u64) -> Result<String, String> {
+        let rest = rest.trim();
+        match word {
+            "uname" => self.rename(rest, now),
+            "status" => self.set_status(rest, now),
+            "who" => Ok(self.who_line(now)),
+            "me" => self
+                .send(rest, true, None, None, now)
+                .map(|_| String::new()),
+            "msg" => {
+                let (to, text) = rest.split_once(' ').ok_or("msg NAME TEXT")?;
+                self.send(text, false, Some(to), None, now)
+                    .map(|_| format!("to {to}: {}", text.trim()))
+            }
+            _ => self
+                .send(rest, false, None, None, now)
+                .map(|_| String::new()),
+        }
+    }
+
+    /// A line typed on the pane: a message, or one of its commands
+    /// (`/word`, as [`Chat::command`] reads the word).
     pub(crate) fn typed(&mut self, line: &str, now: u64) -> Result<String, String> {
         let line = line.trim();
         let (word, rest) = line.split_once(' ').unwrap_or((line, ""));
-        match word {
-            "/me" => self.send(rest, true, None, None, now),
-            "/msg" => {
-                let (to, text) = rest.trim().split_once(' ').ok_or("/msg NAME TEXT")?;
-                self.send(text, false, Some(to), None, now)
+        match word.strip_prefix('/') {
+            Some(word @ ("uname" | "status" | "who" | "me" | "msg")) => {
+                self.command(word, rest, now)
             }
-            "/uname" | "/nick" => self.rename(rest, now),
-            "/status" => self.set_status(rest, now),
-            "/who" => Ok(self.who_line(now)),
-            _ => self.send(line, false, None, None, now),
+            Some("nick") => self.command("uname", rest, now),
+            _ => self.command("", line, now),
         }
     }
 
@@ -883,7 +903,7 @@ impl Component for ChatPane {
                     self.back = 0;
                     let said = self.shell.chat().typed(&line, crate::term::now_ms());
                     match said {
-                        Ok(said) if line.starts_with('/') => pane.say(said),
+                        Ok(said) if !said.is_empty() => pane.say(said),
                         Ok(_) => {}
                         Err(why) => pane.say(why),
                     }
@@ -904,7 +924,11 @@ impl Component for ChatPane {
         Outcome::Handled
     }
 
-    fn paste(&mut self, text: &str) {
+    fn takes_paste(&self) -> bool {
+        true
+    }
+
+    fn paste(&mut self, text: &str, _pane: &mut ctm::PaneCtx<'_>) {
         self.line.insert(&text.replace(['\n', '\r'], " "));
         self.drawn = u64::MAX;
     }
@@ -1121,5 +1145,26 @@ mod tests {
         assert!(recent.iter().any(|m| m.agent && m.name == "builder"));
         // Carl not heard from for five minutes: gone.
         assert!(ann.who(1500 + HERE_MS + 1).iter().all(|m| m.name != "carl"));
+    }
+
+    #[test]
+    fn the_panes_commands_say_what_the_colon_lines_say() {
+        let mut ann = Chat::as_who("a", "ann");
+        assert_eq!(
+            ann.typed("/me waves", 1000),
+            Ok(String::new()),
+            "nothing, as :me"
+        );
+        assert_eq!(ann.typed("/msg bob hi", 1100).as_deref(), Ok("to bob: hi"));
+        assert_eq!(
+            ann.command("msg", "bob hi", 1150).as_deref(),
+            Ok("to bob: hi")
+        );
+        assert_eq!(
+            ann.typed("/stauts busy", 1200),
+            Ok(String::new()),
+            "a message, no id said"
+        );
+        assert_eq!(ann.typed("/msg bob", 1300), ann.command("msg", "bob", 1300));
     }
 }

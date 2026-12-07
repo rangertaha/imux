@@ -333,13 +333,18 @@ impl Explorer {
         };
         match chord.key {
             Key::Esc | Key::Char('q' | 'h') | Key::Left => self.choosing = None,
-            Key::Char('j') | Key::Down => {
-                self.choosing = Some((path, (on + 1).min(FORMS.len() - 1)));
-            }
-            Key::Char('k') | Key::Up => self.choosing = Some((path, on.saturating_sub(1))),
             Key::Char(c @ '1'..='7') => return pick(usize::from(c as u8 - b'1')),
             Key::Enter | Key::Char('l') => return pick(on),
-            _ => {}
+            // Moved as every list moves (j k, the arrows, Ctrl+n Ctrl+p,
+            // Home End, the pages).
+            _ => {
+                if let Some(to) = super::NavKeys::default()
+                    .read(chord, false)
+                    .and_then(|nav| nav.moved(on, FORMS.len(), FORMS.len()))
+                {
+                    self.choosing = Some((path, to));
+                }
+            }
         }
         Flow::Stay
     }
@@ -428,20 +433,30 @@ impl Explorer {
         );
     }
 
+    /// Where the forms' list is drawn over the explorer in `area`, its
+    /// frame included: what a click on it is read against too.
+    fn forms_area(area: Rect) -> Rect {
+        let width = area.width.saturating_sub(8).min(100);
+        let height = cells(FORMS.len()) + 2;
+        Rect::new(
+            area.x + (area.width - width) / 2,
+            area.y + area.height.saturating_sub(height) / 2,
+            width,
+            height.min(area.height),
+        )
+    }
+
     /// Draws the forms' list over the explorer, in `area`.
     fn draw_choosing(&self, area: Rect, theme: &Theme, buf: &mut Buffer) {
         let Some((path, on)) = &self.choosing else {
             return;
         };
-        let width = area.width.saturating_sub(8).min(100);
-        let height = cells(FORMS.len()) + 2;
-        let at = Rect::new(
-            area.x + (area.width - width) / 2,
-            area.y + area.height.saturating_sub(height) / 2,
-            width,
-            height.min(area.height),
+        let inner = framed(
+            "Insert into the terminal",
+            Self::forms_area(area),
+            theme,
+            buf,
         );
-        let inner = framed("Insert into the terminal", at, theme, buf);
         for (row, name) in FORMS.iter().enumerate() {
             let y = inner.y + cells(row);
             if y >= inner.y + inner.height {
@@ -493,6 +508,10 @@ fn framed(title: &str, area: Rect, theme: &Theme, buf: &mut Buffer) -> Rect {
 }
 
 impl<A: App> Overlay<A> for Explorer {
+    fn kind(&self) -> &'static str {
+        "explorer"
+    }
+
     fn key(&mut self, chord: Chord, manager: &mut Manager<A>) -> Flow {
         if self.choosing.is_some() {
             return self.choose_key(chord);
@@ -552,6 +571,9 @@ impl<A: App> Overlay<A> for Explorer {
                     self.refresh();
                 }
             }
+            // Enter on no row (a filter that finds nothing): closed, as
+            // every finder closes on it.
+            (Key::Enter, false) if self.row().is_none() => return Flow::Close,
             (Key::Char('l') | Key::Right | Key::Enter, false) => {
                 if let Some(row) = self.row() {
                     if row.dir && row.path != self.root {
@@ -665,6 +687,24 @@ impl<A: App> Overlay<A> for Explorer {
             return Flow::Close;
         };
         if self.choosing.is_some() {
+            // A row picked as Enter on it picks it, as in every list.
+            let forms = Self::forms_area(area);
+            let inner = Rect::new(
+                forms.x + 1,
+                forms.y + 1,
+                forms.width.saturating_sub(2),
+                forms.height.saturating_sub(2),
+            );
+            if inner.contains(at) {
+                let row = usize::from(at.y - inner.y);
+                return match u8::try_from(row)
+                    .ok()
+                    .filter(|row| usize::from(*row) < FORMS.len())
+                {
+                    Some(row) => self.choose_key(Chord::plain(Key::Char(char::from(b'1' + row)))),
+                    None => Flow::Stay,
+                };
+            }
             return if area.contains(at) {
                 Flow::Stay
             } else {

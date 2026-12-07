@@ -81,7 +81,7 @@ From the kernel:
 | `{"event":{"topic","data"}}` | an event it subscribes to |
 | `{"call":{"id","method","params","role"}}` | a call of a method it provides; `role` is the caller's |
 | `{"reply":{"id","result"}}` | the answer to its call, with the `id` it gave |
-| `{"refused":{"message"}}` | something it asked was not allowed |
+| `{"refused":{"message", "topic"?}}` | something it asked was not allowed; `topic` names a publish refused (that one message dropped, the rest go on) |
 
 A method belongs to the first service to provide it: another that
 provides it too is refused while the first stays (an admin's excepted,
@@ -125,7 +125,7 @@ segment is an extension's own, so only an extension makes one).
 | `pane.streams` | viewer | `{"pane"?}` | `{"pane", "terminal", "open": [{"stream", "readers"}]}` | a terminal's number and the streams being read |
 | `pane.type` | operator | `{"pane"?, "text"}` | `{"pane"}` | types text into a pane's program |
 | `pane.keys` | operator | `{"pane"?, "keys": ["Ctrl+c", "Return"]}` | `{"pane"}` | presses keys in a pane's program, by name |
-| `pane.open` | operator | `{"kind"?, "command"?, "cwd"?, "env"?, "name"?, "hold"?, "split"?, "gate"?, "no_echo"?, "beside"?, "size"?}` | `{"pane"}` | opens a pane beside the focused one (or after `beside`, when it is tiled on the workspace showing, without going to it first): a terminal, or a `feed` pane an extension draws; `size` [rows, cols] until it is first drawn; `no_echo`: what is fed to its input not echoed (a program feeding it) |
+| `pane.open` | operator | `{"kind"?, "command"?, "cwd"?, "env"?, "name"?, "hold"?, "split"?, "gate"?, "no_echo"?, "beside"?, "size"?}` | `{"pane"}` | opens a pane beside the focused one (or after `beside`, when it is tiled on the workspace showing, without going to it first): a terminal (the default), a `feed` pane an extension draws, or any other kind `:open` names (`chat`, a script's pane); `size` [rows, cols] until it is first drawn; `no_echo`: what is fed to its input not echoed (a program feeding it) |
 | `pane.popup` | operator | `{"command"?, "cwd"?}` | `{"pane"}` | opens a terminal floating over the tiling |
 | `pane.errors` | viewer | `{"pane"?}` | `{"panes": [{"pane", "errors", "notices", "matches", "workspace"}], "total"}` | the panes whose programs failed since they were last cleared (a hooked shell's commands, a program's exit), those a warning or error told about weighs on (its weight in notices, until seen), and those with lines matching the watch (:/ PATTERN) not yet seen: one pane's, when given; total counts the errors |
 | `usage.read` | viewer | `{}` | `{"panes": [{"pane", "name", "workspace", "score", "visits", "focus_ms", "keys"}], "keys": [{"name", "score", "uses"}], "commands": [...]}` | how each pane, key chord and command is used, as frecency (a score that halves every four hours unused), the most used first |
@@ -134,7 +134,7 @@ segment is an extension's own, so only an extension makes one).
 | `notice.list` | viewer | `{}` | `{"notices": [{"id", "level", "title", "text", "pane", "from", "at_ms", "seen"}], "unseen"}` | the notices kept (the last 200), the oldest first, and how many are not seen |
 | `input.history` | viewer | `{"text"?, "kind"?, "limit"?}` | `{"entries": [{"id", "at_ms", "terminal", "pane", "kind", "text", "status"?, "took_ms"?}]}` | the input history: what the person typed and pasted into the terminals (passwords typed at a prompt too), the commands their shells ran with how each ended, and their snippets; the newest first holding every word of text, of kind (line, paste, command, snippet) when given, each text once (default 50) |
 | `input.read` | viewer | `{}` | `{"on", "kept", "wpm", "backspace_rate", "stats": {"keys", "chars", "backspaces", "typing_ms", "pauses", "pause_ms", "lines", "pastes", "pasted_chars", "commands", "failed", "snippets"}}` | how the person types: words a minute (pauses of two seconds or more left out), the share of keys that are backspaces, pauses, lines, pastes, commands |
-| `input.replay` | operator | `{"id", "pane"?}` | `{"pane", "text"}` | pastes an input history entry into a pane's program (the focused pane's by default), as a paste: not run until Enter |
+| `input.replay` | operator | `{"id", "pane"?}` | `{"pane", "text", "said"}` | puts an input history entry back into a pane that takes a paste (the focused pane by default: a terminal, the chat's line) as `:input paste N` does: a paste, its last line end dropped so it is not run until Enter (copy mode left; the focused pane in INPUT) |
 | `input.snippet` | operator | `{"text"}` | `{"id"}` | keeps text in the input history as a snippet |
 | `note.list` | viewer | `{"text"?, "limit"?, "whole"?}` | `{"notes": [{"id", "title", "at_ms", "lines"}]}` | the person's notes holding every word of text (case ignored), the newest saved first (default 100); whole: each as note.read gives it |
 | `note.read` | viewer | `{"id"}` | `{"id", "title", "text", "at_ms"}` | a note, whole: its first line is its title |
@@ -151,10 +151,10 @@ segment is an extension's own, so only an extension makes one).
 | `command.register` | operator | `{"name", "help"?, "method"?}` | `{"command", "method"}` | adds a command to the command line; running it calls `method` (default `command.NAME`, which the extension provides) with `{"args", "cwd"}` (the words after the name, and the folder of the pane it was typed in, when known), its answer said |
 | `keys.bind` | operator | `{"keys", "command", "mode"?}` | `{"keys", "command"}` | binds keys (`$mod+g`) to a line of the command line (`a; b` chained) or a registered command, in `mode` (made when there is none) or the default one |
 | `bar.set` | operator | `{"segment", "text"}` | `{"segment"}` | shows `text` at the bar's right end, before the clock; empty text removes it |
-| `session.rename` | admin | `{"name"}` | `{"session"}` | renames the session |
+| `session.rename` | admin | `{"name"}` | `{"session", "said"}` | renames the session; `said` is what it says of it |
 | `session.reload` | admin | `{}` | `{"said"}` | reads the config again |
 | `session.metrics` | viewer | `{}` | `{"uptime_s", "frames", "fps", "draw_us", "input_to_frame_us", "bytes_in", "bytes_out", "messages", "clients", "rss_kb", "cpu_ms", "panes": [{"pane", "bytes_in", "parse_us"}]}` | what the session costs: frames and their draw times, input-to-frame latency (p50, p95, max in µs), bytes, memory, CPU, each pane's counters |
-| `kernel.services` | viewer | `{}` | `{"services": [{"id", "name", "remote", "role", "topics", "methods"}], "programs"}` | the kernel's services and the programs kept running |
+| `kernel.services` | viewer | `{}` | `{"services": [{"id", "name", "remote", "role", "topics", "methods", "protocol", "capabilities"}], "programs", "extensions": [{"name", "role", "description", "command", "autostart", "running", "log"}], "built_ins": [{"name", "on"}]}` | the kernel's services, the programs kept running, the extensions and the built-ins |
 
 | event | data | when |
 |---|---|---|
@@ -176,7 +176,7 @@ segment is an extension's own, so only an extension makes one).
 | `note.deleted` | `{"id"}` | a note was taken away |
 | `chat.say` | `{"id", "from", "name", "text", "me", "to"?, "at_ms", "agent"}` | a message said in the chat here (the pane, :me, :msg, chat.send); share chat.* over the mesh to reach other nodes, whose messages come as mesh.event.chat.say |
 | `chat.presence` | `{"key", "name", "status", "at_ms", "agent"}` | this session is in the chat: each minute once it is used there, and at each uname or status |
-| `notice.posted` | `{"id", "level", "title", "text", "pane", "pane_title", "from", "at_ms"}` | a notice was posted: by notify (from command), imux notify (cli), a service (service), a program's OSC 9 or 777 (osc), or a command of ten seconds or more ending (shell) |
+| `notice.posted` | `{"id", "level", "title", "text", "pane", "pane_title", "from", "at_ms"}` | a notice was posted: by notify (from command), imux notify (cli), a service (service), a script's imux::notice (script), a program's OSC 9 or 777 (osc), or a command of ten seconds or more ending (shell) |
 | `perf.spans` | `{"session", "spans": [{"sid", "parent", "node", "parent_node", "path", "detail", "at_us", "took_us", "thread"}], "dropped"}` | the spans timed since the last batch, each few seconds while :instrument is on |
 <!-- api:end -->
 
@@ -237,7 +237,7 @@ and must not lose the first message. A topic is words with
 dots between them; a pattern is `*` (every topic) or a prefix and `.*` (`build.*`), quoted so the shell leaves it alone; any other `*` is refused. The session's own topics
 (`session.`, `client.`, `pane.`, `kernel.`, `notice.`, `input.`,
 `chat.`, `note.`, `metrics.`, `usage.`, `operator.`, `perf.`: every event it
-lists) can be subscribed to, but published only by an admin service,
+lists; and `mesh.`, what imux-mesh says its peers said) can be subscribed to, but published only by an admin service,
 never by `imux pub` or `imux channel` (a program in a pane joins as the
 owner: so it cannot pass off a message as the session's). The messages are the kernel's events, so services and
 extensions see them too, and they reach them as they reach `imux sub`.

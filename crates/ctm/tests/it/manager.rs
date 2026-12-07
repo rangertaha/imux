@@ -1066,3 +1066,17 @@ fn a_restore_closes_the_overlay_open_over_the_session_it_replaces() {
         "the map closed over the session it showed, the focus restored kept"
     );
 }
+
+#[test]
+fn a_host_command_typed_on_the_command_line_is_counted_as_every_way() {
+    let mut m = manager();
+    press(&mut m, "$mod+Return :");
+    crate::support::type_in(&mut m, "say hi");
+    let effects = press(&mut m, "Return");
+    assert!(
+        effects.contains(&Effect::Host("say hi".to_owned())),
+        "{effects:?}"
+    );
+    let report = m.usage_report().to_string();
+    assert!(report.contains("say"), "counted: {report}");
+}

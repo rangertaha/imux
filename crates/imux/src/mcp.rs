@@ -41,7 +41,7 @@ an agent's output and its diff. Performance (when imux-store runs and `:instrume
 
 /// Starts a session detached: its name, its first command, where.
 pub(crate) type Starter<'a> =
-    &'a dyn Fn(&str, &[String], Option<&Path>, bool) -> Result<(), String>;
+    &'a dyn Fn(&str, &[String], Option<&Path>, bool) -> Result<Option<String>, String>;
 
 /// Serves the protocol on stdin and stdout until stdin ends.
 pub(crate) fn serve(dir: &Path, start: Starter<'_>) -> io::Result<()> {
@@ -443,15 +443,19 @@ fn call(dir: &Path, start: Starter<'_>, name: &str, args: &Value) -> Result<Stri
                 None => paths::free_name(dir),
             };
             let cwd = text("cwd")?.map(PathBuf::from);
-            start(
+            let note = start(
                 &name,
                 &imux_kernel::params::words(args, "command")?,
                 cwd.as_deref(),
                 imux_kernel::params::flag(args, "fresh")?,
             )?;
-            Ok(format!(
+            let started = format!(
                 "session {name} started; the person can watch with `imux attach -t {name}`"
-            ))
+            );
+            Ok(match note {
+                Some(note) => format!("{started} · {note}"),
+                None => started,
+            })
         }
         "kill_session" => {
             // As `imux kill`: its words, and back once the session has
@@ -637,7 +641,7 @@ fn control(dir: &Path, args: &Value, control: Control) -> Result<Value, String> 
 }
 
 /// Waits as `wait_for` asks, reading pane `pane`.
-fn wait(dir: &Path, args: &Value, pane: Option<u32>) -> Result<String, String> {
+fn wait(dir: &Path, args: &Value, mut pane: Option<u32>) -> Result<String, String> {
     use imux_kernel::params;
     let ms = |key: &str, default: u64| {
         params::count(args, key).map(|ms| Duration::from_millis(ms.unwrap_or(default)))
@@ -662,6 +666,13 @@ fn wait(dir: &Path, args: &Value, pane: Option<u32>) -> Result<String, String> {
     let mut seen: Option<usize> = None;
     loop {
         let answer = client::control(&socket, Control::Read { pane, scrollback })?;
+        // No pane named: the one focused as the wait began, read to its
+        // end wherever the focus goes.
+        if pane.is_none() {
+            pane = answer["pane"]
+                .as_u64()
+                .and_then(|id| u32::try_from(id).ok());
+        }
         let text = answer["text"].as_str().unwrap_or("").to_owned();
         let done = if let Some(wanted) = wanted {
             let count = text.matches(wanted).count();
@@ -702,8 +713,32 @@ mod tests {
     use super::*;
 
     #[expect(clippy::unnecessary_wraps, reason = "a Starter's signature")]
-    fn nothing(_: &str, _: &[String], _: Option<&Path>, _: bool) -> Result<(), String> {
-        Ok(())
+    fn nothing(_: &str, _: &[String], _: Option<&Path>, _: bool) -> Result<Option<String>, String> {
+        Ok(None)
+    }
+
+    #[test]
+    fn start_session_says_what_the_start_said() {
+        #[expect(clippy::unnecessary_wraps, reason = "a Starter's signature")]
+        fn noted(
+            _: &str,
+            _: &[String],
+            _: Option<&Path>,
+            _: bool,
+        ) -> Result<Option<String>, String> {
+            Ok(Some("its saved layout is left as it is".to_owned()))
+        }
+        let said = call(
+            Path::new("/nonexistent"),
+            &noted,
+            "start_session",
+            &json!({"name": "x"}),
+        );
+        assert!(
+            said.as_deref()
+                .is_ok_and(|said| said.contains("left as it is")),
+            "{said:?}"
+        );
     }
 
     #[test]

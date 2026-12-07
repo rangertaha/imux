@@ -168,16 +168,9 @@ fn bind(keys: &str, f: Function) {
 fn define(name: &str, f: Function) {
     with(|r| {
         let name = name.trim().to_owned();
-        if name.is_empty() || name.contains(char::is_whitespace) {
-            r.errors
-                .push(format!("imux::define({name:?}): a command is one word"));
-            return;
-        }
-        // The owner rule an extension's command.register keeps too.
-        if crate::server::own_command(&name) {
-            r.errors.push(format!(
-                "imux::define({name:?}): {name} is imux's own command"
-            ));
+        // The rule an extension's command.register keeps too.
+        if let Some(why) = crate::server::command_name_refused(&name) {
+            r.errors.push(format!("imux::define({name:?}): {why}"));
             return;
         }
         r.commands.retain(|(known, _)| *known != name);
@@ -188,10 +181,9 @@ fn define(name: &str, f: Function) {
 fn segment(name: &str, f: Function) {
     with(|r| {
         let name = name.trim().to_owned();
-        if !matches!(ctm::Segment::named(&name), Some(ctm::Segment::Own(_))) {
-            r.errors.push(format!(
-                "imux::segment({name:?}): a segment is one word, none of ctm's own"
-            ));
+        // The rule an extension's bar.set keeps too.
+        if let Some(why) = crate::server::segment_name_refused(&name) {
+            r.errors.push(format!("imux::segment: {why}"));
             return;
         }
         r.segments.retain(|(known, _)| *known != name);
@@ -890,6 +882,7 @@ mod tests {
             pub fn main() {
                 imux::define("reload", |args| imux::notify("mine"));
                 imux::define("kill", |args| imux::notify("mine"));
+                imux::define("a;b", |args| imux::notify("mine"));
                 imux::pane(#{ name: "chat", render: |w, h| "x" });
                 imux::on("rename", |to| imux::notify(`now ${to} ${imux::session()}`));
             }
@@ -911,7 +904,11 @@ mod tests {
                 .any(|e| e.contains("kill is imux's own command")),
             "ctm's too: {errors:?}"
         );
-        assert_eq!(errors.len(), 3, "rename is an event: {errors:?}");
+        assert!(
+            errors.iter().any(|e| e.contains("is no command name")),
+            "named as command.register names one: {errors:?}"
+        );
+        assert_eq!(errors.len(), 4, "rename is an event: {errors:?}");
         let _ = take_actions();
         rename("next");
         assert_eq!(take_actions(), [Action::Say("now next next".to_owned())]);

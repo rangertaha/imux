@@ -42,13 +42,13 @@ impl Component for Raw {
         Outcome::Handled
     }
 
-    fn paste(&mut self, text: &str) {
+    fn paste(&mut self, text: &str, _pane: &mut ctm::PaneCtx<'_>) {
         self.0.borrow_mut().pasted.push_str(text);
     }
 
-    fn person_pasted(&mut self, text: &str) {
+    fn person_pasted(&mut self, text: &str, pane: &mut ctm::PaneCtx<'_>) {
         self.0.borrow_mut().by_person.push_str(text);
-        self.paste(text);
+        self.paste(text, pane);
     }
 
     fn commands(&self) -> Vec<(String, String)> {

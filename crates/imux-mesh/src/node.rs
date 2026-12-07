@@ -1878,17 +1878,15 @@ impl Node {
             Err(format!("{}: not a channel", request.method))
         } else if let Some(wrong) = wrong {
             Err(wrong)
-        } else if topics.is_empty()
-            || topics.len() > MOST_TOPICS
-            || topics
-                .iter()
-                .any(|topic| !imux_kernel::valid_pattern(topic))
-        {
+        } else if topics.is_empty() || topics.len() > MOST_TOPICS {
             Err(format!(
                 "a channel names 1 to {MOST_TOPICS} topics (`crew`, `crew.*`)"
             ))
         } else {
-            self.guard.check(&peer, request, &params, now_ms())
+            topics
+                .iter()
+                .try_for_each(|topic| imux_kernel::pattern_allowed(topic))
+                .and_then(|()| self.guard.check(&peer, request, &params, now_ms()))
         }
         .and_then(|lets| {
             self.here

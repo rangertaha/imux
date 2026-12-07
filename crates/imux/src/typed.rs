@@ -45,14 +45,23 @@ impl Kind {
     /// Every kind.
     pub(crate) const ALL: [Self; 4] = [Self::Line, Self::Paste, Self::Command, Self::Snippet];
 
-    /// The kind named `word`.
-    pub(crate) fn named(word: &str) -> Option<Self> {
-        match word {
-            "line" | "lines" => Some(Self::Line),
-            "paste" | "pastes" => Some(Self::Paste),
-            "command" | "commands" => Some(Self::Command),
-            "snippet" | "snippets" => Some(Self::Snippet),
-            _ => None,
+    /// The kind named `word`, as every reader names it
+    /// ([`imux_kernel::typed::kind`]).
+    pub(crate) fn named(word: &str) -> Result<Self, String> {
+        let name = imux_kernel::typed::kind(word)?;
+        Self::ALL
+            .into_iter()
+            .find(|kind| kind.name() == name)
+            .ok_or_else(|| format!("no kind {word}"))
+    }
+
+    /// Its name, as it is stored and said.
+    pub(crate) const fn name(self) -> &'static str {
+        match self {
+            Self::Line => "line",
+            Self::Paste => "paste",
+            Self::Command => "command",
+            Self::Snippet => "snippet",
         }
     }
 }
@@ -436,6 +445,15 @@ impl History {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn each_kind_is_named_as_it_is_stored_and_as_the_store_reads_it() {
+        for kind in Kind::ALL {
+            assert_eq!(serde_json::to_value(kind).ok(), Some(kind.name().into()));
+            assert_eq!(Kind::named(&format!("{}s", kind.name())), Ok(kind));
+        }
+        assert_eq!(imux_kernel::typed::KINDS, Kind::ALL.map(Kind::name));
+    }
 
     fn typed(history: &mut History, terminal: u64, text: &str, mut now: u64) -> u64 {
         for c in text.chars() {

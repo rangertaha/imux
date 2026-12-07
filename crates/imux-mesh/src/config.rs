@@ -358,16 +358,11 @@ impl Config {
                 crate::guard::Allowance::parse(line)
                     .map_err(|e| format!("peer.{name}: open: {e}"))?;
             }
-            if let Some(bad) = peer
-                .channels
+            peer.channels
                 .iter()
                 .chain(&peer.publish)
-                .find(|topic| !imux_kernel::valid_pattern(topic))
-            {
-                return Err(format!(
-                    "peer.{name}: {bad} is not a topic (`crew`, `crew.*`)"
-                ));
-            }
+                .try_for_each(|topic| imux_kernel::pattern_allowed(topic))
+                .map_err(|why| format!("peer.{name}: {why}"))?;
             peers.insert(
                 name,
                 Peer {

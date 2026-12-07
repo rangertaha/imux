@@ -235,3 +235,308 @@ fn a_locked_pane_is_not_floated_and_keeps_its_lock() {
     assert!(m.tree().float(pane).is_none(), "it stays tiled");
     assert!(m.tree().pane_locked(pane), "and locked");
 }
+
+/// Panes 1 and the group v[2 3] side by side, the group locked.
+fn beside_a_locked_group() -> (ctm::Manager, Vec<PaneId>) {
+    let mut m = crate::support::plain_manager();
+    press(&mut m, "Return Return");
+    run(&mut m, "split v");
+    press(&mut m, "Return");
+    run(&mut m, "focus parent");
+    run(&mut m, "lock");
+    let panes = m.all_panes();
+    assert_eq!(panes.len(), 3);
+    assert!(
+        m.tree()
+            .lock_of(some(m.tree().leaf(panes[2]), "a leaf"))
+            .is_some(),
+        "locked"
+    );
+    (m, panes)
+}
+
+#[test]
+fn a_locked_group_left_alone_never_becomes_the_root_and_a_new_pane_still_opens() {
+    let (mut m, panes) = beside_a_locked_group();
+    assert!(m.focus_pane(panes[0]));
+    run(&mut m, "kill");
+    assert_eq!(m.tree().check(), Ok(()));
+    assert!(
+        m.tree()
+            .lock_of(some(m.tree().leaf(panes[1]), "a leaf"))
+            .is_some(),
+        "still locked"
+    );
+    press(&mut m, "Return");
+    assert_eq!(m.all_panes().len(), 3, "the new pane is placed");
+    assert_eq!(m.tree().check(), Ok(()));
+    let new = some(
+        m.all_panes().into_iter().find(|pane| !panes.contains(pane)),
+        "the new pane",
+    );
+    assert!(
+        m.tree()
+            .lock_of(some(m.tree().leaf(new), "a leaf"))
+            .is_none(),
+        "beside the group, never in it"
+    );
+}
+
+#[test]
+fn a_float_tiled_again_from_a_locked_group_goes_beside_it() {
+    let (mut m, panes) = beside_a_locked_group();
+    assert!(m.focus_pane(panes[0]));
+    run(&mut m, "floating toggle");
+    assert!(m.tree().float(panes[0]).is_some());
+    assert!(m.focus_pane(panes[2]));
+    assert!(m.focus_pane(panes[0]));
+    run(&mut m, "floating toggle");
+    assert!(m.tree().float(panes[0]).is_none(), "tiled");
+    assert!(
+        m.tree()
+            .lock_of(some(m.tree().leaf(panes[0]), "a leaf"))
+            .is_none(),
+        "beside the group, never in it"
+    );
+    assert_eq!(m.tree().check(), Ok(()));
+}
+
+#[test]
+fn a_locked_group_that_loses_a_member_stays_locked() {
+    let mut m = crate::support::plain_manager();
+    let focused = |m: &ctm::Manager| some(m.tree().focused(), "a pane");
+    press(&mut m, "Return Return");
+    let two = focused(&m);
+    run(&mut m, "split v");
+    press(&mut m, "Return");
+    run(&mut m, "split h");
+    press(&mut m, "Return");
+    let four = focused(&m);
+    // h[1 v[2 h[3 4]]]: the v group locked, then 2's process ends.
+    assert!(m.focus_pane(two));
+    run(&mut m, "focus parent");
+    run(&mut m, "lock");
+    m.reap_these(vec![two]);
+    assert_eq!(m.tree().check(), Ok(()));
+    assert!(
+        m.tree()
+            .lock_of(some(m.tree().leaf(four), "a leaf"))
+            .is_some(),
+        "still one group"
+    );
+}
+
+/// Every container's label, in the tree's order.
+fn labels(m: &ctm::Manager) -> Vec<String> {
+    m.tree()
+        .containers()
+        .into_iter()
+        .filter_map(|id| m.tree().container(id).and_then(|con| con.label.clone()))
+        .collect()
+}
+
+#[test]
+fn undo_brings_a_closed_container_back_whole() {
+    let mut m = manager();
+    press(&mut m, "$mod+Return $mod+Return $mod+v $mod+Return $mod+a");
+    ok(m.command("label logs"), "label");
+    ok(m.command("layout tabbed"), "tabbed");
+    assert_eq!(labels(&m), ["logs"]);
+    press(&mut m, "$mod+Shift+q");
+    assert_eq!(labels(&m), Vec::<String>::new());
+    press(&mut m, "$mod+u");
+    assert_eq!(labels(&m), ["logs"], "its label comes back");
+    let back = m.tree().containers().into_iter().find_map(|id| {
+        m.tree()
+            .container(id)
+            .filter(|con| con.label.is_some())
+            .cloned()
+    });
+    assert_eq!(
+        back.and_then(|con| con.last_split),
+        Some(ctm_core::tree::Layout::SplitV),
+        "and the split it goes back to"
+    );
+}
+
+#[test]
+fn a_session_stored_with_a_locked_root_by_an_older_build_still_loads() {
+    // Written by 65e11f8, when a lone locked group took its root's place.
+    let text = include_str!("fixtures/locked-root-v65e11f8.json");
+    let state = ok(State::from_json(text), "an older build's file reads");
+    assert_eq!(state.tree.check(), Ok(()));
+    let mut m = manager();
+    ok(m.restore(state), "restores");
+    assert_eq!(m.tree().panes().len(), 2);
+    assert!(m.tree().is_minimal());
+}
+
+#[test]
+fn a_save_with_the_map_open_stores_where_the_focus_is_not_where_the_map_browsed() {
+    let mut m = manager();
+    press(&mut m, "$mod+Return $mod+Return $mod+3");
+    ok(m.command("map"), "map");
+    press(&mut m, "Up");
+    let state = m.state();
+    let mut again = manager();
+    ok(again.restore(state), "restores");
+    press(&mut m, "Escape");
+    assert_eq!(again.tree().current(), m.tree().current());
+    let numbers = |m: &ctm::Manager| m.tree().workspaces().map(|(n, _)| n).collect::<Vec<_>>();
+    assert_eq!(numbers(&again), numbers(&m), "no empty workspace kept");
+}
+
+#[test]
+fn a_layout_added_comes_whole_and_minimal() {
+    let mut src = manager();
+    press(&mut src, "$mod+Return $mod+Return $mod+a");
+    ok(src.command("layout tabbed"), "tabbed");
+    ok(src.command("label logs"), "label");
+    let state = src.state();
+    let mut m = manager();
+    press(&mut m, "$mod+Return");
+    ok(m.add_layout(&state), "added");
+    assert_eq!(m.tree().check(), Ok(()));
+    assert!(m.tree().is_minimal(), "{}", crate::shape::now(m.tree()));
+    assert_eq!(labels(&m), ["logs"], "its label kept");
+}
+
+#[test]
+fn a_layout_added_keeps_its_fullscreen_pane() {
+    let mut src = manager();
+    press(&mut src, "$mod+Return $mod+Return");
+    ok(src.command("fullscreen toggle"), "fullscreen");
+    let state = src.state();
+    let mut m = manager();
+    press(&mut m, "$mod+Return");
+    let made = ok(m.add_layout(&state), "added");
+    let ws = some(m.tree().workspace(made[0]), "the workspace made");
+    assert!(ws.fullscreen.is_some(), "shown fullscreen still");
+    assert_eq!(m.tree().check(), Ok(()));
+}
+
+#[test]
+fn a_restored_unshown_pane_s_id_is_never_given_again() {
+    let mut m = manager();
+    press(&mut m, "$mod+Return");
+    let mut state = m.state();
+    let one = *some(state.panes.keys().next(), "a pane");
+    let stored = state.panes[&one].clone();
+    // Pane 2 kept unshown: no view shows it.
+    let two: PaneId = some(serde_json::from_str("2").ok(), "an id");
+    state.panes.insert(two, stored);
+    state.unshown.insert(two);
+    let state = ok(State::from_json(&some(state.to_json(), "json")), "reads");
+    let mut again = manager();
+    ok(again.restore(state), "restores");
+    let before = again.all_panes();
+    press(&mut again, "$mod+Return");
+    assert_eq!(
+        again.all_panes().len(),
+        before.len() + 1,
+        "a new pane, none replaced"
+    );
+}
+
+#[test]
+fn a_restore_draws_the_restored_panes_not_the_replaced_ones_kept_cells() {
+    let mut m = manager();
+    ok(m.command("open still"), "a still pane");
+    let _ = crate::support::screen(&mut m, 80, 24);
+    let _ = crate::support::screen(&mut m, 100, 24);
+    let mut other = manager();
+    ok(other.command("open still"), "a still pane");
+    ok(m.restore(other.state()), "restores");
+    let new = crate::support::screen(&mut m, 100, 24);
+    assert!(
+        new.contains("still:1 "),
+        "the restored pane drew itself: {new}"
+    );
+}
+
+#[test]
+fn a_pane_closed_by_a_program_closes_as_kill_does() {
+    let mut m = manager();
+    press(&mut m, "$mod+Return $mod+Return");
+    let first = m.all_panes()[0];
+    let focused = some(m.tree().focused(), "a pane");
+    m.close_pane(first);
+    assert!(!m.all_panes().contains(&first));
+    assert_eq!(m.tree().focused(), Some(focused), "the focus stays");
+    ok(m.command("undo"), "undo");
+    assert_eq!(m.all_panes().len(), 2, "undo brings it back");
+}
+
+#[test]
+fn a_refusal_fails_the_call_that_asked() {
+    let (mut m, _) = beside_a_locked_group();
+    // In the locked group: split refused, and the call told.
+    let _ = m.command("focus down");
+    let _ = m.command("split h");
+    let said = m.message().map(str::to_owned);
+    assert!(
+        said.as_deref()
+            .is_some_and(|s| s.starts_with("locked: ") && s.ends_with(" unlocks it")),
+        "{said:?}"
+    );
+    assert!(m.take_failure().is_some(), "failed, not only said");
+    // A move refused by the lock fails its call alike.
+    let mut m = crate::support::plain_manager();
+    press(&mut m, "Return Return");
+    run(&mut m, "lock");
+    let _ = m.command("move container to workspace 3");
+    assert!(
+        m.message().is_some_and(|s| s.starts_with("locked")),
+        "{:?}",
+        m.message()
+    );
+    assert!(
+        m.take_failure().is_some(),
+        "a refused move fails, not only says"
+    );
+    // No room: refused and failed.
+    let _ = crate::support::screen(&mut m, 8, 4);
+    let _ = m.command("open");
+    if m.message() == Some("refused: no room") {
+        assert!(m.take_failure().is_some(), "failed, not only said");
+    }
+}
+
+#[test]
+fn a_pane_closed_by_a_program_moves_nothing_else() {
+    // The fullscreen pane stays so.
+    let mut m = manager();
+    press(&mut m, "$mod+Return $mod+Return");
+    let panes = m.all_panes();
+    assert!(m.focus_pane(panes[0]));
+    ok(m.command("fullscreen toggle"), "fullscreen");
+    m.close_pane(panes[1]);
+    let n = m.tree().current();
+    assert_eq!(some(m.tree().workspace(n), "ws").fullscreen, Some(panes[0]));
+    // The workspace gone back to stays.
+    let mut m = manager();
+    press(&mut m, "$mod+Return $mod+2 $mod+Return $mod+3 $mod+Return");
+    let first = m.all_panes()[0];
+    m.close_pane(first);
+    assert_eq!(
+        (m.tree().current(), m.tree().previous()),
+        (3, Some(2)),
+        "back_and_forth still goes back"
+    );
+}
+
+#[test]
+fn a_view_swapped_out_with_its_map_open_is_read_as_its_map_would_leave_it() {
+    let mut m = manager();
+    press(&mut m, "$mod+Return $mod+Return $mod+3");
+    ok(m.command("map"), "map");
+    press(&mut m, "Up");
+    let mut other = m.new_view();
+    m.swap_view(&mut other);
+    // `other` holds the view with the map open, swapped out.
+    assert_eq!(
+        other.arrangement().current(),
+        3,
+        "where its focus is, not the map's row"
+    );
+}

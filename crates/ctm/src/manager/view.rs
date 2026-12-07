@@ -23,11 +23,10 @@ pub struct View<A: App = crate::NoApp> {
     pub(super) mode: String,
     pub(super) prefix_pending: bool,
     pub(super) message: Option<String>,
-    pub(super) mouse_held: Option<PaneId>,
+    pub(super) mouse_held: Option<super::Gesture>,
     pub(super) undo: Vec<Undo>,
     pub(super) overlay: Option<Box<dyn crate::chrome::Overlay<A>>>,
-    pub(super) last_click: Option<(std::time::Instant, ratatui::layout::Position)>,
-    pub(super) dragging: Option<PaneId>,
+    pub(super) last_click: Option<(std::time::Instant, PaneId, ratatui::layout::Position)>,
     pub(super) jumps: Jumps,
     pub(super) hits: Hits,
     pub(super) kept: HashMap<PaneId, crate::render::Kept>,
@@ -48,7 +47,6 @@ pub struct View<A: App = crate::NoApp> {
     pub(super) sequence: Option<(Vec<crate::keys::Chord>, std::time::Instant)>,
     pub(super) path: Option<(std::time::Instant, crate::tree::NodeId)>,
     pub(super) walk: Option<(bool, Vec<PaneId>, std::time::Instant)>,
-    pub(super) float_grab: Option<(PaneId, ratatui::layout::Position, crate::tree::Float)>,
 }
 
 impl<A: App> View<A> {
@@ -68,7 +66,7 @@ impl<A: App> View<A> {
     /// another view's layout taken as one's own.
     #[must_use]
     pub fn arrangement(&self) -> Tree {
-        self.tree.clone()
+        settled(&self.tree, self.overlay.as_deref())
     }
 }
 
@@ -78,6 +76,11 @@ impl<A: App> Manager<A> {
     pub fn view_of(&self, tree: Tree) -> View<A> {
         let mut view = self.new_view();
         view.tree = tree;
+        // Its new panes numbered past every pane there is: an id a stored
+        // pane holds (one kept unshown) is never given again.
+        if let Some(last) = self.panes.keys().next_back() {
+            view.tree.number_past(last.get());
+        }
         view
     }
 
@@ -98,7 +101,6 @@ impl<A: App> Manager<A> {
             undo: Vec::new(),
             overlay: None,
             last_click: None,
-            dragging: None,
             jumps: Jumps::default(),
             hits: Hits::default(),
             kept: HashMap::new(),
@@ -117,7 +119,6 @@ impl<A: App> Manager<A> {
             sequence: None,
             path: None,
             walk: None,
-            float_grab: None,
         }
     }
 
@@ -125,6 +126,26 @@ impl<A: App> Manager<A> {
     /// `view`. The view coming in loses the panes closed meanwhile, and
     /// gives new panes numbers no pane has.
     pub fn swap_view(&mut self, view: &mut View<A>) {
+        self.swap_fields(view);
+        // Panes closed in another view meanwhile: gone from this one.
+        let gone = self.gone_from(&self.tree);
+        // Where its last draw put things holds while its panes do: a view
+        // swapped out and back with none gone (a timeout kept on the tick)
+        // still takes clicks.
+        if !gone.is_empty() {
+            self.hits = Hits::default();
+        }
+        for pane in gone {
+            self.tree.forget_pane(pane);
+            self.kept.remove(&pane);
+            self.beside.remove(&pane);
+        }
+        self.number_past_all(&view.tree);
+    }
+
+    /// Every field a view holds swapped with `view`'s, nothing else done:
+    /// the one list of them, so no field is missed by a swap or a restore.
+    fn swap_fields(&mut self, view: &mut View<A>) {
         std::mem::swap(&mut self.tree, &mut view.tree);
         std::mem::swap(&mut self.mode, &mut view.mode);
         std::mem::swap(&mut self.prefix_pending, &mut view.prefix_pending);
@@ -133,7 +154,6 @@ impl<A: App> Manager<A> {
         std::mem::swap(&mut self.undo, &mut view.undo);
         std::mem::swap(&mut self.overlay, &mut view.overlay);
         std::mem::swap(&mut self.last_click, &mut view.last_click);
-        std::mem::swap(&mut self.dragging, &mut view.dragging);
         std::mem::swap(&mut self.jumps, &mut view.jumps);
         std::mem::swap(&mut self.hits, &mut view.hits);
         std::mem::swap(&mut self.kept, &mut view.kept);
@@ -152,25 +172,28 @@ impl<A: App> Manager<A> {
         std::mem::swap(&mut self.sequence, &mut view.sequence);
         std::mem::swap(&mut self.path, &mut view.path);
         std::mem::swap(&mut self.walk, &mut view.walk);
-        std::mem::swap(&mut self.float_grab, &mut view.float_grab);
-        // Panes closed in another view meanwhile: gone from this one.
-        let gone = self.gone_from(&self.tree);
-        // Where its last draw put things holds while its panes do: a view
-        // swapped out and back with none gone (a timeout kept on the tick)
-        // still takes clicks.
-        if !gone.is_empty() {
-            self.hits = Hits::default();
-        }
-        for pane in gone {
-            self.tree.forget_pane(pane);
-            self.kept.remove(&pane);
-            self.beside.remove(&pane);
-        }
-        // New panes numbered past every pane there is, in any view.
+    }
+
+    /// New panes numbered past every pane there is, in any view, and past
+    /// every id `other` (the tree swapped out) gave.
+    pub(super) fn number_past_all(&mut self, other: &Tree) {
         if let Some(last) = self.panes.keys().next_back() {
             self.tree.number_past(last.get());
         }
-        self.tree.give_ids_past(&view.tree);
+        self.tree.give_ids_past(other);
+    }
+
+    /// The view state held now replaced by a fresh one arranged as
+    /// `tree` (a session restored over this one): nothing of the old
+    /// kept (its drawn cells, clicks, drags, walks keyed by its panes),
+    /// but an overlay that stays (the timer).
+    pub(super) fn fresh_view(&mut self, tree: Tree) {
+        let mut fresh = self.view_of(tree);
+        self.swap_fields(&mut fresh);
+        if fresh.overlay.as_ref().is_some_and(|open| open.locks()) {
+            self.overlay = fresh.overlay.take();
+        }
+        self.number_past_all(&fresh.tree);
     }
 
     /// The panes `tree` holds, tiled or floating, that are open no more.
@@ -234,7 +257,15 @@ impl<A: App> Manager<A> {
     /// to arrange its panes the same way.
     #[must_use]
     pub fn arrangement(&self) -> Tree {
-        self.tree.clone()
+        self.settled_tree()
+    }
+
+    /// The tree as it stands with nothing part-way: the open overlay's
+    /// doing undone (its `settle`), the map's pin left behind.
+    /// What a save stores and another view takes.
+    #[must_use]
+    pub fn settled_tree(&self) -> Tree {
+        settled(&self.tree, self.overlay.as_deref())
     }
 
     /// Arranges this view as `tree` (another view's arrangement, copied):
@@ -296,4 +327,16 @@ impl<A: App> Manager<A> {
         self.beside.remove(&id);
         self.panes.remove(&id).is_some()
     }
+}
+
+/// `tree` as a view holding it and `overlay` leaves it with nothing
+/// part-way: the overlay's doing undone (its `settle`), the map's pin
+/// left behind. The one way any view's tree is read to save or copy,
+/// the active one's or one swapped out.
+fn settled<A: App>(tree: &Tree, overlay: Option<&dyn crate::chrome::Overlay<A>>) -> Tree {
+    let mut tree = tree.arrangement();
+    if let Some(open) = overlay {
+        open.settle(&mut tree);
+    }
+    tree
 }

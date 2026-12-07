@@ -120,6 +120,22 @@ impl Line {
         u16::try_from(col).unwrap_or(u16::MAX)
     }
 
+    /// The column of the character after the one at `col` (a wide
+    /// character's two halves are one): where `l` goes.
+    pub(crate) fn char_after(&self, col: u16) -> u16 {
+        let mut next = usize::from(self.char_start(col)) + 1;
+        while next < self.width() && self.cell(next).is_empty() {
+            next += 1;
+        }
+        u16::try_from(next).unwrap_or(u16::MAX)
+    }
+
+    /// The column of the character before the one at `col`: where `h`
+    /// goes.
+    pub(crate) fn char_before(&self, col: u16) -> u16 {
+        self.char_start(self.char_start(col).saturating_sub(1))
+    }
+
     /// What kind of character is at `col`: 0 a blank, 1 a word's, 2 any
     /// other.
     fn class(&self, col: u16) -> u8 {

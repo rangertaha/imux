@@ -254,8 +254,9 @@ mark on each pane's title goes, which gives the title its room back.
 
 It is made to help someone who knows none of the keys:
 
-- **Every item shows its key and its command:** `Split below   $mod+v
-  :split v`. Using the menu teaches the key and the command line at once.
+- **Every item shows its key, and the item on says its command** on
+  the command line's row: `:split v   key: $mod+v`. Using the menu
+  teaches the key and the command line at once.
 - **Type to search,** as a command palette: `/` in the menu (or HELP's
   "Find in this menu"), then `spl` narrows to the splits, `detach` finds
   Detach. It searches every item at any depth, by its label, where it is
@@ -263,20 +264,20 @@ It is made to help someone who knows none of the keys:
   goes back to the menu. (The menu's own letters still jump to an item,
   so search starts with `/` rather than at the first letter typed.)
 - **Ordered by task,** each heading a question:
-  - **This pane:** split, zoom, float, rename, close, send to a
-    workspace, copy mode, its own keys and modes (a terminal's SCROLL,
-    a table's NORMAL and INPUT).
-  - **Panes:** focus, move, layouts (tabbed, stacked, cards, carousel),
-    find, bring, hide.
-  - **Workspaces:** each one, new, rename, close, save and load layouts.
-  - **Modes:** COMMAND, INPUT, VISUAL (the pane's reading mode under
+  - **PANE** (when a pane has the focus): split, rename, lock,
+    float, fullscreen, its layout (tabbed, stacked, cards, carousel),
+    send to a workspace, close, copy mode, its own keys and modes (a
+    terminal's SCROLL, a table's NORMAL and INPUT).
+  - **WORKSPACES:** each one (`●` the one showing), new, rename,
+    close, save and load layouts, the map, the explorer, the timer.
+  - **MODES:** COMMAND, INPUT, VISUAL (the pane's reading mode under
     it: `VISUAL › SCROLL`), RESIZE, each with the key into it.
-  - **Keys:** every key there is, made from the config, mode by mode:
+  - **KEYS:** every key there is, made from the config, mode by mode:
     COMMAND's by task (Focus, Move, Workspaces, Layout, Panes, Modes,
     Tools, Session) with the leader inside it, INPUT's, VISUAL's with
     the pane's scrollback inside it, RESIZE's, then the pane's own.
-  - **Session:** detach, sessions, kill.
-  - **Help:** "Learn: a five-minute tour" (`:tour`), "Keys and
+  - **SESSION** (imux's own): detach, sessions, kill.
+  - **HELP:** "Learn: a five-minute tour" (`:tour`), "Keys and
     commands" (every key, by tab), "Search commands" (the picker),
     "Command line", INPUT and VISUAL, the leader's keys, and "Find in
     this menu".

@@ -408,9 +408,6 @@ fn write_all(writer: &Writer, bytes: &[u8]) -> std::io::Result<()> {
 pub(crate) struct Terminal {
     /// Its number among the session's terminals: its streams'.
     id: u64,
-    /// How wide its line numbers' gutter was drawn, left of the screen:
-    /// none while they are off.
-    gutter: u16,
     spawn: Spawn,
     shared: Arc<Shared>,
     writer: Writer,
@@ -485,6 +482,9 @@ struct Copy {
     search: Option<LastSearch>,
     /// A search being typed: its text, and whether it goes up.
     typing: Option<(ctm::LineEdit, bool)>,
+    /// Up and Down through the searches typed before, as every line
+    /// typed in steps through its own.
+    recall: ctm::Recall,
     /// The finder floated the pane to show a line: leaving copy mode
     /// puts it back in the tiling.
     float_back: bool,
@@ -590,7 +590,6 @@ impl Terminal {
             cwd: std::cell::RefCell::new(None),
             host: std::cell::RefCell::new(None),
             shell: Arc::clone(shell),
-            gutter: 0,
             _scratch: scratch,
         })
     }
@@ -737,7 +736,11 @@ impl Terminal {
         let (first, last) = self.follow_lines();
         // Whatever moved them, places stay on lines there are.
         let keep = |line: isize| line.clamp(first, last.max(first));
-        self.copy.cursor.line = keep(self.copy.cursor.line);
+        let at = self.copy.cursor;
+        self.put_cursor(At {
+            line: keep(at.line),
+            ..at
+        });
         if let Some(anchor) = &mut self.copy.anchor {
             anchor.line = keep(anchor.line);
         }
@@ -780,7 +783,11 @@ impl Terminal {
         // the lines moved up, so their numbers did (or down).
         let lines = isize::try_from(moved).unwrap_or(isize::MAX);
         let back = |line: isize| line.saturating_sub(lines).max(first);
-        self.copy.cursor.line = back(self.copy.cursor.line);
+        let at = self.copy.cursor;
+        self.put_cursor(At {
+            line: back(at.line),
+            ..at
+        });
         if let Some(anchor) = &mut self.copy.anchor {
             anchor.line = back(anchor.line);
         }
@@ -818,12 +825,10 @@ impl Terminal {
             (lines.first(), lines.last())
         };
         let line = at.line.clamp(first, last);
-        // Never on a wide character's right half, whichever motion led
-        // here: one rule, here, for every move.
-        let col = self
-            .line(line)
-            .char_start(at.col.min(self.size.1.saturating_sub(1)));
-        self.copy.cursor = At { line, col };
+        self.put_cursor(At {
+            line,
+            col: at.col.min(self.size.1.saturating_sub(1)),
+        });
         let (top, bottom) = self.view();
         if line < top {
             self.scroll_to(usize::try_from(-line).unwrap_or(0));
@@ -834,11 +839,23 @@ impl Terminal {
         self.shared.dirty.store(true, Ordering::Relaxed);
     }
 
+    /// Puts copy mode's cursor at `at`, never on a wide character's
+    /// right half: the one way the cursor is set, whatever moved it (a
+    /// motion, the view scrolled, the lines following the screen).
+    fn put_cursor(&mut self, at: At) {
+        let col = self.line(at.line).char_start(at.col);
+        self.copy.cursor = At { line: at.line, col };
+    }
+
     /// Scrolls the view to `offset`, the cursor kept on its row.
     fn scroll_view(&mut self, offset: usize) {
         let was = self.offset_signed();
         self.scroll_to(offset);
-        self.copy.cursor.line -= self.offset_signed() - was;
+        let at = self.copy.cursor;
+        self.put_cursor(At {
+            line: at.line - (self.offset_signed() - was),
+            ..at
+        });
     }
 
     /// Line `line`, read from the screen.
@@ -949,8 +966,17 @@ impl Terminal {
         };
         self.shared.dirty.store(true, Ordering::Relaxed);
         match chord.key {
+            ctm::Key::Up | ctm::Key::Down if !chord.alt && !chord.modifier => {
+                let history = self.shell.searches();
+                self.copy
+                    .recall
+                    .step(text, chord.key == ctm::Key::Up, &history);
+                return;
+            }
             ctm::Key::Enter => {
                 let (text, backward) = (text.text().to_owned(), *backward);
+                self.shell.searched(&text);
+                self.copy.recall.reset();
                 self.copy.typing = None;
                 if let Some(search) = self.searched_for(&text, backward) {
                     self.copy.search = Some(search);
@@ -963,15 +989,21 @@ impl Terminal {
             // Backspace with nothing typed gives up, as vim's does.
             _ if chord.erases() && text.is_empty() => self.copy.typing = None,
             _ => {
-                text.key(*chord);
+                // Typed on: a step back starts from what is typed now.
+                if text.key(*chord) {
+                    self.copy.recall.reset();
+                }
             }
+        }
+        if self.copy.typing.is_none() {
+            self.copy.recall.reset();
         }
     }
 
     /// Paste buffer `n` (0 the newest), typed into the program.
     fn paste_buffer(&mut self, n: usize, pane: &mut PaneCtx<'_>) {
         match self.shell.buffer(n) {
-            Some(text) => self.paste(&text),
+            Some(text) => Component::paste(self, &text, pane),
             None => pane.fail(if n == 0 {
                 NO_BUFFER.to_owned()
             } else {
@@ -1082,12 +1114,19 @@ impl Terminal {
                 line: at.line.saturating_add(n),
                 ..at
             }),
-            "left" => self.move_to(col(at
-                .col
-                .saturating_sub(u16::try_from(times).unwrap_or(u16::MAX)))),
-            "right" => self.move_to(col(at
-                .col
-                .saturating_add(u16::try_from(times).unwrap_or(u16::MAX)))),
+            // A character a step, a wide one's two halves one.
+            "left" | "right" => {
+                let line = self.line(at.line);
+                let mut here = at.col;
+                for _ in 0..times.min(usize::from(self.size.1)) {
+                    here = if act.action == "left" {
+                        line.char_before(here)
+                    } else {
+                        line.char_after(here)
+                    };
+                }
+                self.move_to(col(here));
+            }
             "word" | "word-back" | "word-end" => {
                 let mut here = at;
                 {
@@ -1993,15 +2032,20 @@ impl Component for Terminal {
         }
     }
 
-    fn render(&mut self, area: Rect, buf: &mut Buffer, pane: &PaneView<'_>) {
-        // Line numbers in a gutter on the left, the screen beside it.
+    fn margin(&self, area: Rect, pane: &PaneView<'_>) -> u16 {
+        // Line numbers in a gutter on the left, while there is room for
+        // the screen beside it.
         let gutter = if pane.numbers {
             self.gutter_width(area.height)
         } else {
             0
         };
-        let gutter = if area.width > gutter + 8 { gutter } else { 0 };
-        self.gutter = gutter;
+        if area.width > gutter + 8 { gutter } else { 0 }
+    }
+
+    fn render(&mut self, area: Rect, buf: &mut Buffer, pane: &PaneView<'_>) {
+        // Line numbers in a gutter on the left, the screen beside it.
+        let gutter = self.margin(area, pane);
         let numbered = Rect::new(area.x, area.y, gutter, area.height);
         let area = Rect::new(area.x + gutter, area.y, area.width - gutter, area.height);
         // Shown in several views, it is sized by one: elsewhere it is
@@ -2218,6 +2262,10 @@ impl Component for Terminal {
         !self.scrolling || self.copy.typing.is_some()
     }
 
+    fn takes_paste(&self) -> bool {
+        true
+    }
+
     fn key(&mut self, chord: Chord, pane: &mut PaneCtx<'_>) -> Outcome {
         // A held pane whose program ended: a key closes it.
         if self.shared.exited.load(Ordering::Acquire) {
@@ -2268,31 +2316,24 @@ impl Component for Terminal {
 
     /// Text put in by a command, a script, an extension or a pick: typed
     /// into the program, never kept as the person's own.
-    fn paste(&mut self, text: &str) {
+    fn paste(&mut self, text: &str, pane: &mut PaneCtx<'_>) {
         let bracketed = self.shared.parser().screen().bracketed_paste();
-        // A paste a program does not read: the person sees it untaken.
-        let _ = self.send(&pasted(text, bracketed));
+        // Typed as every byte for the program is: out of copy mode first.
+        self.typed(&pasted(text, bracketed), pane);
     }
 
     /// The person's own paste: kept in the input history, then typed in.
-    fn person_pasted(&mut self, text: &str) {
+    fn person_pasted(&mut self, text: &str, pane: &mut PaneCtx<'_>) {
         self.shell.typed().paste(self.id, text, now_ms());
-        self.paste(text);
+        Component::paste(self, text, pane);
     }
 
-    fn mouse(&mut self, mut mouse: ratatui::crossterm::event::MouseEvent) -> bool {
-        use ratatui::crossterm::event::MouseEventKind;
+    fn mouse(&mut self, mouse: ratatui::crossterm::event::MouseEvent) -> bool {
         if self.scrolling {
             return false;
         }
-        // On the line numbers: ctm's, as the border is; but a held button
-        // dragged or let go there is the program's, at its first column,
-        // so it never misses the release.
-        let held = matches!(mouse.kind, MouseEventKind::Drag(_) | MouseEventKind::Up(_));
-        if mouse.column < self.gutter && !held {
-            return false;
-        }
-        mouse.column = mouse.column.saturating_sub(self.gutter);
+        // The line numbers are ctm's (Component::margin): the mouse
+        // comes from the screen's first column.
         let bytes = {
             let parser = self.shared.parser();
             let screen = parser.screen();
@@ -2342,8 +2383,11 @@ impl Component for Terminal {
         self.scroll_to(offset);
         // The cursor stays in the view.
         let (top, bottom) = self.view();
-        let line = self.copy.cursor.line.clamp(top, bottom);
-        self.copy.cursor.line = line;
+        let at = self.copy.cursor;
+        self.put_cursor(At {
+            line: at.line.clamp(top, bottom),
+            ..at
+        });
         if down && self.offset == 0 && self.copy.anchor.is_none() {
             self.set_scrolling(false, pane);
         }
@@ -2451,11 +2495,10 @@ impl Component for Terminal {
                 };
                 let mut bytes = Vec::new();
                 for word in rest.split_whitespace() {
-                    let Some(sent) = word
-                        .parse::<Chord>()
-                        .ok()
-                        .and_then(|chord| keys::encode(&chord, modes))
-                    else {
+                    let sent = keys::key_word(word).and_then(|chord| {
+                        keys::encode(&chord, modes).ok_or_else(|| format!("no key {word}"))
+                    });
+                    let Ok(sent) = sent else {
                         pane.fail(format!("no key {word}"));
                         return Outcome::Handled;
                     };
@@ -2476,11 +2519,12 @@ impl Component for Terminal {
         Some(text_of(&mut self.shared.parser(), scrollback))
     }
 
-    /// What it wrote and its size: its text changes with nothing else.
+    /// What it wrote, its size, and its screen's epoch (bumped when its
+    /// scrollback is cleared, `pane clear` or `ESC c`, which write no
+    /// bytes): its text changes with nothing else.
     fn text_key(&self) -> Option<u64> {
-        let (rows, cols) = self.shared.parser().screen().size();
         let bytes = self.shared.bytes.load(Ordering::Acquire);
-        Some(bytes.wrapping_mul(1_000_003) ^ (u64::from(rows.get()) << 16 | u64::from(cols.get())))
+        Some(text_key_of(bytes, self.shared.parser().screen()))
     }
 
     fn focus_lost(&mut self) {
@@ -2643,17 +2687,21 @@ impl ctm::ChooserSource for Buffers {
     }
 
     fn rows(&mut self, text: &str) -> Vec<ctm::Choice> {
-        let text = text.to_lowercase();
-        self.buffers
+        let rows: Vec<ctm::Choice> = self
+            .buffers
             .iter()
             .enumerate()
-            .filter(|(_, buffer)| buffer.to_lowercase().contains(&text))
             .map(|(n, buffer)| ctm::Choice {
                 id: n.to_string(),
                 label: buffer.split_whitespace().collect::<Vec<_>>().join(" "),
                 note: format!("{n}: {} chars", buffer.chars().count()),
                 ticked: false,
             })
+            .collect();
+        // Found as every list finds, by what each row shows.
+        ctm::fuzzy::filter(text.trim(), rows, |row| &row.label)
+            .into_iter()
+            .map(|(row, _)| row)
             .collect()
     }
 
@@ -2704,9 +2752,27 @@ fn pasted(text: &str, bracketed: bool) -> Vec<u8> {
     bytes
 }
 
+/// A terminal's text key: the bytes it read, its size and its screen's
+/// epoch, so a cleared scrollback (no bytes written) changes it too.
+fn text_key_of(bytes: u64, screen: &vt100::Screen) -> u64 {
+    let (rows, cols) = screen.size();
+    let mut key = std::hash::DefaultHasher::new();
+    std::hash::Hash::hash(&(bytes, rows.get(), cols.get(), screen.epoch()), &mut key);
+    std::hash::Hasher::finish(&key)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_cleared_scrollback_changes_the_text_key() {
+        let mut parser = parser(2, 10, 100);
+        parser.process(b"1\r\n2\r\n3\r\n4");
+        let before = text_key_of(4, parser.screen());
+        parser.screen_mut().clear_scrollback();
+        assert_ne!(text_key_of(4, parser.screen()), before);
+    }
 
     #[test]
     fn the_alternate_screen_moves_no_main_screen_line() {
@@ -2931,6 +2997,62 @@ mod tests {
         #[allow(clippy::cast_possible_wrap)]
         let moved = after.0.wrapping_sub(before.0) as i64;
         assert_eq!(moved, -2, "two lines down, by the count");
+    }
+
+    /// A terminal running `sleep`, its screen fed by hand; none where a
+    /// program cannot start.
+    fn sleeping() -> Option<Terminal> {
+        let shell = Arc::new(Shell::new(
+            ctm_data::waker::Waker::default(),
+            Vec::new(),
+            100,
+        ));
+        let spawn = Spawn {
+            command: vec!["sleep".to_owned(), "30".to_owned()],
+            ..Spawn::default()
+        };
+        Terminal::spawn(spawn, &shell).ok()
+    }
+
+    #[test]
+    fn l_and_h_step_over_a_wide_character_as_one() {
+        let Some(mut pane) = sleeping() else {
+            return;
+        };
+        pane.resize(3, 10);
+        pane.shared.parser().process("\x1b[2J\x1b[H中ab".as_bytes());
+        pane.sync();
+        pane.scrolling = true;
+        pane.copy.cursor = At { line: 0, col: 0 };
+        pane.motion(&Act::named("right"));
+        assert_eq!(pane.copy.cursor.col, 2, "past both halves");
+        pane.motion(&Act::named("left"));
+        assert_eq!(pane.copy.cursor.col, 0, "back on it");
+    }
+
+    #[test]
+    fn scrolling_the_view_never_leaves_the_cursor_on_a_right_half() {
+        let Some(mut pane) = sleeping() else {
+            return;
+        };
+        pane.resize(2, 10);
+        pane.shared
+            .parser()
+            .process("\x1b[2J\x1b[Ha中b\r\nxyzw\r\nlast".as_bytes());
+        pane.sync();
+        pane.scrolling = true;
+        let xyzw = (-5..=1)
+            .find(|&line| pane.line(line).text().0.trim_end() == "xyzw")
+            .unwrap_or_else(|| panic!("xyzw is somewhere"));
+        pane.move_to(At { line: xyzw, col: 2 });
+        pane.scroll_view(pane.offset + 1);
+        let at = pane.copy.cursor;
+        let end = At {
+            line: at.line,
+            col: pane.line(at.line).last_col(),
+        };
+        let text = Lines::new(&mut pane.shared.parser()).between(at, end, false);
+        assert_eq!(text, "中b", "the whole character copied");
     }
 
     #[test]

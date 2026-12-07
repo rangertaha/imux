@@ -45,7 +45,7 @@ impl<A: App> Manager<A> {
         let done = change(&mut self.tree);
         if self.weights_short() > short {
             self.tree = before;
-            return Err("refused: no room".to_owned());
+            return Err(Self::NO_ROOM.to_owned());
         }
         Ok(done)
     }
@@ -76,14 +76,41 @@ impl<A: App> Manager<A> {
         layout: crate::tree::Layout,
     ) -> Result<(), String> {
         if self.tree.lock_of(node).is_some() {
-            return Err(Self::LOCKED.to_owned());
+            return Err(self.locked());
         }
         self.tree.set_container_layout(node, layout);
         Ok(())
     }
 
-    /// What is said of a change refused in a locked group.
-    const LOCKED: &str = "locked: :lock unlocks it";
+    /// What is said of a change refused in a locked group: one wording,
+    /// with the key (else the command) that unlocks it.
+    pub(super) fn locked(&self) -> String {
+        format!("locked: {}", self.unlocks())
+    }
+
+    /// How a lock comes off: `$mod+Shift+l unlocks it`, or `:lock`'s.
+    pub(super) fn unlocks(&self) -> String {
+        format!("{} unlocks it", self.key_or_command(&Command::Lock))
+    }
+    /// What every step refused for want of room says (and fails with).
+    pub(super) const NO_ROOM: &str = "refused: no room";
+
+    /// Counts a command run as the person's action. A chain is counted
+    /// by its parts, each run through `run`: never the line and its parts
+    /// too.
+    fn count(&mut self, command: &Command) {
+        if !matches!(
+            command,
+            Command::Leader
+                | Command::CommandLine(_)
+                | Command::PaneCommandLine(_)
+                | Command::Nop
+                | Command::Chain(_)
+        ) {
+            self.model.ran(&command.to_string());
+            self.operator_ran(command);
+        }
+    }
 
     /// Runs `command`: the model's chain of commands counts it, and its
     /// action is the step's unless one was named already.
@@ -93,13 +120,7 @@ impl<A: App> Manager<A> {
             self.action = Some(command.action());
         }
         self.tour_step(command);
-        if !matches!(
-            command,
-            Command::Leader | Command::CommandLine(_) | Command::PaneCommandLine(_) | Command::Nop
-        ) {
-            self.model.ran(&command.to_string());
-            self.operator_ran(command);
-        }
+        self.count(command);
         let note = match command {
             Command::Focus(arg) => self.focus(*arg),
             Command::Move(dir) => {
@@ -112,7 +133,7 @@ impl<A: App> Manager<A> {
                         .focused_instance()
                         .is_some_and(|instance| instance.move_item(*dir));
                     if !moved {
-                        self.message = Some("it stays: locked, or at its end".to_owned());
+                        self.fail("it stays: locked, or at its end");
                     }
                     return;
                 }
@@ -125,14 +146,11 @@ impl<A: App> Manager<A> {
                 let locked = self
                     .focused_instance()
                     .and_then(|instance| instance.lock_item());
-                self.message = Some(
-                    match locked {
-                        Some(true) => "locked: it stays where it is",
-                        Some(false) => "unlocked",
-                        None => "nothing here to lock",
-                    }
-                    .to_owned(),
-                );
+                match locked {
+                    Some(true) => self.say("locked: it stays where it is"),
+                    Some(false) => self.say("unlocked"),
+                    None => self.fail("nothing here to lock"),
+                }
                 None
             }
             Command::Lock => self.toggle_lock(),
@@ -157,7 +175,7 @@ impl<A: App> Manager<A> {
             | Command::Expand
                 if self.tree.focused_lock().is_some() =>
             {
-                self.message = Some(Self::LOCKED.to_owned());
+                self.fail(self.locked());
                 None
             }
             Command::Workspace(arg) => self.workspace(*arg),
@@ -171,7 +189,7 @@ impl<A: App> Manager<A> {
             Command::Resize(dimension, grow) => match self.resize(*dimension, *grow) {
                 Ok(note) => note,
                 Err(refused) => {
-                    self.message = Some(refused);
+                    self.fail(refused);
                     return;
                 }
             },
@@ -186,7 +204,13 @@ impl<A: App> Manager<A> {
             _ => return self.run_other(command),
         };
         if let Some(note) = note {
-            self.message = Some(self.describe(&note));
+            let said = self.describe(&note);
+            // A refusal said as a note fails the call as `fail` does.
+            if note.refused() {
+                self.fail(said);
+            } else {
+                self.message = Some(said);
+            }
         }
     }
 
@@ -352,7 +376,7 @@ impl<A: App> Manager<A> {
         // The scope on a container: it, locked as a group or unlocked.
         if let Some(node) = self.tree.scoped_container() {
             if Some(node) == root {
-                self.message = Some("the workspace does not lock".to_owned());
+                self.fail("the workspace does not lock");
                 return None;
             }
             let locked = !self.tree.container(node).is_some_and(|con| con.locked);
@@ -376,7 +400,7 @@ impl<A: App> Manager<A> {
         // The scope on a tiled pane: it, locked in its place or unlocked.
         let pane = self.tree.focused()?;
         if self.tree.float(pane).is_some() {
-            self.message = Some("a floating pane does not lock".to_owned());
+            self.fail("a floating pane does not lock");
             return None;
         }
         let locked = !self.tree.pane_locked(pane);
@@ -704,12 +728,7 @@ impl<A: App> Manager<A> {
     pub fn open(&mut self, name: Option<&str>) -> Option<PaneId> {
         let name = name.map_or_else(|| self.components.default_name(), str::to_owned);
         // One a session: the one open, wherever it is, brought here.
-        if self.components.single(&name)
-            && let Some(id) = self
-                .all_panes()
-                .into_iter()
-                .find(|pane| self.pane_component(*pane) == Some(name.as_str()))
-        {
+        if let Some(id) = self.the_single(&name) {
             // A script's or an agent's: the one open is the answer, the
             // person's focus left where it is.
             if !self.person() {
@@ -726,10 +745,7 @@ impl<A: App> Manager<A> {
             return Some(id);
         }
         let into_container = self.tree.scoped_container().is_some();
-        let Some(id) = self.add_pane(&name) else {
-            self.fail(format!("No component {name}"));
-            return None;
-        };
+        let id = self.made(&name, None)?;
         if !self.insert_or_refuse(id) {
             self.panes.remove(&id);
             return None;
@@ -756,12 +772,29 @@ impl<A: App> Manager<A> {
         Ok(())
     }
 
+    /// The pane of component `name` already open, when the session has
+    /// one of it at most ([`crate::Components::single`]): every way of
+    /// opening a pane asks here first, so none makes a second.
+    fn the_single(&self, name: &str) -> Option<PaneId> {
+        if !self.components.single(name) {
+            return None;
+        }
+        self.all_panes()
+            .into_iter()
+            .find(|pane| self.pane_component(*pane) == Some(name))
+    }
+
     /// Opens a new pane of component `name`, made from `saved`, where
     /// `open` would put one, and gives it the focus: a host opening a
     /// pane with something in it. None when there is no such component.
+    /// A component the session has one of: the one open, as `open`
+    /// answers a script.
     pub fn open_saved(&mut self, name: &str, saved: &serde_json::Value) -> Option<PaneId> {
+        if let Some(id) = self.the_single(name) {
+            return Some(id);
+        }
         let into_container = self.tree.scoped_container().is_some();
-        let id = self.add_pane_from(name, Some(saved))?;
+        let id = self.made(name, Some(saved))?;
         if !self.insert_or_refuse(id) {
             self.panes.remove(&id);
             return None;
@@ -798,6 +831,9 @@ impl<A: App> Manager<A> {
         saved: &serde_json::Value,
         beside: PaneId,
     ) -> Option<PaneId> {
+        if let Some(id) = self.the_single(name) {
+            return Some(id);
+        }
         let Some(leaf) = self
             .tree
             .leaf(beside)
@@ -805,10 +841,10 @@ impl<A: App> Manager<A> {
         else {
             return self.open_saved(name, saved);
         };
-        let anchor = self.tree.lock_of(leaf).unwrap_or(leaf);
-        let id = self.add_pane_from(name, Some(saved))?;
+        let id = self.made(name, Some(saved))?;
         let before = self.tree.clone();
-        if !self.tree.insert_pane_beside(anchor, id) {
+        // Beside its group when it is in a locked one: the tree's rule.
+        if !self.tree.insert_pane_beside(leaf, id) {
             self.tree.insert_pane(id);
         }
         if self.person() {
@@ -819,7 +855,7 @@ impl<A: App> Manager<A> {
         }
         self.tree = before;
         self.panes.remove(&id);
-        self.message = Some("refused: no room".to_owned());
+        self.fail(Self::NO_ROOM);
         None
     }
 
@@ -827,7 +863,10 @@ impl<A: App> Manager<A> {
     /// over the tiling with the focus (over a pane shown fullscreen too,
     /// which stays): a popup. None when there is no such component.
     pub fn open_saved_floating(&mut self, name: &str, saved: &serde_json::Value) -> Option<PaneId> {
-        let id = self.add_pane_from(name, Some(saved))?;
+        if let Some(id) = self.the_single(name) {
+            return Some(id);
+        }
+        let id = self.made(name, Some(saved))?;
         self.tree.add_float(id, crate::tree::Tree::FLOAT_DEFAULT);
         Some(id)
     }
@@ -864,8 +903,7 @@ impl<A: App> Manager<A> {
             return false;
         };
         self.action = Some("pop");
-        let Some(new) = self.add_pane_from(&name, Some(&saved)) else {
-            self.fail(format!("No component {name}"));
+        let Some(new) = self.made(&name, Some(&saved)) else {
             return true;
         };
         let before = self.tree.clone();
@@ -873,7 +911,7 @@ impl<A: App> Manager<A> {
         if !self.fits() {
             self.tree = before;
             self.panes.remove(&new);
-            self.message = Some("refused: no room".to_owned());
+            self.fail(Self::NO_ROOM);
             return true;
         }
         self.message = Some("popped out".to_owned());
@@ -885,13 +923,9 @@ impl<A: App> Manager<A> {
     /// drawn: then it is dropped and refused. Whether it was placed.
     pub(super) fn insert_or_refuse(&mut self, id: PaneId) -> bool {
         let before = self.tree.clone();
-        // From inside a locked group: beside it, never into it.
-        match self.tree.focused_lock() {
-            Some(lock) => {
-                self.tree.insert_pane_beside(lock, id);
-            }
-            None => self.tree.insert_pane(id),
-        }
+        // From inside a locked group: beside it, never into it (the
+        // tree's own rule).
+        self.tree.insert_pane(id);
         // The person's own: it takes the focus, out of fullscreen. Any
         // other (a script's, an agent's) stays behind a pane shown
         // fullscreen, the focus left where the person is.
@@ -902,11 +936,22 @@ impl<A: App> Manager<A> {
             return true;
         }
         self.tree = before;
-        self.message = Some("refused: no room".to_owned());
+        self.fail(Self::NO_ROOM);
         false
     }
 
     /// Makes a pane of component `name`, not yet in the tree.
+    /// A pane of component `name` made from `saved`, not yet in the
+    /// tree; none made, the one failure every way of opening says (a
+    /// caller reads it with [`Manager::take_failure`]).
+    pub(super) fn made(&mut self, name: &str, saved: Option<&serde_json::Value>) -> Option<PaneId> {
+        let made = self.add_pane_from(name, saved);
+        if made.is_none() {
+            self.fail(format!("{name} could not be opened"));
+        }
+        made
+    }
+
     pub(super) fn add_pane(&mut self, name: &str) -> Option<PaneId> {
         self.add_pane_from(name, None)
     }
@@ -928,9 +973,26 @@ impl<A: App> Manager<A> {
     /// `kill`: closes the focused node, remembering the session as it
     /// was for `undo`.
     pub(crate) fn kill(&mut self) -> Option<Note> {
+        self.killed(crate::tree::Tree::kill)
+    }
+
+    /// Pane `id` closed as `kill` closes the focused one (undo, the
+    /// groups it heads), nothing else moved: the focus, the fullscreen
+    /// pane, the workspace gone back to stay unless they were on it.
+    pub(crate) fn kill_of(&mut self, id: PaneId) -> Option<Note> {
+        self.killed(|tree| tree.close_pane(id))
+    }
+
+    /// What `close` closes in the tree, done with what every close does
+    /// besides: the panes dropped, the groups they head closed, an undo
+    /// kept.
+    fn killed(
+        &mut self,
+        close: impl FnOnce(&mut crate::tree::Tree) -> Option<Note>,
+    ) -> Option<Note> {
         let before = self.state();
         let groups = self.groups_now();
-        let note = self.tree.kill()?;
+        let note = close(&mut self.tree)?;
         if let Note::Killed(panes, container) = &note {
             for pane in panes {
                 self.panes.remove(pane);
@@ -1023,26 +1085,47 @@ impl<A: App> Manager<A> {
             for id in made {
                 self.panes.remove(&id);
             }
-            return Err("refused: no room".to_owned());
+            return Err(Self::NO_ROOM.to_owned());
         }
-        // The focus as it was, on a pane brought back; a container
-        // closed whole is the focused node again, as it was to close.
-        let was = state
-            .tree
-            .focused()
-            .filter(|pane| self.tree.leaf(*pane).is_some() && closed.contains(pane));
-        if let Some(pane) = was.or_else(|| spots.first().and_then(|spot| spot.shape.first())) {
+        self.focus_as_it_was(&state.tree, closed, &spots);
+        Ok(())
+    }
+
+    /// After an undo, the focus as `was` had it, read from it and never
+    /// guessed from how the panes were closed: on a pane brought back
+    /// (tiled or floating), shown fullscreen if it was, and the scope on
+    /// the node holding what the scope held, if all of that came back.
+    fn focus_as_it_was(
+        &mut self,
+        was: &crate::tree::Tree,
+        closed: &[PaneId],
+        spots: &[ctm_core::ops::Spot],
+    ) {
+        let back = |tree: &crate::tree::Tree, pane: &PaneId| {
+            closed.contains(pane) && tree.panes().contains(pane)
+        };
+        let focused = was.focused().filter(|pane| back(&self.tree, pane));
+        let Some(pane) = focused.or_else(|| spots.first().and_then(|spot| spot.shape.first()))
+        else {
+            return;
+        };
+        let n = was.workspace_of(pane);
+        let ws = n.and_then(|n| was.workspace(n));
+        if ws.and_then(|ws| ws.fullscreen) == Some(pane) && focused.is_some() {
+            self.tree.put_fullscreen(pane);
+        } else {
             self.tree.set_focus(pane);
         }
-        if *whole
-            && let Some(spot) = spots.first()
-            && matches!(spot.shape, ctm_core::ops::Shape::Container { .. })
-            && let Some(node) = self.tree.node_of(&spot.shape.panes())
-            && let Some(n) = self.tree.workspace_of_node(node)
-        {
-            self.tree.set_workspace_scope(n, Some(node));
+        if let Some(scope) = ws.and_then(|ws| ws.scope) {
+            let held = was.panes_under(scope);
+            if !held.is_empty()
+                && held.iter().all(|pane| self.tree.leaf(*pane).is_some())
+                && let Some(node) = self.tree.node_of(&held)
+                && let Some(n) = self.tree.workspace_of_node(node)
+            {
+                self.tree.set_workspace_scope(n, Some(node));
+            }
         }
-        Ok(())
     }
 
     /// Restores the offered session. One that cannot be restored stays

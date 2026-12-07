@@ -574,3 +574,293 @@ fn a_drag_in_a_pane_with_no_room_inside_does_nothing() {
     m.update(Event::Mouse(at(MouseEventKind::Drag(MouseButton::Left), 6)));
     let _ = terminal(&mut m, 80, 2);
 }
+
+#[test]
+fn a_pane_s_action_from_the_menu_does_what_its_key_does() {
+    let mut m = manager();
+    press(&mut m, "$mod+Return $mod+Return");
+    ok(m.command("layout tabbed"), "tabbed");
+    let first = crate::support::some(m.tree().focused(), "a focused pane");
+    let _ = crate::support::screen(&mut m, 100, 30);
+    // The menu's search finds the action gt runs: the next tab.
+    click(&mut m, 1, 0);
+    crate::support::type_in(&mut m, "/next tab");
+    let shown = crate::support::screen(&mut m, 100, 30);
+    assert!(shown.contains("1 / "), "found: {shown}");
+    press(&mut m, "Return");
+    assert_ne!(
+        m.tree().focused(),
+        Some(first),
+        "on the next tab, as gt goes"
+    );
+}
+
+/// A press goes to whoever takes it, and its drag and release with it;
+/// tabs stepped by the wheel are the ones the line shows; a double click
+/// is two on one pane; a margin a component draws is ctm's.
+mod gestures {
+    use std::borrow::Cow;
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    use ctm::{Component, Components, Config, Event, Manager, PaneView};
+    use ratatui::buffer::Buffer;
+    use ratatui::crossterm::event::{KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
+    use ratatui::layout::Rect;
+
+    use crate::shape::now;
+    use crate::support::{press, terminal};
+
+    #[derive(Default)]
+    struct Seen {
+        mice: Vec<(MouseEventKind, u16)>,
+        hidden: Vec<usize>,
+        made: usize,
+        clicks: Vec<(usize, bool)>,
+        picks: Vec<usize>,
+        no_mouse: bool,
+        margin: u16,
+    }
+
+    /// A program in mouse mode 1000: presses and releases, no motion.
+    struct Prog(Rc<RefCell<Seen>>, usize);
+
+    impl Component for Prog {
+        fn title(&self) -> Cow<'_, str> {
+            Cow::Borrowed("Prog")
+        }
+        fn render(&mut self, _: Rect, _: &mut Buffer, _: &PaneView<'_>) {}
+        fn margin(&self, _: Rect, _: &PaneView<'_>) -> u16 {
+            self.0.borrow().margin
+        }
+        fn raw_keys(&self) -> bool {
+            true
+        }
+        fn mouse(&mut self, mouse: MouseEvent) -> bool {
+            if self.0.borrow().no_mouse || matches!(mouse.kind, MouseEventKind::Drag(_)) {
+                return false;
+            }
+            self.0.borrow_mut().mice.push((mouse.kind, mouse.column));
+            true
+        }
+        fn click(
+            &mut self,
+            _at: ratatui::layout::Position,
+            double: bool,
+            _pane: &mut ctm::PaneCtx<'_>,
+        ) -> ctm::Outcome {
+            self.0.borrow_mut().clicks.push((self.1, double));
+            ctm::Outcome::Handled
+        }
+        fn select(
+            &mut self,
+            _at: ratatui::layout::Position,
+            _how: ctm::Pick,
+            _pane: &mut ctm::PaneCtx<'_>,
+        ) -> ctm::Outcome {
+            self.0.borrow_mut().picks.push(self.1);
+            ctm::Outcome::Handled
+        }
+        fn hidden(&self) -> bool {
+            self.0.borrow().hidden.contains(&self.1)
+        }
+    }
+
+    struct Parts(Rc<RefCell<Seen>>);
+
+    impl Components for Parts {
+        fn names(&self) -> Vec<String> {
+            vec!["prog".to_owned()]
+        }
+        fn default_name(&self) -> String {
+            "prog".to_owned()
+        }
+        fn title(&self, _: &str) -> Option<String> {
+            Some("Prog".to_owned())
+        }
+        fn create(&mut self, _: &str, _: Option<&serde_json::Value>) -> Option<Box<dyn Component>> {
+            let n = {
+                let mut seen = self.0.borrow_mut();
+                seen.made += 1;
+                seen.made
+            };
+            Some(Box::new(Prog(Rc::clone(&self.0), n)))
+        }
+    }
+
+    fn prog_manager() -> (Manager, Rc<RefCell<Seen>>) {
+        let seen = Rc::new(RefCell::new(Seen::default()));
+        let manager = Manager::new(Config::default(), Box::new(Parts(Rc::clone(&seen))));
+        (manager, seen)
+    }
+
+    fn mouse(m: &mut Manager, kind: MouseEventKind, column: u16, row: u16) {
+        let _ = terminal(m, 80, 24);
+        m.update(Event::Mouse(MouseEvent {
+            kind,
+            column,
+            row,
+            modifiers: KeyModifiers::NONE,
+        }));
+    }
+
+    fn kinds(seen: &Rc<RefCell<Seen>>) -> Vec<MouseEventKind> {
+        seen.borrow().mice.iter().map(|(kind, _)| *kind).collect()
+    }
+
+    #[test]
+    fn a_program_without_motion_is_told_of_the_release_outside_its_pane() {
+        let (mut m, seen) = prog_manager();
+        press(&mut m, "Return Return");
+        assert_eq!(now(m.tree()), "h[1 2*]");
+        // Pane 2 is on the right half; press in it, drag to pane 1, let go there.
+        mouse(&mut m, MouseEventKind::Down(MouseButton::Left), 60, 10);
+        mouse(&mut m, MouseEventKind::Drag(MouseButton::Left), 30, 10);
+        mouse(&mut m, MouseEventKind::Drag(MouseButton::Left), 10, 10);
+        mouse(&mut m, MouseEventKind::Up(MouseButton::Left), 10, 10);
+        assert_eq!(
+            kinds(&seen),
+            vec![
+                MouseEventKind::Down(MouseButton::Left),
+                MouseEventKind::Up(MouseButton::Left)
+            ],
+            "the press and its release"
+        );
+    }
+
+    #[test]
+    fn a_focusing_click_hands_the_program_no_lone_release() {
+        let (mut m, seen) = prog_manager();
+        press(&mut m, "Return Return");
+        assert_eq!(now(m.tree()), "h[1 2*]");
+        mouse(&mut m, MouseEventKind::Down(MouseButton::Left), 10, 10);
+        assert_eq!(now(m.tree()), "h[1* 2]");
+        mouse(&mut m, MouseEventKind::Up(MouseButton::Left), 10, 10);
+        assert!(kinds(&seen).is_empty(), "a release without its press");
+        // The next press is the program's.
+        mouse(&mut m, MouseEventKind::Down(MouseButton::Left), 10, 10);
+        mouse(&mut m, MouseEventKind::Up(MouseButton::Left), 10, 10);
+        assert_eq!(kinds(&seen).len(), 2);
+    }
+
+    #[test]
+    fn the_wheel_over_tabs_skips_a_hidden_tab() {
+        let (mut m, seen) = prog_manager();
+        press(&mut m, "Return Return Return $mod+w");
+        seen.borrow_mut().hidden.push(2);
+        let _ = terminal(&mut m, 80, 24);
+        // Focus on 3 (last); wheel up: tab 1, past the hidden 2.
+        mouse(&mut m, MouseEventKind::ScrollUp, 75, 1);
+        let _ = terminal(&mut m, 80, 24);
+        assert_eq!(now(m.tree()), "t[1* 2 3]", "up past the hidden tab");
+    }
+
+    #[test]
+    fn the_wheel_down_at_the_last_shown_tab_stays() {
+        let (mut m, seen) = prog_manager();
+        press(&mut m, "Return Return Return $mod+w $mod+j");
+        seen.borrow_mut().hidden.push(3);
+        let _ = terminal(&mut m, 80, 24);
+        assert_eq!(now(m.tree()), "t[1 2* 3]");
+        mouse(&mut m, MouseEventKind::ScrollDown, 75, 1);
+        let _ = terminal(&mut m, 80, 24);
+        assert_eq!(now(m.tree()), "t[1 2* 3]", "the last shown stays");
+    }
+
+    #[test]
+    fn a_double_click_is_two_clicks_on_one_pane() {
+        let (mut m, seen) = prog_manager();
+        press(&mut m, "Return Return");
+        assert_eq!(now(m.tree()), "h[1 2*]");
+        seen.borrow_mut().no_mouse = true;
+        // Pane 1's program does not take the mouse; ctm's click.
+        mouse(&mut m, MouseEventKind::Down(MouseButton::Left), 10, 10);
+        let _ = m.command("kill");
+        assert_eq!(now(m.tree()), "h[2*]");
+        mouse(&mut m, MouseEventKind::Down(MouseButton::Left), 10, 10);
+        let clicks = seen.borrow().clicks.clone();
+        assert_eq!(clicks, vec![(1, false), (2, false)], "one click on each");
+    }
+
+    #[test]
+    fn a_margin_the_component_draws_is_ctms_and_the_program_starts_past_it() {
+        let (mut m, seen) = prog_manager();
+        seen.borrow_mut().margin = 4;
+        press(&mut m, "Return");
+        let _ = terminal(&mut m, 80, 24);
+        // A lone pane has no border: column 2 is in the margin, column 7
+        // the program's fourth (its 3).
+        mouse(&mut m, MouseEventKind::Down(MouseButton::Left), 2, 10);
+        mouse(&mut m, MouseEventKind::Up(MouseButton::Left), 2, 10);
+        assert!(kinds(&seen).is_empty(), "the margin is ctm's");
+        mouse(&mut m, MouseEventKind::Down(MouseButton::Left), 7, 10);
+        let mice = seen.borrow().mice.clone();
+        assert_eq!(mice, vec![(MouseEventKind::Down(MouseButton::Left), 3)]);
+    }
+
+    /// A program's press, an overlay opened before its release (a key, a
+    /// script, an agent): the program is never told of the release.
+    #[test]
+    fn a_program_is_told_of_its_release_when_an_overlay_opened_mid_press() {
+        let (mut m, seen) = prog_manager();
+        press(&mut m, "Return Return");
+        assert_eq!(now(m.tree()), "h[1 2*]");
+        mouse(&mut m, MouseEventKind::Down(MouseButton::Left), 60, 10);
+        let _ = m.command("menu");
+        let _ = terminal(&mut m, 80, 24);
+        mouse(&mut m, MouseEventKind::Up(MouseButton::Left), 60, 10);
+        assert_eq!(
+            kinds(&seen),
+            vec![
+                MouseEventKind::Down(MouseButton::Left),
+                MouseEventKind::Up(MouseButton::Left)
+            ],
+            "the press and its release"
+        );
+    }
+
+    /// A program's press, its pane gone from view before the release (a
+    /// workspace switched by a key): the release is lost.
+    #[test]
+    fn a_program_is_told_of_its_release_when_its_pane_left_the_view_mid_press() {
+        let (mut m, seen) = prog_manager();
+        press(&mut m, "Return Return");
+        mouse(&mut m, MouseEventKind::Down(MouseButton::Left), 60, 10);
+        let _ = m.command("workspace 2");
+        let _ = terminal(&mut m, 80, 24);
+        mouse(&mut m, MouseEventKind::Up(MouseButton::Left), 60, 10);
+        assert_eq!(
+            kinds(&seen),
+            vec![
+                MouseEventKind::Down(MouseButton::Left),
+                MouseEventKind::Up(MouseButton::Left)
+            ],
+            "the press and its release"
+        );
+    }
+
+    /// ctm's drag-pick in pane 1, an overlay opened that eats the release; a
+    /// click that closes the overlay then dragged: the old pane's pick goes on.
+    #[test]
+    fn a_drag_after_a_click_that_closed_an_overlay_picks_nothing() {
+        let (mut m, seen) = prog_manager();
+        press(&mut m, "Return Return");
+        seen.borrow_mut().no_mouse = true;
+        mouse(&mut m, MouseEventKind::Down(MouseButton::Left), 10, 10);
+        mouse(&mut m, MouseEventKind::Drag(MouseButton::Left), 12, 10);
+        let picks_before = seen.borrow().picks.len();
+        assert!(picks_before > 0, "ctm's drag picks in pane 1");
+        let _ = m.command("menu");
+        let _ = terminal(&mut m, 80, 24);
+        mouse(&mut m, MouseEventKind::Up(MouseButton::Left), 12, 10);
+        // A click far from the menu closes it; the button held, dragged.
+        mouse(&mut m, MouseEventKind::Down(MouseButton::Left), 70, 20);
+        assert!(!m.overlay_open(), "the menu closed");
+        mouse(&mut m, MouseEventKind::Drag(MouseButton::Left), 71, 20);
+        assert_eq!(
+            seen.borrow().picks.len(),
+            picks_before,
+            "a drag of a press an overlay took picks in no pane"
+        );
+    }
+}

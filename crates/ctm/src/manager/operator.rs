@@ -67,10 +67,8 @@ impl<A: App> Manager<A> {
     /// How an event of the person's came in: the overlay up takes it, by
     /// its kind; else a key, or the mouse.
     pub(crate) fn via_of(&self, mouse: bool) -> Via {
-        match self.overlay.as_ref().map(|overlay| overlay.chip()) {
-            Some("MENU") => Via::Menu,
-            Some("PROMPT") => Via::Line,
-            Some(_) => Via::Finder,
+        match &self.overlay {
+            Some(overlay) => overlay.via(),
             None if mouse => Via::Mouse,
             None => Via::Key,
         }
@@ -127,7 +125,10 @@ impl<A: App> Manager<A> {
             MouseEventKind::Down(MouseButton::Right) => "right",
             MouseEventKind::ScrollDown | MouseEventKind::ScrollUp => "scroll",
             MouseEventKind::Drag(MouseButton::Left)
-                if self.dragging.is_none() && self.float_grab.is_none() =>
+                if !matches!(
+                    self.mouse_held,
+                    Some(super::Gesture::Pick(_) | super::Gesture::Float(..))
+                ) =>
             {
                 "drag"
             }
@@ -135,7 +136,7 @@ impl<A: App> Manager<A> {
         };
         let at = ratatui::layout::Position::new(mouse.column, mouse.row);
         let target = if let Some(overlay) = &self.overlay {
-            overlay.chip().to_lowercase()
+            overlay.kind().to_owned()
         } else {
             match self.hits.at(at) {
                 Some(Target::Workspace(_)) => "workspace".to_owned(),

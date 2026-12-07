@@ -31,16 +31,9 @@ const FIELDS: [&str; 9] = [
     "thread",
 ];
 
-/// How many batches are kept between takings away of the old spans.
-const CUT_EVERY: u32 = 60;
-
-/// The spans kept, and for how long.
-pub(crate) struct Perf {
-    /// How long spans are kept, in microseconds.
-    kept_us: u64,
-    /// Batches since the old spans were last taken away.
-    since: u32,
-}
+/// The spans kept and asked of: their old taken away as every kept
+/// table's are (the store's `Retention`), not here.
+pub(crate) struct Perf;
 
 /// Now, in microseconds since the Unix epoch.
 fn now_us() -> u64 {
@@ -131,19 +124,9 @@ fn nodes(
 }
 
 impl Perf {
-    /// Spans kept for `hours`.
-    pub(crate) fn new(hours: u32) -> Self {
-        Self {
-            kept_us: u64::from(hours).saturating_mul(3600 * 1_000_000),
-            // The first batch of a run takes the old away, as every kept table does.
-            since: CUT_EVERY,
-        }
-    }
-
     /// Keeps a `perf.spans` message: its spans, the graph's nodes and the
-    /// edges they ran along (counted here, one write a batch); the old
-    /// spans taken away now and then.
-    pub(crate) fn keep(&mut self, db: &Database, data: &Value) {
+    /// edges they ran along (counted here, one write a batch).
+    pub(crate) fn keep(db: &Database, data: &Value) {
         let session = data["session"].as_str().unwrap_or_default();
         let spans: Vec<Value> = data["spans"]
             .as_array()
@@ -173,12 +156,7 @@ impl Perf {
             .into_iter()
             .map(|((from, to), (count, took))| json!({ "from": from, "to": to, "count": count, "took_us": took }))
             .collect();
-        self.since += 1;
-        let cut = (self.since >= CUT_EVERY).then(|| {
-            self.since = 0;
-            now_us().saturating_sub(self.kept_us)
-        });
-        if let Err(err) = db.add_spans(session, &spans, &edges, cut) {
+        if let Err(err) = db.add_spans(session, &spans, &edges) {
             eprintln!("imux-store: spans: {err}");
         }
     }
@@ -291,14 +269,13 @@ mod tests {
     fn spans_kept_answer_the_graph_the_hottest_and_a_comparison() {
         let dir = std::env::temp_dir().join(format!("imux-store-perf-{}", std::process::id()));
         let db = Database::open(&dir).unwrap_or_else(|err| panic!("open: {err}"));
-        let mut perf = Perf::new(6);
         let now = now_us();
         let span = |sid: u64, node: &str, parent: Option<&str>, took: u64, ago: u64| {
             json!({ "sid": sid, "node": node, "parent_node": parent, "path": node,
                     "at_us": now - ago, "took_us": took, "id": "span:taken" })
         };
         let hour = 3_600_000_000;
-        perf.keep(
+        Perf::keep(
             &db,
             &json!({ "session": "s", "spans": [
                 span(1, "imux.draw", None, 900, 1000),

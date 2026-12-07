@@ -90,3 +90,40 @@ fn operator_off_learns_nothing() {
             .all(|level| !level.level.starts_with("operator"))
     );
 }
+
+#[test]
+fn a_pick_in_the_picker_counts_as_a_finder_s_not_the_line_s() {
+    let mut m = plain_manager();
+    press(&mut m, "Return");
+    assert!(m.command("picker commands").is_ok());
+    assert!(m.overlay_open());
+    type_in(&mut m, "stats");
+    press(&mut m, "Return");
+    assert_eq!(via(&m, "line"), 0, "{}", report(&m));
+    assert_eq!(via(&m, "finder"), 1, "{}", report(&m));
+}
+
+#[test]
+fn a_chain_counts_its_parts_and_never_the_line_too() {
+    let mut m = plain_manager();
+    press(&mut m, "Return Return");
+    press(&mut m, "colon");
+    type_in(&mut m, "split v; split h");
+    press(&mut m, "Return");
+    let actions: Vec<String> = m.state().model.operator.recent.iter().cloned().collect();
+    assert!(!actions.iter().any(|a| a.contains(';')), "{actions:?}");
+    assert_eq!(
+        actions.iter().filter(|a| a.starts_with("split")).count(),
+        2,
+        "{actions:?}"
+    );
+}
+
+#[test]
+fn a_leader_key_bound_to_nothing_is_a_miss() {
+    let mut m = plain_manager();
+    press(&mut m, "Return");
+    press(&mut m, "space F9");
+    let misses = report(&m)["misses"].to_string();
+    assert!(misses.contains("F9"), "{}", report(&m));
+}

@@ -371,6 +371,7 @@ fn contract_an_extension_registers_a_command_its_runs_call() {
             r#"{"call":{"id":1,"method":"command.register","params":{"name":"greet","help":"says hello"}}}"#,
             r#"{"call":{"id":2,"method":"bar.set","params":{"segment":"build","text":"build: ok"}}}"#,
             r#"{"call":{"id":3,"method":"command.register","params":{"name":"detach"}}}"#,
+            r#"{"call":{"id":4,"method":"bar.set","params":{"segment":"mode","text":"x"}}}"#,
         ],
     );
     assert!(runner.join().unwrap().unwrap(), "the command line takes it");
@@ -383,6 +384,12 @@ fn contract_an_extension_registers_a_command_its_runs_call() {
     assert_eq!(reply(1)["Ok"]["method"], "command.greet");
     assert!(reply(2)["Ok"].is_object());
     assert!(reply(3)["Err"].as_str().unwrap().contains("imux's own"));
+    // A segment named as ctm's own is refused, as a script's is.
+    assert!(
+        reply(4)["Err"].as_str().unwrap().contains("ctm's own"),
+        "{}",
+        reply(4)
+    );
     let call = said
         .iter()
         .find(|message| message["call"]["method"] == "command.greet")
@@ -681,6 +688,117 @@ fn a_client_that_never_reads_is_let_go_and_the_session_runs_on() {
 }
 
 #[test]
+fn a_client_that_reads_slowly_stays_attached() {
+    use std::io::{Read as _, Write as _};
+    let session = Session::start("lagging");
+    let mut client =
+        std::os::unix::net::UnixStream::connect(session.dir.join("run/lagging.sock")).unwrap();
+    let attach = br#"{"Attach":{"cols":200,"rows":50}}"#;
+    let mut frame = vec![1];
+    frame.extend_from_slice(&u32::try_from(attach.len()).unwrap().to_be_bytes());
+    frame.extend_from_slice(attach);
+    client.write_all(&frame).unwrap();
+    let attached = || {
+        let views = session.imux(&["views", "-t", "lagging"]);
+        String::from_utf8_lossy(&views.stdout).contains("1 attached")
+    };
+    wait_for("the client attached", attached);
+    // A screen that changes every frame, read far slower than drawn:
+    // past the frames a client may once have fallen behind.
+    session.call(
+        "pane.open",
+        r#"{"command":["sh","-c","base64 -w 190 /dev/urandom"]}"#,
+    );
+    let since = Instant::now();
+    let mut buffer = [0; 2048];
+    while since.elapsed() < Duration::from_secs(20) {
+        let read = client.read(&mut buffer).unwrap();
+        assert!(read > 0, "the client was let go");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert!(attached(), "a client that reads, however slowly, stays");
+}
+
+#[test]
+#[cfg(target_os = "linux")]
+fn a_client_stopped_by_a_signal_puts_its_terminal_back() {
+    use portable_pty::{CommandBuilder, PtySize, native_pty_system};
+    use std::io::Read as _;
+    let session = Session::start("signalled");
+    let pair = native_pty_system()
+        .openpty(PtySize {
+            rows: 30,
+            cols: 100,
+            pixel_width: 0,
+            pixel_height: 0,
+        })
+        .unwrap();
+    let mut command = CommandBuilder::new(env!("CARGO_BIN_EXE_imux"));
+    command.args(["attach", "-t", "signalled"]);
+    command.env("IMUX_DIR", session.dir.join("run"));
+    command.env("XDG_STATE_HOME", session.dir.join("state"));
+    command.env("XDG_CONFIG_HOME", session.dir.join("config"));
+    command.env_remove("IMUX");
+    command.env_remove("IMUX_SESSION");
+    let mut child = pair.slave.spawn_command(command).unwrap();
+    drop(pair.slave);
+    let mut reader = pair.master.try_clone_reader().unwrap();
+    let said = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let heard = std::sync::Arc::clone(&said);
+    std::thread::spawn(move || {
+        let mut buffer = [0; 4096];
+        while let Ok(read) = reader.read(&mut buffer) {
+            if read == 0 {
+                break;
+            }
+            heard.lock().unwrap().extend_from_slice(&buffer[..read]);
+        }
+    });
+    wait_for("the client attached", || {
+        let views = session.imux(&["views", "-t", "signalled"]);
+        String::from_utf8_lossy(&views.stdout).contains("1 attached")
+    });
+    let pid = child.process_id().unwrap();
+    let killed = Command::new("kill")
+        .args(["-TERM", &pid.to_string()])
+        .status()
+        .unwrap();
+    assert!(killed.success());
+    let since = Instant::now();
+    while child.try_wait().unwrap().is_none() {
+        assert!(since.elapsed() < Duration::from_secs(5), "the client ends");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    wait_for("its last words read", || {
+        let said = said.lock().unwrap();
+        let said = String::from_utf8_lossy(&said);
+        // Off the alternate screen, pastes and the mouse no longer reported.
+        said.contains("\x1b[?1049l") && said.contains("\x1b[?2004l")
+    });
+}
+
+#[test]
+fn a_terminal_that_reports_no_size_is_drawn_at_a_usual_one() {
+    use std::io::Write as _;
+    let session = Session::start("sizeless");
+    let mut client =
+        std::os::unix::net::UnixStream::connect(session.dir.join("run/sizeless.sock")).unwrap();
+    let attach = br#"{"Attach":{"cols":0,"rows":0}}"#;
+    let mut frame = vec![1];
+    frame.extend_from_slice(&u32::try_from(attach.len()).unwrap().to_be_bytes());
+    frame.extend_from_slice(attach);
+    client.write_all(&frame).unwrap();
+    wait_for("the client attached", || {
+        let listed = session.imux(&["ls"]);
+        String::from_utf8_lossy(&listed.stdout).contains("1 attached")
+    });
+    let listed = session.imux(&["ls"]);
+    let listed = String::from_utf8_lossy(&listed.stdout);
+    assert!(listed.contains("80x24"), "{listed}");
+    drop(client);
+}
+
+#[test]
 fn an_operator_extension_runs_no_admin_host_command_by_a_command_line() {
     let session_name = "oper";
     let dir = std::env::temp_dir().join(format!("imux-e2e-{}-{session_name}", std::process::id()));
@@ -778,6 +896,10 @@ fn a_channel_carries_its_topics_both_ways_and_never_echoes() {
         .spawn()
         .unwrap();
     std::thread::sleep(Duration::from_millis(500));
+    // A line the session refuses (a pattern is no topic) is skipped: the
+    // channel goes on.
+    writeln!(input, r#"{{"topic":"crew.*","data":0}}"#).unwrap();
+    std::thread::sleep(Duration::from_millis(300));
     writeln!(input, r#"{{"topic":"crew.done","data":{{"ok":true}}}}"#).unwrap();
     writeln!(input, r#"{{"topic":"other","data":1}}"#).unwrap();
     let out = heard.wait_with_output().unwrap();
@@ -1006,6 +1128,18 @@ fn imux_call_answers_the_host_s_methods_as_an_extension_s_call_is() {
         r#"{"keys":"$mod+F9","command":"notify bound # 9"}"#,
     );
     assert_eq!(bound["command"], "notify info bound # 9", "{bound}");
+    // A line the command line runs binds: imux's own `reload` too.
+    let bound = session.call("keys.bind", r#"{"keys":"$mod+F8","command":"reload"}"#);
+    assert_eq!(bound["command"], "host reload", "{bound}");
+    // A command a key's stored line would read otherwise is refused.
+    let out = session.imux(&[
+        "call",
+        "-t",
+        "calls",
+        "keys.bind",
+        r#"{"keys":"$mod+F7","command":"msg bob hi; exit"}"#,
+    ]);
+    assert!(!out.status.success(), "{out:?}");
     let out = session.imux(&[
         "call",
         "-t",
@@ -1122,4 +1256,243 @@ fn a_machine_going_down_ends_the_programs_first_and_the_layout_is_kept() {
     wait_for("both panes back", || {
         session.call("pane.list", "{}").as_array().unwrap().len() == 2
     });
+}
+
+#[cfg(unix)]
+#[test]
+fn a_saved_layout_that_cannot_be_read_is_never_saved_over() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let dir = std::env::temp_dir().join(format!("imux-e2e-{}-unread", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("config/imux")).unwrap();
+    std::fs::create_dir_all(dir.join("state/imux")).unwrap();
+    let saved = dir.join("state/imux/unread.json");
+    std::fs::write(&saved, "the person's layout").unwrap();
+    std::fs::set_permissions(&saved, std::fs::Permissions::from_mode(0o200)).unwrap();
+    if std::fs::read(&saved).is_ok() {
+        // Run as root: every file reads.
+        let _ = std::fs::remove_dir_all(&dir);
+        return;
+    }
+    let session = Session {
+        name: "unread".to_owned(),
+        dir,
+    };
+    let out = session.imux(&["new", "-s", "unread", "-d"]);
+    assert!(out.status.success(), "the session starts anew: {out:?}");
+    let _ = session.imux(&["kill", "-t", "unread"]);
+    std::fs::set_permissions(&saved, std::fs::Permissions::from_mode(0o600)).unwrap();
+    assert_eq!(
+        std::fs::read_to_string(&saved).unwrap(),
+        "the person's layout",
+        "left as it is"
+    );
+}
+
+#[test]
+fn a_scripts_command_and_pane_are_the_sessions_one_list_s() {
+    let name = "scripted";
+    let dir = std::env::temp_dir().join(format!("imux-e2e-{}-{name}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("config/imux")).unwrap();
+    std::fs::write(
+        dir.join("config/imux/init.rn"),
+        "pub fn main() {\n    imux::define(\"hello\", |args| imux::notify(\"hi\"));\n    imux::pane(#{ name: \"counter\", title: \"Counter\", render: |w, h| \"n\" });\n}\n",
+    )
+    .unwrap();
+    let session = Session {
+        name: name.to_owned(),
+        dir,
+    };
+    let out = session.imux(&["new", "-s", name, "-d"]);
+    assert!(out.status.success(), "the session starts: {out:?}");
+    // An extension may not take a script's command: the script's runs.
+    let said = service_says(
+        &session,
+        &[r#"{"call":{"id":1,"method":"command.register","params":{"name":"hello"}}}"#],
+    );
+    let reply = said
+        .iter()
+        .find(|message| message["reply"]["id"] == 1)
+        .unwrap()["reply"]["result"]
+        .clone();
+    assert!(
+        reply["Err"]
+            .as_str()
+            .is_some_and(|why| why.contains("a script's command")),
+        "{reply}"
+    );
+    // pane.open opens every kind :open does, a script's pane too.
+    let opened = session.call("pane.open", r#"{"kind":"counter"}"#);
+    assert!(opened["pane"].is_u64(), "{opened}");
+    // A kind the session has one of: the one open, as `:open` answers.
+    let first = session.call("pane.open", r#"{"kind":"chat"}"#);
+    let second = session.call("pane.open", r#"{"kind":"chat"}"#);
+    assert_eq!(first["pane"], second["pane"], "one chat a session");
+    let refused = session.imux(&["call", "-t", name, "pane.open", r#"{"kind":"nope"}"#]);
+    assert!(!refused.status.success(), "{refused:?}");
+    let why = String::from_utf8_lossy(&refused.stderr).into_owned()
+        + &String::from_utf8_lossy(&refused.stdout);
+    assert!(why.contains("counter") && why.contains("chat"), "{why}");
+}
+
+#[test]
+fn keys_and_text_put_back_read_one_way_every_way_in() {
+    let session = Session::start("oneway");
+    let shown =
+        || String::from_utf8_lossy(&session.imux(&["capture", "-t", "oneway"]).stdout).into_owned();
+    wait_for("the shell's prompt", || !shown().trim().is_empty());
+    // tmux's key names in a terminal's own `key` too, as `imux send`.
+    let out = session.imux(&["pane", "-t", "oneway", "key", "BSpace"]);
+    assert!(out.status.success(), "{out:?}");
+    // A word that is no key fails the whole: nothing typed before it.
+    let out = session.imux(&["send-keys", "-t", "oneway", "zz-partial", "C-1"]);
+    assert!(!out.status.success(), "{out:?}");
+    std::thread::sleep(Duration::from_millis(500));
+    assert!(!shown().contains("zz-partial"), "{}", shown());
+    // input.replay puts an entry back as `:input paste N` does: on the
+    // prompt, never run.
+    let kept = session.call("input.snippet", r#"{"text":"echo zq-$((6*7))\n"}"#);
+    let id = kept["id"].as_u64().unwrap();
+    session.call("input.replay", &format!(r#"{{"id":{id}}}"#));
+    wait_for("the line on the prompt", || {
+        shown().contains("echo zq-$((6*7))")
+    });
+    std::thread::sleep(Duration::from_millis(500));
+    assert!(!shown().contains("zq-42"), "run: {}", shown());
+    // A terminal in copy mode takes it, by either way.
+    assert!(
+        session
+            .imux(&["pane", "-t", "oneway", "scroll"])
+            .status
+            .success()
+    );
+    let out = session.imux(&["cmd", "-t", "oneway", &format!("input paste {id}")]);
+    assert!(out.status.success(), "{out:?}"); // So does the chat, its line: what takes a paste, not a kind.
+    let chat = session.call("pane.open", r#"{"kind":"chat"}"#)["pane"].clone();
+    let out = session.imux(&[
+        "call",
+        "-t",
+        "oneway",
+        "input.replay",
+        &format!(r#"{{"id":{id},"pane":{chat}}}"#),
+    ]);
+    assert!(out.status.success(), "{out:?}");
+    // A feed takes no paste: refused, never said done.
+    let feed = session.call("pane.open", r#"{"kind":"feed"}"#)["pane"].clone();
+    let out = session.imux(&[
+        "call",
+        "-t",
+        "oneway",
+        "input.replay",
+        &format!(r#"{{"id":{id},"pane":{feed}}}"#),
+    ]);
+    assert!(!out.status.success(), "{out:?}");
+}
+
+/// Runs `imux mcp` on `lines` (JSON-RPC), answering each.
+fn mcp(session: &Session, lines: &[serde_json::Value]) -> Vec<serde_json::Value> {
+    use std::io::Write as _;
+    let mut child = session
+        .command(&["mcp"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    {
+        let mut stdin = child.stdin.take().unwrap();
+        for line in lines {
+            writeln!(stdin, "{line}").unwrap();
+        }
+    }
+    let out = child.wait_with_output().unwrap();
+    String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .filter_map(|line| serde_json::from_str(line).ok())
+        .collect()
+}
+
+#[test]
+fn typing_into_a_pane_that_takes_none_is_refused_in_the_calls_words() {
+    let session = Session::start("s34chat");
+    let opened = session.call("pane.open", r#"{"kind":"chat"}"#);
+    let chat = opened["pane"].as_u64().unwrap();
+    let out = session.imux(&[
+        "call",
+        "-t",
+        "s34chat",
+        "pane.type",
+        &format!(r#"{{"pane":{chat},"text":"hello"}}"#),
+    ]);
+    let said = String::from_utf8_lossy(&out.stderr).into_owned();
+    let keys = session.imux(&["send-keys", "-t", "s34chat", "-p", &chat.to_string(), "a"]);
+    // input.replay of a snippet into the same pane goes in.
+    let kept = session.call("input.snippet", r#"{"text":"hello"}"#);
+    let replay = session.imux(&[
+        "call",
+        "-t",
+        "s34chat",
+        "input.replay",
+        &format!(r#"{{"pane":{chat},"id":{}}}"#, kept["id"]),
+    ]);
+    assert!(replay.status.success());
+    assert!(!out.status.success(), "{out:?}");
+    assert!(
+        said.contains("takes no typing"),
+        "in the call's words: {said}"
+    );
+    assert!(!keys.status.success(), "{keys:?}");
+}
+
+#[test]
+fn mcp_wait_for_without_a_pane_reads_the_one_focused_as_it_began() {
+    let session = Session::start("s34wait");
+    // Pane 1 shows the text; pane 2 (focused) does not.
+    session.call("pane.type", r#"{"text":"echo ZZ''QX\n"}"#);
+    wait_for("pane 1 to show it", || {
+        session.call("pane.read", r#"{"pane":1}"#)["text"]
+            .as_str()
+            .is_some_and(|t| t.contains("ZZQX"))
+    });
+    let opened = session.call("pane.open", "{}");
+    let two = opened["pane"].as_u64().unwrap();
+    assert_eq!(
+        session
+            .call("pane.list", "{}")
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|p| p["focused"] == true)
+            .unwrap()["pane"],
+        two
+    );
+    // Focus goes back to pane 1 a second into the wait.
+    let dir = session.dir.clone();
+    let mover = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(1500));
+        let _ = Command::new(env!("CARGO_BIN_EXE_imux"))
+            .args(["call", "-t", "s34wait", "pane.focus", r#"{"pane":1}"#])
+            .env("IMUX_DIR", dir.join("run"))
+            .env("XDG_STATE_HOME", dir.join("state"))
+            .env("XDG_CONFIG_HOME", dir.join("config"))
+            .env_remove("IMUX")
+            .env_remove("IMUX_SESSION")
+            .output();
+    });
+    let answers = mcp(
+        &session,
+        &[
+            serde_json::json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}),
+            serde_json::json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{
+            "name":"wait_for","arguments":{"session":"s34wait","text":"ZZQX","timeout_ms":5000}}}),
+        ],
+    );
+    mover.join().unwrap();
+    let result = &answers[1]["result"];
+    let text = result["content"][0]["text"].as_str().unwrap_or_default();
+    // Asked while pane 2 had the focus: its wait should be pane 2's.
+    assert_eq!(
+        result["isError"], true,
+        "the wait answered from another pane: {text}"
+    );
 }

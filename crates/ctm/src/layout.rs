@@ -386,11 +386,11 @@ pub(crate) fn place(tree: &Tree, n: u16, area: Rect, mins: Mins<'_>) -> Placemen
             scoped: false,
             floating: false,
         });
-        // Over a pane shown fullscreen, the floating pane with the focus
-        // (a popup): the focus is always on what can be seen.
+        // Over a pane shown alone (fullscreen, or the tiling too small),
+        // the floating pane with the focus: the focus is always on what
+        // can be seen.
         if let Some(float) = ws
             .float_focus
-            .filter(|_| ws.fullscreen.is_some())
             .and_then(|pane| ws.floating.iter().find(|float| float.pane == pane))
             .filter(|float| Some(float.pane) != ws.fullscreen)
         {
@@ -974,6 +974,22 @@ mod tests {
         let placement = place(&tree, 1, Rect::new(0, 1, 3, 2), &Fitting);
         assert!(placement.too_small);
         assert_eq!(placement.panes[0].frame, Frame::Titled);
+    }
+
+    #[test]
+    fn a_focused_float_is_drawn_over_a_pane_alone_for_room() {
+        let mut tree = opened(3);
+        let _ = tree.toggle_floating();
+        let float = tree.focused();
+        let placement = place(&tree, 1, Rect::new(0, 1, 3, 2), &Fitting);
+        assert!(placement.too_small);
+        assert!(
+            placement
+                .panes
+                .iter()
+                .any(|placed| placed.floating && Some(placed.pane) == float),
+            "the focus is on what can be seen"
+        );
     }
 
     #[test]

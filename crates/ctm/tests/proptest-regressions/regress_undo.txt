@@ -1,0 +1,9 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc 1ce3d0f2eb446cfc7ca489250927cf99b05bbf46b234c4570a65c675e28d5f1e # shrinks to lines = ["open", "vs", "fullscreen toggle", "vs", "put"], close = false
+cc 16d35db91f9016c042fcbe75e80cb2dd7b116377ce099d51ae8ab651d49b945e # shrinks to lines = ["workspace new", "open", "layout cards", "move left"], close = false
+cc 95f8db92ba616e9041fa27b336d4f146ec95885c2b919b8bc7d2abc46211ee8d # shrinks to lines = ["open", "open", "open", "open", "move down"], close = false

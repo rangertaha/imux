@@ -1,6 +1,7 @@
 //! Regressions in the pure tree core: each test holds a bug the bug hunt of
 //! 2026-11-28 found and that is fixed, its comment saying what went wrong.
 
+use ctm::ops::Shape;
 use ctm::{Dimension, Direction, Layout, LayoutArg, Note, Tree};
 
 use crate::shape::{now, open, opened};
@@ -249,4 +250,234 @@ fn a_floating_pane_given_the_focus_is_raised_over_the_others() {
         .map(|float| float.pane)
         .collect();
     assert_eq!(order, [over, under], "the focused one drawn last, on top");
+}
+
+// Pass 33: the focus and fullscreen kept by node, not by index.
+
+/// `open_saved_beside`) shifts it, and fullscreen is put back on a pane
+/// the focus is no longer on.
+#[test]
+fn map_escape_after_a_pane_opened_before_the_fullscreen_one() {
+    let mut tree = Tree::new();
+    let a = open(&mut tree);
+    let b = open(&mut tree);
+    tree.fullscreen_toggle();
+    assert_eq!(now(&tree), "h[1 2*!]");
+    let origin = tree.focus_state();
+    let leaf_a = tree.leaf(a).unwrap_or_else(|| panic!("a"));
+    let c = tree.new_pane();
+    assert!(tree.insert_pane_beside(leaf_a, c));
+    assert_eq!(now(&tree), "h[1 3 2*!]");
+    tree.restore_focus(&origin);
+    let _ = b;
+    assert_eq!(tree.check(), Ok(()), "{}", now(&tree));
+}
+
+#[test]
+fn map_escape_through_the_manager() {
+    let mut m = crate::support::manager();
+    let first = m
+        .open_saved("table", &serde_json::Value::Null)
+        .unwrap_or_else(|| panic!("a"));
+    let _second = m
+        .open_saved("table", &serde_json::Value::Null)
+        .unwrap_or_else(|| panic!("b"));
+    let _ = m.command("fullscreen toggle");
+    let before = now(m.tree());
+    let _ = m.command("map");
+    assert!(m.overlay_open(), "the map is open");
+    let _ = m.open_saved_beside("table", &serde_json::Value::Null, first);
+    let during = now(m.tree());
+    crate::support::press(&mut m, "Escape");
+    assert!(!m.overlay_open());
+    assert_eq!(
+        m.tree().check(),
+        Ok(()),
+        "{before} / {during} / {}",
+        now(m.tree())
+    );
+}
+
+/// The same with a pane before it ending (its program exited) while the
+/// map is open.
+#[test]
+fn map_escape_after_a_pane_before_the_fullscreen_one_ended() {
+    let mut m = crate::support::manager();
+    let first = m
+        .open_saved("table", &serde_json::Value::Null)
+        .unwrap_or_else(|| panic!("a"));
+    let _b = m
+        .open_saved("table", &serde_json::Value::Null)
+        .unwrap_or_else(|| panic!("b"));
+    let _c = m
+        .open_saved("table", &serde_json::Value::Null)
+        .unwrap_or_else(|| panic!("c"));
+    let _ = m.command("focus left");
+    let _ = m.command("fullscreen toggle");
+    let before = now(m.tree());
+    let _ = m.command("map");
+    assert!(m.overlay_open(), "the map is open");
+    assert!(m.kill_pane(first));
+    let during = now(m.tree());
+    crate::support::press(&mut m, "Escape");
+    let mut again = crate::support::manager();
+    let restored = again
+        .restore(m.state())
+        .map(drop)
+        .map_err(|e| e.to_string());
+    assert_eq!(restored, Ok(()), "the session saved now reads back");
+    assert_eq!(
+        m.tree().check(),
+        Ok(()),
+        "{before} / {during} / {}",
+        now(m.tree())
+    );
+}
+
+/// Open refuses a fifth pane in eight columns; tiling a float again puts
+/// A pane closed out of a one-pane tabbed container before the focused
+/// child: tidy drops the emptied container and the root's focus index
+/// is left as it was, now on the next child.
+#[test]
+fn an_emptied_container_before_the_focus_moves_the_focus() {
+    let mut tree = Tree::new();
+    let [a, b, c] = [tree.new_pane(), tree.new_pane(), tree.new_pane()];
+    let shape = Shape::Container {
+        layout: Layout::SplitV,
+        parts: vec![
+            (
+                1.0,
+                Shape::Container {
+                    layout: Layout::TabbedH,
+                    parts: vec![(1.0, Shape::pane(a))],
+                    locked: false,
+                    owns: ctm::ops::Owns::default(),
+                },
+            ),
+            (1.0, Shape::pane(b)),
+            (1.0, Shape::pane(c)),
+        ],
+        locked: false,
+        owns: ctm::ops::Owns::default(),
+    };
+    tree.graft_workspace(1, Some(&shape), &[], "", None);
+    assert!(tree.set_focus(b));
+    assert_eq!(now(&tree), "v[t[1] 2* 3]");
+    // Without fullscreen: the focus jumps to 3.
+    let mut plain = tree.clone();
+    plain.close_pane(a);
+    assert_eq!(now(&plain), "v[2* 3]", "the focus stays on 2");
+}
+
+#[test]
+fn an_emptied_container_before_the_fullscreen_pane_breaks_the_tree() {
+    let mut tree = Tree::new();
+    let [a, b, c] = [tree.new_pane(), tree.new_pane(), tree.new_pane()];
+    let shape = Shape::Container {
+        layout: Layout::SplitV,
+        parts: vec![
+            (
+                1.0,
+                Shape::Container {
+                    layout: Layout::TabbedH,
+                    parts: vec![(1.0, Shape::pane(a))],
+                    locked: false,
+                    owns: ctm::ops::Owns::default(),
+                },
+            ),
+            (1.0, Shape::pane(b)),
+            (1.0, Shape::pane(c)),
+        ],
+        locked: false,
+        owns: ctm::ops::Owns::default(),
+    };
+    tree.graft_workspace(1, Some(&shape), &[], "", None);
+    assert!(tree.set_focus(b));
+    tree.fullscreen_toggle();
+    assert_eq!(now(&tree), "v[t[1] 2*! 3]");
+    tree.forget_pane(a);
+    assert_eq!(tree.check(), Ok(()), "{}", now(&tree));
+}
+
+mod hiding {
+    use std::borrow::Cow;
+    use std::cell::RefCell;
+    use std::collections::BTreeSet;
+    use std::rc::Rc;
+
+    use ctm::{Component, Components, Config, Manager, PaneView};
+    use ratatui::buffer::Buffer;
+    use ratatui::layout::Rect;
+
+    use crate::shape::{now, shape};
+
+    struct Hider(Rc<RefCell<BTreeSet<usize>>>, usize);
+
+    impl Component for Hider {
+        fn title(&self) -> Cow<'_, str> {
+            Cow::Borrowed("Hider")
+        }
+        fn render(&mut self, _: Rect, _: &mut Buffer, _: &PaneView<'_>) {}
+        fn hidden(&self) -> bool {
+            self.0.borrow().contains(&self.1)
+        }
+    }
+
+    struct Parts(Rc<RefCell<BTreeSet<usize>>>, usize);
+
+    impl Components for Parts {
+        fn names(&self) -> Vec<String> {
+            vec!["hider".to_owned()]
+        }
+        fn default_name(&self) -> String {
+            "hider".to_owned()
+        }
+        fn title(&self, _: &str) -> Option<String> {
+            Some("Hider".to_owned())
+        }
+        fn create(&mut self, _: &str, _: Option<&serde_json::Value>) -> Option<Box<dyn Component>> {
+            self.1 += 1;
+            Some(Box::new(Hider(Rc::clone(&self.0), self.1)))
+        }
+    }
+
+    /// A tab stepping aside on a workspace not showing: the tab line's
+    /// focus moves off its pane shown fullscreen.
+    #[test]
+    fn a_tab_stepping_aside_off_screen_leaves_fullscreen_without_focus() {
+        let hidden = Rc::new(RefCell::new(BTreeSet::new()));
+        let mut m = Manager::new(Config::default(), Box::new(Parts(Rc::clone(&hidden), 0)));
+        crate::support::press(&mut m, "Return Return");
+        let _ = m.command("layout tabbed");
+        let _ = m.command("focus left");
+        let _ = m.command("fullscreen toggle");
+        assert_eq!(shape(m.tree(), 1), "t[1*! 2]");
+        crate::support::press(&mut m, "$mod+2 Return");
+        // Pane 1 has nothing to show now; the screen is drawn.
+        hidden.borrow_mut().insert(1);
+        let _ = crate::support::terminal(&mut m, 40, 12);
+        assert_eq!(
+            m.tree().check(),
+            Ok(()),
+            "ws1 {} / ws2 {}",
+            shape(m.tree(), 1),
+            now(m.tree())
+        );
+    }
+}
+
+/// A program ending in a one-pane tab group left of the focused pane:
+/// reap promises the focus stays, and it moves to the next pane.
+#[test]
+fn a_pane_ending_in_a_lone_tab_moves_the_focus() {
+    let mut m = crate::support::manager();
+    crate::support::press(&mut m, "Return Return Return");
+    let first = m.tree().panes()[0];
+    assert!(m.focus_pane(first));
+    let _ = m.command("split v");
+    let _ = m.command("layout tabbed");
+    let _ = m.command("focus right");
+    assert_eq!(now(m.tree()), "h[t[1] 2* 3]");
+    m.close_pane(first);
+    assert_eq!(now(m.tree()), "h[2* 3]", "the focus kept on 2");
 }

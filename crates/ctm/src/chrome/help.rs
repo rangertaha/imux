@@ -310,6 +310,10 @@ impl Help {
 }
 
 impl<A: App> Overlay<A> for Help {
+    fn kind(&self) -> &'static str {
+        "help"
+    }
+
     fn key(&mut self, chord: Chord, manager: &mut Manager<A>) -> Flow {
         match chord.key {
             Key::Esc => return Flow::Close,
@@ -319,11 +323,12 @@ impl<A: App> Overlay<A> for Help {
             }
             Key::Enter => {
                 let shown = self.shown(manager);
-                let Some(row) = shown.get(self.on) else {
-                    self.query.remember(manager);
+                let row = shown.get(self.on);
+                self.query
+                    .entered(manager, row.map(|row| row.action.as_str()));
+                let Some(row) = row else {
                     return Flow::Close;
                 };
-                self.query.picked(manager, &row.action);
                 if row.tab == HelpTab::Commands
                     && let Ok(command) = row.action.parse::<Command>()
                 {
@@ -375,7 +380,13 @@ impl<A: App> Overlay<A> for Help {
         let shown = self.shown(manager);
         let rows: Vec<Row> = shown
             .iter()
-            .map(|row| Row::new(format!("{:<10} {}", row.keys, row.does), row.place.clone()))
+            .map(|row| {
+                Row::matched(
+                    format!("{:<10} {}", row.keys, row.does),
+                    row.place.clone(),
+                    self.query.text(),
+                )
+            })
             .collect();
         self.on = self.on.min(rows.len().saturating_sub(1));
         let present = self.present(manager);

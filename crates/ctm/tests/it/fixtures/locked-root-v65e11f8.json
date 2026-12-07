@@ -1,0 +1,300 @@
+{
+  "version": 1,
+  "tree": {
+    "nodes": [
+      {
+        "value": null,
+        "version": 0
+      },
+      {
+        "value": null,
+        "version": 2
+      },
+      {
+        "value": null,
+        "version": 2
+      },
+      {
+        "value": {
+          "parent": {
+            "idx": 4,
+            "version": 1
+          },
+          "weight": 1.0,
+          "kind": {
+            "pane": 2
+          }
+        },
+        "version": 1
+      },
+      {
+        "value": {
+          "parent": null,
+          "weight": 1.0,
+          "kind": {
+            "container": {
+              "layout": "splitv",
+              "children": [
+                {
+                  "idx": 3,
+                  "version": 1
+                },
+                {
+                  "idx": 5,
+                  "version": 1
+                }
+              ],
+              "focus": 1,
+              "label": null,
+              "last_split": null,
+              "keep": false,
+              "locked": true
+            }
+          }
+        },
+        "version": 1
+      },
+      {
+        "value": {
+          "parent": {
+            "idx": 4,
+            "version": 1
+          },
+          "weight": 1.0,
+          "kind": {
+            "pane": 3
+          }
+        },
+        "version": 1
+      }
+    ],
+    "workspaces": {
+      "1": {
+        "root": {
+          "idx": 4,
+          "version": 1
+        },
+        "name": "",
+        "fullscreen": null,
+        "floating": [],
+        "float_focus": null,
+        "scope": null
+      }
+    },
+    "current": 1,
+    "previous": null,
+    "next_pane": 4
+  },
+  "panes": {
+    "2": {
+      "component": "table",
+      "label": null,
+      "state": [],
+      "model": {
+        "start": {},
+        "transitions": {},
+        "emissions": {},
+        "tried": 0,
+        "hit": 0,
+        "at": null
+      }
+    },
+    "3": {
+      "component": "table",
+      "label": null,
+      "state": [],
+      "model": {
+        "start": {},
+        "transitions": {},
+        "emissions": {},
+        "tried": 0,
+        "hit": 0,
+        "at": null
+      }
+    }
+  },
+  "model": {
+    "nodes": {
+      "start": {},
+      "transitions": {
+        "c4294967300": {
+          "c4294967300": 1,
+          "p3": 1
+        },
+        "p2": {
+          "p2": 1,
+          "p3": 1
+        },
+        "p3": {
+          "c4294967300": 1
+        }
+      },
+      "emissions": {
+        "c4294967300": {
+          "command": 1,
+          "kill": 1
+        },
+        "p2": {
+          "new": 1,
+          "split": 1
+        },
+        "p3": {
+          "parent": 1
+        }
+      },
+      "tried": 2,
+      "hit": 0,
+      "at": "p3"
+    },
+    "workspaces": {
+      "start": {
+        "1": 1
+      },
+      "transitions": {
+        "1": {
+          "1": 6
+        }
+      },
+      "emissions": {
+        "1": {
+          "command": 1,
+          "kill": 1,
+          "new": 2,
+          "parent": 1,
+          "split": 1
+        }
+      },
+      "tried": 5,
+      "hit": 5,
+      "at": "1"
+    },
+    "commands": {
+      "start": {
+        "open": 1
+      },
+      "transitions": {
+        "focus parent": {
+          "lock": 1
+        },
+        "lock": {
+          "kill": 1
+        },
+        "open": {
+          "focus parent": 1,
+          "open": 1,
+          "split v": 1
+        },
+        "split v": {
+          "open": 1
+        }
+      },
+      "emissions": {},
+      "tried": 2,
+      "hit": 0,
+      "at": "kill"
+    },
+    "keys": {
+      "start": {
+        "Return": 1
+      },
+      "transitions": {
+        "Return": {
+          "Return": 2
+        }
+      },
+      "emissions": {},
+      "tried": 1,
+      "hit": 1,
+      "at": "Return"
+    },
+    "steps": 6,
+    "key_use": {
+      "Return": {
+        "score": 3000,
+        "at": 1796605238620,
+        "uses": 3
+      }
+    },
+    "command_use": {
+      "focus parent": {
+        "score": 1000,
+        "at": 1796605238620,
+        "uses": 1
+      },
+      "kill": {
+        "score": 1000,
+        "at": 1796605238620,
+        "uses": 1
+      },
+      "lock": {
+        "score": 1000,
+        "at": 1796605238620,
+        "uses": 1
+      },
+      "open": {
+        "score": 3000,
+        "at": 1796605238620,
+        "uses": 3
+      },
+      "split v": {
+        "score": 1000,
+        "at": 1796605238620,
+        "uses": 1
+      }
+    },
+    "operator": {
+      "chain": {
+        "start": {
+          "open": 1
+        },
+        "transitions": {
+          "open": {
+            "open": 2
+          }
+        },
+        "emissions": {},
+        "tried": 1,
+        "hit": 1,
+        "at": "open"
+      },
+      "hmm": {
+        "vocabulary": [],
+        "start": [],
+        "transitions": [],
+        "emissions": [],
+        "fitted_on": 0
+      },
+      "chain_record": {
+        "tried": 1,
+        "hit": 1,
+        "top3": 1
+      },
+      "hmm_record": {
+        "tried": 0,
+        "hit": 0,
+        "top3": 0
+      },
+      "recent": [
+        "open",
+        "open",
+        "open"
+      ],
+      "via": {
+        "key": 3
+      },
+      "slow": {},
+      "misses": {},
+      "slips": {},
+      "mouse": {},
+      "travel": 0,
+      "to_act": [
+        0,
+        1
+      ],
+      "to_failure": [],
+      "in_mode": {},
+      "tipped": {},
+      "since_fit": 3
+    }
+  }
+}

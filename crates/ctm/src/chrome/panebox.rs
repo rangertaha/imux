@@ -81,6 +81,14 @@ impl PaneBox {
 }
 
 impl<A: App> Overlay<A> for PaneBox {
+    fn kind(&self) -> &'static str {
+        "pane box"
+    }
+
+    fn via(&self) -> ctm_core::operator::Via {
+        ctm_core::operator::Via::Line
+    }
+
     fn wheel(&mut self, _down: bool, _manager: &mut Manager<A>) -> Flow {
         Flow::Stay
     }

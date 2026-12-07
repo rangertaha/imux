@@ -358,8 +358,13 @@ pub struct Workspace {
 pub struct FocusState {
     current: u16,
     previous: Option<u16>,
-    containers: Vec<(NodeId, usize)>,
+    /// Each container's focused child, by the child: put back where it
+    /// is then, never by a place that panes opened or closed since moved.
+    containers: Vec<(NodeId, NodeId)>,
     workspaces: Vec<(u16, Option<NodeId>, Option<PaneId>)>,
+    /// Each workspace's focused tiled pane, by the pane: put back
+    /// whatever containers gave way around it since.
+    panes: Vec<(u16, PaneId)>,
     /// Each workspace's pane shown fullscreen: back with the focus.
     fullscreen: Vec<(u16, PaneId)>,
 }
@@ -457,6 +462,14 @@ impl Tree {
             .rfind(|node| self.container(*node).is_some_and(|con| con.locked))
     }
 
+    /// Where something put beside node `id` goes beside: the outermost
+    /// locked group it is in, else itself. Every insert anchors here, so
+    /// nothing is put into a locked group.
+    #[must_use]
+    pub fn outside_lock(&self, id: NodeId) -> NodeId {
+        self.lock_of(id).unwrap_or(id)
+    }
+
     /// The locked container the focused tiled pane is in, if any.
     #[must_use]
     pub fn focused_lock(&self) -> Option<NodeId> {
@@ -501,10 +514,12 @@ impl Tree {
         }
     }
 
-    /// Locks container `id`, or unlocks it.
+    /// Locks container `id`, or unlocks it. A workspace's root never
+    /// locks (the one place that rule lives): a group is inside one.
     pub fn set_locked(&mut self, id: NodeId, locked: bool) {
+        let root = self.workspaces.values().any(|ws| ws.root == id);
         if let Some(con) = self.con_mut(id) {
-            con.locked = locked;
+            con.locked = locked && !root;
         }
     }
 
@@ -914,12 +929,20 @@ impl Tree {
             containers: self
                 .containers()
                 .into_iter()
-                .filter_map(|id| Some((id, self.container(id)?.focus)))
+                .filter_map(|id| {
+                    let con = self.container(id)?;
+                    Some((id, *con.children.get(con.focus)?))
+                })
                 .collect(),
             workspaces: self
                 .workspaces
                 .iter()
                 .map(|(n, ws)| (*n, ws.scope, ws.float_focus))
+                .collect(),
+            panes: self
+                .workspaces
+                .keys()
+                .filter_map(|n| Some((*n, self.focused_tiled(*n)?)))
                 .collect(),
             fullscreen: self
                 .workspaces
@@ -936,9 +959,20 @@ impl Tree {
         self.ensure_workspace(state.current);
         self.current = state.current;
         self.previous = state.previous.filter(|n| self.workspaces.contains_key(n));
-        for (id, focus) in &state.containers {
-            if let Some(con) = self.con_mut(*id) {
-                con.focus = (*focus).min(con.children.len().saturating_sub(1));
+        for (id, child) in &state.containers {
+            if let Some(con) = self.con_mut(*id)
+                && let Some(at) = con.children.iter().position(|node| node == child)
+            {
+                con.focus = at;
+            }
+        }
+        // The focused pane by the pane: a container it was in may have
+        // given way since, and the path to it is walked again.
+        for (n, pane) in &state.panes {
+            if self.workspace_of(*pane) == Some(*n)
+                && let Some(leaf) = self.leaf(*pane)
+            {
+                self.point_at(leaf);
             }
         }
         for (n, scope, float_focus) in &state.workspaces {
@@ -947,16 +981,118 @@ impl Tree {
                 ws.float_focus = *float_focus;
             }
         }
-        // Fullscreen as it was (a look round the map ended it), where its
-        // pane is still on that workspace.
-        for (n, pane) in &state.fullscreen {
-            if self.workspace_of(*pane) == Some(*n)
-                && let Some(ws) = self.ws_mut(*n)
-            {
-                ws.fullscreen = Some(*pane);
+        // Fullscreen as it was, on or off (a look round the map ended it,
+        // or one was turned on since), where its pane is still on that
+        // workspace.
+        let numbers: Vec<u16> = self.workspaces.keys().copied().collect();
+        for n in numbers {
+            let was = state
+                .fullscreen
+                .iter()
+                .find(|(of, _)| *of == n)
+                .map(|(_, pane)| *pane)
+                .filter(|pane| self.workspace_of(*pane) == Some(n));
+            if let Some(ws) = self.ws_mut(n) {
+                ws.fullscreen = was;
             }
         }
         self.tidy();
+        self.settle_fullscreen();
+    }
+
+    /// Shows `pane` fullscreen on its workspace, the focus put on it (a
+    /// fullscreen pane has the focus): an undo putting it back as it
+    /// was.
+    pub fn put_fullscreen(&mut self, pane: PaneId) -> bool {
+        if !self.set_focus(pane) {
+            return false;
+        }
+        let Some(n) = self.workspace_of(pane) else {
+            return false;
+        };
+        let Some(ws) = self.ws_mut(n) else {
+            return false;
+        };
+        ws.fullscreen = Some(pane);
+        true
+    }
+
+    /// Points every container from `leaf` up at it, nothing else
+    /// changed (the workspace showing, a float's focus).
+    fn point_at(&mut self, leaf: NodeId) {
+        let mut child = leaf;
+        for ancestor in self.ancestors(leaf) {
+            if let Some(con) = self.con_mut(ancestor)
+                && let Some(index) = con.children.iter().position(|c| *c == child)
+            {
+                con.focus = index;
+            }
+            child = ancestor;
+        }
+    }
+
+    /// The rule kept where the focus moves by place (a tab stepping
+    /// aside, a focus put back): a tiled pane shown fullscreen that has
+    /// not the focus is shown fullscreen no more, unless a float has the
+    /// focus over it. Never in `tidy`, which runs halfway through an
+    /// operation that puts the focus back after it.
+    pub fn settle_fullscreen(&mut self) {
+        let numbers: Vec<u16> = self.workspaces.keys().copied().collect();
+        for n in numbers {
+            let focused = self.focused_tiled(n);
+            let Some(ws) = self.ws_mut(n) else { continue };
+            if let Some(shown) = ws.fullscreen
+                && ws.float_focus.is_none()
+                && !ws.floating.iter().any(|f| f.pane == shown)
+                && focused != Some(shown)
+            {
+                ws.fullscreen = None;
+            }
+        }
+    }
+
+    /// A tree an older build stored made one this build would store, as
+    /// it is read: each rule [`Tree::check`] gained is met here, so no
+    /// file written before it is refused. A workspace whose root is
+    /// locked (a lone locked group took its root's place) gets a root of
+    /// its own again, the group under it.
+    pub fn upgrade(&mut self) {
+        let locked: Vec<u16> = self
+            .workspaces
+            .iter()
+            .filter(|(_, ws)| self.container(ws.root).is_some_and(|root| root.locked))
+            .map(|(n, _)| *n)
+            .collect();
+        for n in locked {
+            let Some(old) = self.workspace(n).map(|ws| ws.root) else {
+                continue;
+            };
+            let root = self.new_container(Layout::SplitH, None);
+            self.attach(root, 0, old);
+            if let Some(ws) = self.ws_mut(n) {
+                ws.root = root;
+            }
+        }
+        // A workspace of floats alone stored with no focus: the top one.
+        for ws in self.workspaces.values_mut() {
+            if ws.float_focus.is_none()
+                && let Some(top) = ws.floating.last()
+                && self.nodes.get(ws.root).is_some_and(
+                    |node| matches!(&node.kind, Kind::Container(con) if con.children.is_empty()),
+                )
+            {
+                ws.float_focus = Some(top.pane);
+            }
+        }
+    }
+
+    /// This tree's arrangement, for another view to take: what is the
+    /// open map's alone (the workspace it pins) left behind.
+    #[must_use]
+    pub fn arrangement(&self) -> Self {
+        let mut tree = self.clone();
+        tree.pinned = None;
+        tree
     }
 
     /// Keeps workspace `n` through [`Tree::tidy`] although it is empty,
@@ -1051,6 +1187,7 @@ impl Tree {
         if let Some(con) = self.con_mut(id) {
             con.focus = at;
         }
+        self.settle_fullscreen();
     }
 
     /// Sets workspace `n`'s scope: the node `focus` commands keep inside
@@ -1119,6 +1256,14 @@ impl Tree {
             {
                 ws.float_focus = Some(shown);
             }
+            // A workspace left with floats alone: the top one has the
+            // focus, never nothing.
+            if tiled.is_empty()
+                && ws.float_focus.is_none()
+                && let Some(top) = ws.floating.last()
+            {
+                ws.float_focus = Some(top.pane);
+            }
             let empty = tiled.is_empty() && ws.floating.is_empty() && ws.name.is_empty();
             if empty && n != self.current && self.pinned != Some(n) {
                 self.workspaces.remove(&n);
@@ -1150,12 +1295,25 @@ impl Tree {
     /// Normalises the subtree at `id`, and gives the node that takes its
     /// place: itself, the one child it gave way to, or none when it went.
     fn normalize(&mut self, id: NodeId, is_root: bool) -> Option<NodeId> {
-        let children = self.container(id)?.children.clone();
+        let (children, focus) = {
+            let con = self.container(id)?;
+            (con.children.clone(), con.focus)
+        };
         let mut kept = Vec::with_capacity(children.len());
-        for child in children {
-            if self.container(child).is_none() {
-                kept.push(child);
-            } else if let Some(node) = self.normalize(child, false) {
+        // The focused child followed by what it is now (the one it gave
+        // way to), never by its place: a container emptied before it
+        // going leaves the focus on it.
+        let mut focused = None;
+        for (at, child) in children.into_iter().enumerate() {
+            let node = if self.container(child).is_none() {
+                Some(child)
+            } else {
+                self.normalize(child, false)
+            };
+            if let Some(node) = node {
+                if at == focus {
+                    focused = Some(node);
+                }
                 kept.push(node);
             }
         }
@@ -1169,22 +1327,31 @@ impl Tree {
             return None;
         }
         let weight = self.nodes.get(id).map_or(1.0, |node| node.weight);
-        let (layout, keep, label) = {
+        let (layout, keep, label, locked) = {
             let con = self.con_mut(id)?;
             con.children.clone_from(&kept);
-            con.focus = con.focus.min(kept.len().saturating_sub(1));
+            con.focus = focused
+                .and_then(|node| kept.iter().position(|child| *child == node))
+                .unwrap_or_else(|| con.focus.min(kept.len().saturating_sub(1)));
             if kept.len() > 1 {
                 con.keep = false;
             }
-            (con.layout, con.keep, con.label.clone())
+            (con.layout, con.keep, con.label.clone(), con.locked)
         };
         let [only] = kept[..] else { return Some(id) };
         let gives_way = match self.con_mut(only) {
             Some(_) if keep => false,
+            // A workspace's root never is a locked group: it stays, the
+            // group inside it.
+            Some(inner) if is_root && inner.locked => false,
+            // What the container was goes to the one taking its place:
+            // its name, and its lock (a group that lost a pane is still
+            // one).
             Some(inner) => {
                 if inner.label.is_none() {
                     inner.label = label;
                 }
+                inner.locked |= locked;
                 true
             }
             None => !is_root && layout.is_split() && !keep,
@@ -1245,8 +1412,14 @@ impl Tree {
         let mut seen = BTreeSet::new();
         let mut panes = BTreeSet::new();
         for (n, ws) in &self.workspaces {
+            if !(1..=Self::WORKSPACES).contains(n) {
+                return bad(format!("workspace {n} is past 1 to {}", Self::WORKSPACES));
+            }
             if self.container(ws.root).is_none() || self.parent(ws.root).is_some() {
                 return bad(format!("workspace {n}'s root is not a top container"));
+            }
+            if self.container(ws.root).is_some_and(|root| root.locked) {
+                return bad(format!("workspace {n}'s root is locked"));
             }
             self.check_node(ws.root, true, &mut seen, &mut panes)?;
             self.check_workspace(*n, ws, &mut panes)?;
@@ -1344,6 +1517,10 @@ impl Tree {
             .float_focus
             .filter(|pane| floats(*pane))
             .or_else(|| self.focused_tiled(n));
+        // A workspace with a pane has a focused pane.
+        if focused.is_none() && !ws.floating.is_empty() {
+            return bad("floating panes and none has the focus");
+        }
         // The focus is where it can be seen: on the pane shown
         // fullscreen, or on a pane floating over it.
         let over = ws.float_focus.is_some_and(floats);
@@ -1372,8 +1549,9 @@ impl Tree {
             let [only] = con.children[..] else {
                 return true;
             };
-            if self.container(only).is_some() {
-                return con.keep;
+            if let Some(inner) = self.container(only) {
+                // A root keeps a locked group whole (normalize's rule).
+                return con.keep || (node.parent.is_none() && inner.locked);
             }
             node.parent.is_none() || !con.layout.is_split() || con.keep
         })
@@ -1383,6 +1561,17 @@ impl Tree {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_arrangement_taken_leaves_the_maps_pin_behind() {
+        let mut tree = Tree::new();
+        tree.pin(Some(2));
+        assert_eq!(
+            tree.arrangement().pinned,
+            None,
+            "another view never opened the map"
+        );
+    }
 
     #[test]
     fn removing_a_child_before_the_focus_keeps_the_focus_on_its_pane() {

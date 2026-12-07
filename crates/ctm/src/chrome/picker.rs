@@ -375,10 +375,8 @@ impl Picker {
         }
         if chord.key == Key::Enter {
             let chosen = shown.get(self.on.min(shown.len().saturating_sub(1)));
-            match chosen {
-                Some((item, _)) => self.query.picked(manager, &item.label),
-                None => self.query.remember(manager),
-            }
+            self.query
+                .entered(manager, chosen.map(|(item, _)| item.label.as_str()));
             return chosen.map_or(Flow::Close, |(item, _)| item.flow());
         }
         self.tab = showing;
@@ -399,6 +397,10 @@ impl Picker {
 }
 
 impl<A: App> Overlay<A> for Picker {
+    fn kind(&self) -> &'static str {
+        "picker"
+    }
+
     fn key(&mut self, chord: Chord, manager: &mut Manager<A>) -> Flow {
         let flow = self.take_key(chord, manager);
         self.pane_on = self.pane_now(manager);

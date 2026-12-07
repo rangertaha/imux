@@ -22,6 +22,19 @@ pub(crate) struct Row {
 }
 
 impl Row {
+    /// A row found by `query`: the letters of its label the one matcher
+    /// finds coloured, as every finder colours them.
+    pub(crate) fn matched(label: impl Into<String>, note: impl Into<String>, query: &str) -> Self {
+        let label = label.into();
+        let hits =
+            super::fuzzy::fuzzy(query.trim(), &label).map_or_else(Vec::new, |found| found.hits);
+        Self {
+            label,
+            hits,
+            note: note.into(),
+        }
+    }
+
     /// A row with no characters marked.
     pub(crate) fn new(label: impl Into<String>, note: impl Into<String>) -> Self {
         Self {

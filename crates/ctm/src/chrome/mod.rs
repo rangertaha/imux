@@ -80,8 +80,24 @@ pub(crate) trait Overlay<A: App> {
         "PROMPT"
     }
 
+    /// What it is, as input monitoring names what a click lands on
+    /// (`picker`, `map`): its own, never read from its chip's word.
+    fn kind(&self) -> &'static str;
+
+    /// How an event it takes came in, as input monitoring counts it: a
+    /// finder's by default; the `:` line's and the pane's box's typed,
+    /// the menu's its own.
+    fn via(&self) -> ctm_core::operator::Via {
+        ctm_core::operator::Via::Finder
+    }
+
     /// Called when it goes, however it goes.
     fn closed(&mut self, _manager: &mut Manager<A>) {}
+
+    /// `tree` as it would be were it closed now, nothing it is part-way
+    /// through kept (the map's browsing undone): what a save or another
+    /// view reads, never the tree an overlay is changing.
+    fn settle(&self, _tree: &mut crate::tree::Tree) {}
 
     /// Whether keys it does not want go on to what is under it (the
     /// away card, the leader's panel on a pane's tab): Ctrl+c then
@@ -191,9 +207,22 @@ impl Query {
 
     /// `name` picked, with what is typed: both counted, the one ranked
     /// higher next time ([`Self::boost`]), the other kept in the history.
+    /// A row with no name (Help's marks) is no pick: nothing is counted.
     pub(crate) fn picked<A: App>(&self, manager: &mut Manager<A>, name: &str) {
         self.remember(manager);
-        manager.picked(&self.what, name);
+        if !name.is_empty() {
+            manager.picked(&self.what, name);
+        }
+    }
+
+    /// Enter in a finder, on row `name` or on none: the one way every
+    /// finder keeps what was typed (Ctrl+Up brings it back) and counts
+    /// the pick.
+    pub(crate) fn entered<A: App>(&self, manager: &mut Manager<A>, name: Option<&str>) {
+        match name {
+            Some(name) => self.picked(manager, name),
+            None => self.remember(manager),
+        }
     }
 
     /// How much a row called `name` is raised for being picked here

@@ -401,6 +401,8 @@ pub struct Config {
     /// The host's own keywords (imux's `exec-service`, `service`): a
     /// top-level line starting with one is kept in [`Self::host_lines`],
     /// read as every line is (variables put in, a quoted word one word).
+    /// A `$name` among them is a variable of the host's: each `set $name
+    /// VALUE` is kept there too (imux's `$scrollback`).
     pub host_words: Vec<String>,
     /// The host's own lines read: each its line's number and its words,
     /// unquoted, for the host to take or refuse by line.
@@ -624,20 +626,21 @@ impl Default for TimerConfig {
 impl TimerConfig {
     /// Reads one of its lines, `duration -25m`, `exec LINE`, `unlock
     /// KEY`, `colour #rrggbb`, `text TEXT` (`text ""`: none).
-    fn line(&mut self, words: &[&str]) -> Result<(), String> {
+    fn line(&mut self, src: &str, words: &[&str]) -> Result<(), String> {
         match words {
             ["duration", span] => {
                 self.span = crate::command::TimerSpan::parse(span)
                     .ok_or_else(|| format!("{span}: a time as +10m (up) or -1h30m (down)"))?;
             }
-            ["exec", line @ ..] if !line.is_empty() => self.exec = command_line(line),
+            ["exec", line @ ..] if !line.is_empty() => self.exec = command_line(src, line),
             ["unlock", "none"] => self.unlock = None,
             ["unlock", chord] => {
-                self.unlock = Some(chord.parse().map_err(|err| format!("{err}"))?);
+                let chord: Chord = chord.parse().map_err(|err| format!("{err}"))?;
+                self.unlock = Some(sendable(chord)?);
             }
             ["colour" | "color", colour] => self.colour = Some(colour_of(colour)?),
             ["text" | "label", text @ ..] => {
-                crate::command::unquoted(text.join(" ").trim()).clone_into(&mut self.text);
+                self.text = crate::command::text_of(src, text);
             }
             _ => {
                 return Err(
@@ -787,8 +790,19 @@ impl Config {
                 next.host_lines.push((index + 1, unquoted.collect()));
                 continue;
             }
+            // A variable of the host's (imux's `$scrollback`): kept for it
+            // as read (variables put in, unquoted), and a variable still.
+            if let ["set", name, _, ..] = words.as_slice()
+                && matches!(block, Block::Top)
+                && next.host_words.iter().any(|word| word == name)
+            {
+                let unquoted = words
+                    .iter()
+                    .map(|word| crate::command::unquoted(word).to_owned());
+                next.host_lines.push((index + 1, unquoted.collect()));
+            }
             let was_top = matches!(block, Block::Top);
-            block = next.line(block, &words, &mut vars).map_err(fail)?;
+            block = next.line(block, &line, &words, &mut vars).map_err(fail)?;
             if was_top && !matches!(block, Block::Top) {
                 opened = index + 1;
             }
@@ -809,6 +823,7 @@ impl Config {
     fn line(
         &mut self,
         block: Block,
+        src: &str,
         words: &[&str],
         vars: &mut BTreeMap<String, String>,
     ) -> Result<Block, String> {
@@ -820,7 +835,7 @@ impl Config {
                     if line.is_empty() || line.starts_with('#') {
                         continue;
                     }
-                    inner = self.line(inner, &crate::command::words(line), vars)?;
+                    inner = self.line(inner, line, &crate::command::words(line), vars)?;
                 }
                 Ok(Block::Top)
             }
@@ -837,7 +852,10 @@ impl Config {
             (Block::Top, ["set", name, value @ ..])
                 if name.starts_with('$') && !value.is_empty() =>
             {
-                vars.insert((*name).to_owned(), value.join(" "));
+                vars.insert(
+                    (*name).to_owned(),
+                    crate::command::span(src, value).into_owned(),
+                );
                 Ok(Block::Top)
             }
             (Block::Top, ["mode", name, options @ .., "{"]) => {
@@ -865,23 +883,22 @@ impl Config {
             }
             (Block::Mode(_) | Block::Pane(_) | Block::Bar | Block::Timer, ["}"]) => Ok(Block::Top),
             (Block::Pane(component), ["bindsym", chord, command @ ..]) => {
-                self.bind(&pane_mode(&component), chord, command)?;
+                self.bind(&pane_mode(&component), chord, src, command)?;
                 Ok(Block::Pane(component))
             }
             (Block::Pane(component), ["command", name, command @ ..]) if !command.is_empty() => {
-                if crate::command::is_word(name) {
-                    return Err(format!("{name} is ctm's own command: it would never run"));
-                }
-                let command: Command = command.join(" ").parse().map_err(|err| format!("{err}"))?;
+                let command: Command = crate::command::span(src, command)
+                    .parse()
+                    .map_err(|err| format!("{err}"))?;
                 let commands = self.pane_commands.entry(component.clone()).or_default();
                 commands.retain(|(known, _)| known != name);
                 commands.push(((*name).to_owned(), command));
                 Ok(Block::Pane(component))
             }
-            (Block::Timer, line) => self.timer.line(line).map(|()| Block::Timer),
-            (Block::Top, ["timer", line @ ..]) => self.timer.line(line).map(|()| Block::Top),
+            (Block::Timer, line) => self.timer.line(src, line).map(|()| Block::Timer),
+            (Block::Top, ["timer", line @ ..]) => self.timer.line(src, line).map(|()| Block::Top),
             (Block::Top, ["bindsym", chord, command @ ..]) => {
-                self.bind(DEFAULT_MODE, chord, command)?;
+                self.bind(DEFAULT_MODE, chord, src, command)?;
                 Ok(Block::Top)
             }
             // A container's own keys: `tabbed bindsym Left tab previous`.
@@ -890,11 +907,11 @@ impl Config {
                     .iter()
                     .any(|each| each.keys_word() == Some(*layout)) =>
             {
-                self.bind(&layout_mode(layout), chord, command)?;
+                self.bind(&layout_mode(layout), chord, src, command)?;
                 Ok(Block::Top)
             }
             (Block::Mode(mode), ["bindsym", chord, command @ ..]) => {
-                self.bind(&mode, chord, command)?;
+                self.bind(&mode, chord, src, command)?;
                 Ok(Block::Mode(mode))
             }
             (Block::Bar, ["position", side @ ("top" | "bottom")]) => {
@@ -912,7 +929,8 @@ impl Config {
                         crate::tree::Tree::WORKSPACES
                     )
                 })?;
-                self.workspaces.insert(n, name.join(" "));
+                self.workspaces
+                    .insert(n, crate::command::text_of(src, name));
                 Ok(Block::Top)
             }
             (Block::Top, ["hints", on @ ("on" | "off")]) => {
@@ -936,7 +954,14 @@ impl Config {
                 Ok(Block::Top)
             }
             (Block::Top, ["editor", command @ ..]) if !command.is_empty() => {
-                self.editor = command_line(command);
+                // Read by the shell (`{editor} "$1"`): its quotes kept as
+                // written, so a path with spaces is quoted
+                // (`editor "/Applications/Sublime Text.app/…/subl"`) and
+                // flags are words (`editor code --wait`).
+                self.editor = match command {
+                    ["none"] => None,
+                    words => Some(crate::command::span(src, words).into_owned()),
+                };
                 Ok(Block::Top)
             }
             (Block::Top, ["statusline", segments @ ..]) => {
@@ -989,7 +1014,7 @@ impl Config {
                 Err("map takes a mode, keys and an action: map list.normal J row-down".to_owned())
             }
             (Block::Top, ["leader", rest @ ..]) => {
-                self.lead(rest)?;
+                self.lead(src, rest)?;
                 Ok(Block::Top)
             }
             (Block::Top, ["theme", name]) => {
@@ -1029,29 +1054,26 @@ impl Config {
         Ok(())
     }
 
-    fn bind(&mut self, mode: &str, chord: &str, command: &[&str]) -> Result<(), String> {
+    fn bind(&mut self, mode: &str, chord: &str, src: &str, command: &[&str]) -> Result<(), String> {
         let chord_word = chord;
         let chord: Chord = chord.parse().map_err(|err| format!("{err}"))?;
+        let reads = |part: &[&str]| crate::command::span(src, part).parse::<Command>();
         // A sequence: the keys before the first word that begins a
         // command (`bindsym bracketright e errors next`).
-        if command.join(" ").parse::<Command>().is_err()
+        if reads(command).is_err()
             && let Some(split) = (1..command.len()).find(|at| {
                 command[..*at]
                     .iter()
                     .all(|word| word.parse::<Chord>().is_ok())
-                    && command[*at..].join(" ").parse::<Command>().is_ok()
+                    && reads(&command[*at..]).is_ok()
             })
         {
             let mut words = vec![chord_word];
             words.extend_from_slice(&command[..split]);
-            return self.bind_sequence(mode, &words, &command[split..]);
+            return self.bind_sequence(mode, &words, src, &command[split..]);
         }
-        if !chord.can_arrive() {
-            return Err(format!(
-                "no terminal sends {chord}: write the character it makes, or Shift with the digit"
-            ));
-        }
-        let command: Command = command.join(" ").parse().map_err(|err| format!("{err}"))?;
+        sendable(chord)?;
+        let command: Command = reads(command).map_err(|err| format!("{err}"))?;
         let keys = self.modes.entry(mode.to_owned()).or_default();
         let at = keys.iter().position(|(bound, _)| *bound == chord);
         match (at, command == Command::Nop) {
@@ -1071,6 +1093,7 @@ impl Config {
         &mut self,
         mode: &str,
         words: &[&str],
+        src: &str,
         command: &[&str],
     ) -> Result<(), String> {
         // A pane's or a container's keys are one key each: a sequence is
@@ -1085,16 +1108,12 @@ impl Config {
             .iter()
             .map(|word| {
                 let chord: Chord = word.parse().map_err(|err| format!("{err}"))?;
-                if chord.can_arrive() {
-                    Ok(chord)
-                } else {
-                    Err(format!(
-                        "no terminal sends {chord}: write the character it makes, or Shift with the digit"
-                    ))
-                }
+                sendable(chord)
             })
             .collect::<Result<Vec<_>, String>>()?;
-        let command: Command = command.join(" ").parse().map_err(|err| format!("{err}"))?;
+        let command: Command = crate::command::span(src, command)
+            .parse()
+            .map_err(|err| format!("{err}"))?;
         let bound = self.sequences.entry(mode.to_owned()).or_default();
         let at = bound.iter().position(|(was, _)| *was == keys);
         match (at, command == Command::Nop) {
@@ -1129,14 +1148,14 @@ impl Config {
     /// Reads `leader <keys…> <command>` or `leader <keys…> +<name>`: the
     /// keys are the words before the first that begins what reads as a
     /// command, or the group's name.
-    fn lead(&mut self, words: &[&str]) -> Result<(), String> {
+    fn lead(&mut self, src: &str, words: &[&str]) -> Result<(), String> {
         let split = (1..words.len()).find(|at| {
             words
                 .get(*at)
                 .is_some_and(|word| word.starts_with('+') && word.len() > 1)
                 || words
                     .get(*at..)
-                    .is_some_and(|rest| rest.join(" ").parse::<Command>().is_ok())
+                    .is_some_and(|rest| crate::command::span(src, rest).parse::<Command>().is_ok())
         });
         let (keys, rest) = split
             .map(|at| words.split_at(at))
@@ -1145,10 +1164,13 @@ impl Config {
             .iter()
             .map(|key| leader_key(key))
             .collect::<Result<_, _>>()?;
+        if let Some(why) = unreachable_lead(&keys) {
+            return Err(why);
+        }
         let (last, path) = keys
             .split_last()
             .ok_or("leader takes keys, then a command")?;
-        let text = rest.join(" ");
+        let text = crate::command::span(src, rest).into_owned();
         if text.parse::<Command>() == Ok(Command::Nop) {
             // `nop` takes the key away, as bindsym's does, and a group
             // it leaves empty with it.
@@ -1276,12 +1298,8 @@ impl Config {
     /// # Errors
     ///
     /// No terminal sends it.
-    pub fn binding_chord(&self, mut chord: Chord) -> Result<Chord, String> {
-        if !chord.can_arrive() {
-            return Err(format!(
-                "no terminal sends {chord}: write the character it makes, or Shift with the digit"
-            ));
-        }
+    pub fn binding_chord(&self, chord: Chord) -> Result<Chord, String> {
+        let mut chord = sendable(chord)?;
         if self.modkey == ModKey::Alt && chord.alt {
             chord.alt = false;
             chord.modifier = true;
@@ -1371,10 +1389,49 @@ fn leader_key(word: &str) -> Result<Key, String> {
             "a leader key is a plain key, or one with Shift, not {word}"
         ));
     }
-    Ok(match chord.key {
-        Key::Char(c) if chord.shift => Key::Char(c.to_uppercase().next().unwrap_or(c)),
-        key => key,
-    })
+    // Shift with a letter is the upper-case letter; with anything else
+    // it is no leader key (a digit or a sign arrives as the character it
+    // makes, which is written; Shift+Tab, Shift+Up are not Tab, Up).
+    match chord.key {
+        Key::Char(c) if chord.shift && c.is_alphabetic() => {
+            Ok(Key::Char(c.to_uppercase().next().unwrap_or(c)))
+        }
+        _ if chord.shift => Err(format!(
+            "a leader key with Shift is a letter, not {word}: write the character a digit or sign makes"
+        )),
+        key => Ok(key),
+    }
+}
+
+/// Why the leader's panel could never reach key path `keys`, if it could
+/// not: Esc and Backspace are the panel's own at every level, and Tab
+/// turns its tabs at the first.
+fn unreachable_lead(keys: &[Key]) -> Option<String> {
+    if keys
+        .iter()
+        .any(|key| matches!(key, Key::Esc | Key::Backspace))
+    {
+        return Some("Esc and Backspace are the leader panel's own: no leader key".to_owned());
+    }
+    (keys.first() == Some(&Key::Tab))
+        .then(|| "Tab turns the leader panel's tabs: no first leader key".to_owned())
+}
+
+/// `chord`, when a terminal can send it: the one check of every key a
+/// config or a runtime binding names (`bindsym`, `:bind`, the timer's
+/// `unlock`), so a key none can press is refused, never bound.
+///
+/// # Errors
+///
+/// No terminal sends it.
+fn sendable(chord: Chord) -> Result<Chord, String> {
+    if chord.can_arrive() {
+        Ok(chord)
+    } else {
+        Err(format!(
+            "no terminal sends {chord}: write the character it makes, or Shift with the digit"
+        ))
+    }
 }
 
 /// Takes away the key at `path` in `keys`, and each group it leaves
@@ -1394,13 +1451,12 @@ fn unlead(keys: &mut BTreeMap<Key, Leader>, path: &[Key]) {
     }
 }
 
-/// A keyword's command line (`editor "code --wait"`, the timer's `exec`):
-/// one quoted whole taken off its quotes, as `exec` takes it; `none`
-/// sets none.
-fn command_line(words: &[&str]) -> Option<String> {
+/// The timer's `exec` line: one quoted whole taken off its quotes, as
+/// `exec` takes it; `none` sets none.
+fn command_line(src: &str, words: &[&str]) -> Option<String> {
     match words {
         ["none"] => None,
-        _ => Some(crate::command::unquoted(words.join(" ").trim()).to_owned()),
+        _ => Some(crate::command::text_of(src, words)),
     }
 }
 
@@ -1460,14 +1516,46 @@ mod tests {
         );
         assert!(!config.leader.contains_key(&Key::Char('x')));
         assert!(Config::parse("leader Ctrl+w kill\n").is_err());
+        for written in ["Shift+comma", "Shift+slash", "Shift+1"] {
+            assert!(
+                Config::parse(&format!("leader {written} kill\n")).is_err(),
+                "{written} arrives as another character"
+            );
+        }
+        for written in ["Shift+comma", "Shift+Tab", "Shift+Up", "Shift+F1"] {
+            let said = Config::parse(&format!("leader {written} kill\n"))
+                .err()
+                .map(|err| format!("{err:?}"));
+            assert!(
+                said.as_deref()
+                    .is_some_and(|said| said.contains("with Shift is a letter")),
+                "{written}: {said:?}"
+            );
+        }
+        // What the panel takes for itself is no leader key.
+        for written in ["Tab", "Escape", "BackSpace", "g Escape"] {
+            let said = Config::parse(&format!("leader {written} kill\n"))
+                .err()
+                .map(|err| format!("{err:?}"));
+            assert!(
+                said.as_deref()
+                    .is_some_and(|said| said.contains("leader panel's")),
+                "{written} is the panel's: {said:?}"
+            );
+        }
+        assert!(
+            Config::parse("leader g Tab kill\n").is_ok(),
+            "Tab within a group is a key"
+        );
     }
 
     #[test]
-    fn a_keyword_s_command_line_is_read_as_exec_reads_one() {
+    fn the_editor_line_is_kept_as_the_shell_reads_it() {
         let editor = |text: &str| Config::parse(text).ok().and_then(|config| config.editor);
         assert_eq!(
-            editor("editor \"code --wait\""),
-            Some("code --wait".to_owned())
+            editor("editor \"/opt/Sublime Text/subl\" -w"),
+            Some("\"/opt/Sublime Text/subl\" -w".to_owned()),
+            "a path with spaces stays one word for the shell"
         );
         assert_eq!(
             editor("editor nvim -u NONE"),
@@ -1577,6 +1665,18 @@ mod tests {
         for word in ["tabbed-bottom", "tabbed-right"] {
             assert!(defaults.modes.contains_key(&layout_mode(word)), "{word}");
         }
+    }
+
+    #[test]
+    fn a_timer_unlock_key_no_terminal_sends_is_refused_as_bindsym_refuses_it() {
+        let said = Config::parse("timer {\n    unlock Shift+slash\n}\n")
+            .err()
+            .map(|err| format!("{err:?}"));
+        assert!(
+            said.as_deref()
+                .is_some_and(|said| said.contains("no terminal sends")),
+            "{said:?}"
+        );
     }
 
     #[test]

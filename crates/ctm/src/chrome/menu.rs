@@ -168,11 +168,18 @@ impl Menu {
                 } else {
                     format!("{mark} {n} {}", ws.name)
                 };
-                run(&label, Command::Workspace(WorkspaceArg::Number(n)))
+                // The one showing is where the menu is: `●`, as MODES marks
+                // the mode it is in, does nothing (`workspace N` on the
+                // current one goes back to the one before).
+                if n == tree.current() {
+                    Item::new(&label, String::new(), Does::Here)
+                } else {
+                    run(&label, Command::Workspace(WorkspaceArg::Number(n)))
+                }
             })
             .collect();
         let numbers: Vec<u16> = tree.workspaces().map(|(n, _)| n).collect();
-        if let Some(free) = (1..=10).find(|n| !numbers.contains(n)) {
+        if let Some(free) = (1..=crate::tree::Tree::WORKSPACES).find(|n| !numbers.contains(n)) {
             list.push(run("New", Command::Workspace(WorkspaceArg::Number(free))));
         }
         list.push(run(
@@ -408,12 +415,13 @@ impl Menu {
         match chord.key {
             Key::Esc => self.finding = None,
             Key::Enter => {
-                if let Some((_, item)) = finding.found.get(finding.on).cloned() {
-                    finding.query.picked(manager, &item.label);
-                    return self.run(item, manager);
-                }
+                let chosen = finding.found.get(finding.on).cloned();
+                finding.query.entered(
+                    manager,
+                    chosen.as_ref().map(|(_, item)| item.label.as_str()),
+                );
                 // Nothing matches: closed, as every finder closes on it.
-                return Flow::Close;
+                return chosen.map_or(Flow::Close, |(_, item)| self.run(item, manager));
             }
             // As every finder moves: the rows run up from the prompt.
             _ => {
@@ -448,7 +456,7 @@ impl Menu {
                     (false, true) => path.clone(),
                     (true, _) => item.key.clone(),
                 };
-                Row::new(item.label.clone(), note)
+                Row::matched(item.label.clone(), note, finding.query.text())
             })
             .collect();
         let preview = finding
@@ -571,7 +579,7 @@ impl Menu {
             .collect();
         layouts.insert(1, Item::new("Tabbed", String::new(), Does::Open(tabs)));
         pane_items.insert(3, Item::new("Layout", String::new(), Does::Open(layouts)));
-        let send: Vec<Item> = (1..=10)
+        let send: Vec<Item> = (1..=crate::tree::Tree::WORKSPACES)
             .filter_map(|n| {
                 run(
                     &format!("Workspace {n}"),
@@ -599,7 +607,7 @@ impl Menu {
             Does::Run(command) => format!(":{command}"),
             Does::Act(action) => action.clone(),
             Does::Open(items) => format!("{} items  →", items.len()),
-            Does::Here => "the mode the pane is in".to_owned(),
+            Does::Here => "already here: the mode the pane is in, the workspace showing".to_owned(),
             Does::Dimmed => "no key of this mode enters it".to_owned(),
             Does::Find => "type to find any item, its command or its key".to_owned(),
         };
@@ -830,6 +838,14 @@ fn box_width(items: &[Item], most: u16) -> u16 {
 }
 
 impl<A: App> Overlay<A> for Menu {
+    fn kind(&self) -> &'static str {
+        "menu"
+    }
+
+    fn via(&self) -> ctm_core::operator::Via {
+        ctm_core::operator::Via::Menu
+    }
+
     fn key(&mut self, chord: Chord, manager: &mut Manager<A>) -> Flow {
         if self.finding.is_some() {
             return self.finding_key(chord, manager);
@@ -880,7 +896,20 @@ impl<A: App> Overlay<A> for Menu {
             Key::Left | Key::Char('h') => {
                 self.open.pop();
             }
-            // Down and Up stop at the ends, as every list's do.
+            // Down and Up stop at the ends, as every list's do; moved by
+            // the keys every list takes (its letters are its items', so j
+            // and k, but not g G).
+            Key::Char('j') if !bar => self.open[depth] = (on + 1).min(count - 1),
+            Key::Char('k') if !bar => self.open[depth] = on.saturating_sub(1),
+            Key::Home if !bar => self.open[depth] = 0,
+            Key::End if !bar => self.open[depth] = count - 1,
+            _ if !bar
+                && let Some(to) = super::NavKeys::default()
+                    .read(chord, true)
+                    .and_then(|nav| nav.moved(on, count, count)) =>
+            {
+                self.open[depth] = to;
+            }
             Key::Down | Key::Char('j') => self.open[depth] = (on + 1).min(count - 1),
             Key::Up | Key::Char('k') => self.open[depth] = on.saturating_sub(1),
             // A plain letter: `$mod`+x and Ctrl+x are not its letter.

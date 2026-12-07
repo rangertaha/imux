@@ -29,7 +29,11 @@ with `split` (`pane.open {"split": true}`) runs its program with stdout
 and stderr on pipes, both shown in the pane (stderr in red) and each its
 own stream; one opened with `gate` starts its program only once its
 `gate` stream is written to, so whatever reads its streams connects
-first. `hold` keeps a pane when its program ends, showing its exit code.
+first; a gate opens for good, so one written before its pane's program
+is ready still lets it start. Writing to `input` faster than the program
+reads it waits for it (the connection pushes back), nothing lost; a
+program that leaves no room for a write for 30 seconds is taken for one
+not reading, and the connection is closed, the rest not written. `hold` keeps a pane when its program ends, showing its exit code.
 
 Any language can connect: open the session's socket (`$IMUX`, or
 `$XDG_RUNTIME_DIR/imux/NAME.sock`), send one frame (a byte `1`, the
