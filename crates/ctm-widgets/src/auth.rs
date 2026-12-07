@@ -359,14 +359,9 @@ fn framed(
         height,
     );
     Clear.render(at, buf);
-    let ascii = theme.glyphs.cursor.is_ascii();
     let block = Block::default()
         .borders(Borders::ALL)
-        .border_type(if ascii {
-            BorderType::Plain
-        } else {
-            BorderType::Rounded
-        })
+        .border_type(BorderType::Plain)
         .border_style(edge)
         .title(format!(" {title} "))
         .title_style(edge.add_modifier(Modifier::BOLD))

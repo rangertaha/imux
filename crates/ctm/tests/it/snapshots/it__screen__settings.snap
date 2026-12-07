@@ -2,8 +2,8 @@
 source: crates/ctm/tests/it/screen.rs
 expression: terminal.backend()
 ---
-"MENU  1   PROMPT   1                                                            "
-" 1 ────────────────────────────────────┐ 2 ────────────────────────────────────┐"
+"MENU  1                                                                  PROMPT "
+" Table 1 ──────────────────────────────┐ Table 2 ──────────────────────────────┐"
 "Table 1 ┌ Settings · [Node]  Colours · container split horizontal (2) —┐       │"
 "        │ layout                        split horizontal · Enter cycl… │       │"
 "        │ label                                   (none) · Enter edits │       │"
@@ -25,4 +25,4 @@ expression: terminal.backend()
 "        └──────────────────────────────────────────────────────────────┘       │"
 "                                       │                                       │"
 "                                       │                                       │"
-" Table                                 │ PROMPT                          Table │"
+"                                       │                                       │"

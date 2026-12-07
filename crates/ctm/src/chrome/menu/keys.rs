@@ -286,6 +286,7 @@ fn label(command: &Command) -> String {
     match command {
         Command::Mode(name) if name == DEFAULT_MODE => "Back to COMMAND".to_owned(),
         Command::Mode(name) => format!("{} mode", mode_word(name)),
+        Command::ModeOnce(name) => format!("{} mode, one key", mode_word(name)),
         command => capitalised(&command.to_string()),
     }
 }
@@ -336,7 +337,7 @@ fn task(command: &Command) -> &'static str {
         | Command::Delete
         | Command::Put(_)
         | Command::Scroll(..) => "Panes",
-        Command::Mode(_) => "Modes",
+        Command::Mode(_) | Command::ModeOnce(_) | Command::Pass => "Modes",
         Command::Host(_) | Command::Exit => "Session",
         _ => "Tools",
     }

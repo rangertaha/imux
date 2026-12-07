@@ -10,7 +10,7 @@
 //! target tried again after its sources' runs are over is given what
 //! each pipe carried in them (kept up to 16 MiB a pipe), then ended.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::io::{BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -59,12 +59,12 @@ impl Target {
     /// What the runs feeding it say of it, by `states`: none while one
     /// still runs; `Some(false)` when one is tried again (another run
     /// will feed and end it); `Some(true)` when all are over.
-    fn verdict(&self, states: &std::collections::BTreeMap<String, State>) -> Option<bool> {
+    fn verdict(&self, states: &BTreeMap<String, State>) -> Option<bool> {
         let mut end = true;
         for (task, pane) in &self.sources {
             match states.get(task) {
                 Some(State::Running { pane: now, .. }) if now == pane => return None,
-                Some(State::Running { .. } | State::Retrying { .. }) => end = false,
+                Some(state) if !state.run_over() => end = false,
                 _ => {}
             }
         }
@@ -122,7 +122,7 @@ impl Drop for Plumbing {
 impl Plumbing {
     /// Closes the targets drained whose sources' runs `states` says are
     /// over (ended) or tried again (let go unended); the rest wait.
-    pub(crate) fn settle(&self, states: &std::collections::BTreeMap<String, State>) {
+    pub(crate) fn settle(&self, states: &BTreeMap<String, State>) {
         self.drained
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
@@ -138,11 +138,7 @@ impl Plumbing {
     /// Waits for what the pipes carry to arrive (their sources end with
     /// their tasks), at most `wait`, the targets settled by `states`
     /// (every task's run over); then lets the writers finish.
-    pub(crate) fn finish(
-        &mut self,
-        wait: std::time::Duration,
-        states: &std::collections::BTreeMap<String, State>,
-    ) {
+    pub(crate) fn finish(&mut self, wait: std::time::Duration, states: &BTreeMap<String, State>) {
         let since = std::time::Instant::now();
         for copy in std::mem::take(&mut self.copies) {
             while !copy.is_finished() && since.elapsed() < wait {
@@ -248,15 +244,16 @@ impl Plumbing {
 
     /// Connects `pipes`, their tasks in `panes`: readers on every source,
     /// writers on every target. A pipe whose task has no pane is left out.
-    /// A pipe whose source's run is over (`done`) feeds a task tried
-    /// again from what it carried then (`kept`).
+    /// A pipe whose source's runs are over by `states`
+    /// ([`State::run_over`], as [`Target`]'s verdict reads them) feeds a
+    /// task tried again from what it carried then (`kept`), and ends it.
     pub(crate) fn connect(
         &mut self,
         imux: &Path,
         target: Option<&str>,
         pipes: &[Pipe],
         panes: &HashMap<String, u32>,
-        done: &dyn Fn(&str) -> bool,
+        states: &BTreeMap<String, State>,
         kept: &Kept,
     ) -> Result<(), String> {
         let mut targets: HashMap<End, Target> = HashMap::new();
@@ -269,7 +266,8 @@ impl Plumbing {
             let source = panes.get(task).copied();
             // Its source's run over, into a task tried again: given what
             // it carried. Over and into anything else: nothing to do.
-            if source.is_none() && !(done(task) && matches!(pipe.to, End::Task { .. })) {
+            let over = states.get(task).is_some_and(State::run_over);
+            if source.is_none() && !(over && matches!(pipe.to, End::Task { .. })) {
                 continue;
             }
             let target_end = match &pipe.to {
@@ -416,7 +414,69 @@ fn copy(from: impl Read, to: &Target, filter: Option<&str>, mut carried: impl Fn
 
 #[cfg(test)]
 mod tests {
-    use super::Matcher;
+    use super::{Kept, Matcher, Plumbing};
+    use imux_dag::{Ended, Plan, Scheduler};
+    use std::collections::HashMap;
+
+    #[test]
+    fn a_retried_consumer_of_a_failed_producer_gets_its_eof() {
+        let Ok(plan) = Plan::load(
+            "[settings]\non_failure = \"continue\"\n\
+             [task.produce]\nrun = \"false\"\n\
+             [task.consume]\nrun = \"grep x\"\nretry = 1\n\
+             [[pipe]]\nfrom = \"produce.stdout\"\nto = \"consume.input\"\neof = true\n",
+        ) else {
+            panic!("the plan reads");
+        };
+        let mut run = Scheduler::new(plan.clone());
+        assert_eq!(run.ready().concat(), ["consume", "produce"]);
+        run.started("consume", 2);
+        run.started("produce", 1);
+        // produce fails for good: its run is over, and its pipe ends
+        // consume's input.
+        assert!(matches!(
+            run.ended(1, Some(1), false),
+            Some((_, Ended::Failed(_)))
+        ));
+        // grep, given no x, exits 1: tried again, alone.
+        assert_eq!(
+            run.ended(2, Some(1), false),
+            Some(("consume".to_owned(), Ended::Retry(2)))
+        );
+        assert_eq!(run.ready().concat(), ["consume"]);
+
+        // The group [consume] connected again, in pane 3, as the runner
+        // connects it: an imux whose `stream --send` keeps what it is sent.
+        let dir = std::env::temp_dir().join(format!("imux-dag-retried-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let imux = dir.join("imux");
+        let script = format!(
+            "#!/bin/sh\n# imux stream [--send] -p PANE NAME\n\
+             if [ \"$2\" = --send ]; then cat > {}/send-$4-$5; else sleep 0.2; fi\n",
+            dir.display()
+        );
+        assert!(std::fs::write(&imux, script).is_ok());
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::Permissions::from_mode(0o755);
+            assert!(std::fs::set_permissions(&imux, mode).is_ok());
+        }
+        let ends: HashMap<String, u32> = [("consume".to_owned(), 3)].into();
+        let states = run.states().clone();
+        let kept = Kept::default();
+        let mut plumbing = Plumbing::default();
+        let connected = plumbing.connect(&imux, None, &plan.pipes, &ends, &states, &kept);
+        assert_eq!(connected, Ok(()));
+        plumbing.settle(&states);
+        plumbing.finish(std::time::Duration::from_secs(2), &states);
+        drop(plumbing);
+        let sent = std::fs::read(dir.join("send-3-input")).unwrap_or_default();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(
+            sent.contains(&0x04),
+            "consume's second run: its input never ended (no Ctrl+D), so `grep x` waits for ever"
+        );
+    }
 
     #[test]
     fn a_line_in_pieces_is_decided_by_its_first_and_passed_or_dropped_whole() {

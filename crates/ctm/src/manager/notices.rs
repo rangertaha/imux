@@ -226,18 +226,30 @@ impl<A: App> Manager<A> {
                 ));
             }
             Some(NoticesArg::Go(n)) => {
-                let Some(notice) = self.notices.iter_mut().find(|notice| notice.id == n) else {
+                let Some(notice) = self.notices.iter().find(|notice| notice.id == n) else {
                     self.fail(format!("no notice {n}"));
                     return;
                 };
-                notice.seen = true;
                 let (pane, line) = (notice.pane, notice.line());
-                match pane.filter(|pane| self.panes.contains_key(pane)) {
-                    Some(pane) => {
-                        self.focus_pane(pane);
-                        self.message = Some(line);
+                // Seen once its pane is reached (brought into this view if
+                // it is not here), or when it has none to reach.
+                let reached = if let Some(pane) = pane.filter(|pane| self.panes.contains_key(pane))
+                {
+                    let went = self.bring_into_view(pane);
+                    let reached = went.is_ok();
+                    match went {
+                        Ok(()) => self.message = Some(line),
+                        Err(why) => self.fail(why),
                     }
-                    None => self.message = Some(format!("{line} (its pane is gone)")),
+                    reached
+                } else {
+                    self.message = Some(format!("{line} (its pane is gone)"));
+                    true
+                };
+                if reached
+                    && let Some(notice) = self.notices.iter_mut().find(|notice| notice.id == n)
+                {
+                    notice.seen = true;
                 }
             }
         }

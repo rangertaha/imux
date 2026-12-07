@@ -51,25 +51,35 @@ use crate::term::Spawn;
 
 /// The keys imux adds to ctm's defaults; a config file is read over them.
 const DEFAULTS: &str = "\
-# The terminal's scrollback, below VISUAL: q or Escape back up. (Not
-# $mod+[: with $mod as Alt a terminal sends it as ESC [, the start of
-# every escape.)
-bindsym $mod+y pane scroll
+# i3's $mod+Shift+c reads the config again; its $mod+Shift+e detaches:
+# the session runs on, `imux attach` comes back to it.
+bindsym $mod+Shift+c host reload
+bindsym $mod+Shift+e host detach
+# The terminal's scrollback, below VISUAL: q or Escape back up.
 bindsym $mod+Prior pane scroll
-bindsym $mod+slash pane search
-# Detach: the session runs on; `imux attach` comes back to it.
-bindsym $mod+Shift+d host detach
-# The sessions: choose one to switch to, or name a new one.
-bindsym $mod+Shift+s host sessions
-# The panes and how each is: Enter goes to one; Tab ticks, Enter brings.
-bindsym $mod+Shift+i host panes
-bindsym $mod+Shift+b host panes bring
-# Out of this view only: the pane runs on, findable ($mod+Shift+i).
-bindsym $mod+minus host hide
-# Find in the panes, their output and the shell's history.
-bindsym $mod+Shift+f host find
-# Choose a paste buffer to type into the focused terminal.
-bindsym $mod+Shift+p pane buffers
+# imux's in the open mode ($mod+o, then the key).
+mode \"open\" {
+    # The scrollback, and a search in it.
+    bindsym y pane scroll
+    bindsym slash pane search
+    # Find in the panes, their output and the shell's history.
+    bindsym f host find
+    # The panes and how each is: Enter goes to one; Tab ticks, Enter
+    # brings.
+    bindsym i host panes
+    bindsym b host panes bring
+    # The sessions: choose one to switch to, or name a new one.
+    bindsym Shift+s host sessions
+    # Choose a paste buffer to type into the focused terminal.
+    bindsym p pane buffers
+    # What was typed, the notes, the chat.
+    bindsym h host input
+    bindsym n host notes
+    bindsym t host chat
+    # Out of this view only: the pane runs on, findable (i).
+    bindsym minus host hide
+    bindsym Shift+d host detach
+}
 # imux's COMMAND keys (docs/keys.md): p pastes the last copy, / finds
 # a pane as Telescope finds files, and i3's Shift+e leaves: the session
 # runs on.
@@ -236,7 +246,7 @@ enum Command {
     },
     /// Connects stdin and stdout to a pane's stream: `output` (what its
     /// program writes), `input` (typed into it), `events` (JSON lines:
-    /// title, bell, exit), or a channel of any other name, shared by
+    /// title, bell, failed, exit), or a channel of any other name, shared by
     /// every program connected to it
     Stream {
         #[command(flatten)]
@@ -405,6 +415,13 @@ enum Command {
         /// Words each entry holds
         #[arg(trailing_var_arg = true)]
         words: Vec<String>,
+    },
+    /// Lists the keys the config binds, by mode
+    Keys {
+        /// Only what may get in the way: keys bound twice in the config,
+        /// and `$mod` keys a shell or an editor binds with Alt
+        #[arg(long)]
+        conflicts: bool,
     },
     /// Reads a session's config again
     #[command(visible_alias = "source-file")]
@@ -826,6 +843,14 @@ fn config(named: Option<&PathBuf>) -> Result<Settings, String> {
             .config
             .extend(&text)
             .map_err(|err| format!("{}: {err}", path.display()))?;
+        // A key bound twice: the later line wins, said once at start.
+        settings.warnings.extend(
+            settings
+                .config
+                .doubled
+                .iter()
+                .map(|said| format!("{}: {said}", path.display())),
+        );
         let own = own_lines(&settings.config.host_lines)
             .map_err(|err| format!("{}: {err}", path.display()))?;
         settings.config.host_words.clear();
@@ -848,6 +873,51 @@ fn config(named: Option<&PathBuf>) -> Result<Settings, String> {
         settings.extensions = one_a_name(all, &mut settings.warnings);
     }
     Ok(settings)
+}
+
+/// `imux keys`: every mode's keys, `$mod` by its name; with
+/// `conflicts`, only what may get in the way.
+fn keys_listed(config: &Config, conflicts: bool) -> String {
+    use std::fmt::Write as _;
+    let shown = |keys: &str| match config.modkey {
+        ctm::ModKey::Alt => keys.replace("$mod", "Alt"),
+        ctm::ModKey::Prefix(prefix) => keys.replace("$mod+", &format!("{prefix} ")),
+    };
+    let mut out = String::new();
+    if conflicts {
+        if config.doubled.is_empty() && config.shadowed().is_empty() {
+            out.push_str("no conflicts\n");
+            return out;
+        }
+        for said in &config.doubled {
+            let _ = writeln!(out, "bound twice: {said}");
+        }
+        for (chord, command, theirs) in config.shadowed() {
+            let _ = writeln!(
+                out,
+                "{}: {command} here, in INPUT too; {theirs}",
+                shown(&chord.to_string())
+            );
+        }
+        return out;
+    }
+    for (mode, keys) in &config.modes {
+        if keys.is_empty() && config.sequences.get(mode).is_none_or(Vec::is_empty) {
+            continue;
+        }
+        let _ = writeln!(out, "{}", ctm::config::mode_word(mode));
+        for (chord, command) in keys {
+            let _ = writeln!(out, "  {:<22} {command}", shown(&chord.to_string()));
+        }
+        for (chords, command) in config.sequences.get(mode).into_iter().flatten() {
+            let keys: Vec<String> = chords
+                .iter()
+                .map(|chord| shown(&chord.to_string()))
+                .collect();
+            let _ = writeln!(out, "  {:<22} {command}", keys.join(" "));
+        }
+    }
+    out
 }
 
 /// A time as a config writes it (`90s`, `10m`, `24h`, `7d`, seconds):
@@ -1049,6 +1119,20 @@ fn list_panes(dir: &Path, name: Option<String>, json: bool) -> Result<(), String
     Ok(())
 }
 
+/// The folder a pane opened from the command line starts in, as the
+/// session reads it: `-c` against the caller's folder (as `cd` reads
+/// it), else the caller's folder itself, never one relative to where the
+/// session started.
+fn callers_folder(cwd: Option<PathBuf>) -> Option<String> {
+    let here = std::env::current_dir().ok();
+    let folder = match (cwd, here) {
+        (Some(cwd), Some(here)) if cwd.is_relative() => Some(here.join(cwd)),
+        (Some(cwd), _) => Some(cwd),
+        (None, here) => here,
+    };
+    folder.map(|folder| folder.display().to_string())
+}
+
 /// Opens a terminal in a session; prints its number.
 fn open(
     dir: &Path,
@@ -1058,9 +1142,7 @@ fn open(
     command: Vec<String>,
 ) -> Result<(), String> {
     let socket = paths::socket(dir, &target(name)?);
-    let cwd = cwd
-        .or_else(|| std::env::current_dir().ok())
-        .map(|cwd| cwd.display().to_string());
+    let cwd = callers_folder(cwd);
     let opened = client::control(
         &socket,
         proto::Control::Open {
@@ -1464,9 +1546,7 @@ fn remote(dir: &Path, command: Command) -> Result<(), String> {
         } => open(dir, name, cwd, hold, command),
         Command::Popup { name, cwd, command } => {
             let socket = paths::socket(dir, &target(name)?);
-            let cwd = cwd
-                .or_else(|| std::env::current_dir().ok())
-                .map(|cwd| cwd.display().to_string());
+            let cwd = callers_folder(cwd);
             let opened = client::control(&socket, proto::Control::Popup { command, cwd })?;
             println!("{}", opened["pane"]);
             Ok(())
@@ -1612,6 +1692,11 @@ fn run(cli: Cli) -> Result<(), String> {
             | Command::History { .. }),
         ) => remote(&dir, command),
         Some(Command::TaskWrap { .. }) => Ok(()),
+        Some(Command::Keys { conflicts }) => {
+            let settings = config(cli.config.as_ref())?;
+            print!("{}", keys_listed(&settings.config, conflicts));
+            Ok(())
+        }
         Some(Command::Ext { name, action }) => ext_command(&dir, name, action),
         Some(Command::Api { markdown }) => {
             print!(
@@ -1780,6 +1865,39 @@ fn main() -> ExitCode {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn keys_lists_the_modes_and_conflicts_what_may_get_in_the_way() {
+        let mut config = ctm::Config::default();
+        assert_eq!(config.extend(DEFAULTS), Ok(()));
+        assert!(config.doubled.is_empty(), "{:?}", config.doubled);
+        // imux's own keys: i3's $mod+Shift+e detaches, OPEN holds the rest.
+        let listed = keys_listed(&config, false);
+        assert!(
+            listed.contains("Alt+Shift+e            host detach"),
+            "{listed}"
+        );
+        assert!(listed.contains("OPEN\n"), "{listed}");
+        assert!(
+            listed.contains("  f                      host find"),
+            "{listed}"
+        );
+        assert_eq!(
+            config.extend("bindsym $mod+t kill\nbindsym $mod+t open\n"),
+            Ok(())
+        );
+        let conflicts = keys_listed(&config, true);
+        assert!(
+            conflicts.contains("bound twice: line 2: $mod+t in COMMAND, bound on line 1 too"),
+            "{conflicts}"
+        );
+        assert!(
+            conflicts
+                .contains("Alt+f: fullscreen toggle here, in INPUT too; readline: forward a word"),
+            "{conflicts}"
+        );
+        assert!(!conflicts.contains("Alt+b"), "the program's: {conflicts}");
+    }
 
     #[test]
     fn imux_s_defaults_read_and_give_a_terminal_noh() {

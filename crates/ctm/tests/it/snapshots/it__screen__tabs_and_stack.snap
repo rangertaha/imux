@@ -2,12 +2,12 @@
 source: crates/ctm/tests/it/screen.rs
 expression: terminal.backend()
 ---
-"MENU  1   COMMAND   1223 · pane 6                                               "
-" 1 ────────────────────────────────────┐ 1  2  3                                "
-"Table 1                                │ 1                                      "
-"                                       │ 2                                      "
-"                                       │ 3                                      "
-"                                       │───────────────────────────────── 2  2 ┐"
+"MENU  1                                                                 COMMAND "
+" Table 1 ──────────────────────────────┐ Table 2  Table 3  Table 4              "
+"Table 1                                │ Table 3                                "
+"                                       │ Table 5                                "
+"                                       │ Table 6                                "
+"                                       │───────────────────────────────────────┐"
 "                                       │Table 6                                │"
 "                                       │                                       │"
 "                                       │                                       │"
@@ -25,4 +25,4 @@ expression: terminal.backend()
 "                                       │                                       │"
 "                                       │                                       │"
 "                                       │                                       │"
-" Table                                 │Layout of the pane's container: stacki…│"
+"Layout of the pane's container: stacking                                        "

@@ -22,7 +22,7 @@ fn mod_keys_run_tree_commands_and_ask_the_host_to_save() {
     press(&mut m, "$mod+j");
     assert_eq!(now(m.tree()), "h[1* v[2 3]]");
     press(&mut m, "$mod+Shift+Right");
-    assert_eq!(now(m.tree()), "v[2 3 1*]");
+    assert_eq!(now(m.tree()), "h[v[2 3 1*]]");
     assert_eq!(
         m.message(),
         Some("Moved the pane right into the vertical split (down the tree)")
@@ -170,7 +170,7 @@ fn with_a_prefix_the_key_after_it_is_the_mod_key() {
     press(&mut m, "Ctrl+a");
     assert!(m.prefix_pending());
     assert_eq!(m.message(), Some("Ctrl+a: waiting for a key"));
-    press(&mut m, "h");
+    press(&mut m, "j");
     assert_eq!(now(m.tree()), "h[1* 2]");
     press(&mut m, "i h");
     assert_eq!(
@@ -196,7 +196,7 @@ fn kill_closes_the_focused_node_and_undo_brings_it_back_as_it_was() {
     press(&mut m, "$mod+Shift+q");
     assert_eq!(now(m.tree()), "h[1*]");
     assert_eq!(m.message(), Some("Killed the pane (undo brings it back)"));
-    press(&mut m, "$mod+u");
+    press(&mut m, "u");
     assert_eq!(now(m.tree()), "h[1 2*]");
     assert_eq!(
         keys_of(&m, second),
@@ -204,7 +204,7 @@ fn kill_closes_the_focused_node_and_undo_brings_it_back_as_it_was() {
         "with what its component had saved"
     );
     assert_eq!(m.message(), Some("Undid: kill the pane"));
-    press(&mut m, "$mod+u");
+    press(&mut m, "u");
     assert_eq!(m.message(), Some("Nothing to undo"));
     press(&mut m, "$mod+a $mod+Shift+q");
     assert_eq!(now(m.tree()), "h[]");
@@ -212,7 +212,7 @@ fn kill_closes_the_focused_node_and_undo_brings_it_back_as_it_was() {
         m.message(),
         Some("Closed the container: 2 pane(s) (undo brings them back)")
     );
-    press(&mut m, "$mod+u");
+    press(&mut m, "u");
     assert_eq!(now(m.tree()), "^h[1 2*]");
 }
 
@@ -221,17 +221,22 @@ fn workspaces_are_gone_to_sent_to_and_named() {
     let mut m = manager_with("workspace 2 mail\n");
     press(&mut m, "$mod+Return $mod+Return $mod+Shift+3 $mod+3");
     assert_eq!(now(m.tree()), "h[2*]");
+    // Workspace 2 is made, named, when gone to; empty, it goes when left.
+    assert!(m.tree().workspace(2).is_none());
+    press(&mut m, "$mod+2");
     assert_eq!(
         m.tree().workspace(2).map(|ws| ws.name.as_str()),
         Some("mail")
     );
+    press(&mut m, "$mod+3");
     assert!(m.command("rename workspace to the wire").is_ok());
     assert_eq!(
         m.tree().workspace(3).map(|ws| ws.name.as_str()),
         Some("the wire")
     );
+    // Back to the one shown before, 2, made again (i3 keeps its name).
     assert!(m.command("workspace back_and_forth").is_ok());
-    assert_eq!(m.tree().current(), 1);
+    assert_eq!(m.tree().current(), 2);
 }
 
 #[test]
@@ -306,7 +311,7 @@ fn the_model_counts_each_step_command_and_key() {
 fn focus_predicted_goes_where_the_focus_usually_goes_from_here() {
     let mut m = manager();
     press(&mut m, "$mod+Return $mod+Return $mod+Return");
-    press(&mut m, "$mod+Tab");
+    press(&mut m, "Tab");
     assert_eq!(
         now(m.tree()),
         "h[1* 2 3]",
@@ -321,7 +326,7 @@ fn focus_predicted_goes_where_the_focus_usually_goes_from_here() {
     }
     press(&mut m, "$mod+semicolon $mod+semicolon");
     assert_eq!(now(m.tree()), "h[1 2 3*]");
-    press(&mut m, "$mod+Tab");
+    press(&mut m, "Tab");
     assert_eq!(now(m.tree()), "h[1 2* 3]", "from 3 it has always gone to 2");
     assert_eq!(m.message(), Some("Predicted next pane: Table 2 (100%)"));
     assert_eq!(
@@ -330,7 +335,7 @@ fn focus_predicted_goes_where_the_focus_usually_goes_from_here() {
         "its own suggestion is not learned"
     );
     let mut alone = manager();
-    press(&mut alone, "$mod+Return $mod+Tab");
+    press(&mut alone, "$mod+Return Tab");
     assert_eq!(alone.message(), Some("No other pane to go to"));
 }
 
@@ -341,17 +346,17 @@ fn workspace_predicted_goes_to_the_workspace_that_usually_follows() {
     for _ in 0..2 {
         press(&mut m, "$mod+1 $mod+3 $mod+2");
     }
-    press(&mut m, "$mod+1 $mod+Shift+Tab");
+    press(&mut m, "$mod+1 Shift+Tab");
     assert_eq!(m.tree().current(), 3);
     assert_eq!(
         m.message(),
         Some("Predicted next workspace: 3 (67%)"),
         "from 1 it went to 3 twice and to 2 once"
     );
-    press(&mut m, "$mod+Shift+Tab");
+    press(&mut m, "Shift+Tab");
     assert_eq!(m.tree().current(), 2);
     let mut alone = manager();
-    press(&mut alone, "$mod+Return $mod+Shift+Tab");
+    press(&mut alone, "$mod+Return Shift+Tab");
     assert_eq!(alone.message(), Some("No other workspace to go to"));
 }
 
@@ -463,7 +468,7 @@ fn the_last_session_is_offered_and_restored_only_when_asked() {
     let mut killed = manager();
     press(&mut killed, "$mod+Return $mod+Shift+q");
     assert_eq!(killed.restore(next.state()), Ok(Vec::new()));
-    press(&mut killed, "$mod+u");
+    press(&mut killed, "u");
     assert_eq!(
         killed.message(),
         Some("Nothing to undo"),
@@ -528,7 +533,9 @@ fn a_note_reads_as_a_sentence_on_the_command_line() {
     let mut m = manager_with("bindsym $mod+Ctrl+t focus mode_toggle\n");
     press(&mut m, "$mod+Return $mod+Return");
     for (keys, said) in [
-        ("$mod+semicolon", "No pane right"),
+        // Up has nothing that way (right wraps round: i3's
+        // focus_wrapping).
+        ("$mod+l", "No pane up"),
         (
             "$mod+Shift+Right",
             "Already at the right edge of the workspace",
@@ -536,18 +543,28 @@ fn a_note_reads_as_a_sentence_on_the_command_line() {
         ("$mod+Shift+j", "Moved the pane left: swapped"),
         ("$mod+w", "Layout of the pane's container: tabbed"),
         ("$mod+e", "Layout of the pane's container: split h"),
-        ("$mod+c", "Folded 2 nodes into tabs"),
-        ("$mod+Shift+c", "Unfolded to a horizontal split"),
+        ("c", "Folded 2 nodes into tabs"),
+        ("z", "Unfolded to a horizontal split"),
+        (
+            "$mod+a",
+            "Focus: container split horizontal (2) · Alt+Shift+a goes back down",
+        ),
+        // `layout tabbed` put the workspace's panes in a container of
+        // their own (i3's `con_set_layout` on a workspace): one more up.
         (
             "$mod+a",
             "Focus: container split horizontal (2) · Alt+Shift+a goes back down",
         ),
         ("$mod+a", "The workspace: the top of the tree"),
         ("$mod+Shift+j", "The workspace does not move"),
-        ("$mod+Shift+a", "Focus: Table 2"),
+        (
+            "Shift+a",
+            "Focus: container split horizontal (2) · Alt+Shift+a goes back down",
+        ),
+        ("Shift+a", "Focus: Table 2"),
         (
             "$mod+Shift+Space",
-            "Floating: Alt+Shift+j k l Right moves it · resize mode sizes it · Alt+Shift+Space back to the tiling",
+            "Floating: Alt+Shift+j k l : moves it · resize mode sizes it · Alt+Shift+Space back to the tiling",
         ),
         (
             "$mod+j",
@@ -592,19 +609,19 @@ fn focus_back_and_forward_walk_the_panes_focused_as_vim_s_jump_list() {
     press(&mut m, "$mod+j $mod+j");
     assert_eq!(m.tree().focused(), first);
     // Back: where it was before, the third; forward: the first again.
-    press(&mut m, "$mod+o");
+    press(&mut m, "o");
     assert_ne!(m.tree().focused(), first, "back a step");
-    press(&mut m, "$mod+o");
-    press(&mut m, "$mod+o");
-    press(&mut m, "$mod+Shift+o");
-    press(&mut m, "$mod+Shift+o");
-    press(&mut m, "$mod+Shift+o");
+    press(&mut m, "o");
+    press(&mut m, "o");
+    press(&mut m, "Shift+o");
+    press(&mut m, "Shift+o");
+    press(&mut m, "Shift+o");
     assert_eq!(m.tree().focused(), first, "forward to where it was");
-    press(&mut m, "$mod+Shift+o");
+    press(&mut m, "Shift+o");
     assert_eq!(m.message(), Some("no later pane"));
     // A new focus cuts what was ahead.
-    press(&mut m, "$mod+o $mod+o $mod+j");
-    press(&mut m, "$mod+Shift+o");
+    press(&mut m, "o o $mod+j");
+    press(&mut m, "Shift+o");
     assert_eq!(m.message(), Some("no later pane"));
     let _ = third;
 }
@@ -646,7 +663,7 @@ fn the_command_line_completes_on_tab_recalls_on_up_and_cuts_a_word() {
     crate::support::type_in(&mut m, "layout tabb");
     // Tab: the first completion in the line; Enter runs it.
     press(&mut m, "Tab Return");
-    assert_eq!(crate::shape::now(m.tree()), "t[1*]");
+    assert_eq!(crate::shape::now(m.tree()), "h[t[1*]]");
     // Up: the line run last, again.
     press(&mut m, "colon Up");
     let shown = crate::support::screen(&mut m, 80, 24);
@@ -770,20 +787,22 @@ fn fullscreen(m: &ctm::Manager) -> Option<PaneId> {
 }
 
 #[test]
-fn a_pane_the_person_opens_ends_fullscreen_and_takes_the_focus() {
+fn a_pane_the_person_opens_goes_behind_a_fullscreen_one_too() {
     let mut m = manager();
     m.start();
     press(&mut m, "Return Return f");
-    assert_eq!(fullscreen(&m), Some(focused(&m)));
+    let shown = focused(&m);
+    assert_eq!(fullscreen(&m), Some(shown));
+    // As i3 opens a window behind a fullscreen one: it stays shown.
     press(&mut m, "Return");
-    assert_eq!(fullscreen(&m), None, "the layout shown again");
-    assert_eq!(focused(&m).get(), 3, "the new pane focused");
+    assert_eq!(fullscreen(&m), Some(shown), "still fullscreen");
+    assert_eq!(focused(&m), shown, "the focus where it was");
+    assert_eq!(m.tree().tiled(1).len(), 3, "the new pane behind it");
     // A command a key of theirs ran, carried out by the host: the same.
-    press(&mut m, "f");
     m.set_person(true);
     m.open(None);
     m.set_person(false);
-    assert_eq!((fullscreen(&m), focused(&m).get()), (None, 4));
+    assert_eq!((fullscreen(&m), focused(&m)), (Some(shown), shown));
 }
 
 #[test]
@@ -899,7 +918,7 @@ fn undo_puts_back_what_was_closed_and_keeps_every_change_since() {
         now(m.tree())
     });
     let _ = m.command("workspace 3");
-    press(&mut m, "$mod+u");
+    press(&mut m, "u");
     assert_eq!(m.message(), Some("Undid: kill the pane"));
     assert_eq!(now(m.tree()), "h[1 2*]", "back beside 1, on workspace 1");
     let after = ["2", "3"].map(|n| {
@@ -1079,4 +1098,43 @@ fn a_host_command_typed_on_the_command_line_is_counted_as_every_way() {
     );
     let report = m.usage_report().to_string();
     assert!(report.contains("say"), "counted: {report}");
+}
+
+#[test]
+fn down_and_up_step_the_command_line_s_completions_once_something_is_typed() {
+    let mut m = manager();
+    press(&mut m, "$mod+Return colon");
+    crate::support::type_in(&mut m, "layout");
+    // What begins with what is typed, first.
+    press(&mut m, "Down");
+    let line = |m: &mut ctm::Manager| {
+        crate::support::screen(m, 100, 24)
+            .lines()
+            .find(|line| line.starts_with(':') || line.contains("│:"))
+            .map(str::to_owned)
+            .unwrap_or_default()
+    };
+    let first = line(&mut m);
+    assert!(first.contains(":layout"), "{first}");
+    press(&mut m, "Down");
+    let second = line(&mut m);
+    assert_ne!(first, second, "Down: the next completion");
+    press(&mut m, "Up");
+    assert_eq!(line(&mut m), first, "Up: back to the one before");
+    // The menu is as wide as its rows, not the whole line.
+    let shown = crate::support::screen(&mut m, 100, 24);
+    let menu = shown
+        .lines()
+        .find(|row| row.contains("layout tabbed"))
+        .unwrap_or_default();
+    assert!(
+        menu.trim_end().len() < 90 || menu.ends_with(' '),
+        "narrow: {shown}"
+    );
+    press(&mut m, "Escape");
+    // On an empty line Up is the history still.
+    press(&mut m, "colon");
+    crate::support::type_in(&mut m, "layout tabbed");
+    press(&mut m, "Return colon Up");
+    assert!(line(&mut m).contains(":layout tabbed"));
 }

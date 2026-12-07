@@ -61,7 +61,7 @@ pub use crate::component::{
     PaneView, Panes, Pick, Progress, STATS, SegmentPane, Subject,
 };
 pub use crate::manager::{Effect, Event, Manager, Notice, Signal, View};
-pub use crate::state::{PaneState, State, StateError};
+pub use crate::state::{PaneState, State, StateError, keeping_shapes};
 pub use crate::theme::{Glyphs, THEMES, Theme, contrast};
 pub use ctm_core::command::{
     Command, CommandError, ErrorsArg, FocusArg, Level, NoticesArg, PickerTab, ScrollBy, Sibling,

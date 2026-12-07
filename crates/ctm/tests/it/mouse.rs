@@ -6,7 +6,7 @@ use ctm::Event;
 use ratatui::crossterm::event::{KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 
 use crate::shape::now;
-use crate::support::{keys_of, manager, ok, press, terminal};
+use crate::support::{keys_of, manager, manager_with, ok, press, terminal};
 
 /// Pane `n`, by its number.
 fn pane(m: &ctm::Manager, n: u64) -> ctm::PaneId {
@@ -93,53 +93,58 @@ fn a_click_focuses_the_pane_under_it() {
 
 #[test]
 fn a_click_on_a_tab_shows_it_and_on_a_floating_pane_takes_the_one_on_top() {
-    let mut m = manager();
+    // Each node by its place, as node_numbers on shows it.
+    let mut m = manager_with("node_numbers on\n");
     press(&mut m, "$mod+Return $mod+Return $mod+Return $mod+w $mod+j");
-    assert_eq!(now(m.tree()), "t[1 2* 3]");
+    assert_eq!(now(m.tree()), "h[t[1 2* 3]]");
     // ` 1  2  3 `: the third tab from column 6.
     click(&mut m, 7, 1);
     assert_eq!(
         now(m.tree()),
-        "t[1 2 3*]",
+        "h[t[1 2 3*]]",
         "the third tab, on the tabs' line"
     );
     press(&mut m, "Space s");
     assert!(m.command("focus mode_toggle").is_ok(), "back to the tiling");
-    assert_eq!(now(m.tree()), "t[1 2 3*] ~4");
+    assert_eq!(now(m.tree()), "h[t[1 2 3*]] ~4");
     click(&mut m, 60, 10);
     assert_eq!(
         now(m.tree()),
-        "t[1 2 3] ~4*",
+        "h[t[1 2 3]] ~4*",
         "the floating pane lies over the third"
     );
     click(&mut m, 5, 10);
-    assert_eq!(now(m.tree()), "t[1 2 3*] ~4", "beside it, the tiled one");
+    assert_eq!(now(m.tree()), "h[t[1 2 3*]] ~4", "beside it, the tiled one");
 }
 
 #[test]
 fn the_wheel_over_a_tabs_line_goes_from_tab_to_tab() {
     let mut m = manager();
     press(&mut m, "$mod+Return $mod+Return $mod+Return $mod+w $mod+j");
-    assert_eq!(now(m.tree()), "t[1 2* 3]");
+    assert_eq!(now(m.tree()), "h[t[1 2* 3]]");
     // Down: the next tab; up: the one before; at an end, it stays.
     wheel(&mut m, 5, 1, true);
-    assert_eq!(now(m.tree()), "t[1 2 3*]");
+    assert_eq!(now(m.tree()), "h[t[1 2 3*]]");
     wheel(&mut m, 5, 1, true);
-    assert_eq!(now(m.tree()), "t[1 2 3*]", "the last stays the last");
+    assert_eq!(now(m.tree()), "h[t[1 2 3*]]", "the last stays the last");
     wheel(&mut m, 5, 1, false);
     wheel(&mut m, 5, 1, false);
-    assert_eq!(now(m.tree()), "t[1* 2 3]");
+    assert_eq!(now(m.tree()), "h[t[1* 2 3]]");
     wheel(&mut m, 5, 1, false);
-    assert_eq!(now(m.tree()), "t[1* 2 3]", "the first stays the first");
+    assert_eq!(now(m.tree()), "h[t[1* 2 3]]", "the first stays the first");
 }
 
 #[test]
 fn the_wheel_over_a_tabs_line_past_its_labels_goes_from_tab_to_tab_too() {
     let mut m = manager();
     press(&mut m, "$mod+Return $mod+Return $mod+Return $mod+w $mod+j");
-    assert_eq!(now(m.tree()), "t[1 2* 3]");
+    assert_eq!(now(m.tree()), "h[t[1 2* 3]]");
     wheel(&mut m, 75, 1, true);
-    assert_eq!(now(m.tree()), "t[1 2 3*]", "past the labels, on the line");
+    assert_eq!(
+        now(m.tree()),
+        "h[t[1 2 3*]]",
+        "past the labels, on the line"
+    );
 }
 
 #[test]
@@ -147,7 +152,7 @@ fn a_click_on_a_floating_pane_over_a_tabs_line_takes_the_floating_pane() {
     let mut m = manager();
     press(
         &mut m,
-        "$mod+Return $mod+v $mod+Return $mod+b $mod+Return $mod+w",
+        "$mod+Return $mod+v $mod+Return $mod+h $mod+Return $mod+w",
     );
     assert_eq!(now(m.tree()), "v[1 t[2 3*]]");
     press(&mut m, "Space s");
@@ -176,8 +181,8 @@ fn a_click_on_the_bar_s_right_end_is_on_its_menu() {
     );
     m.set_clock("12:34");
     // `MENU ` first, then three chips of 24 cells from column 5, the last
-    // cut short at 73 by the clock at the bar's right end.
-    click(&mut m, 64, 0);
+    // cut short at 64 by the clock and the mode at the bar's right end.
+    click(&mut m, 58, 0);
     assert_eq!(m.tree().current(), 3, "the third chip, where it is drawn");
     click(&mut m, 1, 0);
     assert_eq!(m.tree().current(), 3);
@@ -231,18 +236,18 @@ fn a_click_on_the_bar_goes_to_that_workspace_and_a_click_off_an_overlay_closes_i
 #[test]
 fn a_click_on_a_vertical_tab_shows_it_and_the_wheel_steps_them() {
     let mut m = manager();
-    press(&mut m, "$mod+Return $mod+Return $mod+Return $mod+Shift+w");
-    assert_eq!(now(m.tree()), "T[1 2 3*]");
+    press(&mut m, "$mod+Return $mod+Return $mod+Return Shift+w");
+    assert_eq!(now(m.tree()), "h[T[1 2 3*]]");
     // The column at the left, a tab a row under the bar.
     click(&mut m, 2, 1);
-    assert_eq!(now(m.tree()), "T[1* 2 3]", "the first tab, its row");
+    assert_eq!(now(m.tree()), "h[T[1* 2 3]]", "the first tab, its row");
     click(&mut m, 2, 2);
-    assert_eq!(now(m.tree()), "T[1 2* 3]");
+    assert_eq!(now(m.tree()), "h[T[1 2* 3]]");
     // The wheel over the column: the next tab, the one before.
     wheel(&mut m, 2, 5, true);
-    assert_eq!(now(m.tree()), "T[1 2 3*]");
+    assert_eq!(now(m.tree()), "h[T[1 2 3*]]");
     wheel(&mut m, 2, 5, false);
-    assert_eq!(now(m.tree()), "T[1 2* 3]");
+    assert_eq!(now(m.tree()), "h[T[1 2* 3]]");
 }
 
 #[test]
@@ -256,9 +261,14 @@ fn the_bar_s_mark_opens_the_workspace_menu_and_it_goes_to_one() {
     let (x, y) = find(&shown, "WORKSPACES");
     click(&mut m, x + 1, y);
     let shown = crate::support::screen(&mut m, 80, 24);
-    for item in ["● 2", "  1", "New", "Rename", "Close", "Save layout", "Map"] {
+    for item in ["● 2", "  1", "New", "Rename", "Close", "Map"] {
         assert!(shown.contains(item), "{item}: {shown}");
     }
+    // No host here saves layouts: no item that runs nothing.
+    assert!(
+        !shown.contains("Save layout") && !shown.contains("Load layout"),
+        "{shown}"
+    );
     // Down to workspace 1 (the first), Enter: there.
     press(&mut m, "Return");
     assert_eq!(m.tree().current(), 1, "{shown}");
@@ -309,7 +319,10 @@ fn a_pane_is_renamed_from_its_menu() {
     crate::support::type_in(&mut m, " build logs");
     press(&mut m, "Return");
     let shown = crate::support::screen(&mut m, 80, 24);
-    assert!(shown.contains("2 · build logs"), "its title: {shown}");
+    assert!(
+        shown.contains("┐ build logs") || shown.contains(" build logs ─"),
+        "its title: {shown}"
+    );
     assert!(!m.overlay_open(), "the command line closed");
 }
 
@@ -374,7 +387,7 @@ fn a_floating_pane_is_dragged_by_its_top_border_and_moved_by_keys() {
         .enumerate()
         .skip(1)
         .find_map(|(row, line)| {
-            line.find("┌ 2 ")
+            line.find("┌ Table 2 ")
                 .map(|at| (row, line[..at].chars().count() + 12))
         })
         .unwrap_or_else(|| panic!("a floating pane's top border: {shown}"));
@@ -525,9 +538,8 @@ fn the_menu_s_keys_list_every_key_by_mode_and_task() {
     let (x, y) = find(&shown, "Panes");
     click(&mut m, x + 1, y);
     shown = crate::support::screen(&mut m, 100, 40);
-    for item in ["Yank", "Delete", "Put", "Scroll up half"] {
-        assert!(shown.contains(item), "{item}: {shown}");
-    }
+    assert!(shown.contains("Scroll up half"), "{shown}");
+    assert!(!shown.contains("Yank"), "the map's alone: {shown}");
 }
 
 #[test]
@@ -580,6 +592,8 @@ fn a_pane_s_action_from_the_menu_does_what_its_key_does() {
     let mut m = manager();
     press(&mut m, "$mod+Return $mod+Return");
     ok(m.command("layout tabbed"), "tabbed");
+    // On the first tab: a next one to go to (i3's siblings do not wrap).
+    ok(m.command("focus left"), "the first tab");
     let first = crate::support::some(m.tree().focused(), "a focused pane");
     let _ = crate::support::screen(&mut m, 100, 30);
     // The menu's search finds the action gt runs: the next tab.
@@ -752,7 +766,7 @@ mod gestures {
         // Focus on 3 (last); wheel up: tab 1, past the hidden 2.
         mouse(&mut m, MouseEventKind::ScrollUp, 75, 1);
         let _ = terminal(&mut m, 80, 24);
-        assert_eq!(now(m.tree()), "t[1* 2 3]", "up past the hidden tab");
+        assert_eq!(now(m.tree()), "h[t[1* 2 3]]", "up past the hidden tab");
     }
 
     #[test]
@@ -761,10 +775,10 @@ mod gestures {
         press(&mut m, "Return Return Return $mod+w $mod+j");
         seen.borrow_mut().hidden.push(3);
         let _ = terminal(&mut m, 80, 24);
-        assert_eq!(now(m.tree()), "t[1 2* 3]");
+        assert_eq!(now(m.tree()), "h[t[1 2* 3]]");
         mouse(&mut m, MouseEventKind::ScrollDown, 75, 1);
         let _ = terminal(&mut m, 80, 24);
-        assert_eq!(now(m.tree()), "t[1 2* 3]", "the last shown stays");
+        assert_eq!(now(m.tree()), "h[t[1 2* 3]]", "the last shown stays");
     }
 
     #[test]

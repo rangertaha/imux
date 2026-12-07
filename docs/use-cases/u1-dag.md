@@ -41,7 +41,7 @@ needs = ["build"]
 ```
 
 ```console
-$ imux-dag --dry-run plan.toml     # the levels: what can run together
+$ imux-dag --dry-run plan.toml     # the levels: what starts together (tasks joined by pipes in one)
 $ imux-dag -t work plan.toml       # run it in session work
 ```
 

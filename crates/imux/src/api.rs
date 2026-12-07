@@ -560,6 +560,41 @@ mod tests {
     }
 
     #[test]
+    fn the_docs_name_every_topic_only_an_admin_publishes() {
+        let docs = include_str!("../../../docs/extending.md");
+        let row = docs
+            .lines()
+            .find(|line| line.starts_with("| `admin` |"))
+            .unwrap_or_default();
+        for topic in imux_kernel::HOST_TOPICS {
+            assert!(
+                row.contains(&format!("`{topic}*`")),
+                "{topic} not in the admin row: {row}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_docs_name_every_event_a_terminal_says() {
+        let docs = include_str!("../../../docs/streams.md");
+        let row = docs
+            .lines()
+            .find(|line| line.starts_with("| `events`"))
+            .unwrap_or_default();
+        let code = include_str!("term.rs");
+        for event in code
+            .split("\"event\": \"")
+            .skip(1)
+            .filter_map(|rest| rest.split('"').next())
+        {
+            assert!(
+                row.contains(&format!("`{event}`")) || row.contains(&format!("\"{event}\"")),
+                "{event} not in the events row: {row}"
+            );
+        }
+    }
+
+    #[test]
     fn the_docs_hold_the_tables() {
         let docs = include_str!("../../../docs/extending.md");
         assert!(

@@ -38,12 +38,16 @@ fn map_escape_after_a_split_dissolved_puts_focus_back() {
     let origin = tree.focus_state();
     // Browsing the map goes to pane 1.
     assert!(tree.set_focus(a));
-    // Pane 3's program ends while the map is open: the split gives way.
+    // Pane 3's program ends while the map is open.
     tree.close_pane(q);
-    assert_eq!(now(&tree), "h[1* 2]");
+    assert_eq!(now(&tree), "h[1* v[2]]");
     // Esc.
     tree.restore_focus(&origin);
-    assert_eq!(now(&tree), "h[1 2*!]", "the focus and fullscreen back on 2");
+    assert_eq!(
+        now(&tree),
+        "h[1 v[2*!]]",
+        "the focus and fullscreen back on 2"
+    );
 }
 
 /// The same without fullscreen: Esc leaves the focus where the browsing
@@ -65,7 +69,7 @@ fn map_escape_after_a_split_dissolved_puts_focus_back_plain() {
     assert!(tree.set_focus(a));
     tree.close_pane(q);
     tree.restore_focus(&origin);
-    assert_eq!(now(&tree), "h[1 2*]", "the focus back on 2");
+    assert_eq!(now(&tree), "h[1 v[2*]]", "the focus back on 2");
 }
 
 /// Through the manager and the map itself.
@@ -99,7 +103,7 @@ fn map_escape_through_the_manager_after_a_split_dissolved() {
     m.close_pane(q);
     crate::support::press(&mut m, "Escape");
     assert!(!m.overlay_open());
-    assert_eq!(now(m.tree()), "h[1 2*!]", "from {before}");
+    assert_eq!(now(m.tree()), "h[1 v[2*!]]", "from {before}");
 }
 
 /// A tidy ending a tiled fullscreen whose pane the focus is not on ran
@@ -116,8 +120,9 @@ fn moving_the_fullscreen_pane_keeps_fullscreen() {
     assert!(tree.set_focus(b));
     tree.fullscreen_toggle();
     assert_eq!(now(&tree), "h[1 2*! 3]");
+    // i3's `tree_move` moves no fullscreen container: it stays.
     let _ = tree.move_direction(ctm::Direction::Left);
-    assert_eq!(now(&tree), "h[2*! 1 3]", "swapped, still fullscreen");
+    assert_eq!(now(&tree), "h[1 2*! 3]", "still in place, fullscreen");
 }
 
 /// The same for a move into a container's neighbour and out of it.
@@ -130,5 +135,5 @@ fn moving_the_fullscreen_pane_down_keeps_fullscreen() {
     let _ = m.command("fullscreen toggle");
     assert_eq!(now(m.tree()), "h[1 2*! 3]");
     let _ = m.command("move down");
-    assert_eq!(now(m.tree()), "v[h[1 3] 2*!]", "moved, still fullscreen");
+    assert_eq!(now(m.tree()), "h[1 2*! 3]", "still in place, fullscreen");
 }

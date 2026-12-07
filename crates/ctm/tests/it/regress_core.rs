@@ -78,7 +78,7 @@ fn split_on_a_focused_workspace_of_two_keeps_their_layout() {
 }
 
 #[test]
-fn moving_the_only_pane_leaves_the_workspace_as_it_was() {
+fn moving_the_only_pane_keeps_the_workspace_s_label() {
     let mut tree = opened(1);
     tree.set_layout(LayoutArg::Set(Layout::TabbedH));
     let root = some(tree.current_workspace(), "a workspace shows").root;
@@ -89,8 +89,14 @@ fn moving_the_only_pane_leaves_the_workspace_as_it_was() {
     assert_eq!(
         (note, con.layout, con.label.clone()),
         (
-            Some(Note::AtEdge(Direction::Up)),
-            Layout::TabbedH,
+            // i3's `tree_move`: out of the tabs, the workspace made
+            // to run that way (`ws_force_orientation`).
+            Some(Note::Wrapped(
+                ctm::What::Pane,
+                Direction::Up,
+                ctm::Axis::Vertical
+            )),
+            Layout::SplitV,
             Some("mine".to_owned())
         ),
         "shape now {}",
@@ -451,7 +457,7 @@ mod hiding {
         let _ = m.command("layout tabbed");
         let _ = m.command("focus left");
         let _ = m.command("fullscreen toggle");
-        assert_eq!(shape(m.tree(), 1), "t[1*! 2]");
+        assert_eq!(shape(m.tree(), 1), "h[t[1*! 2]]");
         crate::support::press(&mut m, "$mod+2 Return");
         // Pane 1 has nothing to show now; the screen is drawn.
         hidden.borrow_mut().insert(1);

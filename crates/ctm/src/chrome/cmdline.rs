@@ -2,11 +2,15 @@
 //!
 //! It is on the focused pane's status line (`statusline.rs`), else the
 //! tiling's last row, shown only while in use (`render.rs`).
-//! `:` types a command there, with completions in a menu above it: the
-//! picker's entries by name. With nothing typed they are ordered by what usually
-//! follows the last command, the likeliest first, each with its
-//! probability. Text that is a whole command (`workspace 3`) is offered
-//! first, whether or not the menu lists it.
+//! `:` types a command there, with completions in a menu above it, as
+//! narrow as nvim's: the picker's entries by name, those beginning with
+//! what is typed first, and what the focused pane completes the line to.
+//! With nothing typed they are ordered by what usually follows the last
+//! command, the likeliest first, each with its probability. Text that is
+//! a whole command (`workspace 3`) is offered first, whether or not the
+//! menu lists it. Tab and Shift+Tab, and Down and Up once something is
+//! typed, put the next completion (the one before) in the line; on an
+//! empty line Up and Down step through the lines run before.
 
 use ratatui::buffer::Buffer;
 use ratatui::layout::{Position, Rect};
@@ -37,8 +41,8 @@ pub(crate) struct CmdLine {
 impl CmdLine {
     /// How many completions the menu shows.
     const ROWS: usize = 12;
-    /// How wide the menu is at least, over a narrow pane.
-    const WIDE: u16 = 60;
+    /// How wide the menu is at least.
+    const NARROWEST: u16 = 24;
 
     /// The line with `typed` typed already, and a space after it.
     pub(crate) fn typed(typed: &str) -> Self {
@@ -82,7 +86,54 @@ impl CmdLine {
                 .collect();
         if query.is_empty() {
             found.sort_by(|a, b| b.2.total_cmp(&a.2));
-        } else if let Ok(command) = manager.resolve(query)
+        } else {
+            // What begins with what is typed first, then what has a word
+            // beginning so, then the rest as they matched.
+            let typed = query.to_lowercase();
+            let rank = |item: &Item| {
+                let label = item.label.to_lowercase();
+                if label.starts_with(&typed) {
+                    0
+                } else if label
+                    .split_whitespace()
+                    .any(|word| word.starts_with(&typed))
+                {
+                    1
+                } else {
+                    2
+                }
+            };
+            found.sort_by_key(|(item, _, _)| rank(item));
+            // The focused pane's own completions of the line (a
+            // command's arguments).
+            let own = manager
+                .tree()
+                .focused()
+                .map(|pane| manager.pane_complete(pane, self.text.text()))
+                .unwrap_or_default();
+            for line in own.into_iter().rev() {
+                // One the entries offer already (a command's name, as its
+                // entry completes it: `zap ` for one taking more).
+                if found
+                    .iter()
+                    .any(|(item, _, _)| completion(item).trim_end() == line.trim_end())
+                {
+                    continue;
+                }
+                let item = Item {
+                    tab: PickerTab::Commands,
+                    label: line.clone(),
+                    note: "this pane".to_owned(),
+                    does: crate::chrome::picker::Does::Run(crate::command::Command::CommandLine(
+                        line.clone(),
+                    )),
+                    completes: Some(line),
+                };
+                found.insert(0, (item, Vec::new(), 0.0));
+            }
+        }
+        if !query.is_empty()
+            && let Ok(command) = manager.resolve(query)
             && !found
                 .iter()
                 .any(|(item, _, _)| item.does == Does::Run(command.clone()))
@@ -179,11 +230,19 @@ impl<A: App> Overlay<A> for CmdLine {
                 self.wild(shift, &matches);
                 return Flow::Stay;
             }
-            (Key::Up | Key::Down, false, _) => {
+            // On an empty line, or one stepped to: the lines run before.
+            (Key::Up | Key::Down, false, _)
+                if self.text.text().is_empty() || self.recall.recalling() =>
+            {
                 let history = manager.command_history().to_vec();
                 self.recall
                     .step(&mut self.text, chord.key == Key::Up, &history);
                 self.wild = None;
+                return Flow::Stay;
+            }
+            // Something typed: the completions, as Tab steps them.
+            (Key::Up | Key::Down, false, _) => {
+                self.wild(chord.key == Key::Up, &matches);
                 return Flow::Stay;
             }
             _ => {}
@@ -262,13 +321,17 @@ impl<A: App> Overlay<A> for CmdLine {
             .collect();
         let height = cells(rows.len()).min(screen.line.y.saturating_sub(screen.tiling.y));
         // Above the input, the focused pane's status line (else the
-        // tiling's last row): as wide as it, or wide enough to read.
+        // tiling's last row), from where the typing starts, as nvim's: as
+        // wide as its rows need, never the whole line.
         let y = screen.line.y - height;
         let tiling = screen.tiling;
-        let wide = screen.line.width.max(Self::WIDE.min(tiling.width));
-        let x = screen
-            .line
-            .x
+        let needs = rows
+            .iter()
+            .map(|row| crate::text::width(&row.label) + crate::text::width(&row.note) + 5)
+            .max()
+            .unwrap_or(0);
+        let wide = cells(needs).max(Self::NARROWEST).min(tiling.width);
+        let x = (screen.line.x + 1)
             .min((tiling.x + tiling.width).saturating_sub(wide))
             .max(tiling.x);
         let menu = Rect::new(x, y, wide, height);

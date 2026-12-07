@@ -2,8 +2,8 @@
 source: crates/ctm-app/tests/gallery.rs
 expression: drawn(name)
 ---
-MENU  1   COMMAND   11 · pane 1
- 1 ────────────────────────────────────────────────────────────────────┐
+MENU  1                                                         COMMAND
+ log 1 ────────────────────────────────────────────────────────────────┐
 INFO  order placed                                                     │
 DEBUG cache hit                                                        │
 WARN  slow query: 2.4 s                                                │
@@ -17,4 +17,4 @@ INFO  invoice sent                                                     │
                                                                        │
                                                                        │
                                                                        │
-New pane: log                                                          │
+New pane: log

@@ -12,7 +12,8 @@ fn focused(m: &Manager) -> PaneId {
 
 #[test]
 fn a_mode_shows_in_the_border_s_line_its_title_and_the_bar() {
-    let mut m = manager();
+    // Each node by its place, as node_numbers on shows it.
+    let mut m = manager_with("node_numbers on\n");
     press(&mut m, "$mod+Return");
     // NORMAL's plain line: the focus shows by its colour alone.
     let normal = screen(&mut m, 60, 12);
@@ -156,10 +157,10 @@ fn help_finds_across_its_tabs() {
 fn help_finds_a_key_by_its_name_too() {
     let mut m = manager();
     press(&mut m, "$mod+Return ?");
-    crate::support::type_in(&mut m, "alt+shift+m");
+    crate::support::type_in(&mut m, "alt+shift+q");
     let found = screen(&mut m, 100, 40);
     let above: String = found.lines().take(39).collect::<Vec<_>>().join("\n");
-    assert!(above.contains("Alt+Shift+m"), "{found}");
+    assert!(above.contains("Alt+Shift+q"), "{found}");
 }
 
 #[test]

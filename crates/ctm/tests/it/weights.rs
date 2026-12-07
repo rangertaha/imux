@@ -156,7 +156,7 @@ fn the_weights_show_on_the_workspace_chips_and_the_titles() {
     counts.borrow()[2].set(1);
     let shown = screen(&mut m, 80, 12);
     let top = shown.lines().next().unwrap_or_default();
-    assert!(top.contains(" 1✗2 ") && top.contains(" 2✗1 "), "{top}");
+    assert!(top.contains(" 1✗2 ") && top.contains(" 2✗1"), "{top}");
     assert!(shown.contains("✗2"), "pane 2's title: {shown}");
 }
 
@@ -205,7 +205,7 @@ fn a_watch_marks_the_panes_whose_output_matches_until_they_are_seen() {
     assert_eq!(m.workspace_weight(2, ctm::Signal::Matches), 10);
     let shown = screen(&mut m, 80, 12);
     let top = shown.lines().next().unwrap_or_default();
-    assert!(top.contains(" 2✗1◆10 "), "{top}");
+    assert!(top.contains(" 2✗1◆10"), "{top}");
     // ]m goes there; looked at, its matches are seen.
     press(&mut m, "bracketright m");
     assert_eq!(m.tree().focused(), Some(pane(&m, 3)));
@@ -229,24 +229,28 @@ fn rank_keys_walk_the_panes_by_use_and_the_ranking_holds_while_walking() {
     let _ = m.command("nop");
     assert!(m.pane_usage(pane(&m, 2)) > m.pane_usage(pane(&m, 1)));
     assert_eq!(m.ranked(Some(1)).first(), Some(&pane(&m, 2)));
-    // From pane 1, the more used is pane 2; less from there, round to 1.
-    press(&mut m, "$mod+ctrl+l");
+    // From pane 1, the more used is pane 2; less from there, round to 1:
+    // NAV's keys.
+    press(&mut m, "$mod+n l");
+    assert_eq!(m.mode(), "nav");
     assert_eq!(m.tree().focused(), Some(pane(&m, 2)));
     assert!(
         m.message().is_some_and(|said| said.contains("#1 of 2")),
         "{:?}",
         m.message()
     );
-    press(&mut m, "$mod+ctrl+h");
+    press(&mut m, "h");
     assert_eq!(m.tree().focused(), Some(pane(&m, 1)));
     // The session's ranking takes in workspace 2.
-    press(&mut m, "$mod+ctrl+j");
+    press(&mut m, "j");
     assert_eq!(
         m.tree().focused(),
         Some(pane(&m, 3)),
         "least used, on workspace 2"
     );
     assert_eq!(m.tree().current(), 2);
+    press(&mut m, "Escape");
+    assert_eq!(m.mode(), "default");
     // Tab with nothing learned: the most used other pane.
     let report = m.usage_report();
     assert!(

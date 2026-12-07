@@ -244,9 +244,9 @@ fn pane(def: &Object) {
         })
     };
     with(|r| match read() {
-        Ok(def) if crate::server::OWN_PANES.contains(&def.name.as_str()) => r
-            .errors
-            .push(format!("imux::pane: {:?} is imux's own", def.name)),
+        Ok(def) if let Some(why) = crate::server::pane_name_refused(&def.name) => {
+            r.errors.push(format!("imux::pane: {why}"));
+        }
         Ok(def) => {
             r.panes.retain(|known| known.name != def.name);
             r.panes.push(def);
@@ -437,8 +437,9 @@ pub(crate) fn panes() -> Vec<(String, String)> {
 }
 
 /// Runs the host line `line` if it is the scripts': a bound key or a
-/// defined command. Whether it was theirs.
-pub(crate) fn host(line: &str) -> bool {
+/// defined command. None when it is not theirs; a bound key that is no
+/// longer there (a reload took it) fails, never done in silence.
+pub(crate) fn host(line: &str) -> Option<Result<(), String>> {
     let (word, rest) = line.trim().split_once(' ').unwrap_or((line.trim(), ""));
     if word == BIND {
         let f = rest
@@ -446,22 +447,22 @@ pub(crate) fn host(line: &str) -> bool {
             .parse::<usize>()
             .ok()
             .and_then(|n| with(|r| r.binds.get(n).cloned()));
-        if let Some(f) = f {
-            let _: Option<Value> = call("a bound key", &f, ());
-        }
-        return true;
+        return Some(match f {
+            Some(f) => {
+                let _: Option<Value> = call("a bound key", &f, ());
+                Ok(())
+            }
+            None => Err(format!("{BIND} {}: no key a script bound", rest.trim())),
+        });
     }
     let f = with(|r| {
         r.commands
             .iter()
             .find(|(name, _)| name == word)
             .map(|(_, f)| Rc::clone(f))
-    });
-    let Some(f) = f else {
-        return false;
-    };
+    })?;
     let _: Option<Value> = call(&format!(":{word}"), &f, (rest.trim().to_owned(),));
-    true
+    Some(Ok(()))
 }
 
 /// The text of the status-line segment `name` a script registered, for
@@ -693,7 +694,7 @@ mod tests {
                 Action::Notice("warn".to_owned(), "disk\n90%".to_owned()),
             ]
         );
-        assert!(host("rune-bind 0"));
+        assert_eq!(host("rune-bind 0"), Some(Ok(())));
         assert_eq!(
             take_actions(),
             [Action::Command("layout tabbed".to_owned())]
@@ -708,7 +709,7 @@ mod tests {
             }
         "#);
         assert_eq!(take_errors(), Vec::<String>::new());
-        assert!(host("spin"));
+        assert_eq!(host("spin"), Some(Ok(())));
         let errors = take_errors();
         assert!(
             errors.len() == 1 && errors[0].contains("ran too long"),
@@ -723,6 +724,28 @@ mod tests {
     }
 
     #[test]
+    fn a_name_the_host_reads_or_the_line_cannot_is_refused() {
+        run(r#"
+            pub fn main() {
+                imux::define("rune-bind", |args| ());
+                imux::pane(#{ name: "x;y", render: |w, h| "x" });
+            }
+        "#);
+        let errors = take_errors();
+        assert!(
+            errors.iter().any(|e| e.contains("rune-bind is imux's own")),
+            "{errors:?}"
+        );
+        assert!(
+            errors.iter().any(|e| e.contains("no pane name")),
+            "{errors:?}"
+        );
+        assert_eq!(commands(), Vec::<String>::new());
+        // A bound key no longer there fails, never done in silence.
+        assert!(matches!(host("rune-bind 99"), Some(Err(_))));
+    }
+
+    #[test]
     fn commands_hooks_and_watches_run_later() {
         run(r#"
             pub fn main() {
@@ -734,8 +757,8 @@ mod tests {
         assert_eq!(take_errors(), Vec::<String>::new());
         assert_eq!(commands(), ["greet"]);
         assert_eq!(patterns(), ["error"]);
-        assert!(host("greet you all"));
-        assert!(!host("nothing"));
+        assert_eq!(host("greet you all"), Some(Ok(())));
+        assert_eq!(host("nothing"), None);
         emit("focus", "vim");
         output("error", "error: disk full", "make");
         assert_eq!(
@@ -832,7 +855,7 @@ mod tests {
         assert_eq!(commands(), ["run", "htop"]);
         assert_eq!(panes(), [("clock".to_owned(), "Clock".to_owned())]);
         assert_eq!(patterns(), ["FAILED"]);
-        assert!(host("rune-bind 0"));
+        assert_eq!(host("rune-bind 0"), Some(Ok(())));
         let actions = take_actions();
         assert_eq!(
             actions.last(),

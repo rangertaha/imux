@@ -1,12 +1,12 @@
-//! A pane's status line, as lualine draws nvim's: the mode in its colour
-//! at the left end, the git branch and the directory after it; the
-//! program, its host and the cursor's place at the right end, the place
-//! in the mode's colour again. The config names the segments and their
-//! order (`statusline mode git path status | keys program host position`).
+//! A pane's status line, as lualine draws nvim's, lean by default: the
+//! mode's first letter in its colour at the left end, how far down its
+//! history the pane shows at the right (`statusline mode | percent`).
+//! The config names the segments and their order; more are there (`git
+//! path status | keys program host position`).
 //!
-//! The focused pane draws it whole; every other pane that keeps the row
-//! draws it faint, its directory or title alone. It is the command line
-//! too: `:` types over it, a message shows on it, Esc gives it back.
+//! The focused pane draws it on no colour of its own; every other pane
+//! keeps the row blank. It is the command line too: `:` types over it,
+//! a message shows on it, Esc gives it back.
 
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
@@ -54,7 +54,7 @@ impl Parts {
             Segment::Mode => self
                 .mode
                 .iter()
-                .map(|(word, style)| (format!(" {word} "), *style))
+                .map(|(word, style)| (format!(" {} ", initials(word)), *style))
                 .collect(),
             Segment::Git => self.git.as_ref().map_or_else(Vec::new, |git| {
                 let mut pieces = vec![(format!("  {} ", git.branch), strong)];
@@ -93,6 +93,12 @@ impl Parts {
                 band.fg(theme.info),
             ),
             Segment::Position => one(self.position.as_deref(), chip),
+            Segment::Percent => one(
+                self.position
+                    .as_deref()
+                    .and_then(|place| place.split_whitespace().find(|word| word.ends_with('%'))),
+                chip,
+            ),
             Segment::Own(name) => one(
                 self.own
                     .iter()
@@ -102,6 +108,15 @@ impl Parts {
             ),
         }
     }
+}
+
+/// The mode's chip as the status line shows it: each word's first
+/// letter (`C` for COMMAND, `V › S` for VISUAL › SCROLL).
+pub(crate) fn initials(word: &str) -> String {
+    word.split(' ')
+        .map(|part| part.chars().next().map(String::from).unwrap_or_default())
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 /// A segment of one text, padded; none when there is none.
@@ -124,7 +139,10 @@ pub(crate) fn draw(buf: &mut Buffer, line: Rect, shows: &StatusLine, parts: &Par
     if line.is_empty() {
         return;
     }
-    let band = Style::default().fg(theme.muted).bg(theme.tabs);
+    // On no colour of its own: the terminal's background shows through.
+    let band = Style::default()
+        .fg(theme.muted)
+        .bg(ratatui::style::Color::Reset);
     blank(buf, line, band);
     let total = usize::from(line.width);
     let left: Vec<Vec<Piece>> = shows
@@ -178,17 +196,15 @@ fn blank(buf: &mut Buffer, line: Rect, style: Style) {
     buf.set_style(line, style);
 }
 
-/// Draws a faint status line on `line`, as nvim's for a window without
-/// the focus: `said` alone, dim.
-pub(crate) fn draw_faint(buf: &mut Buffer, line: Rect, said: &str, theme: &Theme) {
+/// Blanks `line`, a pane's status line while it has not the focus: it
+/// keeps the row (the focus moving never resizes a program), shows
+/// nothing, and lets the terminal's background through.
+pub(crate) fn draw_hidden(buf: &mut Buffer, line: Rect) {
     let line = line.intersection(buf.area);
     if line.is_empty() {
         return;
     }
-    let style = Style::default().fg(theme.unfocused).bg(theme.ground);
-    blank(buf, line, style);
-    let total = usize::from(line.width);
-    buf.set_string(line.x, line.y, fit(&format!(" {said}"), total), style);
+    blank(buf, line, Style::reset());
 }
 
 #[cfg(test)]
@@ -197,6 +213,19 @@ mod tests {
 
     fn text(buf: &Buffer, w: u16) -> String {
         (0..w).map(|x| buf[(x, 0)].symbol().to_owned()).collect()
+    }
+
+    /// Every segment ctm has, as the config would name them.
+    fn full() -> StatusLine {
+        StatusLine {
+            left: vec![Segment::Mode, Segment::Git, Segment::Path, Segment::Status],
+            right: vec![
+                Segment::Keys,
+                Segment::Program,
+                Segment::Host,
+                Segment::Position,
+            ],
+        }
     }
 
     fn parts() -> Parts {
@@ -210,7 +239,7 @@ mod tests {
             }),
             path: Some("~/Projects/imux".to_owned()),
             program: Some("zsh".to_owned()),
-            position: Some("12:4".to_owned()),
+            position: Some("42% 12:4".to_owned()),
             ..Parts::default()
         }
     }
@@ -219,24 +248,32 @@ mod tests {
     fn the_left_from_the_left_edge_the_right_up_to_the_right_edge() {
         let mut buf = Buffer::empty(Rect::new(0, 0, 70, 1));
         let area = buf.area;
-        draw(
-            &mut buf,
-            area,
-            &StatusLine::default(),
-            &parts(),
-            &Theme::default(),
-        );
+        draw(&mut buf, area, &full(), &parts(), &Theme::default());
         let line = text(&buf, 70);
         assert!(
-            line.starts_with(" COMMAND   main +1 ~4 -2  ~/Projects/imux"),
+            line.starts_with(" C   main +1 ~4 -2  ~/Projects/imux"),
             "{line:?}"
         );
-        assert!(line.ends_with(" zsh  12:4 "), "{line:?}");
+        assert!(line.ends_with(" zsh  42% 12:4 "), "{line:?}");
     }
 
     #[test]
     fn the_right_gives_way_first_the_mode_last() {
-        let mut buf = Buffer::empty(Rect::new(0, 0, 24, 1));
+        let mut buf = Buffer::empty(Rect::new(0, 0, 22, 1));
+        let area = buf.area;
+        draw(&mut buf, area, &full(), &parts(), &Theme::default());
+        let line = text(&buf, 22);
+        assert!(line.starts_with(" C "), "{line:?}");
+        assert!(
+            line.ends_with(" 42% 12:4 "),
+            "the place kept last: {line:?}"
+        );
+        assert!(!line.contains("zsh"), "{line:?}");
+    }
+
+    #[test]
+    fn by_default_it_shows_the_mode_s_letter_and_the_percent_alone() {
+        let mut buf = Buffer::empty(Rect::new(0, 0, 30, 1));
         let area = buf.area;
         draw(
             &mut buf,
@@ -245,9 +282,32 @@ mod tests {
             &parts(),
             &Theme::default(),
         );
-        let line = text(&buf, 24);
-        assert!(line.starts_with(" COMMAND "), "{line:?}");
-        assert!(line.ends_with(" 12:4 "), "the place kept last: {line:?}");
-        assert!(!line.contains("zsh"), "{line:?}");
+        assert_eq!(text(&buf, 30), format!(" C {}42% ", " ".repeat(23)));
+    }
+
+    #[test]
+    fn the_mode_shows_by_its_first_letter_on_no_colour_of_the_line_s_own() {
+        assert_eq!(initials("COMMAND"), "C");
+        assert_eq!(initials("VISUAL › SCROLL"), "V › S");
+        let mut buf = Buffer::empty(Rect::new(0, 0, 40, 1));
+        let area = buf.area;
+        draw(&mut buf, area, &full(), &parts(), &Theme::default());
+        let path = buf[(20, 0)].clone();
+        assert_eq!(path.bg, ratatui::style::Color::Reset, "{path:?}");
+    }
+
+    #[test]
+    fn a_status_line_without_the_focus_is_hidden_its_row_kept_blank() {
+        let mut buf = Buffer::empty(Rect::new(0, 0, 20, 1));
+        buf.set_string(
+            0,
+            0,
+            "something",
+            Style::default().bg(ratatui::style::Color::Red),
+        );
+        let area = buf.area;
+        draw_hidden(&mut buf, area);
+        assert_eq!(text(&buf, 20), " ".repeat(20));
+        assert_eq!(buf[(0, 0)].bg, ratatui::style::Color::Reset);
     }
 }

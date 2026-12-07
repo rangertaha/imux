@@ -18,6 +18,9 @@
 
 mod chrome;
 mod command_mode;
+mod i3;
+mod i3_focus_audit;
+mod i3_tree_audit;
 mod items;
 mod kept;
 mod layers;

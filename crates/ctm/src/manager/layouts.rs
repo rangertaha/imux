@@ -15,8 +15,14 @@ impl<A: App> Manager<A> {
     /// or needs more workspaces than are free.
     pub fn add_layout(&mut self, state: &State) -> Result<Vec<u16>, StateError> {
         state.check()?;
-        // Each to a free number of the ten, or none made.
-        let taken: Vec<u16> = self.tree.workspaces().map(|(n, _)| n).collect();
+        // Each to a free number of the ten (one with no pane, named or
+        // not), or none made.
+        let taken: Vec<u16> = self
+            .tree
+            .workspaces()
+            .filter(|(n, ws)| !self.tree.tiled(*n).is_empty() || !ws.floating.is_empty())
+            .map(|(n, _)| n)
+            .collect();
         let mut free = (1..=crate::tree::Tree::WORKSPACES).filter(|n| !taken.contains(n));
         let needs = state
             .tree

@@ -190,13 +190,16 @@ impl Menu {
             "Close",
             Command::CommandLine("close workspace".to_owned()),
         ));
-        list.push(run(
-            "Save layout",
-            Command::CommandLine("layout save".to_owned()),
-        ));
-        let load = Command::Host("layouts".to_owned());
-        if manager.key_of(&load).is_some() {
-            list.push(run("Load layout", load));
+        // A host's saved layouts, when it has them: never an item that
+        // runs a command no one reads.
+        if manager.host_takes("layout save") {
+            list.push(run(
+                "Save layout",
+                Command::CommandLine("layout save".to_owned()),
+            ));
+        }
+        if manager.host_takes("layouts") {
+            list.push(run("Load layout", Command::Host("layouts".to_owned())));
         }
         list.push(run("Map", Command::Map));
         list.push(run("Explorer", Command::Explore));

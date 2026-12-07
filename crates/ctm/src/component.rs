@@ -427,6 +427,13 @@ pub trait Component<A: App = NoApp> {
     /// Draws into `area`, the inside of the pane.
     fn render(&mut self, area: Rect, buf: &mut Buffer, pane: &PaneView<'_>);
 
+    /// The name of the program in its foreground now (a terminal's:
+    /// `nvim` while the shell runs nvim): what `passthrough` matches.
+    /// None for a pane that runs none.
+    fn foreground(&self) -> Option<String> {
+        None
+    }
+
     /// Its modes and their keys, the first mode its default: what ctm
     /// reads the keys through, shows, and lists in help. None for a pane
     /// that takes no keys.
@@ -946,7 +953,7 @@ pub trait Components<A: App = NoApp> {
     }
 
     /// The name the menu goes by at the bar's left end, where a click
-    /// opens it: `MENU` by default (imux's: `IMUX`).
+    /// opens it: `MENU` by default (imux's: `M`).
     fn menu_name(&self) -> String {
         "MENU".to_owned()
     }

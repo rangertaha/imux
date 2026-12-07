@@ -10,20 +10,23 @@ programs and AI agents drive it from the outside.
 - **Tiling as i3 does it, modal as Neovim.** COMMAND, the default
   mode, holds i3's keys without `$mod`: `Return` opens a terminal,
   `j k l ;` move the focus, `1…0` switch workspaces. `i` types into the
-  terminal, which then keeps every key your shell or Neovim uses;
-  `$mod+Esc` comes back. VISUAL (`v`) yanks, deletes and puts panes
-  across workspaces, and reads back the scrollback.
+  terminal, which then keeps every key your shell or Neovim uses but
+  i3's own `$mod` keys (`Alt+b`, `Alt+f` are the shell's);
+  `$mod+Esc` comes back. imux's other keys wait in a mode for one key
+  (`$mod+o`) or more (`$mod+n`). The map (`$mod+g`) yanks, deletes and puts
+  panes across workspaces by vim's keys; VISUAL (`v`) reads back the
+  scrollback.
 - **Sessions that last.** Detach, reattach, survive a crash or a reboot
   with the layout and each pane's directory brought back. Each client
   can have a view of its own.
-- **One menu that teaches.** `IMUX` on the bar (or a right-click) has
+- **One menu that teaches.** `M` on the bar (or a right-click) has
   every command, and says each one's key and `:command` as you pick it.
 - **It shows you where to look.** A command that fails, or a line
   matching `:/ ERROR`, weighs its pane: the borders above it and its
   workspace's number on the bar turn toward red (`2✗3`); `]e` goes
   there, `Shift+c` clears it. `/` finds any pane by name, program or
   folder, previewed live, and the panes you use most come first:
-  `$mod+Ctrl+h/l/j/k` walk them by use.
+  `$mod+n` then `h l j k` walk them by use.
 - **Scriptable from anywhere.** `imux send-keys`, `capture`, `open`,
   pane streams, `imux pub` and `imux sub` messages, Rune scripts, and a
   kernel that extensions in any language join.
@@ -55,13 +58,13 @@ $ cargo install --locked --git https://github.com/rangertaha/imux imux
 ```console
 $ imux                     # attach to session 0, starting it if needed
 $ imux new -s work         # a session named work
-$ imux attach -t work      # back to it after $mod+Shift+d detaches
+$ imux attach -t work      # back to it after $mod+Shift+e detaches
 $ imux ls                  # the sessions
 ```
 
 Inside, `$mod` is Alt. You start in COMMAND, where `Return` opens a
 terminal, `s` splits below and `i` types into the terminal (`$mod+Esc`
-back); `?` shows every key, and a click on `IMUX` opens the menu.
+back); `?` shows every key, and a click on `M` opens the menu.
 
 ## Docs
 

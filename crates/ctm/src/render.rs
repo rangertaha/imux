@@ -509,10 +509,10 @@ impl<A: App> Manager<A> {
             .as_ref()
             .map_or(Border::Single, |(_, border, _)| *border)
         {
-            Border::Single => BorderType::Plain,
+            // Every corner square: `Rounded` draws as `Single` does.
+            Border::Single | Border::Rounded => BorderType::Plain,
             Border::Double => BorderType::Double,
             Border::Thick => BorderType::Thick,
-            Border::Rounded => BorderType::Rounded,
         };
         // A top line (the title's) and a right line alone: the data runs
         // to the pane's left edge, and the next pane's top line closes it.
@@ -626,7 +626,7 @@ impl<A: App> Manager<A> {
         }
     }
 
-    /// A carousel's card behind the open one: rounded, faint, its pane's
+    /// A carousel's card behind the open one: faint, its pane's
     /// name on its top line and its last lines inside.
     fn draw_behind(&self, behind: &crate::layout::Behind, theme: &Theme, buf: &mut Buffer) {
         use ratatui::widgets::{Block, BorderType, Widget as _};
@@ -641,7 +641,7 @@ impl<A: App> Manager<A> {
             .map(|pane| format!(" {} ", self.pane_caption(pane)))
             .unwrap_or_default();
         let block = Block::bordered()
-            .border_type(BorderType::Rounded)
+            .border_type(BorderType::Plain)
             .border_style(border)
             .title(Span::styled(title, border))
             .style(theme.plain());
@@ -780,6 +780,10 @@ impl<A: App> Manager<A> {
         theme: &Theme,
         buf: &mut Buffer,
     ) {
+        // Shown with `node_numbers on` alone.
+        if !self.config().node_numbers {
+            return;
+        }
         let tree = self.tree();
         let current = tree.current();
         let mut labelled: Vec<(usize, crate::tree::NodeId, Rect, u16)> = tree
@@ -886,7 +890,10 @@ impl<A: App> Manager<A> {
             // pane is, by its first pane: a detail opened inside a tab
             // leaves the tab's name as it was.
             let container = node.filter(|node| self.tree().container(*node).is_some());
-            let name = match container.and_then(|node| self.tree().path_of(node)) {
+            let name = match container
+                .filter(|_| self.config().node_numbers)
+                .and_then(|node| self.tree().path_of(node))
+            {
                 Some(path) => path.label().to_string(),
                 None => panes
                     .first()
@@ -987,8 +994,8 @@ impl<A: App> Manager<A> {
     }
 
     /// Draws pane `id`'s status line on `line`: whole when it has the
-    /// focus (or `statusbars all`), else faint; the focused one's kept for
-    /// the command line to take over.
+    /// focus (or `statusbars all`), else hidden, its row kept; the
+    /// focused one's kept for the command line to take over.
     fn draw_status_line(
         &mut self,
         id: PaneId,
@@ -1001,8 +1008,7 @@ impl<A: App> Manager<A> {
             let parts = self.status_parts(id, focused, theme);
             crate::chrome::statusline::draw(buf, line, &self.config().statusline, &parts, theme);
         } else {
-            let said = self.faint_said(id);
-            crate::chrome::statusline::draw_faint(buf, line, &said, theme);
+            crate::chrome::statusline::draw_hidden(buf, line);
         }
         if focused {
             self.focus_bar = Some(line);
@@ -1083,17 +1089,6 @@ impl<A: App> Manager<A> {
             position: instance.position(),
             own,
         }
-    }
-
-    /// What a faint status line says: the pane's directory, else its
-    /// title.
-    fn faint_said(&self, id: PaneId) -> String {
-        self.panes.get(&id).map_or_else(String::new, |pane| {
-            pane.instance.cwd().map_or_else(
-                || pane.instance.title().into_owned(),
-                |cwd| crate::git::short_path(&cwd),
-            )
-        })
     }
 
     /// What the command line says to someone new, until a first `$mod`

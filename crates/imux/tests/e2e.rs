@@ -1496,3 +1496,34 @@ fn mcp_wait_for_without_a_pane_reads_the_one_focused_as_it_began() {
         "the wait answered from another pane: {text}"
     );
 }
+
+/// Where pane `pane` is, as pane.list's status has it.
+fn cwd_of(session: &Session, pane: u64) -> Option<String> {
+    let panes = session.call("pane.list", "{}");
+    panes
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p["pane"] == pane)
+        .and_then(|p| p["status"]["cwd"].as_str().map(str::to_owned))
+}
+
+#[test]
+fn a_relative_folder_given_to_imux_open_is_the_callers() {
+    let session = Session::start("relcwd");
+    let caller = session.dir.join("caller");
+    std::fs::create_dir_all(caller.join("sub")).unwrap();
+    let out = session
+        .command(&["open", "-t", "relcwd", "-c", "sub"])
+        .current_dir(&caller)
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{out:?}");
+    let pane: u64 = String::from_utf8_lossy(&out.stdout).trim().parse().unwrap();
+    // Read until its program has gone there: under load the first
+    // reading can come before the shell has started in it.
+    let want = caller.join("sub").display().to_string();
+    wait_for("its folder", || {
+        cwd_of(&session, pane).as_deref() == Some(want.as_str())
+    });
+}

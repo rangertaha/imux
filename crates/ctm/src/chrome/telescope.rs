@@ -2,7 +2,7 @@
 //! a box of results, a box with the prompt below them titled by what is
 //! searched, the tabs under that, and a preview of the row on beside
 //! them when there is one and room for it. The launcher, help, the
-//! node map, the menu's search and every component's chooser (find, the
+//! menu's search and every component's chooser (find, the
 //! input history, notes) draw through [`draw`], and read their keys and
 //! clicks through [`nav`] and [`Listed`], so they look and move alike.
 //!
@@ -229,16 +229,21 @@ pub(crate) fn draw(
         list::line(&format!(" {foot}"), row, theme.dim(), buf);
     }
     if let Some(right) = right {
-        match &look.preview {
-            Preview::Shot(title, shot) => {
-                let inner = framed(title, right, theme, buf);
-                draw_shot(shot, inner, buf);
-            }
-            Preview::Lines(title, lines) => draw_preview(lines, title, right, theme, buf),
-            Preview::None => {}
-        }
+        draw_preview_in(&look.preview, right, theme, buf);
     }
     (cursor, listed)
+}
+
+/// `preview` in its box, `area`: a pane as it drew itself, or lines.
+pub(crate) fn draw_preview_in(preview: &Preview<'_>, area: Rect, theme: &Theme, buf: &mut Buffer) {
+    match preview {
+        Preview::Shot(title, shot) => {
+            let inner = framed(title, area, theme, buf);
+            draw_shot(shot, inner, buf);
+        }
+        Preview::Lines(title, lines) => draw_preview(lines, title, area, theme, buf),
+        Preview::None => {}
+    }
 }
 
 /// Row `y` of `area` blanked, for what is drawn under the boxes.
@@ -365,7 +370,7 @@ fn draw_shot(shot: &Buffer, inner: Rect, buf: &mut Buffer) {
     }
 }
 
-/// Clears `area` and draws a box with rounded corners there, `title`
+/// Clears `area` and draws a box with square corners there, `title`
 /// centred on its top line, as search.nvim's; gives the inside.
 fn framed(title: &str, area: Rect, theme: &Theme, buf: &mut Buffer) -> Rect {
     use ratatui::style::Modifier;
@@ -373,7 +378,7 @@ fn framed(title: &str, area: Rect, theme: &Theme, buf: &mut Buffer) -> Rect {
     use ratatui::widgets::{Block, BorderType, Widget as _};
     crate::text::clear(buf, area);
     let block = Block::bordered()
-        .border_type(BorderType::Rounded)
+        .border_type(BorderType::Plain)
         .border_style(Theme::coloured(theme.focused))
         .title(Span::styled(
             format!(" {title} "),

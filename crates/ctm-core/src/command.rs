@@ -26,10 +26,18 @@ pub enum FocusArg {
     Child,
     /// Between the tiling and the floating layer.
     ModeToggle,
-    /// The next tiled pane of the workspace.
+    /// i3's `focus next`: right, or down, as the focused node's
+    /// container runs.
     Next,
-    /// The tiled pane before.
+    /// i3's `focus prev`: left, or up.
     Prev,
+    /// The next tiled pane of the workspace in tree order, around the
+    /// end (`focus pane next`), or the one before (`prev`).
+    Pane(bool),
+    /// The floating layer (`focus floating`).
+    Floating,
+    /// The tiling (`focus tiling`).
+    Tiling,
     /// The pane the model finds most likely to follow.
     Predicted,
     /// The pane focused before, on the jump list (vim's `Ctrl-o`).
@@ -46,9 +54,9 @@ pub enum FocusArg {
 /// Which sibling `focus sibling` goes to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Sibling {
-    /// The one after (after the last, the first).
+    /// The one after (none after the last).
     Next,
-    /// The one before (before the first, the last).
+    /// The one before (none before the first).
     Prev,
     /// The first.
     First,
@@ -284,6 +292,14 @@ pub enum Command {
     FullscreenToggle,
     /// `mode NAME`: enters a binding mode; `default` leaves it.
     Mode(String),
+    /// `mode --once NAME`: enters a binding mode for one key, then goes
+    /// back to the mode it was entered from (INPUT, say): a key of its
+    /// runs, any other key or Escape only goes back.
+    ModeOnce(String),
+    /// `pass`: the next key goes to the focused terminal's program as it
+    /// was typed, a `$mod` key too (as vim's Ctrl+v takes the next key
+    /// verbatim).
+    Pass,
     /// `open [COMPONENT]`: a new pane, of the default component when none
     /// is named.
     Open(Option<String>),
@@ -669,6 +685,7 @@ pub const WORDS: &[&str] = &[
     "open",
     "pane",
     "pane-cmdline",
+    "pass",
     "picker",
     "put",
     "q",
@@ -800,8 +817,8 @@ fn vim(src: &str, words: &[&str]) -> Option<Command> {
         ["vs" | "vsplit" | "vne" | "vnew"] => {
             Command::Chain(vec![Command::Split(Layout::SplitH), Command::Open(None)])
         }
-        ["bn" | "bnext"] => Command::Focus(FocusArg::Next),
-        ["bp" | "bprev" | "bprevious" | "bN" | "bNext"] => Command::Focus(FocusArg::Prev),
+        ["bn" | "bnext"] => Command::Focus(FocusArg::Pane(true)),
+        ["bp" | "bprev" | "bprevious" | "bN" | "bNext"] => Command::Focus(FocusArg::Pane(false)),
         ["workspace", "next"] | ["tabn" | "tabnext"] => Command::Workspace(WorkspaceArg::Next),
         ["workspace", "prev" | "previous"] | ["tabp" | "tabprevious" | "tabN" | "tabNext"] => {
             Command::Workspace(WorkspaceArg::Prev)
@@ -839,6 +856,18 @@ fn parse(src: &str, words: &[&str]) -> Option<Command> {
         ["focus", "child", n] => {
             Command::Focus(FocusArg::ChildAt(n.parse().ok().filter(|n: &u16| *n > 0)?))
         }
+        ["focus", "pane", which] => Command::Focus(FocusArg::Pane(match *which {
+            "next" => true,
+            "prev" | "previous" => false,
+            _ => return None,
+        })),
+        ["focus", which @ ("next" | "prev" | "previous"), "sibling"] => {
+            Command::Focus(FocusArg::Sibling(if *which == "next" {
+                Sibling::Next
+            } else {
+                Sibling::Prev
+            }))
+        }
         ["focus", "sibling", which] => Command::Focus(FocusArg::Sibling(match *which {
             "next" => Sibling::Next,
             "prev" | "previous" => Sibling::Prev,
@@ -850,6 +879,8 @@ fn parse(src: &str, words: &[&str]) -> Option<Command> {
             "parent" => FocusArg::Parent,
             "child" => FocusArg::Child,
             "mode_toggle" => FocusArg::ModeToggle,
+            "floating" => FocusArg::Floating,
+            "tiling" => FocusArg::Tiling,
             "next" => FocusArg::Next,
             "prev" | "previous" => FocusArg::Prev,
             "predicted" => FocusArg::Predicted,
@@ -899,6 +930,10 @@ fn parse(src: &str, words: &[&str]) -> Option<Command> {
         ["mode", name] if !name.trim_matches('"').is_empty() => {
             Command::Mode(crate::config::mode_name(name.trim_matches('"')).to_owned())
         }
+        ["mode", "--once", name] if !name.trim_matches('"').is_empty() => {
+            Command::ModeOnce(crate::config::mode_name(name.trim_matches('"')).to_owned())
+        }
+        ["pass"] => Command::Pass,
         ["open"] => Command::Open(None),
         // A component's name may have spaces in it (a relation's, say):
         // the rest of the line is the name.
@@ -1008,6 +1043,9 @@ impl fmt::Display for Command {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Focus(FocusArg::ChildAt(n)) => write!(f, "focus child {n}"),
+            Self::Focus(FocusArg::Pane(next)) => {
+                write!(f, "focus pane {}", if *next { "next" } else { "prev" })
+            }
             Self::Focus(FocusArg::Sibling(which)) => write!(
                 f,
                 "focus sibling {}",
@@ -1024,7 +1062,12 @@ impl fmt::Display for Command {
                     FocusArg::Parent => "parent",
                     // ChildAt and Sibling are written above, with their
                     // arguments.
-                    FocusArg::Child | FocusArg::ChildAt(_) | FocusArg::Sibling(_) => "child",
+                    FocusArg::Child
+                    | FocusArg::ChildAt(_)
+                    | FocusArg::Sibling(_)
+                    | FocusArg::Pane(_) => "child",
+                    FocusArg::Floating => "floating",
+                    FocusArg::Tiling => "tiling",
                     FocusArg::ModeToggle => "mode_toggle",
                     FocusArg::Next => "next",
                     FocusArg::Prev => "prev",
@@ -1083,6 +1126,11 @@ impl fmt::Display for Command {
             // In quotes where a `;` would cut it from what follows.
             Self::Mode(name) if name.contains([';', ' ']) => write!(f, "mode \"{name}\""),
             Self::Mode(name) => write!(f, "mode {name}"),
+            Self::ModeOnce(name) if name.contains([';', ' ']) => {
+                write!(f, "mode --once \"{name}\"")
+            }
+            Self::ModeOnce(name) => write!(f, "mode --once {name}"),
+            Self::Pass => f.write_str("pass"),
             Self::Open(None) => f.write_str("open"),
             Self::Open(Some(component)) => write!(f, "open {}", text_arg(component)),
             Self::Collapse => f.write_str("collapse"),
@@ -1215,7 +1263,8 @@ impl Command {
             Self::Resize(..) | Self::ResizeEven => "resize",
             Self::FloatingToggle => "float",
             Self::FullscreenToggle => "fullscreen",
-            Self::Mode(_) => "mode",
+            Self::Mode(_) | Self::ModeOnce(_) => "mode",
+            Self::Pass => "pass",
             Self::Open(_) => "new",
             Self::Collapse | Self::Expand => "fold",
             Self::Undo => "undo",
@@ -1462,6 +1511,11 @@ mod tests {
         "focus mode_toggle",
         "focus next",
         "focus prev",
+        "focus pane next",
+        "focus pane prev",
+        "focus sibling next",
+        "focus floating",
+        "focus tiling",
         "focus predicted",
         "move left",
         "move down",
@@ -1531,6 +1585,8 @@ mod tests {
         "leader",
         "cmdline",
         "pane-cmdline",
+        "mode --once open",
+        "pass",
         "exit",
         "nop",
     ];
@@ -1564,7 +1620,7 @@ mod tests {
             ("qa", "exit"),
             ("vs", "split h; open"),
             ("sp", "split v; open"),
-            ("bn", "focus next"),
+            ("bn", "focus pane next"),
             ("tabn", "workspace next"),
             ("tabnew", "workspace new"),
             ("h", "help"),

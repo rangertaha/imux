@@ -73,10 +73,44 @@ pub struct State {
     /// The panes open that no view shows.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub unshown: BTreeSet<PaneId>,
-    /// What `delete` took out and no `put` placed yet, in its shape: its
-    /// panes run on unshown, and a put after a restore places them.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub deleted: Option<crate::ops::Shape>,
+    /// What `delete` took out and no `put` placed yet, each node in its
+    /// shape: its panes run on unshown, and a put after a restore places
+    /// them. An older build stored one node alone.
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "one_or_many"
+    )]
+    pub deleted: Vec<crate::ops::Shape>,
+}
+
+/// Shapes stored as a list, or one alone (as an older build stored what
+/// was deleted).
+fn one_or_many<'de, D: serde::Deserializer<'de>>(
+    reader: D,
+) -> Result<Vec<crate::ops::Shape>, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Stored {
+        Many(Vec<crate::ops::Shape>),
+        One(crate::ops::Shape),
+    }
+    Ok(match Stored::deserialize(reader)? {
+        Stored::Many(shapes) => shapes,
+        Stored::One(shape) => vec![shape],
+    })
+}
+
+/// `shapes`, each kept to the panes `keep` lets through; a shape left
+/// with none goes.
+pub fn keeping_shapes(
+    shapes: Vec<crate::ops::Shape>,
+    keep: &mut impl FnMut(PaneId) -> bool,
+) -> Vec<crate::ops::Shape> {
+    shapes
+        .into_iter()
+        .filter_map(|shape| shape.map(&mut |pane| keep(pane).then_some(pane)))
+        .collect()
 }
 
 /// Why a stored session is refused.
@@ -148,6 +182,12 @@ impl State {
         for tree in state.views.values_mut() {
             tree.upgrade();
         }
+        // What was deleted is kept only where it is still unshown: a
+        // pane some view shows again is that view's.
+        let unshown = state.unshown.clone();
+        state.deleted = keeping_shapes(std::mem::take(&mut state.deleted), &mut |pane| {
+            unshown.contains(&pane)
+        });
         state.check()?;
         Ok(state)
     }
@@ -182,7 +222,7 @@ impl State {
             return Err(StateError::Panes);
         }
         // What was deleted is stored, and shown nowhere.
-        if self.deleted.as_ref().is_some_and(|shape| {
+        if self.deleted.iter().any(|shape| {
             shape
                 .panes()
                 .iter()

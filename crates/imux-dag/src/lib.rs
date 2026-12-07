@@ -7,6 +7,7 @@
 //! on_failure = "stop"     # or "continue": what does not depend on a failure runs
 //! keep = true             # a task's pane stays when it ends, saying how
 //! layout = "cards"        # the tasks' panes: cards, carousel, tabbed, stacking, splitv, splith
+//! workspace = 2           # where they open, 1 to 10: the one shown when none
 //!
 //! [task.fetch]
 //! run = "git pull"
@@ -30,6 +31,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
+use ctm_core::command::Command;
+use ctm_core::tree::Tree;
 use serde::Deserialize;
 
 /// What to do when a task fails.
@@ -67,6 +70,38 @@ impl Default for Settings {
             keep: true,
             layout: "cards".to_owned(),
             workspace: None,
+        }
+    }
+}
+
+impl Settings {
+    /// The command that lays the tasks' panes out, read by the session's
+    /// own reader and written back as it reads it: the plan's check and
+    /// the run send one line. A layout it does not know is an error.
+    pub fn layout_line(&self) -> Result<String, String> {
+        match format!("layout {}", self.layout).parse::<Command>() {
+            Ok(command @ Command::Layout(_)) => Ok(command.to_string()),
+            _ => Err(format!(
+                "settings.layout {:?}: no layout; cards, carousel, tabbed, stacking, splitv \
+                 or splith",
+                self.layout
+            )),
+        }
+    }
+
+    /// The command that shows the workspace the tasks open on, if the
+    /// plan names one: 1 to [`Tree::WORKSPACES`], as the session has.
+    pub fn workspace_line(&self) -> Result<Option<String>, String> {
+        let Some(n) = self.workspace else {
+            return Ok(None);
+        };
+        if (1..=Tree::WORKSPACES).contains(&n) {
+            Ok(Some(format!("workspace {n}")))
+        } else {
+            Err(format!(
+                "settings.workspace {n}: no workspace; they are 1 to {}",
+                Tree::WORKSPACES
+            ))
         }
     }
 }
@@ -149,12 +184,18 @@ impl End {
         if text == "-" {
             return Ok(Self::Print);
         }
+        let unread = || format!("{text:?}: a pipe's end is TASK.STREAM, \"-\" or file:PATH");
         if let Some(path) = text.strip_prefix("file:") {
+            if path.is_empty() {
+                return Err(unread());
+            }
             return Ok(Self::File(path.to_owned()));
         }
-        let (task, stream) = text
-            .split_once('.')
-            .ok_or_else(|| format!("{text:?}: a pipe's end is TASK.STREAM, \"-\" or file:PATH"))?;
+        let (task, stream) = text.split_once('.').ok_or_else(unread)?;
+        if stream.is_empty() {
+            return Err(unread());
+        }
+        check_task_name(task).map_err(|_| unread())?;
         Ok(Self::Task {
             task: task.to_owned(),
             stream: stream.to_owned(),
@@ -248,7 +289,7 @@ impl Plan {
     }
 
     /// Checks the plan: tasks to run, needs that name tasks, no cycle,
-    /// readable timeouts.
+    /// readable timeouts, a layout and workspace the session has.
     pub fn check(&self) -> Result<(), String> {
         if self.tasks.is_empty() {
             return Err("no tasks: add [task.NAME] tables with run = \"…\"".to_owned());
@@ -256,6 +297,8 @@ impl Plan {
         if self.settings.parallel == 0 {
             return Err("settings.parallel must be at least 1".to_owned());
         }
+        self.settings.layout_line()?;
+        self.settings.workspace_line()?;
         for (name, task) in &self.tasks {
             check_task_name(name)?;
             if task.run.trim().is_empty() {
@@ -312,16 +355,16 @@ impl Plan {
                 }
             }
         }
-        self.levels()?;
-        self.groups_in_order().map(drop)
+        self.group_levels().map(drop)
     }
 
     /// The pipe groups (tasks joined by pipes start together, as one) in
-    /// an order each needs only earlier ones': the graph the scheduler
-    /// runs, checked as it runs it. A task needing one of its own group
-    /// (it would start with it, its need unmet), or groups needing each
-    /// other round a circle, is an error.
-    fn groups_in_order(&self) -> Result<Vec<Vec<String>>, String> {
+    /// levels: each level's groups need only earlier levels'. The graph
+    /// the scheduler runs, checked as it runs it, and the one the dry run
+    /// shows. A task needing one of its own group (it would start with
+    /// it, its need unmet), or groups needing each other round a circle,
+    /// is an error.
+    fn group_levels(&self) -> Result<Vec<Vec<Vec<String>>>, String> {
         let group_of: BTreeMap<&str, Vec<String>> = self
             .tasks
             .keys()
@@ -342,30 +385,31 @@ impl Plan {
             }
         }
         let mut done: BTreeSet<&Vec<String>> = BTreeSet::new();
-        let mut order = Vec::new();
+        let mut levels = Vec::new();
         while done.len() < needs.len() {
-            let next: Vec<&Vec<String>> = needs
+            let level: Vec<&Vec<String>> = needs
                 .iter()
                 .filter(|(group, wants)| !done.contains(*group) && wants.is_subset(&done))
                 .map(|(group, _)| *group)
                 .collect();
-            if next.is_empty() {
-                let stuck: Vec<String> = needs
+            if level.is_empty() {
+                let stuck: Vec<&Vec<String>> = needs
                     .keys()
+                    .copied()
                     .filter(|group| !done.contains(*group))
-                    .map(|group| group.join("+"))
                     .collect();
-                return Err(format!(
-                    "a cycle among tasks and the pipes joining them: {}",
-                    stuck.join(", ")
-                ));
+                let joined = if stuck.iter().any(|group| group.len() > 1) {
+                    " (tasks joined by + are joined by pipes, and start together)"
+                } else {
+                    ""
+                };
+                let stuck: Vec<String> = stuck.iter().map(|group| group.join("+")).collect();
+                return Err(format!("a cycle among: {}{joined}", stuck.join(", ")));
             }
-            for group in next {
-                done.insert(group);
-                order.push(group.clone());
-            }
+            done.extend(level.iter().copied());
+            levels.push(level.into_iter().cloned().collect());
         }
-        Ok(order)
+        Ok(levels)
     }
 
     /// Whether task `name`'s stdout and stderr are streams apart: it says
@@ -400,38 +444,16 @@ impl Plan {
         }
     }
 
-    /// The tasks in levels: each level's tasks need only earlier levels'.
-    /// A cycle is an error naming the tasks in it.
+    /// The tasks in levels, as the scheduler starts them: each level's
+    /// tasks need only earlier levels', and tasks joined by pipes are in
+    /// one level, the level the latest of their needs puts the group in
+    /// (see [`Plan::group`]). A cycle is an error naming the tasks in it.
     pub fn levels(&self) -> Result<Vec<Vec<String>>, String> {
-        let mut done: BTreeSet<&str> = BTreeSet::new();
-        let mut levels = Vec::new();
-        while done.len() < self.tasks.len() {
-            let level: Vec<String> = self
-                .tasks
-                .iter()
-                .filter(|(name, task)| {
-                    !done.contains(name.as_str())
-                        && task.needs.iter().all(|need| done.contains(need.as_str()))
-                })
-                .map(|(name, _)| name.clone())
-                .collect();
-            if level.is_empty() {
-                let stuck: Vec<&str> = self
-                    .tasks
-                    .keys()
-                    .map(String::as_str)
-                    .filter(|name| !done.contains(name))
-                    .collect();
-                return Err(format!("a cycle among: {}", stuck.join(", ")));
-            }
-            for name in &level {
-                if let Some((name, _)) = self.tasks.get_key_value(name) {
-                    done.insert(name);
-                }
-            }
-            levels.push(level);
-        }
-        Ok(levels)
+        Ok(self
+            .group_levels()?
+            .into_iter()
+            .map(|level| level.concat())
+            .collect())
     }
 
     /// The tasks that need `name`, directly or through others.
@@ -496,6 +518,15 @@ impl State {
             self,
             Self::Waiting | Self::Retrying { .. } | Self::Approving { .. }
         )
+    }
+
+    /// Whether the task's runs are over: it succeeded, failed for good,
+    /// or was skipped; no run of it is left to come. The one rule for
+    /// it: a pipe's target ends when its sources' runs are over, and a
+    /// task tried again is given what they carried by the same word.
+    #[must_use]
+    pub const fn run_over(&self) -> bool {
+        matches!(self, Self::Done | Self::Failed(_) | Self::Skipped)
     }
 }
 
@@ -751,7 +782,8 @@ impl Scheduler {
                 .insert(name.clone(), State::Retrying { attempt });
             return Some((name, Ended::Retry(attempt + 1)));
         }
-        let skipped = self.fail(&name, code);
+        // Interrupted at its timeout, its code is Ctrl+c's, not its own.
+        let skipped = self.fail(&name, if timed_out { None } else { code });
         Some((name, Ended::Failed(skipped)))
     }
 
@@ -905,6 +937,70 @@ mod tests {
             !run.ready().concat().contains(&"build".to_owned()),
             "what needs it does not run"
         );
+    }
+
+    #[test]
+    fn a_layout_or_workspace_the_session_refuses_is_refused_when_read() {
+        let refused = |settings: &str| {
+            Plan::load(&format!(
+                "[settings]\n{settings}\n[task.a]\nrun = \"true\"\n"
+            ))
+            .err()
+            .unwrap_or_default()
+        };
+        assert!(refused("layout = \"tabs\"").contains("no layout"));
+        assert!(refused("layout = \"cards; exec rm x\"").contains("no layout"));
+        assert!(refused("workspace = 11").contains("no workspace"));
+        assert!(refused("workspace = 0").contains("no workspace"));
+        // What reads is sent as the session writes it.
+        let Ok(plan) = Plan::load(
+            "[settings]\nlayout = \"tabbed  top\"\nworkspace = 10\n[task.a]\nrun = \"true\"\n",
+        ) else {
+            panic!("the plan reads");
+        };
+        assert_eq!(plan.settings.layout_line().as_deref(), Ok("layout tabbed"));
+        assert_eq!(
+            plan.settings.workspace_line(),
+            Ok(Some("workspace 10".to_owned()))
+        );
+    }
+
+    #[test]
+    fn a_timed_out_task_fails_with_no_exit_code() {
+        // `ping` ends 0 on the Ctrl+c its timeout sends: that 0 is not
+        // the task's own word.
+        let Ok(plan) = Plan::load("[task.a]\nrun = \"ping x\"\ntimeout = \"1s\"\n") else {
+            panic!("the plan reads");
+        };
+        let mut run = Scheduler::new(plan);
+        run.started("a", 1);
+        run.ended(1, Some(0), true);
+        assert_eq!(run.states()["a"], State::Failed(None));
+    }
+
+    #[test]
+    fn the_levels_are_what_the_scheduler_starts_together() {
+        // b, piped into c which needs a, starts with c: after a.
+        let Ok(plan) = Plan::load(
+            "[task.a]\nrun = \"x\"\n[task.b]\nrun = \"y\"\n\
+             [task.c]\nrun = \"z\"\nneeds = [\"a\"]\n\
+             [[pipe]]\nfrom = \"b.stdout\"\nto = \"c.input\"\n",
+        ) else {
+            panic!("the plan reads");
+        };
+        let levels = plan.levels();
+        assert_eq!(
+            levels,
+            Ok(vec![
+                vec!["a".to_owned()],
+                vec!["b".to_owned(), "c".to_owned()]
+            ])
+        );
+        let mut run = Scheduler::new(plan);
+        assert_eq!(run.ready().concat(), ["a"]);
+        run.started("a", 1);
+        run.ended(1, Some(0), false);
+        assert_eq!(run.ready().concat(), ["b", "c"]);
     }
 
     #[test]
@@ -1152,6 +1248,14 @@ mod tests {
         assert!(refused("from = \"a.output\"\nto = \"b.input\"").contains("pipe a.stdout"));
         assert!(refused("from = \"-\"\nto = \"b.input\"").contains("reads a task's stream"));
         assert!(refused("from = \"aoutput\"\nto = \"-\"").contains("TASK.STREAM"));
+        // An end with nothing on one side of its `.` or `:` is none.
+        for end in ["a.", ".output", "file:"] {
+            assert!(
+                refused(&format!("from = \"a.output\"\nto = \"{end}\"")).contains("TASK.STREAM"),
+                "to = {end:?}"
+            );
+        }
+        assert!(refused("from = \"a.\"\nto = \"-\"").contains("TASK.STREAM"));
         // A task's name is read back as written: no `.` (a pipe's end
         // would be cut at it), no space.
         for bad in ["build.docs", "a b", ""] {
@@ -1173,7 +1277,7 @@ mod tests {
             )
             .err()
             .unwrap_or_default()
-            .contains("a cycle among tasks and the pipes")
+            .contains("a cycle among: a, b+c (tasks joined by +")
         );
         // A need on a task a pipe joins it to: they start together.
         assert!(

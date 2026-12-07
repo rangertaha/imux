@@ -2262,6 +2262,19 @@ impl Component for Terminal {
         !self.scrolling || self.copy.typing.is_some()
     }
 
+    fn foreground(&self) -> Option<String> {
+        #[cfg(unix)]
+        {
+            let leader = self
+                .master
+                .process_group_leader()
+                .and_then(|leader| u32::try_from(leader).ok())?;
+            program_of(leader)
+        }
+        #[cfg(not(unix))]
+        None
+    }
+
     fn takes_paste(&self) -> bool {
         true
     }

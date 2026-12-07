@@ -312,14 +312,20 @@ impl Chord {
         !(symbol_with_shift || digit_symbol_under_mod)
     }
 
-    /// This chord without `$mod`: `$mod+j` is `j`, the key COMMAND binds
-    /// that `$mod` reaches from any mode.
+    /// This chord as typed with `$mod` let go: what under [`Self::under_mod`]
+    /// it came from, a digit with Shift the character over it again
+    /// (`$mod+Shift+1` was `!`). For a `$mod` key handed to a program.
     #[must_use]
-    pub const fn bare(self) -> Self {
-        Self {
-            modifier: false,
-            ..self
+    pub fn as_typed(mut self) -> Self {
+        self.modifier = false;
+        if self.shift
+            && let Key::Char(c) = self.key
+            && let Some((over, _)) = SHIFTED_DIGITS.iter().find(|(_, digit)| *digit == c)
+        {
+            self.key = Key::Char(*over);
+            self.shift = false;
         }
+        self
     }
 
     /// This chord as one `$mod` was held or prefixed for: a character

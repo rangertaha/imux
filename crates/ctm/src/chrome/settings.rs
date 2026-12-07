@@ -136,7 +136,7 @@ impl Settings {
                     "layout",
                     format!(
                         "{} · Enter cycles",
-                        tree.container(node)
+                        tree.container(tree.laid_out_by(node))
                             .map_or("", |con| con.layout.long_name())
                     ),
                 ),
@@ -223,9 +223,9 @@ impl<A: App> Overlay<A> for Settings {
             // q closes as in the explorer and copy mode: nothing typed here.
             (Key::Esc | Key::Char('q'), _, _) => return Flow::Close,
             (Key::Enter | Key::Space, Some(Setting::Layout), Target::Container(node)) => {
-                let now = manager
-                    .tree()
-                    .container(node)
+                let tree = manager.tree();
+                let now = tree
+                    .container(tree.laid_out_by(node))
                     .map_or(Layout::SplitH, |con| con.layout);
                 let at = Layout::ALL
                     .iter()

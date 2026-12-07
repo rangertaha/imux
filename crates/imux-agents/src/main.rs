@@ -189,7 +189,7 @@ impl Agents {
 
     /// `agent.spawn`: an agent in a pane (and a worktree) of its own.
     #[expect(clippy::too_many_lines, reason = "one spawn, step by step")]
-    fn spawn(&mut self, params: &Value) -> Result<Value, String> {
+    fn spawn(&mut self, params: &Value) -> Result<Spawned, String> {
         let running = self
             .known
             .values()
@@ -298,11 +298,11 @@ impl Agents {
             .session
             .publish("agent.spawned", json!({ "agent": name, "pane": pane }));
         self.bar();
-        Ok(json!({
-            "agent": name,
-            "pane": pane,
-            "worktree": worktree.map(|(path, _, _)| path.display().to_string()),
-        }))
+        Ok(Spawned {
+            agent: name,
+            pane,
+            worktree: worktree.map(|(path, _, _)| path.display().to_string()),
+        })
     }
 
     /// The next name of CLI `cli`'s own choosing (`claude-3`) that no
@@ -466,7 +466,7 @@ impl Agents {
     /// Answers call `method` with `params` from a caller of `role`.
     fn call(&mut self, method: &str, params: &Value) -> Result<Value, String> {
         match method {
-            "agent.spawn" => self.spawn(params),
+            "agent.spawn" => self.spawn(params).map(|spawned| spawned.to_value()),
             "agent.list" => Ok(Value::Array(
                 self.known
                     .iter()
@@ -548,10 +548,7 @@ impl Agents {
                 }
                 // In the folder of the pane it was typed in.
                 let spawned = self.spawn(&json!({ "prompt": prompt, "cwd": params["cwd"] }))?;
-                Ok(Value::from(format!(
-                    "agent {} in pane {}",
-                    spawned["agent"], spawned["pane"]
-                )))
+                Ok(Value::from(spawned.to_string()))
             }
             _ => Err(format!("no method {method}")),
         }
@@ -782,6 +779,33 @@ fn main() -> ExitCode {
     }
 }
 
+/// An agent spawned, as `agent.spawn` answers and `:agent` says it:
+/// read as itself, never back out of the JSON it is sent as (a name
+/// shown in that JSON's quotes).
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Spawned {
+    /// Its name.
+    agent: String,
+    /// Its pane.
+    pane: u32,
+    /// Its worktree's folder, if it has one.
+    worktree: Option<String>,
+}
+
+impl Spawned {
+    /// As `agent.spawn` answers.
+    fn to_value(&self) -> Value {
+        json!({ "agent": self.agent, "pane": self.pane, "worktree": self.worktree })
+    }
+}
+
+impl std::fmt::Display for Spawned {
+    /// As `:agent` says it: `agent claude-1 in pane 3`.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "agent {} in pane {}", self.agent, self.pane)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -796,5 +820,19 @@ mod tests {
         ] {
             assert!(check_name(bad).is_err(), "{bad:?}");
         }
+    }
+
+    #[test]
+    fn command_agent_says_the_name_bare() {
+        let spawned = Spawned {
+            agent: "claude-1".to_owned(),
+            pane: 3,
+            worktree: None,
+        };
+        assert_eq!(spawned.to_string(), "agent claude-1 in pane 3");
+        assert_eq!(
+            spawned.to_value(),
+            json!({ "agent": "claude-1", "pane": 3, "worktree": null })
+        );
     }
 }

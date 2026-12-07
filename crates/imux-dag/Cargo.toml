@@ -17,6 +17,9 @@ serde.workspace = true
 serde_json.workspace = true
 clap.workspace = true
 imux-kernel.workspace = true
+# The session's own reader of a command: a plan's layout and workspace
+# checked as the session will read them.
+ctm-core.workspace = true
 # The fleet inventory: tasks and agents on other servers.
 imux-fleet.workspace = true
 # The DAG file.

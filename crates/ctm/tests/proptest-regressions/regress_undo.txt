@@ -7,3 +7,5 @@
 cc 1ce3d0f2eb446cfc7ca489250927cf99b05bbf46b234c4570a65c675e28d5f1e # shrinks to lines = ["open", "vs", "fullscreen toggle", "vs", "put"], close = false
 cc 16d35db91f9016c042fcbe75e80cb2dd7b116377ce099d51ae8ab651d49b945e # shrinks to lines = ["workspace new", "open", "layout cards", "move left"], close = false
 cc 95f8db92ba616e9041fa27b336d4f146ec95885c2b919b8bc7d2abc46211ee8d # shrinks to lines = ["open", "open", "open", "open", "move down"], close = false
+cc 2eb3b783d59b35c75cc59f1d6302cbd6e43af083aa689a4d108c6795dce2f4d5 # shrinks to lines = ["open", "open", "workspace 3", "open", "open", "open", "open", "open", "move up", "move left"], close = false
+cc 200e8a51800020d16bdd7c86ddc6363e49f9d3d4aab9e522a8fe9037859bc797 # shrinks to lines = ["open", "open", "layout tabbed"], close = false

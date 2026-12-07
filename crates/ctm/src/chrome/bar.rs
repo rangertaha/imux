@@ -1,6 +1,8 @@
-//! The bar: the workspace menu's name (`MENU`) at its left end, then the
-//! workspaces and the mode, and the host's status and the time at its
-//! right end. Each pane's own status line is `statusline.rs`.
+//! The bar, lean: the workspace menu's name (`MENU`) at its left end,
+//! then the workspaces, the time near its right end (the notices not
+//! seen before it while there are any), and the mode right of the time,
+//! in its colour. The focused pane and what is said of it are each
+//! pane's own status line's (`statusline.rs`).
 
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
@@ -12,9 +14,7 @@ use crate::manager::{Manager, Target};
 use crate::text::{cells, width};
 use crate::theme::Theme;
 
-/// Draws the bar in `area`; gives where each workspace's chip is, for a
-/// click to land on.
-/// The notices not seen, before the status (which `right` cells are
+/// The notices not seen, before the time (which `right` cells are
 /// left for): `⚑3`, in the most urgent one's colour; a click lists them.
 /// Its width.
 fn notices_chip<A: App>(
@@ -56,6 +56,8 @@ fn notices_chip<A: App>(
     wide
 }
 
+/// Draws the bar in `area`; gives where each workspace's chip is, for a
+/// click to land on.
 pub(crate) fn draw<A: App>(
     manager: &Manager<A>,
     area: Rect,
@@ -82,25 +84,36 @@ pub(crate) fn draw<A: App>(
         Rect::new(area.x, area.y, mark_wide, 1).intersection(area),
         Target::Menu,
     )];
-    // The host's status (its extensions' segments) and the time, at the
-    // right end; the chips stop short of them.
-    let right: Vec<&str> = [manager.status(), manager.clock()]
-        .into_iter()
-        .filter(|text| !text.is_empty())
-        .collect();
-    let clock = if right.is_empty() {
+    // The mode, at the right end, in its colour.
+    let word = manager.chip();
+    let mode = format!(" {word} ");
+    let mode_wide = cells(width(&mode)).min(area.width.saturating_sub(mark_wide));
+    if mode_wide > 0 {
+        crate::text::put(
+            buf,
+            area.x + area.width - mode_wide,
+            area.y,
+            &mode,
+            usize::from(mode_wide),
+            mode_style(manager, &word, theme),
+        );
+    }
+    // The time, left of it; the chips stop short of it.
+    let time = manager.clock();
+    let clock = if time.is_empty() {
         String::new()
     } else {
-        format!(" {} ", right.join(" · "))
+        format!(" {time} ")
     };
-    let clock_wide = cells(width(&clock)).min(area.width.saturating_sub(mark_wide));
+    let clock_wide = cells(width(&clock)).min(area.width.saturating_sub(mark_wide + mode_wide));
     // The notices just left of the time: each drawn in its own cells,
     // where its target is.
     let notices_wide = notices_chip(
         manager,
         area,
-        clock_wide,
-        area.width.saturating_sub(mark_wide + clock_wide),
+        clock_wide + mode_wide,
+        area.width
+            .saturating_sub(mark_wide + clock_wide + mode_wide),
         theme,
         buf,
         &mut chips,
@@ -108,7 +121,7 @@ pub(crate) fn draw<A: App>(
     if clock_wide > 0 {
         crate::text::put(
             buf,
-            area.x + area.width - clock_wide,
+            area.x + area.width - mode_wide - clock_wide,
             area.y,
             &clock,
             usize::from(clock_wide),
@@ -119,7 +132,7 @@ pub(crate) fn draw<A: App>(
         area.x + mark_wide,
         area.y,
         area.width
-            .saturating_sub(mark_wide + clock_wide + notices_wide),
+            .saturating_sub(mark_wide + clock_wide + mode_wide + notices_wide),
         1,
     );
     let tree = manager.tree();
@@ -151,41 +164,8 @@ pub(crate) fn draw<A: App>(
         x = x.saturating_add(wide);
         spans.push(Span::styled(name, style));
     }
-    // The mode the focused pane is in, after the workspaces.
-    spans.push(Span::raw(" "));
-    spans.push(mode_chip(manager, theme));
-    // Where the focus is: its node's id, the digits COMMAND goes to it
-    // by (`1234`), and the focused pane's session number, the one the
-    // command line and `imux -p` take: the titles show only a node's
-    // place in its container.
-    if let Some(at) = whereabouts(manager) {
-        spans.push(Span::styled(format!("  {at}"), theme.on_bar()));
-    }
     crate::text::put_line(buf, room.x, room.y, &Line::from(spans), room.width);
     chips
-}
-
-/// The focus's node id and pane number, for the bar: `1234 · pane 7`
-/// (a focused container's id alone; a floating pane's number alone).
-fn whereabouts<A: App>(manager: &Manager<A>) -> Option<String> {
-    let tree = manager.tree();
-    let pane = tree.focused()?;
-    let path = tree.scope_node().and_then(|node| tree.path_of(node));
-    let container = tree.scoped_container().is_some();
-    Some(match (path, container) {
-        (Some(path), true) => path.to_string(),
-        (Some(path), false) => format!("{path} · pane {}", pane.get()),
-        (None, _) => format!("pane {}", pane.get()),
-    })
-}
-
-/// The mode's chip ([`Manager::chip`]), in its colour: COMMAND as the
-/// focus is, INPUT, the prefix and an overlay as the indicator, any other
-/// in its own (`--colour`) or the modes' colour.
-fn mode_chip<A: App>(manager: &Manager<A>, theme: &Theme) -> Span<'static> {
-    let word = manager.chip();
-    let style = mode_style(manager, &word, theme);
-    Span::styled(format!(" {word} "), style)
 }
 
 /// The chip's style for the mode's `word`, on the bar and on a pane's

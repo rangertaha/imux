@@ -184,6 +184,13 @@ pub struct Recall {
 }
 
 impl Recall {
+    /// Whether the line is one stepped to: Up and Down go on through the
+    /// history.
+    #[must_use]
+    pub const fn recalling(&self) -> bool {
+        self.from.is_some()
+    }
+
     /// One step back (`back`) or forth through `history` (the oldest
     /// first), the line made the one stepped to.
     pub fn step(&mut self, line: &mut LineEdit, back: bool, history: &[String]) {

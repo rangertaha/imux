@@ -489,12 +489,12 @@ fn quoted(text: &str, home: bool) -> String {
     format!("{lead}'{}'", rest.replace('\'', r"'\''"))
 }
 
-/// Clears `area` and draws a box with rounded corners there, `title`
+/// Clears `area` and draws a box with square corners there, `title`
 /// centred on its top line; gives the inside.
 fn framed(title: &str, area: Rect, theme: &Theme, buf: &mut Buffer) -> Rect {
     crate::text::clear(buf, area);
     let block = Block::bordered()
-        .border_type(BorderType::Rounded)
+        .border_type(BorderType::Plain)
         .border_style(Theme::coloured(theme.focused))
         .title(Span::styled(
             format!(" {title} "),

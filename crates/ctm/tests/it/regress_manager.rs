@@ -30,7 +30,7 @@ fn undo_keeps_what_the_surviving_panes_learned_and_saved_since_the_kill() {
     press(&mut m, "i 1 2 1 2 $mod+Escape");
     let learned = m.state().panes[&first].model.steps();
     assert_eq!(learned, 3);
-    press(&mut m, "$mod+u");
+    press(&mut m, "u");
     assert!(m.tree().panes().contains(&second));
     assert_eq!(
         m.state().panes[&first].model.steps(),
@@ -47,7 +47,7 @@ fn undo_does_not_close_a_pane_opened_after_the_kill() {
     press(&mut m, "$mod+Shift+q");
     press(&mut m, "$mod+Return i a b c $mod+Escape");
     let opened = focused(&m);
-    press(&mut m, "$mod+u");
+    press(&mut m, "u");
     assert!(
         m.tree().panes().contains(&opened),
         "the pane opened after the kill is still there"
@@ -340,11 +340,15 @@ fn undo_brings_a_closed_container_back_whole() {
     let mut m = manager();
     press(&mut m, "$mod+Return $mod+Return $mod+v $mod+Return $mod+a");
     ok(m.command("label logs"), "label");
+    // i3's `layout` lays out the focused node's container: from a pane
+    // in it.
+    ok(m.command("focus child"), "into it");
     ok(m.command("layout tabbed"), "tabbed");
+    ok(m.command("focus parent"), "the container again");
     assert_eq!(labels(&m), ["logs"]);
     press(&mut m, "$mod+Shift+q");
     assert_eq!(labels(&m), Vec::<String>::new());
-    press(&mut m, "$mod+u");
+    press(&mut m, "u");
     assert_eq!(labels(&m), ["logs"], "its label comes back");
     let back = m.tree().containers().into_iter().find_map(|id| {
         m.tree()

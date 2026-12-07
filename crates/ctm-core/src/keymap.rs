@@ -320,7 +320,7 @@ pub enum Border {
     Double,
     /// A thick line: VISUAL.
     Thick,
-    /// Rounded corners: CONFIG.
+    /// CONFIG's line: square, as every corner is.
     Rounded,
 }
 

@@ -5,7 +5,7 @@
 //! the scope is on, and a locked container is no level of its own.
 
 use crate::shape::now;
-use crate::support::{manager, ok, press, screen};
+use crate::support::{manager, manager_with, ok, press, screen};
 
 /// The list's line on the screen.
 fn list_line(m: &mut ctm::Manager) -> String {
@@ -63,7 +63,7 @@ fn a_move_moves_the_item_strictly_and_a_locked_one_keeps_its_place() {
     assert_eq!(list_line(&mut m), "list: b  c [a]");
     assert_eq!(now(m.tree()), before);
     // c locked; a moved left jumps over it, c keeps the middle.
-    press(&mut m, "$mod+j $mod+Shift+x");
+    press(&mut m, "$mod+j Shift+x");
     assert_eq!(m.message(), Some("locked: it stays where it is"));
     press(&mut m, "$mod+semicolon");
     press(&mut m, "$mod+Shift+j");
@@ -84,7 +84,7 @@ fn focus_parent_lifts_the_scope_to_the_pane_and_child_takes_it_back() {
     // The pane moves now, not the item.
     press(&mut m, "$mod+Shift+j");
     assert_eq!(list_line(&mut m), "list:[a] b  c");
-    press(&mut m, "$mod+Shift+a");
+    press(&mut m, "Shift+a");
     assert!(m.on_items());
     // Another pane: the scope on its items again.
     press(&mut m, "$mod+a $mod+semicolon $mod+j");
@@ -97,12 +97,12 @@ fn a_locked_container_is_no_level_of_its_own() {
     // h[1 v[2 3]], the v container locked.
     press(
         &mut m,
-        "$mod+Return $mod+Return $mod+v $mod+Return $mod+a $mod+Shift+x",
+        "$mod+Return $mod+Return $mod+v $mod+Return $mod+a Shift+x",
     );
     let tree = m.tree();
     let root = tree.workspace(tree.current()).map(|ws| ws.root);
     // Down again into 3, then up: past the locked v, to the root.
-    press(&mut m, "$mod+Shift+a $mod+a");
+    press(&mut m, "Shift+a $mod+a");
     assert_eq!(m.tree().scoped_container(), root, "{}", now(m.tree()));
 }
 
@@ -162,7 +162,7 @@ fn a_locked_pane_stays_and_another_moving_past_jumps_its_place() {
     let mut m = three_tables();
     let before = now(m.tree());
     // The middle one locked: it does not move.
-    press(&mut m, "$mod+j $mod+Shift+x");
+    press(&mut m, "$mod+j Shift+x");
     assert_eq!(m.message(), Some("locked: it stays where it is"));
     let middle = m.tree().focused();
     assert!(middle.is_some_and(|pane| m.tree().pane_locked(pane)));
@@ -196,18 +196,18 @@ fn a_locked_pane_stays_and_another_moving_past_jumps_its_place() {
     let saved = ok(serde_json::to_string(m.tree()), "the tree saves");
     assert!(saved.contains("locked_panes"), "{saved}");
     // The moved one is first now: the locked one to its right.
-    press(&mut m, "$mod+semicolon $mod+Shift+x");
+    press(&mut m, "$mod+semicolon Shift+x");
     assert_eq!(m.message(), Some("unlocked"));
 }
 
 #[test]
 fn lock_on_a_container_locks_it_as_a_group() {
     let mut m = three_tables();
-    press(&mut m, "$mod+v $mod+Return $mod+a $mod+Shift+x");
+    press(&mut m, "$mod+v $mod+Return $mod+a Shift+x");
     assert_eq!(m.message(), Some("locked: it moves and closes as one"));
     assert!(m.tree().focused_lock().is_some());
     // Inside it, which the scope passes over, lock frees it.
-    press(&mut m, "$mod+Shift+x");
+    press(&mut m, "Shift+x");
     assert_eq!(m.message(), Some("unlocked"));
     assert!(m.tree().focused_lock().is_none());
 }
@@ -218,7 +218,7 @@ fn a_pane_moving_toward_a_locked_group_does_not_go_into_it() {
     // h[1 v[2 3]], the v group locked.
     press(
         &mut m,
-        "$mod+Return $mod+Return $mod+v $mod+Return $mod+a $mod+Shift+x",
+        "$mod+Return $mod+Return $mod+v $mod+Return $mod+a Shift+x",
     );
     let before = now(m.tree()).replace(['*', '^'], "");
     // Pane 1, moved right: the group is jumped, and nothing is past it.
@@ -254,7 +254,7 @@ fn a_stack_s_parts_are_items_moved_locked_and_saved() {
     press(&mut m, "$mod+Shift+Right");
     assert_eq!(parts_line(&mut m), "one three two");
     // Part 3 locked; part 1 moved right jumps it.
-    press(&mut m, "$mod+j $mod+Shift+x");
+    press(&mut m, "$mod+j Shift+x");
     assert_eq!(m.scoped_item().as_deref(), Some("part 3 · locked"));
     press(&mut m, "$mod+j $mod+Shift+Right");
     assert_eq!(parts_line(&mut m), "two three one");
@@ -274,9 +274,10 @@ fn a_stack_s_parts_are_items_moved_locked_and_saved() {
 
 #[test]
 fn vertical_tabs_are_a_column_at_the_left_j_and_k_along_it() {
-    let mut m = manager();
-    press(&mut m, "$mod+Return $mod+Return $mod+Return $mod+Shift+w");
-    assert_eq!(now(m.tree()), "T[1 2 3*]");
+    // Each node by its place, as node_numbers on shows it.
+    let mut m = manager_with("node_numbers on\n");
+    press(&mut m, "$mod+Return $mod+Return $mod+Return Shift+w");
+    assert_eq!(now(m.tree()), "h[T[1 2 3*]]");
     let shown = screen(&mut m, 60, 8);
     // The column: a pane a row, by its number, down the left; the shown
     // pane beside it.
@@ -289,13 +290,13 @@ fn vertical_tabs_are_a_column_at_the_left_j_and_k_along_it() {
     assert!(rows[1].contains(" Table 3"), "{shown}");
     // j and k go tab to tab; h and l leave for what is beside.
     press(&mut m, "$mod+l");
-    assert_eq!(now(m.tree()), "T[1 2* 3]");
+    assert_eq!(now(m.tree()), "h[T[1 2* 3]]");
     assert_eq!(m.message(), None);
     press(&mut m, "$mod+j");
-    assert_eq!(now(m.tree()), "T[1 2* 3]", "nothing to the left");
+    assert_eq!(now(m.tree()), "h[T[1 2* 3]]", "nothing to the left");
     // Moved along the column: its place among the tabs.
     press(&mut m, "$mod+Shift+l");
-    assert_eq!(now(m.tree()), "T[2* 1 3]");
+    assert_eq!(now(m.tree()), "h[T[2* 1 3]]");
     // The bar names no layout.
     assert!(
         screen(&mut m, 100, 8)
@@ -338,7 +339,7 @@ fn a_scope_on_a_container_holding_a_locked_group_kills_it_all() {
     // h[1 v[2 3]], the v group locked, the scope lifted past it to h.
     press(
         &mut m,
-        "$mod+Return $mod+Return $mod+v $mod+Return $mod+a $mod+Shift+x",
+        "$mod+Return $mod+Return $mod+v $mod+Return $mod+a Shift+x",
     );
     assert_eq!(now(m.tree()), "h[1 ^v[2 3*]]");
     press(&mut m, "$mod+a");

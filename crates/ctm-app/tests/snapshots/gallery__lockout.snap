@@ -2,11 +2,11 @@
 source: crates/ctm-app/tests/gallery.rs
 expression: drawn(name)
 ---
-MENU  1   COMMAND   11 · pane 1
- 1 ────────────────────────────────────────────────────────────────────┐
+MENU  1                                                         COMMAND
+ lockout 1 ────────────────────────────────────────────────────────────┐
                                                                        │
                                                                        │
-             ╭ Locked out ──────────────────────────────╮              │
+             ┌ Locked out ──────────────────────────────┐              │
              │                                          │              │
              │          Too many wrong tries.           │              │
              │                                          │              │
@@ -14,7 +14,7 @@ MENU  1   COMMAND   11 · pane 1
              │   ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━   │              │
              │                                          │              │
              │     lockout 1 · the next lasts 1:00      │              │
-             ╰──────────────────────────────────────────╯              │
+             └──────────────────────────────────────────┘              │
                                                                        │
                                                                        │
-New pane: lockout                                                      │
+New pane: lockout

@@ -222,10 +222,11 @@ impl Shell {
             .read()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clone();
-        named
-            .or_else(|| std::env::var("VISUAL").ok())
-            .or_else(|| std::env::var("EDITOR").ok())
-            .filter(|editor| !editor.trim().is_empty())
+        // Each one empty is no editor named: the next is asked.
+        let given = |editor: Option<String>| editor.filter(|editor| !editor.trim().is_empty());
+        given(named)
+            .or_else(|| given(std::env::var("VISUAL").ok()))
+            .or_else(|| given(std::env::var("EDITOR").ok()))
             .unwrap_or_else(|| {
                 if cfg!(windows) {
                     return "notepad".to_owned();

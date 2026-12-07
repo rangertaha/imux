@@ -185,7 +185,8 @@ impl Theme {
         unfocused: Color::Rgb(0x2f, 0x8a, 0x99),
         indicator: Color::Rgb(0xff, 0x9a, 0x1f),
         scope: Color::Rgb(0x7d, 0xf9, 0xff),
-        bar: Color::Rgb(0x0a, 0x14, 0x18),
+        // The terminal's own: the bar is transparent (`client.bar`).
+        bar: Color::Reset,
         ground: Color::Rgb(0x05, 0x07, 0x0a),
         tabs: Color::Rgb(0x0b, 0x2a, 0x33),
         heading: Color::Rgb(0x10, 0x1c, 0x24),
@@ -221,7 +222,8 @@ impl Theme {
         unfocused: Color::Rgb(0x5c, 0x73, 0x89),
         indicator: Color::Rgb(0x62, 0xb4, 0xc6),
         scope: Color::Rgb(0x8f, 0xc9, 0xa3),
-        bar: Color::Rgb(0x0d, 0x13, 0x18),
+        // The terminal's own: the bar is transparent (`client.bar`).
+        bar: Color::Reset,
         ground: Color::Rgb(0x0b, 0x0f, 0x14),
         tabs: Color::Rgb(0x1a, 0x27, 0x33),
         heading: Color::Rgb(0x15, 0x1d, 0x26),
@@ -257,7 +259,8 @@ impl Theme {
         unfocused: Color::Rgb(0x6e, 0x6e, 0x6e),
         indicator: Color::Rgb(0xcf, 0xcf, 0xcf),
         scope: Color::Rgb(0xbd, 0xbd, 0xbd),
-        bar: Color::Rgb(0x1a, 0x1a, 0x1a),
+        // The terminal's own: the bar is transparent (`client.bar`).
+        bar: Color::Reset,
         ground: Color::Rgb(0x0b, 0x0b, 0x0b),
         tabs: Color::Rgb(0x26, 0x26, 0x26),
         heading: Color::Rgb(0x1c, 0x1c, 0x1c),
@@ -293,7 +296,8 @@ impl Theme {
         unfocused: Color::Rgb(0x5c, 0x77, 0x82),
         indicator: Color::Rgb(0xb8, 0x57, 0x00),
         scope: Color::Rgb(0x2b, 0x7a, 0x78),
-        bar: Color::Rgb(0xe3, 0xea, 0xee),
+        // The terminal's own: the bar is transparent (`client.bar`).
+        bar: Color::Reset,
         ground: Color::Rgb(0xfa, 0xfa, 0xfa),
         tabs: Color::Rgb(0xd5, 0xe2, 0xe8),
         heading: Color::Rgb(0xe8, 0xee, 0xf1),
@@ -357,6 +361,16 @@ impl Theme {
             .and_then(Self::named)
             .unwrap_or_default()
             .with_colours(&config.colours)
+            .with_clear(&config.clear)
+    }
+
+    /// This theme with `roles` drawn on the terminal's own colour.
+    #[must_use]
+    pub fn with_clear<'a>(mut self, roles: impl IntoIterator<Item = &'a Role>) -> Self {
+        for role in roles {
+            *self.slot(*role) = Color::Reset;
+        }
+        self
     }
 
     /// This theme with `colours` over it, by role.
@@ -424,10 +438,14 @@ impl Theme {
             _ => &[("the ground", self.ground), ("the bar", self.bar)],
         };
         let least = if line { 3.0 } else { 4.5 };
-        grounds.iter().find_map(|(name, ground)| {
-            let ratio = contrast(colour, *ground);
-            (ratio < least).then(|| format!("{ratio:.1}:1 on {name}, under {least}:1"))
-        })
+        // On the terminal's own colour: nothing to measure.
+        grounds
+            .iter()
+            .filter(|(_, ground)| *ground != Color::Reset)
+            .find_map(|(name, ground)| {
+                let ratio = contrast(colour, *ground);
+                (ratio < least).then(|| format!("{ratio:.1}:1 on {name}, under {least}:1"))
+            })
     }
 
     /// This theme with no colour (`NO_COLOR`): every colour the
@@ -590,7 +608,10 @@ mod tests {
         text.extend(theme.rule.iter().map(|colour| ("rule", *colour)));
         text.extend(theme.series.iter().map(|colour| ("series", *colour)));
         for (label, colour) in text {
-            for ground in [theme.bar, theme.ground, theme.heading, theme.column] {
+            for ground in [theme.bar, theme.ground, theme.heading, theme.column]
+                .into_iter()
+                .filter(|ground| *ground != Color::Reset)
+            {
                 let ratio = contrast(colour, ground);
                 assert!(
                     ratio >= 4.5,

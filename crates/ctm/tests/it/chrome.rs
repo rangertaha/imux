@@ -205,7 +205,7 @@ fn the_leader_lists_the_likeliest_next_key_first() {
 #[test]
 fn settings_change_the_focused_container_s_layout_label_and_size() {
     let mut m = manager();
-    press(&mut m, "$mod+Return $mod+v $mod+Return $mod+a $mod+comma");
+    press(&mut m, "$mod+Return $mod+v $mod+Return $mod+a comma");
     let shown = screen(&mut m, 120, 24);
     assert!(
         shown.contains("Settings · [Node]  Colours · container split vertical (2)"),
@@ -214,8 +214,8 @@ fn settings_change_the_focused_container_s_layout_label_and_size() {
     press(&mut m, "Return");
     assert_eq!(
         now(m.tree()),
-        "^t[1 2*]",
-        "Enter on layout takes the next one"
+        "^v[t[1 2*]]",
+        "Enter on layout takes the next one: the workspace stays a split, tabs in it"
     );
     press(&mut m, "j Return");
     type_in(&mut m, "desk");
@@ -230,12 +230,12 @@ fn settings_change_the_focused_container_s_layout_label_and_size() {
 #[test]
 fn label_opens_the_settings_on_the_label_with_what_it_is_now() {
     let mut m = manager();
-    press(&mut m, "$mod+Return $mod+n");
+    press(&mut m, "$mod+Return n");
     type_in(&mut m, "the wire");
     press(&mut m, "Return");
     assert!(!m.overlay_open(), "named, closed");
     assert_eq!(m.pane_name(focused(&m)), "the wire");
-    press(&mut m, "$mod+n");
+    press(&mut m, "n");
     let shown = screen(&mut m, 80, 24);
     assert!(shown.contains("label: the wire"), "{shown}");
     press(
@@ -243,14 +243,14 @@ fn label_opens_the_settings_on_the_label_with_what_it_is_now() {
         "BackSpace BackSpace BackSpace BackSpace BackSpace Return",
     );
     assert_eq!(m.pane_name(focused(&m)), "the");
-    press(&mut m, "$mod+n Ctrl+u Return");
+    press(&mut m, "n Ctrl+u Return");
     assert_eq!(
         m.pane_name(focused(&m)),
         "Table 1",
         "an empty label takes the name away"
     );
     let mut empty = manager();
-    press(&mut empty, "$mod+comma");
+    press(&mut empty, "comma");
     assert_eq!(empty.message(), Some("Nothing to configure"));
 }
 
@@ -280,7 +280,7 @@ fn help_lists_the_keys_of_the_config_the_leader_and_the_component() {
     let Some(left) = shown
         .lines()
         .nth(top)
-        .and_then(|line| line.chars().position(|c| c == '╭'))
+        .and_then(|line| line.chars().position(|c| c == '┌'))
     else {
         panic!("{shown}");
     };
@@ -303,9 +303,9 @@ fn help_lists_the_keys_of_the_config_the_leader_and_the_component() {
     assert!(has("Table · NORMAL", "3", "go to that row"));
     press(&mut m, "v");
     assert!(
-        m.help()
-            .iter()
-            .any(|row| row.place == "VISUAL" && row.keys == "y" && row.does == "yank")
+        m.help().iter().any(|row| row.place == "VISUAL"
+            && row.keys == "j"
+            && row.does == "focus sibling next")
     );
 }
 
@@ -343,7 +343,7 @@ fn the_map_lists_every_workspace_s_tree() {
     // Wide enough for the notes beside the preview.
     let shown = screen(&mut m, 160, 30);
     assert!(
-        shown.contains("Map · every workspace") && shown.contains("└ Table 3"),
+        shown.contains("Map · hjkl") && shown.contains("└ Table 3"),
         "{shown}"
     );
     assert!(shown.contains("◂ focused"));
@@ -407,44 +407,92 @@ fn enter_in_the_map_stays_on_the_node_and_remembers_where_it_came_from() {
 }
 
 #[test]
-fn typing_in_the_map_finds_a_node_on_any_workspace_and_focuses_it() {
+fn the_map_moves_by_vim_s_keys_and_has_no_search() {
     let mut m = two_workspaces();
     press(&mut m, "$mod+g");
-    type_in(&mut m, "tab 3");
+    // The rows: workspace 1, Table 1, container, Table 2, Table 3,
+    // workspace 2, floating Table 4 (on).
+    press(&mut m, "k k");
     assert_eq!(
         (m.tree().current(), now(m.tree())),
-        (1, "h[1 v[2 3*]]".to_owned())
+        (1, "h[1 v[2 3*]]".to_owned()),
+        "k goes up a row"
     );
-    let shown = screen(&mut m, 160, 30);
+    press(&mut m, "h");
+    assert_eq!(now(m.tree()), "h[1 ^v[2 3*]]", "h to the parent");
+    press(&mut m, "l");
+    assert_eq!(now(m.tree()), "h[1 v[2* 3]]", "l to the first child");
+    press(&mut m, "g g");
+    assert_eq!(now(m.tree()), "^h[1 v[2* 3]]", "gg to the first row");
+    press(&mut m, "Shift+g");
+    assert_eq!(m.tree().current(), 2, "G to the last");
+    press(&mut m, "j");
+    assert_eq!(m.tree().current(), 2, "j stays on the last");
+    // A letter is a key, never typed into a search.
+    let shown = screen(&mut m, 120, 30);
+    assert!(!shown.contains("> find"), "{shown}");
+    assert!(shown.contains("HJKL mark"), "{shown}");
+}
+
+#[test]
+fn shift_hjkl_marks_nodes_in_the_map_and_y_yanks_them_all() {
+    let mut m = two_workspaces();
+    press(&mut m, "$mod+g g g j");
+    // From Table 1, J marks it and the container passed onto.
+    press(&mut m, "Shift+j");
+    let shown = screen(&mut m, 120, 30);
+    assert!(shown.contains("2 marked"), "{shown}");
+    // Back over the container takes its mark off.
+    press(&mut m, "Shift+k");
+    assert!(screen(&mut m, 120, 30).contains("1 marked"));
+    press(&mut m, "Shift+j Shift+j y");
     assert!(
-        shown.contains("pane · table · workspace 1"),
-        "a match says where it is: {shown}"
+        m.message()
+            .is_some_and(|said| said.starts_with("Yanked 3 panes")),
+        "Table 1 and the container (holding Table 2 and 3), the pane in it once: {:?}",
+        m.message()
     );
-    press(&mut m, "Ctrl+u");
+    // Esc takes marks off first, then closes.
+    press(&mut m, "Shift+j Escape");
+    assert!(m.overlay_open());
+    press(&mut m, "Escape");
+    assert!(!m.overlay_open());
+}
+
+#[test]
+fn the_map_deletes_and_puts_nodes_and_visual_mode_does_not() {
+    let mut m = two_workspaces();
+    press(&mut m, "$mod+g g g j d");
     assert_eq!(
-        now(m.tree()),
-        "^h[1 v[2 3*]]",
-        "with nothing typed the first row is selected"
+        shape(m.tree(), 1),
+        "h[v[2 3*]]",
+        "Table 1 taken out, the focus on the pane focused before it"
     );
-    type_in(&mut m, "zzz");
-    assert!(screen(&mut m, 90, 30).contains("nothing matches"));
-    assert_eq!(
-        now(m.tree()),
-        "^h[1 v[2 3*]]",
-        "with nothing to select the focus stays"
+    // To workspace 2's floating Table 4, and put after it there.
+    press(&mut m, "Shift+g p");
+    assert_eq!(m.tree().current(), 2);
+    let put = crate::support::some(m.tree().focused(), "the pane put");
+    assert_eq!(m.tree().workspace_of(put), Some(2), "put on workspace 2");
+    press(&mut m, "Return");
+    // VISUAL keeps its motions and has no y, d or p.
+    press(&mut m, "v y");
+    assert!(
+        m.message()
+            .is_some_and(|said| said.contains("no key in VISUAL")),
+        "{:?}",
+        m.message()
     );
 }
 
 #[test]
 fn the_selected_node_moves_from_the_map_by_the_same_keys_and_rules() {
     let mut m = two_workspaces();
-    press(&mut m, "$mod+g");
-    type_in(&mut m, "tab 3");
+    press(&mut m, "$mod+g k k");
     press(&mut m, "$mod+Shift+j");
     assert_eq!(
         now(m.tree()),
-        "h[1 3* 2]",
-        "out of its container, and the container of one dissolves"
+        "h[1 3* v[2]]",
+        "out of its container, which stays with one, as in i3"
     );
     assert!(m.overlay_open(), "the map stays open");
     let shown = screen(&mut m, 90, 30);
@@ -536,7 +584,11 @@ fn stats_opens_the_model_in_a_floating_pane_or_goes_to_the_one_open() {
         "and restored with the layout"
     );
     press(&mut again, "$mod+Shift+q");
-    assert_eq!(now(again.tree()), "h[1 2*]");
+    assert_eq!(
+        now(again.tree()),
+        "h[1* 2]",
+        "the focus back on the pane focused before it, as i3's focus stack has it"
+    );
 }
 
 #[test]
@@ -700,13 +752,13 @@ fn help_counts_its_matches_out_of_every_tab_it_searches() {
 #[test]
 fn enter_on_nothing_found_in_the_menu_closes_it_as_every_finder() {
     let mut m = manager();
-    press(&mut m, "$mod+Return $mod+Shift+m /");
+    press(&mut m, "$mod+Return Shift+m /");
     type_in(&mut m, "zzqqxx");
     assert!(m.overlay_open());
     press(&mut m, "Return");
     assert!(!m.overlay_open(), "closed: {}", screen(&mut m, 100, 30));
     // And what was typed kept, as every finder keeps it: Ctrl+Up again.
-    press(&mut m, "$mod+Shift+m / Ctrl+Up");
+    press(&mut m, "Shift+m / Ctrl+Up");
     let shown = screen(&mut m, 100, 30);
     assert!(shown.contains("zzqqxx"), "{shown}");
 }
@@ -717,7 +769,7 @@ fn the_map_previews_a_container_and_names_its_send_keys_as_bound() {
     press(&mut m, "Ctrl+a Return Ctrl+a Return");
     assert!(m.command("map").is_ok());
     // Up to the workspace row, first: what it holds.
-    press(&mut m, "Up Up");
+    press(&mut m, "g g");
     let shown = screen(&mut m, 120, 30);
     assert!(shown.contains("workspace 1"), "{shown}");
     assert!(shown.contains("Table 1 ·"), "its panes listed: {shown}");
@@ -774,7 +826,7 @@ fn enter_with_rows_ticked_picks_them_though_what_is_typed_matches_none() {
 #[test]
 fn colours_kept_stay_when_the_config_is_read_again() {
     let mut m = manager();
-    press(&mut m, "$mod+Return $mod+comma Tab");
+    press(&mut m, "$mod+Return comma Tab");
     let shown = screen(&mut m, 120, 24);
     assert!(shown.contains("Ctrl+s keeps"), "{shown}");
     let before = *m.theme();
@@ -819,7 +871,7 @@ fn a_colour_reset_shows_the_config_s_as_keeping_it_would() {
     let configured = *m.theme();
     let first = crate::support::some(ctm::Role::all().next(), "a role");
     // `r` on the first role: the config's amber shows, not tron's.
-    press(&mut m, "$mod+Return $mod+comma Tab r");
+    press(&mut m, "$mod+Return comma Tab r");
     assert_eq!(m.theme().colour(first), configured.colour(first));
 }
 
@@ -829,7 +881,7 @@ fn a_colour_reset_kept_is_the_config_s_own_line_as_it_showed() {
     let focused = ctm::Role::Focused;
     let configured = m.theme().colour(focused);
     assert_eq!(configured, ratatui::style::Color::Rgb(0xff, 0, 0));
-    press(&mut m, "$mod+Return $mod+comma Tab");
+    press(&mut m, "$mod+Return comma Tab");
     assert_eq!(ctm::Role::all().next(), Some(focused), "on the first role");
     press(&mut m, "r");
     assert_eq!(m.theme().colour(focused), configured, "shown");
@@ -872,10 +924,10 @@ fn nothing_opens_over_the_timer() {
 fn settings_change_a_locked_container_no_more_than_its_commands_do() {
     let mut m = manager();
     press(&mut m, "$mod+Return $mod+Return $mod+v $mod+Return $mod+a");
-    press(&mut m, "$mod+Shift+x");
+    press(&mut m, "Shift+x");
     assert!(m.tree().focused_lock().is_some(), "{:?}", m.message());
     let locked = now(m.tree());
-    press(&mut m, "$mod+comma Return");
+    press(&mut m, "comma Return");
     assert_eq!(
         now(m.tree()),
         locked,
@@ -915,18 +967,15 @@ fn tab_completes_a_pane_s_own_command_to_its_name_whatever_it_runs() {
     assert_eq!(line, "tq", "{shown}");
 }
 
-/// Enter on no row in the map closes it as Esc does, the browsing undone,
-/// as every finder closes on nothing.
+/// q closes the map as Esc does, the browsing undone.
 #[test]
-fn enter_on_nothing_in_the_map_puts_the_focus_back() {
+fn q_in_the_map_puts_the_focus_back() {
     let mut m = crate::support::manager();
     crate::support::press(&mut m, "$mod+Return $mod+Return");
     let before = m.tree().focused();
-    crate::support::press(&mut m, "$mod+g");
-    crate::support::type_in(&mut m, "table 1");
+    crate::support::press(&mut m, "$mod+g k");
     assert_ne!(m.tree().focused(), before, "browsing moved the focus");
-    crate::support::type_in(&mut m, "zzzq");
-    crate::support::press(&mut m, "Return");
+    crate::support::press(&mut m, "q");
     assert!(!m.overlay_open());
     assert_eq!(m.tree().focused(), before, "put back");
 }

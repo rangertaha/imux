@@ -96,7 +96,7 @@ Every service has a role; each allows what the one before does and more.
 |---|---|
 | `viewer` | subscribe; call methods that read (`pane.list`, `pane.read`) |
 | `operator` | also call methods that act (type, open, close, run commands); publish its own topics; provide methods of its own |
-| `admin` | also publish the session's topics (`session.*`, `client.*`, `pane.*`, `kernel.*`, `notice.*`, `input.*`, `chat.*`, `note.*`, `metrics.*`, `usage.*`, `operator.*`, `perf.*`); provide, and so replace, the session's methods; rename and reload the session |
+| `admin` | also publish the session's topics (`session.*`, `client.*`, `pane.*`, `kernel.*`, `notice.*`, `input.*`, `chat.*`, `note.*`, `metrics.*`, `usage.*`, `operator.*`, `perf.*`, `mesh.*`); provide, and so replace, the session's methods; rename and reload the session |
 
 A program that joins through the session's socket is its owner's (the
 socket's folder is the owner's alone) and is an `admin`. The host refuses

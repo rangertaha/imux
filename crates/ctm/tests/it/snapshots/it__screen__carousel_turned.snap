@@ -2,10 +2,10 @@
 source: crates/ctm/tests/it/screen.rs
 expression: terminal.backend()
 ---
-"MENU  1   COMMAND   14 · pane 4                                                 "
-"                 4 ────────────────────────────────────────────┐                "
-"           ╭ 3 ─Table 4                                        │                "
-"      ╭ 2 ─│                                                   │                "
+"MENU  1                                                                 COMMAND "
+"                 Table 4 ──────────────────────────────────────┐                "
+"           ┌ TabTable 4                                        │                "
+"      ┌ Tab│                                                   │                "
 "      │    │                                                   │                "
 "      │    │                                                   │                "
 "      │    │                                                   │                "
@@ -23,6 +23,6 @@ expression: terminal.backend()
 "      │    │                                                   │                "
 "      │    │                                                   │                "
 "      │    │                                                   │                "
-"      ╰────│                                                   │                "
-"           ╰────                                               │                "
-"                 COMMAND                                 Table │                "
+"      └────│                                                   │                "
+"           └────                                               │                "
+"                                                               │                "

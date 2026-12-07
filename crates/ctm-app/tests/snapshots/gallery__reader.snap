@@ -2,8 +2,8 @@
 source: crates/ctm-app/tests/gallery.rs
 expression: drawn(name)
 ---
-MENU  1   COMMAND   11 · pane 1
- 1 ────────────────────────────────────────────────────────────────────┐
+MENU  1                                                         COMMAND
+ reader 1 ─────────────────────────────────────────────────────────────┐
 The gallery                                                            │
                                                                        │
 Every widget of ctm-widgets, a tab each.                               │
@@ -17,4 +17,4 @@ Every widget of ctm-widgets, a tab each.                               │
                                                                        │
                                                                        │
                                                                        │
-New pane: reader                                                       │
+New pane: reader

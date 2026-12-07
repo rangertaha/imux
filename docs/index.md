@@ -22,8 +22,9 @@ $ imux kill -t work             # end one
 
 Inside you start in COMMAND, where i3's keys work without `$mod`:
 `Return` opens a terminal, `j k l ;` move the focus, `1…0` switch
-workspaces, `i` types into the terminal (`$mod+Esc` back);
-`$mod+Shift+d` detaches, `$mod+?` shows help, and `IMUX` at the bar's
+workspaces, `i` types into the terminal (`$mod+Esc` back), and from
+there i3's `$mod` keys alone are imux's; `$mod+Shift+e` detaches, `?`
+shows help, and `M` at the bar's
 left end (or a right-click on a pane) opens the menu, which says each
 command's key as you pick it.
 

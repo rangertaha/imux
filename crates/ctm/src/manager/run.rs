@@ -218,6 +218,27 @@ impl<A: App> Manager<A> {
     fn run_other(&mut self, command: &Command) {
         match command {
             Command::Mode(name) => self.enter_mode(name),
+            Command::ModeOnce(name) => {
+                let from = self.mode.clone();
+                let pane = self.tree.focused();
+                self.enter_mode(name);
+                let name = crate::config::mode_name(name);
+                if self.mode == name && from != name {
+                    self.once = Some(super::Once {
+                        mode: name.to_owned(),
+                        from,
+                        pane,
+                    });
+                }
+            }
+            Command::Pass => {
+                if self.focused_takes_raw() {
+                    self.pass_next = true;
+                    self.message = Some("the next key is the program's, as typed".to_owned());
+                } else {
+                    self.fail("pass: only a terminal takes a key as typed".to_owned());
+                }
+            }
             Command::Open(component) => {
                 self.open(component.as_deref());
             }
@@ -558,6 +579,18 @@ impl<A: App> Manager<A> {
             FocusArg::ModeToggle => self.tree.focus_mode_toggle(),
             FocusArg::ChildAt(n) => self.tree.focus_child_numbered(n),
             FocusArg::Sibling(which) => self.tree.focus_sibling(which),
+            FocusArg::Pane(next) => self.tree.focus_pane_cycle(next),
+            FocusArg::Floating | FocusArg::Tiling => {
+                let floating = self
+                    .tree
+                    .focused()
+                    .is_some_and(|pane| self.tree.float(pane).is_some());
+                if floating == matches!(arg, FocusArg::Floating) {
+                    None
+                } else {
+                    self.tree.focus_mode_toggle()
+                }
+            }
             FocusArg::Next => self.tree.focus_cycle(true),
             FocusArg::Prev => self.tree.focus_cycle(false),
             FocusArg::Predicted => {
@@ -661,7 +694,7 @@ impl<A: App> Manager<A> {
     fn workspace(&mut self, arg: WorkspaceArg) -> Option<Note> {
         match arg {
             WorkspaceArg::Number(n) => self.tree.goto_workspace(n),
-            WorkspaceArg::BackAndForth => self.tree.goto_workspace(self.tree.current()),
+            WorkspaceArg::BackAndForth => self.tree.back_and_forth(),
             WorkspaceArg::Predicted => self.workspace_predicted(),
             WorkspaceArg::Next | WorkspaceArg::Prev => {
                 let numbers: Vec<u16> = self.tree.workspaces().map(|(n, _)| n).collect();
@@ -925,13 +958,9 @@ impl<A: App> Manager<A> {
         let before = self.tree.clone();
         // From inside a locked group: beside it, never into it (the
         // tree's own rule).
+        // Behind a pane shown fullscreen, whoever opened it, the focus
+        // left there (i3's `manage.c`).
         self.tree.insert_pane(id);
-        // The person's own: it takes the focus, out of fullscreen. Any
-        // other (a script's, an agent's) stays behind a pane shown
-        // fullscreen, the focus left where the person is.
-        if self.person() {
-            self.tree.set_focus(id);
-        }
         if self.fits() {
             return true;
         }
@@ -1076,6 +1105,7 @@ impl<A: App> Manager<A> {
             })
             .collect();
         let tree = self.tree.clone();
+        let now = self.tree.focus_state();
         for spot in &spots {
             self.tree.put_back(spot);
         }
@@ -1087,12 +1117,13 @@ impl<A: App> Manager<A> {
             }
             return Err(Self::NO_ROOM.to_owned());
         }
-        self.focus_as_it_was(&state.tree, closed, &spots);
+        self.focus_as_it_was(&state.tree, closed, &spots, &now);
         Ok(())
     }
 
     /// After an undo, the focus as `was` had it, read from it and never
-    /// guessed from how the panes were closed: on a pane brought back
+    /// guessed from how the panes were closed: as it is now when the
+    /// focused pane was not among them, else on a pane brought back
     /// (tiled or floating), shown fullscreen if it was, and the scope on
     /// the node holding what the scope held, if all of that came back.
     fn focus_as_it_was(
@@ -1100,7 +1131,17 @@ impl<A: App> Manager<A> {
         was: &crate::tree::Tree,
         closed: &[PaneId],
         spots: &[ctm_core::ops::Spot],
+        now: &crate::tree::FocusState,
     ) {
+        // The pane that had the focus was not closed: the focus, and a
+        // pane shown fullscreen, stay as they are.
+        if was
+            .focused()
+            .is_some_and(|pane| !closed.contains(&pane) && self.tree.panes().contains(&pane))
+        {
+            self.tree.restore_focus(now);
+            return;
+        }
         let back = |tree: &crate::tree::Tree, pane: &PaneId| {
             closed.contains(pane) && tree.panes().contains(pane)
         };

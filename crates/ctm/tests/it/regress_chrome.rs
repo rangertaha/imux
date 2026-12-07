@@ -65,13 +65,7 @@ fn hunt_leader_panel_stays_off_the_bar_on_a_one_line_screen() {
 #[test]
 fn hunt_every_overlay_on_every_tiny_screen() {
     let opens = [
-        "$mod+d",
-        "$mod+g",
-        "space",
-        "$mod+n",
-        "question",
-        "colon",
-        "$mod+comma",
+        "$mod+d", "$mod+g", "space", "n", "question", "colon", "comma", "$mod+o",
     ];
     for open in opens {
         for w in 0..=14 {

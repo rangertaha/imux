@@ -141,6 +141,9 @@ struct Run {
     /// What every pipe carried, for a task tried again after its
     /// source's run is over.
     kept: plumbing::Kept,
+    /// What the session refused that ends the run, not a task alone (the
+    /// plan's layout).
+    refused: Option<String>,
 }
 
 impl Run {
@@ -211,14 +214,23 @@ impl Run {
             .ok_or("pane.open gave no pane")?;
         if self.first.is_none() {
             self.first = Some(pane);
-            // The tasks' panes in a container of their own, laid out.
-            let layout = self.scheduler.plan().settings.layout.clone();
+            // The tasks' panes in a container of their own, laid out: a
+            // layout refused ends the run, as a workspace refused does.
             let _ = self
                 .session
                 .call("command.run", json!({ "line": "split v" }));
-            let _ = self
-                .session
-                .call("command.run", json!({ "line": format!("layout {layout}") }));
+            let laid = self
+                .scheduler
+                .plan()
+                .settings
+                .layout_line()
+                .and_then(|line| self.session.call("command.run", json!({ "line": line })));
+            if let Err(err) = laid {
+                let _ = self.session.call("pane.close", json!({ "pane": pane }));
+                let err = format!("the layout: {err}");
+                self.refused = Some(err.clone());
+                return Err(err);
+            }
         }
         Ok(pane)
     }
@@ -314,13 +326,12 @@ impl Run {
             .collect();
         let mut plumbing = plumbing::Plumbing::default();
         let states = self.scheduler.states();
-        let done = |task: &str| matches!(states.get(task), Some(State::Done));
         plumbing.connect(
             &self.imux,
             self.target.as_deref(),
             &pipes,
             &ends,
-            &done,
+            states,
             &self.kept,
         )?;
         self.plumbing.push(plumbing);
@@ -617,6 +628,9 @@ impl Run {
         if self.session.gone() {
             return Err(err);
         }
+        if let Some(refused) = self.refused.take() {
+            return Err(refused);
+        }
         for member in group {
             // A member asked about already: its question is withdrawn,
             // so no answer comes for a task that failed.
@@ -638,9 +652,8 @@ impl Run {
 
     fn run_tasks(&mut self) -> Result<bool, String> {
         self.announce();
-        if let Some(n) = self.scheduler.plan().settings.workspace {
-            self.session
-                .call("command.run", json!({ "line": format!("workspace {n}") }))?;
+        if let Some(line) = self.scheduler.plan().settings.workspace_line()? {
+            self.session.call("command.run", json!({ "line": line }))?;
         }
         loop {
             // One group at a time, what is ready read again after each:
@@ -772,6 +785,7 @@ fn run_plan(plan: Plan, title: &str, imux: &Path, target: Option<&str>) -> Resul
         target: target.map(str::to_owned),
         plumbing: Vec::new(),
         kept: plumbing::Kept::default(),
+        refused: None,
     };
     let result = run.run();
     run.summary();

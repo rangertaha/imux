@@ -205,6 +205,8 @@ fn a_config_put_in_place_renames_only_what_it_changed() {
     let config = ctm::Config::parse("workspace 2 deux\n").unwrap_or_else(|err| panic!("{err:?}"));
     m.set_config(config);
     assert_eq!(name(&m, 1).as_deref(), Some("mine"));
+    // Workspace 2 is made when gone to (empty, it went), named so.
+    let _ = m.command("workspace 2");
     assert_eq!(name(&m, 2).as_deref(), Some("deux"));
     // Its line gone, a name the config gave goes with it.
     m.set_config(ctm::Config::default());

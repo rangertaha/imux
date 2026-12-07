@@ -87,10 +87,6 @@ impl Tree {
     pub fn focus_mode_toggle(&mut self) -> Option<Note> {
         let tiled = self.focused_tiled(self.current).is_some();
         let ws = self.ws_mut(self.current)?;
-        // The pane shown fullscreen keeps the focus, as with `focus left`.
-        if ws.fullscreen.is_some() {
-            return Some(Note::FullscreenHasFocus);
-        }
         if ws.float_focus.is_some() {
             // Nothing tiled to go to: the float keeps the focus.
             if !tiled {
@@ -102,6 +98,9 @@ impl Tree {
         let Some(top) = ws.floating.last() else {
             return Some(Note::NoFloating);
         };
+        // A tiled pane shown fullscreen over the float shows it no
+        // more (i3's `con_activate_unblock`).
+        ws.fullscreen = None;
         ws.float_focus = Some(top.pane);
         ws.scope = None;
         Some(Note::FocusFloating)

@@ -56,7 +56,7 @@ fn tabs_take_a_line_and_a_stack_a_line_a_pane() {
         &mut m,
         "$mod+Return $mod+Return $mod+v $mod+Return $mod+Return $mod+w $mod+j",
     );
-    press(&mut m, "$mod+b $mod+Return $mod+Return Shift+s");
+    press(&mut m, "$mod+h $mod+Return $mod+Return Shift+s");
     snapshot("tabs_and_stack", &mut m);
 }
 
@@ -107,8 +107,6 @@ fn the_map_lists_every_workspace_over_the_tiling() {
         "$mod+Return $mod+Return $mod+v $mod+Return $mod+2 $mod+Return $mod+g",
     );
     snapshot("map", &mut m);
-    type_in(&mut m, "tab");
-    snapshot("map_finding", &mut m);
 }
 
 #[test]
@@ -131,7 +129,7 @@ fn help_and_settings_are_lists_over_the_tiling() {
     let mut m = manager();
     press(&mut m, "$mod+Return $mod+Return ?");
     snapshot("help", &mut m);
-    press(&mut m, "Escape $mod+a $mod+comma");
+    press(&mut m, "Escape $mod+a comma");
     snapshot("settings", &mut m);
 }
 
@@ -296,9 +294,9 @@ fn tabs_go_at_the_top_left_bottom_or_right() {
     let mut m = manager();
     press(&mut m, "$mod+Return $mod+Return");
     assert!(m.command("layout tabbed top").is_ok());
-    assert_eq!(crate::shape::now(m.tree()), "t[1 2*]");
+    assert_eq!(crate::shape::now(m.tree()), "h[t[1 2*]]");
     assert!(m.command("layout tabbed left").is_ok());
-    assert_eq!(crate::shape::now(m.tree()), "T[1 2*]");
+    assert_eq!(crate::shape::now(m.tree()), "h[T[1 2*]]");
 }
 
 /// Three rows, each with lines to preview.
@@ -444,7 +442,7 @@ fn the_tour_goes_a_step_at_a_time_as_each_is_done() {
     let mut m = manager();
     press(&mut m, "$mod+Return");
     // Started from the command line, as from HELP's item.
-    press(&mut m, "$mod+colon");
+    press(&mut m, "colon");
     type_in(&mut m, "tour");
     press(&mut m, "Return");
     let line = |m: &mut ctm::Manager| {
@@ -510,23 +508,24 @@ fn every_pane_holds_its_status_line_s_row_whether_it_says_anything_or_not() {
         panic!("both panes drew");
     };
     assert_eq!(quiet_rows, saying_rows, "the same row held by both");
-    // `statusbars off` gives the row back.
-    let Ok(config) = ctm::Config::parse("statusbars off\n") else {
-        panic!("statusbars off reads");
+    // `statusbars focused` (off by default) takes a row.
+    let Ok(config) = ctm::Config::parse("statusbars focused\n") else {
+        panic!("statusbars focused reads");
     };
     quiet.set_config(config);
-    assert_eq!(rows_drawn(&mut quiet), Some(quiet_rows + 1));
+    assert_eq!(rows_drawn(&mut quiet), Some(quiet_rows - 1));
 }
 
 #[test]
 fn each_container_round_the_focus_is_outlined_a_shade_fainter() {
     let theme = Theme::default();
-    let mut m = manager();
+    // Each node by its place, as node_numbers on shows it.
+    let mut m = manager_with("node_numbers on\n");
     // h[1 v[2 h[3 4*]]]: pane 4 in the accent, h[3 4] round it, v[2 …]
     // round that, each fainter.
     press(
         &mut m,
-        "$mod+Return $mod+Return $mod+v $mod+Return $mod+b $mod+Return",
+        "$mod+Return $mod+Return $mod+v $mod+Return $mod+h $mod+Return",
     );
     assert_ne!(
         colour_at(&mut m, 60, 1),
@@ -534,7 +533,7 @@ fn each_container_round_the_focus_is_outlined_a_shade_fainter() {
         "in TERM too"
     );
     // In COMMAND, where it climbs (`a`), the same.
-    press(&mut m, "$mod+semicolon");
+    press(&mut m, "$mod+Escape");
     let shown = screen(&mut m, 80, 24);
     let four = colour_at(&mut m, 70, 13);
     let inner = colour_at(&mut m, 45, 13);
@@ -680,6 +679,11 @@ fn every_overlay_s_chip_is_in_the_indicator_whatever_its_word() {
         press(&mut m, "$mod+Return");
         assert!(m.command(command).is_ok(), "{command}");
         assert_eq!(m.chip(), word, "{command}");
+        // The command line takes the status line's place: no chip there.
+        if command == "cmdline" {
+            continue;
+        }
+        // On the bar, right of the time.
         let drawn = terminal(&mut m, 80, 24);
         let buffer = drawn.backend().buffer();
         let found = (0..24u16).find_map(|y| {

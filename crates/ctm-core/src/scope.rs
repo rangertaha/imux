@@ -75,6 +75,11 @@ impl Tree {
     /// focused node.
     pub fn focus_parent(&mut self) -> Option<Note> {
         let node = self.scope_node()?;
+        // Never out of what is shown fullscreen (i3's
+        // `con_fullscreen_permits_focusing`).
+        if self.workspace(self.current)?.fullscreen.is_some() {
+            return Some(Note::FullscreenHasFocus);
+        }
         let Some(parent) = self.parent(node) else {
             return Some(Note::TopOfTree);
         };
@@ -140,8 +145,9 @@ impl Tree {
         None
     }
 
-    /// `focus sibling …`: the focused node's sibling that way, focused as
-    /// a unit.
+    /// `focus sibling …` (i3's `focus next|prev sibling`): the focused
+    /// node's sibling that way, focused as a unit; past the first or the
+    /// last, none.
     pub fn focus_sibling(&mut self, which: crate::command::Sibling) -> Option<Note> {
         use crate::command::Sibling;
         if self.workspace(self.current)?.fullscreen.is_some() {
@@ -153,8 +159,9 @@ impl Tree {
         let at = children.iter().position(|child| *child == node)?;
         let len = children.len();
         let to = match which {
-            Sibling::Next => (at + 1) % len,
-            Sibling::Prev => (at + len - 1) % len,
+            Sibling::Next if at + 1 < len => at + 1,
+            Sibling::Prev if at > 0 => at - 1,
+            Sibling::Next | Sibling::Prev => return Some(Note::NoNode),
             Sibling::First => 0,
             Sibling::Last => len - 1,
         };

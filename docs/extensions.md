@@ -50,7 +50,7 @@ parallel = 4            # tasks at once
 on_failure = "stop"     # or "continue": what does not need a failed task runs
 keep = true             # a task's pane stays when it ends: done, or its exit code
 layout = "cards"        # the tasks' panes: cards, carousel, tabbed, stacking, splitv, splith
-# workspace = 5         # open them there
+# workspace = 5         # open them there, 1 to 10; a layout or workspace the session has not refuses the plan
 
 [task.fetch]
 run = "git pull"
@@ -69,7 +69,7 @@ needs = ["build"]
 ```
 
 ```console
-$ imux-dag --dry-run plan.toml          # the levels: what can run together
+$ imux-dag --dry-run plan.toml          # the levels: what starts together (tasks joined by pipes in one)
 $ imux-dag -t work plan.toml            # run it in session work
 start fetch in pane 2: git pull
 done  fetch in 1.2s

@@ -66,10 +66,11 @@ pub fn uncommented(line: &str) -> &str {
 /// `mode "command"` in a config, as `default` (i3's name) also is.
 pub const DEFAULT_MODE: &str = "default";
 
-/// INPUT (`i`): every key but `$mod`'s goes to the focused pane, its
-/// program's typing; `$mod+Escape` goes back to COMMAND (`$mod+i` too,
-/// for a terminal that sends `$mod+Escape` as two Escapes), and any other
-/// `$mod` key is COMMAND's key (`$mod+j` is `j`).
+/// INPUT (`i`): every key goes to the focused pane, its program's
+/// typing, but the `$mod` layer's (i3's keys, bound with `$mod` in
+/// COMMAND) and INPUT's own: `$mod+Escape` goes back to COMMAND
+/// (`$mod+i` too, for a terminal that sends `$mod+Escape` as two
+/// Escapes). Any other `$mod` key is the program's (Alt+b, Alt+f).
 pub const INPUT_MODE: &str = "input";
 
 /// VISUAL (`v`): vim's motions on the tree's nodes, `y`, `d` and `p` on
@@ -360,6 +361,9 @@ pub struct Config {
     pub theme: Option<String>,
     /// The colours set.
     pub colours: BTreeMap<Role, Rgb>,
+    /// The roles drawn on the terminal's own colour (`client.bar
+    /// transparent`).
+    pub clear: std::collections::BTreeSet<Role>,
     /// Where the bar is.
     pub bar: BarPosition,
     /// The person's own keys for components' actions, in order (`map
@@ -414,10 +418,35 @@ pub struct Config {
     pub statusbars: Bars,
     /// Whether terminals show line numbers (`numbers on`).
     pub numbers: bool,
+    /// Whether a pane's title, a tab and a container's corner show the
+    /// node's place among its parent's children, the last digit `$mod`
+    /// goes to it by (`node_numbers on`; off by default).
+    pub node_numbers: bool,
     /// The commands a kind of pane has of its own, by component (`pane
     /// "terminal" { command gs pane send git status\n }`): a name and the
     /// command `:name` runs while such a pane has the focus.
     pub pane_commands: BTreeMap<String, Vec<(String, Command)>>,
+    /// The programs that take `$mod` keys in INPUT, each with the keys it
+    /// takes, every `$mod` key when none is named (`passthrough nvim`,
+    /// `passthrough vim $mod+h $mod+l`): while the focused terminal runs
+    /// one, those keys are its, the way out of INPUT kept.
+    pub passthrough: Vec<(String, Vec<Chord>)>,
+    /// What the last text read binds twice in one mode, the later line
+    /// winning: `line 12: $mod+j in COMMAND, bound on line 4 too`. Said
+    /// when a config is read, and by `keys --conflicts`.
+    pub doubled: Vec<String>,
+    /// Where the text being read is: empty once it is read.
+    #[doc(hidden)]
+    pub reading: Reading,
+}
+
+/// A text being read: the line it is on, and the keys bound so far in
+/// it, by mode, with the line each was bound on (what tells a key bound
+/// twice).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Reading {
+    line: usize,
+    bound: Vec<(String, Vec<Chord>, usize)>,
 }
 
 /// One part of a pane's status line, as lualine has its sections.
@@ -439,6 +468,8 @@ pub enum Segment {
     Host,
     /// Where in it the cursor is: `12:4`, `42%`.
     Position,
+    /// How far down its history the pane shows: `42%` alone.
+    Percent,
     /// A segment of the host's or a plugin's own, by its name
     /// (`imux::segment("clock", |pane| ...)`): nothing while none gives it.
     Own(String),
@@ -446,7 +477,7 @@ pub enum Segment {
 
 impl Segment {
     /// Every segment, by its name in the config.
-    pub const ALL: [(&'static str, Self); 8] = [
+    pub const ALL: [(&'static str, Self); 9] = [
         ("mode", Self::Mode),
         ("git", Self::Git),
         ("path", Self::Path),
@@ -455,6 +486,7 @@ impl Segment {
         ("program", Self::Program),
         ("host", Self::Host),
         ("position", Self::Position),
+        ("percent", Self::Percent),
     ];
 
     /// The segment named `name`: one of ctm's, else one of a plugin's
@@ -500,13 +532,8 @@ pub struct StatusLine {
 impl Default for StatusLine {
     fn default() -> Self {
         Self {
-            left: vec![Segment::Mode, Segment::Git, Segment::Path, Segment::Status],
-            right: vec![
-                Segment::Keys,
-                Segment::Program,
-                Segment::Host,
-                Segment::Position,
-            ],
+            left: vec![Segment::Mode],
+            right: vec![Segment::Percent],
         }
     }
 }
@@ -551,11 +578,12 @@ impl StatusLine {
 pub enum Bars {
     /// Every pane its whole line.
     All,
-    /// The focused pane its whole line, every other a faint one: each
-    /// keeps the row, so the focus moving never resizes a program.
-    #[default]
+    /// The focused pane its whole line, every other's hidden: each keeps
+    /// the row, so the focus moving never resizes a program.
     Focused,
-    /// None, but those pinned on (`zS`).
+    /// None, but those pinned on (`zS`): the default, the mode on the
+    /// bar.
+    #[default]
     Off,
 }
 
@@ -702,6 +730,7 @@ impl Config {
             workspaces: BTreeMap::new(),
             theme: None,
             colours: BTreeMap::new(),
+            clear: std::collections::BTreeSet::new(),
             bar: BarPosition::Top,
             maps: Vec::new(),
             timeoutlen: 400,
@@ -715,9 +744,13 @@ impl Config {
             host_words: Vec::new(),
             host_lines: Vec::new(),
             statusline: StatusLine::default(),
-            statusbars: Bars::Focused,
+            statusbars: Bars::Off,
             numbers: false,
+            node_numbers: false,
             pane_commands: BTreeMap::new(),
+            passthrough: Vec::new(),
+            doubled: Vec::new(),
+            reading: Reading::default(),
         }
     }
 
@@ -760,6 +793,8 @@ impl Config {
         comment_off: fn(&str) -> &str,
     ) -> Result<(), ConfigError> {
         let mut next = self.clone();
+        next.doubled.clear();
+        next.reading = Reading::default();
         let mut block = Block::Top;
         let mut vars: BTreeMap<String, String> = BTreeMap::new();
         let mut opened = 0;
@@ -802,6 +837,7 @@ impl Config {
                 next.host_lines.push((index + 1, unquoted.collect()));
             }
             let was_top = matches!(block, Block::Top);
+            next.reading.line = index + 1;
             block = next.line(block, &line, &words, &mut vars).map_err(fail)?;
             if was_top && !matches!(block, Block::Top) {
                 opened = index + 1;
@@ -814,6 +850,7 @@ impl Config {
             });
         }
         next.mod_for_alt();
+        next.reading = Reading::default();
         *self = next;
         Ok(())
     }
@@ -977,6 +1014,10 @@ impl Config {
                 self.numbers = *on == "on";
                 Ok(Block::Top)
             }
+            (Block::Top, ["node_numbers", on @ ("on" | "off")]) => {
+                self.node_numbers = *on == "on";
+                Ok(Block::Top)
+            }
             // A bare number is milliseconds, as neovim's; a unit as any
             // time is written.
             (Block::Top, ["timeoutlen", ms]) => {
@@ -1013,6 +1054,26 @@ impl Config {
             (Block::Top, ["map", ..]) => {
                 Err("map takes a mode, keys and an action: map list.normal J row-down".to_owned())
             }
+            (Block::Top, ["passthrough", program, keys @ ..]) => {
+                let keys = keys
+                    .iter()
+                    .map(|key| {
+                        let chord: Chord = key.parse().map_err(|err| format!("{err}"))?;
+                        let chord = sendable(chord)?;
+                        if chord.modifier || chord.alt {
+                            Ok(chord)
+                        } else {
+                            Err(format!(
+                                "passthrough takes $mod keys ({key} is the program's in INPUT already)"
+                            ))
+                        }
+                    })
+                    .collect::<Result<Vec<_>, String>>()?;
+                let program = crate::command::unquoted(program).to_owned();
+                self.passthrough.retain(|(known, _)| *known != program);
+                self.passthrough.push((program, keys));
+                Ok(Block::Top)
+            }
             (Block::Top, ["leader", rest @ ..]) => {
                 self.lead(src, rest)?;
                 Ok(Block::Top)
@@ -1030,7 +1091,14 @@ impl Config {
                     .find(|(name, _)| role.strip_prefix("client.") == Some(name))
                     .map(|(_, role)| *role)
                     .ok_or_else(|| format!("no colour is named {role}"))?;
-                self.colours.insert(role, colour_of(colour)?);
+                // The terminal's own colour shows through.
+                if matches!(*colour, "transparent" | "none" | "default") {
+                    self.colours.remove(&role);
+                    self.clear.insert(role);
+                } else {
+                    self.colours.insert(role, colour_of(colour)?);
+                    self.clear.remove(&role);
+                }
                 Ok(Block::Top)
             }
             (_, words) => Err(format!("{:?} does not read here", words.join(" "))),
@@ -1074,6 +1142,7 @@ impl Config {
         }
         sendable(chord)?;
         let command: Command = reads(command).map_err(|err| format!("{err}"))?;
+        self.read_bound(mode, vec![chord], command == Command::Nop);
         let keys = self.modes.entry(mode.to_owned()).or_default();
         let at = keys.iter().position(|(bound, _)| *bound == chord);
         match (at, command == Command::Nop) {
@@ -1114,6 +1183,7 @@ impl Config {
         let command: Command = crate::command::span(src, command)
             .parse()
             .map_err(|err| format!("{err}"))?;
+        self.read_bound(mode, keys.clone(), command == Command::Nop);
         let bound = self.sequences.entry(mode.to_owned()).or_default();
         let at = bound.iter().position(|(was, _)| *was == keys);
         match (at, command == Command::Nop) {
@@ -1220,19 +1290,83 @@ impl Config {
     }
 
     /// What `chord` runs in mode `mode`: the mode's own binding; else,
-    /// for a `$mod` key, COMMAND's binding of it, then COMMAND's binding
-    /// of the key without `$mod` (`$mod+j` is `j` from any mode).
+    /// for a `$mod` key, the `$mod` layer's (COMMAND's `$mod` keys, i3's,
+    /// the same from every mode). A `$mod` key bound in neither is no
+    /// one's: in INPUT, the program's.
     #[must_use]
     pub fn mode_binding(&self, mode: &str, chord: &Chord) -> Option<&Command> {
         self.binding(mode, chord).or_else(|| {
             chord
                 .modifier
-                .then(|| {
-                    self.binding(DEFAULT_MODE, chord)
-                        .or_else(|| self.binding(DEFAULT_MODE, &chord.bare()))
-                })
+                .then(|| self.binding(DEFAULT_MODE, chord))
                 .flatten()
         })
+    }
+
+    /// Notes `keys` bound in `mode` by the line being read: a second
+    /// binding of them in the same text is said ([`Self::doubled`]).
+    /// A `nop` takes a key away rather than binding it.
+    fn read_bound(&mut self, mode: &str, keys: Vec<Chord>, nop: bool) {
+        let line = self.reading.line;
+        if let Some((_, _, first)) = self
+            .reading
+            .bound
+            .iter()
+            .find(|(known, bound, _)| known == mode && *bound == keys)
+        {
+            let shown: Vec<String> = keys.iter().map(Chord::to_string).collect();
+            self.doubled.push(format!(
+                "line {line}: {} in {}, bound on line {first} too (this line wins)",
+                shown.join(" "),
+                mode_word(mode)
+            ));
+        }
+        self.reading
+            .bound
+            .retain(|(known, bound, _)| !(known == mode && *bound == keys));
+        if !nop {
+            self.reading.bound.push((mode.to_owned(), keys, line));
+        }
+    }
+
+    /// The `$mod` keys taken from the programs in INPUT that a shell or
+    /// an editor binds with Alt (readline's Alt+f forward a word): each
+    /// key, what it runs here, and what it is there. None where `$mod` is
+    /// a prefix, which takes no Alt key.
+    #[must_use]
+    pub fn shadowed(&self) -> Vec<(Chord, Command, &'static str)> {
+        if self.modkey != ModKey::Alt {
+            return Vec::new();
+        }
+        let mut found = Vec::new();
+        for mode in [INPUT_MODE, DEFAULT_MODE] {
+            for (chord, command) in self.modes.get(mode).into_iter().flatten() {
+                if !chord.modifier || found.iter().any(|(seen, _, _)| seen == chord) {
+                    continue;
+                }
+                if let Some((_, what)) = ALT_KEYS.iter().find(|(key, _)| {
+                    key.parse::<Chord>().is_ok_and(|alt| {
+                        Chord {
+                            alt: false,
+                            modifier: true,
+                            ..alt
+                        } == *chord
+                    })
+                }) {
+                    found.push((*chord, command.clone(), *what));
+                }
+            }
+        }
+        found
+    }
+
+    /// The programs' own `$mod` keys taken by `program` in INPUT
+    /// (`passthrough`): every one when it names none.
+    #[must_use]
+    pub fn passes(&self, program: &str, chord: &Chord) -> bool {
+        self.passthrough
+            .iter()
+            .any(|(known, keys)| known == program && (keys.is_empty() || keys.contains(chord)))
     }
 
     /// With `$mod` as Alt, a binding written with `Alt+` or `Mod1+` (as
@@ -1267,6 +1401,12 @@ impl Config {
                 }
             }
             bound.retain(|(_, command)| *command != Command::Nop);
+        }
+        for (_, keys) in &mut self.passthrough {
+            for chord in keys.iter_mut().filter(|chord| chord.alt) {
+                chord.alt = false;
+                chord.modifier = true;
+            }
         }
         for keys in self.modes.values_mut() {
             for (chord, _) in keys.iter_mut() {
@@ -1434,6 +1574,43 @@ fn sendable(chord: Chord) -> Result<Chord, String> {
     }
 }
 
+/// The Alt keys shells (readline, zsh's line editor) and editors (emacs)
+/// bind by default: what a `$mod` key bound with `$mod` as Alt takes
+/// from a program in INPUT.
+const ALT_KEYS: &[(&str, &str)] = &[
+    ("Alt+b", "readline: back a word"),
+    ("Alt+f", "readline: forward a word"),
+    ("Alt+d", "readline: delete the word after"),
+    ("Alt+Backspace", "readline: delete the word before"),
+    ("Alt+t", "readline: swap two words"),
+    ("Alt+u", "readline: upper-case a word"),
+    ("Alt+l", "readline: lower-case a word"),
+    ("Alt+c", "readline: capitalise a word"),
+    ("Alt+y", "readline: the yank before"),
+    ("Alt+period", "readline: the last command's last word"),
+    ("Alt+underscore", "readline: the last command's last word"),
+    ("Alt+r", "readline: the line as it was"),
+    ("Alt+n", "readline: search history forward"),
+    ("Alt+p", "readline: search history back"),
+    ("Alt+less", "readline: the first line of history"),
+    ("Alt+greater", "readline: the last line of history"),
+    ("Alt+question", "readline: the completions"),
+    ("Alt+asterisk", "readline: every completion typed in"),
+    ("Alt+numbersign", "readline: comment the line out"),
+    ("Alt+backslash", "readline: delete the spaces around"),
+    ("Alt+h", "zsh: help on the command"),
+    ("Alt+q", "zsh: push the line, type another"),
+    ("Alt+a", "zsh: run the line, keep it"),
+    ("Alt+m", "zsh: copy the word before"),
+    ("Alt+x", "emacs: run a command by name"),
+    ("Alt+w", "emacs: copy the region"),
+    ("Alt+g", "emacs: go to a line (bash: list a glob)"),
+    ("Alt+v", "emacs: a page up"),
+    ("Alt+semicolon", "emacs: comment"),
+    ("Alt+percent", "emacs: replace"),
+    ("Alt+slash", "emacs: complete a word (bash: a file name)"),
+];
+
 /// Takes away the key at `path` in `keys`, and each group it leaves
 /// with no key, from the deepest up.
 fn unlead(keys: &mut BTreeMap<Key, Leader>, path: &[Key]) {
@@ -1461,7 +1638,7 @@ fn command_line(src: &str, words: &[&str]) -> Option<String> {
 }
 
 fn colour_of(text: &str) -> Result<Rgb, String> {
-    let bad = || format!("{text:?} is not a colour: write #rrggbb");
+    let bad = || format!("{text:?} is not a colour: write #rrggbb or transparent");
     let hex = text
         .strip_prefix('#')
         .filter(|hex| hex.len() == 6 && hex.bytes().all(|b| b.is_ascii_hexdigit()))
@@ -1734,10 +1911,6 @@ mod tests {
             (VISUAL_MODE, "h", "focus parent"),
             (VISUAL_MODE, "j", "focus sibling next"),
             (VISUAL_MODE, "Shift+g", "focus sibling last"),
-            (VISUAL_MODE, "y", "yank"),
-            (VISUAL_MODE, "d", "delete"),
-            (VISUAL_MODE, "p", "put"),
-            (VISUAL_MODE, "Shift+p", "put before"),
             (VISUAL_MODE, "Ctrl+u", "scroll up half"),
             (VISUAL_MODE, "PageDown", "scroll down page"),
             (VISUAL_MODE, "Escape", "mode default"),
@@ -1753,9 +1926,20 @@ mod tests {
             .map(String::as_str)
             .filter(|name| !name.contains(':'))
             .collect();
-        assert_eq!(modes, [DEFAULT_MODE, INPUT_MODE, "resize", VISUAL_MODE]);
-        // A $mod key is COMMAND's key without $mod, from any mode.
-        for mode in [DEFAULT_MODE, INPUT_MODE, VISUAL_MODE, "resize"] {
+        // The four, and the config's own that keep $mod's keys few.
+        assert_eq!(
+            modes,
+            [
+                DEFAULT_MODE,
+                INPUT_MODE,
+                "nav",
+                "open",
+                "resize",
+                VISUAL_MODE
+            ]
+        );
+        // The $mod layer, i3's keys, from any mode.
+        for mode in [DEFAULT_MODE, INPUT_MODE, VISUAL_MODE, "resize", "nav"] {
             assert_eq!(
                 config
                     .mode_binding(mode, &chord("$mod+j"))
@@ -1794,7 +1978,7 @@ mod tests {
             config.sequence(DEFAULT_MODE, &[g, x]),
             (false, Some(&Command::Kill))
         );
-        // The built-in ]e, beside ]'s own focus next.
+        // The built-in ]e, beside ]'s own focus pane next.
         let built: Chord = "bracketright"
             .parse()
             .unwrap_or_else(|err| panic!("{err:?}"));
@@ -1836,15 +2020,17 @@ mod tests {
             "copied out, they are the built-in keys"
         );
         // Copied into a config and changed, a line changes its key.
-        let config = Config::parse("mode \"visual\" {\n    bindsym y put\n}\n")
+        let config = Config::parse("mode \"visual\" {\n    bindsym j focus next\n}\n")
             .unwrap_or_else(|err| panic!("{err:?}"));
         assert_eq!(
-            config.binding(VISUAL_MODE, &chord("y")),
-            Some(&Command::Put(false))
+            config.binding(VISUAL_MODE, &chord("j")),
+            Some(&Command::Focus(crate::command::FocusArg::Next))
         );
         assert_eq!(
-            config.binding(VISUAL_MODE, &chord("d")),
-            Some(&Command::Delete)
+            config.binding(VISUAL_MODE, &chord("k")),
+            Some(&Command::Focus(crate::command::FocusArg::Sibling(
+                crate::command::Sibling::Prev
+            )))
         );
         let config = Config::parse("mode \"command\" {\n    bindsym q kill\n}\n")
             .unwrap_or_else(|err| panic!("{err:?}"));
@@ -1976,13 +2162,26 @@ mod tests {
             .iter()
             .map(ToString::to_string)
             .collect();
-        assert_eq!(chords, ["Shift+q"], "kill is COMMAND's");
+        assert_eq!(
+            chords,
+            ["Shift+q", "$mod+Shift+q"],
+            "kill is COMMAND's, and the $mod layer's"
+        );
         let in_visual: Vec<String> = config
             .chords_in(VISUAL_MODE, &Command::Delete)
             .iter()
             .map(ToString::to_string)
             .collect();
-        assert_eq!(in_visual, ["d", "x"]);
+        assert!(in_visual.is_empty(), "delete is the map's alone");
+        let parent: Vec<String> = config
+            .chords_in(
+                VISUAL_MODE,
+                &Command::Focus(crate::command::FocusArg::Parent),
+            )
+            .iter()
+            .map(ToString::to_string)
+            .collect();
+        assert_eq!(parent, ["h", "Left"]);
         assert_eq!(config.chords_of(&Command::Restore), Vec::new());
     }
 
@@ -2055,15 +2254,12 @@ mod tests {
         );
         assert!(Config::parse("statusbars some\n").is_err());
         // The defaults, as the default config shows them commented out.
-        let shown = "statusline mode git path status | keys program host position\n";
+        let shown = "statusline mode | percent\n";
         let Ok(shown) = Config::parse(shown) else {
             panic!("the commented-out line reads");
         };
         assert_eq!(shown.statusline, StatusLine::default());
-        assert!(DEFAULT_CONFIG.contains(&format!(
-            "# {}",
-            "statusline mode git path status | keys program host position"
-        )));
+        assert!(DEFAULT_CONFIG.contains(&format!("# {}", "statusline mode | percent")));
     }
 
     #[test]
@@ -2097,5 +2293,117 @@ mod tests {
             Config::parse("pane \"x\" {\n    command gs\n}\n").is_err(),
             "a command needs one to run"
         );
+    }
+
+    #[test]
+    fn the_mod_layer_is_i3_s_keys_and_any_other_mod_key_is_the_program_s() {
+        let config = Config::default();
+        for (keys, command) in [
+            ("$mod+Return", "open"),
+            ("$mod+Shift+q", "kill"),
+            ("$mod+d", "picker launch"),
+            ("$mod+j", "focus left"),
+            ("$mod+semicolon", "focus right"),
+            ("$mod+colon", "move right"),
+            ("$mod+h", "split h"),
+            ("$mod+v", "split v"),
+            ("$mod+f", "fullscreen toggle"),
+            ("$mod+s", "layout stacking"),
+            ("$mod+w", "layout tabbed"),
+            ("$mod+e", "layout toggle split"),
+            ("$mod+Shift+space", "floating toggle"),
+            ("$mod+space", "focus mode_toggle"),
+            ("$mod+a", "focus parent"),
+            ("$mod+0", "workspace 10"),
+            ("$mod+Shift+3", "move container to workspace 3"),
+            ("$mod+Shift+e", "exit"),
+            ("$mod+r", "mode resize"),
+        ] {
+            assert_eq!(
+                config
+                    .mode_binding(INPUT_MODE, &chord(keys))
+                    .map(ToString::to_string)
+                    .as_deref(),
+                Some(command),
+                "{keys}"
+            );
+        }
+        // COMMAND's plain keys are not reached with $mod: in INPUT these
+        // are the program's (readline's Alt+b, Alt+u, Alt+c).
+        for keys in ["$mod+b", "$mod+u", "$mod+c", "$mod+x", "$mod+Tab"] {
+            assert_eq!(
+                config.mode_binding(INPUT_MODE, &chord(keys)),
+                None,
+                "{keys}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_key_bound_twice_in_one_text_is_said_and_the_later_wins() {
+        let config =
+            Config::parse("bindsym $mod+t kill\nbindsym $mod+y open\nbindsym $mod+t open\n")
+                .unwrap_or_else(|err| panic!("{err}"));
+        assert_eq!(
+            config.doubled,
+            ["line 3: $mod+t in COMMAND, bound on line 1 too (this line wins)"]
+        );
+        assert_eq!(
+            config.binding(DEFAULT_MODE, &chord("$mod+t")),
+            Some(&Command::Open(None))
+        );
+        // Over the defaults is no double: a config changes their keys.
+        let config = Config::parse("bindsym $mod+j kill\nmode \"resize\" {\nbindsym j kill\n}\n")
+            .unwrap_or_else(|err| panic!("{err}"));
+        assert!(config.doubled.is_empty(), "{:?}", config.doubled);
+        // The defaults themselves bind no key twice.
+        let mut fresh = Config::empty();
+        assert_eq!(fresh.extend(BUILT_IN_CONFIG), Ok(()));
+        assert!(fresh.doubled.is_empty(), "{:?}", fresh.doubled);
+        assert_eq!(fresh.extend(DEFAULT_CONFIG), Ok(()));
+        assert!(fresh.doubled.is_empty(), "{:?}", fresh.doubled);
+    }
+
+    #[test]
+    fn the_mod_keys_a_shell_binds_with_alt_are_named() {
+        for (key, _) in ALT_KEYS {
+            assert!(key.parse::<Chord>().is_ok(), "{key}");
+        }
+        let shadowed = Config::default().shadowed();
+        let named = |keys: &str| {
+            shadowed
+                .iter()
+                .find(|(chord, _, _)| *chord == super::tests::chord(keys))
+                .map(|(_, command, what)| (command.to_string(), *what))
+        };
+        assert_eq!(
+            named("$mod+f"),
+            Some(("fullscreen toggle".to_owned(), "readline: forward a word"))
+        );
+        assert_eq!(named("$mod+b"), None, "the program's");
+        // With a prefix for $mod no Alt key is taken.
+        let prefixed = Config::parse("set $mod Ctrl+a\n").unwrap_or_else(|err| panic!("{err}"));
+        assert_eq!(prefixed.shadowed(), Vec::new());
+    }
+
+    #[test]
+    fn passthrough_names_a_program_and_its_mod_keys() {
+        let config = Config::parse("passthrough nvim\npassthrough vim $mod+h Alt+l\n")
+            .unwrap_or_else(|err| panic!("{err}"));
+        assert!(config.passes("nvim", &chord("$mod+j")));
+        assert!(config.passes("vim", &chord("$mod+h")));
+        assert!(config.passes("vim", &chord("$mod+l")), "Alt is $mod here");
+        assert!(!config.passes("vim", &chord("$mod+j")));
+        assert!(!config.passes("zsh", &chord("$mod+j")));
+        assert!(Config::parse("passthrough vim h\n").is_err(), "a plain key");
+    }
+
+    #[test]
+    fn mode_once_and_pass_read_and_write_back() {
+        for text in ["mode --once open", "mode --once \"my mode\"", "pass"] {
+            let command: Command = text.parse().unwrap_or(Command::Nop);
+            assert_ne!(command, Command::Nop, "{text}");
+            assert_eq!(command.to_string(), text);
+        }
     }
 }

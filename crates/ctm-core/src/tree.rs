@@ -284,9 +284,6 @@ pub struct Container {
     /// The split it had before it became tabbed or stacking, to go back
     /// to.
     pub last_split: Option<Layout>,
-    /// Made by `split` around one node, and waiting for a second: not
-    /// dissolved by [`Tree::tidy`] while it holds one pane.
-    pub keep: bool,
     /// Whether it is locked: it moves and closes as one, its inside not
     /// split, laid out again or opened into (`lock` toggles it).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -349,6 +346,11 @@ pub struct Workspace {
     /// commands act on instead of the pane. None when the pane itself is
     /// the focused node.
     pub scope: Option<NodeId>,
+    /// The layout a window opening on it while it is empty is put in
+    /// (i3's `workspace_layout`: `layout tabbed` on an empty workspace):
+    /// tabs or a stack, the root itself staying a split.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub layout: Option<Layout>,
 }
 
 /// Where the focus is, everywhere: the workspace showing, each
@@ -412,6 +414,18 @@ pub struct Tree {
     /// map was opened on, while the map is open.
     #[serde(skip)]
     pub(crate) pinned: Option<u16>,
+    /// The panes that had the focus, the most recent last: what i3 keeps
+    /// as a focus stack in every container, to say where the focus goes
+    /// when what has it goes.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) history: Vec<PaneId>,
+    /// The names the config gives workspaces: one made is named so.
+    #[serde(skip)]
+    pub(crate) names: BTreeMap<u16, String>,
+    /// i3's `workspace_auto_back_and_forth`: `workspace N` on N goes
+    /// back to the one shown before. Off, as in i3.
+    #[serde(skip)]
+    pub auto_back_and_forth: bool,
 }
 
 impl Default for Tree {
@@ -437,6 +451,9 @@ impl Tree {
             next_pane: 1,
             locked_panes: BTreeSet::new(),
             pinned: None,
+            history: Vec::new(),
+            names: BTreeMap::new(),
+            auto_back_and_forth: false,
         };
         tree.ensure_workspace(1);
         tree
@@ -550,18 +567,33 @@ impl Tree {
             return ws.root;
         }
         let root = self.new_container(Layout::SplitH, None);
+        let name = self.names.get(&n).cloned().unwrap_or_default();
         self.workspaces.insert(
             n,
             Workspace {
                 root,
-                name: String::new(),
+                name,
                 fullscreen: None,
                 floating: Vec::new(),
                 float_focus: None,
                 scope: None,
+                layout: None,
             },
         );
         root
+    }
+
+    /// The names the config gives workspaces, each named so when it is
+    /// made: one there now named as the config named it before (or not
+    /// at all) takes its new name, one renamed since keeps its own.
+    pub fn set_names(&mut self, names: &BTreeMap<u16, String>) {
+        let before = std::mem::replace(&mut self.names, names.clone());
+        for (n, ws) in &mut self.workspaces {
+            let was = before.get(n).map_or("", String::as_str);
+            if ws.name == was {
+                ws.name = names.get(n).cloned().unwrap_or_default();
+            }
+        }
     }
 
     /// Names workspace `n`, making it if it does not exist.
@@ -590,9 +622,6 @@ impl Tree {
         for ws in self.workspaces.values_mut() {
             let before = ws.floating.len();
             ws.floating.retain(|float| float.pane != pane);
-            if ws.float_focus == Some(pane) {
-                ws.float_focus = None;
-            }
             found |= ws.floating.len() != before;
         }
         if found {
@@ -770,14 +799,35 @@ impl Tree {
         out
     }
 
-    /// Sets container `id`'s layout, whatever it was: what the settings
-    /// cycle through.
+    /// The container that lays out node `id`'s children: a root's only
+    /// child when that is a container (the tabs `layout tabbed` put the
+    /// workspace's children in), else `id` itself.
+    #[must_use]
+    pub fn laid_out_by(&self, id: NodeId) -> NodeId {
+        if self.parent(id).is_none()
+            && let Some(con) = self.container(id)
+            && let [only] = con.children[..]
+            && self.container(only).is_some_and(|inner| !inner.locked)
+        {
+            return only;
+        }
+        id
+    }
+
+    /// Sets the layout of the container that lays out container `id`'s
+    /// children ([`Self::laid_out_by`]), whatever it was: what the
+    /// settings cycle through. A root stays a split: tabs or a stack go
+    /// in a container under it.
     pub fn set_container_layout(&mut self, id: NodeId, layout: Layout) {
+        let id = self.laid_out_by(id);
         if let Some(con) = self.con_mut(id) {
             if con.layout.is_split() {
                 con.last_split = Some(con.layout);
             }
             con.layout = layout;
+        }
+        if self.parent(id).is_none() {
+            self.split_root(id);
         }
     }
 
@@ -897,6 +947,7 @@ impl Tree {
                     ws.floating.push(float);
                 }
             }
+            self.note_focus();
             return true;
         }
         let Some(leaf) = leaf else { return false };
@@ -917,6 +968,7 @@ impl Tree {
         if let Some(n) = self.workspace_of_node(leaf) {
             self.show(n);
         }
+        self.note_focus();
         true
     }
 
@@ -958,7 +1010,7 @@ impl Tree {
     pub fn restore_focus(&mut self, state: &FocusState) {
         self.ensure_workspace(state.current);
         self.current = state.current;
-        self.previous = state.previous.filter(|n| self.workspaces.contains_key(n));
+        self.previous = state.previous.filter(|n| *n != state.current);
         for (id, child) in &state.containers {
             if let Some(con) = self.con_mut(*id)
                 && let Some(at) = con.children.iter().position(|node| node == child)
@@ -1019,7 +1071,7 @@ impl Tree {
 
     /// Points every container from `leaf` up at it, nothing else
     /// changed (the workspace showing, a float's focus).
-    fn point_at(&mut self, leaf: NodeId) {
+    pub(crate) fn point_at(&mut self, leaf: NodeId) {
         let mut child = leaf;
         for ancestor in self.ancestors(leaf) {
             if let Some(con) = self.con_mut(ancestor)
@@ -1072,6 +1124,57 @@ impl Tree {
             if let Some(ws) = self.ws_mut(n) {
                 ws.root = root;
             }
+        }
+        // A workspace past the ten (a layout added by an older build
+        // numbered on past them): to a free number, else into the last.
+        let past: Vec<u16> = self
+            .workspaces
+            .keys()
+            .copied()
+            .filter(|n| !(1..=Self::WORKSPACES).contains(n))
+            .collect();
+        for n in past {
+            let Some(ws) = self.workspaces.remove(&n) else {
+                continue;
+            };
+            let free = (1..=Self::WORKSPACES).find(|free| !self.workspaces.contains_key(free));
+            let to = if let Some(free) = free {
+                self.workspaces.insert(free, ws);
+                free
+            } else {
+                let last = Self::WORKSPACES;
+                let Some(root) = self.workspace(last).map(|into| into.root) else {
+                    continue;
+                };
+                if self
+                    .container(ws.root)
+                    .is_some_and(|con| !con.children.is_empty())
+                {
+                    self.attach(root, usize::MAX, ws.root);
+                } else {
+                    self.free(ws.root);
+                }
+                if let Some(into) = self.ws_mut(last) {
+                    into.floating.extend(ws.floating);
+                    into.fullscreen = None;
+                    into.scope = None;
+                }
+                self.tidy();
+                last
+            };
+            if self.current == n {
+                self.current = to;
+            }
+            if self.previous == Some(n) {
+                self.previous = Some(to);
+            }
+            if self.pinned == Some(n) {
+                self.pinned = Some(to);
+            }
+        }
+        // Renumbered onto the one gone back to: none to go back to.
+        if self.previous == Some(self.current) {
+            self.previous = None;
         }
         // A workspace of floats alone stored with no focus: the top one.
         for ws in self.workspaces.values_mut() {
@@ -1127,7 +1230,6 @@ impl Tree {
                 focus: 0,
                 label: None,
                 last_split: None,
-                keep: false,
                 locked: false,
             }),
         })
@@ -1142,13 +1244,11 @@ impl Tree {
     }
 
     /// Puts node `id` among `parent`'s children at `index` (clamped to
-    /// the end). A container that was waiting for a second node has it
-    /// now.
+    /// the end).
     pub(crate) fn attach(&mut self, parent: NodeId, index: usize, id: NodeId) {
         if let Some(con) = self.con_mut(parent) {
             let index = index.min(con.children.len());
             con.children.insert(index, id);
-            con.keep = con.keep && con.children.len() < 2;
         }
         if let Some(node) = self.nodes.get_mut(id) {
             node.parent = Some(parent);
@@ -1157,19 +1257,116 @@ impl Tree {
 
     /// Takes node `id` out of its container, leaving it in the arena with
     /// no parent. The container's focus stays on the child it was on; if
-    /// that was `id`, it goes to the one after (or the last).
+    /// that was `id`, it goes where i3's focus stack sends it: to the
+    /// child focused most recently ([`Self::refocus`]).
     pub(crate) fn detach(&mut self, id: NodeId) {
+        self.note_focus();
+        let mut lost = None;
         if let Some((parent, index)) = self.place(id)
             && let Some(con) = self.con_mut(parent)
         {
             con.children.remove(index);
             if index < con.focus {
                 con.focus -= 1;
+            } else if index == con.focus {
+                lost = Some(parent);
             }
             con.focus = con.focus.min(con.children.len().saturating_sub(1));
         }
         if let Some(node) = self.nodes.get_mut(id) {
             node.parent = None;
+        }
+        if let Some(parent) = lost {
+            self.refocus(parent);
+        }
+    }
+
+    /// Puts the pane that has the focus last in the focus history, the
+    /// one i3 keeps as a focus stack in every container.
+    pub(crate) fn note_focus(&mut self) {
+        let Some(pane) = self.focused() else { return };
+        if self.history.last() == Some(&pane) {
+            return;
+        }
+        self.history.retain(|seen| *seen != pane);
+        self.history.push(pane);
+    }
+
+    /// How recently a pane under node `id` had the focus: its place in
+    /// the history, the later the more recent; none for a node none of
+    /// whose panes ever had it.
+    fn recency(&self, id: NodeId) -> Option<usize> {
+        self.panes_under(id)
+            .into_iter()
+            .filter_map(|pane| self.history.iter().rposition(|seen| *seen == pane))
+            .max()
+    }
+
+    /// How recently pane `pane` had the focus.
+    fn pane_recency(&self, pane: PaneId) -> Option<usize> {
+        self.history.iter().rposition(|seen| *seen == pane)
+    }
+
+    /// Container `id` lost its focused child: the focus goes to the
+    /// child focused most recently, as i3's `con_next_focused` takes the
+    /// next of the container's focus stack (one never focused leaves it
+    /// where it is). A workspace's root that had the tiled focus gives it
+    /// to a float instead when that was focused more recently: i3 keeps
+    /// the floating windows in the workspace's focus stack too.
+    fn refocus(&mut self, id: NodeId) {
+        let Some(con) = self.container(id) else {
+            return;
+        };
+        let best = con
+            .children
+            .iter()
+            .enumerate()
+            .filter_map(|(at, child)| Some((self.recency(*child)?, at)))
+            .max();
+        if let Some((_, at)) = best
+            && let Some(con) = self.con_mut(id)
+        {
+            con.focus = at;
+        }
+        if self.parent(id).is_some() {
+            return;
+        }
+        let Some(n) = self.workspace_of_node(id) else {
+            return;
+        };
+        let Some(ws) = self.workspace(n) else { return };
+        if ws.float_focus.is_some() {
+            return;
+        }
+        let float = ws
+            .floating
+            .iter()
+            .filter_map(|float| Some((self.pane_recency(float.pane)?, float.pane)))
+            .max();
+        if let Some((seen, pane)) = float
+            && best.is_none_or(|(tiled, _)| seen > tiled)
+            && let Some(ws) = self.ws_mut(n)
+        {
+            ws.float_focus = Some(pane);
+        }
+    }
+
+    /// The pane that takes the focus on workspace `n` when its focused
+    /// float went: the float focused most recently, unless a tiled pane
+    /// was focused more recently still (none then: the tiled focus).
+    /// One never focused: the top float when nothing is tiled.
+    fn next_float_focus(&self, n: u16) -> Option<PaneId> {
+        let ws = self.workspace(n)?;
+        let float = ws
+            .floating
+            .iter()
+            .filter_map(|float| Some((self.pane_recency(float.pane)?, float.pane)))
+            .max();
+        let tiled = self.recency(ws.root);
+        match float {
+            Some((seen, pane)) if tiled.is_none_or(|tiled| seen > tiled) => Some(pane),
+            None if self.panes_under(ws.root).is_empty() => ws.floating.last().map(|f| f.pane),
+            _ => None,
         }
     }
 
@@ -1188,6 +1385,7 @@ impl Tree {
             con.focus = at;
         }
         self.settle_fullscreen();
+        self.note_focus();
     }
 
     /// Sets workspace `n`'s scope: the node `focus` commands keep inside
@@ -1221,11 +1419,14 @@ impl Tree {
 
     // ----- keeping the tree minimal -----
 
-    /// Keeps the tree minimal, as i3 does: an empty container goes; a
-    /// container holding only another container gives way to it; a split
-    /// holding one pane dissolves. A container `split` just made around
-    /// one node is left alone while it waits for a second. An empty
-    /// workspace goes too, unless it is showing, named, or pinned.
+    /// Keeps the tree as i3 keeps it: an empty container goes
+    /// (`con_on_remove_child`), and a split holding one split across it
+    /// that runs along its own container gives way to that one's
+    /// children (`tree_flatten`); a container of one is left as it is.
+    /// The focus that was on a float gone goes where i3's focus stack
+    /// sends it. An empty workspace goes too, unless it is showing or
+    /// pinned; a root laid out as tabs or a stack hands that layout to a
+    /// container of its children ([`Self::split_root`]).
     pub fn tidy(&mut self) {
         let numbers: Vec<u16> = self.workspaces.keys().copied().collect();
         for n in numbers {
@@ -1233,6 +1434,17 @@ impl Tree {
                 continue;
             };
             let root = self.normalize(root, true).unwrap_or(root);
+            self.split_root(root);
+            if let Some(ws) = self.workspace(n)
+                && let Some(pane) = ws.float_focus
+                && !ws.floating.iter().any(|f| f.pane == pane)
+                && self.leaf(pane).is_none()
+            {
+                let next = self.next_float_focus(n);
+                if let Some(ws) = self.ws_mut(n) {
+                    ws.float_focus = next;
+                }
+            }
             let tiled = self.panes_under(root);
             let leaf = self.focused_leaf_under(root);
             let scope = self
@@ -1264,17 +1476,13 @@ impl Tree {
             {
                 ws.float_focus = Some(top.pane);
             }
-            let empty = tiled.is_empty() && ws.floating.is_empty() && ws.name.is_empty();
+            // Named or not (i3's `workspace_show`): the workspace i3
+            // goes back to is still named, made again when gone to.
+            let empty = tiled.is_empty() && ws.floating.is_empty();
             if empty && n != self.current && self.pinned != Some(n) {
                 self.workspaces.remove(&n);
                 self.free(root);
             }
-        }
-        if self
-            .previous
-            .is_some_and(|n| !self.workspaces.contains_key(&n))
-        {
-            self.previous = None;
         }
         // A closed pane's lock goes with it.
         if !self.locked_panes.is_empty() {
@@ -1283,6 +1491,42 @@ impl Tree {
                 .into_iter()
                 .filter(|pane| self.leaf(*pane).is_some())
                 .collect();
+        }
+        // And its place in the focus history.
+        if !self.history.is_empty() {
+            let history = std::mem::take(&mut self.history);
+            self.history = history
+                .into_iter()
+                .filter(|pane| self.leaf(*pane).is_some() || self.float(*pane).is_some())
+                .collect();
+        }
+        self.note_focus();
+    }
+
+    /// i3's workspace is always a split: root `root` laid out as tabs or
+    /// a stack (a tree an older build stored, a shape grafted) holds its
+    /// children in a new container of that layout and goes back to the
+    /// split it had, as i3's `con_set_layout` on a workspace does.
+    fn split_root(&mut self, root: NodeId) {
+        let Some(con) = self.container(root) else {
+            return;
+        };
+        if con.layout.is_split() {
+            return;
+        }
+        let (layout, back) = (con.layout, con.last_split.unwrap_or(Layout::SplitH));
+        if !con.children.is_empty()
+            && self.encapsulate(root).is_some()
+            && let Some(inner) = self
+                .container(root)
+                .and_then(|con| con.children.first().copied())
+            && let Some(held) = self.con_mut(inner)
+        {
+            held.layout = layout;
+            held.last_split = Some(back);
+        }
+        if let Some(con) = self.con_mut(root) {
+            con.layout = back;
         }
     }
 
@@ -1293,12 +1537,17 @@ impl Tree {
     }
 
     /// Normalises the subtree at `id`, and gives the node that takes its
-    /// place: itself, the one child it gave way to, or none when it went.
+    /// place: itself, or none when it went (an empty container below a
+    /// root). A child that is a redundant pair ([`Self::redundant`]) gives
+    /// way to its inner container's children, as i3's `tree_flatten`
+    /// does.
     fn normalize(&mut self, id: NodeId, is_root: bool) -> Option<NodeId> {
         let (children, focus) = {
             let con = self.container(id)?;
             (con.children.clone(), con.focus)
         };
+        let had = !children.is_empty();
+        let axis = self.container(id)?.layout.axis();
         let mut kept = Vec::with_capacity(children.len());
         // The focused child followed by what it is now (the one it gave
         // way to), never by its place: a container emptied before it
@@ -1310,12 +1559,33 @@ impl Tree {
             } else {
                 self.normalize(child, false)
             };
-            if let Some(node) = node {
-                if at == focus {
-                    focused = Some(node);
+            let Some(node) = node else { continue };
+            if let Some(inner) = self.redundant(node, axis) {
+                let (grand, inner_focus) = {
+                    let con = self.container(inner)?;
+                    (con.children.clone(), con.children.get(con.focus).copied())
+                };
+                let weight = self.nodes.get(node).map_or(1.0, |n| n.weight);
+                for child in &grand {
+                    if let Some(moved) = self.nodes.get_mut(*child) {
+                        moved.weight = weight;
+                    }
                 }
-                kept.push(node);
+                if at == focus {
+                    focused = inner_focus;
+                }
+                kept.extend(grand);
+                self.nodes.remove(inner);
+                self.nodes.remove(node);
+                let now = inner_focus.unwrap_or(id);
+                self.rescope(inner, now);
+                self.rescope(node, now);
+                continue;
             }
+            if at == focus {
+                focused = Some(node);
+            }
+            kept.push(node);
         }
         for child in &kept {
             if let Some(node) = self.nodes.get_mut(*child) {
@@ -1326,47 +1596,33 @@ impl Tree {
             self.nodes.remove(id);
             return None;
         }
-        let weight = self.nodes.get(id).map_or(1.0, |node| node.weight);
-        let (layout, keep, label, locked) = {
-            let con = self.con_mut(id)?;
-            con.children.clone_from(&kept);
-            con.focus = focused
-                .and_then(|node| kept.iter().position(|child| *child == node))
-                .unwrap_or_else(|| con.focus.min(kept.len().saturating_sub(1)));
-            if kept.len() > 1 {
-                con.keep = false;
-            }
-            (con.layout, con.keep, con.label.clone(), con.locked)
-        };
-        let [only] = kept[..] else { return Some(id) };
-        let gives_way = match self.con_mut(only) {
-            Some(_) if keep => false,
-            // A workspace's root never is a locked group: it stays, the
-            // group inside it.
-            Some(inner) if is_root && inner.locked => false,
-            // What the container was goes to the one taking its place:
-            // its name, and its lock (a group that lost a pane is still
-            // one).
-            Some(inner) => {
-                if inner.label.is_none() {
-                    inner.label = label;
-                }
-                inner.locked |= locked;
-                true
-            }
-            None => !is_root && layout.is_split() && !keep,
-        };
-        if !gives_way {
-            return Some(id);
+        let con = self.con_mut(id)?;
+        con.children.clone_from(&kept);
+        con.focus = focused
+            .and_then(|node| kept.iter().position(|child| *child == node))
+            .unwrap_or_else(|| con.focus.min(kept.len().saturating_sub(1)));
+        if focused.is_none() && had && !kept.is_empty() {
+            self.refocus(id);
         }
-        let parent = self.parent(id);
-        self.nodes.remove(id);
-        if let Some(node) = self.nodes.get_mut(only) {
-            node.parent = parent;
-            node.weight = weight;
-        }
-        self.rescope(id, only);
-        Some(only)
+        Some(id)
+    }
+
+    /// The inner container when node `id`, a child of a container along
+    /// `axis`, is a redundant pair i3's `tree_flatten` takes away: a split
+    /// holding one split only, the inner one across it and along `axis`.
+    /// A named or locked container is never taken away.
+    fn redundant(&self, id: NodeId, axis: Axis) -> Option<NodeId> {
+        let con = self.container(id)?;
+        let [inner] = con.children[..] else {
+            return None;
+        };
+        let held = self.container(inner)?;
+        let plain = |c: &Container| c.layout.is_split() && c.label.is_none() && !c.locked;
+        (plain(con)
+            && plain(held)
+            && con.layout.axis() != held.layout.axis()
+            && held.layout.axis() == axis)
+            .then_some(inner)
     }
 
     /// Moves a scope that named `gone` to `now`, the node that took its
@@ -1384,7 +1640,7 @@ impl Tree {
 
     /// Whether the tree is one its own methods could have made:
     ///
-    /// * the workspace showing exists, and every root is a container with
+    /// * the workspace showing exists, and every root is a split container with
     ///   no parent;
     /// * every node of the arena is in exactly one workspace's tree, and
     ///   each child names its container as its parent;
@@ -1421,6 +1677,12 @@ impl Tree {
             if self.container(ws.root).is_some_and(|root| root.locked) {
                 return bad(format!("workspace {n}'s root is locked"));
             }
+            if self
+                .container(ws.root)
+                .is_some_and(|root| !root.layout.is_split())
+            {
+                return bad(format!("workspace {n}'s root is not a split"));
+            }
             self.check_node(ws.root, true, &mut seen, &mut panes)?;
             self.check_workspace(*n, ws, &mut panes)?;
         }
@@ -1437,7 +1699,7 @@ impl Tree {
             return bad("the next pane id is at its last value".to_owned());
         }
         if let Some(n) = self.previous
-            && (n == self.current || !self.workspaces.contains_key(&n))
+            && (n == self.current || !(1..=Self::WORKSPACES).contains(&n))
         {
             return bad(format!("the previous workspace {n} is not another one"));
         }
@@ -1538,22 +1800,23 @@ impl Tree {
     }
 
     /// Whether [`Tree::tidy`] would change nothing of the tree's shape: no
-    /// container holds one container only, and no split below a root
-    /// holds one pane, unless it waits for a second node.
+    /// container below a root is empty, and no pair is redundant.
     #[must_use]
     pub fn is_minimal(&self) -> bool {
         self.nodes.values().all(|node| {
             let Kind::Container(con) = &node.kind else {
                 return true;
             };
-            let [only] = con.children[..] else {
-                return true;
-            };
-            if let Some(inner) = self.container(only) {
-                // A root keeps a locked group whole (normalize's rule).
-                return con.keep || (node.parent.is_none() && inner.locked);
+            if node.parent.is_none() && !con.layout.is_split() {
+                return false;
             }
-            node.parent.is_none() || !con.layout.is_split() || con.keep
+            if con.children.is_empty() {
+                return node.parent.is_none();
+            }
+            let axis = con.layout.axis();
+            con.children
+                .iter()
+                .all(|child| self.redundant(*child, axis).is_none())
         })
     }
 }

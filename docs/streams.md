@@ -10,7 +10,7 @@ Every terminal pane has named streams that programs outside connect to:
 |-------------|------------------------------------------------------------|
 | `output`    | what the pane's program writes, raw, as it writes it (read) |
 | `input`     | bytes for the program, as if typed (write)                 |
-| `events`    | JSON lines: `{"event":"title","title":…}`, `bell`, `exit` (read) |
+| `events`    | JSON lines: `{"event":"title","title":…}`, `bell`, `failed`, `exit` (read) |
 | any other   | a channel of the pane's own: each program connected to it reads what the others write |
 | `stdout`, `stderr` | a split pane's program's stdout and stderr apart (read) |
 | `gate`      | a gated pane waits until something is written to it    |

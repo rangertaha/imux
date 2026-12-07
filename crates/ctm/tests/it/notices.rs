@@ -133,3 +133,18 @@ fn the_bar_shows_the_notices_beside_the_time_never_under_it() {
     assert!(top.contains("⚑1") && top.contains("12:34"), "{top}");
     assert!(top.find("⚑1") < top.find("12:34"), "{top}");
 }
+
+/// `notices go N` for a notice of a pane this view does not show goes
+/// there (brought into the view), as every way to a pane does.
+#[test]
+fn notices_go_to_a_hidden_pane_brings_it_into_view() {
+    let mut m = crate::support::manager();
+    crate::support::press(&mut m, "$mod+Return $mod+Return");
+    let panes = m.tree().panes();
+    let (one, two) = (panes[0], panes[1]);
+    assert!(m.hide_pane(two));
+    assert_eq!(m.tree().focused(), Some(one));
+    let id = m.notify(ctm::Level::Warn, None, "disk 90%", Some(two), "test");
+    assert!(m.command(&format!("notices go {id}")).is_ok());
+    assert_eq!(m.tree().focused(), Some(two), "{:?}", m.message());
+}

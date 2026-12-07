@@ -25,9 +25,12 @@ the screen always says which. `crates/ctm-core/src/modes.config`,
 INPUT, where Esc is the program's (`$mod+i` too, for the terminals that
 send `$mod+Esc` as two Escapes). *Why:* one way back from anywhere.
 
-**`$mod` falls through.** Any `$mod` key is COMMAND's key without `$mod`,
-from any mode, unless the mode binds it itself (`Config::mode_binding`).
-*Why:* the tree is always one chord away, even while typing.
+**The `$mod` layer is i3's, and no more.** COMMAND's `$mod` keys (i3's
+default config's) work from every mode, unless the mode binds the key
+itself (`Config::mode_binding`); any other `$mod` key is the program's
+in INPUT. imux's own keys are COMMAND's plain keys, or a config mode's,
+one entered for a single key (`mode --once`). *Why:* the tree is always
+one chord away while typing, and a shell keeps its Alt keys.
 
 **A pane's mode lives under ctm's.** A pane in a mode of its own that is
 not text (a terminal's scrollback) is under VISUAL: the chip says `VISUAL
@@ -50,9 +53,11 @@ gives the status back. With no status line the command line is the
 screen's last row, shown only while in use. `chrome/statusline.rs`,
 `render.rs` (the `Screen::line` the focused bar becomes).
 
-**Whole when focused, faint when not.** Every other pane draws a dim
-line, its directory alone (nvim's inactive statusline). *Why:* where the
-focus is reads at a glance, and the other panes still say where they are.
+**Shown when focused, blank when not, lean.** The focused pane's line
+shows the mode's first letter and how far down its history it is, on no
+colour of its own; every other pane's row is blank. *Why:* the owner's
+taste: where the focus is reads at a glance without chrome competing
+with what the panes hold.
 
 **A row held never moves.** Every pane keeps its status line's row,
 focused or not (`Bars::holds` ignores the focus). *Why:* the focus
@@ -62,7 +67,8 @@ gutter, sized for the most lines there can be so it never widens as the
 scrollback fills.
 
 **Segments are named, so anyone can add one.** The config orders them
-(`statusline mode git path status | keys program host position`); a name
+(`statusline mode | percent` by default; `git path status | keys program
+host position` there too); a name
 that is none of ctm's is the host's or a plugin's (`Components::segment`,
 `imux::segment`). What does not fit gives way from the right's first
 segment, the mode last. *Why:* customisable by config and by plugins
@@ -133,7 +139,7 @@ panel's keys and the status line's hints are ordered by what usually
 follows (the model's chain of commands and keys), each with how likely.
 
 **A first run greets.** The command line names the keys to begin with
-(`i types into the pane · ? help · click IMUX for the menu`) until a
+(`i types into the pane · ? help · click M for the menu`) until a
 first `$mod` key; `:tour` walks five steps, each the key as it is bound.
 
 ## The tiling

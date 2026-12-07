@@ -2,9 +2,9 @@
 source: crates/ctm/tests/it/screen.rs
 expression: terminal.backend()
 ---
-"MENU  1   COMMAND   pane 3                                                      "
-" 1 ────────────────────────────────────┐ 2 ────────────────────────────────────┐"
-"Table 1 12                          ┌ 3 ────────────────────────────────────┐  │"
+"MENU  1                                                                 COMMAND "
+" Table 1 ──────────────────────────────┐ Table 2 ──────────────────────────────┐"
+"Table 1 12                          ┌ Stats 3 ──────────────────────────────┐  │"
 "                                    │NODES                                  │  │"
 "                                    │    right         ██████████······  62%│  │"
 "                                    │    5 of 8 guesses right · 10 steps · …│  │"
@@ -18,11 +18,11 @@ expression: terminal.backend()
 "                                    │    Stats 3       ██▎·············    1│  │"
 "                                    │  actions                              │  │"
 "                                    │    focus         ████████████████    3│  │"
-"                                    │Stats, floating: :focus mode_toggle ba…│  │"
+"                                    │    command       ██████████▋·····    2│  │"
 "                                    └───────────────────────────────────────┘  │"
 "                                       │                                       │"
 "                                       │                                       │"
 "                                       │                                       │"
 "                                       │                                       │"
 "                                       │                                       │"
-" Table                                 │ Table                                 │"
+"Stats, floating: Alt+Space back to the tiling · Alt+Shift+Space tiles it        "

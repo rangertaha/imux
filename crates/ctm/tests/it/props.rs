@@ -147,7 +147,15 @@ proptest! {
         let before = (tree.focused(), tree.scope());
         tree.move_direction(dir);
         prop_assert_eq!(tree.focused(), before.0);
-        prop_assert_eq!(tree.scope(), before.1, "the focused node is still the one moved");
+        // A container that went in a flatten (i3's tree_flatten) is
+        // the scope no more; any other is still the one moved.
+        let kept = match before.1 {
+            Some(ctm::Focus::Node(node)) => tree.node(node).is_some(),
+            _ => true,
+        };
+        if kept {
+            prop_assert_eq!(tree.scope(), before.1, "the focused node is still the one moved");
+        }
     }
 
     #[test]
@@ -209,7 +217,10 @@ fn keys() -> Vec<String> {
         "Ctrl+u",
         "Ctrl+n",
         "Ctrl+p",
-        "$mod+Shift+z",
+        "Shift+z",
+        "$mod+o",
+        "$mod+n",
+        "$mod+Shift+Escape",
     ];
     keys.extend(plain.iter().map(|key| (*key).to_owned()));
     keys

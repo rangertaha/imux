@@ -8,8 +8,10 @@
 //! A key is read in this order:
 //!
 //! 1. `$mod` is resolved: Alt held, or the prefix chord pressed before.
-//! 2. A `$mod` key is the mode's own binding of it, else COMMAND's, else
-//!    COMMAND's key without `$mod` (`$mod+j` is `j` from any mode).
+//! 2. A `$mod` key is the mode's own binding of it, else the `$mod`
+//!    layer's (COMMAND's `$mod` keys, i3's, from any mode). In INPUT, a
+//!    program given `$mod` keys (`passthrough`) has them first, and a
+//!    `$mod` key bound in neither is the program's.
 //! 3. In INPUT, every other key goes to the focused pane: a terminal's
 //!    program types it.
 //! 4. In COMMAND (the default mode), a container's own key (the arrows in
@@ -453,7 +455,29 @@ pub(crate) enum Acting {
     Person,
 }
 
+/// What a mode's key does, as its hint lists it: back for the way out.
+fn mode_key_label(command: &Command) -> String {
+    match command {
+        Command::Mode(name) if name == DEFAULT_MODE => "back to COMMAND".to_owned(),
+        Command::Mode(name) => format!("{} mode", crate::config::mode_word(name)),
+        command => command.to_string(),
+    }
+}
+
+/// A mode entered for one key: the mode, the mode it was entered from,
+/// and the pane that had the focus then.
+#[derive(Debug, Clone)]
+pub(crate) struct Once {
+    mode: String,
+    from: String,
+    pane: Option<PaneId>,
+}
+
 /// The tile manager.
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "each is a state of its own (a prefix pressed, the next key passed, ...), none depends on another"
+)]
 pub struct Manager<A: App = NoApp> {
     config: Config,
     pub(crate) components: Box<dyn Components<A>>,
@@ -538,6 +562,11 @@ pub struct Manager<A: App = NoApp> {
     /// while the steps follow each other, so a visit on the way does not
     /// reorder it.
     walk: Option<(bool, Vec<PaneId>, std::time::Instant)>,
+    /// A mode entered for one key (`mode --once "open"`): back to where
+    /// it was entered from once a key is read in it.
+    once: Option<Once>,
+    /// The next key goes to the focused terminal as typed (`pass`).
+    pass_next: bool,
     /// The pane an overlay previews (the chooser's row on), drawn this
     /// frame as it draws itself: what the overlay shows of it.
     pub(crate) shot: Option<ratatui::buffer::Buffer>,
@@ -565,10 +594,6 @@ pub struct Manager<A: App = NoApp> {
     visual_from: Option<String>,
     /// What `yank` or `delete` put in the register, for `put`.
     pub(crate) register: Option<register::Register>,
-    /// The workspace names the config gave before it was last put in
-    /// place: a view renames only what the config changed, a name given
-    /// at runtime (`rename workspace`) kept otherwise.
-    config_names_before: BTreeMap<u16, String>,
     /// What the command line's row says to someone new: the start hint,
     /// the tour's step, or nothing.
     pub(crate) guide: crate::tour::Guide,
@@ -637,9 +662,7 @@ impl<A: App> Manager<A> {
         let theme = Theme::of(&config);
         let statusbars = config.statusbars;
         let mut tree = Tree::new();
-        for (n, name) in &config.workspaces {
-            tree.name_workspace(*n, name);
-        }
+        tree.set_names(&config.workspaces);
         Self {
             config,
             components,
@@ -675,6 +698,8 @@ impl<A: App> Manager<A> {
             focus_since: None,
             away: None,
             walk: None,
+            once: None,
+            pass_next: false,
             reader: Reader::default(),
             last_focused: None,
             items: true,
@@ -683,7 +708,6 @@ impl<A: App> Manager<A> {
             mode_pane: None,
             visual_from: None,
             register: None,
-            config_names_before: BTreeMap::new(),
             guide: crate::tour::Guide::Greeting,
             mode_since: std::time::Instant::now(),
             input_ended: None,
@@ -972,6 +996,7 @@ impl<A: App> Manager<A> {
     #[must_use]
     pub fn stale(&self) -> bool {
         self.pending_since.is_some()
+            || self.mode_panel_coming()
             || self.sequence.is_some()
             || self.overlay.as_ref().is_some_and(|overlay| overlay.stale())
             || self.panes.values().any(|pane| pane.instance.stale())
@@ -1367,10 +1392,62 @@ impl<A: App> Manager<A> {
         true
     }
 
-    /// The focused pane's which-key panel, once keys have been pending
-    /// `timeoutlen`: the keys so far, and what can follow each.
+    /// The which-key panel: the focused pane's, once keys have been
+    /// pending `timeoutlen` (the keys so far, and what can follow each);
+    /// else a mode's of the config's own, waited in as long.
     #[must_use]
     pub fn pending_panel(&self) -> Option<(String, Vec<(String, String)>)> {
+        self.pane_panel().or_else(|| self.mode_panel())
+    }
+
+    /// A mode of the config's own (RESIZE, OPEN, MOVE) with no key for
+    /// `timeoutlen`: its keys, as which-key shows the leader's. The
+    /// built-in modes' keys are many and known: `?` lists them.
+    fn mode_panel(&self) -> Option<(String, Vec<(String, String)>)> {
+        if crate::config::BUILT_IN_MODES.contains(&self.mode.as_str())
+            || self.mode_since.elapsed() < std::time::Duration::from_millis(self.config.timeoutlen)
+        {
+            return None;
+        }
+        let mut rows: Vec<(String, String)> = self
+            .config
+            .modes
+            .get(&self.mode)?
+            .iter()
+            .map(|(chord, command)| (self.show_chord(*chord), mode_key_label(command)))
+            .collect();
+        rows.extend(
+            self.config
+                .sequences
+                .get(&self.mode)
+                .into_iter()
+                .flatten()
+                .map(|(chords, command)| (self.show_sequence(chords), mode_key_label(command))),
+        );
+        let once = self
+            .once
+            .as_ref()
+            .is_some_and(|once| once.mode == self.mode);
+        let title = crate::config::mode_word(&self.mode);
+        Some((
+            if once {
+                format!("{title}: one key")
+            } else {
+                title
+            },
+            rows,
+        ))
+    }
+
+    /// Whether a mode's hint is yet to show or still rising: drawn again
+    /// until it is up.
+    fn mode_panel_coming(&self) -> bool {
+        !crate::config::BUILT_IN_MODES.contains(&self.mode.as_str())
+            && self.mode_since.elapsed()
+                < std::time::Duration::from_millis(self.config.timeoutlen) + Self::PANEL_RISE * 2
+    }
+
+    fn pane_panel(&self) -> Option<(String, Vec<(String, String)>)> {
         let since = self.pending_since?;
         if since.elapsed() < std::time::Duration::from_millis(self.config.timeoutlen) {
             return None;
@@ -1556,8 +1633,7 @@ impl<A: App> Manager<A> {
             pane.made = std::cell::OnceCell::new();
         }
         self.statusbars = config.statusbars;
-        let before = std::mem::replace(&mut self.config, config);
-        self.config_names_before = before.workspaces;
+        self.config = config;
         self.view_reconfigured();
     }
 
@@ -1575,22 +1651,10 @@ impl<A: App> Manager<A> {
     /// read let go; its mode kept while the config still has it (a
     /// reload while typing in INPUT leaves it INPUT), else COMMAND.
     fn view_reconfigured(&mut self) {
-        // Only what the config changed: a workspace whose line is new or
-        // says another name named so, one whose line went unnamed (unless
-        // it was renamed since); a name given at runtime kept.
-        let before = &self.config_names_before;
-        for (n, name) in &self.config.workspaces {
-            if before.get(n) != Some(name) {
-                self.tree.name_workspace(*n, name);
-            }
-        }
-        for (n, was) in before {
-            if !self.config.workspaces.contains_key(n)
-                && self.tree.workspace(*n).is_some_and(|ws| &ws.name == was)
-            {
-                self.tree.name_workspace(*n, "");
-            }
-        }
+        // A workspace named as the config named it before takes its new
+        // name; a name given at runtime is kept.
+        let names = self.config.workspaces.clone();
+        self.tree.set_names(&names);
         self.hints.clear();
         self.kept.clear();
         let known = self.mode == DEFAULT_MODE
@@ -1686,12 +1750,18 @@ impl<A: App> Manager<A> {
     }
 
     /// What a pane is called on the screen (its title, its tab, its card):
-    /// its number, and the name it was given when it was given one
-    /// (`2 · build logs`). The program's own title is not shown.
+    /// its name ([`Self::pane_name`]: the one it was given, else what it
+    /// holds and its number, `Table 3`); with `node_numbers on` its place
+    /// in its container, before the name it was given (`2 · build logs`,
+    /// `2`). The program's own title is not shown.
     #[must_use]
     pub fn pane_caption(&self, id: PaneId) -> String {
+        let label = self.panes.get(&id).and_then(|pane| pane.label.as_ref());
+        if !self.config.node_numbers {
+            return self.pane_name(id);
+        }
         let number = self.node_label(id);
-        match self.panes.get(&id).and_then(|pane| pane.label.as_ref()) {
+        match label {
             Some(label) => format!("{number} · {label}"),
             None => number,
         }
@@ -2309,9 +2379,79 @@ impl<A: App> Manager<A> {
         let Some(raw) = input::chord(&event) else {
             return;
         };
-        // A timer up holds every key but its unlock, as written or as
-        // `$mod` makes it.
-        if self.overlay.as_ref().is_some_and(|overlay| overlay.locks()) {
+        let once = self.once.as_ref().map(|once| once.mode.clone());
+        self.read_key(raw);
+        // A key read in a mode entered for one: back where it was entered
+        // from, unless it waits for more (a prefix, a sequence).
+        if let Some(mode) = once
+            && !self.prefix_pending
+            && self.sequence.is_none()
+            && self.once.as_ref().is_some_and(|once| once.mode == mode)
+            && let Some(once) = self.once.take()
+        {
+            self.end_once(once);
+        }
+    }
+
+    /// Back from a mode entered for one key to the mode it was entered
+    /// from, when the key left it there: INPUT only on the pane it was
+    /// on (INPUT ends when the focus leaves its pane), else COMMAND.
+    fn end_once(&mut self, once: Once) {
+        if self.mode != once.mode {
+            return;
+        }
+        let back = if once.from == INPUT_MODE && self.tree.focused() != once.pane {
+            DEFAULT_MODE.to_owned()
+        } else {
+            once.from
+        };
+        self.mode = back;
+        self.mode_since = std::time::Instant::now();
+        self.mode_pane = self.tree.focused();
+    }
+
+    /// Whether `chord`, a `$mod` key in INPUT, is the focused program's
+    /// by `passthrough` (`passthrough nvim`): never INPUT's own (the way
+    /// out).
+    fn passes_through(&self, chord: Chord) -> bool {
+        if self.mode != INPUT_MODE
+            || !chord.modifier
+            || self.config.passthrough.is_empty()
+            || self.config.binding(INPUT_MODE, &chord).is_some()
+            || !self.focused_takes_raw()
+        {
+            return false;
+        }
+        self.tree
+            .focused()
+            .and_then(|id| self.panes.get(&id))
+            .and_then(|pane| pane.instance.foreground())
+            .is_some_and(|program| self.config.passes(&program, &chord))
+    }
+
+    /// Hands `chord` to the focused terminal as it was typed: a `$mod`
+    /// key as Alt with the key, or the prefix and then the key.
+    fn hand_typed(&mut self, chord: Chord) {
+        if !chord.modifier {
+            self.hand_raw(chord);
+            return;
+        }
+        match self.config.modkey {
+            ModKey::Alt => self.hand_raw(Chord {
+                alt: true,
+                ..chord.as_typed()
+            }),
+            ModKey::Prefix(prefix) => {
+                self.hand_raw(prefix);
+                self.hand_raw(chord.as_typed());
+            }
+        }
+    }
+
+    /// A key while a timer is up: it holds every key but its unlock, as
+    /// written or as `$mod` makes it.
+    fn locked_key(&mut self, raw: Chord) {
+        {
             let unlock = self.config.timer.unlock;
             let resolved = match self.config.modkey {
                 ModKey::Alt if raw.alt => Some(Chord { alt: false, ..raw }.under_mod()),
@@ -2333,11 +2473,24 @@ impl<A: App> Manager<A> {
                 self.message = Some("timer stopped: its line not run".to_owned());
                 self.after();
             }
+        }
+    }
+
+    fn read_key(&mut self, raw: Chord) {
+        if self.overlay.as_ref().is_some_and(|overlay| overlay.locks()) {
+            self.locked_key(raw);
             return;
         }
         let Some(chord) = self.resolve_mod(raw) else {
             return;
         };
+        // After `pass`: this key is the program's as typed, whatever it is.
+        if std::mem::take(&mut self.pass_next) {
+            self.reader.reset();
+            self.hand_typed(chord);
+            self.after();
+            return;
+        }
         if chord.modifier {
             self.guide.greeted();
         }
@@ -2360,6 +2513,13 @@ impl<A: App> Manager<A> {
                 self.flow(flow, overlay);
                 return;
             }
+        }
+        // A program given `$mod` keys (`passthrough nvim`) has them in
+        // INPUT, before any of imux's.
+        if self.passes_through(chord) {
+            self.reader.reset();
+            self.hand_typed(chord);
+            return;
         }
         // A key sequence of the mode's (`]e`): waited on, or run.
         if self.sequence_key(chord) {
@@ -2388,6 +2548,17 @@ impl<A: App> Manager<A> {
         {
             self.reader.reset();
             self.hand_raw(chord);
+            return;
+        }
+        // In INPUT a `$mod` key that neither INPUT nor the `$mod` layer
+        // binds is the program's (Alt+b, Alt+f in a shell).
+        if chord.modifier
+            && self.mode == INPUT_MODE
+            && self.focused_takes_raw()
+            && self.config.mode_binding(INPUT_MODE, &chord).is_none()
+        {
+            self.reader.reset();
+            self.hand_typed(chord);
             return;
         }
         // A key of the mode's own (VISUAL's `l`) keeps the mode as it
@@ -2730,6 +2901,11 @@ impl<A: App> Manager<A> {
                 self.path = None;
                 self.run(&command);
             }
+            // A mode entered for one key: any other key only goes back.
+            None if self
+                .once
+                .as_ref()
+                .is_some_and(|once| once.mode == self.mode) => {}
             // Something happened: the key did nothing here. `?` has the keys.
             None => {
                 self.operator_missed(&chord.to_string());
@@ -4134,13 +4310,14 @@ impl<A: App> Manager<A> {
                 .collect(),
             deleted: match &self.register {
                 // Kept to the panes still running (one closed since goes).
-                Some(register::Register::Deleted(shape)) => shape.map(&mut |pane| {
-                    (self.panes.contains_key(&pane)
-                        && self.tree.leaf(pane).is_none()
-                        && self.tree.float(pane).is_none())
-                    .then_some(pane)
-                }),
-                _ => None,
+                Some(register::Register::Deleted(shapes)) => {
+                    crate::state::keeping_shapes(shapes.clone(), &mut |pane| {
+                        self.panes.contains_key(&pane)
+                            && self.tree.leaf(pane).is_none()
+                            && self.tree.float(pane).is_none()
+                    })
+                }
+                _ => Vec::new(),
             },
         }
     }
@@ -4178,15 +4355,11 @@ impl<A: App> Manager<A> {
         self.focus_since = None;
         // What was deleted and not put, its panes made again: a put
         // places them.
-        self.register = state
-            .deleted
-            .and_then(|shape| {
-                shape.map(&mut |pane| {
-                    (self.panes.contains_key(&pane) && !self.tree.panes().contains(&pane))
-                        .then_some(pane)
-                })
-            })
-            .map(register::Register::Deleted);
+        let shown = self.tree.panes();
+        let deleted = crate::state::keeping_shapes(state.deleted, &mut |pane| {
+            self.panes.contains_key(&pane) && !shown.contains(&pane)
+        });
+        self.register = (!deleted.is_empty()).then_some(register::Register::Deleted(deleted));
         // A pane none could be made for is left out, the rest kept.
         let left_out: Vec<PaneId> = self
             .tree

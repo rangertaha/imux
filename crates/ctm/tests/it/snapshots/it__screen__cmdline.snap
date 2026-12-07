@@ -2,8 +2,8 @@
 source: crates/ctm/tests/it/screen.rs
 expression: terminal.backend()
 ---
-"MENU  1   PROMPT   11 · pane 1                                                  "
-" 1 ────────────────────────────────────────────────────────────────────────────┐"
+"MENU  1                                                                  PROMPT "
+" Table 1 ──────────────────────────────────────────────────────────────────────┐"
 "Table 1                                                                        │"
 "                                                                               │"
 "                                                                               │"
@@ -19,10 +19,10 @@ expression: terminal.backend()
 "                                                                               │"
 "                                                                               │"
 "                                                                               │"
-" layout cards                                                     commands · x │"
-" layout tabbed                                                    commands · w │"
-" layout default                                                       commands │"
-" layout stacking                                            commands · Shift+s │"
-" layout carousel                                            commands · Shift+z │"
-" layout toggle split                                              commands · e │"
-":lay                                                                           │"
+"  layout cards            commands · x                                         │"
+"  layout tabbed           commands · w                                         │"
+"  layout default              commands                                         │"
+"  layout stacking   commands · Shift+s                                         │"
+"  layout carousel   commands · Shift+z                                         │"
+"  layout toggle split     commands · e                                         │"
+":lay                                                                            "

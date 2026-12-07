@@ -3456,6 +3456,7 @@ name = "imux-dag"
 version = "0.0.1"
 dependencies = [
  "clap",
+ "ctm-core",
  "imux-fleet",
  "imux-kernel",
  "serde",

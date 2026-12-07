@@ -22,6 +22,8 @@ struct Seen {
     lines: Vec<String>,
     ended: bool,
     mice: Vec<(u16, u16)>,
+    /// The program in its foreground, as a terminal tells it.
+    program: Option<String>,
 }
 
 struct Raw(Rc<RefCell<Seen>>);
@@ -35,6 +37,10 @@ impl Component for Raw {
 
     fn raw_keys(&self) -> bool {
         true
+    }
+
+    fn foreground(&self) -> Option<String> {
+        self.0.borrow().program.clone()
     }
 
     fn key(&mut self, chord: Chord, _: &mut PaneCtx<'_>) -> Outcome {
@@ -109,9 +115,119 @@ impl Components for Parts {
 }
 
 fn raw_manager() -> (Manager, Rc<RefCell<Seen>>) {
+    raw_manager_with("")
+}
+
+fn raw_manager_with(config: &str) -> (Manager, Rc<RefCell<Seen>>) {
     let seen = Rc::new(RefCell::new(Seen::default()));
-    let manager = Manager::new(Config::default(), Box::new(Parts(Rc::clone(&seen))));
+    let config = Config::parse(config).unwrap_or_else(|err| panic!("{err}"));
+    let manager = Manager::new(config, Box::new(Parts(Rc::clone(&seen))));
     (manager, seen)
+}
+
+#[test]
+fn in_input_a_mod_key_the_mod_layer_lacks_is_the_program_s() {
+    let (mut m, seen) = raw_manager();
+    press(&mut m, "Return Return i");
+    let right = m.tree().focused();
+    // readline's Alt+b, Alt+u: no key of i3's, so the program's, as typed.
+    press(&mut m, "$mod+b $mod+u");
+    assert_eq!(seen.borrow().keys, ["Alt+b", "Alt+u"]);
+    assert_eq!(m.mode(), "input");
+    assert!(m.message().is_none(), "{:?}", m.message());
+    // An i3 key is imux's: the focus moves, nothing typed.
+    press(&mut m, "$mod+j");
+    assert_ne!(m.tree().focused(), right);
+    assert_eq!(seen.borrow().keys.len(), 2);
+    // In COMMAND no key is the program's, $mod's neither.
+    press(&mut m, "$mod+b");
+    assert_eq!(seen.borrow().keys.len(), 2);
+}
+
+#[test]
+fn passthrough_gives_a_program_the_mod_layer_and_keeps_the_way_out() {
+    let (mut m, seen) = raw_manager_with("passthrough nvim\n");
+    press(&mut m, "Return Return i");
+    let right = m.tree().focused();
+    seen.borrow_mut().program = Some("nvim".to_owned());
+    press(&mut m, "$mod+j $mod+Shift+1");
+    assert_eq!(seen.borrow().keys, ["Alt+j", "Alt+!"]);
+    assert_eq!(m.tree().focused(), right, "nvim's, not imux's");
+    // The way out of INPUT is never passed on.
+    press(&mut m, "$mod+Escape");
+    assert_eq!(m.mode(), "default");
+    // Another program: the $mod layer is imux's again.
+    seen.borrow_mut().program = Some("zsh".to_owned());
+    press(&mut m, "i $mod+j");
+    assert_ne!(m.tree().focused(), right);
+    assert_eq!(seen.borrow().keys.len(), 2);
+}
+
+#[test]
+fn pass_sends_the_next_key_as_typed_a_mod_key_too() {
+    let (mut m, seen) = raw_manager();
+    press(&mut m, "Return Return i");
+    let right = m.tree().focused();
+    press(&mut m, "$mod+Shift+Escape $mod+j");
+    assert_eq!(seen.borrow().keys, ["Alt+j"]);
+    assert_eq!(m.tree().focused(), right);
+    // Only the one: the next $mod+j is imux's.
+    press(&mut m, "$mod+j");
+    assert_ne!(m.tree().focused(), right);
+    // From the open mode, as vim's Ctrl+v: $mod+o v (INPUT again first:
+    // the focus moving ended it).
+    press(&mut m, "i $mod+o v $mod+semicolon");
+    assert_eq!(seen.borrow().keys, ["Alt+j", "Alt+;"]);
+    assert_eq!(m.mode(), "input");
+}
+
+#[test]
+fn a_mode_entered_once_runs_one_key_then_goes_back_where_it_was() {
+    let (mut m, seen) = raw_manager();
+    press(&mut m, "Return i $mod+o");
+    assert_eq!(m.mode(), "open");
+    // A key of its: run, and back to INPUT.
+    press(&mut m, "c");
+    assert!(m.overlay_open(), "the command picker");
+    assert_eq!(m.mode(), "input");
+    press(&mut m, "Escape");
+    // Escape, or a key it lacks: only back, nothing said, nothing typed.
+    press(&mut m, "$mod+o Escape");
+    assert_eq!(m.mode(), "input");
+    press(&mut m, "$mod+o q");
+    assert_eq!(m.mode(), "input");
+    assert!(seen.borrow().keys.is_empty(), "{:?}", seen.borrow().keys);
+    assert!(m.message().is_none(), "{:?}", m.message());
+    // From COMMAND, back to COMMAND.
+    press(&mut m, "$mod+Escape $mod+o x");
+    assert_eq!(m.mode(), "default");
+}
+
+#[test]
+fn a_config_s_mode_shows_its_keys_after_a_pause() {
+    let (mut m, _) = raw_manager_with("timeoutlen 0\n");
+    press(&mut m, "Return $mod+r");
+    let (title, rows) = some(m.pending_panel(), "RESIZE's hint");
+    assert_eq!(title, "RESIZE");
+    assert!(
+        rows.iter()
+            .any(|(key, does)| key == "j" && does == "resize shrink width"),
+        "{rows:?}"
+    );
+    assert!(
+        rows.iter()
+            .any(|(key, does)| key == "Escape" && does == "back to COMMAND")
+    );
+    press(&mut m, "Escape i $mod+o");
+    let (title, _) = some(m.pending_panel(), "OPEN's hint");
+    assert_eq!(title, "OPEN: one key");
+    // The built-in modes' keys are `?`'s.
+    press(&mut m, "Escape");
+    assert!(m.pending_panel().is_none());
+    // Not before the pause.
+    let (mut m, _) = raw_manager();
+    press(&mut m, "Return $mod+r");
+    assert!(m.pending_panel().is_none());
 }
 
 #[test]
@@ -183,8 +299,8 @@ fn the_bar_says_input_the_idle_command_line_is_hidden_and_the_mouse_is_the_pane_
     let drawn = screen(&mut m, 60, 12);
     let bar = drawn.lines().next().unwrap_or_default();
     assert!(
-        bar.contains(" INPUT ") && bar.trim_end().ends_with("11 · pane 1"),
-        "the mode on the bar, then where the focus is: {drawn}"
+        bar.contains("INPUT") && !bar.contains("pane 1"),
+        "the bar lean, the mode at its right end: {drawn}"
     );
     let last = drawn.lines().last().unwrap_or_default();
     assert!(!last.starts_with(':'), "no idle command line: {drawn}");
@@ -243,9 +359,12 @@ fn the_keys_menu_shows_command_s_plain_keys_as_running_in_a_terminal_pane() {
     press(&mut m, "Return");
     // COMMAND's `?` runs help in a terminal pane too: its program sees
     // keys only in INPUT.
-    press(&mut m, "$mod+shift+m slash h e l p");
+    press(&mut m, "Shift+m slash h e l p");
     let found = screen(&mut m, 120, 40);
-    assert!(found.contains("KEYS › COMMAND › Tools"), "{found}");
+    assert!(
+        found.contains("Help                  KEYS › COMMAND › Tool"),
+        "{found}"
+    );
     assert!(!found.contains("(dimmed)"), "{found}");
 }
 

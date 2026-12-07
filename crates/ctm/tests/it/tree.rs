@@ -74,9 +74,9 @@ fn split_on_a_pane_left_alone_in_tabs_holds_the_direction_it_promises() {
     open(&mut tree);
     assert_eq!(
         now(&tree),
-        "h[1 2 v[3 5*] 4]",
-        "the next pane opens below, as the split said; set on the tabs, \
-         the split would have gone with them and it would open to the right"
+        "h[1 2 t[v[3 5*]] 4]",
+        "the next pane opens below, as the split said: the pane alone in \
+         tabs is wrapped, as i3 does"
     );
     valid(&tree);
 }
@@ -104,8 +104,10 @@ fn split_on_a_focused_container_wraps_the_container() {
     tree.tidy();
     assert_eq!(now(&tree), "h[1 h[^v[2 3*]]]");
     valid(&tree);
+    // i3's `tree_open_con`: beside the focused container, in its
+    // container, not inside it.
     open(&mut tree);
-    assert_eq!(now(&tree), "h[1 h[v[2 3 4*]]]");
+    assert_eq!(now(&tree), "h[1 h[v[2 3] 4*]]");
 }
 
 #[test]
@@ -119,10 +121,9 @@ fn focus_goes_into_a_container_by_its_last_focused_child() {
     assert_eq!(now(&tree), "h[1* v[2 3]]");
     tree.focus_direction(Direction::Right);
     assert_eq!(now(&tree), "h[1 v[2* 3]]");
-    assert_eq!(
-        tree.focus_direction(Direction::Right),
-        Some(Note::NoPane(Direction::Right))
-    );
+    // Past the edge it wraps, as i3's `focus_wrapping yes`.
+    assert_eq!(tree.focus_direction(Direction::Right), None);
+    assert_eq!(now(&tree), "h[1* v[2 3]]");
 }
 
 #[test]
@@ -145,18 +146,20 @@ fn focus_parent_and_child_walk_the_path_to_the_pane() {
 }
 
 #[test]
-fn with_a_container_focused_focus_goes_to_its_sibling_as_a_unit() {
+fn with_a_container_focused_focus_goes_to_a_pane_beside_it() {
     let mut tree = opened(2);
     tree.split(Layout::SplitV);
     open(&mut tree);
     tree.focus_parent();
-    assert!(matches!(
-        tree.focus_direction(Direction::Left),
-        Some(Note::ScopePane(_))
-    ));
+    // i3's `tree_next` lands on a window, never a container.
+    assert_eq!(tree.focus_direction(Direction::Left), None);
     assert_eq!(now(&tree), "h[1* v[2 3]]");
     tree.focus_parent();
-    assert_eq!(tree.focus_direction(Direction::Up), Some(Note::NoNode));
+    assert_eq!(now(&tree), "^h[1* v[2 3]]");
+    assert_eq!(
+        tree.focus_direction(Direction::Up),
+        Some(Note::NoPane(Direction::Up))
+    );
 }
 
 #[test]
@@ -203,14 +206,15 @@ fn tabs_take_focus_left_and_right_and_a_stack_up_and_down() {
     let mut tree = opened(3);
     tree.set_layout(LayoutArg::Set(Layout::TabbedH));
     tree.focus_direction(Direction::Left);
-    assert_eq!(now(&tree), "t[1 2* 3]");
+    // The workspace stays a split: the tabs are a container in it.
+    assert_eq!(now(&tree), "h[t[1 2* 3]]");
     assert_eq!(
         tree.focus_direction(Direction::Up),
         Some(Note::NoPane(Direction::Up))
     );
     tree.set_layout(LayoutArg::Set(Layout::Stacking));
     tree.focus_direction(Direction::Up);
-    assert_eq!(now(&tree), "s[1* 2 3]");
+    assert_eq!(now(&tree), "h[s[1* 2 3]]");
 }
 
 #[test]
@@ -299,8 +303,13 @@ fn a_pane_floats_over_the_tiling_and_is_tiled_again_after_the_focused_pane() {
     assert_eq!(tree.toggle_floating(), Some(Note::Floated));
     assert_eq!(now(&tree), "h[1 2] ~3*");
     assert_eq!(tree.scope(), tree.focused().map(Focus::Floating));
+    // Left and right go round the floating panes: the only one stays.
     assert_eq!(
         tree.focus_direction(Direction::Left),
+        Some(Note::FloatingHasFocus)
+    );
+    assert_eq!(
+        tree.focus_direction(Direction::Up),
         Some(Note::FloatingHasFocus)
     );
     assert_eq!(
@@ -364,24 +373,29 @@ fn going_to_a_workspace_makes_it_and_leaving_an_empty_one_drops_it() {
     assert_eq!((tree.current(), tree.previous()), (3, Some(1)));
     assert_eq!(now(&tree), "h[]");
     tree.goto_workspace(3);
-    assert_eq!(tree.current(), 1, "asked for the one showing, it goes back");
+    assert_eq!(tree.current(), 3, "asked for the one showing, it stays");
+    tree.auto_back_and_forth = true;
+    tree.goto_workspace(3);
+    assert_eq!(tree.current(), 1, "auto back and forth: it goes back");
     assert!(
         tree.workspace(3).is_none(),
         "an empty workspace is dropped when left"
     );
-    assert_eq!(tree.previous(), None);
+    // i3 keeps the workspace gone back to, made again when gone to.
+    assert_eq!(tree.previous(), Some(3));
     valid(&tree);
 }
 
 #[test]
-fn a_named_or_floating_only_workspace_is_kept() {
+fn a_floating_only_workspace_is_kept_an_empty_named_one_not() {
     let mut tree = opened(1);
     tree.name_workspace(2, "mail");
     tree.goto_workspace(3);
     open(&mut tree);
     tree.toggle_floating();
     tree.goto_workspace(1);
-    assert_eq!(shape(&tree, 2), "h[]");
+    // i3's `workspace_show`: empty and left, it goes, named or not.
+    assert_eq!(shape(&tree, 2), "(none)");
     assert_eq!(shape(&tree, 3), "h[] ~2");
     valid(&tree);
 }
@@ -398,9 +412,15 @@ fn sending_a_node_to_a_workspace_leaves_focus_here() {
         Some(Note::Sent(ctm::What::Container, 2))
     );
     assert_eq!(now(&tree), "h[1*]");
-    assert_eq!(shape(&tree, 2), "v[2 3]");
+    assert_eq!(shape(&tree, 2), "h[v[2 3]]");
+    // The workspace focused sends its whole tiling, in a container,
+    // after the pane focused there (i3's `workspace_encapsulate`).
     tree.focus_parent();
-    assert_eq!(tree.move_to_workspace(2), Some(Note::CannotSend));
+    assert_eq!(
+        tree.move_to_workspace(2),
+        Some(Note::Sent(ctm::What::Container, 2))
+    );
+    assert_eq!(shape(&tree, 2), "h[v[2 3 h[1]]]");
     valid(&tree);
 }
 

@@ -12,3 +12,4 @@ cc a018124ed751e61abac02f226265fbcc291a4153bc65571d644f2ceb36f6b82a # shrinks to
 cc 4fa94c6e68994e6d45938b56c84cf0dce1f13f1acbb90f147e929de176e84a7d # shrinks to pressed = ["Shift+c", "Return", "Return", "Shift+k", "$mod+Shift+z", "Return", "e", "$mod+Shift+m", "f"], size = (12, 4)
 cc 1e9c523edc44301bf9d422612d26ce2173008d139e3971e01f76c061fb370436 # shrinks to ops = [Open, Open, Move(Up), Split(SplitH), Lock, Focus(Down), Child, Kill]
 cc ef6fd153dc65096864d87b8b7aac497242fc737814c8d0ff9e67eb2704139b44 # shrinks to pressed = ["c", "Return", "n", "Return", "$mod+g", "Shift+6"], size = (80, 24)
+cc c7134c886d444b0664324512c836ee96fa56e66d7eb24fc7586fb78ff2d5c62e # shrinks to ops = [Open, Open, Move(Down), Focus(Up), Parent, Split(SplitV), Parent], dir = Right

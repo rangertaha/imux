@@ -2,8 +2,8 @@
 source: crates/ctm/tests/it/screen.rs
 expression: terminal.backend()
 ---
-"MENU  1   PROMPT   11 · pane 1                                                  "
-" 1 ────────────────────────────────────────────────────────────────────────────┐"
+"MENU  1                                                                  PROMPT "
+" Table 1 ──────────────────────────────────────────────────────────────────────┐"
 "Table 1                                                                        │"
 "                                                                               │"
 "                                                                               │"

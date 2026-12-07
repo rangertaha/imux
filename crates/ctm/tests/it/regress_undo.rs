@@ -2,10 +2,11 @@
 
 use std::fmt::Write as _;
 
-use ctm::{Manager, State};
+use ctm::ops::Shape;
+use ctm::{Manager, State, Tree};
 use proptest::prelude::*;
 
-use crate::shape::shape;
+use crate::shape::{now, shape};
 use crate::support::manager;
 
 const LINES: &[&str] = &[
@@ -256,4 +257,92 @@ fn undoing_a_kill_beside_a_container_that_took_the_root_splits_it_again() {
     let _ = m.command("kill");
     let _ = m.command("undo");
     assert_eq!(all(&m), before);
+}
+
+// Pass 35: what older builds stored still reads; undo leaves a focus it did not take.
+/// A session saved by an older build (`add_layout` numbered past the
+/// last: workspace 11) still reads: `upgrade` meets the 1 to 10 rule of
+/// `Tree::check`.
+#[test]
+fn a_session_stored_with_workspace_11_still_reads() {
+    let mut m = manager();
+    let _ = m.command("open");
+    let mut state = m.state();
+    let mut tree = Tree::new();
+    let pane = tree.new_pane();
+    assert_eq!(Some(pane), m.tree().focused());
+    tree.graft_workspace(11, Some(&Shape::pane(pane)), &[], "", None);
+    state.tree = tree;
+    let json = crate::support::some(state.to_json(), "json");
+    let read = State::from_json(&json);
+    assert!(
+        read.is_ok(),
+        "an older build's session refused: {:?}",
+        read.err()
+    );
+}
+
+/// Views: a pane shown in two views, deleted in one. What was deleted
+/// is kept only where it is unshown, so the session saved reads back.
+#[test]
+fn a_pane_deleted_in_one_view_and_shown_in_another_saves_a_readable_layout() {
+    let mut m = manager();
+    for line in ["open", "open"] {
+        let _ = m.command(line);
+    }
+    let shared = crate::support::some(m.tree().focused(), "pane 2");
+    // Bob's view brings pane 2 in.
+    let mut other = m.new_view();
+    m.swap_view(&mut other);
+    assert!(m.bring_into_view(shared).is_ok());
+    m.swap_view(&mut other);
+    // Alice deletes it from hers.
+    let _ = m.command("delete");
+    assert!(m.tree().leaf(shared).is_none());
+    // As server.rs layout() builds what it saves.
+    let mut state = m.state();
+    state.views.insert("bob".to_owned(), other.arrangement());
+    state.unshown.retain(|id| !other.shows(*id));
+    let json = crate::support::some(state.to_json(), "json");
+    let read = State::from_json(&json)
+        .map(|_| ())
+        .map_err(|e| e.to_string());
+    assert_eq!(read, Ok(()), "the saved layout refused");
+}
+
+/// A pane hidden behind a fullscreen pane, closed by a program, then
+/// undone: the focus and the fullscreen stay where they are.
+#[test]
+fn undo_of_a_hidden_pane_closed_keeps_the_fullscreen() {
+    let mut m = manager();
+    for line in ["open", "open", "fullscreen toggle"] {
+        let _ = m.command(line);
+    }
+    assert_eq!(now(m.tree()), "h[1 2*!]");
+    let first = m.tree().tiled(1)[0];
+    m.close_pane(first);
+    assert_eq!(now(m.tree()), "h[2*!]");
+    let _ = m.command("undo");
+    assert_eq!(now(m.tree()), "h[1 2*!]");
+}
+/// A config naming its workspaces (i3 style: all ten named): an empty
+/// one is free for a layout added.
+#[test]
+fn a_layout_added_with_every_workspace_named_and_empty() {
+    let mut saved = manager();
+    let _ = saved.command("open");
+    let state = saved.state();
+    let mut names = String::new();
+    for n in 1..=10 {
+        let _ = writeln!(names, "workspace {n} w{n}");
+    }
+    let mut m = crate::support::manager_with(&names);
+    m.start();
+    let _ = m.command("open");
+    let made = m.add_layout(&state);
+    assert!(
+        made.is_ok(),
+        "refused: {:?}",
+        made.err().map(|e| e.to_string())
+    );
 }

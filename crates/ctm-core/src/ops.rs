@@ -64,8 +64,6 @@ pub struct Owns {
     pub last_split: Option<Layout>,
     /// The child it last focused (the one its tabs show).
     pub focus: usize,
-    /// Made by `split` and waiting for a second node.
-    pub keep: bool,
 }
 
 impl Owns {
@@ -76,7 +74,6 @@ impl Owns {
             label: con.label.clone(),
             last_split: con.last_split,
             focus: con.focus,
-            keep: con.keep,
         }
     }
 }
@@ -171,14 +168,17 @@ pub struct Spot {
 
 /// A sibling of a node: a pane under it, how far that pane's node is
 /// below the sibling, whether the node came before the sibling, and the
-/// layout they shared when it was the sibling's only other (a split the
-/// node's going dissolves, made again beside it).
+/// layout they shared when it was the sibling's only other (made again
+/// beside it should that container have gone in a flatten since).
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct Beside {
     pane: PaneId,
     up: usize,
     before: bool,
     pair: Option<Layout>,
+    /// The container they shared: still theirs, the node goes back into
+    /// it as it was.
+    shared: NodeId,
 }
 
 impl Spot {
@@ -195,29 +195,40 @@ impl Spot {
 }
 
 impl Tree {
-    /// How much one `resize` changes a weight.
-    const RESIZE_STEP: f32 = 0.2;
+    /// How much of its container one `resize` gives a node: i3's
+    /// default `10 ppt`.
+    const RESIZE_STEP: f32 = 0.1;
+    /// The least share of its container a resize leaves a node.
+    const LEAST_SHARE: f32 = 0.02;
 
     /// Puts a new pane in the tiling of the workspace showing and gives
-    /// it the focus: inside the focused container when one is focused,
-    /// else right after the focused tiled pane, else in the empty root.
-    /// Never into a locked group: beside it (every caller, a float tiled
-    /// again too, gets this one rule).
+    /// it the focus, where i3's `tree_open_con` opens a window: in the
+    /// focused node's container, after its focused child (beside a
+    /// focused container, not inside it; with the workspace focused,
+    /// after its focused child; with a floating pane focused, after the
+    /// focused tiled pane), alone in a container of the workspace's
+    /// layout when it opens on the workspace and that has one. Never into
+    /// a locked group: beside it (every caller, a float tiled again too,
+    /// gets this one rule).
     pub fn insert_pane(&mut self, pane: PaneId) {
         let n = self.current;
         let leaf = self.new_leaf(pane);
-        let scoped = self.scoped_container();
-        let beside = scoped
-            .or_else(|| self.focused_tiled(n).and_then(|focused| self.leaf(focused)))
-            .map(|node| self.outside_lock(node));
-        let into = scoped.filter(|scoped| self.lock_of(*scoped).is_none());
-        if let Some(into) = into {
-            self.attach(into, usize::MAX, leaf);
-        } else if let Some((parent, index)) = beside.and_then(|beside| self.place(beside)) {
-            self.attach(parent, index + 1, leaf);
+        let root = self.ensure_workspace(n);
+        let node = self
+            .scope_node()
+            .or_else(|| self.focused_tiled(n).and_then(|focused| self.leaf(focused)));
+        let mut parent = node.map_or(root, |node| self.parent(node).unwrap_or(node));
+        if let Some(lock) = self.lock_of(parent) {
+            parent = self.parent(lock).unwrap_or(root);
+        }
+        let index = self
+            .container(parent)
+            .filter(|con| !con.children.is_empty())
+            .map_or(usize::MAX, |con| con.focus.min(con.children.len() - 1) + 1);
+        if parent == root {
+            self.attach_to_root(n, root, index, leaf);
         } else {
-            let root = self.ensure_workspace(n);
-            self.attach(root, usize::MAX, leaf);
+            self.attach(parent, index, leaf);
         }
         self.focus_new(pane);
     }
@@ -405,7 +416,6 @@ impl Tree {
             made.layout = *layout;
             made.label.clone_from(&owns.label);
             made.last_split = owns.last_split;
-            made.keep = owns.keep;
             made.focus = owns.focus.min(made.children.len().saturating_sub(1));
         }
         self.set_locked(con, *locked);
@@ -502,9 +512,6 @@ impl Tree {
         if let Some((n, _)) = self.float(pane) {
             let ws = self.ws_mut(n)?;
             ws.floating.retain(|float| float.pane != pane);
-            if ws.float_focus == Some(pane) {
-                ws.float_focus = None;
-            }
         } else {
             let leaf = self.leaf(pane)?;
             self.detach(leaf);
@@ -515,17 +522,16 @@ impl Tree {
     }
 
     fn kill_container(&mut self, node: NodeId) -> Note {
-        let panes = self.panes_under(node);
-        // The focus goes where i3 sends it: to the killed container's
-        // neighbour (the next sibling, else the one before), chosen by
-        // pane since `tidy` may dissolve the containers around it.
-        let neighbour = self.place(node).and_then(|(parent, index)| {
-            let siblings = &self.container(parent)?.children;
-            let near = siblings
-                .get(index + 1)
-                .or_else(|| index.checked_sub(1).and_then(|before| siblings.get(before)))?;
-            self.pane_at(self.focused_leaf_under(*near)?)
-        });
+        let mut panes = self.panes_under(node);
+        // The workspace closes its floating panes too (i3's `con_close`
+        // on a workspace).
+        if self.parent(node).is_none()
+            && let Some(ws) = self.ws_mut(self.current)
+        {
+            panes.extend(ws.floating.drain(..).map(|float| float.pane));
+            ws.float_focus = None;
+        }
+        // The focus goes where i3's focus stack sends it (`detach`).
         if self.parent(node).is_some() {
             self.detach(node);
             self.free(node);
@@ -541,19 +547,27 @@ impl Tree {
             ws.scope = None;
         }
         self.tidy();
-        let target = neighbour.or_else(|| self.tiled(self.current).first().copied());
-        if let Some(pane) = target {
+        if let Some(pane) = self.focused() {
             self.set_focus(pane);
         }
         Note::Killed(panes, true)
     }
 
     /// `split h|v`: the next pane opens beside the focused node, along
-    /// `layout`. A node alone in its container, or the root, takes the
-    /// layout itself; any other is wrapped in a new container that waits
-    /// for the pane.
+    /// `layout` (i3's `tree_split`). A node alone in a split, or a root of
+    /// fewer than two children, gives the layout to that container; the
+    /// root of more holds them in a container of its old layout first
+    /// (`workspace_encapsulate`); any other node is wrapped in a new
+    /// container, where the pane opens. On an empty workspace it sets
+    /// how the next panes open, and ends `layout tabbed`'s hold on it.
     pub fn split(&mut self, layout: Layout) -> Option<Note> {
-        let pane = self.focused()?;
+        let Some(pane) = self.focused() else {
+            let n = self.current;
+            let root = self.ensure_workspace(n);
+            self.con_mut(root)?.layout = layout;
+            self.ws_mut(n)?.layout = None;
+            return Some(Note::Split(layout, true));
+        };
         let node = self.scope_node()?;
         let is_container = self.container(node).is_some();
         self.wrap(node, layout)?;
@@ -561,36 +575,43 @@ impl Tree {
         Some(Note::Split(layout, is_container))
     }
 
-    /// Puts node `id` under a container of `layout` that waits for a
-    /// second node, and gives that container: what `split` does to the
+    /// Root `id`'s children moved into one container of its layout under
+    /// it, the next node to open beside it.
+    pub(crate) fn encapsulate(&mut self, id: NodeId) -> Option<()> {
+        let con = self.container(id)?;
+        let (old, focus, children) = (con.layout, con.focus, con.children.clone());
+        let inner = self.new_container(old, Some(id));
+        for child in &children {
+            if let Some(node) = self.nodes.get_mut(*child) {
+                node.parent = Some(inner);
+            }
+        }
+        let held = self.con_mut(inner)?;
+        held.children = children;
+        held.focus = focus;
+        let root = self.con_mut(id)?;
+        root.children = vec![inner];
+        root.focus = 0;
+        Some(())
+    }
+
+    /// Puts node `id` under a container of `layout`, and gives that
+    /// container: what `split` does to the
     /// focused node. A node alone in a split container, or a root, has
     /// its container's layout set instead, and that container is given
-    /// (as i3 does; a node alone in tabs or a stack is wrapped, since a
-    /// split set on its container would dissolve with it). None when
+    /// (as i3's `tree_split` does; a node alone in tabs or a stack is
+    /// wrapped). None when
     /// there is no such node.
     pub fn wrap(&mut self, id: NodeId, layout: Layout) -> Option<NodeId> {
         match self.place(id) {
             None => {
-                // A root of two or more children split another way keeps
-                // them as they were, in a container of the old layout,
-                // and waits for the next pane beside it (i3's
+                // A root of two or more children keeps them as they were,
+                // in a container of the old layout, and waits for the
+                // next pane beside it, whatever way it is split (i3's
                 // `workspace_encapsulate`).
                 let con = self.container(id)?;
-                if con.children.len() >= 2 && con.layout != layout {
-                    let (old, focus, children) = (con.layout, con.focus, con.children.clone());
-                    let inner = self.new_container(old, Some(id));
-                    for child in &children {
-                        if let Some(node) = self.nodes.get_mut(*child) {
-                            node.parent = Some(inner);
-                        }
-                    }
-                    let held = self.con_mut(inner)?;
-                    held.children = children;
-                    held.focus = focus;
-                    let root = self.con_mut(id)?;
-                    root.children = vec![inner];
-                    root.focus = 0;
-                    root.keep = true;
+                if con.children.len() >= 2 {
+                    self.encapsulate(id)?;
                 }
                 self.con_mut(id)?.layout = layout;
                 Some(id)
@@ -606,7 +627,6 @@ impl Tree {
                 let weight = self.node(id)?.weight;
                 let wrap = self.new_container(layout, Some(parent));
                 self.set_weight(wrap, weight);
-                self.con_mut(wrap)?.keep = true;
                 *self.con_mut(parent)?.children.get_mut(index)? = wrap;
                 self.con_mut(wrap)?.children.push(id);
                 let inner = self.nodes.get_mut(id)?;
@@ -617,34 +637,94 @@ impl Tree {
         }
     }
 
-    /// `layout …`: sets the layout of the focused container, or of the
-    /// focused pane's container.
+    /// `layout …`: sets the layout of the focused node's container, as
+    /// i3's `con_set_layout` does: the workspace itself focused (or a
+    /// node of its own) lays out the workspace, its children put in a
+    /// new container of that layout (the root stays a split); empty, it
+    /// sets how the next pane opens there (`layout tabbed`: in tabs).
     pub fn set_layout(&mut self, arg: LayoutArg) -> Option<Note> {
-        self.focused()?;
+        let n = self.current;
+        let root = self.ensure_workspace(n);
         let Some(node) = self.scope_node() else {
-            return Some(Note::FloatingNoLayout);
+            if self.focused().is_some() {
+                return Some(Note::FloatingNoLayout);
+            }
+            let con = self.container(root)?;
+            let layout = Self::next_layout(arg, con.layout, con.last_split);
+            if layout.is_split() {
+                self.con_mut(root)?.layout = layout;
+            }
+            self.ws_mut(n)?.layout = (!layout.is_split()).then_some(layout);
+            return Some(Note::LayoutSet(true, layout));
         };
         let is_container = self.container(node).is_some();
-        let target = if is_container {
-            node
-        } else {
-            self.parent(node)?
-        };
+        let mut target = self.parent(node).unwrap_or(node);
+        if target == root {
+            let con = self.container(root)?;
+            let layout = Self::next_layout(arg, con.layout, con.last_split);
+            if matches!(arg, LayoutArg::Default) {
+                self.con_mut(root)?.layout = layout;
+                return Some(Note::LayoutSet(is_container, layout));
+            }
+            let (old, last) = (con.layout, con.last_split);
+            self.encapsulate(root)?;
+            let inner = *self.container(root)?.children.first()?;
+            let held = self.con_mut(inner)?;
+            held.layout = layout;
+            held.last_split = last;
+            self.con_mut(root)?.last_split = Some(old);
+            let pane = self.focused()?;
+            self.tidy();
+            self.keep_scope(node, pane);
+            return Some(Note::LayoutSet(is_container, layout));
+        }
+        // i3 #3001: a container of one inside a container of one gives
+        // way to its child, never a column of single containers.
+        if let Some(above) = self.parent(target)
+            && above != root
+            && self.container(target)?.children.len() == 1
+            && self.container(above)?.children.len() == 1
+            && !self.fixed(target)
+        {
+            let child = *self.container(target)?.children.first()?;
+            let last = self.container(target)?.last_split;
+            let weight = self.node(target)?.weight;
+            let held = self.con_mut(above)?;
+            held.children = vec![child];
+            held.focus = 0;
+            held.last_split = last;
+            self.nodes.remove(target);
+            if let Some(moved) = self.nodes.get_mut(child) {
+                moved.parent = Some(above);
+                moved.weight = weight;
+            }
+            if let Some(ws) = self.ws_mut(n)
+                && ws.scope == Some(target)
+            {
+                ws.scope = Some(above);
+            }
+            target = above;
+        }
         let con = self.con_mut(target)?;
-        let back = con.last_split.unwrap_or(Layout::SplitH);
-        con.layout = match (arg, con.layout) {
+        let layout = Self::next_layout(arg, con.layout, con.last_split);
+        if con.layout.is_split() {
+            con.last_split = Some(con.layout);
+        }
+        con.layout = layout;
+        Some(Note::LayoutSet(is_container, layout))
+    }
+
+    /// The layout `layout …` gives a container laid out `now`, its split
+    /// before tabs `last`.
+    fn next_layout(arg: LayoutArg, now: Layout, last: Option<Layout>) -> Layout {
+        let back = last.unwrap_or(Layout::SplitH);
+        match (arg, now) {
             (LayoutArg::Default, now) if now.is_split() => now,
             (LayoutArg::ToggleSplit, Layout::SplitH) => Layout::SplitV,
             (LayoutArg::ToggleSplit, Layout::SplitV) => Layout::SplitH,
             (LayoutArg::Default | LayoutArg::ToggleSplit, _) => back,
-            (LayoutArg::Set(layout), now) => {
-                if now.is_split() {
-                    con.last_split = Some(now);
-                }
-                layout
-            }
-        };
-        Some(Note::LayoutSet(is_container, con.layout))
+            (LayoutArg::Set(layout), _) => layout,
+        }
     }
 
     /// `resize grow|shrink width|height`: changes the weight of the
@@ -665,12 +745,9 @@ impl Tree {
         while let Some((parent, _)) = self.place(branch) {
             let con = self.container(parent)?;
             if con.layout == axis && con.children.len() > 1 {
-                let step = if grow {
-                    Self::RESIZE_STEP
-                } else {
-                    -Self::RESIZE_STEP
-                };
-                self.set_weight(branch, self.node(branch)?.weight + step);
+                if !self.resize_share(parent, branch, grow) {
+                    return Some(Note::NothingToResize);
+                }
                 let who = match (branch == node, &self.node(node)?.kind) {
                     (false, _) => Resized::Ancestor,
                     (true, Kind::Container(_)) => Resized::Container,
@@ -681,6 +758,48 @@ impl Tree {
             branch = parent;
         }
         Some(Note::NothingToResize)
+    }
+
+    /// Child `branch` of container `parent` takes ten points of the
+    /// container (i3's `10 ppt`) from its siblings, shared evenly, or
+    /// gives them back: false when a share would go past what a weight
+    /// allows.
+    fn resize_share(&mut self, parent: NodeId, branch: NodeId, grow: bool) -> bool {
+        let Some(children) = self.container(parent).map(|con| con.children.clone()) else {
+            return false;
+        };
+        let weights: Vec<f32> = children
+            .iter()
+            .map(|child| self.node(*child).map_or(1.0, |node| node.weight))
+            .collect();
+        let total: f32 = weights.iter().sum();
+        // A container's children are few: no precision is lost.
+        let count = f32::from(u16::try_from(children.len()).unwrap_or(u16::MAX));
+        let step = if grow {
+            Self::RESIZE_STEP
+        } else {
+            -Self::RESIZE_STEP
+        };
+        let others = step / (count - 1.0);
+        let shares: Vec<f32> = children
+            .iter()
+            .zip(&weights)
+            .map(|(child, weight)| weight / total + if *child == branch { step } else { -others })
+            .collect();
+        // As i3 refuses a sibling going under its least size: here a
+        // share the weights' bounds hold (the largest at most
+        // `MAX_WEIGHT / MIN_WEIGHT` times the smallest) and a few cells.
+        let least = shares.iter().copied().fold(f32::INFINITY, f32::min);
+        let most = shares.iter().copied().fold(0.0, f32::max);
+        if least < Self::LEAST_SHARE || most / least > Self::MAX_WEIGHT / Self::MIN_WEIGHT {
+            return false;
+        }
+        // Weights of a mean of one, raised so the smallest is in bounds.
+        let scale = count.max(Self::MIN_WEIGHT / least);
+        for (child, share) in children.iter().zip(shares) {
+            self.set_weight(*child, share * scale);
+        }
+        true
     }
 
     /// `resize even`: gives the focused pane and its siblings the same
@@ -733,11 +852,20 @@ impl Tree {
         Some(Note::Unfolded(con.layout))
     }
 
+    /// `workspace back_and_forth`: shows the workspace shown before this
+    /// one, made again if it went (i3 keeps its name).
+    pub fn back_and_forth(&mut self) {
+        if let Some(n) = self.previous {
+            self.goto_workspace(n);
+        }
+    }
+
     /// `workspace N`: shows workspace `n`, making it if it does not
-    /// exist. Asked for the workspace already showing, it goes back to
-    /// the one shown before, as i3's `workspace back_and_forth` does.
+    /// exist. Asked for the workspace already showing it stays, unless
+    /// `workspace_auto_back_and_forth` is on: then it goes back to the
+    /// one shown before, as `workspace back_and_forth` does.
     pub fn goto_workspace(&mut self, n: u16) {
-        let target = if n == self.current {
+        let target = if n == self.current && self.auto_back_and_forth {
             self.previous.unwrap_or(n)
         } else {
             n
@@ -845,6 +973,7 @@ impl Tree {
                     up,
                     before,
                     pair,
+                    shared: parent,
                 })
             })
             .collect()
@@ -855,6 +984,21 @@ impl Tree {
     /// locked group, never into it, unless it sat in one (`locked`).
     fn place_beside(&mut self, beside: Beside, locked: bool) -> Option<(NodeId, usize)> {
         let mut sibling = self.leaf(beside.pane)?;
+        // The container they shared still holds the sibling (a split of
+        // one stays, as in i3): back into it, where it was.
+        if let Some(at) = self
+            .ancestors(sibling)
+            .iter()
+            .position(|a| *a == beside.shared)
+        {
+            let child = if at == 0 {
+                sibling
+            } else {
+                self.ancestors(sibling)[at - 1]
+            };
+            let (parent, index) = self.place(child)?;
+            return Some((parent, if beside.before { index } else { index + 1 }));
+        }
         for _ in 0..beside.up {
             // Not as deep now: beside what it is in.
             match self.parent(sibling) {
@@ -871,22 +1015,26 @@ impl Tree {
         if self.place(sibling).is_none()
             && let Some(layout) = beside.pair
         {
-            let root = self.wrap(sibling, layout)?;
+            // The container that took the root's place is one again.
+            if self.container(sibling)?.children.len() >= 2 {
+                self.encapsulate(sibling)?;
+            }
+            self.con_mut(sibling)?.layout = layout;
             let at = if beside.before {
                 0
             } else {
-                self.container(root)?.children.len()
+                self.container(sibling)?.children.len()
             };
-            return Some((root, at));
+            return Some((sibling, at));
         }
         if !locked && let Some(lock) = self.parent(sibling).and_then(|parent| self.lock_of(parent))
         {
             sibling = lock;
         }
         let (parent, index) = self.place(sibling)?;
-        if let Some(layout) = beside.pair
-            && self.container(parent)?.layout != layout
-        {
+        // The pair it made dissolved as it went: made again, whatever
+        // layout took it in since.
+        if let Some(layout) = beside.pair {
             let wrap = self.wrap(sibling, layout)?;
             return Some((wrap, usize::from(!beside.before)));
         }

@@ -203,11 +203,7 @@ impl Widget for ToastsView<'_> {
             ratatui::widgets::Clear.render(at, buf);
             Block::default()
                 .borders(Borders::ALL)
-                .border_type(if ascii {
-                    BorderType::Plain
-                } else {
-                    BorderType::Rounded
-                })
+                .border_type(BorderType::Plain)
                 .border_style(style)
                 .render(at, buf);
             let room = usize::from(width - 4);

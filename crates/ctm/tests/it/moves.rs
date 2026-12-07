@@ -38,16 +38,16 @@ fn across_the_root_s_axis_the_workspace_is_wrapped_around_the_pane() {
     tree.move_direction(Direction::Down);
     assert_eq!(
         now(&tree),
-        "h[1 2 3*]",
+        "v[h[1 2 3*]]",
         "into the split below, after its focused child"
     );
 }
 
 #[test]
-fn wrapping_around_the_last_other_pane_leaves_no_container_of_one() {
+fn wrapping_around_the_last_other_pane_leaves_its_split_of_one() {
     let mut tree = opened(2);
     tree.move_direction(Direction::Down);
-    assert_eq!(now(&tree), "v[1 2*]");
+    assert_eq!(now(&tree), "v[h[1] 2*]", "as i3 leaves it");
     assert!(tree.is_minimal());
 }
 
@@ -69,8 +69,8 @@ fn a_pane_goes_into_the_container_beside_it_after_its_focused_child() {
     );
     assert_eq!(
         now(&tree),
-        "v[2 1* 3]",
-        "and the root, left with one container, gives way"
+        "h[v[2 1* 3]]",
+        "and the root keeps its one container, as in i3"
     );
 }
 
@@ -104,8 +104,8 @@ fn past_the_edge_of_its_container_a_pane_lands_beside_it() {
     );
     assert_eq!(
         now(&tree),
-        "h[1 2 3*]",
-        "and the split left with one pane dissolves"
+        "h[1 v[2] 3*]",
+        "and the split left with one pane stays, as in i3"
     );
 }
 

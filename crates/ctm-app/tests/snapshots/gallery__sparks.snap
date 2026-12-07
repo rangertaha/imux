@@ -2,8 +2,8 @@
 source: crates/ctm-app/tests/gallery.rs
 expression: drawn(name)
 ---
-MENU  1   COMMAND   11 · pane 1
- 1 ────────────────────────────────────────────────────────────────────┐
+MENU  1                                                         COMMAND
+ sparks 1 ─────────────────────────────────────────────────────────────┐
  energy   ▂▄▃▅█▆                                                    25 │
  shipping █▅▅▃▆▅                                                    14 │
                                                                        │
@@ -17,4 +17,4 @@ MENU  1   COMMAND   11 · pane 1
                                                                        │
                                                                        │
                                                                        │
-New pane: sparks                                                       │
+New pane: sparks

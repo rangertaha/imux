@@ -47,6 +47,8 @@ pub struct View<A: App = crate::NoApp> {
     pub(super) sequence: Option<(Vec<crate::keys::Chord>, std::time::Instant)>,
     pub(super) path: Option<(std::time::Instant, crate::tree::NodeId)>,
     pub(super) walk: Option<(bool, Vec<PaneId>, std::time::Instant)>,
+    pub(super) once: Option<super::Once>,
+    pub(super) pass_next: bool,
 }
 
 impl<A: App> View<A> {
@@ -89,9 +91,7 @@ impl<A: App> Manager<A> {
     #[must_use]
     pub fn new_view(&self) -> View<A> {
         let mut tree = Tree::new();
-        for (n, name) in &self.config.workspaces {
-            tree.name_workspace(*n, name);
-        }
+        tree.set_names(&self.config.workspaces);
         View {
             tree,
             mode: DEFAULT_MODE.to_owned(),
@@ -119,6 +119,8 @@ impl<A: App> Manager<A> {
             sequence: None,
             path: None,
             walk: None,
+            once: None,
+            pass_next: false,
         }
     }
 
@@ -172,6 +174,8 @@ impl<A: App> Manager<A> {
         std::mem::swap(&mut self.sequence, &mut view.sequence);
         std::mem::swap(&mut self.path, &mut view.path);
         std::mem::swap(&mut self.walk, &mut view.walk);
+        std::mem::swap(&mut self.once, &mut view.once);
+        std::mem::swap(&mut self.pass_next, &mut view.pass_next);
     }
 
     /// New panes numbered past every pane there is, in any view, and past

@@ -262,7 +262,7 @@ impl Components for Parts {
     }
 
     fn menu_name(&self) -> String {
-        "IMUX".to_owned()
+        "M".to_owned()
     }
 
     fn segment(&self, name: &str, pane: &ctm::SegmentPane<'_>) -> Option<String> {
@@ -315,7 +315,10 @@ impl Components for Parts {
     }
 
     fn hidden_commands(&self) -> Vec<String> {
-        vec![script::BIND.to_owned()]
+        HIDDEN_COMMANDS
+            .iter()
+            .map(|&name| name.to_owned())
+            .collect()
     }
 
     fn single(&self, name: &str) -> bool {
@@ -454,17 +457,29 @@ enum Pending {
 /// `split`), which neither an extension (`command.register`) nor a
 /// script (`imux::define`) may take: the command line would run theirs.
 pub(crate) fn own_command(name: &str) -> bool {
-    Parts::host_commands().contains(&name) || ctm::command::is_word(name)
+    Parts::host_commands().contains(&name)
+        || HIDDEN_COMMANDS.contains(&name)
+        || ctm::command::is_word(name)
+}
+
+/// The host's words a person never types (a script's bound key runs as
+/// `rune-bind N`): read by the host all the same, so no one may take them.
+const HIDDEN_COMMANDS: [&str; 1] = [script::BIND];
+
+/// Whether `name` is one word the command line reads back as written:
+/// letters, digits, -, _ and . (a command's or a pane's name).
+fn a_name(name: &str) -> bool {
+    !name.is_empty()
+        && name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
 }
 
 /// Why `name` may not name a command an extension (`command.register`)
 /// or a script (`imux::define`) adds, if it may not: one rule for both,
 /// so every command added is one the command line can run.
 pub(crate) fn command_name_refused(name: &str) -> Option<String> {
-    let valid = !name.is_empty()
-        && name
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'));
+    let valid = a_name(name);
     if !valid {
         return Some(format!(
             "{name:?} is no command name: letters, digits, -, _ and ."
@@ -479,6 +494,22 @@ pub(crate) fn command_name_refused(name: &str) -> Option<String> {
 pub(crate) fn segment_name_refused(name: &str) -> Option<String> {
     (!matches!(ctm::Segment::named(name), Some(ctm::Segment::Own(_))))
         .then(|| format!("{name:?}: a segment is one word, none of ctm's own"))
+}
+
+/// Why `name` may not name a kind of pane a script (`imux::pane`) adds,
+/// if it may not: a word `:open NAME` reads back (letters, digits, -, _
+/// and .), none of imux's own.
+pub(crate) fn pane_name_refused(name: &str) -> Option<String> {
+    let word = a_name(name);
+    if !word {
+        Some(format!(
+            "{name:?} is no pane name: letters, digits, -, _ and ."
+        ))
+    } else if OWN_PANES.contains(&name) {
+        Some(format!("{name:?} is imux's own"))
+    } else {
+        None
+    }
 }
 
 /// The kinds of pane imux makes itself: no script's pane may take one's
@@ -1387,6 +1418,19 @@ impl Session {
         self.host_line(by, line);
     }
 
+    /// Runs `line` if it is a command a script or an extension added:
+    /// whether it was one (a script's bound key gone since fails).
+    fn added_command(&mut self, line: &str) -> bool {
+        match script::host(line) {
+            Some(Ok(())) => true,
+            Some(Err(why)) => {
+                self.manager.fail(why);
+                true
+            }
+            None => self.extension_command(line),
+        }
+    }
+
     /// Runs host command `line`, from client `by`.
     fn host_line(&mut self, by: Option<u64>, line: &str) {
         // What only an admin's call does (`session.rename`, `.reload`),
@@ -1397,7 +1441,7 @@ impl Session {
             self.refused = Some(why);
             return;
         }
-        if script::host(line) || self.extension_command(line) {
+        if self.added_command(line) {
             return;
         }
         match line.trim() {
@@ -3092,6 +3136,11 @@ impl Session {
         for view in self.views.values() {
             state.unshown.retain(|id| !view.shows(*id));
         }
+        // What was deleted, as what is unshown: never a pane a view shows.
+        let unshown = state.unshown.clone();
+        state.deleted = ctm::keeping_shapes(std::mem::take(&mut state.deleted), &mut |id| {
+            unshown.contains(&id)
+        });
         state
     }
 

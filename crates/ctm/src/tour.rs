@@ -70,7 +70,7 @@ impl<A: App> Manager<A> {
         // workspace), but a mode only by that mode: RESIZE is not INPUT.
         let done = STEPS.get(step).is_some_and(|(_, text, action)| {
             command.action() == *action
-                && (!matches!(command, Command::Mode(_))
+                && (!matches!(command, Command::Mode(_) | Command::ModeOnce(_))
                     || text
                         .parse::<Command>()
                         .is_ok_and(|wanted| wanted == *command))

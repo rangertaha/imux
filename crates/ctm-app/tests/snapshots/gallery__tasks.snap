@@ -2,8 +2,8 @@
 source: crates/ctm-app/tests/gallery.rs
 expression: drawn(name)
 ---
-MENU  1   COMMAND   11 · pane 1
- 1 ────────────────────────────────────────────────────────────────────┐
+MENU  1                                                         COMMAND
+ tasks 1 ──────────────────────────────────────────────────────────────┐
 ⟳ Indexing stories ████████▊░░░░░░░░░░░░░░░░░░░░░░░░░░ 25% · 100 of 400│
 ✗ Reading the feed: failed: the service went away                      │
                                                                        │
@@ -17,4 +17,4 @@ MENU  1   COMMAND   11 · pane 1
                                                                        │
                                                                        │
                                                                        │
-New pane: tasks                                                        │
+New pane: tasks

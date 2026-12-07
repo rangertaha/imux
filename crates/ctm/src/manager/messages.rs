@@ -41,9 +41,14 @@ impl<A: App> Manager<A> {
             .as_deref()
             .map(|label| format!("{label} "))
             .unwrap_or_default();
+        // A workspace's layout is that of the tabs its children are in.
+        let layout = self
+            .tree
+            .container(self.tree.laid_out_by(id))
+            .map_or(con.layout, |by| by.layout);
         format!(
             "{label}{} ({})",
-            con.layout.long_name(),
+            layout.long_name(),
             self.tree.panes_under(id).len()
         )
     }
