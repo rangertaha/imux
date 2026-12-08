@@ -80,7 +80,7 @@ impl<A: App> Manager<A> {
         view.tree = tree;
         // Its new panes numbered past every pane there is: an id a stored
         // pane holds (one kept unshown) is never given again.
-        if let Some(last) = self.panes.keys().next_back() {
+        if let Some(last) = self.panes.last_id() {
             view.tree.number_past(last.get());
         }
         view
@@ -181,7 +181,7 @@ impl<A: App> Manager<A> {
     /// New panes numbered past every pane there is, in any view, and past
     /// every id `other` (the tree swapped out) gave.
     pub(super) fn number_past_all(&mut self, other: &Tree) {
-        if let Some(last) = self.panes.keys().next_back() {
+        if let Some(last) = self.panes.last_id() {
             self.tree.number_past(last.get());
         }
         self.tree.give_ids_past(other);
@@ -281,7 +281,7 @@ impl<A: App> Manager<A> {
             self.tree.forget_pane(pane);
         }
         self.tree.give_ids_past(&numbered);
-        if let Some(last) = self.panes.keys().next_back() {
+        if let Some(last) = self.panes.last_id() {
             self.tree.number_past(last.get());
         }
         self.kept.clear();
@@ -301,7 +301,18 @@ impl<A: App> Manager<A> {
     ///
     /// It could not be shown here (no room), said as every caller says it.
     pub fn bring_into_view(&mut self, id: PaneId) -> Result<(), String> {
-        let here = self.tree.leaf(id).is_some() || self.tree.float(id).is_some();
+        let shows = |id: PaneId| self.tree.leaf(id).is_some() || self.tree.float(id).is_some();
+        // A pane its places alone show: the first of them here.
+        let id = if shows(id) {
+            id
+        } else {
+            self.panes
+                .places_of(id)
+                .into_iter()
+                .find(|place| shows(*place))
+                .unwrap_or(id)
+        };
+        let here = shows(id);
         if (here || self.show_pane(id, false)) && self.focus_pane(id) {
             Ok(())
         } else {
@@ -316,9 +327,13 @@ impl<A: App> Manager<A> {
             .keys()
             .copied()
             .filter(|id| {
-                self.tree.leaf(*id).is_none()
-                    && self.tree.float(*id).is_none()
-                    && views.iter().all(|view| !view.shows(*id))
+                // Shown by itself or by a place showing it, in any view.
+                let shown = |id: PaneId| {
+                    self.tree.leaf(id).is_some()
+                        || self.tree.float(id).is_some()
+                        || views.iter().any(|view| view.shows(id))
+                };
+                !shown(*id) && !self.panes.places_of(*id).into_iter().any(shown)
             })
             .collect()
     }

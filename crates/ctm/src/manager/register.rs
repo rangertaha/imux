@@ -1,13 +1,12 @@
 //! The register: what the map's `y` (`yank`) and `d` (`delete`) keep of
 //! the nodes selected, and `p` (`put`) places after the focused node, on
-//! any workspace. A yank keeps how to make each pane again (its
-//! component and saved state): every put makes new panes. A delete takes
-//! the nodes out of the tree with their panes running on: the first put
-//! places those very panes, a move, and leaves them yanked for the next.
-//! Panes deleted and never put run on out of the view, as hidden panes
-//! do.
-
-use std::collections::BTreeMap;
+//! any workspace. A yank keeps which panes, never a copy: every put shows
+//! those very panes again in places of their own, as pointers do (one
+//! terminal seen from several places, typed into from any). A delete
+//! takes the nodes out of the tree with their panes running on: the first
+//! put places those very panes, a move, and leaves them yanked for the
+//! next. Panes deleted and never put run on out of the view, as hidden
+//! panes do.
 
 use super::Manager;
 use crate::app::App;
@@ -19,25 +18,10 @@ use crate::tree::PaneId;
 /// What the register holds: one node or more, each in its shape.
 #[derive(Debug, Clone)]
 pub(crate) enum Register {
-    /// Panes copied, in their shapes: what makes each again.
-    Yanked {
-        shapes: Vec<Shape>,
-        panes: BTreeMap<PaneId, Copied>,
-    },
+    /// Panes yanked, in their shapes: a put shows them again.
+    Yanked(Vec<Shape>),
     /// Panes taken out of the tree, running on, in their shapes.
     Deleted(Vec<Shape>),
-}
-
-/// What makes a yanked pane again.
-#[derive(Debug, Clone)]
-pub(crate) struct Copied {
-    component: String,
-    label: Option<String>,
-    description: Option<String>,
-    saved: serde_json::Value,
-    /// Its status bar and line numbers, as the pane it copies has them.
-    bar: Option<bool>,
-    numbers: Option<bool>,
 }
 
 impl<A: App> Manager<A> {
@@ -81,28 +65,6 @@ impl<A: App> Manager<A> {
         out
     }
 
-    /// What makes each of `shapes`' panes again, as they are now.
-    fn copied(&self, shapes: &[Shape]) -> BTreeMap<PaneId, Copied> {
-        shapes
-            .iter()
-            .flat_map(Shape::panes)
-            .filter_map(|id| {
-                let pane = self.panes.get(&id)?;
-                Some((
-                    id,
-                    Copied {
-                        component: pane.component.clone(),
-                        label: pane.label.clone(),
-                        description: pane.description.clone(),
-                        saved: pane.instance.save(),
-                        bar: pane.bar,
-                        numbers: pane.numbers,
-                    },
-                ))
-            })
-            .collect()
-    }
-
     /// `yank`: the focused node copied into the register.
     pub(crate) fn yank(&mut self) {
         let nodes: Vec<Focus> = self.tree.scope().into_iter().collect();
@@ -120,12 +82,12 @@ impl<A: App> Manager<A> {
             self.message = Some("Nothing to yank".to_owned());
             return;
         }
-        let panes = self.copied(&shapes);
+        let n: usize = shapes.iter().map(|shape| shape.panes().len()).sum();
         self.message = Some(format!(
-            "Yanked {}: p puts a copy after the selected node, P before",
-            count(panes.len())
+            "Yanked {}: p shows it again after the selected node, P before",
+            count(n)
         ));
-        self.register = Some(Register::Yanked { shapes, panes });
+        self.register = Some(Register::Yanked(shapes));
     }
 
     /// `delete`: the focused node taken out of the tree into the register,
@@ -198,20 +160,19 @@ impl<A: App> Manager<A> {
                     })
                 })
                 .collect(),
-            Register::Yanked { shapes, panes } => shapes
+            // A place of its own for each pane still running: the pane
+            // itself shown there, never a copy.
+            Register::Yanked(shapes) => shapes
                 .iter()
                 .filter_map(|shape| {
                     shape.map(&mut |pane| {
-                        let copied = panes.get(&pane)?;
-                        let id = self.made(&copied.component, Some(&copied.saved))?;
-                        self.set_pane_label(id, copied.label.clone());
-                        if let Some(pane) = self.panes.get_mut(&id) {
-                            pane.description.clone_from(&copied.description);
-                            pane.bar = copied.bar;
-                            pane.numbers = copied.numbers;
+                        if !self.panes.contains_key(&pane) {
+                            return None;
                         }
-                        made.push(id);
-                        Some(id)
+                        let place = self.tree.new_pane();
+                        self.panes.place(place, pane).then_some(())?;
+                        made.push(place);
+                        Some(place)
                     })
                 })
                 .collect(),
@@ -220,7 +181,7 @@ impl<A: App> Manager<A> {
             self.message = Some("Nothing left to put: the panes have closed".to_owned());
             return;
         }
-        // Kept once the copies are made: put back, the ids they took are
+        // Kept once the places are made: put back, the ids they took are
         // never given again.
         let tree = self.tree.clone();
         let mut first = true;
@@ -243,9 +204,8 @@ impl<A: App> Manager<A> {
         }
         let n: usize = shapes.iter().map(|shape| shape.panes().len()).sum();
         if let Register::Deleted(_) = register {
-            // Put once: the next put is a copy of what is placed now.
-            let panes = self.copied(&shapes);
-            self.register = Some(Register::Yanked { shapes, panes });
+            // Put once: the next put shows what is placed now again.
+            self.register = Some(Register::Yanked(shapes));
         }
         self.message = Some(format!("Put {}", count(n)));
     }

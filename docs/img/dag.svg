@@ -7,213 +7,170 @@
 <circle cx="66" cy="21" r="6" fill="#28c840"/>
 <text x="534" y="26" text-anchor="middle" font-family="ui-sans-serif, system-ui, sans-serif" font-size="13" fill="#8b949e">imux-dag · a pipeline, a pane a task</text>
 <g font-family="'JetBrains Mono', 'Fira Code', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="14.2" xml:space="preserve">
-<rect x="18.0" y="52" width="43.6" height="18" fill="#0a1418"/>
-<rect x="61.0" y="52" width="26.4" height="18" fill="#00e5ff"/>
-<rect x="86.8" y="52" width="9.2" height="18" fill="#0a1418"/>
-<rect x="95.4" y="52" width="78.0" height="18" fill="#00e5ff"/>
-<rect x="172.8" y="52" width="869.2" height="18" fill="#0a1418"/>
-<text x="18.0" y="65" fill="#7a9aa8" textLength="34.4" lengthAdjust="spacing" font-weight="bold">IMUX</text>
-<text x="69.6" y="65" fill="#11161c" textLength="8.6" lengthAdjust="spacing" font-weight="bold">1</text>
-<text x="104.0" y="65" fill="#11161c" textLength="60.2" lengthAdjust="spacing" font-weight="bold">COMMAND</text>
-<text x="190.0" y="65" fill="#7a9aa8" textLength="25.8" lengthAdjust="spacing">122</text>
-<text x="224.4" y="65" fill="#7a9aa8" textLength="8.6" lengthAdjust="spacing">·</text>
-<text x="241.6" y="65" fill="#7a9aa8" textLength="34.4" lengthAdjust="spacing">pane</text>
-<text x="284.6" y="65" fill="#7a9aa8" textLength="8.6" lengthAdjust="spacing">6</text>
-<text x="998.4" y="65" fill="#7a9aa8" textLength="43.0" lengthAdjust="spacing">20:10</text>
+<rect x="35.2" y="52" width="26.4" height="18" fill="#39ff14"/>
+<rect x="1024.2" y="52" width="17.8" height="18" fill="#39ff14"/>
+<text x="18.0" y="65" fill="#7a9aa8" textLength="8.6" lengthAdjust="spacing" font-weight="bold">M</text>
+<text x="43.8" y="65" fill="#11161c" textLength="8.6" lengthAdjust="spacing" font-weight="bold">1</text>
+<text x="972.6" y="65" fill="#7a9aa8" textLength="43.0" lengthAdjust="spacing">16:16</text>
+<text x="1032.8" y="65" fill="#11161c" textLength="8.6" lengthAdjust="spacing" font-weight="bold">C</text>
 <rect x="534.0" y="70" width="516.6" height="18" fill="#05070a"/>
-<text x="26.6" y="83" fill="#8fc8d3" textLength="8.6" lengthAdjust="spacing" opacity="0.6">1</text>
-<text x="43.8" y="83" fill="#2f8a99" textLength="490.2" lengthAdjust="spacing" opacity="0.6">────────────────────────────────────────────────────────┐</text>
-<text x="534.0" y="83" fill="#7a9aa8" textLength="17.2" lengthAdjust="spacing">┌─</text>
-<text x="559.8" y="83" fill="#7a9aa8" textLength="8.6" lengthAdjust="spacing">1</text>
-<text x="577.0" y="83" fill="#7a9aa8" textLength="473.0" lengthAdjust="spacing">──────────────────────────────────────────────────────┐</text>
-<text x="18.0" y="101" fill="#39c5cf" textLength="51.6" lengthAdjust="spacing" font-weight="bold">~/imux</text>
-<text x="78.2" y="101" fill="#c9d1d9" textLength="8.6" lengthAdjust="spacing">$</text>
-<text x="95.4" y="101" fill="#c9d1d9" textLength="68.8" lengthAdjust="spacing">imux-dag</text>
-<text x="172.8" y="101" fill="#c9d1d9" textLength="189.2" lengthAdjust="spacing">examples/dag/demo.toml</text>
-<text x="525.4" y="101" fill="#00e5ff" textLength="8.6" lengthAdjust="spacing" opacity="0.6">│</text>
-<text x="542.6" y="101" fill="#00e5ff" textLength="8.6" lengthAdjust="spacing" font-weight="bold" opacity="0.6">2</text>
-<text x="559.8" y="101" fill="#00e5ff" textLength="455.8" lengthAdjust="spacing" opacity="0.6">─────────────────────────────────────────────────────</text>
-<text x="1024.2" y="101" fill="#2f8a99" textLength="8.6" lengthAdjust="spacing" font-weight="bold" opacity="0.6">2</text>
-<text x="1041.4" y="101" fill="#00e5ff" textLength="8.6" lengthAdjust="spacing" opacity="0.6">┐</text>
-<text x="18.0" y="119" fill="#c9d1d9" textLength="43.0" lengthAdjust="spacing">start</text>
+<text x="18.0" y="83" fill="#39c5cf" textLength="51.6" lengthAdjust="spacing" font-weight="bold">~/imux</text>
+<text x="78.2" y="83" fill="#c9d1d9" textLength="8.6" lengthAdjust="spacing">$</text>
+<text x="95.4" y="83" fill="#c9d1d9" textLength="68.8" lengthAdjust="spacing">imux-dag</text>
+<text x="172.8" y="83" fill="#c9d1d9" textLength="189.2" lengthAdjust="spacing">examples/dag/demo.toml</text>
+<text x="525.4" y="83" fill="#2f8a99" textLength="8.6" lengthAdjust="spacing" opacity="0.6">│</text>
+<text x="534.0" y="83" fill="#7a9aa8" textLength="17.2" lengthAdjust="spacing">╭─</text>
+<text x="559.8" y="83" fill="#7a9aa8" textLength="43.0" lengthAdjust="spacing">fetch</text>
+<text x="611.4" y="83" fill="#7a9aa8" textLength="8.6" lengthAdjust="spacing">2</text>
+<text x="628.6" y="83" fill="#7a9aa8" textLength="421.4" lengthAdjust="spacing">────────────────────────────────────────────────╮</text>
+<text x="18.0" y="101" fill="#c9d1d9" textLength="43.0" lengthAdjust="spacing">start</text>
+<text x="69.6" y="101" fill="#c9d1d9" textLength="43.0" lengthAdjust="spacing">fetch</text>
+<text x="121.2" y="101" fill="#c9d1d9" textLength="17.2" lengthAdjust="spacing">in</text>
+<text x="147.0" y="101" fill="#c9d1d9" textLength="34.4" lengthAdjust="spacing">pane</text>
+<text x="190.0" y="101" fill="#c9d1d9" textLength="17.2" lengthAdjust="spacing">2:</text>
+<text x="215.8" y="101" fill="#c9d1d9" textLength="34.4" lengthAdjust="spacing">echo</text>
+<text x="258.8" y="101" fill="#c9d1d9" textLength="77.4" lengthAdjust="spacing">fetching;</text>
+<text x="344.8" y="101" fill="#c9d1d9" textLength="43.0" lengthAdjust="spacing">sleep</text>
+<text x="396.4" y="101" fill="#c9d1d9" textLength="17.2" lengthAdjust="spacing">1;</text>
+<text x="422.2" y="101" fill="#c9d1d9" textLength="34.4" lengthAdjust="spacing">echo</text>
+<text x="465.2" y="101" fill="#c9d1d9" textLength="60.2" lengthAdjust="spacing">fetched</text>
+<text x="525.4" y="101" fill="#39ff14" textLength="524.6" lengthAdjust="spacing" opacity="0.6">├────────────────────────────────────────────────────────────</text>
+<text x="18.0" y="119" fill="#c9d1d9" textLength="34.4" lengthAdjust="spacing">done</text>
 <text x="69.6" y="119" fill="#c9d1d9" textLength="43.0" lengthAdjust="spacing">fetch</text>
 <text x="121.2" y="119" fill="#c9d1d9" textLength="17.2" lengthAdjust="spacing">in</text>
-<text x="147.0" y="119" fill="#c9d1d9" textLength="34.4" lengthAdjust="spacing">pane</text>
-<text x="190.0" y="119" fill="#c9d1d9" textLength="17.2" lengthAdjust="spacing">2:</text>
-<text x="215.8" y="119" fill="#c9d1d9" textLength="34.4" lengthAdjust="spacing">echo</text>
-<text x="258.8" y="119" fill="#c9d1d9" textLength="77.4" lengthAdjust="spacing">fetching;</text>
-<text x="344.8" y="119" fill="#c9d1d9" textLength="43.0" lengthAdjust="spacing">sleep</text>
-<text x="396.4" y="119" fill="#c9d1d9" textLength="17.2" lengthAdjust="spacing">1;</text>
-<text x="422.2" y="119" fill="#c9d1d9" textLength="34.4" lengthAdjust="spacing">echo</text>
-<text x="465.2" y="119" fill="#c9d1d9" textLength="60.2" lengthAdjust="spacing">fetched</text>
-<text x="525.4" y="119" fill="#00e5ff" textLength="8.6" lengthAdjust="spacing" opacity="0.6">│</text>
+<text x="147.0" y="119" fill="#c9d1d9" textLength="34.4" lengthAdjust="spacing">1.0s</text>
+<text x="525.4" y="119" fill="#39ff14" textLength="8.6" lengthAdjust="spacing" opacity="0.6">│</text>
 <text x="534.0" y="119" fill="#c9d1d9" textLength="68.8" lengthAdjust="spacing">shipping</text>
 <text x="611.4" y="119" fill="#c9d1d9" textLength="34.4" lengthAdjust="spacing">ship</text>
-<text x="1041.4" y="119" fill="#ff9a1f" textLength="8.6" lengthAdjust="spacing" opacity="0.6">│</text>
-<text x="18.0" y="137" fill="#c9d1d9" textLength="34.4" lengthAdjust="spacing">done</text>
-<text x="69.6" y="137" fill="#c9d1d9" textLength="43.0" lengthAdjust="spacing">fetch</text>
+<text x="18.0" y="137" fill="#c9d1d9" textLength="43.0" lengthAdjust="spacing">start</text>
+<text x="69.6" y="137" fill="#c9d1d9" textLength="43.0" lengthAdjust="spacing">build</text>
 <text x="121.2" y="137" fill="#c9d1d9" textLength="17.2" lengthAdjust="spacing">in</text>
-<text x="147.0" y="137" fill="#c9d1d9" textLength="34.4" lengthAdjust="spacing">1.0s</text>
-<text x="525.4" y="137" fill="#00e5ff" textLength="8.6" lengthAdjust="spacing" opacity="0.6">│</text>
-<text x="1041.4" y="137" fill="#ff9a1f" textLength="8.6" lengthAdjust="spacing" opacity="0.6">│</text>
+<text x="147.0" y="137" fill="#c9d1d9" textLength="34.4" lengthAdjust="spacing">pane</text>
+<text x="190.0" y="137" fill="#c9d1d9" textLength="17.2" lengthAdjust="spacing">3:</text>
+<text x="215.8" y="137" fill="#c9d1d9" textLength="34.4" lengthAdjust="spacing">echo</text>
+<text x="258.8" y="137" fill="#c9d1d9" textLength="77.4" lengthAdjust="spacing">building;</text>
+<text x="344.8" y="137" fill="#c9d1d9" textLength="43.0" lengthAdjust="spacing">sleep</text>
+<text x="396.4" y="137" fill="#c9d1d9" textLength="17.2" lengthAdjust="spacing">2;</text>
+<text x="422.2" y="137" fill="#c9d1d9" textLength="34.4" lengthAdjust="spacing">echo</text>
+<text x="465.2" y="137" fill="#c9d1d9" textLength="43.0" lengthAdjust="spacing">built</text>
+<text x="525.4" y="137" fill="#39ff14" textLength="8.6" lengthAdjust="spacing" opacity="0.6">│</text>
 <text x="18.0" y="155" fill="#c9d1d9" textLength="43.0" lengthAdjust="spacing">start</text>
-<text x="69.6" y="155" fill="#c9d1d9" textLength="43.0" lengthAdjust="spacing">build</text>
-<text x="121.2" y="155" fill="#c9d1d9" textLength="17.2" lengthAdjust="spacing">in</text>
-<text x="147.0" y="155" fill="#c9d1d9" textLength="34.4" lengthAdjust="spacing">pane</text>
-<text x="190.0" y="155" fill="#c9d1d9" textLength="17.2" lengthAdjust="spacing">3:</text>
-<text x="215.8" y="155" fill="#c9d1d9" textLength="34.4" lengthAdjust="spacing">echo</text>
-<text x="258.8" y="155" fill="#c9d1d9" textLength="77.4" lengthAdjust="spacing">building;</text>
-<text x="344.8" y="155" fill="#c9d1d9" textLength="43.0" lengthAdjust="spacing">sleep</text>
-<text x="396.4" y="155" fill="#c9d1d9" textLength="17.2" lengthAdjust="spacing">2;</text>
-<text x="422.2" y="155" fill="#c9d1d9" textLength="34.4" lengthAdjust="spacing">echo</text>
-<text x="465.2" y="155" fill="#c9d1d9" textLength="43.0" lengthAdjust="spacing">built</text>
-<text x="525.4" y="155" fill="#00e5ff" textLength="8.6" lengthAdjust="spacing" opacity="0.6">│</text>
-<text x="1041.4" y="155" fill="#ff9a1f" textLength="8.6" lengthAdjust="spacing" opacity="0.6">│</text>
-<text x="18.0" y="173" fill="#c9d1d9" textLength="43.0" lengthAdjust="spacing">start</text>
-<text x="69.6" y="173" fill="#c9d1d9" textLength="34.4" lengthAdjust="spacing">lint</text>
-<text x="112.6" y="173" fill="#c9d1d9" textLength="17.2" lengthAdjust="spacing">in</text>
-<text x="138.4" y="173" fill="#c9d1d9" textLength="34.4" lengthAdjust="spacing">pane</text>
-<text x="181.4" y="173" fill="#c9d1d9" textLength="17.2" lengthAdjust="spacing">4:</text>
-<text x="207.2" y="173" fill="#c9d1d9" textLength="34.4" lengthAdjust="spacing">echo</text>
-<text x="250.2" y="173" fill="#c9d1d9" textLength="68.8" lengthAdjust="spacing">linting;</text>
-<text x="327.6" y="173" fill="#c9d1d9" textLength="43.0" lengthAdjust="spacing">sleep</text>
-<text x="379.2" y="173" fill="#c9d1d9" textLength="17.2" lengthAdjust="spacing">2;</text>
-<text x="405.0" y="173" fill="#c9d1d9" textLength="34.4" lengthAdjust="spacing">echo</text>
-<text x="448.0" y="173" fill="#c9d1d9" textLength="43.0" lengthAdjust="spacing">clean</text>
-<text x="525.4" y="173" fill="#00e5ff" textLength="8.6" lengthAdjust="spacing" opacity="0.6">│</text>
-<text x="1041.4" y="173" fill="#ff9a1f" textLength="8.6" lengthAdjust="spacing" opacity="0.6">│</text>
-<text x="18.0" y="191" fill="#c9d1d9" textLength="34.4" lengthAdjust="spacing">done</text>
-<text x="69.6" y="191" fill="#c9d1d9" textLength="43.0" lengthAdjust="spacing">build</text>
-<text x="121.2" y="191" fill="#c9d1d9" textLength="17.2" lengthAdjust="spacing">in</text>
-<text x="147.0" y="191" fill="#c9d1d9" textLength="34.4" lengthAdjust="spacing">2.0s</text>
-<text x="525.4" y="191" fill="#00e5ff" textLength="8.6" lengthAdjust="spacing" opacity="0.6">│</text>
-<text x="1041.4" y="191" fill="#ff9a1f" textLength="8.6" lengthAdjust="spacing" opacity="0.6">│</text>
-<text x="18.0" y="209" fill="#c9d1d9" textLength="43.0" lengthAdjust="spacing">start</text>
-<text x="69.6" y="209" fill="#c9d1d9" textLength="34.4" lengthAdjust="spacing">test</text>
+<text x="69.6" y="155" fill="#c9d1d9" textLength="34.4" lengthAdjust="spacing">lint</text>
+<text x="112.6" y="155" fill="#c9d1d9" textLength="17.2" lengthAdjust="spacing">in</text>
+<text x="138.4" y="155" fill="#c9d1d9" textLength="34.4" lengthAdjust="spacing">pane</text>
+<text x="181.4" y="155" fill="#c9d1d9" textLength="17.2" lengthAdjust="spacing">4:</text>
+<text x="207.2" y="155" fill="#c9d1d9" textLength="34.4" lengthAdjust="spacing">echo</text>
+<text x="250.2" y="155" fill="#c9d1d9" textLength="68.8" lengthAdjust="spacing">linting;</text>
+<text x="327.6" y="155" fill="#c9d1d9" textLength="43.0" lengthAdjust="spacing">sleep</text>
+<text x="379.2" y="155" fill="#c9d1d9" textLength="17.2" lengthAdjust="spacing">2;</text>
+<text x="405.0" y="155" fill="#c9d1d9" textLength="34.4" lengthAdjust="spacing">echo</text>
+<text x="448.0" y="155" fill="#c9d1d9" textLength="43.0" lengthAdjust="spacing">clean</text>
+<text x="525.4" y="155" fill="#39ff14" textLength="8.6" lengthAdjust="spacing" opacity="0.6">│</text>
+<text x="18.0" y="173" fill="#c9d1d9" textLength="34.4" lengthAdjust="spacing">done</text>
+<text x="69.6" y="173" fill="#c9d1d9" textLength="43.0" lengthAdjust="spacing">build</text>
+<text x="121.2" y="173" fill="#c9d1d9" textLength="17.2" lengthAdjust="spacing">in</text>
+<text x="147.0" y="173" fill="#c9d1d9" textLength="34.4" lengthAdjust="spacing">2.0s</text>
+<text x="525.4" y="173" fill="#39ff14" textLength="8.6" lengthAdjust="spacing" opacity="0.6">│</text>
+<text x="18.0" y="191" fill="#c9d1d9" textLength="43.0" lengthAdjust="spacing">start</text>
+<text x="69.6" y="191" fill="#c9d1d9" textLength="34.4" lengthAdjust="spacing">test</text>
+<text x="112.6" y="191" fill="#c9d1d9" textLength="17.2" lengthAdjust="spacing">in</text>
+<text x="138.4" y="191" fill="#c9d1d9" textLength="34.4" lengthAdjust="spacing">pane</text>
+<text x="181.4" y="191" fill="#c9d1d9" textLength="17.2" lengthAdjust="spacing">5:</text>
+<text x="207.2" y="191" fill="#c9d1d9" textLength="34.4" lengthAdjust="spacing">echo</text>
+<text x="250.2" y="191" fill="#c9d1d9" textLength="68.8" lengthAdjust="spacing">testing;</text>
+<text x="327.6" y="191" fill="#c9d1d9" textLength="43.0" lengthAdjust="spacing">sleep</text>
+<text x="379.2" y="191" fill="#c9d1d9" textLength="17.2" lengthAdjust="spacing">1;</text>
+<text x="405.0" y="191" fill="#c9d1d9" textLength="34.4" lengthAdjust="spacing">echo</text>
+<text x="448.0" y="191" fill="#c9d1d9" textLength="8.6" lengthAdjust="spacing">3</text>
+<text x="465.2" y="191" fill="#c9d1d9" textLength="51.6" lengthAdjust="spacing">passed</text>
+<text x="525.4" y="191" fill="#39ff14" textLength="8.6" lengthAdjust="spacing" opacity="0.6">│</text>
+<text x="18.0" y="209" fill="#c9d1d9" textLength="34.4" lengthAdjust="spacing">done</text>
+<text x="69.6" y="209" fill="#c9d1d9" textLength="34.4" lengthAdjust="spacing">lint</text>
 <text x="112.6" y="209" fill="#c9d1d9" textLength="17.2" lengthAdjust="spacing">in</text>
-<text x="138.4" y="209" fill="#c9d1d9" textLength="34.4" lengthAdjust="spacing">pane</text>
-<text x="181.4" y="209" fill="#c9d1d9" textLength="17.2" lengthAdjust="spacing">5:</text>
-<text x="207.2" y="209" fill="#c9d1d9" textLength="34.4" lengthAdjust="spacing">echo</text>
-<text x="250.2" y="209" fill="#c9d1d9" textLength="68.8" lengthAdjust="spacing">testing;</text>
-<text x="327.6" y="209" fill="#c9d1d9" textLength="43.0" lengthAdjust="spacing">sleep</text>
-<text x="379.2" y="209" fill="#c9d1d9" textLength="17.2" lengthAdjust="spacing">1;</text>
-<text x="405.0" y="209" fill="#c9d1d9" textLength="34.4" lengthAdjust="spacing">echo</text>
-<text x="448.0" y="209" fill="#c9d1d9" textLength="8.6" lengthAdjust="spacing">3</text>
-<text x="465.2" y="209" fill="#c9d1d9" textLength="51.6" lengthAdjust="spacing">passed</text>
-<text x="525.4" y="209" fill="#00e5ff" textLength="8.6" lengthAdjust="spacing" opacity="0.6">│</text>
-<text x="1041.4" y="209" fill="#ff9a1f" textLength="8.6" lengthAdjust="spacing" opacity="0.6">│</text>
+<text x="138.4" y="209" fill="#c9d1d9" textLength="34.4" lengthAdjust="spacing">2.0s</text>
+<text x="525.4" y="209" fill="#39ff14" textLength="8.6" lengthAdjust="spacing" opacity="0.6">│</text>
 <text x="18.0" y="227" fill="#c9d1d9" textLength="34.4" lengthAdjust="spacing">done</text>
-<text x="69.6" y="227" fill="#c9d1d9" textLength="34.4" lengthAdjust="spacing">lint</text>
+<text x="69.6" y="227" fill="#c9d1d9" textLength="34.4" lengthAdjust="spacing">test</text>
 <text x="112.6" y="227" fill="#c9d1d9" textLength="17.2" lengthAdjust="spacing">in</text>
-<text x="138.4" y="227" fill="#c9d1d9" textLength="34.4" lengthAdjust="spacing">2.0s</text>
-<text x="525.4" y="227" fill="#00e5ff" textLength="8.6" lengthAdjust="spacing" opacity="0.6">│</text>
-<text x="1041.4" y="227" fill="#ff9a1f" textLength="8.6" lengthAdjust="spacing" opacity="0.6">│</text>
-<text x="18.0" y="245" fill="#c9d1d9" textLength="34.4" lengthAdjust="spacing">done</text>
-<text x="69.6" y="245" fill="#c9d1d9" textLength="34.4" lengthAdjust="spacing">test</text>
+<text x="138.4" y="227" fill="#c9d1d9" textLength="34.4" lengthAdjust="spacing">1.0s</text>
+<text x="525.4" y="227" fill="#39ff14" textLength="8.6" lengthAdjust="spacing" opacity="0.6">│</text>
+<text x="18.0" y="245" fill="#c9d1d9" textLength="43.0" lengthAdjust="spacing">start</text>
+<text x="69.6" y="245" fill="#c9d1d9" textLength="34.4" lengthAdjust="spacing">ship</text>
 <text x="112.6" y="245" fill="#c9d1d9" textLength="17.2" lengthAdjust="spacing">in</text>
-<text x="138.4" y="245" fill="#c9d1d9" textLength="34.4" lengthAdjust="spacing">1.0s</text>
-<text x="525.4" y="245" fill="#00e5ff" textLength="8.6" lengthAdjust="spacing" opacity="0.6">│</text>
-<text x="1041.4" y="245" fill="#ff9a1f" textLength="8.6" lengthAdjust="spacing" opacity="0.6">│</text>
-<text x="18.0" y="263" fill="#c9d1d9" textLength="43.0" lengthAdjust="spacing">start</text>
+<text x="138.4" y="245" fill="#c9d1d9" textLength="34.4" lengthAdjust="spacing">pane</text>
+<text x="181.4" y="245" fill="#c9d1d9" textLength="17.2" lengthAdjust="spacing">6:</text>
+<text x="207.2" y="245" fill="#c9d1d9" textLength="34.4" lengthAdjust="spacing">echo</text>
+<text x="250.2" y="245" fill="#c9d1d9" textLength="68.8" lengthAdjust="spacing">shipping</text>
+<text x="327.6" y="245" fill="#c9d1d9" textLength="129.0" lengthAdjust="spacing">$IMUX_DAG_TASK;</text>
+<text x="465.2" y="245" fill="#c9d1d9" textLength="43.0" lengthAdjust="spacing">sleep</text>
+<text x="516.8" y="245" fill="#c9d1d9" textLength="8.6" lengthAdjust="spacing">1</text>
+<text x="525.4" y="245" fill="#39ff14" textLength="8.6" lengthAdjust="spacing" opacity="0.6">│</text>
+<text x="18.0" y="263" fill="#c9d1d9" textLength="34.4" lengthAdjust="spacing">done</text>
 <text x="69.6" y="263" fill="#c9d1d9" textLength="34.4" lengthAdjust="spacing">ship</text>
 <text x="112.6" y="263" fill="#c9d1d9" textLength="17.2" lengthAdjust="spacing">in</text>
-<text x="138.4" y="263" fill="#c9d1d9" textLength="34.4" lengthAdjust="spacing">pane</text>
-<text x="181.4" y="263" fill="#c9d1d9" textLength="17.2" lengthAdjust="spacing">6:</text>
-<text x="207.2" y="263" fill="#c9d1d9" textLength="34.4" lengthAdjust="spacing">echo</text>
-<text x="250.2" y="263" fill="#c9d1d9" textLength="68.8" lengthAdjust="spacing">shipping</text>
-<text x="327.6" y="263" fill="#c9d1d9" textLength="129.0" lengthAdjust="spacing">$IMUX_DAG_TASK;</text>
-<text x="465.2" y="263" fill="#c9d1d9" textLength="43.0" lengthAdjust="spacing">sleep</text>
-<text x="516.8" y="263" fill="#c9d1d9" textLength="8.6" lengthAdjust="spacing">1</text>
-<text x="525.4" y="263" fill="#00e5ff" textLength="8.6" lengthAdjust="spacing" opacity="0.6">│</text>
-<text x="1041.4" y="263" fill="#ff9a1f" textLength="8.6" lengthAdjust="spacing" opacity="0.6">│</text>
-<text x="18.0" y="281" fill="#c9d1d9" textLength="34.4" lengthAdjust="spacing">done</text>
-<text x="69.6" y="281" fill="#c9d1d9" textLength="34.4" lengthAdjust="spacing">ship</text>
-<text x="112.6" y="281" fill="#c9d1d9" textLength="17.2" lengthAdjust="spacing">in</text>
-<text x="138.4" y="281" fill="#c9d1d9" textLength="34.4" lengthAdjust="spacing">1.0s</text>
-<text x="525.4" y="281" fill="#00e5ff" textLength="8.6" lengthAdjust="spacing" opacity="0.6">│</text>
-<text x="1041.4" y="281" fill="#ff9a1f" textLength="8.6" lengthAdjust="spacing" opacity="0.6">│</text>
-<text x="525.4" y="299" fill="#00e5ff" textLength="8.6" lengthAdjust="spacing" opacity="0.6">│</text>
-<text x="1041.4" y="299" fill="#ff9a1f" textLength="8.6" lengthAdjust="spacing" opacity="0.6">│</text>
-<text x="18.0" y="317" fill="#c9d1d9" textLength="43.0" lengthAdjust="spacing">build</text>
+<text x="138.4" y="263" fill="#c9d1d9" textLength="34.4" lengthAdjust="spacing">1.0s</text>
+<text x="525.4" y="263" fill="#39ff14" textLength="8.6" lengthAdjust="spacing" opacity="0.6">│</text>
+<text x="525.4" y="281" fill="#39ff14" textLength="8.6" lengthAdjust="spacing" opacity="0.6">│</text>
+<text x="18.0" y="299" fill="#c9d1d9" textLength="43.0" lengthAdjust="spacing">build</text>
+<text x="198.6" y="299" fill="#c9d1d9" textLength="34.4" lengthAdjust="spacing">done</text>
+<text x="241.6" y="299" fill="#c9d1d9" textLength="34.4" lengthAdjust="spacing">2.0s</text>
+<text x="525.4" y="299" fill="#39ff14" textLength="8.6" lengthAdjust="spacing" opacity="0.6">│</text>
+<text x="18.0" y="317" fill="#c9d1d9" textLength="43.0" lengthAdjust="spacing">fetch</text>
 <text x="198.6" y="317" fill="#c9d1d9" textLength="34.4" lengthAdjust="spacing">done</text>
-<text x="241.6" y="317" fill="#c9d1d9" textLength="34.4" lengthAdjust="spacing">2.0s</text>
-<text x="525.4" y="317" fill="#00e5ff" textLength="8.6" lengthAdjust="spacing" opacity="0.6">│</text>
-<text x="1041.4" y="317" fill="#ff9a1f" textLength="8.6" lengthAdjust="spacing" opacity="0.6">│</text>
-<text x="18.0" y="335" fill="#c9d1d9" textLength="43.0" lengthAdjust="spacing">fetch</text>
+<text x="241.6" y="317" fill="#c9d1d9" textLength="34.4" lengthAdjust="spacing">1.0s</text>
+<text x="525.4" y="317" fill="#39ff14" textLength="8.6" lengthAdjust="spacing" opacity="0.6">│</text>
+<text x="18.0" y="335" fill="#c9d1d9" textLength="34.4" lengthAdjust="spacing">lint</text>
 <text x="198.6" y="335" fill="#c9d1d9" textLength="34.4" lengthAdjust="spacing">done</text>
-<text x="241.6" y="335" fill="#c9d1d9" textLength="34.4" lengthAdjust="spacing">1.0s</text>
-<text x="525.4" y="335" fill="#00e5ff" textLength="8.6" lengthAdjust="spacing" opacity="0.6">│</text>
-<text x="1041.4" y="335" fill="#ff9a1f" textLength="8.6" lengthAdjust="spacing" opacity="0.6">│</text>
-<text x="18.0" y="353" fill="#c9d1d9" textLength="34.4" lengthAdjust="spacing">lint</text>
+<text x="241.6" y="335" fill="#c9d1d9" textLength="34.4" lengthAdjust="spacing">2.0s</text>
+<text x="525.4" y="335" fill="#39ff14" textLength="8.6" lengthAdjust="spacing" opacity="0.6">│</text>
+<text x="18.0" y="353" fill="#c9d1d9" textLength="34.4" lengthAdjust="spacing">ship</text>
 <text x="198.6" y="353" fill="#c9d1d9" textLength="34.4" lengthAdjust="spacing">done</text>
-<text x="241.6" y="353" fill="#c9d1d9" textLength="34.4" lengthAdjust="spacing">2.0s</text>
-<text x="525.4" y="353" fill="#00e5ff" textLength="8.6" lengthAdjust="spacing" opacity="0.6">│</text>
-<text x="1041.4" y="353" fill="#ff9a1f" textLength="8.6" lengthAdjust="spacing" opacity="0.6">│</text>
-<text x="18.0" y="371" fill="#c9d1d9" textLength="34.4" lengthAdjust="spacing">ship</text>
+<text x="241.6" y="353" fill="#c9d1d9" textLength="34.4" lengthAdjust="spacing">1.0s</text>
+<text x="525.4" y="353" fill="#39ff14" textLength="8.6" lengthAdjust="spacing" opacity="0.6">│</text>
+<text x="18.0" y="371" fill="#c9d1d9" textLength="34.4" lengthAdjust="spacing">test</text>
 <text x="198.6" y="371" fill="#c9d1d9" textLength="34.4" lengthAdjust="spacing">done</text>
 <text x="241.6" y="371" fill="#c9d1d9" textLength="34.4" lengthAdjust="spacing">1.0s</text>
-<text x="525.4" y="371" fill="#00e5ff" textLength="8.6" lengthAdjust="spacing" opacity="0.6">│</text>
-<text x="1041.4" y="371" fill="#ff9a1f" textLength="8.6" lengthAdjust="spacing" opacity="0.6">│</text>
-<text x="18.0" y="389" fill="#c9d1d9" textLength="34.4" lengthAdjust="spacing">test</text>
-<text x="198.6" y="389" fill="#c9d1d9" textLength="34.4" lengthAdjust="spacing">done</text>
-<text x="241.6" y="389" fill="#c9d1d9" textLength="34.4" lengthAdjust="spacing">1.0s</text>
-<text x="525.4" y="389" fill="#00e5ff" textLength="8.6" lengthAdjust="spacing" opacity="0.6">│</text>
-<text x="1041.4" y="389" fill="#ff9a1f" textLength="8.6" lengthAdjust="spacing" opacity="0.6">│</text>
-<text x="18.0" y="407" fill="#39c5cf" textLength="51.6" lengthAdjust="spacing" font-weight="bold">~/imux</text>
-<text x="78.2" y="407" fill="#c9d1d9" textLength="8.6" lengthAdjust="spacing">$</text>
-<text x="525.4" y="407" fill="#00e5ff" textLength="8.6" lengthAdjust="spacing" opacity="0.6">│</text>
-<text x="1041.4" y="407" fill="#ff9a1f" textLength="8.6" lengthAdjust="spacing" opacity="0.6">│</text>
-<text x="525.4" y="425" fill="#00e5ff" textLength="8.6" lengthAdjust="spacing" opacity="0.6">│</text>
-<text x="1041.4" y="425" fill="#ff9a1f" textLength="8.6" lengthAdjust="spacing" opacity="0.6">│</text>
-<text x="525.4" y="443" fill="#00e5ff" textLength="8.6" lengthAdjust="spacing" opacity="0.6">│</text>
-<text x="1041.4" y="443" fill="#ff9a1f" textLength="8.6" lengthAdjust="spacing" opacity="0.6">│</text>
-<text x="525.4" y="461" fill="#00e5ff" textLength="8.6" lengthAdjust="spacing" opacity="0.6">│</text>
-<text x="1041.4" y="461" fill="#ff9a1f" textLength="8.6" lengthAdjust="spacing" opacity="0.6">│</text>
-<text x="525.4" y="479" fill="#00e5ff" textLength="8.6" lengthAdjust="spacing" opacity="0.6">│</text>
-<text x="1041.4" y="479" fill="#ff9a1f" textLength="8.6" lengthAdjust="spacing" opacity="0.6">│</text>
-<text x="525.4" y="497" fill="#00e5ff" textLength="8.6" lengthAdjust="spacing" opacity="0.6">│</text>
-<text x="1041.4" y="497" fill="#ff9a1f" textLength="8.6" lengthAdjust="spacing" opacity="0.6">│</text>
-<text x="525.4" y="515" fill="#00e5ff" textLength="8.6" lengthAdjust="spacing" opacity="0.6">│</text>
-<text x="1041.4" y="515" fill="#ff9a1f" textLength="8.6" lengthAdjust="spacing" opacity="0.6">│</text>
-<text x="525.4" y="533" fill="#00e5ff" textLength="8.6" lengthAdjust="spacing" opacity="0.6">│</text>
-<text x="1041.4" y="533" fill="#ff9a1f" textLength="8.6" lengthAdjust="spacing" opacity="0.6">│</text>
-<text x="525.4" y="551" fill="#00e5ff" textLength="8.6" lengthAdjust="spacing" opacity="0.6">│</text>
-<text x="1041.4" y="551" fill="#ff9a1f" textLength="8.6" lengthAdjust="spacing" opacity="0.6">│</text>
-<text x="525.4" y="569" fill="#00e5ff" textLength="8.6" lengthAdjust="spacing" opacity="0.6">│</text>
-<text x="1041.4" y="569" fill="#ff9a1f" textLength="8.6" lengthAdjust="spacing" opacity="0.6">│</text>
-<rect x="534.0" y="574" width="508.0" height="18" fill="#3fb950"/>
-<text x="525.4" y="587" fill="#00e5ff" textLength="8.6" lengthAdjust="spacing" opacity="0.6">│</text>
-<text x="542.6" y="587" fill="#1b1f24" textLength="34.4" lengthAdjust="spacing">ship</text>
-<text x="585.6" y="587" fill="#1b1f24" textLength="34.4" lengthAdjust="spacing">done</text>
-<text x="628.6" y="587" fill="#1b1f24" textLength="8.6" lengthAdjust="spacing">·</text>
-<text x="645.8" y="587" fill="#1b1f24" textLength="8.6" lengthAdjust="spacing">q</text>
-<text x="663.0" y="587" fill="#1b1f24" textLength="51.6" lengthAdjust="spacing">closes</text>
-<text x="1041.4" y="587" fill="#ff9a1f" textLength="8.6" lengthAdjust="spacing" opacity="0.6">│</text>
-<rect x="534.0" y="592" width="508.0" height="18" fill="#05070a"/>
-<text x="525.4" y="605" fill="#00e5ff" textLength="8.6" lengthAdjust="spacing" opacity="0.6">│</text>
-<text x="534.0" y="605" fill="#d8f6ff" textLength="68.8" lengthAdjust="spacing">COMMAND:</text>
-<text x="611.4" y="605" fill="#d8f6ff" textLength="25.8" lengthAdjust="spacing">the</text>
-<text x="645.8" y="605" fill="#d8f6ff" textLength="43.0" lengthAdjust="spacing">focus</text>
-<text x="697.4" y="605" fill="#d8f6ff" textLength="25.8" lengthAdjust="spacing">had</text>
-<text x="731.8" y="605" fill="#d8f6ff" textLength="51.6" lengthAdjust="spacing">moved,</text>
-<text x="792.0" y="605" fill="#d8f6ff" textLength="43.0" lengthAdjust="spacing">which</text>
-<text x="843.6" y="605" fill="#d8f6ff" textLength="43.0" lengthAdjust="spacing">ended</text>
-<text x="895.2" y="605" fill="#d8f6ff" textLength="43.0" lengthAdjust="spacing">INPUT</text>
-<text x="1041.4" y="605" fill="#ff9a1f" textLength="8.6" lengthAdjust="spacing" opacity="0.6">│</text>
+<text x="525.4" y="371" fill="#39ff14" textLength="8.6" lengthAdjust="spacing" opacity="0.6">│</text>
+<text x="18.0" y="389" fill="#39c5cf" textLength="51.6" lengthAdjust="spacing" font-weight="bold">~/imux</text>
+<text x="78.2" y="389" fill="#c9d1d9" textLength="8.6" lengthAdjust="spacing">$</text>
+<text x="525.4" y="389" fill="#39ff14" textLength="8.6" lengthAdjust="spacing" opacity="0.6">│</text>
+<text x="525.4" y="407" fill="#39ff14" textLength="8.6" lengthAdjust="spacing" opacity="0.6">│</text>
+<text x="525.4" y="425" fill="#39ff14" textLength="8.6" lengthAdjust="spacing" opacity="0.6">│</text>
+<text x="525.4" y="443" fill="#39ff14" textLength="8.6" lengthAdjust="spacing" opacity="0.6">│</text>
+<text x="525.4" y="461" fill="#39ff14" textLength="8.6" lengthAdjust="spacing" opacity="0.6">│</text>
+<text x="525.4" y="479" fill="#39ff14" textLength="8.6" lengthAdjust="spacing" opacity="0.6">│</text>
+<text x="525.4" y="497" fill="#39ff14" textLength="8.6" lengthAdjust="spacing" opacity="0.6">│</text>
+<text x="525.4" y="515" fill="#39ff14" textLength="8.6" lengthAdjust="spacing" opacity="0.6">│</text>
+<text x="525.4" y="533" fill="#39ff14" textLength="8.6" lengthAdjust="spacing" opacity="0.6">│</text>
+<text x="525.4" y="551" fill="#39ff14" textLength="8.6" lengthAdjust="spacing" opacity="0.6">│</text>
+<text x="525.4" y="569" fill="#39ff14" textLength="8.6" lengthAdjust="spacing" opacity="0.6">│</text>
+<text x="525.4" y="587" fill="#39ff14" textLength="8.6" lengthAdjust="spacing" opacity="0.6">│</text>
+<rect x="534.0" y="592" width="181.2" height="18" fill="#3fb950"/>
+<text x="525.4" y="605" fill="#39ff14" textLength="8.6" lengthAdjust="spacing" opacity="0.6">│</text>
+<text x="542.6" y="605" fill="#1b1f24" textLength="34.4" lengthAdjust="spacing">ship</text>
+<text x="585.6" y="605" fill="#1b1f24" textLength="34.4" lengthAdjust="spacing">done</text>
+<text x="628.6" y="605" fill="#1b1f24" textLength="8.6" lengthAdjust="spacing">·</text>
+<text x="645.8" y="605" fill="#1b1f24" textLength="8.6" lengthAdjust="spacing">q</text>
+<text x="663.0" y="605" fill="#1b1f24" textLength="51.6" lengthAdjust="spacing">closes</text>
 <rect x="534.0" y="610" width="516.6" height="18" fill="#05070a"/>
-<text x="525.4" y="623" fill="#00e5ff" textLength="8.6" lengthAdjust="spacing" opacity="0.6">│</text>
-<text x="534.0" y="623" fill="#00e5ff" textLength="17.2" lengthAdjust="spacing">┌─</text>
-<text x="559.8" y="623" fill="#7a9aa8" textLength="8.6" lengthAdjust="spacing">3</text>
-<text x="577.0" y="623" fill="#00e5ff" textLength="473.0" lengthAdjust="spacing">──────────────────────────────────────────────────────┐</text>
+<text x="525.4" y="623" fill="#39ff14" textLength="8.6" lengthAdjust="spacing" opacity="0.6">│</text>
+<text x="534.0" y="623" fill="#39ff14" textLength="17.2" lengthAdjust="spacing">╭─</text>
+<text x="559.8" y="623" fill="#7a9aa8" textLength="34.4" lengthAdjust="spacing">test</text>
+<text x="602.8" y="623" fill="#7a9aa8" textLength="8.6" lengthAdjust="spacing">5</text>
+<text x="620.0" y="623" fill="#39ff14" textLength="430.0" lengthAdjust="spacing">─────────────────────────────────────────────────╮</text>
 <rect x="534.0" y="628" width="516.6" height="18" fill="#05070a"/>
 <text x="525.4" y="641" fill="#2f8a99" textLength="8.6" lengthAdjust="spacing" opacity="0.6">│</text>
-<text x="534.0" y="641" fill="#7a9aa8" textLength="17.2" lengthAdjust="spacing">┌─</text>
-<text x="559.8" y="641" fill="#7a9aa8" textLength="8.6" lengthAdjust="spacing">4</text>
-<text x="577.0" y="641" fill="#7a9aa8" textLength="473.0" lengthAdjust="spacing">──────────────────────────────────────────────────────┐</text>
-<rect x="534.0" y="646" width="516.6" height="18" fill="#05070a"/>
-<text x="26.6" y="659" fill="#2f8a99" textLength="51.6" lengthAdjust="spacing">~/imux</text>
-<text x="525.4" y="659" fill="#2f8a99" textLength="8.6" lengthAdjust="spacing" opacity="0.6">│</text>
-<text x="534.0" y="659" fill="#7a9aa8" textLength="17.2" lengthAdjust="spacing">┌─</text>
-<text x="559.8" y="659" fill="#7a9aa8" textLength="8.6" lengthAdjust="spacing">5</text>
-<text x="577.0" y="659" fill="#7a9aa8" textLength="473.0" lengthAdjust="spacing">──────────────────────────────────────────────────────┐</text>
+<text x="534.0" y="641" fill="#7a9aa8" textLength="17.2" lengthAdjust="spacing">╭─</text>
+<text x="559.8" y="641" fill="#7a9aa8" textLength="34.4" lengthAdjust="spacing">lint</text>
+<text x="602.8" y="641" fill="#7a9aa8" textLength="8.6" lengthAdjust="spacing">4</text>
+<text x="620.0" y="641" fill="#7a9aa8" textLength="430.0" lengthAdjust="spacing">─────────────────────────────────────────────────╮</text>
+<rect x="18.0" y="646" width="404.8" height="18" fill="#05070a"/>
+<text x="18.0" y="659" fill="#d8f6ff" textLength="68.8" lengthAdjust="spacing">COMMAND:</text>
+<text x="95.4" y="659" fill="#d8f6ff" textLength="25.8" lengthAdjust="spacing">the</text>
+<text x="129.8" y="659" fill="#d8f6ff" textLength="43.0" lengthAdjust="spacing">focus</text>
+<text x="181.4" y="659" fill="#d8f6ff" textLength="25.8" lengthAdjust="spacing">had</text>
+<text x="215.8" y="659" fill="#d8f6ff" textLength="51.6" lengthAdjust="spacing">moved,</text>
+<text x="276.0" y="659" fill="#d8f6ff" textLength="43.0" lengthAdjust="spacing">which</text>
+<text x="327.6" y="659" fill="#d8f6ff" textLength="43.0" lengthAdjust="spacing">ended</text>
+<text x="379.2" y="659" fill="#d8f6ff" textLength="43.0" lengthAdjust="spacing">INPUT</text>
 </g></svg>

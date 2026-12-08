@@ -33,11 +33,13 @@ impl<A: App> Manager<A> {
             return Err(StateError::Workspaces(needs, free.count()));
         }
         let mut made = Vec::new();
+        // Each saved pane made again once, however many places show it.
+        let mut again = std::collections::BTreeMap::new();
         for (_, ws) in state.tree.workspaces() {
-            // Each pane made again, and which saved pane it was.
+            // Each pane (or place) made again, and which saved one it was.
             let mut ids = std::collections::BTreeMap::new();
             let mut make_again = |pane: PaneId| {
-                let made = self.pane_of(state, pane)?;
+                let made = self.again(state, pane, &mut again)?;
                 ids.insert(pane, made);
                 Some(made)
             };
@@ -64,6 +66,13 @@ impl<A: App> Manager<A> {
                 .graft_workspace(next, shape.as_ref(), &floats, &ws.name, fullscreen);
             made.push(next);
         }
+        // A pane its places alone show runs with no place of its own.
+        let shown = self.tree.panes();
+        for pane in again.into_values() {
+            if !shown.contains(&pane) {
+                self.panes.set_placeless(pane);
+            }
+        }
         // Shows the first (going to the one showing would go back).
         if let Some(first) = made.first()
             && self.tree.current() != *first
@@ -74,14 +83,68 @@ impl<A: App> Manager<A> {
         Ok(made)
     }
 
+    /// The session as a layout to share (`export-layout`): its
+    /// workspaces and floating panes, each pane's component and what it
+    /// saved, its name, description and startup script; none of what
+    /// using it learned (the model, the histories, the usage), nor what
+    /// is open unshown or deleted. [`Self::add_layout`] reads it back.
+    #[must_use]
+    pub fn layout(&self) -> State {
+        let mut state = self.state();
+        let placed: std::collections::BTreeSet<PaneId> = state.tree.panes().into_iter().collect();
+        // The places this view shows, and every pane shown (by a place
+        // too): the rest is left out.
+        state.places.retain(|place, _| placed.contains(place));
+        let shown: std::collections::BTreeSet<PaneId> = placed
+            .iter()
+            .map(|id| state.places.get(id).copied().unwrap_or(*id))
+            .collect();
+        state.panes.retain(|id, _| shown.contains(id));
+        for pane in state.panes.values_mut() {
+            pane.model = crate::model::Table::default();
+            pane.usage = ctm_core::usage::Usage::default();
+        }
+        state.model = crate::model::Model::default();
+        state.histories.clear();
+        state.unshown.clear();
+        state.deleted.clear();
+        state
+    }
+
+    /// `id` of `state` made again: a place, a new place showing its pane
+    /// (made again once, `again` keeping which); a pane, made again
+    /// unless a place already made it.
+    fn again(
+        &mut self,
+        state: &State,
+        id: PaneId,
+        again: &mut std::collections::BTreeMap<PaneId, PaneId>,
+    ) -> Option<PaneId> {
+        let of = state.places.get(&id).copied().unwrap_or(id);
+        let pane = if let Some(pane) = again.get(&of) {
+            *pane
+        } else {
+            let pane = self.pane_of(state, of)?;
+            again.insert(of, pane);
+            pane
+        };
+        if of == id {
+            return Some(pane);
+        }
+        let place = self.tree.new_pane();
+        self.panes.place(place, pane).then_some(place)
+    }
+
     /// Pane `pane` of `state` made again: its component from what it
     /// saved, its label and settings kept.
     fn pane_of(&mut self, state: &State, pane: PaneId) -> Option<PaneId> {
         let saved = state.panes.get(&pane)?;
         let instance = self.make(&saved.component, Some(&saved.state))?;
         let made = self.tree.new_pane();
-        self.panes
-            .insert(made, super::Pane::restored(saved, instance));
+        let mut pane = super::Pane::restored(saved, instance);
+        // Loaded: its startup script runs.
+        pane.start();
+        self.panes.insert(made, pane);
         self.lint_pane(made);
         Some(made)
     }

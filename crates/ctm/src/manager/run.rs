@@ -303,11 +303,39 @@ impl<A: App> Manager<A> {
                     None => self.fail("no pane to describe"),
                 }
             }
+            Command::Startup(script) => self.set_startup(script.as_deref()),
             Command::Stats => self.open_stats(),
             Command::Metrics => self.toggle_metrics(),
+            Command::Monitor => {
+                self.monitor = !self.monitor;
+                self.message = Some(
+                    if self.monitor {
+                        "monitor: every pane in progress · :monitor hides it"
+                    } else {
+                        "monitor: hidden"
+                    }
+                    .to_owned(),
+                );
+            }
             Command::Exit => self.effects.push(Effect::Exit),
             _ => self.open_chrome(command),
         }
+    }
+
+    /// `startup [SCRIPT]`: the focused pane's startup script set, or
+    /// taken away; run when it loads, not now.
+    fn set_startup(&mut self, script: Option<&str>) {
+        let script = script.map(str::trim).filter(|script| !script.is_empty());
+        let Some(pane) = self.tree.focused().and_then(|id| self.panes.get_mut(&id)) else {
+            self.fail("no pane to give a startup script");
+            return;
+        };
+        pane.startup = script.map(str::to_owned);
+        self.message = Some(match script {
+            Some(script) => format!("startup: {script} · runs when it loads"),
+            None => "startup: none".to_owned(),
+        });
+        self.effects.push(super::Effect::Save);
     }
 
     /// The commands that open an overlay.
@@ -492,6 +520,13 @@ impl<A: App> Manager<A> {
         if let Some(ws) = self.tree.workspace(n) {
             held.extend(ws.floating.iter().map(|float| float.pane));
         }
+        // The panes the places among them show: one that ends with its
+        // last place is closed too.
+        let shown: Vec<crate::tree::PaneId> = held
+            .iter()
+            .map(|pane| self.panes.pane_of(*pane))
+            .filter(|of| !held.contains(of))
+            .collect();
         let kept = std::mem::take(&mut self.undo);
         for _ in 0..=count {
             let pane = self.tree.workspace(n).and_then(|ws| {
@@ -509,10 +544,12 @@ impl<A: App> Manager<A> {
         // The panes that went, read from the pool, not from the kills'
         // entries, which the undo depth may have cut short.
         self.undo = kept;
-        let closed: Vec<crate::tree::PaneId> = held
+        let mut closed: Vec<crate::tree::PaneId> = held
             .into_iter()
+            .chain(shown)
             .filter(|pane| !self.panes.contains_key(pane))
             .collect();
+        closed.dedup();
         if !closed.is_empty() {
             self.undo.push(Undo {
                 label: format!("close workspace {n}"),
@@ -1125,8 +1162,14 @@ impl<A: App> Manager<A> {
         let groups = self.groups_now();
         let note = close(&mut self.tree)?;
         if let Note::Killed(panes, container) = &note {
+            // A place's pane that ends with its last place closes too: an
+            // undo makes it again, its places pointing at it.
+            let mut closed = panes.clone();
             for pane in panes {
-                self.panes.remove(pane);
+                let of = self.panes.pane_of(*pane);
+                if self.panes.remove(pane).is_some() && of != *pane && !closed.contains(&of) {
+                    closed.push(of);
+                }
             }
             // A group's head gone: the group with it.
             self.close_groups_of(panes, &groups);
@@ -1138,7 +1181,7 @@ impl<A: App> Manager<A> {
             self.undo.push(Undo {
                 label,
                 state: before,
-                closed: panes.clone(),
+                closed,
                 whole: *container,
             });
             if self.undo.len() > Self::UNDO_DEPTH {
@@ -1194,6 +1237,32 @@ impl<A: App> Manager<A> {
             self.panes.insert(*id, Pane::restored(stored, instance));
             made.push(*id);
         }
+        // A place the kill closed shows its pane again, while it runs; a
+        // pane its places alone showed is shown by them alone again.
+        for (place, pane) in &state.places {
+            if closed.contains(place)
+                && !self.panes.contains_key(place)
+                && self.panes.place(*place, *pane)
+            {
+                made.push(*place);
+                if state.tree.leaf(*pane).is_none() && state.tree.float(*pane).is_none() {
+                    self.panes.set_placeless(*pane);
+                }
+            }
+        }
+        // A pane the kill closed the place of that runs on, shown by its
+        // places alone: back in its own place.
+        let shown_now = self.tree.panes();
+        let revived: Vec<PaneId> = closed
+            .iter()
+            .copied()
+            .filter(|id| {
+                state.panes.contains_key(id)
+                    && self.panes.contains_key(id)
+                    && self.panes.pane_of(*id) == *id
+                    && !shown_now.contains(id)
+            })
+            .collect();
         // Only what the kill closed goes back, where it was: beside the
         // pane it was beside, wherever that is now. The tree as it is
         // now stays (every workspace, float, move, delete and hide since),
@@ -1203,7 +1272,10 @@ impl<A: App> Manager<A> {
             .spots_of(closed, *whole)
             .iter()
             .filter_map(|spot| {
-                spot.keeping(&mut |pane| made.contains(&pane) && !self.tree.panes().contains(&pane))
+                spot.keeping(&mut |pane| {
+                    (made.contains(&pane) || revived.contains(&pane))
+                        && !self.tree.panes().contains(&pane)
+                })
             })
             .collect();
         let tree = self.tree.clone();
@@ -1218,6 +1290,9 @@ impl<A: App> Manager<A> {
                 self.panes.remove(&id);
             }
             return Err(Self::NO_ROOM.to_owned());
+        }
+        for id in revived {
+            self.panes.set_placed(id);
         }
         self.focus_as_it_was(&state.tree, closed, &spots, &now);
         Ok(())

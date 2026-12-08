@@ -11,6 +11,12 @@
 //! inside, and its border): a split's parts are raised to theirs, taken
 //! from siblings with room to spare. A tiling too small for every
 //! minimum shows the focused pane alone ([`Placement::too_small`]).
+//!
+//! Compacting (`compact on`, the default): a pane too small to use
+//! ([`COMPACT_W`] by [`COMPACT_H`]) is drawn compact ([`Frame::Compact`]),
+//! its name and description, no lines; the part of a split that holds
+//! the focus opens to [`OPEN_W`] by [`OPEN_H`] at least, as far as its
+//! siblings' minimums leave room.
 
 use ratatui::layout::Rect;
 
@@ -83,7 +89,28 @@ pub(crate) enum Frame {
     /// No lines, no title: the pane shown fullscreen, the whole tiling
     /// its own.
     Bare,
+    /// Too small to use (`compact on`): drawn compact, its name and its
+    /// description, no lines; its program not drawn, kept at its size.
+    Compact,
 }
+
+/// Narrower than this, border and all, a pane is drawn compact.
+pub(crate) const COMPACT_W: u16 = 16;
+
+/// Shorter than this, border and all, a pane is drawn compact.
+pub(crate) const COMPACT_H: u16 = 4;
+
+/// The least a pane that can be compact takes, border and all: a tile's
+/// row, its name's first letters and its square.
+pub(crate) const TILE_LEAST: (u16, u16) = (4, 1);
+
+/// The part of a split that holds the focus opens to this width at
+/// least, compacting on.
+pub(crate) const OPEN_W: u16 = 24;
+
+/// The part of a split that holds the focus opens to this height at
+/// least, compacting on.
+pub(crate) const OPEN_H: u16 = 6;
 
 /// The tabs of a tabbed container, or the titles of a stacking one.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -165,6 +192,23 @@ pub(crate) trait Sizes {
     /// under the workspace outlined, its children a cell inside it, each
     /// pane boxed on all four sides.
     fn exploded(&self) -> bool {
+        false
+    }
+
+    /// Whether pane `pane`, given `area`, is drawn compact.
+    fn compacted(&self, _pane: PaneId, _area: Rect) -> bool {
+        false
+    }
+
+    /// Whether pane `pane` is one a part of a split holding it opens up
+    /// for (the focused tiled pane, compacting on).
+    fn opens(&self, _pane: PaneId) -> bool {
+        false
+    }
+
+    /// Whether pane `pane` can be drawn compact, so takes as little as
+    /// [`TILE_LEAST`]: compacting on, and not the pane that opens.
+    fn can_compact(&self, _pane: PaneId) -> bool {
         false
     }
 }
@@ -252,6 +296,37 @@ fn grown(tree: &Tree, children: &[NodeId], least: &mut [u16], length: u16, mins:
     }
 }
 
+/// The part of `children` that holds the pane that opens (compacting
+/// on) raised to [`OPEN_W`] or [`OPEN_H`] along `axis`, as far as the
+/// others' least leave room in `area`.
+fn opened(
+    tree: &Tree,
+    children: &[NodeId],
+    least: &mut [u16],
+    area: Rect,
+    axis: Axis,
+    mins: Mins<'_>,
+) {
+    let Some(at) = children.iter().position(|child| {
+        tree.panes_under(*child)
+            .into_iter()
+            .any(|pane| mins.opens(pane))
+    }) else {
+        return;
+    };
+    let (length, open) = match axis {
+        Axis::Horizontal => (area.width, OPEN_W),
+        Axis::Vertical => (area.height, OPEN_H),
+    };
+    let others: u16 = least
+        .iter()
+        .enumerate()
+        .filter(|(index, _)| *index != at)
+        .fold(0u16, |sum, (_, cells)| sum.saturating_add(*cells));
+    let room = length.saturating_sub(others);
+    least[at] = least[at].max(open.min(room));
+}
+
 /// A pane's border, each way: a top line and a right line alone.
 pub(crate) const BORDER: u16 = 1;
 
@@ -264,7 +339,13 @@ pub(crate) fn min_of(tree: &Tree, id: NodeId, mins: Mins<'_>) -> (u16, u16) {
             let (w, h) = mins.least(*pane);
             // Boxed when exploded: a line each side, not two.
             let border = if mins.exploded() { 2 * BORDER } else { BORDER };
-            (w.saturating_add(border), h.saturating_add(border))
+            let (w, h) = (w.saturating_add(border), h.saturating_add(border));
+            // One that can be compact takes as little as a tile.
+            if mins.can_compact(*pane) {
+                (w.min(TILE_LEAST.0), h.min(TILE_LEAST.1))
+            } else {
+                (w, h)
+            }
         }
         Some(Kind::Container(_)) if mins.exploded() && tree.place(id).is_some() => {
             let (w, h) = min_inside(tree, id, mins);
@@ -543,7 +624,9 @@ fn node(
             out.panes.push(Placed {
                 pane: *pane,
                 area,
-                frame: if titled {
+                frame: if mins.compacted(*pane, area) {
+                    Frame::Compact
+                } else if titled {
                     Frame::Titled
                 } else {
                     Frame::Untitled
@@ -570,6 +653,7 @@ fn node(
         if axis == Axis::Vertical {
             grown(tree, &con.children, &mut least, area.height, mins);
         }
+        opened(tree, &con.children, &mut least, area, axis, mins);
         for (child, part) in con.children.iter().zip(share(area, axis, &weights, &least)) {
             node(tree, *child, part, true, scoped, scope, mins, out);
         }

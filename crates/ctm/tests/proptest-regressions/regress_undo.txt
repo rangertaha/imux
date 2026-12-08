@@ -9,3 +9,9 @@ cc 16d35db91f9016c042fcbe75e80cb2dd7b116377ce099d51ae8ab651d49b945e # shrinks to
 cc 95f8db92ba616e9041fa27b336d4f146ec95885c2b919b8bc7d2abc46211ee8d # shrinks to lines = ["open", "open", "open", "open", "move down"], close = false
 cc 2eb3b783d59b35c75cc59f1d6302cbd6e43af083aa689a4d108c6795dce2f4d5 # shrinks to lines = ["open", "open", "workspace 3", "open", "open", "open", "open", "open", "move up", "move left"], close = false
 cc 200e8a51800020d16bdd7c86ddc6363e49f9d3d4aab9e522a8fe9037859bc797 # shrinks to lines = ["open", "open", "layout tabbed"], close = false
+cc ab5025b36fe4d99e7ca4b7c2f888eb5daf1749e1dcfd8cc7500b5f3f1571c852 # shrinks to lines = ["workspace new", "workspace 3", "yank", "workspace next", "put", "open", "move container to workspace 3", "workspace next", "delete", "q", "workspace 2"], close = false
+cc 65c039b79c38092432ecae868957388a37dd981c13d7995061415e1c5869cded # shrinks to lines = ["workspace 2", "yank", "put"]
+cc 6559d4d2d3f89595ce324006ae91323ec788a4570f27b0d2d8c23696f1ffebfc # shrinks to lines = ["open", "yank", "undo", "put", "delete"]
+cc b437085ac916c6e0203d827d18f3adeea4a032b553b9c37ef1dc5d2e46eb8a7b # shrinks to lines = ["open", "yank", "undo", "put", "open", "move container to workspace 2", "delete", "open", "open", "open", "open", "close workspace"]
+cc a01ed2ccbdbaa85a24a26fb672616e3a77a43cd851fa78204c29ea9363118a3f # shrinks to lines = ["workspace new", "yank", "put before", "focus right", "rename workspace to mail", "q"], close = true
+cc 067f31c7a0e721ce2c65fd9595e74a6811db798bfdcdacbe09a055b5dcebf23b # shrinks to lines = ["workspace 2", "yank", "undo", "move container to workspace 2", "put", "delete"], close = false

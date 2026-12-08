@@ -242,16 +242,20 @@ proptest! {
             prop_assert!(m.state().check().is_ok(), "after {}: the panes are not the tree's", key);
             let _ = terminal(&mut m, size.0, size.1);
             // Every tiled pane at least its minimum (a cell inside, and
-            // its top and right lines), or the focused pane alone.
+            // its top and right lines), or the focused pane alone; one
+            // without the focus may be compact (`compact on`, the
+            // default): a row, or a tile, never nothing.
             let area = ratatui::layout::Rect::new(0, 0, size.0, size.1);
             let shown = m.shown(area);
             let floating = m.tree().workspace(m.tree().current()).map_or(0, |ws| ws.floating.len());
             let tiled = &shown[..shown.len() - floating.min(shown.len())];
             let tiling_height = size.1.saturating_sub(2);
             if tiled.len() > 1 {
+                let focused = m.tree().focused();
                 for (pane, placed) in tiled {
+                    let compact = focused != Some(*pane) && placed.width >= 1 && placed.height >= 1;
                     prop_assert!(
-                        (placed.width >= 2 && placed.height >= 2) || tiling_height < 2,
+                        (placed.width >= 2 && placed.height >= 2) || tiling_height < 2 || compact,
                         "after {}: pane {} is {}x{}", key, pane, placed.width, placed.height
                     );
                 }

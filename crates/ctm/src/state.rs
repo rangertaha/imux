@@ -27,6 +27,9 @@ pub struct PaneState {
     /// What it is for, as it was described (`describe`): never shown.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
+    /// Its startup script (`startup`): run in it each time it loads.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub startup: Option<String>,
     /// What its component saved.
     pub state: serde_json::Value,
     /// Its own model.
@@ -73,6 +76,10 @@ pub struct State {
     /// The other views' arrangements, by name.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub views: BTreeMap<String, Tree>,
+    /// The places that show a pane again (the map's put): each place's
+    /// id, the pane it shows.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub places: BTreeMap<PaneId, PaneId>,
     /// The panes open that no view shows.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub unshown: BTreeSet<PaneId>,
@@ -218,18 +225,32 @@ impl State {
             shown.extend(tree.panes());
         }
         let stored: BTreeSet<PaneId> = self.panes.keys().copied().collect();
+        // A place shows a stored pane, and is no pane itself.
+        if self
+            .places
+            .iter()
+            .any(|(place, pane)| !stored.contains(pane) || stored.contains(place))
+        {
+            return Err(StateError::Panes);
+        }
+        let placed = shown.clone();
+        // What views show, a place read as the pane it shows.
+        let shown: BTreeSet<PaneId> = shown
+            .into_iter()
+            .map(|id| self.places.get(&id).copied().unwrap_or(id))
+            .collect();
         // Every pane a view shows is stored; every pane stored is shown
         // somewhere, or kept unshown.
         let accounted: BTreeSet<PaneId> = shown.union(&self.unshown).copied().collect();
         if !shown.is_subset(&stored) || stored != accounted {
             return Err(StateError::Panes);
         }
-        // What was deleted is stored, and shown nowhere.
+        // What was deleted is stored (a pane, or a place showing one),
+        // and in no view.
         if self.deleted.iter().any(|shape| {
-            shape
-                .panes()
-                .iter()
-                .any(|pane| !stored.contains(pane) || shown.contains(pane))
+            shape.panes().iter().any(|pane| {
+                !(stored.contains(pane) || self.places.contains_key(pane)) || placed.contains(pane)
+            })
         }) {
             return Err(StateError::Panes);
         }

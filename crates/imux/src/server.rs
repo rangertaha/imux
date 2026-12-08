@@ -98,8 +98,27 @@ const ME: &str = "me";
 const MSG: &str = "msg";
 /// i3's `exec` in a binding: the line run in a pane of its own.
 const EXEC: &str = "exec";
-/// Host commands a service's command line runs only as an admin.
-const ADMIN_ONLY: [&str; 6] = [KILL_SESSION, RELOAD, RENAME, NEW_SESSION, SWITCH, DETACH];
+/// `export-layout FILE`: the layout written to a file, each pane's
+/// program, directory, name, description and startup script with it.
+const EXPORT_LAYOUT: &str = "export-layout";
+/// `import-layout FILE`: a layout file's workspaces added to the free
+/// ones, its panes started (their startup scripts run).
+const IMPORT_LAYOUT: &str = "import-layout";
+/// i3's name for `import-layout`.
+const APPEND_LAYOUT: &str = "append_layout";
+/// Host commands a service's command line runs only as an admin: a file
+/// read or written as the session (a layout) among them.
+const ADMIN_ONLY: [&str; 9] = [
+    KILL_SESSION,
+    RELOAD,
+    RENAME,
+    NEW_SESSION,
+    SWITCH,
+    DETACH,
+    EXPORT_LAYOUT,
+    IMPORT_LAYOUT,
+    APPEND_LAYOUT,
+];
 
 /// A call's keys as imux names them (tmux's `C-c`, `BSpace` too): each
 /// a key, or an error naming the one that is not, none pressed: never a
@@ -188,6 +207,16 @@ fn may_run_parsed(role: imux_kernel::Role, command: &ctm::Command) -> Result<(),
         }
         _ => Ok(()),
     }
+}
+
+/// The file `command` (`export-layout`, `import-layout`) was given,
+/// `~` the home folder.
+fn layout_path(command: &str, rest: &str) -> Result<PathBuf, String> {
+    let rest = rest.trim().trim_matches('"');
+    if rest.is_empty() {
+        return Err(format!("{command} FILE: the layout's file"));
+    }
+    imux_kernel::dirs::expand_home(rest).ok_or_else(|| format!("{rest}: no home folder for ~"))
 }
 
 /// What a session starts with.
@@ -310,10 +339,20 @@ impl Components for Parts {
     }
 
     fn text_commands(&self) -> Vec<String> {
-        [NOTE, UNAME, STATUS, ME, MSG, RENAME]
-            .iter()
-            .map(|&name| name.to_owned())
-            .collect()
+        [
+            NOTE,
+            UNAME,
+            STATUS,
+            ME,
+            MSG,
+            RENAME,
+            EXPORT_LAYOUT,
+            IMPORT_LAYOUT,
+            APPEND_LAYOUT,
+        ]
+        .iter()
+        .map(|&name| name.to_owned())
+        .collect()
     }
 
     fn command_about(&self, name: &str) -> Option<String> {
@@ -499,6 +538,8 @@ fn host_command_about(name: &str) -> Option<&'static str> {
         VIEW => "switch views",
         HIDE => "hide this pane",
         INSTRUMENT => "record timings on/off",
+        EXPORT_LAYOUT => "write the layout to a file",
+        IMPORT_LAYOUT | APPEND_LAYOUT => "add a layout from a file",
         _ => return None,
     })
 }
@@ -593,6 +634,9 @@ impl Parts {
             VIEW,
             HIDE,
             INSTRUMENT,
+            EXPORT_LAYOUT,
+            IMPORT_LAYOUT,
+            APPEND_LAYOUT,
         ]
     }
 }
@@ -1554,6 +1598,7 @@ impl Session {
                         .new_session(rest)
                         .and_then(|name| self.switch(by, &name)),
                     EXEC => self.exec(rest),
+                    EXPORT_LAYOUT | IMPORT_LAYOUT | APPEND_LAYOUT => self.layout_file(word, rest),
                     POPUP => {
                         let command = if rest.is_empty() {
                             Vec::new()
@@ -1898,6 +1943,58 @@ impl Session {
             .type_into(pane)
             .map(|()| String::new())
             .map_err(|why| format!("note: {why}"))
+    }
+
+    /// `export-layout FILE`, `import-layout FILE` (`append_layout`).
+    fn layout_file(&mut self, word: &str, rest: &str) -> Result<String, String> {
+        if word == EXPORT_LAYOUT {
+            self.export_layout(rest)
+        } else {
+            self.import_layout(rest)
+        }
+    }
+
+    /// `export-layout FILE`: the layout (every workspace of this view,
+    /// each pane's program, directory, name, description and startup
+    /// script; nothing learned from using it) written to `FILE`, `~` the
+    /// home folder.
+    fn export_layout(&mut self, rest: &str) -> Result<String, String> {
+        let path = layout_path(EXPORT_LAYOUT, rest)?;
+        let layout = self.manager.layout();
+        let text = layout
+            .to_json()
+            .ok_or_else(|| "a pane saved what a layout file cannot hold".to_owned())?;
+        let mut file = imux_kernel::dirs::private_file(&path, imux_kernel::dirs::Private::Replace)
+            .map_err(|err| format!("{}: {err}", path.display()))?;
+        std::io::Write::write_all(&mut file, text.as_bytes())
+            .map_err(|err| format!("{}: {err}", path.display()))?;
+        let count = layout.panes.len();
+        Ok(format!(
+            "layout exported to {}: {count} pane{}",
+            path.display(),
+            if count == 1 { "" } else { "s" }
+        ))
+    }
+
+    /// `import-layout FILE` (i3's `append_layout FILE`): a layout file's
+    /// workspaces added to the free ones, the first shown, each pane
+    /// started again (its startup script run).
+    fn import_layout(&mut self, rest: &str) -> Result<String, String> {
+        let path = layout_path(IMPORT_LAYOUT, rest)?;
+        let text =
+            std::fs::read_to_string(&path).map_err(|err| format!("{}: {err}", path.display()))?;
+        let layout = ctm::state::State::from_json(&text)
+            .map_err(|why| format!("{}: {why}", path.display()))?;
+        let made = self
+            .manager
+            .add_layout(&layout)
+            .map_err(|why| format!("{}: {why}", path.display()))?;
+        let list: Vec<String> = made.iter().map(u16::to_string).collect();
+        Ok(format!(
+            "layout imported: workspace{} {}",
+            if made.len() == 1 { "" } else { "s" },
+            list.join(", ")
+        ))
     }
 
     /// `note [TITLE]`: a new note in the editor; `note open ID`;
@@ -3229,8 +3326,15 @@ impl Session {
             .iter()
             .map(|(name, view)| (name.clone(), view.arrangement()))
             .collect();
+        // Shown by a view, itself or by a place showing it.
+        let places = state.places.clone();
         for view in self.views.values() {
-            state.unshown.retain(|id| !view.shows(*id));
+            state.unshown.retain(|id| {
+                !view.shows(*id)
+                    && !places
+                        .iter()
+                        .any(|(place, pane)| pane == id && view.shows(*place))
+            });
         }
         // What was deleted, as what is unshown: never a pane a view shows.
         let unshown = state.unshown.clone();

@@ -2748,6 +2748,12 @@ impl Component for Terminal {
 
     /// What it runs, in the directory its program is in now (a shell
     /// that changed directory comes back there).
+    /// Typed into its program as a person would type it: a script's
+    /// path run by bash, else the lines as they are, each with Enter.
+    fn start(&mut self, script: &str) -> bool {
+        self.send(startup_keys(script).as_bytes()).is_ok()
+    }
+
     fn save(&self) -> serde_json::Value {
         let mut spawn = self.spawn.clone();
         // A pane brought back from a saved layout starts at once.
@@ -2847,9 +2853,43 @@ fn text_key_of(bytes: u64, screen: &vt100::Screen) -> u64 {
     std::hash::Hasher::finish(&key)
 }
 
+/// What a terminal is sent to run startup script `script`: `bash 'PATH'`
+/// when it names a file (`~` its owner's home), else its lines, each with
+/// Enter (a carriage return, as the key sends).
+fn startup_keys(script: &str) -> String {
+    let script = script.trim();
+    let path = imux_kernel::dirs::expand_home(script).filter(|path| path.is_file());
+    if let Some(path) = path {
+        let quoted = path.display().to_string().replace('\'', "'\\''");
+        return format!("bash '{quoted}'\r");
+    }
+    let mut keys = String::new();
+    for line in script.lines() {
+        keys.push_str(line.trim_end());
+        keys.push('\r');
+    }
+    keys
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_startup_script_s_path_runs_by_bash_and_lines_are_typed() {
+        let dir = std::env::temp_dir().join(format!("imux-startup-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let file = dir.join("it's.sh");
+        let _ = std::fs::write(&file, "echo hi\n");
+        let path = file.display().to_string();
+        assert_eq!(
+            startup_keys(&path),
+            format!("bash '{}'\r", path.replace('\'', "'\\''"))
+        );
+        assert_eq!(startup_keys("cd ~/src\nmake dev  "), "cd ~/src\rmake dev\r");
+        assert_eq!(startup_keys("/no/such/script.sh"), "/no/such/script.sh\r");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn a_cleared_scrollback_changes_the_text_key() {

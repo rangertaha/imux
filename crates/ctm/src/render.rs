@@ -177,6 +177,7 @@ impl<A: App> Manager<A> {
             let _span = crate::trace::span("ctm.tiling");
             self.draw_tiling(screen.tiling, &theme, buf);
         }
+        self.draw_monitor(screen.tiling, &theme, buf);
         // The command line is the focused pane's status line when it has
         // one: `:` types over it, a message shows on it, Esc gives it back.
         let screen = Screen {
@@ -424,6 +425,38 @@ impl<A: App> Manager<A> {
         Some(shot)
     }
 
+    /// The figures a stats pane shows, when one is placed.
+    fn stats_shown(&self, placement: &crate::layout::Placement) -> Vec<crate::model::LevelStats> {
+        if placement
+            .panes
+            .iter()
+            .any(|placed| self.pane_component(placed.pane) == Some(STATS))
+        {
+            self.stats()
+        } else {
+            Vec::new()
+        }
+    }
+
+    /// Each pane shown here, the biggest place showing it and that
+    /// place's area: it sizes the pane, the others show it as it is,
+    /// cropped (`Manager::pan` moves along).
+    fn biggest_places(
+        &self,
+        placement: &crate::layout::Placement,
+    ) -> std::collections::HashMap<PaneId, (PaneId, Rect)> {
+        let cells = |area: Rect| u32::from(area.width) * u32::from(area.height);
+        let mut biggest = std::collections::HashMap::new();
+        for placed in &placement.panes {
+            let of = self.panes.pane_of(placed.pane);
+            let held = biggest.entry(of).or_insert((placed.pane, placed.area));
+            if cells(placed.area) > cells(held.1) {
+                *held = (placed.pane, placed.area);
+            }
+        }
+        biggest
+    }
+
     fn draw_tiling(&mut self, area: Rect, theme: &Theme, buf: &mut Buffer) {
         self.tiling = Some(area);
         let recording = self.metrics.on();
@@ -447,34 +480,26 @@ impl<A: App> Manager<A> {
             return;
         }
         self.draw_tab_lines(&placement, theme, buf);
-        let stats = if placement
-            .panes
-            .iter()
-            .any(|placed| self.pane_component(placed.pane) == Some(STATS))
-        {
-            self.stats()
-        } else {
-            Vec::new()
-        };
+        let stats = self.stats_shown(&placement);
         let focused = self.tree().focused();
         let themed = theme_key(theme);
-        // The little used panes, drawn at most ten times a second while
-        // out of focus, unless a signal weighs on them.
-        let paced: std::collections::BTreeSet<PaneId> = placement
-            .panes
-            .iter()
-            .map(|placed| placed.pane)
-            .filter(|id| self.pane_heat(*id) < crate::manager::LITTLE && !self.pane_weighed(*id))
-            .collect();
+        let paced = self.paced(&placement);
         self.draw_groups(&placement, true, theme, buf);
         let mut took = Vec::new();
         let mut outlined = false;
+        let biggest = self.biggest_places(&placement);
         for placed in &placement.panes {
             // The tiled panes drawn: the selected node's outline over
             // their faint lines, under the floating panes.
             if placed.floating && !outlined {
                 outlined = true;
                 self.draw_lines(&placement, area, theme, buf);
+            }
+            // Too small to use: compact, its program not drawn (kept at
+            // its size); a click on it focuses it, and it opens.
+            if placed.frame == crate::layout::Frame::Compact {
+                self.draw_compact(placed.pane, placed.area, theme, buf);
+                continue;
             }
             let name = self.pane_name(placed.pane);
             let is_focused = focused == Some(placed.pane);
@@ -489,6 +514,12 @@ impl<A: App> Manager<A> {
             // whole when focused, else faint.
             let held = inner.height > 2 && self.bar_held(placed.pane);
             let numbers = self.numbers_shown(placed.pane);
+            let of = self.panes.pane_of(placed.pane);
+            let sizer = biggest.get(&of).copied();
+            let cropped = sizer
+                .filter(|(place, _)| *place != placed.pane)
+                .map(|(_, big)| big);
+            let pan = self.pans.get(&placed.pane).copied().unwrap_or(0);
             let Some(pane) = self.panes.get_mut(&placed.pane) else {
                 continue;
             };
@@ -499,10 +530,7 @@ impl<A: App> Manager<A> {
                 model: &pane.model,
                 stats: &stats,
                 metrics: &self.metrics,
-                sizes: self
-                    .sizing
-                    .as_ref()
-                    .is_none_or(|sized| sized.contains(&placed.pane)),
+                sizes: cropped.is_none() && sized(self.sizing.as_ref(), placed.pane),
                 numbers,
             };
             let rendering = std::time::Instant::now();
@@ -517,11 +545,17 @@ impl<A: App> Manager<A> {
                 .inside(placed.pane, body, pane.instance.margin(body, &view));
             let _span =
                 crate::trace::span_with("ctm.pane", || format!("{name} ({})", pane.component));
-            let at = KeptKey::at(body, is_focused, &name, &pane.mode, themed);
-            let kept = (&mut self.kept, placed.pane);
-            let paced = (at, !is_focused && paced.contains(&placed.pane));
-            self.kept_draws +=
-                u64::from(draw_or_keep(&mut *pane.instance, paced, &view, kept, buf));
+            if let Some(big) = cropped {
+                let pan = draw_cropped(&mut *pane.instance, &view, (big, body, pan), buf);
+                self.pans.insert(placed.pane, pan);
+            } else {
+                self.pans.remove(&placed.pane);
+                let at = KeptKey::at(body, is_focused, &name, &pane.mode, themed);
+                let kept = (&mut self.kept, placed.pane);
+                let paced = (at, !is_focused && paced.contains(&placed.pane));
+                self.kept_draws +=
+                    u64::from(draw_or_keep(&mut *pane.instance, paced, &view, kept, buf));
+            }
             if recording {
                 took.push((name, rendering.elapsed(), pane.instance.metrics()));
             }
@@ -534,12 +568,34 @@ impl<A: App> Manager<A> {
             self.draw_lines(&placement, area, theme, buf);
         }
         self.draw_edge_flash(&placement, theme, buf);
-        // A pane not drawn this frame keeps nothing.
+        self.tiling_drawn(&placement, recording.then_some((took, began)));
+    }
+
+    /// After the tiling is drawn: a pane not drawn this frame keeps
+    /// nothing; the metrics of the draw recorded, when they are.
+    fn tiling_drawn(
+        &mut self,
+        placement: &crate::layout::Placement,
+        recorded: Option<(Vec<Took>, std::time::Instant)>,
+    ) {
         self.kept
             .retain(|id, _| placement.panes.iter().any(|placed| placed.pane == *id));
-        if recording {
+        self.pans
+            .retain(|id, _| placement.panes.iter().any(|placed| placed.pane == *id));
+        if let Some((took, began)) = recorded {
             self.record_tiling(took, began);
         }
+    }
+
+    /// The little used panes of `placement`, drawn at most ten times a
+    /// second while out of focus, unless a signal weighs on them.
+    fn paced(&self, placement: &crate::layout::Placement) -> std::collections::BTreeSet<PaneId> {
+        placement
+            .panes
+            .iter()
+            .map(|placed| placed.pane)
+            .filter(|id| self.pane_heat(*id) < crate::manager::LITTLE && !self.pane_weighed(*id))
+            .collect()
     }
 
     /// The metrics of a tiling drawn since `began`: each pane's time and
@@ -593,7 +649,12 @@ impl<A: App> Manager<A> {
         }
         let mut cells = std::collections::BTreeSet::new();
         for placed in &placement.panes {
-            if placed.floating || placed.frame == crate::layout::Frame::Bare {
+            if placed.floating
+                || matches!(
+                    placed.frame,
+                    crate::layout::Frame::Bare | crate::layout::Frame::Compact
+                )
+            {
                 continue;
             }
             let area = placed.area;
@@ -658,6 +719,10 @@ impl<A: App> Manager<A> {
     /// whole line in the info colour); the title's letters as they are.
     fn draw_progress(&self, placed: &Placed, theme: &Theme, buf: &mut Buffer) {
         use crate::component::Progress;
+        // A compact pane's strip is its progress bar.
+        if placed.frame == crate::layout::Frame::Compact {
+            return;
+        }
         let Some(progress) = self.pane_progress(placed.pane) else {
             return;
         };
@@ -1480,6 +1545,60 @@ fn card_edge(buf: &mut Buffer, area: Rect, label: &str, focused: bool, theme: &T
     crate::text::put(buf, area.x, area.y, &line, usize::from(area.width), edge);
     let room = usize::from(area.width.saturating_sub(4));
     crate::text::put(buf, area.x + 2, area.y, fit(label, room), room, edge);
+}
+
+/// Whether this drawing sizes pane `id`: `sizing` holds it, or is none
+/// (it sizes every pane it draws).
+fn sized(sizing: Option<&std::collections::HashSet<PaneId>>, id: PaneId) -> bool {
+    sizing.is_none_or(|sized| sized.contains(&id))
+}
+
+/// Draws a pane in `body`, a place smaller than `big`, the biggest place
+/// showing it: drawn at that size, then the part this place has room
+/// for, its last rows from the column panned to (`pan`); gives that
+/// column.
+fn draw_cropped<A: App>(
+    instance: &mut dyn crate::component::Component<A>,
+    view: &PaneView<'_>,
+    (big, body, pan): (Rect, Rect, u16),
+    buf: &mut Buffer,
+) -> u16 {
+    let mut shot = Buffer::empty(Rect::new(0, 0, big.width.max(1), big.height.max(1)));
+    instance.render(shot.area, &mut shot, view);
+    draw_panned(&shot, body, pan, buf)
+}
+
+/// Draws `shot` (a pane drawn at a bigger place's size) in `inner`, a
+/// place with less room: its last rows that are not blank, from column
+/// `pan` (as far as it goes); gives the column it started at.
+fn draw_panned(shot: &Buffer, inner: Rect, pan: u16, buf: &mut Buffer) -> u16 {
+    let area = shot.area;
+    let blank = |cell: Option<&ratatui::buffer::Cell>| {
+        cell.is_none_or(|cell| {
+            cell.symbol().trim().is_empty() && cell.bg == ratatui::style::Color::Reset
+        })
+    };
+    let rows = (0..area.height)
+        .rev()
+        .find(|&y| (0..area.width).any(|x| !blank(shot.cell((x, y)))))
+        .map_or(0, |y| y + 1);
+    let columns = (0..area.width)
+        .rev()
+        .find(|&x| (0..area.height).any(|y| !blank(shot.cell((x, y)))))
+        .map_or(0, |x| x + 1);
+    let pan = pan.min(columns.saturating_sub(inner.width));
+    let skip = rows.saturating_sub(inner.height);
+    for dy in 0..rows.min(inner.height) {
+        for dx in 0..inner.width.min(area.width.saturating_sub(pan)) {
+            if let (Some(cell), Some(into)) = (
+                shot.cell((pan + dx, skip + dy)),
+                buf.cell_mut((inner.x + dx, inner.y + dy)),
+            ) {
+                *into = cell.clone();
+            }
+        }
+    }
+    pan
 }
 
 /// A box-drawn line's arm upward, in [`arms`].

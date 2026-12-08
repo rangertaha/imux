@@ -237,7 +237,7 @@ screen; Enter stays there, Esc puts the focus back.
 | `Shift+h j k l` | mark the nodes passed over (back over one takes the mark off) | Neovim's visual line |
 | `y` | yank the marked nodes, or the one on (a container with its panes) | Neovim |
 | `d`, `x` | delete them: out of the tree into the register, their panes running on | Neovim |
-| `p`, `P` | put what the register holds after the node on, before it, on any workspace | Neovim |
+| `p`, `P` | put what the register holds after the node on, before it, on any workspace: yanked panes shown again (the same terminal, never a copy), deleted ones moved | Neovim |
 | `$mod+h j k l` | move the node on, as on screen (and `$mod+Shift+…`, `$mod+Shift+1…0`) | Neovim's `Alt+j`/`Alt+k` |
 | `u` | undo the last close | Neovim |
 | `Return`; `Esc`, `q` | stay on the node; marks off, then back | |

@@ -9,7 +9,7 @@ workspaces, split, tabbed, stacked and carousel layouts, floating panes.
 A server keeps every session alive while clients attach and detach;
 programs, Rune scripts, extensions and AI agents drive it from outside.
 
-![imux: three terminals tiled](img/hero.svg)
+![imux: four terminals tiled, each named](img/hero.svg)
 
 ```console
 $ imux                          # attach to session 0, starting it if needed

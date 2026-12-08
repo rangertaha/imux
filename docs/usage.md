@@ -4,7 +4,7 @@ title: Using imux
 
 # Using imux
 
-![Three terminals tiled](img/hero.svg)
+![Four terminals tiled, each named](img/hero.svg)
 
 ## Sessions from the shell
 
@@ -61,8 +61,8 @@ shell; the other views' panes are a search away (`$mod+o f a`,
 | `:hide` (`Space t -`) | take the pane out of your view: it runs on, findable |
 
 A pane shown in several views is sized by the view it was last focused
-or typed in; the others draw it cropped or padded. A pane no view shows
-keeps running and is closed after `set $unshown_ttl 24h` (`0`: never),
+or typed in; the others draw it cropped or padded. A pane no view shows (nor
+any place the map put it in) keeps running and is closed after `set $unshown_ttl 24h` (`0`: never),
 with a warning first. `imux views` lists the views, who is in each, who
 follows whom.
 
@@ -82,6 +82,27 @@ it, and `imux new -s NAME` brings its panes back (`--fresh` forgets it;
 A session whose last pane closed forgets it: there is nothing to bring
 back.
 
+**Startup scripts.** `startup SCRIPT` gives the focused pane a startup
+script, run in it each time it loads: when its session brings it back
+(`imux new -s NAME`) or a layout file does (below). SCRIPT is a bash
+script's path (`~` your home), run as `bash PATH`, or a line of commands
+(`startup cd ~/src/app; npm run dev`), typed into the pane's program as
+you would type it. Setting it runs nothing; `startup` alone takes it
+away.
+
+**Layout files.** `export-layout FILE` writes this view's layout to a
+file: every workspace, its splits, tabs and floating panes, and each
+pane's program, directory, name (`label`), description (`describe`) and
+startup script, none of what using it learned (usage, histories).
+`import-layout FILE` (i3's `append_layout FILE`) adds a layout file's
+workspaces to the free ones and shows the first, each pane started again
+and its startup script run; what is open stays as it is. A pane the
+map shows in more than one place (`y`, then `p`) is kept that way: a
+saved session or a layout file brings back one terminal and each place
+that shows it. From a shell:
+`imux cmd export-layout ~/layouts/dev.json`. A service's command line runs
+them only with the admin role: they read and write files as the session.
+
 ## Panes and keys
 
 A pane's top line carries a name only when you give it one (the menu's
@@ -98,8 +119,9 @@ none at all and its program the whole screen below the bar. The
 focused pane's lines take the mode's colour, as the bar's letter does
 (the accent in COMMAND, INPUT's in INPUT). A pane can
 also be described (`describe TEXT`; `describe` alone takes it away):
-the description is never shown, only kept with the session and read by
-tools (`pane.list`, MCP's `list_panes`). Keys are read in one of four
+the description is kept with the session, read by tools
+(`pane.list`, MCP's `list_panes`), and shown when the pane is compact
+or on the monitor. Keys are read in one of four
 modes, the bar showing the one you are in by its first letter:
 
 ```
@@ -226,7 +248,7 @@ config is said when it is read.
 | `gg`, `G`               | the first row, the last                     |
 | `Shift+h j k l`         | mark the nodes passed over                  |
 | `y`; `d`, `x`           | yank the marked nodes (or the one on); delete them, their panes running on |
-| `p`, `P`                | put after the node on, before it, on any workspace |
+| `p`, `P`                | put after the node on, before it, on any workspace (a yank: the same panes again, not copies) |
 | `$mod+h j k l`          | move the node on, as on screen              |
 | `Return`; `Esc`, `q`    | stay there; marks off, then back            |
 
@@ -236,11 +258,19 @@ screen the least needed are left out, the send keys first). Above it, in place o
 workspace, the node on is drawn: each pane under it boxed and named, its
 screen inside, the focused one in the accent. Containers are named by
 their layout (`hsplit · 2`, `vsplit · 3`, `tabbed · 2`). It has no search. Nodes are copied, deleted and put there, and only
-there. A yank keeps how to make each pane again: every put opens new
-panes in the same shape, with the same programs in the same folders. A
-delete takes the panes themselves: the first put moves them (`d`, then
-`G` to a node of workspace 3 and `p`), and leaves them yanked for the
-next. Deleted panes never put run on, hidden, as `Space t -` hides them.
+there. A yank keeps which panes, never a copy: every put shows those
+very panes again, in the same shape, as pointers to them. One terminal
+is then seen from several places (another workspace, beside another
+pane), typed into from any of them, and named as itself. Its program
+takes the size of the biggest place showing it; a smaller place shows
+its last rows, cut at the right, and the wheel sideways (or with Shift)
+pans along. Closing a place (`Q`, `$mod+Shift+q`) closes that place
+alone; the terminal ends with the last place showing it. A delete takes
+the panes themselves: the first put moves them (`d`, then `G` to a node
+of workspace 3 and `p`), and leaves them yanked for the next. Deleted
+panes never put run on, hidden, as `Space t -` hides them.
+
+![One terminal in two places: the editor, put again bottom right](img/places.svg)
 
 ## Layouts
 
@@ -254,6 +284,17 @@ one holding the focus in the accent, the rest faint; a click on a
 group's outline (or the gap inside it) selects it, a click in a pane
 that pane. It is a way of drawing, not a layout: every command does what
 it does, the panes only smaller while it lasts.
+
+![Explode: the tree drawn apart, each container boxed](img/explode.svg)
+
+A container's layout (`layout tabbed`, `layout stacking`, `Space l w`,
+`Space l s`) shows its panes as tabs, or as a title row each with the
+focused one open; a floating pane (`floating toggle`, `Shift+Space`)
+sits over the tiling:
+
+![The right column tabbed](img/tabbed.svg)
+![The right column stacked](img/stacked.svg)
+![A floating pane over the tiling](img/floating.svg)
 
 The lines show where the focus is: the focused pane's outline in the
 accent, a focused container's (`a` in COMMAND climbs to it) round its
@@ -271,6 +312,30 @@ sits at its left edge on its top line: the focused pane's a chip in its
 lines' colour (the focus's in COMMAND, INPUT's in INPUT), every other
 pane's plain; `name_chip off` (`:set name_chip off`) shows no name. The selected row of a menu, a list or a finder is
 `client.selected`'s colour, `client.focused`'s unless the config sets it.
+
+**Compact panes.** A pane too small to use (under 16 columns or 4 rows,
+lines and all) is drawn compact, not its program: its program keeps the
+size it last had, and is drawn whole again once the pane has room. As
+small as it gets, a compact pane is:
+
+- a **mini pane** (two rows or more): its row, and under it the last
+  lines its program wrote;
+- a **row**: its name a chip, then its strip: its description
+  (`describe TEXT`), else its program's title. The strip is its progress
+  bar too, filled as far as it has got in its state's colour, the
+  percent at its end;
+- a **tile** (under 12 columns): its name and a square in its state's
+  colour.
+
+![Ten jobs, compact: a row each, its description its progress bar](img/compact.svg)
+
+The state's colour is its progress's (green going, red stopped by an
+error, amber paused, blue busy), else its failures' or notices' weight,
+else green while a command runs, else faint. The pane that holds the
+focus opens up: in each split it is in, its part is raised to 24 columns
+and 6 rows at least, taken from its siblings, so moving the focus onto
+a compact pane (or clicking it) opens it and compacts another.
+`compact off` (`:set compact off`) draws every pane whole however small.
 
 A container is split (horizontal or vertical), tabbed, stacked, or a
 **carousel**: the open pane in front, the two before and after it as
@@ -469,12 +534,18 @@ when no one is looking.
   number on the bar (`2·42%`, the least advanced pane's, an error's
   first). A script says it with `imux progress 42` (`busy`, `error 80`,
   `paused 50`, `done`), which writes the escape to the terminal it runs
-  in, its own output left alone:
+  in, its own output left alone. `:monitor` shows the **monitor** at the
+  tiling's top right: a row for each pane in progress in any workspace
+  (its workspace and name a chip, its description filled as far as it
+  has got, the percent at its end); a click on a row brings its pane
+  into view, and `:monitor` again hides it:
 
   ```sh
   for i in $(seq 0 10 100); do imux progress "$i"; sleep 1; done
   imux progress done
   ```
+
+  ![The monitor: every pane in progress, in any workspace](img/monitor.svg)
 - **Running time.** A hooked shell says when each command starts (OSC
   133;C) as well as how it ended: while the focused pane's runs past
   two seconds, its time shows on the bar just before the clock, with no

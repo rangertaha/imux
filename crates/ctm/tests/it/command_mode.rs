@@ -146,33 +146,41 @@ fn visual_moves_on_the_tree_as_vim_does() {
 }
 
 #[test]
-fn yank_and_put_make_a_copy_delete_and_put_move_the_panes_themselves() {
+fn yank_and_put_show_the_same_pane_again_delete_and_put_move_it() {
     let mut m = plain_manager();
     press(&mut m, "Return");
     let first = some(m.tree().focused(), "a pane");
-    // Something in the pane its copy keeps.
     press(&mut m, "i a b $mod+Escape");
     assert_eq!(keys_of(&m, first), "ab");
+    // Yank and put: another place showing that very pane, never a copy.
     press(&mut m, "$mod+g y p");
-    let panes = m.tree().panes();
-    assert_eq!(panes.len(), 2, "a copy put after it");
-    let copy = some(m.tree().focused(), "the copy focused");
-    assert_ne!(copy, first);
-    assert_eq!(keys_of(&m, copy), "ab", "made as the yanked pane was");
-    // Delete takes the pane out; on another workspace, put places it.
-    press(&mut m, "d");
+    assert_eq!(m.tree().panes().len(), 2, "a place put after it");
+    let place = some(m.tree().focused(), "the place focused");
+    assert_ne!(place, first);
+    assert_eq!(m.state().panes.len(), 1, "one pane running");
+    assert_eq!(m.state().places.get(&place), Some(&first));
+    // Typed into from the place, the one pane has it.
+    press(&mut m, "Return i c $mod+Escape");
+    assert_eq!(keys_of(&m, first), "abc");
+    // Closing the place closes that place alone.
+    press(&mut m, "Shift+q");
     assert_eq!(m.tree().panes(), [first]);
-    assert!(m.all_panes().contains(&copy), "it runs on");
+    assert_eq!(keys_of(&m, first), "abc", "it runs on");
+    // Delete takes the pane out; on another workspace, put places it.
+    press(&mut m, "$mod+g d");
+    assert_eq!(m.tree().panes(), Vec::new());
+    assert!(m.all_panes().contains(&first), "it runs on");
     press(&mut m, "Return $mod+2 $mod+g");
     assert!(m.overlay_open(), "the map, on workspace 2");
     press(&mut m, "p");
-    assert_eq!(m.tree().focused(), Some(copy), "the very pane, moved");
-    assert_eq!(m.tree().workspace_of(copy), Some(2));
-    // Put again: a copy of it.
+    assert_eq!(m.tree().focused(), Some(first), "the very pane, moved");
+    assert_eq!(m.tree().workspace_of(first), Some(2));
+    // Put again: another place showing it, before it.
     press(&mut m, "Shift+p");
-    // Workspace 2's own pane, made with it, the moved one and the copy.
+    // Workspace 2's own pane, made with it, the moved one and its place.
     assert_eq!(m.tree().tiled(2).len(), 3);
-    assert_eq!(m.tree().tiled(2).last().copied(), Some(copy), "before it");
+    assert_eq!(m.tree().tiled(2).last().copied(), Some(first), "before it");
+    assert_eq!(m.state().places.len(), 1);
 }
 
 #[test]

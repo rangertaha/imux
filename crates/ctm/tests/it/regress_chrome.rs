@@ -123,8 +123,10 @@ fn hunt_many_tabs_on_a_narrow_screen() {
     }
 }
 
+/// The widths `count` panes side by side share, weights alone:
+/// compacting off (on, the focused part opens).
 fn widths(count: usize, width: u16) -> Vec<u16> {
-    let mut m = manager();
+    let mut m = crate::support::manager_with("compact off");
     for _ in 0..count {
         press(&mut m, "$mod+Return");
     }

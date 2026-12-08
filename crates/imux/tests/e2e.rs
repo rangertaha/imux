@@ -1536,3 +1536,46 @@ fn a_relative_folder_given_to_imux_open_is_the_callers() {
         cwd_of(&session, pane).as_deref() == Some(want.as_str())
     });
 }
+
+#[test]
+fn a_startup_script_runs_when_a_layout_brings_its_pane_back_and_a_layout_carries_it() {
+    let session = Session::start("layouts");
+    let script = session.dir.join("start.sh");
+    let marker = session.dir.join("started");
+    std::fs::write(
+        &script,
+        format!("echo started-$((6*7)) > '{}'\n", marker.display()),
+    )
+    .unwrap();
+    let cmd = |line: &str| {
+        let out = session.imux(&["cmd", "-t", "layouts", line]);
+        assert!(out.status.success(), "{line}: {out:?}");
+    };
+    cmd(&format!("startup {}", script.display()));
+    cmd("label web");
+    cmd("describe the web server");
+    // Set, it waits for the pane to load.
+    std::thread::sleep(Duration::from_millis(300));
+    assert!(!marker.exists(), "not run when set");
+    // Exported: its name, description and script in the file.
+    let file = session.dir.join("web.layout");
+    cmd(&format!("export-layout {}", file.display()));
+    let exported = read(&file);
+    for said in ["\"web\"", "the web server", "start.sh"] {
+        assert!(exported.contains(said), "{said} in {exported}");
+    }
+    // Imported beside what is open: a pane more, its script run in it.
+    let panes = || session.call("pane.list", "{}").as_array().unwrap().len();
+    cmd(&format!("append_layout {}", file.display()));
+    wait_for("the layout's pane", || panes() == 2);
+    wait_for("the script run", || read(&marker).contains("started-42"));
+    // The session brought back: both run theirs again.
+    std::fs::remove_file(&marker).unwrap();
+    let out = session.imux(&["kill", "--keep", "-t", "layouts"]);
+    assert!(out.status.success(), "{out:?}");
+    let out = session.imux(&["new", "-s", "layouts", "-d"]);
+    assert!(out.status.success(), "{out:?}");
+    wait_for("the script run again", || {
+        marker.exists() && read(&marker).contains("started-42")
+    });
+}

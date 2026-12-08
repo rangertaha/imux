@@ -104,9 +104,11 @@ def sgr(params, style):
 
 def cells(screen):
     """The screen's rows: each a list of (char, style) cells."""
-    rows = []
+    # tmux's capture carries a style over from one line's end to the
+    # next line's start without saying it again: kept from row to row.
+    rows, style = [], {}
     for line in screen.split("\n")[:ROWS]:
-        style, row = {}, []
+        row = []
         for part in re.split(r"(\x1b\[[0-9;]*m)", line):
             match = re.fullmatch(r"\x1b\[([0-9;]*)m", part)
             if match:
@@ -225,19 +227,72 @@ def workspace():
     keys("M-Enter", pause=1.0)
     type_line("clear; imux panes", 0.6)
     type_line("ls --color=always examples examples/extensions", 0.8)
-    keys("M-v", pause=1.0)        # a new terminal below
+    keys("M-v", pause=0.3)        # the next pane below
+    keys("M-Enter", pause=1.0)    # a new terminal there
     type_line("clear; git log --graph --color=always "
               "--format='%C(yellow)%h%Creset %<(44,trunc)%s' | head -12", 1.0)
 
 
+def dashboard():
+    """Four terminals, each named: Rust in an editor, the history as a
+    graph, the files as a tree, the session's panes."""
+    type_line("git show HEAD:crates/ctm/src/manager/panes.rs | nvim -R -u NONE -n "
+              "-c 'syntax on' -c 'set ft=rust number' -c 'normal 40G' -", 1.2)
+    command_line("label editor", 0.3)
+    keys("M-Enter", pause=1.0)
+    type_line("clear; git log --graph --color=always --decorate "
+              "--format='%C(yellow)%h%Creset %<(36,trunc)%s' | head -15", 0.8)
+    command_line("label history", 0.3)
+    command_line("split v", 0.3)
+    keys("M-Enter", pause=1.0)
+    type_line("clear; tree -C -L 2 --noreport examples | head -16", 0.8)
+    command_line("label files", 0.3)
+    command_line("split h", 0.3)
+    keys("M-Enter", pause=1.0)
+    type_line("clear; imux panes", 0.8)
+    command_line("label panes", 0.3)
+
+
 def hero():
-    workspace()
-    return "imux · three terminals, tiled"
+    dashboard()
+    keys("M-h", "M-h", pause=0.8)  # the editor focused
+    return "imux · four terminals tiled, each named"
+
+
+def tabbed():
+    dashboard()
+    keys("M-k", pause=0.4)        # the history
+    command_line("layout tabbed", 1.0)
+    return "imux · the right column tabbed: a tab each, the history in front"
+
+
+def stacked():
+    dashboard()
+    keys("M-k", pause=0.4)
+    command_line("layout stacking", 1.0)
+    return "imux · the right column stacked: a title row each"
+
+
+def floating():
+    dashboard()
+    keys("M-Enter", pause=1.5)
+    command_line("floating toggle", 1.5)
+    type_line("clear; git show --stat=64 --color=always --format='%C(yellow)%h%Creset %<(50,trunc)%s%n' "
+              "HEAD | head -16", 0.8)
+    command_line("label popup", 1.0)
+    return "imux · a floating pane over the tiling"
+
+
+def explode():
+    dashboard()
+    command_line("explode", 1.2)
+    return "imux · explode: the tree drawn apart, each container boxed"
 
 
 def menu():
     workspace()
-    keys("M-M", pause=1.0)        # the menu, on the active pane's items
+    keys("Space", "s", pause=0.3)  # the leader's session layer
+    keys("m", pause=1.0)          # the menu, on the active pane's items
     keys("Down", "Down", "Down", "Down", "Down", pause=0.3)
     return "imux · one menu: each item's command and key"
 
@@ -274,7 +329,64 @@ def dag():
     return "imux-dag · a pipeline, a pane a task"
 
 
-SCENES = {"hero": hero, "menu": menu, "carousel": carousel, "command": command, "dag": dag}
+def command_line(text, pause=0.6):
+    """A command on COMMAND's command line (`:`)."""
+    keys(":", pause=0.3)
+    subprocess.run([*TMUX, "send-keys", "-t", "shot", "-l", text], check=True)
+    keys("Enter", pause=pause)
+
+
+def places():
+    """The editor yanked in the map and put again on the right: one
+    terminal in two places, the smaller showing it cropped."""
+    workspace()
+    keys("M-h", pause=0.4)        # the editor
+    keys("M-g", "y", "Escape", pause=0.5)
+    keys("M-l", "M-j", pause=0.4)  # the history, bottom right
+    keys("M-g", "p", "Enter", pause=1.0)
+    keys("M-h", pause=1.0)        # the editor's own place focused
+    return "imux · one terminal in two places: the map's y, then p"
+
+
+JOBS = ["fetch", "unpack", "lint", "test", "build", "docs", "bench", "pack", "sign", "upload"]
+
+
+def jobs(split):
+    """A pane a job, each named, described and in progress; `split`:
+    the next one below (else beside)."""
+    for n, job in enumerate(JOBS):
+        if n:
+            keys("M-Enter", pause=0.6)
+        done = (n * 37 + 20) % 100
+        type_line(f"clear; printf '\\e]9;4;1;{done}\\a'; echo {job}: {done}% of {job} done", 0.4)
+        command_line(f"label {job}", 0.3)
+        command_line(f"describe {job} step, {done}% done", 0.3)
+        if split and not n:
+            command_line("split vertical", 0.3)
+
+
+def compact():
+    """Ten jobs one above the other, too short to use: drawn compact,
+    each its name, its description filled as its progress bar."""
+    jobs(split=True)
+    keys("M-k", "M-k", "M-k", "M-k", pause=0.8)
+    return "imux · compact panes: a row each, its description its progress bar"
+
+
+def monitor():
+    """Ten jobs side by side, too narrow for more than a tile; :monitor
+    lists every pane in progress."""
+    jobs(split=False)
+    for _ in range(9):
+        keys("M-h", pause=0.2)
+    command_line("monitor", 1.2)
+    return "imux · :monitor, every pane in progress in a list"
+
+
+SCENES = {"hero": hero, "tabbed": tabbed, "stacked": stacked, "floating": floating,
+          "explode": explode, "menu": menu, "carousel": carousel, "command": command, "dag": dag,
+          "places": places, "compact": compact,
+          "monitor": monitor}
 
 
 def shoot(name):

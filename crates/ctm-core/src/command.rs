@@ -332,6 +332,11 @@ pub enum Command {
     /// shown on the screen (`pane.list`, MCP's `list_panes` read it);
     /// without text, takes it away.
     Describe(Option<String>),
+    /// `startup [SCRIPT]`: gives the focused pane a startup script, run
+    /// in it each time it loads (its session or a layout bringing it
+    /// back): a bash script's path, or a line of commands; without one,
+    /// takes it away.
+    Startup(Option<String>),
     /// `picker [TAB]`: opens the picker.
     Picker(PickerTab),
     /// `map`: opens the map of every workspace.
@@ -356,6 +361,9 @@ pub enum Command {
     /// `metrics`: opens the debug metrics in a floating pane, recording
     /// while it is open; again, closes it.
     Metrics,
+    /// `monitor`: shows the monitor, a row for each pane in progress in
+    /// any workspace, at the tiling's top right; again, hides it.
+    Monitor,
     /// `leader`: opens the which-key panel.
     Leader,
     /// `cmdline [text]`: starts typing a command on the global command
@@ -691,6 +699,7 @@ pub const WORDS: &[&str] = &[
     "menu",
     "metrics",
     "mode",
+    "monitor",
     "move",
     "new",
     "nop",
@@ -720,6 +729,7 @@ pub const WORDS: &[&str] = &[
     "settings",
     "sp",
     "split",
+    "startup",
     "stats",
     "statusbar",
     "tab",
@@ -976,6 +986,7 @@ fn parse(src: &str, words: &[&str]) -> Option<Command> {
         ["restore"] => Command::Restore,
         ["label", ..] => Command::Label(rest(1)),
         ["describe", ..] => Command::Describe(rest(1)),
+        ["startup", ..] => Command::Startup(rest(1)),
         ["picker"] => Command::Picker(PickerTab::Launch),
         ["picker", tab] => Command::Picker(match *tab {
             "start" => PickerTab::Start,
@@ -993,6 +1004,7 @@ fn parse(src: &str, words: &[&str]) -> Option<Command> {
         ["set", setting @ ..] => Command::Set(as_written(setting)),
         ["stats"] => Command::Stats,
         ["metrics"] => Command::Metrics,
+        ["monitor"] => Command::Monitor,
         ["lock"] => Command::Lock,
         ["menu"] => Command::Menu,
         ["menu", "workspace"] => Command::WorkspaceMenu,
@@ -1175,6 +1187,8 @@ impl fmt::Display for Command {
             Self::Label(Some(text)) => write!(f, "label {}", text_arg(text)),
             Self::Describe(None) => f.write_str("describe"),
             Self::Describe(Some(text)) => write!(f, "describe {}", text_arg(text)),
+            Self::Startup(None) => f.write_str("startup"),
+            Self::Startup(Some(text)) => write!(f, "startup {}", text_arg(text)),
             Self::Picker(tab) => write!(f, "picker {}", tab.word()),
             Self::Map => f.write_str("map"),
             Self::Explore => f.write_str("explore"),
@@ -1189,6 +1203,7 @@ impl fmt::Display for Command {
             Self::Tour(false) => f.write_str("tour stop"),
             Self::Stats => f.write_str("stats"),
             Self::Metrics => f.write_str("metrics"),
+            Self::Monitor => f.write_str("monitor"),
             Self::Lock => f.write_str("lock"),
             Self::Menu => f.write_str("menu"),
             Self::WorkspaceMenu => f.write_str("menu workspace"),
@@ -1301,6 +1316,7 @@ impl Command {
             Self::Scroll(..) => "scroll",
             Self::Label(_) => "label",
             Self::Describe(_) => "describe",
+            Self::Startup(_) => "startup",
             Self::Restore
             | Self::Picker(_)
             | Self::Map
@@ -1310,6 +1326,7 @@ impl Command {
             | Self::Tour(_)
             | Self::Stats
             | Self::Metrics
+            | Self::Monitor
             | Self::Lock
             | Self::Menu
             | Self::WorkspaceMenu
@@ -1584,6 +1601,8 @@ mod tests {
         "label the wire",
         "describe",
         "describe the build's logs",
+        "startup",
+        "startup ~/bin/dev.sh",
         "picker start",
         "picker open",
         "picker launch",
@@ -1602,6 +1621,7 @@ mod tests {
         "tour stop",
         "stats",
         "metrics",
+        "monitor",
         "lock",
         "menu",
         "menu workspace",

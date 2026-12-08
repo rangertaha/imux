@@ -908,3 +908,19 @@ fn name_chip_off_shows_no_pane_s_name() {
     );
     assert_eq!(symbol_at(&mut m, 0, 1), "╭", "the corner back: {shown}");
 }
+
+#[test]
+fn a_pane_put_again_shows_in_both_places_the_smaller_cropped() {
+    let mut m = manager();
+    // h[1 v[2 place]]: pane 1 put again below pane 2, a smaller place.
+    press(&mut m, "$mod+Return $mod+Return $mod+v");
+    press(&mut m, "$mod+h $mod+g y Escape $mod+l $mod+g p Return");
+    let place = crate::support::some(m.tree().focused(), "the place");
+    assert_eq!(m.tree().panes().len(), 3);
+    let shown = screen(&mut m, 80, 24);
+    // Its name, the pane's, on both: one pane, two places.
+    assert_eq!(shown.matches("Table 1").count(), 2, "{shown}");
+    // The wheel sideways (or with Shift) pans the smaller one, not the
+    // bigger, which sizes the pane.
+    assert!(m.state().places.contains_key(&place));
+}

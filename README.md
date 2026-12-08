@@ -5,7 +5,7 @@ workspaces, split, tabbed, stacked and carousel layouts, floating panes.
 A server keeps every session alive while clients attach and detach, and
 programs and AI agents drive it from the outside.
 
-![imux: three terminals tiled](docs/img/hero.svg)
+![imux: four terminals tiled, each named](docs/img/hero.svg)
 
 - **Tiling as i3 does it, modal as Neovim.** COMMAND, the default
   mode, holds i3's keys without `$mod`: `Return` opens a terminal,
@@ -37,12 +37,25 @@ programs and AI agents drive it from the outside.
   each, `imux-fleet` runs commands across machines, and `imux-mesh`
   links sessions over libp2p with certificates.
 
+### Layouts
+
 <table><tr>
-<td><img src="docs/img/menu.svg" alt="The menu, showing each item's key and command"></td>
-<td><img src="docs/img/carousel.svg" alt="The carousel layout"></td>
+<td><img src="docs/img/tabbed.svg" alt="A column tabbed: a tab each"><br><sub><b>Tabbed</b>: a column's panes as tabs (<code>layout tabbed</code>, <code>Space l w</code>)</sub></td>
+<td><img src="docs/img/stacked.svg" alt="A column stacked: a title row each"><br><sub><b>Stacked</b>: a title row each, the focused one open (<code>layout stacking</code>, <code>Space l s</code>)</sub></td>
 </tr><tr>
-<td><img src="docs/img/command.svg" alt="COMMAND mode and the command line"></td>
-<td><img src="docs/img/dag.svg" alt="imux-dag running a pipeline"></td>
+<td><img src="docs/img/floating.svg" alt="A floating pane over the tiling"><br><sub><b>Floating</b>: a pane over the tiling (<code>floating toggle</code>, <code>Shift+Space</code>)</sub></td>
+<td><img src="docs/img/explode.svg" alt="The tree drawn apart, each container boxed"><br><sub><b>Explode</b>: the tree drawn apart, each container boxed and named (<code>explode</code>, <code>Space l x</code>)</sub></td>
+</tr><tr>
+<td><img src="docs/img/carousel.svg" alt="The carousel layout"><br><sub><b>Carousel</b>: the pane in front, its neighbours behind (<code>layout carousel</code>, <code>Space l z</code>)</sub></td>
+<td><img src="docs/img/places.svg" alt="One terminal in two places"><br><sub><b>One terminal, two places</b>: the map's <code>y</code>, then <code>p</code>; never a copy</sub></td>
+</tr><tr>
+<td><img src="docs/img/compact.svg" alt="Ten jobs, compact, each its progress bar"><br><sub><b>Compact panes</b>: too small to use, a row each, its description its progress bar</sub></td>
+<td><img src="docs/img/monitor.svg" alt="The monitor listing every pane in progress"><br><sub><b>Monitor</b>: every pane in progress, in any workspace (<code>:monitor</code>)</sub></td>
+</tr></table>
+
+<table><tr>
+<td><img src="docs/img/menu.svg" alt="The menu, showing each item's key and command"><br><sub><b>One menu</b>: each item's key and <code>:command</code></sub></td>
+<td><img src="docs/img/dag.svg" alt="imux-dag running a pipeline"><br><sub><b>imux-dag</b>: a pipeline, a pane a task</sub></td>
 </tr></table>
 
 ## Install

@@ -440,6 +440,10 @@ pub struct Config {
     /// Whether a pane's name shows on its top line, the focused one's a
     /// chip (`name_chip on`, the default), or none does (`off`).
     pub name_chip: bool,
+    /// Whether a pane too small to use is drawn compact, its name and
+    /// description alone, and the part holding the focus opens up
+    /// (`compact on`, the default); `off`, every pane drawn whole.
+    pub compact: bool,
     /// The commands a kind of pane has of its own, by component (`pane
     /// "terminal" { command gs pane send git status\n }`): a name and the
     /// command `:name` runs while such a pane has the focus.
@@ -686,6 +690,7 @@ impl Config {
                 &["box", "lines"],
             ),
             setting("name_chip", on(self.name_chip), ON_OFF),
+            setting("compact", on(self.compact), ON_OFF),
             setting("numbers", on(self.numbers), ON_OFF),
             setting("node_numbers", on(self.node_numbers), ON_OFF),
             setting("hints", on(self.hints), ON_OFF),
@@ -895,6 +900,7 @@ impl Config {
             lines: Lines::Rounded,
             focus_box: false,
             name_chip: true,
+            compact: true,
             pane_commands: BTreeMap::new(),
             passthrough: Vec::new(),
             doubled: Vec::new(),
@@ -1176,6 +1182,10 @@ impl Config {
                     "lines" => false,
                     other => return Err(format!("focus_border is box or lines, not {other}")),
                 };
+                Ok(Block::Top)
+            }
+            (Block::Top, ["compact", on @ ("on" | "off")]) => {
+                self.compact = *on == "on";
                 Ok(Block::Top)
             }
             (Block::Top, ["name_chip", on @ ("on" | "off")]) => {

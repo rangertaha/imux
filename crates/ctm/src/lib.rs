@@ -34,6 +34,7 @@ pub mod actions;
 pub mod app;
 mod arranged;
 mod chrome;
+mod compact;
 pub mod component;
 pub mod components;
 mod git;

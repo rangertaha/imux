@@ -1,0 +1,112 @@
+//! Places: a pane the map's `y` then `p` shows again elsewhere, the same
+//! pane (a pointer), never a copy.
+
+use crate::support::{keys_of, ok, plain_manager, press, some};
+use ctm::{Manager, PaneId};
+
+/// One pane, shown again after itself: (the pane, its place), the place
+/// focused, the map closed.
+fn pane_and_place(m: &mut Manager) -> (PaneId, PaneId) {
+    press(m, "Return");
+    let pane = some(m.tree().focused(), "a pane");
+    press(m, "i a $mod+Escape $mod+g y p Return");
+    let place = some(m.tree().focused(), "the place");
+    assert_ne!(place, pane);
+    assert_eq!(m.state().places.get(&place), Some(&pane));
+    (pane, place)
+}
+
+#[test]
+fn the_pane_s_own_place_closed_its_other_place_shows_it_until_that_closes_too() {
+    let mut m = plain_manager();
+    let (pane, place) = pane_and_place(&mut m);
+    // Its own place closed: the pane runs on, the place still shows it.
+    assert!(m.focus_pane(pane), "focus the pane");
+    press(&mut m, "Shift+q");
+    assert_eq!(m.tree().panes(), [place]);
+    assert!(m.all_panes().contains(&pane), "it runs on");
+    assert!(
+        m.unshown(&[]).is_empty(),
+        "a place shows it: {:?}",
+        m.unshown(&[])
+    );
+    // Typed into from the place.
+    press(&mut m, "i b $mod+Escape");
+    assert_eq!(keys_of(&m, pane), "ab");
+    // The last place closed: the pane ends.
+    press(&mut m, "Shift+q");
+    assert_eq!(m.tree().panes(), Vec::new());
+    assert!(
+        !m.all_panes().contains(&pane),
+        "it ended with its last place"
+    );
+}
+
+#[test]
+fn closing_a_place_is_undone_the_place_showing_the_same_pane_again() {
+    let mut m = plain_manager();
+    let (pane, place) = pane_and_place(&mut m);
+    press(&mut m, "Shift+q");
+    assert_eq!(m.tree().panes(), [pane]);
+    press(&mut m, "u");
+    assert_eq!(m.tree().panes().len(), 2, "{:?}", m.tree().panes());
+    assert_eq!(m.state().places.get(&place), Some(&pane));
+    assert_eq!(m.state().panes.len(), 1, "still one pane");
+}
+
+#[test]
+fn a_session_restored_keeps_its_places_pointing_at_the_one_pane() {
+    let mut m = plain_manager();
+    let (pane, place) = pane_and_place(&mut m);
+    let read = ok(
+        ctm::State::from_json(&some(m.state().to_json(), "json")),
+        "the session reads back",
+    );
+    let mut again = plain_manager();
+    assert_eq!(again.restore(read), Ok(Vec::new()));
+    assert_eq!(again.state().panes.len(), 1);
+    assert_eq!(again.state().places.get(&place), Some(&pane));
+    assert_eq!(keys_of(&again, pane), "a");
+    // Typed into from the place restored, the pane has it.
+    assert!(again.focus_pane(place), "focus the place");
+    press(&mut again, "i z $mod+Escape");
+    assert_eq!(keys_of(&again, pane), "az");
+}
+
+#[test]
+fn a_layout_file_carries_a_place_and_a_pane_its_places_alone_show() {
+    let mut m = plain_manager();
+    let (pane, place) = pane_and_place(&mut m);
+    // The pane's own place closed: the place alone shows it.
+    assert!(m.focus_pane(pane), "focus the pane");
+    press(&mut m, "Shift+q");
+    let layout = m.layout();
+    assert_eq!(layout.places.get(&place), Some(&pane));
+    assert!(layout.panes.contains_key(&pane), "kept: a place shows it");
+    let read = ok(
+        ctm::State::from_json(&some(layout.to_json(), "json")),
+        "it reads back",
+    );
+    let mut other = plain_manager();
+    let made = ok(other.add_layout(&read), "added");
+    assert_eq!(made, [1]);
+    let shown = other.tree().panes();
+    assert_eq!(shown.len(), 1);
+    let state = other.state();
+    assert_eq!(state.panes.len(), 1, "one pane made");
+    assert_eq!(state.places.len(), 1, "shown by a place");
+    assert!(state.unshown.is_empty(), "{:?}", state.unshown);
+    // Two places of one pane come back as one pane, two places.
+    let mut m = plain_manager();
+    let (_, _) = pane_and_place(&mut m);
+    press(&mut m, "$mod+g y p Return");
+    let read = ok(
+        ctm::State::from_json(&some(m.layout().to_json(), "json")),
+        "reads back",
+    );
+    let mut other = plain_manager();
+    ok(other.add_layout(&read), "added");
+    assert_eq!(other.tree().panes().len(), 3);
+    assert_eq!(other.state().panes.len(), 1, "one pane");
+    assert_eq!(other.state().places.len(), 2);
+}

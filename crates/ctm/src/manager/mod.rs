@@ -34,6 +34,7 @@ mod layouts;
 mod messages;
 mod notices;
 mod operator;
+mod panes;
 mod predict;
 mod register;
 mod run;
@@ -157,6 +158,8 @@ pub(crate) enum Target {
     Notices,
     /// An exploded container's outline: the container, selected.
     Group(NodeId),
+    /// A row of the monitor: its pane, brought into view.
+    Reach(PaneId),
 }
 
 /// One tab of the picker after Open, as the host orders them: a group
@@ -252,6 +255,8 @@ pub(crate) struct Pane<A: App = NoApp> {
     pub(crate) label: Option<String>,
     /// What it is for, as it was described (`describe`): never shown.
     pub(crate) description: Option<String>,
+    /// Its startup script (`startup`): run in it each time it loads.
+    pub(crate) startup: Option<String>,
     /// Its own model, which its component feeds.
     pub(crate) model: Table,
     /// The component.
@@ -305,7 +310,15 @@ impl<A: App> Pane<A> {
         pane.numbers = stored.numbers;
         pane.usage = stored.usage;
         pane.description.clone_from(&stored.description);
+        pane.startup.clone_from(&stored.startup);
         pane
+    }
+
+    /// Runs its startup script, if it has one: it has loaded.
+    pub(crate) fn start(&mut self) {
+        if let Some(script) = &self.startup {
+            let _ = self.instance.start(script);
+        }
     }
 
     /// A pane of `instance`, registered as `component`, in its default
@@ -325,6 +338,7 @@ impl<A: App> Pane<A> {
             component,
             label,
             description: None,
+            startup: None,
             model,
             instance,
             mode,
@@ -479,6 +493,9 @@ pub(crate) struct Once {
     pane: Option<PaneId>,
 }
 
+/// How many columns a step of the wheel pans a place along.
+const PAN_STEP: u16 = 4;
+
 /// The tile manager.
 #[expect(
     clippy::struct_excessive_bools,
@@ -488,7 +505,7 @@ pub struct Manager<A: App = NoApp> {
     config: Config,
     pub(crate) components: Box<dyn Components<A>>,
     tree: Tree,
-    pub(crate) panes: BTreeMap<PaneId, Pane<A>>,
+    pub(crate) panes: panes::Panes<A>,
     model: Model,
     /// The binding mode keys are read in.
     mode: String,
@@ -653,6 +670,9 @@ pub struct Manager<A: App = NoApp> {
     /// Whether the tree is drawn exploded (`explode`): every container
     /// outlined, a gap inside it, each pane boxed.
     pub(crate) exploded: bool,
+    /// Whether the monitor shows (`monitor`): a row for each pane in
+    /// progress, at the tiling's top right.
+    pub(crate) monitor: bool,
     /// Whether a panel rises in steps (the host's `smooth`), or at once.
     smooth: bool,
     /// What the keymap lint found in the person's `map` lines, said at
@@ -666,6 +686,9 @@ pub struct Manager<A: App = NoApp> {
     pub(crate) tiling: Option<Rect>,
     /// The panes this drawing sizes; none: all it draws.
     pub(crate) sizing: Option<std::collections::HashSet<PaneId>>,
+    /// How far along a place showing a pane bigger than it is panned:
+    /// the column it starts at (Shift and the wheel move it).
+    pub(crate) pans: HashMap<PaneId, u16>,
 }
 
 impl<A: App> Manager<A> {
@@ -685,7 +708,7 @@ impl<A: App> Manager<A> {
             config,
             components,
             tree,
-            panes: BTreeMap::new(),
+            panes: panes::Panes::default(),
             model: Model::default(),
             mode: DEFAULT_MODE.to_owned(),
             prefix_pending: false,
@@ -744,11 +767,13 @@ impl<A: App> Manager<A> {
             panel_since: None,
             edge_flash: None,
             exploded: false,
+            monitor: false,
             smooth: false,
             lint_said: None,
             theme,
             tiling: None,
             sizing: None,
+            pans: HashMap::new(),
         }
     }
 
@@ -1084,6 +1109,34 @@ impl<A: App> crate::layout::Sizes for Manager<A> {
 
     fn exploded(&self) -> bool {
         self.exploded
+    }
+
+    /// Too small to use, compacting on, and not the tiled pane with the
+    /// focus: it opens instead.
+    fn compacted(&self, pane: PaneId, area: ratatui::layout::Rect) -> bool {
+        use crate::layout::{COMPACT_H, COMPACT_W};
+        (area.width < COMPACT_W || area.height < COMPACT_H) && self.can_compact(pane)
+    }
+
+    fn can_compact(&self, pane: PaneId) -> bool {
+        self.compacting() && !self.opens(pane)
+    }
+
+    fn opens(&self, pane: PaneId) -> bool {
+        self.compacting()
+            && self
+                .tree
+                .workspace_of(pane)
+                .and_then(|n| self.tree.focused_tiled(n))
+                == Some(pane)
+    }
+}
+
+impl<A: App> Manager<A> {
+    /// Whether panes too small to use are drawn compact: `compact on`,
+    /// the tree not exploded (that shows every pane boxed, as it is).
+    pub(crate) fn compacting(&self) -> bool {
+        self.config().compact && !self.exploded
     }
 }
 
@@ -1783,7 +1836,8 @@ impl<A: App> Manager<A> {
             Some(Pane {
                 label: Some(label), ..
             }) => label.clone(),
-            Some(pane) => format!("{} {id}", pane.instance.title()),
+            // A place is called as the pane it shows is.
+            Some(pane) => format!("{} {}", pane.instance.title(), self.panes.pane_of(id)),
             None => format!("pane {id}"),
         }
     }
@@ -1978,13 +2032,16 @@ impl<A: App> Manager<A> {
             self.right_click(at);
             return;
         }
+        let target = self.hits.at(at);
+        if self.wheel_pans(target, mouse) {
+            return;
+        }
         let down = match mouse.kind {
             MouseEventKind::Down(MouseButton::Left) => None,
             MouseEventKind::ScrollDown => Some(true),
             MouseEventKind::ScrollUp => Some(false),
             _ => return,
         };
-        let target = self.hits.at(at);
         if down.is_none() && self.grab_float(target, at) {
             return;
         }
@@ -2017,6 +2074,38 @@ impl<A: App> Manager<A> {
             return;
         }
         self.left_click(target, at);
+    }
+
+    /// Over a place too small for its pane, the wheel sideways (or with
+    /// Shift) pans along it: whether it did.
+    fn wheel_pans(&mut self, target: Option<Target>, mouse: MouseEvent) -> bool {
+        let Some(Target::Pane(pane)) = target else {
+            return false;
+        };
+        if !self.pans.contains_key(&pane) {
+            return false;
+        }
+        let shift = mouse.modifiers.contains(KeyModifiers::SHIFT);
+        let right = match mouse.kind {
+            MouseEventKind::ScrollRight => true,
+            MouseEventKind::ScrollLeft => false,
+            MouseEventKind::ScrollDown if shift => true,
+            MouseEventKind::ScrollUp if shift => false,
+            _ => return false,
+        };
+        self.pan(pane, right);
+        true
+    }
+
+    /// Place `pane`, too small for the pane it shows, panned four columns
+    /// right (else left), as far as the pane goes (the draw stops it).
+    pub(crate) fn pan(&mut self, pane: PaneId, right: bool) {
+        let at = self.pans.entry(pane).or_insert(0);
+        *at = if right {
+            at.saturating_add(PAN_STEP)
+        } else {
+            at.saturating_sub(PAN_STEP)
+        };
     }
 
     /// A left click on `target` (none: nothing there), outside any pane's
@@ -2056,6 +2145,12 @@ impl<A: App> Manager<A> {
             Some(Target::Group(node)) => {
                 self.act("click");
                 let _ = self.tree.focus_node(node);
+            }
+            Some(Target::Reach(pane)) => {
+                self.act("click");
+                if let Err(why) = self.bring_into_view(pane) {
+                    self.fail(why);
+                }
             }
             None => return,
         }
@@ -3133,6 +3228,10 @@ impl<A: App> Manager<A> {
             return false;
         }
         for id in ended {
+            // Its program ended: every place that shows it closes too.
+            for place in self.panes.places_of(id) {
+                self.close_one(place);
+            }
             self.close_one(id);
         }
         self.after();
@@ -4348,6 +4447,7 @@ impl<A: App> Manager<A> {
                         component: pane.component.clone(),
                         label: pane.label.clone(),
                         description: pane.description.clone(),
+                        startup: pane.startup.clone(),
                         state: pane.instance.save(),
                         model: pane.model.clone(),
                         bar: pane.bar,
@@ -4362,12 +4462,18 @@ impl<A: App> Manager<A> {
             view: None,
             home: None,
             views: BTreeMap::new(),
-            // A host keeping other views takes theirs out of this.
+            places: self.panes.places().clone(),
+            // A host keeping other views takes theirs out of this. A pane
+            // its places alone show is shown.
             unshown: self
                 .panes
                 .keys()
                 .copied()
-                .filter(|id| self.tree.leaf(*id).is_none() && self.tree.float(*id).is_none())
+                .filter(|id| {
+                    let shows =
+                        |id: PaneId| self.tree.leaf(id).is_some() || self.tree.float(id).is_some();
+                    !shows(*id) && !self.panes.places_of(*id).into_iter().any(shows)
+                })
                 .collect(),
             deleted: match &self.register {
                 // Kept to the panes still running (one closed since goes).
@@ -4407,8 +4513,20 @@ impl<A: App> Manager<A> {
         // where the last session left off.
         for pane in panes.values_mut() {
             pane.model.leave();
+            // Loaded: its startup script runs.
+            pane.start();
         }
-        self.panes = panes;
+        self.panes = panes::Panes::from_map(panes);
+        // The places that showed a pane again, again: those whose pane
+        // came back.
+        let trees: Vec<&Tree> = std::iter::once(&state.tree)
+            .chain(state.views.values())
+            .collect();
+        self.panes.restore_places(&state.places, &|pane| {
+            trees
+                .iter()
+                .any(|tree| tree.leaf(pane).is_some() || tree.float(pane).is_some())
+        });
         // The view's state starts anew over the session restored: nothing
         // keyed by the replaced session's panes is kept, and new panes
         // are numbered past every pane stored (one kept unshown too).

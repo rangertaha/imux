@@ -851,6 +851,15 @@ pub trait Component<A: App = NoApp> {
     fn save(&self) -> serde_json::Value {
         serde_json::Value::Null
     }
+
+    /// Runs its pane's startup script (`startup`), `script`: a bash
+    /// script's path, or a line of commands. Asked when the pane loads
+    /// (its session or a layout bringing it back). Whether it ran: a
+    /// component with nothing to run a script in (the default) says no.
+    fn start(&mut self, script: &str) -> bool {
+        let _ = script;
+        false
+    }
 }
 
 /// One tab of the picker after Open: a group of the host's components,
