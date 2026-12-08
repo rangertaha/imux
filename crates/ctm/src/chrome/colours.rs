@@ -247,7 +247,7 @@ impl Colours {
             };
             let on = index == self.on;
             let style = if on {
-                Theme::chip(theme.focused)
+                theme.selected_row()
             } else {
                 theme.plain()
             };

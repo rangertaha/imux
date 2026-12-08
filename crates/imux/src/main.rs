@@ -35,6 +35,7 @@ mod speculate;
 mod status;
 mod streams;
 mod term;
+mod themes;
 mod transport;
 mod typed;
 mod typed_finder;
@@ -144,11 +145,14 @@ enum Command {
     /// Lists the running sessions, and the saved layouts `new` restores
     #[command(visible_alias = "ls")]
     List,
-    /// Ends a session and every program in it, its layout kept for `new`
+    /// Ends a session and every program in it, its saved layout forgotten
     Kill {
         /// The session [default: this one, else 0]
         #[arg(short = 't', long = "target")]
         name: Option<String>,
+        /// Keep its layout, for `new` to bring back
+        #[arg(long)]
+        keep: bool,
     },
     /// Forgets saved sessions: their layouts, which `new` would restore,
     /// deleted (a running session is refused: kill it first)
@@ -505,9 +509,9 @@ const KILL_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
 
 /// Ends session `name`, returning once it has ended (its layout saved),
 /// so `imux kill; imux new` starts it afresh, not on the one ending.
-pub(crate) fn kill(dir: &Path, name: &str) -> Result<(), String> {
+pub(crate) fn kill(dir: &Path, name: &str, keep: bool) -> Result<(), String> {
     let socket = live(dir, name)?;
-    client::kill(&socket).map_err(|err| format!("session {name}: {err}"))?;
+    client::kill(&socket, keep).map_err(|err| format!("session {name}: {err}"))?;
     let since = std::time::Instant::now();
     while running(&socket) {
         if since.elapsed() > KILL_WAIT {
@@ -541,7 +545,7 @@ fn forget(dir: &Path, state: &Path, names: &[String]) -> Result<Vec<String>, Str
         }
         if running(&paths::socket(dir, name)) {
             return Err(format!(
-                "session {name} is running: imux kill -t {name} first (its layout is kept), then forget it"
+                "session {name} is running: imux kill -t {name} ends it and forgets its layout"
             ));
         }
         if !paths::saved(state, name).exists() {
@@ -880,16 +884,36 @@ fn config(named: Option<&PathBuf>) -> Result<Settings, String> {
         .config
         .extend(DEFAULTS)
         .map_err(|err| format!("imux's defaults: {err}"))?;
+    // The theme files, the first time: themes/NAME beside the config,
+    // listed in it commented out (a config made for them if none was).
+    if named.is_none()
+        && let Some(dir) = config_dir()
+        && let Err(err) = themes::install(&dir)
+    {
+        settings.warnings.push(format!(
+            "{}: the themes: {err}",
+            dir.join("themes").display()
+        ));
+    }
     if let Some(path) = named.cloned().or_else(default_config) {
-        let text =
-            std::fs::read_to_string(&path).map_err(|err| format!("{}: {err}", path.display()))?;
+        // Its includes put in where they are (`include themes/ocean`, as
+        // i3's), each line's file and number kept for what it says.
+        let home = imux_kernel::dirs::home();
+        let read = ctm::include::expand(&path, home.as_deref())?;
+        settings.warnings.extend(read.warnings.iter().cloned());
+        let at = |line: usize| {
+            read.origin(line).map_or_else(
+                || path.display().to_string(),
+                |(file, line)| format!("{} line {line}", file.display()),
+            )
+        };
         // imux's own lines read by ctm as every line is (`$vars` put in,
         // a quoted word one word), at the top level only, then taken here.
         settings.config.host_words = OWN_WORDS.map(str::to_owned).to_vec();
         settings
             .config
-            .extend(&text)
-            .map_err(|err| format!("{}: {err}", path.display()))?;
+            .extend(&read.text)
+            .map_err(|err| format!("{}: {}", at(err.line), err.why))?;
         // A key bound twice: the later line wins, said once at start.
         settings.warnings.extend(
             settings
@@ -899,7 +923,7 @@ fn config(named: Option<&PathBuf>) -> Result<Settings, String> {
                 .map(|said| format!("{}: {said}", path.display())),
         );
         let own = own_lines(&settings.config.host_lines)
-            .map_err(|err| format!("{}: {err}", path.display()))?;
+            .map_err(|err| format!("{}: {}", at(err.line), err.why))?;
         settings.config.host_words.clear();
         settings.config.host_lines.clear();
         settings.extensions = own
@@ -1840,7 +1864,7 @@ fn run(cli: Cli) -> Result<(), String> {
             list(&dir);
             Ok(())
         }
-        Some(Command::Kill { name }) => kill(&dir, &target(name)?),
+        Some(Command::Kill { name, keep }) => kill(&dir, &target(name)?, keep),
         Some(Command::Forget { names }) => forget_saved(&dir, &names),
         Some(Command::Server {
             name,
@@ -2092,6 +2116,27 @@ mod tests {
             panic!("the defaults read");
         };
         assert_eq!(settings.scrollback, term::SCROLLBACK);
+    }
+
+    #[test]
+    fn a_config_reads_its_includes_and_an_error_names_the_included_file() {
+        let dir = std::env::temp_dir().join(format!("imux-include-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(std::fs::create_dir_all(dir.join("parts")).is_ok());
+        let main = dir.join("config");
+        assert!(std::fs::write(&main, "set $lines 3000\ninclude parts/*\n").is_ok());
+        // imux's own variable, set in the file that includes, known in it.
+        assert!(std::fs::write(dir.join("parts/a"), "set $scrollback $lines\n").is_ok());
+        let Ok(settings) = config(Some(&main)) else {
+            panic!("it reads");
+        };
+        assert_eq!(settings.scrollback, 3000);
+        assert!(std::fs::write(dir.join("parts/b"), "\nnot a line\n").is_ok());
+        let Err(said) = config(Some(&main)) else {
+            panic!("a line that does not read");
+        };
+        assert!(said.contains("parts/b line 2"), "{said}");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

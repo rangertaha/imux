@@ -1,0 +1,20 @@
+# imux theme: forest. Fresh green focus over a deep green ground.
+# Read by `include themes/forest` in the config; a client.<role> line
+# after the include changes any colour (Settings › Colours lists them).
+theme tron
+client.focused   #a6ff4d
+client.selected  #a6ff4d
+client.unfocused #3c7a55
+client.indicator #ffcf5c
+client.scope     #c8ffa3
+client.mode      #ffcf5c
+client.ground    #07120c
+client.tabs      #0f2418
+client.heading   #0c1d13
+client.column    #0b1a11
+client.text      #e3f7e9
+client.muted     #93b5a0
+client.danger    #ff6b6b
+client.warning   #ffc15c
+client.ok        #6fe3a0
+client.info      #7cc4ff

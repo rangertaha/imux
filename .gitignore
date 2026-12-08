@@ -13,9 +13,10 @@ PLAN.md
 __pycache__/
 *.pyc
 
-# Editors' swap files.
+# Editors' swap and backup files (Dia's ui.dia~, ui.dia.autosave~).
 *.swp
 *.swo
+*~
 
 # Release archives (contrib/release/package.sh).
 /dist/

@@ -18,9 +18,13 @@ use crate::config::{Config, Lines, Rgb, Role};
 pub struct Theme {
     /// The border and title of the focused pane, and what is selected.
     pub focused: Color,
+    /// The selected row of a menu, a list or a finder (`client.selected`):
+    /// the focused colour unless the config gives it one.
+    pub selected: Color,
     /// The border and title of every other pane.
     pub unfocused: Color,
-    /// The edge of the focused pane the next pane opens at.
+    /// INPUT's colour: its chip, the focused pane's lines and name in it
+    /// (`client.indicator`).
     pub indicator: Color,
     /// The panes of the focused container.
     pub scope: Color,
@@ -194,7 +198,9 @@ pub fn contrast(a: Color, b: Color) -> f64 {
 impl Theme {
     /// The `tron` palette.
     const TRON: Self = Self {
-        focused: Color::Rgb(0x00, 0xe5, 0xff),
+        // Lime: the focus stands apart from the teal of every other line.
+        focused: Color::Rgb(0x39, 0xff, 0x14),
+        selected: Color::Rgb(0x39, 0xff, 0x14),
         unfocused: Color::Rgb(0x2f, 0x8a, 0x99),
         indicator: Color::Rgb(0xff, 0x9a, 0x1f),
         scope: Color::Rgb(0x7d, 0xf9, 0xff),
@@ -233,6 +239,7 @@ impl Theme {
     /// The `amber` palette.
     const AMBER: Self = Self {
         focused: Color::Rgb(0xe3, 0xa8, 0x57),
+        selected: Color::Rgb(0xe3, 0xa8, 0x57),
         unfocused: Color::Rgb(0x5c, 0x73, 0x89),
         indicator: Color::Rgb(0x62, 0xb4, 0xc6),
         scope: Color::Rgb(0x8f, 0xc9, 0xa3),
@@ -271,6 +278,7 @@ impl Theme {
     /// The `mono` palette.
     const MONO: Self = Self {
         focused: Color::Rgb(0xff, 0xff, 0xff),
+        selected: Color::Rgb(0xff, 0xff, 0xff),
         unfocused: Color::Rgb(0x6e, 0x6e, 0x6e),
         indicator: Color::Rgb(0xcf, 0xcf, 0xcf),
         scope: Color::Rgb(0xbd, 0xbd, 0xbd),
@@ -309,6 +317,7 @@ impl Theme {
     /// The `light` palette.
     const LIGHT: Self = Self {
         focused: Color::Rgb(0x00, 0x6e, 0x85),
+        selected: Color::Rgb(0x00, 0x6e, 0x85),
         unfocused: Color::Rgb(0x5c, 0x77, 0x82),
         indicator: Color::Rgb(0xb8, 0x57, 0x00),
         scope: Color::Rgb(0x2b, 0x7a, 0x78),
@@ -420,10 +429,12 @@ impl Theme {
     /// This theme with `roles` drawn on the terminal's own colour.
     #[must_use]
     pub fn with_clear<'a>(mut self, roles: impl IntoIterator<Item = &'a Role>) -> Self {
+        let mut set = Vec::new();
         for role in roles {
             *self.slot(*role) = Color::Reset;
+            set.push(*role);
         }
-        self
+        self.selected_follows(&set)
     }
 
     /// This theme with `colours` over it, by role.
@@ -432,10 +443,28 @@ impl Theme {
         mut self,
         colours: impl IntoIterator<Item = (&'a Role, &'a Rgb)>,
     ) -> Self {
+        let mut set = Vec::new();
         for (role, Rgb(r, g, b)) in colours {
             *self.slot(*role) = Color::Rgb(*r, *g, *b);
+            set.push(*role);
+        }
+        self.selected_follows(&set)
+    }
+
+    /// This theme with the selected rows in the focused colour when
+    /// `set` changed that colour and not theirs: `client.focused` alone
+    /// colours both, as it did before `client.selected` was its own.
+    fn selected_follows(mut self, set: &[Role]) -> Self {
+        if set.contains(&Role::Focused) && !set.contains(&Role::Selected) {
+            self.selected = self.focused;
         }
         self
+    }
+
+    /// A selected row: a menu's, a list's, a finder's (`client.selected`).
+    #[must_use]
+    pub fn selected_row(&self) -> Style {
+        Self::chip(self.selected)
     }
 
     /// The colour of `role`.
@@ -450,6 +479,7 @@ impl Theme {
     fn slot(&mut self, role: Role) -> &mut Color {
         match role {
             Role::Focused => &mut self.focused,
+            Role::Selected => &mut self.selected,
             Role::Unfocused => &mut self.unfocused,
             Role::Indicator => &mut self.indicator,
             Role::Scope => &mut self.scope,
@@ -508,6 +538,7 @@ impl Theme {
         let none = Color::Reset;
         Self {
             focused: none,
+            selected: none,
             unfocused: none,
             indicator: none,
             scope: none,
@@ -681,10 +712,36 @@ mod tests {
         for role in [Role::Focused, Role::Text, Role::Warning] {
             assert_eq!(theme.contrast_issue(role), None, "{name} {role:?}");
         }
-        assert!(
-            contrast(Theme::on(theme.focused), theme.focused) >= 4.5,
-            "{name}: a chip's text"
+        for chip in [theme.focused, theme.selected] {
+            assert!(
+                contrast(Theme::on(chip), chip) >= 4.5,
+                "{name}: a chip's text"
+            );
+        }
+    }
+
+    #[test]
+    fn selected_rows_take_client_selected_else_follow_client_focused() {
+        let parse = |text: &str| Theme::of(&Config::parse(text).unwrap_or_default());
+        // Their own colour: the focus's left as it was.
+        let theme = parse("client.selected #ff0000\n");
+        assert_eq!(theme.selected, Color::Rgb(0xff, 0, 0));
+        assert_eq!(theme.focused, Theme::default().focused);
+        assert_eq!(theme.selected_row().bg, Some(Color::Rgb(0xff, 0, 0)));
+        // client.focused alone colours both, as before.
+        let theme = parse("client.focused #00ff00\n");
+        assert_eq!(theme.selected, Color::Rgb(0, 0xff, 0));
+        // Both: each its own, whichever line comes first.
+        let theme = parse("client.selected #ff0000\nclient.focused #00ff00\n");
+        assert_eq!(
+            (theme.focused, theme.selected),
+            (Color::Rgb(0, 0xff, 0), Color::Rgb(0xff, 0, 0))
         );
+        // Each palette's selected rows are its focus's colour.
+        for name in THEMES {
+            let theme = Theme::named(name).unwrap_or_default();
+            assert_eq!(theme.selected, theme.focused, "{name}");
+        }
     }
 
     #[test]

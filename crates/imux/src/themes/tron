@@ -1,0 +1,4 @@
+# imux theme: tron. Lime focus on teal lines, a near-black ground: the default.
+# Read by `include themes/tron` in the config; a client.<role> line
+# after the include changes any colour (Settings › Colours lists them).
+theme tron

@@ -16,7 +16,8 @@ $ imux ls                       # the running sessions, and the saved ones
 $ imux attach -t work           # back to one (alias: a)
 $ imux attach -r -t work        # watch it: q or Escape detaches
 $ imux rename -t work dev       # rename one
-$ imux kill -t work             # end one (no -t: this one), its layout kept; returns once it has ended
+$ imux kill -t work             # end one (no -t: this one), its layout forgotten; returns once it has ended
+$ imux kill --keep -t work      # end one, its layout kept for imux new -s work to bring back
 $ imux forget work play         # delete saved sessions' layouts (a running one is refused)
 ```
 
@@ -261,6 +262,16 @@ outlined too, in any mode, each a shade fainter the
 farther out, so the tree shows in the lines' colours; where two
 outlines meet they are one line, the inner one's colour.
 
+`focus_border box` closes the focused pane on all four sides: the
+tiling's outer edges take a line too, on every pane along them, so the
+focus's box is whole wherever it sits and no program is resized as the
+focus moves (`focus_border lines`, the default, draws only the lines
+that part panes). Every line of the focus is its colour. A pane's name
+sits at its left edge on its top line: the focused pane's a chip in its
+lines' colour (the focus's in COMMAND, INPUT's in INPUT), every other
+pane's plain; `name_chip off` (`:set name_chip off`) shows no name. The selected row of a menu, a list or a finder is
+`client.selected`'s colour, `client.focused`'s unless the config sets it.
+
 A container is split (horizontal or vertical), tabbed, stacked, or a
 **carousel**: the open pane in front, the two before and after it as
 cards behind it, smaller the farther; a click on a card turns it
@@ -451,9 +462,9 @@ when no one is looking.
 - **Progress.** A program that says how far it has got (OSC 9;4, as
   Windows Terminal and ConEmu read it: `\e]9;4;1;42\a` is 42%, `;2` an
   error, `;3` busy, `;4` paused, `;0` done) fills the line just above
-  its pane as far as it has got: green going, red stopped by an error,
-  amber paused, the whole width blue busy. Below the screen's top that
-  is the pane's top line (its title's letters as they are); at the top,
+  its pane as far as it has got, a solid bar: green going, red stopped by
+  an error, amber paused, the whole width blue busy. Below the screen's
+  top that is the pane's top line (its name over it as it is); at the top,
   the bar's row over the pane's columns, underlined. It shows on the title too (`42%`) and on its workspace's
   number on the bar (`2·42%`, the least advanced pane's, an error's
   first). A script says it with `imux progress 42` (`busy`, `error 80`,
@@ -741,6 +752,7 @@ lines rounded             # panes', finders' and floats' lines: rounded (the
                           # box drawing with square ones; edge, on their cells'
                           # edge (a top line on its row's top, a bottom line on
                           # its bottom, a side line on its inner side, no corners)
+focus_border lines        # box: the focused pane closed on all four sides
 ```
 
 With `rounded` or `middle`, where the tiled panes' lines meet they are
@@ -928,7 +940,8 @@ opens a window. An extension binds keys in a mode of its own with
 A config in i3's grammar is read from `$XDG_CONFIG_HOME/imux/config`
 (`set $mod Ctrl+a` for a tmux-style prefix; `set $scrollback 5000` for
 more than the 2000 lines a terminal keeps by default). Without it, the
-defaults apply; imux writes to it only when you `:set` a setting (below).
+defaults apply; imux writes to it when you `:set` a setting (below), and
+once, the first time it starts, to list its themes (below).
 A session reads it again when it
 changes, or on `:reload`: everything in it applies at once, but
 `$scrollback`, which terminals opened from then on keep, and workspace
@@ -941,10 +954,35 @@ end. `:set NAME` says its value now and what it takes; `:set` alone
 opens the command line on `set `, whose completions list every setting
 with its value now (`set hints   off · on|off`), and once a name is
 typed, each value it takes (`now` beside the one it has). The settings:
-`theme`, `statusbars`, `lines`, `focus_wrapping`, `numbers`,
+`theme`, `statusbars`, `lines`, `focus_border`, `focus_wrapping`, `numbers`,
 `node_numbers`, `hints`, `operator`, `speculate`, `desktop-notices`,
 `input-history`, `timeoutlen` and `editor`. A value the config would
 refuse is refused, and nothing is written.
+
+`include PATH` reads another file in its place, as i3's does: its lines
+where the `include` line is, so a `$variable` set before it is known in
+it and a later line still wins. A path is the including file's folder's
+unless it starts with `/` or `~`; a `*` or `?` in its last part reads
+every file that fits, in name order (`include conf.d/*.conf`), none
+fitting said, nothing read. A file is read once, so files that include
+each other end; an error in one names that file and its line. A session
+reads its config again when the file itself changes or on `:reload`;
+after changing only an included file, `:reload`.
+
+The first time imux starts it makes `themes/` beside the config, a file
+a theme: `tron`, `amber`, `mono` and `light` (the built-in palettes, to
+change) and `ocean`, `ember` and `forest`, each `theme BASE` and the
+`client.<role>` colours over it. It lists them in the config commented
+out (a config not there yet is made holding the list alone):
+
+```
+# include themes/tron
+# include themes/ocean
+...
+```
+
+Uncomment one; a `client.<role>` line after it changes any colour. The
+folder is made once: a theme changed or taken away stays as you left it.
 
 A `#` starts a comment at a line's start, or standing alone as a word
 after one (`statusbars focused  # all, focused or off`), outside quotes:

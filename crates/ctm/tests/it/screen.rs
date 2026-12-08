@@ -1,6 +1,5 @@
 //! What is drawn: the screen at 80 by 24 as snapshots, and the colours
-//! that tell the focused pane, the focused container and the edge the
-//! next pane opens at.
+//! that tell the focused pane and the focused container.
 
 use ctm::Theme;
 use ratatui::layout::Rect;
@@ -24,8 +23,7 @@ fn background_at(m: &mut ctm::Manager, x: u16, y: u16) -> Option<Color> {
     terminal(m, 80, 24).backend().buffer()[(x, y)].style().bg
 }
 
-/// Whether the cell at `x`, `y` is underlined: a pane's last row marked
-/// as the edge the next pane opens at (a pane has no bottom line).
+/// Whether the cell at `x`, `y` is underlined.
 fn underlined_at(m: &mut ctm::Manager, x: u16, y: u16) -> bool {
     terminal(m, 80, 24).backend().buffer()[(x, y)]
         .modifier
@@ -158,28 +156,23 @@ fn a_small_screen_is_drawn_without_a_panic() {
 }
 
 #[test]
-fn colours_tell_the_focused_pane_and_the_edge_the_next_pane_opens_at() {
+fn colours_tell_the_focused_pane_every_line_of_it_one_colour() {
     let theme = Theme::default();
     let mut m = manager();
     m.set_borders(ctm::Outline::All);
     // h[1* 2]: pane 1's right line is the only line (none at the screen's
-    // edges), in the accent, the edge the next pane opens at below its
-    // first row.
+    // edges), all of it in the accent: no edge marked apart.
     press(&mut m, "$mod+Return $mod+Return $mod+h");
-    assert_eq!(
-        colour_at(&mut m, 39, 1),
-        Some(theme.focused),
-        "pane 1's line"
-    );
-    assert_eq!(
-        colour_at(&mut m, 39, 10),
-        Some(theme.indicator),
-        "its right edge: a horizontal split"
-    );
-    assert!(!underlined_at(&mut m, 20, 23), "not its bottom");
-    // A key clears the message drawn over the tiling's last row.
+    for y in [1, 10, 20] {
+        assert_eq!(
+            colour_at(&mut m, 39, y),
+            Some(theme.focused),
+            "pane 1's line, row {y}"
+        );
+    }
+    // A split asked for marks nothing: no row underlined.
     press(&mut m, "$mod+v i j");
-    assert!(underlined_at(&mut m, 20, 23), "after split v, its last row");
+    assert!(!underlined_at(&mut m, 20, 23), "its last row as it is");
 }
 
 #[test]
@@ -775,4 +768,143 @@ fn a_focus_key_with_no_pane_that_way_lights_that_edge_while_held() {
     assert_ne!(m.tree().focused(), right, "wrapped");
     let lit = crate::support::screen(&mut m, 80, 24);
     assert_eq!(column(&lit, 79), "\u{2595}".repeat(5), "{lit}");
+}
+
+#[test]
+fn focus_border_box_closes_every_pane_and_the_focused_one_s_box_is_whole() {
+    let theme = Theme::default();
+    // A pane alone: boxed on all four sides, its corners rounded; its
+    // foot on the tiling's last row, the command line's when it says
+    // something.
+    let mut m = manager_with("focus_border box\n");
+    press(&mut m, "$mod+Return");
+    // Nothing said: the tiling shows through the command line's row.
+    let _ = m.command("nop");
+    let shown = screen(&mut m, 80, 24);
+    assert_eq!(symbol_at(&mut m, 0, 1), "╭", "{shown}");
+    assert_eq!(symbol_at(&mut m, 79, 1), "╮", "{shown}");
+    assert_eq!(symbol_at(&mut m, 0, 23), "╰", "{shown}");
+    assert_eq!(symbol_at(&mut m, 79, 23), "╯", "{shown}");
+    assert_eq!(colour_at(&mut m, 0, 10), Some(theme.focused), "{shown}");
+    // h[1* 2]: pane 1's box in the accent, the line it shares with pane 2
+    // one line, joined to the tiling's top and foot.
+    press(&mut m, "$mod+Return $mod+h");
+    let _ = m.command("nop");
+    let shown = screen(&mut m, 80, 24);
+    let Some(x) = shown
+        .lines()
+        .nth(10)
+        .and_then(|row| row.chars().skip(1).position(|c| c == '│'))
+        .and_then(|at| u16::try_from(at + 1).ok())
+    else {
+        panic!("the line between them: {shown}");
+    };
+    assert_eq!(symbol_at(&mut m, x, 1), "┬", "{shown}");
+    assert_eq!(symbol_at(&mut m, x, 23), "┴", "{shown}");
+    for (at, y) in [(0, 10), (x, 10), (x / 2, 1), (x / 2, 23)] {
+        assert_eq!(
+            colour_at(&mut m, at, y),
+            Some(theme.focused),
+            "{at},{y}: {shown}"
+        );
+    }
+    assert_eq!(
+        colour_at(&mut m, 79, 10),
+        Some(theme.unfocused),
+        "pane 2's right: {shown}"
+    );
+    // The focus moving resizes nothing: the lines stay where they are.
+    press(&mut m, "$mod+l");
+    let _ = m.command("nop");
+    let moved = screen(&mut m, 80, 24);
+    assert_eq!(symbol_at(&mut m, x, 10), "│", "{moved}");
+    assert_eq!(colour_at(&mut m, 79, 10), Some(theme.focused), "{moved}");
+    assert_eq!(colour_at(&mut m, 60, 23), Some(theme.focused), "{moved}");
+    assert_eq!(colour_at(&mut m, 0, 10), Some(theme.unfocused), "{moved}");
+}
+
+#[test]
+fn focus_border_lines_the_default_leaves_the_tiling_s_edges_bare() {
+    let mut m = manager();
+    press(&mut m, "$mod+Return");
+    let shown = screen(&mut m, 80, 24);
+    assert_eq!(symbol_at(&mut m, 0, 10), " ", "{shown}");
+    assert_eq!(symbol_at(&mut m, 79, 10), " ", "{shown}");
+}
+
+#[test]
+fn a_menu_s_selected_row_is_in_client_selected_the_focus_in_client_focused() {
+    let mut m = manager_with("client.selected #ff0000\n");
+    press(&mut m, "$mod+Return $mod+Return ?");
+    let buffer = terminal(&mut m, 80, 24).backend().buffer().clone();
+    let red = Some(Color::Rgb(0xff, 0, 0));
+    let rows = (0..24u16)
+        .filter(|y| buffer[(12, *y)].style().bg == red)
+        .count();
+    assert_eq!(rows, 1, "one row selected: {}", screen(&mut m, 80, 24));
+    // The focused pane's colour is the focus's, untouched.
+    assert_eq!(Theme::of(m.config()).focused, Theme::default().focused);
+}
+
+#[test]
+fn the_focused_pane_s_title_is_a_chip_in_its_mode_s_colour_the_others_plain() {
+    let theme = Theme::default();
+    // h[1 2*], boxed so both have a top line to name them on.
+    // A title shows a name given (`label`), never the program's.
+    let mut m = manager_with("focus_border box\n");
+    press(&mut m, "$mod+Return");
+    ok(m.command("label alpha"), "label alpha");
+    press(&mut m, "$mod+Return");
+    ok(m.command("label beta"), "label beta");
+    let _ = m.command("nop");
+    let shown = screen(&mut m, 80, 24);
+    let row = shown.lines().nth(1).unwrap_or_default();
+    let at = |name: &str| {
+        row.find(name)
+            .map(|byte| row[..byte].chars().count())
+            .and_then(|x| u16::try_from(x).ok())
+            .unwrap_or_else(|| panic!("{name} on the top line: {shown}"))
+    };
+    let (one, two) = (at("alpha"), at("beta"));
+    // Each name at its pane's left edge, over the corner: " alpha ".
+    assert_eq!(one, 1, "{shown}");
+    assert_eq!(symbol_at(&mut m, 0, 1), " ", "no corner before it: {shown}");
+    assert_eq!(
+        background_at(&mut m, two, 1),
+        Some(theme.focused),
+        "{shown}"
+    );
+    assert_ne!(
+        background_at(&mut m, one, 1),
+        Some(theme.focused),
+        "{shown}"
+    );
+    // In INPUT: INPUT's colour.
+    press(&mut m, "i");
+    assert_eq!(
+        background_at(&mut m, two, 1),
+        Some(theme.indicator),
+        "{shown}"
+    );
+}
+
+#[test]
+fn name_chip_off_shows_no_pane_s_name() {
+    let mut m = manager_with("focus_border box\n");
+    press(&mut m, "$mod+Return");
+    ok(m.command("label alpha"), "label alpha");
+    let _ = m.command("nop");
+    let shown = screen(&mut m, 80, 24);
+    assert!(
+        shown.lines().nth(1).unwrap_or_default().contains("alpha"),
+        "{shown}"
+    );
+    ok(m.command("set name_chip off"), "set name_chip off");
+    let _ = m.command("nop");
+    let shown = screen(&mut m, 80, 24);
+    assert!(
+        !shown.lines().nth(1).unwrap_or_default().contains("alpha"),
+        "{shown}"
+    );
+    assert_eq!(symbol_at(&mut m, 0, 1), "╭", "the corner back: {shown}");
 }

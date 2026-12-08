@@ -462,7 +462,7 @@ fn call(dir: &Path, start: Starter<'_>, name: &str, args: &Value) -> Result<Stri
             // ended, so start_session after it starts it afresh.
             let session = text("session")?.ok_or("which session?")?;
             let session = crate::session_name(&session)?;
-            crate::kill(dir, session)?;
+            crate::kill(dir, session, false)?;
             Ok(format!("session {session} ended"))
         }
         _ if name.ends_with("_agent") || name == "list_agents" || name == "agent_result" => {

@@ -295,7 +295,7 @@ fn draw_rows(
             buf,
         );
         if selected {
-            crate::text::put(buf, inner.x, y, ">", 1, Theme::chip(theme.focused));
+            crate::text::put(buf, inner.x, y, ">", 1, theme.selected_row());
         }
     }
     Some((start, look.rows.len().saturating_sub(start).min(height)))

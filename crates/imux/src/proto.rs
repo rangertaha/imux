@@ -62,8 +62,11 @@ pub(crate) enum Request {
     PasteTooLarge(usize),
     /// What the session is: answered with [`Reply::Info`], then closed.
     Info,
-    /// End the session, every program in it.
+    /// End the session, every program in it, its saved layout forgotten.
     Kill,
+    /// End the session as [`Request::Kill`] does, its layout kept for
+    /// `imux new` to bring back (`imux kill --keep`).
+    KillKeeping,
     /// Drive the session as a program would: answered with
     /// [`Reply::Control`], then closed.
     Control(Control),

@@ -15,7 +15,7 @@ use crate::layout::{Placed, Screen, Tabs, place};
 use crate::manager::{Manager, Target};
 use crate::text::{cells, fit};
 use crate::theme::Theme;
-use crate::tree::{Axis, Layout, NodeId, PaneId};
+use crate::tree::{Axis, NodeId, PaneId};
 
 /// What a pane's cells were drawn at: the same again, they are kept.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -597,10 +597,18 @@ impl<A: App> Manager<A> {
                 continue;
             }
             let area = placed.area;
-            if self.top_line(placed) {
+            let sides = self.sides(placed);
+            if sides.contains(Borders::TOP) {
                 cells.extend((area.x..area.right()).map(|x| (x, area.y)));
             }
-            if !self.at_right_edge(placed) {
+            if sides.contains(Borders::BOTTOM) {
+                let y = area.bottom().saturating_sub(1);
+                cells.extend((area.x..area.right()).map(|x| (x, y)));
+            }
+            if sides.contains(Borders::LEFT) {
+                cells.extend((area.y..area.bottom()).map(|y| (area.x, y)));
+            }
+            if sides.contains(Borders::RIGHT) {
                 let x = area.right().saturating_sub(1);
                 cells.extend((area.y..area.bottom()).map(|y| (x, y)));
             }
@@ -673,7 +681,9 @@ impl<A: App> Manager<A> {
             }
             return;
         }
-        let style = Theme::coloured(colour).bg(ratatui::style::Color::Reset);
+        // A solid bar: the line's cells filled in its colour as far as it
+        // has got, the name's letters over it as they are.
+        let style = Style::default().fg(colour).bg(colour);
         for x in area.x..area.x + filled {
             recolour(buf, x, area.y, style);
         }
@@ -703,7 +713,7 @@ impl<A: App> Manager<A> {
                     .iter()
                     .find(|placed| placed.pane == focused && !placed.floating)
             })
-            .map(|placed| outline_path(placed.area, tiling))
+            .map(|placed| outline_path(placed.area, tiling, self.boxed()))
             .unwrap_or_default();
         // Danger (failures and notices together) over matches.
         for signal in [Signal::Matches, Signal::Errors] {
@@ -744,7 +754,7 @@ impl<A: App> Manager<A> {
             for (_, weight, area) in weighed {
                 let style = Theme::coloured(signal_colour(theme, signal, weight))
                     .add_modifier(Modifier::BOLD);
-                for (x, y) in outline_path(area, tiling) {
+                for (x, y) in outline_path(area, tiling, self.boxed()) {
                     if !focused.contains(&(x, y)) {
                         recolour(buf, x, y, style);
                     }
@@ -788,25 +798,9 @@ impl<A: App> Manager<A> {
         } else {
             colour
         };
-        // A top line (the title's) and a right line alone: the data runs
-        // to the pane's left edge, and the next pane's top line closes it.
-        // A floating pane has no neighbour to close it: all four sides.
-        // A tiled pane the tiling's whole width (alone, or in a column)
-        // has nothing beside it to part from: no right line, its program
-        // given the column.
-        let sides = if placed.floating || self.exploded {
-            Borders::ALL
-        } else {
-            let mut sides = Borders::NONE;
-            if self.top_line(placed) {
-                sides |= Borders::TOP;
-            }
-            if !self.at_right_edge(placed) {
-                sides |= Borders::RIGHT;
-            }
-            sides
-        };
-        let mut block = Block::new()
+        let sides = self.sides(placed);
+        let mut named: Option<(String, Style)> = None;
+        let block = Block::new()
             .borders(sides)
             .border_set(theme.lines())
             // The lines on the terminal's own background, not the ground.
@@ -850,7 +844,9 @@ impl<A: App> Manager<A> {
             let style = if let Some((signal, weight)) = signal.filter(|_| !focused) {
                 Theme::coloured(signal_colour(theme, signal, weight)).add_modifier(Modifier::BOLD)
             } else if focused {
-                Theme::coloured(colour).add_modifier(Modifier::BOLD)
+                // The focused pane's title a chip in its lines' colour:
+                // the focus's in COMMAND, INPUT's in INPUT.
+                Theme::chip(colour)
             } else {
                 // Brighter the more it is used, of its workspace's panes.
                 match self.pane_heat(placed.pane) {
@@ -861,14 +857,24 @@ impl<A: App> Manager<A> {
                 }
             };
             // Nothing to say, or no top line to say it on: none.
-            if !title.trim().is_empty() && sides.contains(Borders::TOP) {
-                block = block.title(Span::styled(title, style));
+            // `name_chip off`: none shown.
+            if self.config().name_chip && !title.trim().is_empty() && sides.contains(Borders::TOP) {
+                named = Some((title, style));
             }
         }
         let inner = block.inner(placed.area);
         block.render(placed.area, buf);
-        if focused && !placed.floating && !placed.scoped {
-            self.draw_indicator(placed, theme, buf);
+        // The name at the pane's left edge, its corner under it: a chip
+        // when focused, on the top line it names.
+        if let Some((title, style)) = named {
+            crate::text::put(
+                buf,
+                placed.area.x,
+                placed.area.y,
+                &title,
+                usize::from(placed.area.width),
+                style,
+            );
         }
         // A floating pane's progress as it is drawn; a tiled one's over
         // the outline ([`Self::draw_lines`]).
@@ -1021,21 +1027,17 @@ impl<A: App> Manager<A> {
             // Nearest the scope's colour, farther the faint lines'.
             let shade = shade(theme.scope, theme.unfocused, level + 1, levels + 1);
             colours.insert(*id, shade);
-            for (x, y) in outline_path(*outer, tiling) {
+            for (x, y) in outline_path(*outer, tiling, self.boxed()) {
                 recolour(buf, x, y, Theme::coloured(shade));
             }
         }
         if let Some(focused) = tree.scoped_container() {
             colours.insert(focused, colour);
         }
-        for (x, y) in outline_path(area, tiling) {
+        for (x, y) in outline_path(area, tiling, self.boxed()) {
             recolour(buf, x, y, Theme::coloured(colour));
         }
         self.draw_container_labels(&tiled, &colours, theme, buf);
-        // The edge the next pane opens at, over the outline.
-        if let Some(placed) = pane.filter(|_| scoped.is_empty()) {
-            self.draw_indicator(placed, theme, buf);
-        }
     }
 
     /// With every pane's lines as its mode draws them (`:set borders
@@ -1116,6 +1118,42 @@ impl<A: App> Manager<A> {
         }
     }
 
+    /// The sides of pane `placed` its own lines are drawn on. A floating
+    /// pane has no neighbour to close it, nor has a pane exploded: all
+    /// four. A tiled one parts from its neighbours with a top line (the
+    /// title's) and a right line alone, the next pane's top line and its
+    /// left neighbour's right line closing it; at the tiling's right
+    /// edge it has nothing to part from, its program given the column.
+    /// Boxed (`focus_border box`), the tiling's outer edges take a line
+    /// too, on the panes along them: every pane closed all round, the
+    /// focused one's box whole, and none resized as the focus moves.
+    fn sides(&self, placed: &Placed) -> Borders {
+        if placed.floating || self.exploded {
+            return Borders::ALL;
+        }
+        let boxed = self.boxed();
+        let tiling = self.tiling.unwrap_or(placed.area);
+        let mut sides = Borders::NONE;
+        if self.top_line(placed) {
+            sides |= Borders::TOP;
+        }
+        if boxed || !self.at_right_edge(placed) {
+            sides |= Borders::RIGHT;
+        }
+        if boxed && placed.area.x == tiling.x {
+            sides |= Borders::LEFT;
+        }
+        if boxed && placed.area.bottom() == tiling.bottom() {
+            sides |= Borders::BOTTOM;
+        }
+        sides
+    }
+
+    /// Whether the tiling is boxed (`focus_border box`): see [`Self::sides`].
+    fn boxed(&self) -> bool {
+        self.config().focus_box && !self.exploded
+    }
+
     /// Whether tiled pane `placed` reaches the tiling's right edge:
     /// nothing right of it to part from, so no right line, its program
     /// given the column.
@@ -1132,6 +1170,7 @@ impl<A: App> Manager<A> {
     fn top_line(&self, placed: &Placed) -> bool {
         placed.floating
             || self.exploded
+            || self.boxed()
             || self.tiling.is_none_or(|tiling| placed.area.y != tiling.y)
             || self.pane_frame_caption(placed.pane).is_some()
     }
@@ -1144,36 +1183,6 @@ impl<A: App> Manager<A> {
             return None;
         }
         crate::chrome::bar::mode_style(self, &word, theme).bg
-    }
-
-    /// Marks the edge of the focused pane the next pane opens at: its
-    /// last row underlined in a vertical split or a stack (it has no
-    /// bottom line), its right line otherwise.
-    fn draw_indicator(&self, placed: &Placed, theme: &Theme, buf: &mut Buffer) {
-        let tree = self.tree();
-        let layout = tree
-            .leaf(placed.pane)
-            .and_then(|leaf| tree.parent(leaf))
-            .and_then(|parent| tree.container(parent))
-            .map_or(Layout::SplitH, |con| con.layout);
-        let area = placed.area;
-        if area.width < 2 || area.height < 2 {
-            return;
-        }
-        if matches!(layout, Layout::SplitV | Layout::Stacking) {
-            let edge = Rect::new(area.x, area.y + area.height - 1, area.width - 1, 1);
-            buf.set_style(
-                edge,
-                ratatui::style::Style::default()
-                    .underline_color(theme.indicator)
-                    .add_modifier(Modifier::UNDERLINED),
-            );
-        } else if !self.at_right_edge(placed) {
-            // On its right line; with none (the tiling's whole width), its
-            // program's last column is no line to colour.
-            let edge = Rect::new(area.x + area.width - 1, area.y + 1, 1, area.height - 1);
-            buf.set_style(edge, Theme::coloured(theme.indicator));
-        }
     }
 
     /// Draws a tabbed container's tabs, or a stacking one's titles; gives
@@ -1541,10 +1550,18 @@ fn is_line(symbol: &str) -> bool {
 /// The cells of `area`'s outline within `tiling`: its top row and right
 /// column, and where there are neighbours, their right column to its
 /// left and top row below it (a pane draws only its top and right).
-fn outline_path(area: Rect, tiling: Rect) -> std::collections::BTreeSet<(u16, u16)> {
+/// `boxed` (`focus_border box`): at the tiling's left edge and foot, the
+/// panes' own left column and bottom row there.
+fn outline_path(area: Rect, tiling: Rect, boxed: bool) -> std::collections::BTreeSet<(u16, u16)> {
     let right = area.right().saturating_sub(1);
-    let left = area.x.checked_sub(1).filter(|x| *x >= tiling.x);
-    let below = Some(area.bottom()).filter(|y| *y < tiling.bottom());
+    let left = area
+        .x
+        .checked_sub(1)
+        .filter(|x| *x >= tiling.x)
+        .or_else(|| boxed.then_some(area.x));
+    let below = Some(area.bottom())
+        .filter(|y| *y < tiling.bottom())
+        .or_else(|| boxed.then(|| area.bottom().saturating_sub(1)));
     let (x0, y1) = (
         left.unwrap_or(area.x),
         below.unwrap_or(area.bottom().saturating_sub(1)),

@@ -389,8 +389,8 @@ fn a_floating_pane_is_dragged_by_its_top_border_and_moved_by_keys() {
         .enumerate()
         .skip(1)
         .find_map(|(row, line)| {
-            // Its corner, then its title.
-            line.find("╭ Float ")
+            // Its title at its left edge, over its corner.
+            line.find(" Float ─")
                 .map(|at| (row, line[..at].chars().count() + 12))
         })
         .unwrap_or_else(|| panic!("a floating pane's top border: {shown}"));

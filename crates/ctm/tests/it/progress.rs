@@ -74,8 +74,10 @@ fn on_a_top_line(m: &mut Manager, colour: ratatui::style::Color) -> usize {
     (1..12)
         .filter(|y| {
             (0..80).any(|x| {
-                buf.cell((x, *y))
-                    .is_some_and(|cell| cell.fg == colour && cell.symbol() == "─")
+                buf.cell((x, *y)).is_some_and(|cell| {
+                    // A solid bar: the line's cell filled in its colour.
+                    cell.fg == colour && cell.bg == colour && cell.symbol() == "─"
+                })
             })
         })
         .count()

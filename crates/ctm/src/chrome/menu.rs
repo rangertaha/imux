@@ -752,7 +752,7 @@ impl Menu {
             let y = inner.y + cells(at - first);
             let on = self.open.get(depth) == Some(&at);
             let (label_style, key_style) = if on {
-                let chosen = Theme::chip(theme.focused).add_modifier(Modifier::BOLD);
+                let chosen = theme.selected_row().add_modifier(Modifier::BOLD);
                 (chosen, chosen)
             } else if matches!(item.does, Does::Dimmed) {
                 let dim = band.fg(theme.muted).add_modifier(Modifier::DIM);
@@ -995,7 +995,7 @@ impl<A: App> Overlay<A> for Menu {
                 break;
             }
             let style = if self.open[0] == at {
-                Theme::chip(theme.focused).add_modifier(Modifier::BOLD)
+                theme.selected_row().add_modifier(Modifier::BOLD)
             } else {
                 band.add_modifier(Modifier::BOLD)
             };

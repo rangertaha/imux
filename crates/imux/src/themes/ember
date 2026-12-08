@@ -1,0 +1,20 @@
+# imux theme: ember. Orange focus over a dark ember ground.
+# Read by `include themes/ember` in the config; a client.<role> line
+# after the include changes any colour (Settings › Colours lists them).
+theme amber
+client.focused   #ff7a3d
+client.selected  #ff7a3d
+client.unfocused #8a4f3a
+client.indicator #ffd23f
+client.scope     #ffb38a
+client.mode      #ffd23f
+client.ground    #140b08
+client.tabs      #2a160f
+client.heading   #22120c
+client.column    #1d100b
+client.text      #ffeadd
+client.muted     #c29a86
+client.danger    #ff5a5f
+client.warning   #ffc145
+client.ok        #9be564
+client.info      #7ab8ff

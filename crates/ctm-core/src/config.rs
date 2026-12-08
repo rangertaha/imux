@@ -185,9 +185,12 @@ pub const THEMES: [&str; 4] = ["tron", "amber", "mono", "light"];
 pub enum Role {
     /// The border and title of the focused pane.
     Focused,
+    /// The selected row of a menu, a list or a finder: the focused
+    /// pane's colour unless the config gives it one.
+    Selected,
     /// The border and title of every other pane.
     Unfocused,
-    /// The edge of the focused pane the next pane opens at.
+    /// INPUT's colour: its chip, the focused pane's lines and name in it.
     Indicator,
     /// The panes of the focused container, outlined as one.
     Scope,
@@ -249,8 +252,9 @@ impl Role {
         Self::ALL.iter().map(|(_, role)| *role)
     }
 
-    const ALL: [(&'static str, Self); 27] = [
+    const ALL: [(&'static str, Self); 28] = [
         ("focused", Self::Focused),
+        ("selected", Self::Selected),
         ("unfocused", Self::Unfocused),
         ("indicator", Self::Indicator),
         ("scope", Self::Scope),
@@ -428,6 +432,14 @@ pub struct Config {
     pub focus_wrapping: bool,
     /// How panes', finders' and floats' lines are drawn (`lines`).
     pub lines: Lines,
+    /// Whether the focused pane is boxed on all four sides (`focus_border
+    /// box`): the tiling's outer edges take a line too, so every tiled
+    /// pane is closed all round and the focus's box is whole; or only
+    /// the lines that part panes (`focus_border lines`, the default).
+    pub focus_box: bool,
+    /// Whether a pane's name shows on its top line, the focused one's a
+    /// chip (`name_chip on`, the default), or none does (`off`).
+    pub name_chip: bool,
     /// The commands a kind of pane has of its own, by component (`pane
     /// "terminal" { command gs pane send git status\n }`): a name and the
     /// command `:name` runs while such a pane has the focus.
@@ -668,6 +680,12 @@ impl Config {
                 if self.focus_wrapping { "yes" } else { "no" }.to_owned(),
                 &["yes", "no"],
             ),
+            setting(
+                "focus_border",
+                if self.focus_box { "box" } else { "lines" }.to_owned(),
+                &["box", "lines"],
+            ),
+            setting("name_chip", on(self.name_chip), ON_OFF),
             setting("numbers", on(self.numbers), ON_OFF),
             setting("node_numbers", on(self.node_numbers), ON_OFF),
             setting("hints", on(self.hints), ON_OFF),
@@ -875,6 +893,8 @@ impl Config {
             node_numbers: false,
             focus_wrapping: false,
             lines: Lines::Rounded,
+            focus_box: false,
+            name_chip: true,
             pane_commands: BTreeMap::new(),
             passthrough: Vec::new(),
             doubled: Vec::new(),
@@ -1148,6 +1168,18 @@ impl Config {
             }
             (Block::Top, ["node_numbers", on @ ("on" | "off")]) => {
                 self.node_numbers = *on == "on";
+                Ok(Block::Top)
+            }
+            (Block::Top, ["focus_border", which]) => {
+                self.focus_box = match *which {
+                    "box" => true,
+                    "lines" => false,
+                    other => return Err(format!("focus_border is box or lines, not {other}")),
+                };
+                Ok(Block::Top)
+            }
+            (Block::Top, ["name_chip", on @ ("on" | "off")]) => {
+                self.name_chip = *on == "on";
                 Ok(Block::Top)
             }
             (Block::Top, ["lines", at]) => {

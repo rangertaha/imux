@@ -464,7 +464,7 @@ impl Explorer {
             }
             let line = format!(" {}. {name}: {}", row + 1, self.form(path, row));
             let style = if row == *on {
-                Theme::chip(theme.focused)
+                theme.selected_row()
             } else {
                 theme.plain()
             };

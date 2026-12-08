@@ -50,6 +50,7 @@ pub mod config;
 pub mod duration;
 pub mod floating;
 pub mod hmm;
+pub mod include;
 pub mod keymap;
 pub mod keys;
 pub mod line;

@@ -86,4 +86,6 @@ pub use ctm_core::tree::{
     Axis, Container, Direction, Float, Invalid, Kind, Layout, Node, NodeId, PaneId, Tree, Workspace,
 };
 pub use ctm_core::usage::{self, Usage};
-pub use ctm_core::{command, config, floating, keymap, keys, model, moves, note, ops, scope, tree};
+pub use ctm_core::{
+    command, config, floating, include, keymap, keys, model, moves, note, ops, scope, tree,
+};

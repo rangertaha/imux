@@ -1,0 +1,4 @@
+# imux theme: light. Dark text on a light ground.
+# Read by `include themes/light` in the config; a client.<role> line
+# after the include changes any colour (Settings › Colours lists them).
+theme light

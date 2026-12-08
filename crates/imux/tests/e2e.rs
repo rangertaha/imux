@@ -1020,7 +1020,7 @@ fn kill_returns_once_the_session_has_ended_so_new_starts_it_again_with_its_layou
     session.call("pane.open", "{}");
     let panes = || session.call("pane.list", "{}").as_array().unwrap().len();
     assert_eq!(panes(), 2);
-    let out = session.imux(&["kill", "-t", "again"]);
+    let out = session.imux(&["kill", "--keep", "-t", "again"]);
     assert!(out.status.success(), "{out:?}");
     // Not listed the moment kill returns: it has ended, not been told to.
     let listed = session.imux(&["ls"]);
@@ -1029,10 +1029,19 @@ fn kill_returns_once_the_session_has_ended_so_new_starts_it_again_with_its_layou
         listed.contains("again: saved") && !listed.contains(" pane"),
         "{listed}"
     );
-    // So new, at once, starts it afresh, on the layout kill saved.
+    // So new, at once, starts it afresh, on the layout kill kept.
     let out = session.imux(&["new", "-s", "again", "-d"]);
     assert!(out.status.success(), "{out:?}");
     wait_for("the layout back", || panes() == 2);
+    // Killed without --keep: ended on purpose, its layout forgotten.
+    let out = session.imux(&["kill", "-t", "again"]);
+    assert!(out.status.success(), "{out:?}");
+    let listed = session.imux(&["ls"]);
+    let listed = String::from_utf8_lossy(&listed.stdout);
+    assert!(!listed.contains("again"), "{listed}");
+    let out = session.imux(&["new", "-s", "again", "-d"]);
+    assert!(out.status.success(), "{out:?}");
+    wait_for("a fresh start", || panes() == 1);
 }
 
 #[test]

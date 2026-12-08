@@ -1,0 +1,4 @@
+# imux theme: mono. Black and white: the focus in white, the rest grey.
+# Read by `include themes/mono` in the config; a client.<role> line
+# after the include changes any colour (Settings › Colours lists them).
+theme mono

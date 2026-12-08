@@ -1,0 +1,20 @@
+# imux theme: ocean. Gold focus over deep blue.
+# Read by `include themes/ocean` in the config; a client.<role> line
+# after the include changes any colour (Settings › Colours lists them).
+theme tron
+client.focused   #ffd166
+client.selected  #ffd166
+client.unfocused #3f6f9a
+client.indicator #ff8fa3
+client.scope     #9ad1ff
+client.mode      #ff8fa3
+client.ground    #06111f
+client.tabs      #0d2236
+client.heading   #0b1b2c
+client.column    #0a1828
+client.text      #e3f0ff
+client.muted     #8fa9c4
+client.danger    #ff6b6b
+client.warning   #ffb454
+client.ok        #5af2b0
+client.info      #6cb6ff

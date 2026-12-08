@@ -52,7 +52,7 @@ pub(crate) fn draw(rows: &[Row], on: Option<usize>, area: Rect, theme: &Theme, b
     for (line, (index, row)) in rows.iter().enumerate().skip(top).take(height).enumerate() {
         let selected = on == Some(index);
         let base = if selected {
-            Theme::chip(theme.focused)
+            theme.selected_row()
         } else {
             theme.plain()
         };
@@ -103,7 +103,7 @@ pub(crate) fn draw_columns(
     for (line, (index, row)) in rows.iter().enumerate().skip(top).take(height).enumerate() {
         let selected = on == Some(index);
         let base = if selected {
-            Theme::chip(theme.focused)
+            theme.selected_row()
         } else {
             theme.plain()
         };

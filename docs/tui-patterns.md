@@ -147,9 +147,8 @@ first `$mod` key; `:tour` walks five steps, each the key as it is bound.
 
 **The focus outlined, the rest faint.** Only the focused pane's outline
 is in the accent; others' lines are faint, their titles kept (`:set
-borders all` draws every pane's). The edge the next pane opens at is
-marked: the focused pane's last row underlined in a vertical split, its
-right line otherwise. `render.rs::draw_indicator`.
+borders all` draws every pane's). A pane's name sits at its left edge
+on its top line, the focused one's a chip in its lines' colour.
 
 **Containers shown as what they are.** Tabs take a line (top, bottom,
 left or right), a stack a line a pane, a carousel shows one card between

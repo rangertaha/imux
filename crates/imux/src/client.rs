@@ -473,10 +473,16 @@ fn pass_through(stream: &mut impl io::Read) {
     });
 }
 
-/// Asks the session at `socket` to end.
-pub(crate) fn kill(socket: &Path) -> io::Result<()> {
+/// Asks the session at `socket` to end: its layout forgotten, or kept
+/// for `imux new` to bring back (`keep`).
+pub(crate) fn kill(socket: &Path, keep: bool) -> io::Result<()> {
     let mut stream = connect(socket)?;
-    proto::send_request(&mut stream, &Request::Kill)
+    let request = if keep {
+        Request::KillKeeping
+    } else {
+        Request::Kill
+    };
+    proto::send_request(&mut stream, &request)
 }
 
 /// Why a client was let go.

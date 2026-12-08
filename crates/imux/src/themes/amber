@@ -1,0 +1,4 @@
+# imux theme: amber. Warm amber focus, slate lines.
+# Read by `include themes/amber` in the config; a client.<role> line
+# after the include changes any colour (Settings › Colours lists them).
+theme amber

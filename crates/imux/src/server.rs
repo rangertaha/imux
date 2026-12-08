@@ -619,8 +619,9 @@ enum Msg {
     Gone { id: u64 },
     /// Someone asked what the session is.
     Info { replies: mpsc::SyncSender<Reply> },
-    /// Someone asked the session to end.
-    Kill,
+    /// Someone asked the session to end, its layout kept (`imux kill
+    /// --keep`) or forgotten.
+    Kill { keep: bool },
     /// A program drives the session.
     Control {
         control: Control,
@@ -1403,9 +1404,9 @@ impl Session {
     fn effects(&mut self, by: Option<u64>, effects: Vec<Effect>) {
         for effect in effects {
             match effect {
-                // Quit as a kill does: the layout kept to come back to.
-                // As kill-session, an admin's: `exit` or `qa` from a call
-                // below it ends nothing.
+                // Quit as a kill does: ended on purpose, the layout
+                // forgotten. As kill-session, an admin's: `exit` or `qa`
+                // from a call below it ends nothing.
                 Effect::Exit => {
                     if let Some(role) = self.caller
                         && let Err(why) = may_run_parsed(role, &ctm::Command::Exit)
@@ -1414,7 +1415,7 @@ impl Session {
                         continue;
                     }
                     self.ending = Some("the session ended".to_owned());
-                    self.keep = true;
+                    self.keep = false;
                 }
                 Effect::Copy(text) => self.copy(&text),
                 Effect::Host(line) => {
@@ -1496,7 +1497,7 @@ impl Session {
                     self.detach(id, "detached");
                 }
             }
-            KILL_SESSION => self.kill(),
+            KILL_SESSION => self.kill(false),
             RELOAD => {
                 let said = match self.reload() {
                     Ok(said) => said,
@@ -3256,15 +3257,19 @@ impl Session {
         }
     }
 
-    /// Ends the session, as `imux kill` and `:kill-session` do: its layout
-    /// kept, for `imux new -s NAME` to bring back as a stopped one's is.
-    fn kill(&mut self) {
+    /// Ends the session, as `imux kill` and `:kill-session` do: ended on
+    /// purpose, its saved layout forgotten, unless `keep` (`imux kill
+    /// --keep`, as `make run` restarts one) keeps it for `imux new -s
+    /// NAME` to bring back.
+    fn kill(&mut self, keep: bool) {
         self.ending = Some("the session was killed".to_owned());
-        self.keep = true;
+        self.keep = keep;
     }
 
-    /// Keeps the layout to come back to if the session was stopped,
-    /// killed or quit; forgets it when its last pane closed.
+    /// Keeps the layout to come back to if the session was stopped (a
+    /// signal, the machine going down, its server gone) or killed with
+    /// `--keep`; forgets it when it was ended on purpose (killed, quit)
+    /// or its last pane closed.
     fn finish(&mut self) {
         if self.kernel.heard("session.ending") {
             let why = self.ending.clone().unwrap_or_default();
@@ -3308,7 +3313,7 @@ impl Session {
             Msg::Info { replies } => {
                 let _ = replies.try_send(Reply::Info(self.info()));
             }
-            Msg::Kill => self.kill(),
+            Msg::Kill { keep } => self.kill(keep),
             Msg::Control {
                 control: Control::Call { method, params },
                 replies,
@@ -4253,7 +4258,8 @@ fn serve(id: u64, stream: Stream, msgs: &mpsc::SyncSender<Msg>, shell: &Shared) 
             Ok(Some(Request::Info)) if !attached => Msg::Info {
                 replies: replies.clone(),
             },
-            Ok(Some(Request::Kill)) => Msg::Kill,
+            Ok(Some(Request::Kill)) => Msg::Kill { keep: false },
+            Ok(Some(Request::KillKeeping)) => Msg::Kill { keep: true },
             Ok(Some(Request::Control(control))) if !attached => Msg::Control {
                 control,
                 replies: replies.clone(),
@@ -5130,7 +5136,7 @@ mod tests {
     #[test]
     fn a_wake_never_waits_on_a_full_queue() {
         let (msgs, inbox) = mpsc::sync_channel(1);
-        assert!(msgs.try_send(Msg::Kill).is_ok());
+        assert!(msgs.try_send(Msg::Kill { keep: false }).is_ok());
         let (waker, waiting) = data_waker(msgs);
         waker.wake();
         assert!(waiting.load(Ordering::Acquire), "the flag stands for it");
