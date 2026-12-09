@@ -61,25 +61,18 @@ pub enum Ask {
         /// Where the answer goes.
         reply: oneshot::Sender<Answer>,
     },
-    /// Open stream `kind` (`output`, `events`, `input`) of pane `pane`
-    /// (the focused one, when none) on node `node`.
+    /// Open a stream of `kind` on node `node`, its header's parameters
+    /// `params`: a pane's (`output`, `events`, `input`, `gate`:
+    /// `{"pane"}`, the focused one when none), a channel (`channel`:
+    /// `{"topics"}`, JSON lines both ways), or a run (`run`: [`wire::RUN`]).
+    /// A node that does not take `kind` is told apart ([`OLDER`]).
     Open {
         /// The node.
         node: String,
         /// The stream.
         kind: String,
-        /// The pane.
-        pane: Option<u64>,
-        /// Where the stream goes, open, or why not.
-        reply: oneshot::Sender<Result<libp2p::Stream, String>>,
-    },
-    /// Open a channel of `topics` on node `node`: a stream of its own,
-    /// JSON lines both ways (`{"topic", "data"}`).
-    Channel {
-        /// The node.
-        node: String,
-        /// The topics (`crew.*`).
-        topics: Vec<String>,
+        /// Its header's parameters.
+        params: Value,
         /// Where the stream goes, open, or why not.
         reply: oneshot::Sender<Result<libp2p::Stream, String>>,
     },
@@ -96,6 +89,13 @@ pub enum Ask {
         data: Value,
         /// Whether it went out, or why not.
         reply: oneshot::Sender<Result<(), String>>,
+    },
+    /// Take the revocations `trust` holds that this node does not yet
+    /// (the store's, kept by another of the machine's nodes): never told
+    /// to the mesh again.
+    Trust {
+        /// The revocations.
+        trust: crate::trust::Trust,
     },
     /// Revoke peer `peer` (a name or ID) here, for good, and tell the
     /// mesh (`revoke`).
@@ -134,7 +134,31 @@ pub enum Ask {
         /// Where the answer goes.
         reply: oneshot::Sender<Bridged>,
     },
+    /// Close every connection, then answer: a node about to end says so
+    /// to its peers, which would otherwise count its connections as open
+    /// until they idle out, and refuse its next ones past
+    /// [`MOST_PER_PEER`]. Answered at most [`LEAVE_WAIT`] later.
+    Leave {
+        /// Told once every connection is closed, or the wait is over.
+        reply: oneshot::Sender<()>,
+    },
 }
+
+/// The connections a peer may hold here at once. Every `imux-mesh run`,
+/// `stream` and `channel` of a machine is a connection of its key: each
+/// closes its own as it ends ([`Ask::Leave`]).
+pub const MOST_PER_PEER: u32 = 4;
+
+/// What an error opening a stream says of a node that does not take its
+/// kind (an older one): the opener may do it another way.
+pub const OLDER: &str = "does not take";
+
+/// How many times a stream is opened before its peer's refusal to read
+/// it is taken as an answer.
+const OPEN_TRIES: u64 = 4;
+
+/// How long [`Ask::Leave`] waits for its connections to close.
+pub const LEAVE_WAIT: Duration = Duration::from_secs(1);
 
 /// Each peer to keep a channel open to, by name: its channels' topics,
 /// and what it may publish here.
@@ -167,6 +191,12 @@ pub enum Local {
     },
     /// A request answered, for the audit trail (`mesh.audit`).
     Audited(Value),
+    /// The revocations held, all of them, changed: to keep (the store,
+    /// else the state folder).
+    Trust(crate::trust::Trust),
+    /// A peer's state (`mesh.peer`): `{name, id, connected, addr, until,
+    /// at_ms}`.
+    Peer(Value),
     /// A peer typed into a pane: shown, so a person watching sees who.
     Typed {
         /// The peer's name.
@@ -185,25 +215,42 @@ pub enum Local {
 }
 
 /// The audit log: a JSON line for each request answered (who, what
-/// method, what pane, how it went; never what was typed or read).
+/// method, what pane, how it went; never what was typed or read). Every
+/// entry is told to the session too (`mesh.audit`), which imux-store
+/// keeps: the file is written only while no store does ([`Audit::stored`]).
 #[derive(Debug)]
 pub struct Audit {
     file: Option<File>,
+    stored: std::sync::Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl Audit {
     /// The log at `path`, appended to (made only its owner may read);
     /// none, nothing is written.
     pub fn open(path: Option<&Path>) -> Result<Self, String> {
+        let stored = std::sync::Arc::default();
         let Some(path) = path else {
-            return Ok(Self { file: None });
+            return Ok(Self { file: None, stored });
         };
         let file = imux_kernel::dirs::private_file(path, imux_kernel::dirs::Private::Append)
             .map_err(|err| format!("{}: {err}", path.display()))?;
-        Ok(Self { file: Some(file) })
+        Ok(Self {
+            file: Some(file),
+            stored,
+        })
+    }
+
+    /// Whether a store keeps the entries told (`mesh.audit`): set true,
+    /// the file is no longer written; false again, it is.
+    #[must_use]
+    pub fn stored(&self) -> std::sync::Arc<std::sync::atomic::AtomicBool> {
+        std::sync::Arc::clone(&self.stored)
     }
 
     fn write(&mut self, entry: &Value) {
+        if self.stored.load(std::sync::atomic::Ordering::Relaxed) {
+            return;
+        }
         if let Some(file) = &mut self.file {
             // One write a line, never torn into pieces. The log is not
             // worth stopping for: a full disk shows here.
@@ -273,22 +320,57 @@ pub struct Here {
     /// The imux program its panes' streams are read and written with:
     /// none, peers' streams are refused.
     pub imux: Option<PathBuf>,
-    /// Where revocations are kept (`revoked`, a peer ID a line): none,
-    /// only until it stops.
-    pub state: Option<PathBuf>,
+    /// The revocations held when it starts (the store's, else the state
+    /// folder's): what it revokes or takes after is told as
+    /// [`Local::Trust`], for the extension to keep.
+    pub trust: crate::trust::Trust,
 }
+
+/// Each protocol's streams taken by a task that does nothing else, each
+/// one's header read aside and the stream sent on to `asked`, so the
+/// swarm's backlog of them (`libp2p_stream::INBOUND_BACKLOG`, imux's
+/// patch: vendor/README.md) is emptied as they come. One dropped all the
+/// same (a flood past it) is opened again by its peer ([`Node::open`]).
+fn accept_streams(
+    control: &mut libp2p_stream::Control,
+    asked: &mpsc::Sender<StreamAsked>,
+) -> Result<(), String> {
+    for protocol in ACCEPTED {
+        let mut accepted = control
+            .accept(protocol.clone())
+            .map_err(|err| format!("streams: {err}"))?;
+        let asked = asked.clone();
+        tokio::spawn(async move {
+            while let Some((peer, mut stream)) = accepted.next().await {
+                // Its header, read aside: a peer slow to say it holds up
+                // nothing else, and is dropped.
+                let (asked, protocol) = (asked.clone(), protocol.clone());
+                tokio::spawn(async move {
+                    let header = within(
+                        HEADER_WAIT,
+                        "a peer's header",
+                        wire::receive::<_, Request>(&mut stream, wire::MOST_REQUEST),
+                    );
+                    if let Ok(Ok(request)) = header.await {
+                        let _ = asked.send((protocol, peer, request, stream)).await;
+                    }
+                });
+            }
+        });
+    }
+    Ok(())
+}
+
+/// A pane a peer's run opened, and the peer.
+type Opened = (PeerId, u64);
 
 /// A stream a peer asked for, its header read.
 type StreamAsked = (StreamProtocol, PeerId, Request, libp2p::Stream);
 
-/// The streams peers open, of every protocol, each with its protocol.
-type Incoming = futures::stream::SelectAll<
-    futures::stream::BoxStream<'static, (StreamProtocol, PeerId, libp2p::Stream)>,
->;
-
-/// The stream protocols a node takes: each kind of pane stream, the
-/// older one shared by all, and channels.
-const ACCEPTED: [StreamProtocol; 6] = [
+/// The stream protocols a node takes: runs, each kind of pane stream,
+/// the older one shared by all, and channels.
+const ACCEPTED: [StreamProtocol; 7] = [
+    wire::RUN,
     wire::STREAM,
     wire::STREAM_OUTPUT,
     wire::STREAM_EVENTS,
@@ -456,7 +538,7 @@ fn behaviour(
             connection_limits::ConnectionLimits::default()
                 .with_max_pending_incoming(Some(32))
                 .with_max_established(Some(512))
-                .with_max_established_per_peer(Some(4)),
+                .with_max_established_per_peer(Some(MOST_PER_PEER)),
         ),
         calls: request_response::Behaviour::with_codec(
             Codec,
@@ -531,9 +613,16 @@ pub struct Node {
     audit: Audit,
     waiting: HashMap<OutboundRequestId, oneshot::Sender<Answer>>,
     answering: FuturesUnordered<Answering>,
+    /// Leaving ([`Ask::Leave`]): who to tell once every connection is
+    /// closed, and since when.
+    leaving: Option<(oneshot::Sender<()>, Instant)>,
     here: Here,
     control: libp2p_stream::Control,
-    headers: (mpsc::Sender<StreamAsked>, mpsc::Receiver<StreamAsked>),
+    /// The streams peers opened, each with its header read.
+    headers: mpsc::Receiver<StreamAsked>,
+    /// The panes peers' runs opened ([`Node::run_asked`]), told here to be
+    /// theirs as a `pane.open` of theirs is.
+    ran: (mpsc::Sender<Opened>, mpsc::Receiver<Opened>),
     /// Lookups under way, by the peer looked for.
     lookups: HashMap<kad::QueryId, PeerId>,
     /// What waits for a peer to be found.
@@ -586,7 +675,7 @@ impl Node {
         local: mpsc::Sender<Local>,
         audit: Audit,
     ) -> Result<Started, String> {
-        let revoked = load_revoked(here.state.as_deref())?;
+        let revoked: HashSet<PeerId> = here.trust.revoked.iter().copied().collect();
         let config = without(config, |id| revoked.contains(id));
         let mut swarm = swarm(&config, key)?;
         let listeners = prepare(&mut swarm, &config)?;
@@ -620,23 +709,15 @@ impl Node {
         let id = *swarm.local_peer_id();
         let (asks, asked) = mpsc::channel(256);
         let mut control = swarm.behaviour().streams.new_control();
-        let mut incoming: Incoming = futures::stream::SelectAll::new();
-        for protocol in ACCEPTED {
-            let accepted = control
-                .accept(protocol.clone())
-                .map_err(|err| format!("streams: {err}"))?;
-            incoming.push(
-                accepted
-                    .map(move |(peer, stream)| (protocol.clone(), peer, stream))
-                    .boxed(),
-            );
-        }
+        let (asked_streams, headers) = mpsc::channel(64);
+        accept_streams(&mut control, &asked_streams)?;
         let node = Self {
             swarm,
             guard: Guard::new(&config, &here.session),
             here,
             control,
-            headers: mpsc::channel(64),
+            headers,
+            ran: mpsc::channel(64),
             lookups: HashMap::new(),
             revoked,
             presented: HashMap::new(),
@@ -657,11 +738,13 @@ impl Node {
             audit,
             waiting: HashMap::new(),
             answering: FuturesUnordered::new(),
+            leaving: None,
         };
         let mut node = node;
         // The lists held: the one mesh.toml names, and those taken before
-        // (kept in the state folder), read again, not kept again.
-        let kept = kept_revocations(node.here.state.as_deref())?;
+        // (the store's, else the state folder's), read again, not kept
+        // again.
+        let kept = node.here.trust.revocations.clone();
         let named = node
             .config
             .ca
@@ -673,7 +756,7 @@ impl Node {
         for text in kept {
             node.take_revocations_told(&text, "one kept", Keep::No);
         }
-        tokio::spawn(node.run(asked, incoming));
+        tokio::spawn(node.run(asked));
         Ok(Started {
             asks,
             id,
@@ -681,32 +764,20 @@ impl Node {
         })
     }
 
-    async fn run(mut self, mut asked: mpsc::Receiver<Ask>, mut incoming: Incoming) {
+    async fn run(mut self, mut asked: mpsc::Receiver<Ask>) {
         let mut tick = tokio::time::interval(Duration::from_secs(1));
         loop {
             tokio::select! {
                 _ = tick.tick() => {
                     self.drop_unproven();
                     self.expire();
+                    self.left();
                 }
-                Some((protocol, peer, mut stream)) = incoming.next() => {
-                    // Its header, read aside: a peer slow to say it
-                    // holds up nothing else, and is dropped.
-                    let headers = self.headers.0.clone();
-                    tokio::spawn(async move {
-                        let header = within(
-                            HEADER_WAIT,
-                            "a peer's header",
-                            wire::receive::<_, Request>(&mut stream, wire::MOST_REQUEST),
-                        );
-                        if let Ok(Ok(request)) = header.await {
-                            let _ = headers.send((protocol, peer, request, stream)).await;
-                        }
-                    });
-                }
-                Some((protocol, peer, request, stream)) = self.headers.1.recv() => {
+                Some((protocol, peer, request, stream)) = self.headers.recv() => {
                     if protocol == wire::CHANNEL {
                         self.channel_asked(peer, &request, stream);
+                    } else if protocol == wire::RUN {
+                        self.run_asked(peer, &request, stream);
                     } else if wire::stream_kind(&protocol)
                         .is_some_and(|kind| kind != request.method)
                     {
@@ -715,6 +786,7 @@ impl Node {
                         self.stream_asked(peer, &request, stream);
                     }
                 }
+                Some((peer, pane)) = self.ran.1.recv() => self.guard.opened(&peer, pane),
                 event = self.swarm.select_next_some() => self.event(event),
                 ask = asked.recv() => match ask {
                     Some(ask) => self.ask(ask),
@@ -726,6 +798,17 @@ impl Node {
                     self.answered(answer, channel, asked);
                 }
             }
+        }
+    }
+
+    /// Leaving: told once no connection is left, or [`LEAVE_WAIT`] is
+    /// over.
+    fn left(&mut self) {
+        let over = self.leaving.as_ref().is_some_and(|(_, since)| {
+            self.swarm.connected_peers().next().is_none() || since.elapsed() >= LEAVE_WAIT
+        });
+        if over && let Some((reply, _)) = self.leaving.take() {
+            let _ = reply.send(());
         }
     }
 
@@ -766,6 +849,29 @@ impl Node {
             .behaviour_mut()
             .calls
             .send_response(channel, response);
+    }
+
+    /// The revocations `trust` holds that this node does not yet, taken:
+    /// never told to the mesh again.
+    fn take_trust(&mut self, trust: crate::trust::Trust) {
+        for peer in trust.revoked {
+            if !self.revoked.contains(&peer) {
+                self.revoke(peer, "revoked as the store keeps it");
+            }
+        }
+        for text in trust.revocations {
+            if !self.here.trust.revocations.contains(&text) {
+                self.here.trust.revocations.push(text.clone());
+                self.take_revocations_told(&text, "one kept", Keep::No);
+            }
+        }
+    }
+
+    /// The revocations held told, all of them, for the extension to keep
+    /// (the store, else the state folder): never dropped unsaid.
+    fn keep_trust(&mut self) {
+        let trust = self.here.trust.clone();
+        self.tell(Local::Trust(trust));
     }
 
     fn audited(&mut self, entry: Value) {
@@ -811,23 +917,30 @@ impl Node {
                 reply,
             } => self.send(&node, request, reply),
             Ask::Closed { pane } => self.guard.closed(pane),
+            Ask::Leave { reply } => {
+                let peers: Vec<PeerId> = self.swarm.connected_peers().copied().collect();
+                for peer in peers {
+                    let _ = self.swarm.disconnect_peer_id(peer);
+                }
+                self.leaving = Some((reply, Instant::now()));
+                self.left();
+            }
             Ask::Open {
                 node,
                 kind,
-                pane,
+                params,
                 reply,
             } => {
-                let header = request(&kind, &json!({ "pane": pane }), None);
-                let protocol = wire::stream_protocol(&kind).unwrap_or(wire::STREAM);
+                let protocol = match kind.as_str() {
+                    "channel" => wire::CHANNEL,
+                    "run" => wire::RUN,
+                    kind => wire::stream_protocol(kind).unwrap_or(wire::STREAM),
+                };
+                // Watching a pane is a look: among the peer's reads
+                // there. Typing, a channel and a run act.
+                let role = matches!(kind.as_str(), "output" | "events").then_some(Role::Viewer);
+                let header = request(&kind, &params, role);
                 self.open(node, protocol, header, reply);
-            }
-            Ask::Channel {
-                node,
-                topics,
-                reply,
-            } => {
-                let header = request("channel", &json!({ "topics": topics }), None);
-                self.open(node, wire::CHANNEL, header, reply);
             }
             Ask::Publish { topic, data, reply } => {
                 let _ = reply.send(self.publish(&topic, &data));
@@ -852,6 +965,7 @@ impl Node {
                     "why_not": told.err(),
                 })));
             }
+            Ask::Trust { trust } => self.take_trust(trust),
             Ask::Revocations { text, reply } => {
                 let taken = self.take_revocations(&text, Keep::Yes);
                 if taken.as_ref().is_ok_and(|taken| taken["taken"] == true) {
@@ -910,16 +1024,34 @@ impl Node {
             Box::new(move |_: &mut Self| {
                 tokio::spawn(async move {
                     let opened = async {
-                        let mut stream = control
-                            .open_stream(peer, protocol)
-                            .await
-                            .map_err(|err| format!("{node}: {err}"))?;
-                        wire::send(&mut stream, &header)
-                            .await
-                            .map_err(|err| format!("{node}: {err}"))?;
-                        let answer: Response = wire::receive(&mut stream, wire::MOST_REQUEST)
-                            .await
-                            .map_err(|err| format!("{node}: {err}"))?;
+                        // A stream the peer dropped before its header was
+                        // read (more came at once than its backlog holds:
+                        // [`accept_streams`]) did nothing there: opened
+                        // again.
+                        let mut tries = 0;
+                        let (stream, answer) = loop {
+                            tries += 1;
+                            let mut stream = control
+                                .open_stream(peer, protocol.clone())
+                                .await
+                                .map_err(|err| match err {
+                                    libp2p_stream::OpenStreamError::UnsupportedProtocol(_) => {
+                                        format!("{node}: {OLDER} {protocol}")
+                                    }
+                                    err => format!("{node}: {err}"),
+                                })?;
+                            let answered = async {
+                                wire::send(&mut stream, &header).await?;
+                                wire::receive::<_, Response>(&mut stream, wire::MOST_REQUEST).await
+                            };
+                            match answered.await {
+                                Ok(answer) => break (stream, answer),
+                                Err(_) if tries < OPEN_TRIES => {
+                                    tokio::time::sleep(Duration::from_millis(50 * tries)).await;
+                                }
+                                Err(err) => return Err(format!("{node}: {err}")),
+                            }
+                        };
                         if answer.ok {
                             Ok(stream)
                         } else {
@@ -1057,6 +1189,8 @@ impl Node {
             addrs: Vec::new(),
             rate: crate::config::RATE,
             burst: crate::config::BURST,
+            reads: crate::config::RATE * crate::config::READS,
+            reads_burst: crate::config::BURST * crate::config::READS,
             sessions: nonempty(&grant.sessions),
             open: nonempty(&grant.open),
             typing: crate::config::TYPING,
@@ -1228,8 +1362,11 @@ impl Node {
                 self.found(id, result, step.last);
                 return;
             }
-            SwarmEvent::ConnectionEstablished { peer_id, .. } => {
+            SwarmEvent::ConnectionEstablished {
+                peer_id, endpoint, ..
+            } => {
                 self.connected(peer_id, true);
+                self.told_peer(peer_id, Some(endpoint.get_remote_address()));
                 return;
             }
             SwarmEvent::NewListenAddr {
@@ -1249,6 +1386,8 @@ impl Node {
                 ..
             } => {
                 self.connected(peer_id, false);
+                self.told_peer(peer_id, None);
+                self.left();
                 return;
             }
             _ => return,
@@ -1462,11 +1601,9 @@ impl Node {
         self.crl.issued = self.crl.issued.max(list.issued);
         self.crl.serials.extend(list.serials);
         self.crl.keys.extend(list.keys);
-        if let (Keep::Yes, Some(dir)) = (keep, &self.here.state) {
-            let kept = imux_kernel::dirs::append_whole(&dir.join("revocations"), text.as_bytes());
-            if let Err(err) = kept {
-                eprintln!("imux-mesh: keeping the revocation list: {err}");
-            }
+        if keep == Keep::Yes && !self.here.trust.revocations.iter().any(|kept| kept == text) {
+            self.here.trust.revocations.push(text.to_owned());
+            self.keep_trust();
         }
         // Every peer the list bars let go, the file's as the
         // certificates' (one test, Bars, for every way in).
@@ -1493,20 +1630,9 @@ impl Node {
     /// Revokes `peer` here: never allowed again (kept in `revoked`),
     /// disconnected now.
     fn revoke(&mut self, peer: PeerId, why: &str) {
-        if self.revoked.insert(peer)
-            && let Some(dir) = &self.here.state
-        {
-            // Written whole, every revocation: a write cut short leaves
-            // the record as it was, never a line run into the next.
-            let mut all: Vec<String> = self.revoked.iter().map(ToString::to_string).collect();
-            all.sort();
-            let kept = imux_kernel::dirs::write_whole(
-                &dir.join("revoked"),
-                (all.join("\n") + "\n").as_bytes(),
-            );
-            if let Err(err) = kept {
-                eprintln!("imux-mesh: keeping a revocation: {err}");
-            }
+        if self.revoked.insert(peer) {
+            self.here.trust.revoked.insert(peer);
+            self.keep_trust();
         }
         let name = self.config.name_of(&peer).unwrap_or("?").to_owned();
         self.forget(peer);
@@ -1534,6 +1660,23 @@ impl Node {
     }
 
     /// `peer` connected (`up`), or its last connection closed.
+    /// A peer's state told (`mesh.peer`, kept by the store): connected
+    /// at `addr`, or not; admitted until when. Only a peer it knows.
+    fn told_peer(&mut self, peer: PeerId, addr: Option<&libp2p::Multiaddr>) {
+        let Some(name) = self.config.name_of(&peer).map(str::to_owned) else {
+            return;
+        };
+        let until = self.config.peers.get(&name).and_then(|known| known.until);
+        self.tell(Local::Peer(json!({
+            "name": name,
+            "id": peer.to_string(),
+            "connected": addr.is_some(),
+            "addr": addr.map(ToString::to_string),
+            "until": until,
+            "at_ms": now_ms(),
+        })));
+    }
+
     fn connected(&mut self, peer: PeerId, up: bool) {
         if up {
             // A revoked peer, or one not allowed, with no allow list to
@@ -1849,6 +1992,82 @@ impl Node {
                 tokio::spawn(async move {
                     if let Err(err) = pipe(&imux, &session, pane, &kind, typing, stream).await {
                         eprintln!("imux-mesh: a peer's {kind} stream: {err}");
+                    }
+                });
+            }
+        }
+    }
+
+    /// A peer asked to run a command ([`wire::RUN`]): checked as the
+    /// `pane.open` it makes (an operator's; a narrowed one's only with a
+    /// command line allowed), then run here, every step this node's own
+    /// call to its session ([`Ran`]).
+    fn run_asked(&mut self, peer: PeerId, request: &Request, stream: libp2p::Stream) {
+        let params: Value = serde_json::from_str(&request.params).unwrap_or(Value::Null);
+        let tty = params.get("tty").and_then(Value::as_bool).unwrap_or(false);
+        // Gated: it starts once its output is read here; held: its exit
+        // read before the pane goes.
+        let mut open = json!({ "command": params.get("command"), "gate": true, "hold": true });
+        for name in ["cwd", "size"] {
+            if let Some(value) = params.get(name).filter(|value| !value.is_null()) {
+                open[name] = value.clone();
+            }
+        }
+        let mut entry = json!({
+            "at_ms": now_ms(),
+            "peer": self.guard.name(&peer).unwrap_or("?"),
+            "id": peer.to_string(),
+            "method": "run",
+            "pane": null,
+        });
+        let checked = self
+            .guard
+            .check(
+                &peer,
+                &Request {
+                    method: "pane.open".to_owned(),
+                    ..request.clone()
+                },
+                &open,
+                now_ms(),
+            )
+            .and_then(|lets| {
+                if lets.role < Role::Operator {
+                    Err("run needs the operator role".to_owned())
+                } else {
+                    Ok(lets)
+                }
+            })
+            .and_then(|lets| {
+                self.here
+                    .imux
+                    .clone()
+                    .map(|imux| (lets, imux))
+                    .ok_or_else(|| "streams are off on this node".to_owned())
+            });
+        match checked {
+            Err(why) => {
+                entry["status"] = format!("refused: {why}").into();
+                self.audited(entry);
+                refuse(stream, why);
+            }
+            Ok((lets, imux)) => {
+                entry["status"] = "ok".into();
+                entry["role"] = lets.role.name().into();
+                self.audited(entry);
+                let ran = Ran {
+                    local: self.local.clone(),
+                    told: self.ran.0.clone(),
+                    peer,
+                    role: lets.role,
+                    imux,
+                    session: self.here.session.clone(),
+                    typing: self.guard.typing(&peer),
+                    tty,
+                };
+                tokio::spawn(async move {
+                    if let Err(err) = ran.run(open, stream).await {
+                        eprintln!("imux-mesh: a peer's run: {err}");
                     }
                 });
             }
@@ -2263,6 +2482,252 @@ fn refuse(mut stream: libp2p::Stream, why: String) {
     });
 }
 
+/// How long a run waits for its pane's output and events to be read
+/// before its program is started: past it, not started.
+const ATTACH_WAIT: Duration = Duration::from_secs(5);
+
+/// A peer's run ([`wire::RUN`]), done here: its pane opened, read, started,
+/// its output and exit sent back as frames, what it types typed, and the
+/// pane closed at the end, however it ends.
+struct Ran {
+    /// The session, called with the peer's role.
+    local: mpsc::Sender<Local>,
+    /// Told of the pane opened, the peer's from then.
+    told: mpsc::Sender<Opened>,
+    peer: PeerId,
+    role: Role,
+    imux: PathBuf,
+    session: String,
+    /// The peer's typing allowance, what `--tty` input is charged to.
+    typing: Option<crate::guard::Typing>,
+    tty: bool,
+}
+
+impl Ran {
+    /// Calls `method` of the session, as the peer.
+    async fn call(&self, method: &str, params: Value) -> Answer {
+        let (reply, answer) = oneshot::channel();
+        self.local
+            .send(Local::Call {
+                method: method.to_owned(),
+                params,
+                role: self.role,
+                reply,
+            })
+            .await
+            .map_err(|_| "the session is gone".to_owned())?;
+        answer
+            .await
+            .unwrap_or_else(|_| Err("the session is gone".to_owned()))
+    }
+
+    /// `imux stream` of the pane's stream `name`: read, or written to
+    /// when `send`.
+    fn stream(&self, pane: u64, name: &str, send: bool) -> Result<tokio::process::Child, String> {
+        let mut command = tokio::process::Command::new(&self.imux);
+        command.args(["stream", "-t", &self.session, "-p", &pane.to_string()]);
+        if send {
+            command.arg("--send");
+        }
+        command
+            .arg(name)
+            .stdin(if send { Stdio::piped() } else { Stdio::null() })
+            .stdout(if send { Stdio::null() } else { Stdio::piped() })
+            .kill_on_drop(true)
+            .spawn()
+            .map_err(|err| format!("{}: {err}", self.imux.display()))
+    }
+
+    /// Opens the pane with `open`, runs it to its end over `stream`, and
+    /// closes it.
+    async fn run(self, open: Value, stream: libp2p::Stream) -> Result<(), String> {
+        let opened = self.call("pane.open", open).await.and_then(|opened| {
+            opened["pane"]
+                .as_u64()
+                .ok_or_else(|| "pane.open answered no pane".to_owned())
+        });
+        let pane = match opened {
+            Ok(pane) => pane,
+            Err(why) => {
+                refuse(stream, why);
+                return Ok(());
+            }
+        };
+        let _ = self.told.send((self.peer, pane)).await;
+        let ran = match self.start(pane).await {
+            Ok(started) => self.pipe(pane, stream, started).await,
+            Err(why) => {
+                refuse(stream, why);
+                Ok(())
+            }
+        };
+        let _ = self.call("pane.close", json!({ "pane": pane })).await;
+        ran
+    }
+
+    /// Pane `pane`'s program started: its output and events read first
+    /// (asked of the session here, so no peer waits a call a look), then
+    /// its gate opened; and its input, for a tty.
+    async fn start(&self, pane: u64) -> Result<RunStarted, String> {
+        use tokio::io::AsyncWriteExt as _;
+        let output = self.stream(pane, "output", false)?;
+        let events = self.stream(pane, "events", false)?;
+        let since = Instant::now();
+        loop {
+            let open = self.call("pane.streams", json!({ "pane": pane })).await?;
+            let reading = |name: &str| {
+                open["open"].as_array().is_some_and(|open| {
+                    open.iter().any(|stream| {
+                        stream["stream"] == name && stream["readers"].as_u64().unwrap_or(0) > 0
+                    })
+                })
+            };
+            if reading("output") && reading("events") {
+                break;
+            }
+            if since.elapsed() >= ATTACH_WAIT {
+                return Err(format!(
+                    "pane {pane}'s output was not read in time: not started"
+                ));
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        let mut gate = self.stream(pane, "gate", true)?;
+        if let Some(mut opening) = gate.stdin.take() {
+            opening
+                .write_all(b"go\n")
+                .await
+                .map_err(|err| err.to_string())?;
+        }
+        let _ = gate.wait().await;
+        let input = if self.tty {
+            Some(self.stream(pane, "input", true)?)
+        } else {
+            None
+        };
+        Ok(RunStarted {
+            output,
+            events,
+            input,
+        })
+    }
+
+    /// Its exit code, from `events`; the pane closed after it, which ends
+    /// its output once all of it is read.
+    fn exit_of(&self, pane: u64, events: tokio::process::ChildStdout) -> oneshot::Receiver<i64> {
+        use tokio::io::AsyncBufReadExt as _;
+        let (exited, code) = oneshot::channel();
+        let (local, role) = (self.local.clone(), self.role);
+        tokio::spawn(async move {
+            let mut lines = tokio::io::BufReader::new(events).lines();
+            while let Ok(Some(line)) = lines.next_line().await {
+                let said: Value = serde_json::from_str(&line).unwrap_or(Value::Null);
+                if said["event"] == "exit" {
+                    let _ = exited.send(said["code"].as_i64().unwrap_or(1));
+                    tokio::time::sleep(Duration::from_millis(200)).await;
+                    let (reply, _) = oneshot::channel();
+                    let close = Local::Call {
+                        method: "pane.close".to_owned(),
+                        params: json!({ "pane": pane }),
+                        role,
+                        reply,
+                    };
+                    let _ = local.send(close).await;
+                    return;
+                }
+            }
+        });
+        code
+    }
+
+    /// The peer's side, `back`: what it types into `input`, at its typing
+    /// rate. Told when it ends (closed or reset): the peer gone.
+    fn hear(
+        &self,
+        mut back: futures::io::ReadHalf<libp2p::Stream>,
+        mut input: Option<tokio::process::ChildStdin>,
+    ) -> oneshot::Receiver<()> {
+        use tokio::io::AsyncWriteExt as _;
+        let (gone, went) = oneshot::channel();
+        let typing = self.typing.clone();
+        tokio::spawn(async move {
+            while let Ok(Some((tag, bytes))) = wire::frame(&mut back).await {
+                let (wire::INPUT, Some(to), Some(typing)) = (tag, input.as_mut(), typing.as_ref())
+                else {
+                    continue;
+                };
+                let wait = typing.charge(bytes.len(), now_ms());
+                if !wait.is_zero() {
+                    tokio::time::sleep(wait).await;
+                }
+                if to.write_all(&bytes).await.is_err() {
+                    break;
+                }
+            }
+            let _ = gone.send(());
+        });
+        went
+    }
+
+    /// Pane `pane`, started, and `stream`: its output sent as it comes,
+    /// then its exit; the pane closed at once if the peer goes.
+    async fn pipe(
+        &self,
+        pane: u64,
+        mut stream: libp2p::Stream,
+        mut started: RunStarted,
+    ) -> Result<(), String> {
+        use futures::AsyncWriteExt as _;
+        use tokio::io::AsyncReadExt as _;
+        wire::send(
+            &mut stream,
+            &Response {
+                ok: true,
+                result: json!({ "pane": pane }).to_string(),
+            },
+        )
+        .await
+        .map_err(|err| err.to_string())?;
+        let (back, mut to) = futures::AsyncReadExt::split(stream);
+        let code = self.exit_of(pane, started.events.stdout.take().ok_or("no events")?);
+        let input = started.input.as_mut().and_then(|input| input.stdin.take());
+        let mut went = self.hear(back, input);
+        let mut from = started.output.stdout.take().ok_or("no output")?;
+        let mut buffer = vec![0; 16 * 1024];
+        let mut gone = false;
+        loop {
+            tokio::select! {
+                read = from.read(&mut buffer) => {
+                    let read = read.map_err(|err| err.to_string())?;
+                    if read == 0 {
+                        break;
+                    }
+                    gone = gone
+                        || wire::send_frame(&mut to, wire::OUTPUT, &buffer[..read]).await.is_err();
+                }
+                _ = &mut went, if !gone => {
+                    // Gone: its pane closed, its output read to its end.
+                    gone = true;
+                    let _ = self.call("pane.close", json!({ "pane": pane })).await;
+                }
+            }
+        }
+        if !gone {
+            let exit = json!({ "code": code.await.ok() }).to_string();
+            let _ = wire::send_frame(&mut to, wire::EXIT, exit.as_bytes()).await;
+            let _ = to.close().await;
+        }
+        Ok(())
+    }
+}
+
+/// A run's pane started: its readers, and its input for a tty.
+struct RunStarted {
+    output: tokio::process::Child,
+    events: tokio::process::Child,
+    input: Option<tokio::process::Child>,
+}
+
 /// Pipes pane `pane`'s stream `kind` of session `session` and a peer's
 /// `stream`, through `imux stream`: output and events to the peer; input
 /// from it, each chunk charged to its `typing` allowance (shared with its
@@ -2358,42 +2823,6 @@ async fn pipe(
         let _ = to.close().await;
     }
     Ok(())
-}
-
-/// The peers revoked, kept in `dir`'s `revoked`.
-/// The peers revoked here, kept in the state folder: read strictly (one
-/// unreadable, or a line no peer ID, refuses the node's start, never
-/// taken for fewer revocations: revoked peers let in again).
-fn load_revoked(dir: Option<&Path>) -> Result<HashSet<PeerId>, String> {
-    let Some(path) = dir.map(|dir| dir.join("revoked")) else {
-        return Ok(HashSet::new());
-    };
-    let text =
-        imux_kernel::dirs::read_kept(&path).map_err(|err| format!("{}: {err}", path.display()))?;
-    text.lines()
-        .map(str::trim)
-        .filter(|line| !line.is_empty())
-        .map(|line| {
-            line.parse()
-                .map_err(|_| format!("{}: {line:?} is no peer ID: mend it first", path.display()))
-        })
-        .collect()
-}
-
-/// The revocation lists kept in state folder `dir`, each two lines (the
-/// list, the CA's certificate): all of them, for what they revoke adds
-/// up. One unreadable refuses the start, never taken for none.
-fn kept_revocations(dir: Option<&Path>) -> Result<Vec<String>, String> {
-    let Some(path) = dir.map(|dir| dir.join("revocations")) else {
-        return Ok(Vec::new());
-    };
-    let text =
-        imux_kernel::dirs::read_kept(&path).map_err(|err| format!("{}: {err}", path.display()))?;
-    let lines: Vec<&str> = text
-        .lines()
-        .filter(|line| !line.trim().is_empty())
-        .collect();
-    Ok(lines.chunks(2).map(|pair| pair.join("\n") + "\n").collect())
 }
 
 /// Whether a revocation list taken is kept in the state folder: one
@@ -2506,6 +2935,8 @@ mod tests {
             addrs: Vec::new(),
             rate: crate::config::RATE,
             burst: crate::config::BURST,
+            reads: crate::config::RATE * crate::config::READS,
+            reads_burst: crate::config::BURST * crate::config::READS,
             sessions: None,
             open,
             typing: crate::config::TYPING,
@@ -2514,23 +2945,6 @@ mod tests {
             tags: Vec::new(),
             until: Some(100),
         }
-    }
-
-    #[test]
-    #[expect(clippy::unwrap_used, reason = "tests")]
-    fn the_revoked_record_is_read_strictly_and_written_whole() {
-        let dir = std::env::temp_dir().join(format!("imux-mesh-revoked-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        assert!(load_revoked(Some(&dir)).unwrap().is_empty(), "none yet");
-        let (one, two) = (PeerId::random(), PeerId::random());
-        imux_kernel::dirs::write_whole(&dir.join("revoked"), format!("{one}\n{two}\n").as_bytes())
-            .unwrap();
-        assert_eq!(load_revoked(Some(&dir)).unwrap(), HashSet::from([one, two]));
-        // A line run into the next (an append cut short): refused, never
-        // read as fewer revocations.
-        std::fs::write(dir.join("revoked"), format!("{one}{two}\n")).unwrap();
-        assert!(load_revoked(Some(&dir)).is_err());
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

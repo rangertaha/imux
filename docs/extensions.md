@@ -229,7 +229,8 @@ imux-mesh id          # this machine's peer ID (its key made, mode 0600)
 ```
 
 ```toml
-# ~/.config/imux/mesh.toml: none, and the mesh is off
+# ~/.config/imux/mesh.toml (taken into imux-store's database when it
+# runs; none in either, and the mesh is off)
 listen = ["/ip4/0.0.0.0/udp/4001/quic-v1"]
 
 [peer.laptop]                       # may type here
@@ -245,7 +246,7 @@ open = ["make test", "cargo *"]     # opens panes with these command lines only
 
 [peer.dash]                         # watches only (the default role)
 id = "12D3KooW…"
-rate = 5.0                          # requests a second (default 20)
+reads = 25.0                        # reads a second (default 5 × rate)
 ```
 
 ```toml
@@ -260,7 +261,9 @@ the node that owns the panes: a connection from a peer not in its
 `mesh.toml` is closed before it says anything; each call is made with
 the peer's role (at most the caller's, too), so the session refuses a
 viewer's typing just as it refuses a viewer service's; stale (over 30 s)
-and replayed requests are refused, each peer held to its rate, and no
+and replayed requests are refused, each peer held to its rates (a call
+made as a viewer, which changes nothing, counts among its `reads`; one
+that acts, among its `rate`), and no
 node calls a third for a peer. An operator can be narrowed: `sessions`
 names where it is one (elsewhere it is a viewer); `open` names the
 command lines it may open panes with, word for word (`make test`: that
@@ -269,10 +272,10 @@ program run anything, so it is said; a program by name, not a path),
 with no `cwd`, `env` or other parameter that changes what runs, and then it may type only into the panes it opened and do
 nothing else an operator may. What a peer types is held to `typing`
 bytes a second (default 4096), and the session's bar shows who is
-typing where (`⌨ ci → pane 4`). Every request answered is written to
-`$XDG_STATE_HOME/imux/mesh/audit.log` and published as `mesh.audit`
-(which `imux-store` keeps): who, which method, which pane, how it went,
-never what was typed or read. `mesh.peers` lists this node's ID, where
+typing where (`⌨ ci → pane 4`). Every request answered is published as
+`mesh.audit` (which `imux-store` keeps), and written to
+`$XDG_STATE_HOME/imux/mesh/audit.log` only while no store runs: who,
+which method, which pane, how it went, never what was typed or read. `mesh.peers` lists this node's ID, where
 it listens and its peers.
 
 A pane's streams reach across too, as bytes, on libp2p streams of their
@@ -290,6 +293,10 @@ one's only into its own panes), held to its `typing` rate.
 
 A command runs on another node as ssh runs one: in a pane of its own
 there (you can watch it), its output here, its exit code this one's.
+The node there does it all in one stream, and the command reaches the
+mesh through its session's node (its door, `NAME.mesh` beside the
+session's socket), so many runs at once from one machine are one
+connection to a peer, with no handshake each.
 A fleet node with `mesh = "PEER"` is reached this way, so `imux-dag`
 tasks and agents run on mesh nodes unchanged.
 
@@ -340,7 +347,24 @@ publish = ["message", "revoke"]         # what it may publish here
 imux call mesh.say '{"text":"deploying at 5"}'     # every node's bar shows it
 imux call mesh.publish '{"topic":"build.done","data":{"ok":true}}'
 imux call mesh.revoke '{"peer":"ci","why":"key leaked"}'   # here, and told
-imux call mesh.reload                               # mesh.toml read again
+imux call mesh.reload                               # the configuration read again
+```
+
+While `imux-store` runs, the mesh keeps its records in its database
+rather than in files: its configuration (mesh.toml is taken in the first
+time, when the store has none, and is from then on only the fallback),
+the revocations (joined with any the files hold: never fewer), the audit
+trail, each peer's last state, and where each session's node takes the
+machine's shell commands. Without a store, the files are used as
+before; one that comes up later takes them over. Private keys stay in
+files, or on a YubiKey.
+
+```sh
+imux-mesh config show                               # what the node takes, as TOML
+imux-mesh config import                             # mesh.toml kept in the store again
+imux-mesh peer add laptop --id 12D3KooW… --role operator --addr /ip4/10.0.0.2/udp/4001/quic-v1
+imux-mesh peer rm laptop                            # disconnected at once
+imux call store.mesh.peers                          # each peer as last seen
 ```
 
 For many nodes and people, certificates replace the lists: a fleet CA
@@ -368,7 +392,7 @@ since the CA's signature is what counts; a person revoked takes their
 sessions with them.
 
 A revocation ends the peer's access at once (its connections closed)
-and for good (kept in `$XDG_STATE_HOME/imux/mesh/revoked`), here and on
+and for good (kept in the store, else in `$XDG_STATE_HOME/imux/mesh/revoked`), here and on
 every node that lets the revoker publish `revoke`. Nothing heard runs a
 command by itself: a session reacts to `mesh.event.*` only as its own
 config or extensions say.
@@ -469,6 +493,7 @@ $ imux call store.notes '{"text":"nginx"}'  # notes holding every word
 $ imux call store.chat '{"text":"deploy"}'  # chat messages holding every word
 $ imux call store.metrics '{"since":"6h"}'       # the session's metrics over time
 $ imux call store.query '{"query":"SELECT * FROM dag_task WHERE state = \"failed\""}'
+$ imux call store.mesh.config               # the mesh's configuration (store.mesh.*: the mesh's records)
 ```
 
 The archive, the events and the metrics are each session's: a call

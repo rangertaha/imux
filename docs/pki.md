@@ -157,7 +157,7 @@ development and CI.
    **Built** (renewal is signing again): `imux-mesh ca revoke SERIAL|ID…`
    signs the CA's list again; `mesh.revocations {text}` gives it to a
    node, which takes it when it checks out up to its root and is newer
-   than the one it holds, keeps it (`revocations` in its state folder,
+   than the one it holds, keeps it (in imux-store's database, else `revocations` in its state folder,
    and `[ca] revocations` names one to start with), closes every admitted
    peer whose key or any certificate of whose chain it names (a person
    revoked takes their sessions with them), and gossips it on

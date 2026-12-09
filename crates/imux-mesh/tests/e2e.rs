@@ -298,6 +298,75 @@ fn two_sessions_call_each_other_within_their_roles() {
     let _ = running.wait();
     assert_eq!(code, Some(Some(4)), "run --tty never ended");
 
+    // Every run is a connection of a's key: each closes its own as it
+    // ends, so more runs than b lets a peer hold at once
+    // (imux_mesh::MOST_PER_PEER) still each get one.
+    let run = |n: usize| {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_imux-mesh"));
+        command
+            .args(["run", "b", "--", "echo", &format!("run-{n}")])
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped());
+        a.env(&mut command);
+        command.spawn().unwrap()
+    };
+    let ran = |child: std::process::Child, n: usize| {
+        let out = child.wait_with_output().unwrap();
+        assert!(
+            out.status.success()
+                && String::from_utf8_lossy(&out.stdout).contains(&format!("run-{n}")),
+            "run {n}: {out:?}"
+        );
+    };
+    let most = usize::try_from(imux_mesh::MOST_PER_PEER).unwrap();
+    for n in 0..=most + 1 {
+        ran(run(n), n);
+    }
+    // Runs at once: their streams reach b together, each taken (none
+    // dropped as the one before it waits to be); each one stream, not a
+    // call a step, so pairs back to back stay within b's rate.
+    for pair in 0..3 {
+        let (first, second) = (run(10 + 2 * pair), run(11 + 2 * pair));
+        ran(first, 10 + 2 * pair);
+        ran(second, 11 + 2 * pair);
+    }
+
+    // Those went through a's own node, at its door; named another
+    // configuration (the same file), a run is a node of its own's.
+    let mut command = Command::new(env!("CARGO_BIN_EXE_imux-mesh"));
+    command
+        .arg("--config")
+        .arg(a.dir.join("config/imux/mesh.toml"))
+        .args(["run", "b", "--", "echo", "own-node"]);
+    a.env(&mut command);
+    let own = command.output().unwrap();
+    assert!(
+        own.status.success() && String::from_utf8_lossy(&own.stdout).contains("own-node"),
+        "{own:?}"
+    );
+    assert!(a.dir.join("run/mesha.mesh").exists(), "a's door");
+
+    // A run whose command goes (killed here) has its pane there closed.
+    let count = |answer: &Result<Value, String>| {
+        answer
+            .as_ref()
+            .map_or(0, |panes| panes.as_array().map_or(0, Vec::len))
+    };
+    // The runs before it closed (each pane 200 ms after its exit): b's
+    // own pane alone.
+    let before = 1;
+    let _ = b.until("pane.list", "{}", |panes| count(panes) == before);
+    let mut command = Command::new(env!("CARGO_BIN_EXE_imux-mesh"));
+    command
+        .args(["run", "b", "--", "sleep", "60"])
+        .stdout(std::process::Stdio::null());
+    a.env(&mut command);
+    let mut running = command.spawn().unwrap();
+    let _ = b.until("pane.list", "{}", |panes| count(panes) == before + 1);
+    running.kill().unwrap();
+    let _ = running.wait();
+    let _ = b.until("pane.list", "{}", |panes| count(panes) == before);
+
     // The tree: a feed pane listing the peers, connected or not.
     a.call("command.mesh", "{}").unwrap();
     let tree = a.call("pane.list", "{}").unwrap();

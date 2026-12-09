@@ -65,3 +65,21 @@ which no version of `js-sys` SurrealDB 4 (`imux-store`) accepts; one
 workspace has one lock file, so the pin is relaxed to `0.4.58`. Nothing
 else is changed, and imux builds no wasm target. Drop the patch when a
 libp2p release no longer pins it.
+
+## libp2p-stream 0.5.0-alpha
+
+[libp2p-stream](https://crates.io/crates/libp2p-stream) (MIT), patched in
+the same way, for `imux-mesh`'s pane streams, channels and runs. The one
+change (`libp2p-stream.patch`, marked "imux's patch"): **inbound streams
+wait in a backlog** (`INBOUND_BACKLOG`, 64 a protocol) for the node to
+take them. 0.5.0-alpha handed them over through `mpsc::channel(0)`, one
+slot, and dropped a stream that came while the one before it was not yet
+taken ("Channel is full"), unread: two streams in one poll of the swarm
+(two runs at once from one machine) lost one, which its opener saw as
+"sending stopped by peer". Only a flood past the backlog is dropped now,
+and imux-mesh opens a stream dropped unread again. `tests/lib.rs`'s
+`a_burst_of_streams_waits_to_be_taken` opens 32 at once before any is
+taken (it fails on 0.5.0-alpha); `make test` runs the crate's tests.
+
+To update: copy the new release over `libp2p-stream/`, then apply
+`libp2p-stream.patch`. Drop the patch when a release buffers them.

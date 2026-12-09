@@ -157,7 +157,11 @@ struct Allowed {
     name: String,
     /// None: it may connect, never call.
     role: Option<Role>,
+    /// Its allowance of requests that act.
     bucket: Bucket,
+    /// Its allowance of reads: calls made as a viewer, which change
+    /// nothing.
+    reads: Bucket,
     sessions: Option<Vec<String>>,
     open: Option<Vec<Allowance>>,
     typing: Typing,
@@ -204,6 +208,7 @@ impl Guard {
                         name: name.clone(),
                         role: peer.role,
                         bucket: Bucket::new(peer.rate, peer.burst),
+                        reads: Bucket::new(peer.reads, peer.reads_burst),
                         sessions: peer.sessions.clone(),
                         open: peer.open.as_ref().map(|open| {
                             open.iter()
@@ -233,6 +238,7 @@ impl Guard {
                 allowed.opened = known.opened;
                 // What it spent is kept; its allowance is the new config's.
                 allowed.bucket.spent(&known.bucket);
+                allowed.reads.spent(&known.reads);
                 // The same allowance (its streams hold it), at the new rate.
                 known.typing.retune(&allowed.typing);
                 allowed.typing = known.typing;
@@ -284,15 +290,6 @@ impl Guard {
         if self.seen.contains_key(&key) {
             return Err("replayed: this request was seen before".to_owned());
         }
-        if !allowed.bucket.take(now_ms) {
-            return Err("rate limited: too many requests".to_owned());
-        }
-        self.seen.insert(key, request.at_ms);
-        if now_ms.saturating_sub(self.pruned_ms) >= 1000 {
-            // Older than this is refused as stale anyway.
-            self.seen.retain(|_, at| fresh(*at, now_ms).is_ok());
-            self.pruned_ms = now_ms;
-        }
         let method = request.method.as_str();
         if role >= Role::Operator
             && allowed
@@ -301,6 +298,23 @@ impl Guard {
                 .is_some_and(|sessions| !sessions.contains(&self.session))
         {
             role = Role::Viewer;
+        }
+        // A call made as a viewer changes nothing (the session refuses
+        // a viewer anything else): it is a read, from an allowance of its
+        // own, so a peer's looks never use up what it acts with.
+        let (bucket, what) = if role == Role::Viewer {
+            (&mut allowed.reads, "reads")
+        } else {
+            (&mut allowed.bucket, "requests")
+        };
+        if !bucket.take(now_ms) {
+            return Err(format!("rate limited: too many {what}"));
+        }
+        self.seen.insert(key, request.at_ms);
+        if now_ms.saturating_sub(self.pruned_ms) >= 1000 {
+            // Older than this is refused as stale anyway.
+            self.seen.retain(|_, at| fresh(*at, now_ms).is_ok());
+            self.pruned_ms = now_ms;
         }
         if role >= Role::Operator
             && let Some(open) = &allowed.open
@@ -614,15 +628,54 @@ mod tests {
     #[test]
     fn a_flood_is_cut_to_the_peers_rate() {
         let (mut guard, viewer, operator) = guard();
-        let let_through = (0..20u8)
+        // A viewer's calls are reads: five times its rate and burst.
+        let let_through = (0..40u8)
             .filter(|&n| check(&mut guard, &viewer, &request(n, NOW), NOW).is_ok())
             .count();
-        assert_eq!(let_through, 3, "its burst");
-        // Half a second later, one more (two a second).
-        assert!(check(&mut guard, &viewer, &request(100, NOW + 500), NOW + 500).is_ok());
-        assert!(check(&mut guard, &viewer, &request(101, NOW + 500), NOW + 500).is_err());
+        assert_eq!(let_through, 15, "its burst of reads");
+        // A fifth of a second later, two more (ten a second).
+        assert!(check(&mut guard, &viewer, &request(100, NOW + 200), NOW + 200).is_ok());
+        assert!(check(&mut guard, &viewer, &request(101, NOW + 200), NOW + 200).is_ok());
+        assert!(
+            check(&mut guard, &viewer, &request(102, NOW + 200), NOW + 200)
+                .unwrap_err()
+                .contains("too many reads")
+        );
         // Another peer is not slowed by it.
         assert!(check(&mut guard, &operator, &request(1, NOW), NOW).is_ok());
+    }
+
+    #[test]
+    fn reads_and_acts_have_allowances_of_their_own() {
+        let operator = Keypair::generate_ed25519().public().to_peer_id();
+        let config = Config::parse(&format!(
+            "[peer.ci]\nid = \"{operator}\"\nrole = \"operator\"\nrate = 1.0\nburst = 2.0\nreads = 1.0\nreads_burst = 3.0\n"
+        ))
+        .unwrap();
+        let mut guard = Guard::new(&config, "main");
+        let as_viewer = |n: u8| Request {
+            role: "viewer".into(),
+            ..request(n, NOW)
+        };
+        // Its acts spent: it can still look, as a viewer.
+        assert!(check(&mut guard, &operator, &request(1, NOW), NOW).is_ok());
+        assert!(check(&mut guard, &operator, &request(2, NOW), NOW).is_ok());
+        assert!(
+            check(&mut guard, &operator, &request(3, NOW), NOW)
+                .unwrap_err()
+                .contains("too many requests")
+        );
+        for n in 10..13 {
+            assert_eq!(
+                check(&mut guard, &operator, &as_viewer(n), NOW)
+                    .unwrap()
+                    .role,
+                Role::Viewer
+            );
+        }
+        // Its reads spent: its acts' allowance is its own.
+        assert!(check(&mut guard, &operator, &as_viewer(13), NOW).is_err());
+        assert!(check(&mut guard, &operator, &request(4, NOW + 1000), NOW + 1000).is_ok());
     }
 
     fn call(method: &str, n: u8) -> Request {
@@ -823,32 +876,32 @@ mod tests {
     #[test]
     fn a_reload_keeps_what_was_spent_and_takes_the_new_allowance() {
         let (mut guard, viewer, _) = guard();
-        // Its burst of 3 spent.
-        for n in 0..3 {
+        // Its burst of 15 reads (a viewer's calls) spent.
+        for n in 0..15 {
             check(&mut guard, &viewer, &request(n, NOW), NOW).unwrap();
         }
-        assert!(check(&mut guard, &viewer, &request(3, NOW), NOW).is_err());
+        assert!(check(&mut guard, &viewer, &request(15, NOW), NOW).is_err());
         // A reload does not refill it...
         let config = Config::parse(&format!(
-            "[peer.dash]\nid = \"{viewer}\"\nrate = 100.0\nburst = 50.0\n"
+            "[peer.dash]\nid = \"{viewer}\"\nreads = 100.0\nreads_burst = 50.0\n"
         ))
         .unwrap();
         guard.reload(&config);
-        assert!(check(&mut guard, &viewer, &request(4, NOW), NOW).is_err());
+        assert!(check(&mut guard, &viewer, &request(16, NOW), NOW).is_err());
         // ...but it refills at the new rate (100 a second: 10 in 100 ms).
         let later = NOW + 100;
-        let through = (10..40u8)
+        let through = (20..50u8)
             .filter(|&n| check(&mut guard, &viewer, &request(n, later), later).is_ok())
             .count();
         assert_eq!(through, 10);
         // A lower burst holds what was saved to it at once.
         let config = Config::parse(&format!(
-            "[peer.dash]\nid = \"{viewer}\"\nrate = 1.0\nburst = 1.0\n"
+            "[peer.dash]\nid = \"{viewer}\"\nreads = 1.0\nreads_burst = 1.0\n"
         ))
         .unwrap();
         let much_later = NOW + 60_000;
         guard.reload(&config);
-        let through = (50..60u8)
+        let through = (60..70u8)
             .filter(|&n| check(&mut guard, &viewer, &request(n, much_later), much_later).is_ok())
             .count();
         assert_eq!(through, 1);

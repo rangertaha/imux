@@ -27,7 +27,7 @@ async fn node(config: &str, key: Keypair, session: &'static str) -> Started {
     let here = Here {
         session: session.into(),
         imux: None,
-        state: None,
+        trust: imux_mesh::trust::Trust::default(),
     };
     Node::start(
         Config::parse(config).unwrap(),

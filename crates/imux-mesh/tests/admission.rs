@@ -100,11 +100,11 @@ type Heard = Arc<Mutex<Vec<Value>>>;
 /// A node of `config`, its session answering with the caller's role and
 /// refusing pane.open below operator.
 async fn node(config: &str, key: Keypair) -> (Started, Heard) {
-    node_in(config, key, None).await
+    node_in(config, key).await
 }
 
-/// A node of `config` keeping its state in `state`.
-async fn node_in(config: &str, key: Keypair, state: Option<PathBuf>) -> (Started, Heard) {
+/// A node of `config`: what it tells to keep heard too (`{"trust"}`).
+async fn node_in(config: &str, key: Keypair) -> (Started, Heard) {
     let (local, mut asked) = mpsc::channel(256);
     let heard: Heard = Arc::default();
     let kept = Arc::clone(&heard);
@@ -124,6 +124,10 @@ async fn node_in(config: &str, key: Keypair, state: Option<PathBuf>) -> (Started
                     });
                 }
                 Local::Audited(entry) => kept.lock().unwrap().push(entry),
+                Local::Trust(trust) => kept
+                    .lock()
+                    .unwrap()
+                    .push(json!({ "trust": trust.to_value() })),
                 _ => {}
             }
         }
@@ -131,7 +135,7 @@ async fn node_in(config: &str, key: Keypair, state: Option<PathBuf>) -> (Started
     let here = Here {
         session: "main".into(),
         imux: None,
-        state,
+        trust: imux_mesh::trust::Trust::default(),
     };
     let started = Node::start(
         Config::parse(config).unwrap(),
@@ -172,7 +176,6 @@ async fn certificates_admit_their_peers_and_nothing_else() {
             fleet.section(Some(&home_chain), &["web"])
         ),
         home_key,
-        Some(fleet.dir.join("home-state")),
     )
     .await;
     // A caller lists home (to reach it) and presents `chain`.
@@ -306,7 +309,16 @@ async fn certificates_admit_their_peers_and_nothing_else() {
         "operator"
     );
     // Kept; an older list is not taken; a forged one is refused.
-    assert!(fleet.dir.join("home-state/revocations").exists());
+    assert!(
+        heard
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|told| told["trust"]["revocations"]
+                .as_array()
+                .is_some_and(|kept| kept.len() == 1)),
+        "the list told to keep"
+    );
     assert_eq!(
         revoke(list(now() - 100, Vec::new())).await.unwrap()["taken"],
         false

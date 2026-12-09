@@ -168,7 +168,9 @@ mdns = false
 id = "12D3KooWLaptop…"
 role = "operator"
 addr = ["/ip4/10.0.0.2/udp/4001/quic-v1"]   # where to call it (step 1: static)
-rate = 20.0                                  # its requests a second; burst = 40
+rate = 20.0                                  # its requests that act, a second; burst = 40
+# reads = 100.0                              # its calls as a viewer, a second: 5 × rate,
+#                                            # reads_burst 5 × burst, unless said
 
 [peer.ci]
 id = "12D3KooWCi…"
@@ -201,7 +203,13 @@ them unchanged. The reserved `fleet.*` namespace stays the fleet's.
    Tested with a hostile peer: not allowed, a viewer typing, replayed and
    stale requests, a flood. **Built**: with per-peer rate limits from
    step 2 (the flood test needs them), and roles honoured as configured
-   (an operator peer may type; narrowing it is step 2). Requests travel
+   (an operator peer may type; narrowing it is step 2). A peer has two
+   allowances: a call made as a viewer (a viewer's every call, and an
+   operator's looks: imux's own `pane.streams`, the tree's `pane.list`,
+   an `output` or `events` stream) changes nothing, so it counts among
+   its `reads` (5 × `rate` and `burst` unless said); one that acts
+   (typing, opening, closing) among its `rate`, so looking never spends
+   what a peer acts with. Requests travel
    as Protobuf (`wire.rs`), framed by length, at most 1 MiB (answers
    32 MiB).
 2. Operator methods, narrowing (`sessions`, `open`), rate limits; pane
@@ -217,9 +225,18 @@ them unchanged. The reserved `fleet.*` namespace stays the fleet's.
    (`/imux/mesh/stream/0`, the older one shared by all, still taken): a header (a request, checked by the
    guard as reading the pane, or as typing into it for `input`), then
    bytes as they are, piped to the pane's own stream on the node that
-   owns it; `input` is held to the peer's typing rate. The command is a
-   node of its own for the while, with the machine's key, listening on
-   nothing.
+   owns it; `input` is held to the peer's typing rate. The command
+   (`stream`, `run`, `channel`) reaches the mesh through its session's
+   node, at its door: a socket beside the session's (`NAME.mesh`, in the
+   sockets' folder only its owner can open), where the node does what it
+   is asked (a call, a stream opened) over the connections it holds and
+   joins the stream's bytes to the command's. So a command makes no
+   handshake of its own, and a peer sees one connection from a machine
+   however many commands run there. The session the command runs in is
+   used, or the one `-t` names, else any of the machine's; only when no
+   session's node of the machine's key answers (or `--key` or `--config`
+   names another) is the command a node of its own for the while,
+   listening on nothing, which closes its connections as it ends.
 3. Kademlia, bootstrap, relays and DCUtR; then mDNS; pnet. **Built**:
    a private Kademlia (`/imux/mesh/kad/1.0.0`, addresses learnt by
    identify) finds a peer named by ID alone through the `bootstrap`
@@ -238,19 +255,46 @@ them unchanged. The reserved `fleet.*` namespace stays the fleet's.
    peer that sent it, and audited. Taken events are published in the
    session as `mesh.event.TOPIC` with who sent them; `message` shows in
    the bar (`mesh.say`). `share` sends a session's events out.
-   `mesh.revoke` revokes a peer here (closed at once, kept in `revoked`
-   across restarts, over whatever mesh.toml says) and gossips `revoke`,
+   `mesh.revoke` revokes a peer here (closed at once, kept across
+   restarts, in imux-store's database or else the state folder's
+   `revoked`, over whatever the configuration says) and gossips `revoke`,
    which every node that lets the revoker publish it applies too.
-   `mesh.reload` takes mesh.toml again: peers gone are disconnected (T5).
+   `mesh.reload` takes the configuration again: peers gone are
+   disconnected (T5).
 5. A tree view of hundreds of nodes; the fleet's `mesh = "PEER"` nodes.
    **Built**: `:mesh` draws the peers as a tree in a feed pane, grouped by
    their first tag, a node's panes asked of it only when it is opened,
    a pane opened watched here (`imux-mesh stream`). And a node with `mesh = "PEER"` is reached by
-   `imux-mesh run PEER -- CMD`, which opens a gated, held pane there,
-   reads its `output` and `events`, opens its `gate` (a stream an
-   operator writes, as typing), prints the output, closes the pane at
-   its `exit` and exits with its code (`--tty`: stdin to `input`, the
-   terminal raw).
+   `imux-mesh run PEER -- CMD`: one stream, `/imux/mesh/run/1`, its
+   header the command (`{"command", "cwd"?, "size"?, "tty"?}`), checked
+   by the guard as the `pane.open` it makes. The node there does every
+   step with its own session: opens a gated, held pane, reads its
+   `output` and `events`, opens its `gate` once both are read, and sends
+   back frames (a tag byte, a length, the bytes) of its output and at
+   last its exit code; the command prints the output and exits with the
+   code (`--tty`: stdin sent as frames typed into the pane, at the
+   peer's typing rate, the terminal raw). The pane is closed at its exit,
+   or at once when the command goes. A node too old to take the
+   protocol is run a step at a time, as before: `pane.open`, `output`
+   and `events` streams, `pane.streams` until both are read, `gate`.
+
+## Where its records are kept
+
+While `imux-store` runs, in its database (`store.mesh.*`): the
+configuration (`mesh_config`: mesh.toml's own fields as JSON, taken from
+the file the first time the store has none, then changed with
+`imux-mesh peer add|rm`, `imux-mesh config import` or `mesh.configure`,
+each checked as the file is and taken at once); the revocations
+(`mesh_trust`: the peers revoked here and the CA's lists taken, only
+ever added to, joined with what the files hold); the audit trail (the
+`mesh.audit` events); each peer's last state (`mesh_peer`: connected,
+where, admitted until when); and each session's door (`mesh_door`,
+which shell commands try first, a path outside the sockets' folder
+never taken). Reading what grants access needs an operator, changing it
+an admin. Without a store, mesh.toml, the state folder's `revoked` and
+`revocations`, `audit.log` and the sockets' folder are used as before;
+a store that comes up later (`store.ready`) takes them over, and one
+that stops answering hands them back. Keys are never kept there.
 
 ## Channels
 

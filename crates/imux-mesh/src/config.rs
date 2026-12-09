@@ -8,12 +8,16 @@ use imux_kernel::Role;
 use libp2p::identity::Keypair;
 use libp2p::pnet::PreSharedKey;
 use libp2p::{Multiaddr, PeerId};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 /// A peer's requests a second, at most, by default.
 pub const RATE: f64 = 20.0;
 /// How many requests a peer may send at once, by default.
 pub const BURST: f64 = 40.0;
+/// A peer's reads (calls made as a viewer, which change nothing) against
+/// its other requests, by default: five times as many a second, and at
+/// once.
+pub const READS: f64 = 5.0;
 /// The bytes a second a peer may type, by default (a burst is sixteen
 /// seconds' worth).
 pub const TYPING: f64 = 4096.0;
@@ -65,17 +69,19 @@ pub struct Ca {
     pub revocations: Option<String>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct CaFile {
     root: String,
     #[serde(default = "viewer")]
     most: String,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     tags: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     chain: Option<String>,
     #[serde(default = "ten")]
     wait: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
     revocations: Option<String>,
 }
 
@@ -136,6 +142,12 @@ pub struct Peer {
     pub rate: f64,
     /// How many it may send at once.
     pub burst: f64,
+    /// Its reads a second, at most: calls made as a viewer (its every
+    /// call, for a viewer), which change nothing, counted apart from the
+    /// requests that act.
+    pub reads: f64,
+    /// How many reads it may send at once.
+    pub reads_burst: f64,
     /// The sessions it is an operator in (elsewhere a viewer): all, when
     /// none are named.
     pub sessions: Option<Vec<String>>,
@@ -171,35 +183,47 @@ impl Peer {
             && self.channels == other.channels
             && self.rate.to_bits() == other.rate.to_bits()
             && self.burst.to_bits() == other.burst.to_bits()
+            && self.reads.to_bits() == other.reads.to_bits()
+            && self.reads_burst.to_bits() == other.reads_burst.to_bits()
             && self.typing.to_bits() == other.typing.to_bits()
     }
 }
 
-/// `mesh.toml` as written.
-#[derive(Debug, Deserialize)]
+/// `mesh.toml` as written; the store keeps the same, as JSON.
+#[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct File {
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     listen: Vec<String>,
-    #[serde(default)]
-    peer: BTreeMap<String, PeerFile>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     bootstrap: Vec<String>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     relays: Vec<String>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "is_false")]
     relay: bool,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "is_false")]
     mdns: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pnet: Option<String>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     subscribe: Vec<String>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     share: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     ca: Option<CaFile>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    peer: BTreeMap<String, PeerFile>,
 }
 
-#[derive(Debug, Deserialize)]
+#[expect(
+    clippy::trivially_copy_pass_by_ref,
+    reason = "serde's skip_serializing_if"
+)]
+const fn is_false(value: &bool) -> bool {
+    !*value
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct PeerFile {
     id: String,
@@ -207,19 +231,87 @@ struct PeerFile {
     /// the services the owner starts); `none` for no calls at all.
     #[serde(default = "viewer")]
     role: String,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     addr: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     rate: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     burst: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    reads: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    reads_burst: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     sessions: Option<Vec<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     open: Option<Vec<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     typing: Option<f64>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     publish: Vec<String>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     channels: Vec<String>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     tags: Vec<String>,
+}
+
+impl PeerFile {
+    /// Peer `name` as written, checked: its ID, addresses, role, rates,
+    /// programs and topics well formed.
+    fn checked(name: &str, peer: Self) -> Result<Peer, String> {
+        let id: PeerId = peer
+            .id
+            .parse()
+            .map_err(|err| format!("peer.{name}: id {:?}: {err}", peer.id))?;
+        let addrs = peer
+            .addr
+            .iter()
+            .map(|addr| {
+                addr.parse()
+                    .map_err(|err| format!("peer.{name}: addr {addr:?}: {err}"))
+            })
+            .collect::<Result<_, String>>()?;
+        let role = match peer.role.as_str() {
+            "none" => None,
+            role => Some(
+                role.parse::<Role>()
+                    .map_err(|err| format!("peer.{name}: {err}"))?,
+            ),
+        };
+        let (rate, burst) = (peer.rate.unwrap_or(RATE), peer.burst.unwrap_or(BURST));
+        let reads = peer.reads.unwrap_or(rate * READS);
+        let reads_burst = peer.reads_burst.unwrap_or(burst * READS);
+        let typing = peer.typing.unwrap_or(TYPING);
+        if !(rate > 0.0 && reads > 0.0 && burst >= 1.0 && reads_burst >= 1.0 && typing > 0.0) {
+            return Err(format!(
+                "peer.{name}: rate, reads and typing must be above 0, bursts at least 1"
+            ));
+        }
+        for line in peer.open.iter().flatten() {
+            crate::guard::Allowance::parse(line).map_err(|e| format!("peer.{name}: open: {e}"))?;
+        }
+        peer.channels
+            .iter()
+            .chain(&peer.publish)
+            .try_for_each(|topic| imux_kernel::pattern_allowed(topic))
+            .map_err(|why| format!("peer.{name}: {why}"))?;
+        Ok(Peer {
+            id,
+            role,
+            addrs,
+            rate,
+            burst,
+            reads,
+            reads_burst,
+            sessions: peer.sessions,
+            open: peer.open,
+            typing,
+            publish: peer.publish,
+            channels: peer.channels,
+            tags: peer.tags,
+            until: None,
+        })
+    }
 }
 
 fn viewer() -> String {
@@ -315,6 +407,32 @@ impl Config {
     /// well formed, no peer named twice.
     pub fn parse(text: &str) -> Result<Self, String> {
         let file: File = toml::from_str(text).map_err(|err| err.to_string())?;
+        Self::checked(file)
+    }
+
+    /// The configuration the store keeps (mesh.toml's own fields, as
+    /// JSON), checked as [`Config::parse`] checks a file.
+    pub fn from_value(value: &serde_json::Value) -> Result<Self, String> {
+        let file: File = serde_json::from_value(value.clone()).map_err(|err| err.to_string())?;
+        Self::checked(file)
+    }
+
+    /// mesh.toml's text as the store keeps it, as JSON: checked first,
+    /// so nothing the mesh would refuse is kept.
+    pub fn value_of(text: &str) -> Result<serde_json::Value, String> {
+        let file: File = toml::from_str(text).map_err(|err| err.to_string())?;
+        let value = serde_json::to_value(&file).map_err(|err| err.to_string())?;
+        Self::checked(file)?;
+        Ok(value)
+    }
+
+    /// What the store keeps, as mesh.toml's text.
+    pub fn toml_of(value: &serde_json::Value) -> Result<String, String> {
+        let file: File = serde_json::from_value(value.clone()).map_err(|err| err.to_string())?;
+        toml::to_string_pretty(&file).map_err(|err| err.to_string())
+    }
+
+    fn checked(file: File) -> Result<Self, String> {
         let listen = file
             .listen
             .iter()
@@ -325,61 +443,14 @@ impl Config {
             .collect::<Result<Vec<Multiaddr>, String>>()?;
         let mut peers = BTreeMap::new();
         for (name, peer) in file.peer {
-            let id: PeerId = peer
-                .id
-                .parse()
-                .map_err(|err| format!("peer.{name}: id {:?}: {err}", peer.id))?;
-            if let Some((other, _)) = peers.iter().find(|(_, known): &(_, &Peer)| known.id == id) {
+            let peer = PeerFile::checked(&name, peer)?;
+            if let Some((other, _)) = peers
+                .iter()
+                .find(|(_, known): &(_, &Peer)| known.id == peer.id)
+            {
                 return Err(format!("peer.{name}: the same id as peer.{other}"));
             }
-            let addrs = peer
-                .addr
-                .iter()
-                .map(|addr| {
-                    addr.parse()
-                        .map_err(|err| format!("peer.{name}: addr {addr:?}: {err}"))
-                })
-                .collect::<Result<_, String>>()?;
-            let role = match peer.role.as_str() {
-                "none" => None,
-                role => Some(
-                    role.parse::<Role>()
-                        .map_err(|err| format!("peer.{name}: {err}"))?,
-                ),
-            };
-            let (rate, burst) = (peer.rate.unwrap_or(RATE), peer.burst.unwrap_or(BURST));
-            let typing = peer.typing.unwrap_or(TYPING);
-            if !(rate > 0.0 && burst >= 1.0 && typing > 0.0) {
-                return Err(format!(
-                    "peer.{name}: rate and typing must be above 0, burst at least 1"
-                ));
-            }
-            for line in peer.open.iter().flatten() {
-                crate::guard::Allowance::parse(line)
-                    .map_err(|e| format!("peer.{name}: open: {e}"))?;
-            }
-            peer.channels
-                .iter()
-                .chain(&peer.publish)
-                .try_for_each(|topic| imux_kernel::pattern_allowed(topic))
-                .map_err(|why| format!("peer.{name}: {why}"))?;
-            peers.insert(
-                name,
-                Peer {
-                    id,
-                    role,
-                    addrs,
-                    rate,
-                    burst,
-                    sessions: peer.sessions,
-                    open: peer.open,
-                    typing,
-                    publish: peer.publish,
-                    channels: peer.channels,
-                    tags: peer.tags,
-                    until: None,
-                },
-            );
+            peers.insert(name, peer);
         }
         let pnet = file
             .pnet
@@ -536,6 +607,8 @@ mod tests {
             (name, peer.role, peer.rate, peer.burst),
             ("laptop", Some(Role::Operator), 5.0, BURST)
         );
+        // Its reads five times its rate and burst, unless said.
+        assert_eq!((peer.reads, peer.reads_burst), (25.0, BURST * READS));
         assert_eq!(config.peer(&one.to_string()).unwrap().0, "laptop");
         assert_eq!(config.name_of(&one), Some("laptop"));
 
@@ -553,6 +626,7 @@ mod tests {
             format!("[peer.x]\nid = \"{one}\"\nrole = \"root\"\n"),
             format!("[peer.x]\nid = \"{one}\"\n[peer.y]\nid = \"{one}\"\n"),
             format!("[peer.x]\nid = \"{one}\"\nrate = 0.0\n"),
+            format!("[peer.x]\nid = \"{one}\"\nreads_burst = 0.5\n"),
             format!("[peer.x]\nid = \"{one}\"\nsudo = true\n"),
             "listen = [\"0.0.0.0:4001\"]\n".to_owned(),
             "bootstrap = [\"/ip4/10.0.0.1/udp/4001/quic-v1\"]\n".to_owned(),

@@ -18,7 +18,7 @@ use tokio::sync::{mpsc, oneshot};
 type Heard = Arc<Mutex<Vec<(String, Value)>>>;
 
 /// A node of `config`; what its session hears (events, audit entries).
-async fn node(config: &str, key: Keypair, state: Option<std::path::PathBuf>) -> (Started, Heard) {
+async fn node(config: &str, key: Keypair) -> (Started, Heard) {
     let (local, mut asked) = mpsc::channel(256);
     let heard: Heard = Arc::default();
     let kept = Arc::clone(&heard);
@@ -30,14 +30,18 @@ async fn node(config: &str, key: Keypair, state: Option<std::path::PathBuf>) -> 
                 }
                 Local::Event { topic, data } => kept.lock().unwrap().push((topic, data)),
                 Local::Audited(entry) => kept.lock().unwrap().push(("audit".into(), entry)),
-                Local::Typed { .. } => {}
+                Local::Trust(trust) => kept
+                    .lock()
+                    .unwrap()
+                    .push(("trust".into(), trust.to_value())),
+                Local::Typed { .. } | Local::Peer(_) => {}
             }
         }
     });
     let here = Here {
         session: "main".into(),
         imux: None,
-        state,
+        trust: imux_mesh::trust::Trust::default(),
     };
     let started = Node::start(
         Config::parse(config).unwrap(),
@@ -105,8 +109,6 @@ async fn events_are_taken_from_those_allowed_and_revocations_hold() {
         b_key.public().to_peer_id(),
         c_key.public().to_peer_id(),
     );
-    let state = std::env::temp_dir().join(format!("imux-mesh-events-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&state);
     let (b_node, b_heard) = node(
         &format!(
             "listen = [\"/ip4/127.0.0.1/udp/0/quic-v1\"]\nsubscribe = [\"message\"]\n\
@@ -114,15 +116,14 @@ async fn events_are_taken_from_those_allowed_and_revocations_hold() {
              [peer.c]\nid = \"{c}\"\n"
         ),
         b_key,
-        Some(state.clone()),
     )
     .await;
     let to_b = format!(
         "[peer.b]\nid = \"{b}\"\naddr = [\"{}\"]\n",
         b_node.listening[0]
     );
-    let (a_node, _) = node(&to_b, a_key, None).await;
-    let (c_node, _) = node(&to_b, c_key, None).await;
+    let (a_node, _) = node(&to_b, a_key).await;
+    let (c_node, _) = node(&to_b, c_key).await;
     call(&a_node).await.unwrap();
     call(&c_node).await.unwrap();
 
@@ -171,9 +172,11 @@ async fn events_are_taken_from_those_allowed_and_revocations_hold() {
     })
     .await;
     assert!(call(&c_node).await.is_err(), "c still reaches b");
-    let kept = std::fs::read_to_string(state.join("revoked")).unwrap();
-    assert!(kept.contains(&c.to_string()));
+    // Told to keep (the store, else the state folder).
+    until(&b_heard, |(topic, trust)| {
+        topic == "trust" && trust["revoked"] == json!([c.to_string()])
+    })
+    .await;
     // a is untouched.
     call(&a_node).await.unwrap();
-    let _ = std::fs::remove_dir_all(&state);
 }

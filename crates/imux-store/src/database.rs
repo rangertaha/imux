@@ -365,8 +365,8 @@ impl Database {
              DEFINE TABLE IF NOT EXISTS perf_node SCHEMALESS;
              DEFINE TABLE IF NOT EXISTS perf_calls TYPE RELATION FROM perf_node TO perf_node;",
             Value::Null,
-        )
-        .map(drop)
+        )?;
+        self.query(crate::mesh::TABLES, Value::Null).map(drop)
     }
 
     /// The last archive row's place, if any (rows from before places,

@@ -13,7 +13,10 @@
 //!   and agent's pane, and any pane asked for (`store.watch`), within a
 //!   size cap, the oldest dropped first.
 //!
-//! Methods: `store.search`, `store.typed`, `store.notes`, `store.chat`,
+//! * **the mesh's records**: its configuration, revocations, peers'
+//!   state and doors (`mesh.rs`), the mesh's files only a fallback.
+//!
+//! Methods: `store.mesh.*` (`mesh.rs`), `store.search`, `store.typed`, `store.notes`, `store.chat`,
 //! `store.events`, `store.runs`, `store.run`, `store.watch`,
 //! `store.metrics`, `store.query` (SurrealQL, for an admin), `command.output`
 //! (`:output TEXT`); `perf.graph`, `perf.hot` and `perf.compare`.
@@ -23,6 +26,7 @@
 )]
 
 mod database;
+mod mesh;
 mod pane;
 mod perf;
 
@@ -43,7 +47,8 @@ use pane::{CHUNK, Flush, Pane, pieces};
 /// memory whole (an archive row up to 8 KiB).
 const MOST_ROWS: usize = 1000;
 
-const TOPICS: [&str; 18] = [
+const TOPICS: [&str; 19] = [
+    mesh::PEER_TOPIC,
     "perf.spans",
     "chat.say",
     "note.saved",
@@ -339,6 +344,11 @@ impl Store {
             }
             return;
         }
+        if topic == mesh::PEER_TOPIC {
+            // A node's peers' state, its last word kept: not an event.
+            mesh::keep_peer(&self.db, &self.session.name, data);
+            return;
+        }
         if topic == "metrics.sample" {
             // A series of its own, kept for a while: not an event.
             // Said with its session, as every row a session's is.
@@ -600,6 +610,9 @@ impl Store {
         if let Some(answer) = perf::Perf::call(&self.db, method, params, limit) {
             return answer;
         }
+        if let Some(answer) = mesh::call(&self.db, &self.session.name, method, params) {
+            return answer;
+        }
         // The archive, the events and the metrics are a session's: this
         // one's unless a call names another (a pane's number is its own).
         let session = given(params, "session")?.unwrap_or_else(|| self.session.name.clone());
@@ -723,21 +736,28 @@ impl Store {
             "perf.compare",
         ];
         // Searching a viewer may; watching a pane needs an operator, a
-        // query of its own an admin.
+        // query of its own an admin; the mesh's records as mesh.rs says.
+        let roles = methods
+            .iter()
+            .map(|&method| {
+                let role = match method {
+                    "store.watch" => Role::Operator,
+                    "store.query" => Role::Admin,
+                    _ => Role::Viewer,
+                };
+                (method, role)
+            })
+            .chain(mesh::METHODS);
+        let roles: std::collections::BTreeMap<String, Role> = roles
+            .map(|(method, role)| (method.to_owned(), role))
+            .collect();
         self.session.send(&ToKernel::Provide {
-            methods: methods.iter().map(|&method| method.to_owned()).collect(),
-            roles: methods
-                .iter()
-                .map(|&method| {
-                    let role = match method {
-                        "store.watch" => Role::Operator,
-                        "store.query" => Role::Admin,
-                        _ => Role::Viewer,
-                    };
-                    (method.to_owned(), role)
-                })
-                .collect(),
+            methods: roles.keys().cloned().collect(),
+            roles,
         })?;
+        // Told, so what keeps records in files while no store runs (the
+        // mesh) moves them here.
+        self.session.publish("store.ready", json!({}))?;
         self.session.call(
             "command.register",
             json!({ "name": "output", "help": "searches the archive of panes' output: output TEXT" }),

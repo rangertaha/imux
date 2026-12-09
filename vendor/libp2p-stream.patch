@@ -1,0 +1,98 @@
+diff -ru -x target -x Cargo.lock a/src/lib.rs b/src/lib.rs
+--- a/src/lib.rs	2026-12-09 16:38:15.840479045 -0500
++++ b/src/lib.rs	2026-12-09 16:38:15.843901526 -0500
+@@ -8,3 +8,5 @@
+ 
+ pub use behaviour::{AlreadyRegistered, Behaviour};
+ pub use control::{Control, IncomingStreams, OpenStreamError};
++// imux's patch: the backlog of inbound streams, named.
++pub use shared::INBOUND_BACKLOG;
+diff -ru -x target -x Cargo.lock a/src/shared.rs b/src/shared.rs
+--- a/src/shared.rs	2026-12-09 16:38:15.840523104 -0500
++++ b/src/shared.rs	2026-12-09 16:38:15.843951406 -0500
+@@ -11,6 +11,10 @@
+ 
+ use crate::{AlreadyRegistered, IncomingStreams, handler::NewStream};
+ 
++/// imux's patch: the inbound streams of one protocol that wait to be
++/// taken before more are dropped.
++pub const INBOUND_BACKLOG: usize = 64;
++
+ pub(crate) struct Shared {
+     /// Tracks the supported inbound protocols created via
+     /// [`Control::accept`](crate::Control::accept).
+@@ -60,7 +64,12 @@
+             return Err(AlreadyRegistered);
+         }
+ 
+-        let (sender, receiver) = mpsc::channel(0);
++        // imux's patch: a backlog, not a slot. With `channel(0)` a stream
++        // that came while the one before it was not yet taken was dropped
++        // ("Channel is full"), unread: two peers' streams in one poll of
++        // the swarm were enough. Dropped now only past INBOUND_BACKLOG
++        // waiting, which is a flood.
++        let (sender, receiver) = mpsc::channel(INBOUND_BACKLOG);
+         self.supported_inbound_protocols
+             .insert(protocol.clone(), sender);
+ 
+diff -ru -x target -x Cargo.lock a/tests/lib.rs b/tests/lib.rs
+--- a/tests/lib.rs	2026-12-09 16:38:15.840611026 -0500
++++ b/tests/lib.rs	2026-12-09 16:38:15.844063194 -0500
+@@ -78,3 +78,57 @@
+     assert_eq!(e.kind(), io::ErrorKind::NotConnected);
+     assert_eq!("Dial error: no addresses for peer.", e.to_string());
+ }
++
++// imux's patch: streams that come faster than they are taken wait, up to
++// INBOUND_BACKLOG, rather than all but one being dropped.
++#[tokio::test]
++async fn a_burst_of_streams_waits_to_be_taken() {
++    let mut swarm1 = Swarm::new_ephemeral_tokio(|_| stream::Behaviour::new());
++    let mut swarm2 = Swarm::new_ephemeral_tokio(|_| stream::Behaviour::new());
++
++    let control = swarm1.behaviour().new_control();
++    let mut incoming = swarm2.behaviour().new_control().accept(PROTOCOL).unwrap();
++
++    swarm2.listen().with_memory_addr_external().await;
++    swarm1.connect(&mut swarm2).await;
++
++    let swarm2_peer_id = *swarm2.local_peer_id();
++    tokio::spawn(swarm1.loop_on_next());
++    tokio::spawn(swarm2.loop_on_next());
++
++    // Opened at once, none taken yet: each writes a byte and waits for
++    // its answer.
++    let burst = 32;
++    let opened: Vec<_> = (0..burst)
++        .map(|n| {
++            let mut control = control.clone();
++            tokio::spawn(async move {
++                let mut stream = control
++                    .open_stream(swarm2_peer_id, PROTOCOL)
++                    .await
++                    .map_err(|err| io::Error::other(err.to_string()))?;
++                stream.write_all(&[n]).await?;
++                let mut answer = [0u8; 1];
++                stream.read_exact(&mut answer).await?;
++                assert_eq!(answer, [n]);
++                Ok::<_, io::Error>(())
++            })
++        })
++        .collect();
++    tokio::time::sleep(std::time::Duration::from_millis(500)).await;
++
++    // Then all are taken, and each answered.
++    tokio::spawn(async move {
++        while let Some((_, mut stream)) = incoming.next().await {
++            tokio::spawn(async move {
++                let mut said = [0u8; 1];
++                stream.read_exact(&mut said).await.unwrap();
++                stream.write_all(&said).await.unwrap();
++                stream.close().await.unwrap();
++            });
++        }
++    });
++    for opened in opened {
++        opened.await.unwrap().unwrap();
++    }
++}

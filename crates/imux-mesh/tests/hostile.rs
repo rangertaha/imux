@@ -30,7 +30,7 @@ fn here() -> imux_mesh::Here {
     imux_mesh::Here {
         session: "main".into(),
         imux: None,
-        state: None,
+        trust: imux_mesh::trust::Trust::default(),
     }
 }
 
@@ -63,7 +63,7 @@ fn session(mut local: mpsc::Receiver<Local>) -> (Kept<Value>, Kept<String>) {
                 Local::Typed { peer, pane } => {
                     typed.lock().unwrap().push(format!("{peer} {pane}"));
                 }
-                Local::Event { .. } => {}
+                Local::Event { .. } | Local::Trust(_) | Local::Peer(_) => {}
             }
         }
     });
@@ -128,7 +128,7 @@ async fn hostile_peers_get_nothing_they_may_not_have() {
         "listen = [\"/ip4/127.0.0.1/udp/0/quic-v1\"]\n\
          [peer.dash]\nid = \"{}\"\n\
          [peer.ci]\nid = \"{}\"\nrole = \"operator\"\n\
-         [peer.noisy]\nid = \"{}\"\nrate = 1.0\nburst = 5.0\n\
+         [peer.noisy]\nid = \"{}\"\nreads = 1.0\nreads_burst = 5.0\n\
          [peer.build]\nid = \"{}\"\nrole = \"operator\"\nopen = [\"make *\"]\n",
         viewer.public().to_peer_id(),
         operator.public().to_peer_id(),
@@ -253,7 +253,7 @@ async fn hostile_peers_get_nothing_they_may_not_have() {
         let ask = Ask::Open {
             node: "home".into(),
             kind: "output".into(),
-            pane: Some(1),
+            params: serde_json::json!({ "pane": 1 }),
             reply,
         };
         node.send(ask).await.unwrap();
@@ -267,7 +267,8 @@ async fn hostile_peers_get_nothing_they_may_not_have() {
             .contains("streams are off")
     );
 
-    // A flood: cut to the peer's rate, the others not slowed.
+    // A flood of reads (a viewer's calls): cut to its reads, the others
+    // not slowed.
     let noisy = caller(flooder, &home).await;
     let answers =
         futures::future::join_all((0..40).map(|_| call(&noisy, "pane.list", json!({}), None)))

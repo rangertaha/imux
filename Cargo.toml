@@ -99,3 +99,6 @@ vt100 = { path = "vendor/vt100" }
 # libp2p-swarm 0.48.0 pins wasm-bindgen-futures (wasm targets only), which
 # conflicts with SurrealDB's js-sys: the pin relaxed (vendor/README.md).
 libp2p-swarm = { path = "vendor/libp2p-swarm" }
+# libp2p-stream 0.5.0-alpha, its inbound streams given a backlog, not one
+# slot that drops the next (vendor/README.md).
+libp2p-stream = { path = "vendor/libp2p-stream" }

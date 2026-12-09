@@ -28,6 +28,64 @@ pub const STREAM_INPUT: StreamProtocol = StreamProtocol::new("/imux/mesh/stream/
 /// Opening a gated pane's program.
 pub const STREAM_GATE: StreamProtocol = StreamProtocol::new("/imux/mesh/stream/gate/1");
 
+/// The protocol a command is run over (`imux-mesh run`), in a pane of
+/// its own there: a [`Request`] (`run`, `{"command", "cwd"?, "size"?,
+/// "tty"?}`), checked as the `pane.open` it makes; a [`Response`]
+/// (`{"pane"}`) once the pane is open, its output read and its program
+/// started; then [`frame`]s: its output ([`OUTPUT`]) and at last its
+/// exit ([`EXIT`], `{"code"}`) from the node, what is typed
+/// ([`INPUT`]) from the peer. The node does every step itself, its own
+/// session's calls, so a run is one stream, not a call a step. A peer
+/// that goes (its side closed or reset) closes the pane.
+pub const RUN: StreamProtocol = StreamProtocol::new("/imux/mesh/run/1");
+
+/// A run's frame of its program's output.
+pub const OUTPUT: u8 = 1;
+/// A run's last frame: `{"code"}`, its program's exit code (null: the
+/// pane closed before its program ended).
+pub const EXIT: u8 = 2;
+/// A run's frame of what is typed into it (`--tty`).
+pub const INPUT: u8 = 3;
+
+/// The largest frame a run takes.
+pub const MOST_FRAME: usize = 1 << 20;
+
+/// Sends a run's frame: its `tag`, the length of `bytes` (four bytes,
+/// big-endian), `bytes`.
+pub async fn send_frame<W: AsyncWrite + Unpin>(
+    io: &mut W,
+    tag: u8,
+    bytes: &[u8],
+) -> io::Result<()> {
+    let length = u32::try_from(bytes.len()).map_err(io::Error::other)?;
+    let mut framed = Vec::with_capacity(5 + bytes.len());
+    framed.push(tag);
+    framed.extend_from_slice(&length.to_be_bytes());
+    framed.extend_from_slice(bytes);
+    io.write_all(&framed).await?;
+    io.flush().await
+}
+
+/// The next frame of a run: its tag and bytes; none at the end; an error
+/// for one past [`MOST_FRAME`].
+pub async fn frame<R: AsyncRead + Unpin>(io: &mut R) -> io::Result<Option<(u8, Vec<u8>)>> {
+    let mut head = [0; 5];
+    match io.read_exact(&mut head[..1]).await {
+        Ok(()) => {}
+        Err(err) if err.kind() == io::ErrorKind::UnexpectedEof => return Ok(None),
+        Err(err) => return Err(err),
+    }
+    io.read_exact(&mut head[1..]).await?;
+    let length = usize::try_from(u32::from_be_bytes([head[1], head[2], head[3], head[4]]))
+        .map_err(io::Error::other)?;
+    if length > MOST_FRAME {
+        return Err(io::Error::other(format!("a frame past {MOST_FRAME} bytes")));
+    }
+    let mut bytes = vec![0; length];
+    io.read_exact(&mut bytes).await?;
+    Ok(Some((head[0], bytes)))
+}
+
 /// The protocol a channel is opened over: a [`Request`] (`channel`,
 /// `{"topics": […]}`), a [`Response`], then JSON lines both ways
 /// (`{"topic", "data"}`): a QUIC stream of its own for each channel.

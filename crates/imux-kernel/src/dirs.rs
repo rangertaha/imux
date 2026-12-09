@@ -48,6 +48,31 @@ pub fn runtime_dir() -> Option<PathBuf> {
     folder_var("XDG_RUNTIME_DIR")
 }
 
+/// The folder of sessions' sockets: `$IMUX_DIR`, else
+/// `$XDG_RUNTIME_DIR/imux`, else (as tmux's) `/tmp/imux-$USER`. Each by
+/// the XDG rule (one empty or relative is as if unset). The person's
+/// `IMUX_DIR` is theirs: kept as it is, refused unless it is theirs
+/// alone. imux's own is made, and kept, its owner's alone: one someone
+/// else made first is refused. The one way it is found (`imux`, and an
+/// extension's own sockets beside its session's: imux-mesh's door).
+pub fn socket_dir() -> std::io::Result<PathBuf> {
+    if let Some(named) = folder_var("IMUX_DIR") {
+        own_dir(&named)?;
+        return Ok(named);
+    }
+    let dir = runtime_dir().map_or_else(
+        || {
+            let user = std::env::var("USER")
+                .or_else(|_| std::env::var("USERNAME"))
+                .unwrap_or_else(|_| "user".to_owned());
+            std::env::temp_dir().join(format!("imux-{user}"))
+        },
+        |runtime| runtime.join("imux"),
+    );
+    private_dir(&dir)?;
+    Ok(dir)
+}
+
 /// `path`, given by a person somewhere other than where this program
 /// runs (a pane's command, a layout file): `~` the home folder, and a
 /// relative path taken from `base` (the folder of the pane it was given

@@ -14,8 +14,10 @@ pub mod cert;
 pub mod config;
 pub mod guard;
 pub mod node;
+pub mod stored;
 pub mod token;
+pub mod trust;
 pub mod wire;
 
 pub use config::{Config, Peer};
-pub use node::{Answer, Ask, Audit, Here, Local, Node, Started};
+pub use node::{Answer, Ask, Audit, Here, LEAVE_WAIT, Local, MOST_PER_PEER, Node, Started};
