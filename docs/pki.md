@@ -18,7 +18,7 @@ a change is a change to this document first.
 |---|---|---|
 | PIV or FIDO2 for people | **PIV** (slot 9a, signing with touch) | PIV signs any data, through PKCS#11 (`libykcs11`), the same way for people and the CA; FIDO2 signs only WebAuthn or SSH-shaped challenges and needs its own protocol. |
 | An offline root and an intermediate | **Yes**: a root on a YubiKey kept offline signs the fleet CA (another YubiKey, slot 9c) | The fleet CA can be replaced, its certificates revoked, without re-enrolling every node by hand. |
-| Key type | **P-256 (ECDSA)** on YubiKeys, which every firmware has; **Ed25519** for software keys (development, CI) | Ed25519 on a YubiKey needs firmware 5.7. Verification takes both. |
+| Key type | **P-256 (ECDSA)**, on YubiKeys (which every firmware has) and in software keys (development, CI) alike; nodes' own libp2p keys are Ed25519 | Ed25519 on a YubiKey needs firmware 5.7. Verification takes both. |
 | How roles map to permissions | A certificate carries the role and its limits (tags of nodes, `sessions`, `open`, `publish`); a node takes them, capped by its own `ca.most` | One place says what a person may do; each node can still say less. |
 
 ## What a certificate is
@@ -68,7 +68,7 @@ With `ca` set in mesh.toml:
 
 ```toml
 [ca]
-root = "p256:BASE64…"     # or ed25519:…; the root's public key
+root = "ecdsa:BASE64…"    # or ed25519:…; the root's public key
 most = "operator"         # the most any certificate gets here
 ```
 
@@ -106,7 +106,7 @@ reach it should also use `pnet`.
 ```sh
 IMUX_PKCS11_PIN=… imux-mesh ca init --pkcs11 /usr/lib/libykcs11.so --slot 9c   # the CA's key, on the YubiKey
 imux-mesh ca sign node web1 --key 12D3KooW… --tags web --days 90 > web1.cert
-imux-mesh ca sign user alice --key p256:… --role operator --tags web
+imux-mesh ca sign user alice --key ecdsa:… --role operator --tags web
 imux-mesh login --user-key alice.key --user-chain alice.chain   # 8 h
                                           # (on a YubiKey: --pkcs11 … --slot 9a)
 imux-mesh cert show web1.cert

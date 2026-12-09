@@ -101,9 +101,16 @@ fn draw_or_keep<A: App>(
     instance: &mut dyn crate::component::Component<A>,
     (at, paced): (KeptKey, bool),
     view: &PaneView<'_>,
-    (kept, pane): (&mut std::collections::HashMap<PaneId, Kept>, PaneId),
+    (kept, cursors, pane): (
+        &mut std::collections::HashMap<PaneId, Kept>,
+        &mut std::collections::HashMap<PaneId, Option<Position>>,
+        PaneId,
+    ),
     buf: &mut Buffer,
 ) -> bool {
+    // Its cursor as this place drew it: one restored keeps the cursor of
+    // the draw it restored, never another place's since.
+    cursors.entry(pane).or_insert_with(|| instance.cursor());
     let area = at.area;
     let drawn = if instance.animating() {
         None
@@ -132,6 +139,7 @@ fn draw_or_keep<A: App>(
         return true;
     }
     instance.render(area, buf, view);
+    cursors.insert(pane, instance.cursor());
     match key {
         Some(key) => {
             kept.insert(pane, Kept::take(key, buf));
@@ -220,12 +228,13 @@ impl<A: App> Manager<A> {
         }
         // The focused pane's text cursor, where it types (a cell being
         // edited), unless an overlay types instead.
+        // As its place drew it, never as the component last drew (a
+        // place of the same pane drawn after it, off the screen).
         let Some(mut overlay) = self.overlay.take() else {
             return self
                 .tree()
                 .focused()
-                .and_then(|id| self.panes.get(&id))
-                .and_then(|pane| pane.instance.cursor());
+                .and_then(|id| self.cursors.get(&id).copied().flatten());
         };
         // A node previewed as a tree (the map's), under the overlay.
         if let Some((node, area)) = overlay.preview_tree(self, &screen) {
@@ -404,7 +413,12 @@ impl<A: App> Manager<A> {
     /// resized), unfocused, without numbers. Its kept cells are let go,
     /// so it draws again where it shows next.
     fn pane_shot(&mut self, number: u32, room: Rect) -> Option<Buffer> {
-        let id = self.all_panes().into_iter().find(|id| id.get() == number)?;
+        // A place too: the map previews it as the pane it shows.
+        let id = self
+            .all_panes()
+            .into_iter()
+            .chain(self.panes.places().keys().copied())
+            .find(|id| id.get() == number)?;
         let size = self.kept.remove(&id).map_or(room, |kept| kept.key.area);
         let area = Rect::new(0, 0, size.width.max(1), size.height.max(1));
         let name = self.pane_name(id);
@@ -447,7 +461,12 @@ impl<A: App> Manager<A> {
     ) -> std::collections::HashMap<PaneId, (PaneId, Rect)> {
         let cells = |area: Rect| u32::from(area.width) * u32::from(area.height);
         let mut biggest = std::collections::HashMap::new();
-        for placed in &placement.panes {
+        // A compact place draws no program: it never sizes one.
+        for placed in placement
+            .panes
+            .iter()
+            .filter(|placed| placed.frame != crate::layout::Frame::Compact)
+        {
             let of = self.panes.pane_of(placed.pane);
             let held = biggest.entry(of).or_insert((placed.pane, placed.area));
             if cells(placed.area) > cells(held.1) {
@@ -546,12 +565,15 @@ impl<A: App> Manager<A> {
             let _span =
                 crate::trace::span_with("ctm.pane", || format!("{name} ({})", pane.component));
             if let Some(big) = cropped {
-                let pan = draw_cropped(&mut *pane.instance, &view, (big, body, pan), buf);
-                self.pans.insert(placed.pane, pan);
+                let (from, cursor) =
+                    draw_cropped(&mut *pane.instance, &view, (big, body, pan), buf);
+                self.pans.insert(placed.pane, from.x);
+                self.hits.cropped(placed.pane, from);
+                self.cursors.insert(placed.pane, cursor);
             } else {
                 self.pans.remove(&placed.pane);
                 let at = KeptKey::at(body, is_focused, &name, &pane.mode, themed);
-                let kept = (&mut self.kept, placed.pane);
+                let kept = (&mut self.kept, &mut self.cursors, placed.pane);
                 let paced = (at, !is_focused && paced.contains(&placed.pane));
                 self.kept_draws +=
                     u64::from(draw_or_keep(&mut *pane.instance, paced, &view, kept, buf));
@@ -581,6 +603,8 @@ impl<A: App> Manager<A> {
         self.kept
             .retain(|id, _| placement.panes.iter().any(|placed| placed.pane == *id));
         self.pans
+            .retain(|id, _| placement.panes.iter().any(|placed| placed.pane == *id));
+        self.cursors
             .retain(|id, _| placement.panes.iter().any(|placed| placed.pane == *id));
         if let Some((took, began)) = recorded {
             self.record_tiling(took, began);
@@ -1562,16 +1586,26 @@ fn draw_cropped<A: App>(
     view: &PaneView<'_>,
     (big, body, pan): (Rect, Rect, u16),
     buf: &mut Buffer,
-) -> u16 {
+) -> (Position, Option<Position>) {
     let mut shot = Buffer::empty(Rect::new(0, 0, big.width.max(1), big.height.max(1)));
     instance.render(shot.area, &mut shot, view);
-    draw_panned(&shot, body, pan, buf)
+    let from = draw_panned(&shot, body, pan, buf);
+    // Its cursor where this place shows it, or none: drawn off the
+    // screen, the component's own is of that draw.
+    let cursor = instance.cursor().and_then(|at| {
+        let at = Position::new(
+            (at.x + body.x).checked_sub(from.x)?,
+            (at.y + body.y).checked_sub(from.y)?,
+        );
+        body.contains(at).then_some(at)
+    });
+    (from, cursor)
 }
 
 /// Draws `shot` (a pane drawn at a bigger place's size) in `inner`, a
 /// place with less room: its last rows that are not blank, from column
-/// `pan` (as far as it goes); gives the column it started at.
-fn draw_panned(shot: &Buffer, inner: Rect, pan: u16, buf: &mut Buffer) -> u16 {
+/// `pan` (as far as it goes); gives the cell of `shot` it started at.
+fn draw_panned(shot: &Buffer, inner: Rect, pan: u16, buf: &mut Buffer) -> Position {
     let area = shot.area;
     let blank = |cell: Option<&ratatui::buffer::Cell>| {
         cell.is_none_or(|cell| {
@@ -1598,7 +1632,7 @@ fn draw_panned(shot: &Buffer, inner: Rect, pan: u16, buf: &mut Buffer) -> u16 {
             }
         }
     }
-    pan
+    Position::new(pan, skip)
 }
 
 /// A box-drawn line's arm upward, in [`arms`].

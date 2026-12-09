@@ -10,7 +10,7 @@
 
 use std::borrow::Cow;
 use std::io::{Read, Write};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
@@ -2751,7 +2751,9 @@ impl Component for Terminal {
     /// Typed into its program as a person would type it: a script's
     /// path run by bash, else the lines as they are, each with Enter.
     fn start(&mut self, script: &str) -> bool {
-        self.send(startup_keys(script).as_bytes()).is_ok()
+        let base = self.spawn.cwd.clone().or_else(|| self.cwd());
+        self.send(startup_keys(script, base.as_deref()).as_bytes())
+            .is_ok()
     }
 
     fn save(&self) -> serde_json::Value {
@@ -2854,21 +2856,26 @@ fn text_key_of(bytes: u64, screen: &vt100::Screen) -> u64 {
 }
 
 /// What a terminal is sent to run startup script `script`: `bash 'PATH'`
-/// when it names a file (`~` its owner's home), else its lines, each with
-/// Enter (a carriage return, as the key sends).
-fn startup_keys(script: &str) -> String {
+/// when it names a file (`~` its owner's home, a relative path in `base`,
+/// the pane's folder, sent whole), else its lines, each with Enter (a
+/// carriage return, as the key sends). Typed as text put in is
+/// ([`pasted`]): no control character but Enter and Tab reaches the
+/// program (an Esc, a Ctrl+C or Ctrl+D in a layout file stays out).
+fn startup_keys(script: &str, base: Option<&Path>) -> String {
     let script = script.trim();
-    let path = imux_kernel::dirs::expand_home(script).filter(|path| path.is_file());
-    if let Some(path) = path {
+    let path = imux_kernel::dirs::path_in(script, base).filter(|path| path.is_file());
+    let text = if let Some(path) = path {
         let quoted = path.display().to_string().replace('\'', "'\\''");
-        return format!("bash '{quoted}'\r");
-    }
-    let mut keys = String::new();
-    for line in script.lines() {
-        keys.push_str(line.trim_end());
-        keys.push('\r');
-    }
-    keys
+        format!("bash '{quoted}'\n")
+    } else {
+        let mut text = String::new();
+        for line in script.lines() {
+            text.push_str(line.trim_end());
+            text.push('\n');
+        }
+        text
+    };
+    String::from_utf8_lossy(&pasted(&text, false)).into_owned()
 }
 
 #[cfg(test)]
@@ -2883,11 +2890,28 @@ mod tests {
         let _ = std::fs::write(&file, "echo hi\n");
         let path = file.display().to_string();
         assert_eq!(
-            startup_keys(&path),
+            startup_keys(&path, None),
             format!("bash '{}'\r", path.replace('\'', "'\\''"))
         );
-        assert_eq!(startup_keys("cd ~/src\nmake dev  "), "cd ~/src\rmake dev\r");
-        assert_eq!(startup_keys("/no/such/script.sh"), "/no/such/script.sh\r");
+        assert_eq!(
+            startup_keys("cd ~/src\nmake dev  ", None),
+            "cd ~/src\rmake dev\r"
+        );
+        assert_eq!(
+            startup_keys("/no/such/script.sh", None),
+            "/no/such/script.sh\r"
+        );
+        // A relative path is the pane's folder's, sent whole.
+        assert_eq!(
+            startup_keys("it's.sh", Some(&dir)),
+            format!("bash '{}'\r", path.replace('\'', "'\\''"))
+        );
+        assert_eq!(startup_keys("it's.sh", None), "it's.sh\r");
+        // No control character but Enter reaches the program.
+        assert_eq!(
+            startup_keys("make\x1b[201~ dev\x03", None),
+            "make[201~ dev\r"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 

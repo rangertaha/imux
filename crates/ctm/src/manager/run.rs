@@ -541,13 +541,21 @@ impl<A: App> Manager<A> {
             self.tree.set_focus(pane);
             self.run(&Command::Kill);
         }
-        // The panes that went, read from the pool, not from the kills'
-        // entries, which the undo depth may have cut short.
+        // What went, read from the tree and the pool, not from the kills'
+        // entries, which the undo depth may have cut short: each place
+        // gone from the tree (a pane whose places show it runs on, its
+        // own place closed all the same), and each pane ended with its
+        // last place.
         self.undo = kept;
+        let now = self.tree.panes();
         let mut closed: Vec<crate::tree::PaneId> = held
             .into_iter()
-            .chain(shown)
-            .filter(|pane| !self.panes.contains_key(pane))
+            .filter(|pane| !now.contains(pane))
+            .chain(
+                shown
+                    .into_iter()
+                    .filter(|pane| !self.panes.contains_key(pane)),
+            )
             .collect();
         closed.dedup();
         if !closed.is_empty() {
@@ -1291,8 +1299,13 @@ impl<A: App> Manager<A> {
             }
             return Err(Self::NO_ROOM.to_owned());
         }
+        // Placed only when its own place came back: one still shown by
+        // its places alone stays placeless, ending with the last of them.
+        let shown_now = self.tree.panes();
         for id in revived {
-            self.panes.set_placed(id);
+            if shown_now.contains(&id) {
+                self.panes.set_placed(id);
+            }
         }
         self.focus_as_it_was(&state.tree, closed, &spots, &now);
         Ok(())

@@ -2,7 +2,7 @@
 //! steps through its layouts (flow, grid, list, compact).
 //!
 //! `h` `j` `k` `l` move the cursor field to field (up and down the line
-//! above or below); `$mod+j k l ;` walks them as items; `zv` the next
+//! above or below); `$mod+h j k l` walks them as items; `zv` the next
 //! layout. `:q` quits.
 #![allow(
     clippy::disallowed_methods,
@@ -44,7 +44,7 @@ fn main() {
     let mut demo = Demo::new(
         registry,
         "",
-        "detail: hjkl field to field · zv the next layout · Alt+j k l ; as items · :q quits",
+        "detail: hjkl field to field · zv the next layout · Alt+h j k l as items · :q quits",
     );
     demo.command("open ada");
     demo.run();

@@ -6,7 +6,7 @@
 //! objects, or one object), `.ndjson` / `.jsonl`); with no file, a sample.
 //! The list: `j` / `k`, `h` / `l` columns, `s` sorts by the cursor's
 //! column. The inspector: `l` / `h` open and close, `y` copies a value,
-//! `Y` its path. `$mod+j k l ;` between panes; `:q` quits.
+//! `Y` its path. `$mod+h j k l` between panes; `:q` quits.
 #![allow(
     clippy::disallowed_methods,
     reason = "tests and examples write as they like"

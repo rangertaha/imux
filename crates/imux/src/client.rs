@@ -475,12 +475,11 @@ fn pass_through(stream: &mut impl io::Read) {
 
 /// Asks the session at `socket` to end: its layout forgotten, or kept
 /// for `imux new` to bring back (`keep`).
-pub(crate) fn kill(socket: &Path, keep: bool) -> io::Result<()> {
+pub(crate) fn kill(socket: &Path, layout: crate::server::KillLayout) -> io::Result<()> {
     let mut stream = connect(socket)?;
-    let request = if keep {
-        Request::KillKeeping
-    } else {
-        Request::Kill
+    let request = match layout {
+        crate::server::KillLayout::Keep => Request::KillKeeping,
+        crate::server::KillLayout::Forget => Request::Kill,
     };
     proto::send_request(&mut stream, &request)
 }

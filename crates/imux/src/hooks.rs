@@ -135,8 +135,7 @@ fn folder() -> Option<&'static Path> {
 
 /// Writes the hook files under `dir`, the person's alone.
 fn write(dir: &Path) -> std::io::Result<()> {
-    use imux_kernel::dirs::{Private, private_dir, private_file};
-    use std::io::Write as _;
+    use imux_kernel::dirs::private_dir;
     for (path, text) in [
         (dir.join("zsh").join(".zshenv"), ZSHENV),
         (
@@ -147,7 +146,7 @@ fn write(dir: &Path) -> std::io::Result<()> {
         if let Some(parent) = path.parent() {
             private_dir(parent)?;
         }
-        private_file(&path, Private::Replace)?.write_all(text.as_bytes())?;
+        imux_kernel::dirs::write_whole(&path, text.as_bytes())?;
     }
     Ok(())
 }

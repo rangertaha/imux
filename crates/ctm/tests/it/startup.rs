@@ -45,8 +45,8 @@ impl Components for Parts {
         Some("Shell".to_owned())
     }
 
-    fn create(&mut self, _: &str, _: Option<&serde_json::Value>) -> Option<Box<dyn Component>> {
-        Some(Box::new(Shell(Rc::clone(&self.0))))
+    fn create(&mut self, name: &str, _: Option<&serde_json::Value>) -> Option<Box<dyn Component>> {
+        (name == "shell").then(|| Box::new(Shell(Rc::clone(&self.0))) as Box<dyn Component>)
     }
 }
 
@@ -131,4 +131,26 @@ fn a_layout_carries_names_descriptions_and_scripts_not_what_was_learned() {
         names.contains(&"dev".to_owned()) && names.contains(&"logs".to_owned()),
         "{names:?}"
     );
+}
+
+#[test]
+fn a_layout_pane_not_made_is_left_out_and_the_rest_run_their_scripts() {
+    let ran = Ran::default();
+    let m = two_panes(&ran);
+    // `logs` names a component this host cannot make: left out, `dev`
+    // beside it made, placed, and only then started.
+    let json = m
+        .layout()
+        .to_json()
+        .unwrap_or_default()
+        .replacen("\"shell\"", "\"gone\"", 2)
+        .replacen("\"gone\"", "\"shell\"", 1);
+    let read = ok(ctm::State::from_json(&json), "the layout reads");
+    let added = Ran::default();
+    let mut other = manager(&added);
+    ok(other.command("open"), "open");
+    let made = ok(other.add_layout(&read), "added");
+    assert_eq!(made, vec![2]);
+    assert_eq!(*added.borrow(), vec!["~/bin/dev.sh".to_owned()]);
+    assert_eq!(other.state().panes.len(), 2, "the pane open and dev");
 }

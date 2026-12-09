@@ -13,7 +13,6 @@ name = "imux-store"
 path = "src/main.rs"
 
 [dependencies]
-serde.workspace = true
 serde_json.workspace = true
 clap.workspace = true
 imux-kernel.workspace = true

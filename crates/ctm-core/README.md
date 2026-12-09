@@ -22,4 +22,4 @@ tree.split(Layout::SplitV);
 assert_eq!(tree.focused(), Some(second));
 ```
 
-MIT OR Apache-2.0.
+MIT.

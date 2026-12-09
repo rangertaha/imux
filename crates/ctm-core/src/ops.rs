@@ -662,7 +662,10 @@ impl Tree {
         if target == root {
             let con = self.container(root)?;
             let layout = Self::next_layout(arg, con.layout, con.last_split);
-            if matches!(arg, LayoutArg::Default) {
+            // i3's `con_set_layout` on a workspace: a split is the
+            // workspace's own layout; only tabbed or stacked put its
+            // children in a container of their own.
+            if matches!(arg, LayoutArg::Default) || layout.is_split() {
                 self.con_mut(root)?.layout = layout;
                 return Some(Note::LayoutSet(is_container, layout));
             }

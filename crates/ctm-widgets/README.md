@@ -30,12 +30,12 @@ Each module's documentation (`cargo doc -p ctm-widgets`) says what it
 draws and its keys.
 
 ```console
-$ make example-gallery      # every widget, a tab each
-$ make example-feedback
-$ make example-input
-$ make example-progress
-$ make example-timeline
-$ COUNTDOWN=90 make example-countdown
+$ make example NAME=gallery      # every widget, a tab each
+$ make example NAME=feedback
+$ make example NAME=input
+$ make example NAME=progress
+$ make example NAME=timeline
+$ COUNTDOWN=90 make example NAME=countdown
 ```
 
-MIT OR Apache-2.0.
+MIT.

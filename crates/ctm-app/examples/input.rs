@@ -6,7 +6,7 @@
 //! (`i` to type, Esc back, `/` a search). Choices: `j` / `k`, Space.
 //! Dates: `h l j k` days and weeks, `H` / `L` months, `t` today, `i` to
 //! type one; the range: Space its ends, `1` `7` `3` the last 24 hours,
-//! 7 days, 30 days. `$mod+j k l ;` between panes; `:q` quits.
+//! 7 days, 30 days. `$mod+h j k l` between panes; `:q` quits.
 #![allow(
     clippy::disallowed_methods,
     reason = "tests and examples write as they like"
@@ -104,7 +104,7 @@ fn main() {
     let mut demo = Demo::new(
         registry,
         "",
-        "input: Tab fields · i types · Space chooses · hjkl days · Alt+j k l ; panes · :q",
+        "input: Tab fields · i types · Space chooses · hjkl days · Alt+h j k l panes · :q",
     );
     demo.command("open form");
     demo.command("open notes");

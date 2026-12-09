@@ -2,7 +2,7 @@
 //!
 //! A thread takes a sample twice a second and wakes the loop; the `live`
 //! pane draws them as they come. The list and the counter keep their
-//! keys. `$mod+j k l ;` moves the focus; `:q` quits.
+//! keys. `$mod+h j k l` moves the focus; `:q` quits.
 //!
 //! `docs/ui-tutorial.rst` walks through it, a step a file.
 #![allow(
@@ -216,7 +216,7 @@ const PARTS: [(&str, &str, &[&str]); 2] = [
     (
         "notes",
         "Notes",
-        &["A second component.", "$mod+j k l ; moves the focus."],
+        &["A second component.", "$mod+h j k l moves the focus."],
     ),
 ];
 

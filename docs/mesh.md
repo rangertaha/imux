@@ -5,8 +5,8 @@ to 5; what is left is in Later. The mesh (`imux-mesh`, use cases U3, U6,
 U9) connects imux sessions on many machines over libp2p, so a client on
 one machine can list, read, type into, open and close panes on hundreds
 of others, and an orchestrator (`imux-dag`, an agent) can run work across
-them. Today the fleet reaches machines over SSH (`imux-fleet`); the mesh
-is for what SSH does badly: hundreds of nodes at once, nodes behind NAT,
+them. The fleet (`imux-fleet`) reaches machines over SSH, Kubernetes, Docker
+or the mesh; the mesh is for what SSH does badly: hundreds of nodes at once, nodes behind NAT,
 events from every node to every other, no SSH daemon to keep open.
 
 A mesh node can type into every terminal on its machine: it is remote
@@ -106,8 +106,8 @@ opened read-only for viewers; an `input` stream needs an operator.
 removing a peer ID from allow lists ends its access at the next
 connection (and current connections are closed when the config
 reloads). A signed revocation can be gossiped (below), so a fleet hears
-of it at once. Later (backlog): keys held in a YubiKey, so a node's key
-cannot be copied off it; the same for people's keys (PKI).
+of it at once. People's keys can be held in a YubiKey ([PKI](pki.md)); later
+(backlog): the node's own key too, so it cannot be copied off it.
 
 **T6. Flooding.** Answer: limits everywhere. Connection limits per peer
 and in total; request rate and size limits per peer; gossipsub peer
@@ -191,7 +191,7 @@ alike. Otherwise `imux-mesh` is an extension. It provides
 `mesh.*` (`mesh.peers`, `mesh.call` with a `node`, `mesh.publish`,
 `mesh.say`, `mesh.revoke`, `mesh.revocations` and `mesh.reload`; a pane's
 stream is `imux-mesh stream`), and the fleet's selectors reach mesh nodes as they reach
-SSH ones (`node.via = "mesh"`), so `imux-dag` tasks and agents run on
+SSH ones (a node written `mesh = "PEER"`), so `imux-dag` tasks and agents run on
 them unchanged. The reserved `fleet.*` namespace stays the fleet's.
 
 ## Build order
@@ -212,8 +212,9 @@ them unchanged. The reserved `fleet.*` namespace stays the fleet's.
    into, close and focus only the panes it opened (forgotten when they
    close), and call anything else as a viewer. Typing has a rate of its
    own (`typing`, bytes a second), and the bar shows who types where
-   (T9). Streams (`imux-mesh stream NODE [-p PANE] output|events|input`)
-   travel on `/imux/mesh/stream/0`: a header (a request, checked by the
+   (T9). Streams (`imux-mesh stream NODE [-p PANE] output|events|input|gate`)
+   travel on `/imux/mesh/stream/KIND/1`, one protocol a kind
+   (`/imux/mesh/stream/0`, the older one shared by all, still taken): a header (a request, checked by the
    guard as reading the pane, or as typing into it for `input`), then
    bytes as they are, piped to the pane's own stream on the node that
    owns it; `input` is held to the peer's typing rate. The command is a
@@ -241,7 +242,7 @@ them unchanged. The reserved `fleet.*` namespace stays the fleet's.
    across restarts, over whatever mesh.toml says) and gossips `revoke`,
    which every node that lets the revoker publish it applies too.
    `mesh.reload` takes mesh.toml again: peers gone are disconnected (T5).
-5. A tree view of hundreds of nodes; the fleet's `via = "mesh"`.
+5. A tree view of hundreds of nodes; the fleet's `mesh = "PEER"` nodes.
    **Built**: `:mesh` draws the peers as a tree in a feed pane, grouped by
    their first tag, a node's panes asked of it only when it is opened,
    a pane opened watched here (`imux-mesh stream`). And a node with `mesh = "PEER"` is reached by
@@ -297,8 +298,8 @@ to a default is a change to this document first.
 
 ## Later
 
-- Keys held in a YubiKey, the node's and people's (PKI), so a key cannot
-  be copied off its machine (T5).
+- The node's own key held in a YubiKey, as people's are ([PKI](pki.md)),
+  so it cannot be copied off its machine (T5).
 - A remote pane's size following the pane watching it (`run --tty`).
 - The tree showing fleet-wide events (the store keeps them:
   `store.events {"topic":"mesh.event"}`).

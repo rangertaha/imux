@@ -584,6 +584,12 @@ pub(crate) fn text_arg(text: &str) -> std::borrow::Cow<'_, str> {
     text_arg_unless(text, |_| false)
 }
 
+/// A mode's name as a command's argument: as [`text_arg`], quoted too
+/// where it holds a space.
+fn mode_arg(name: &str) -> std::borrow::Cow<'_, str> {
+    text_arg_unless(name, |name| name.contains(char::is_whitespace))
+}
+
 /// As [`text_arg`], quoted too where `also` says the bare text would read
 /// otherwise (the timer's: a span, `cancel`).
 fn text_arg_unless(text: &str, also: impl Fn(&str) -> bool) -> std::borrow::Cow<'_, str> {
@@ -1156,13 +1162,10 @@ impl fmt::Display for Command {
             Self::ResizeEven => f.write_str("resize even"),
             Self::FloatingToggle => f.write_str("floating toggle"),
             Self::FullscreenToggle => f.write_str("fullscreen toggle"),
-            // In quotes where a `;` would cut it from what follows.
-            Self::Mode(name) if name.contains([';', ' ']) => write!(f, "mode \"{name}\""),
-            Self::Mode(name) => write!(f, "mode {name}"),
-            Self::ModeOnce(name) if name.contains([';', ' ']) => {
-                write!(f, "mode --once \"{name}\"")
-            }
-            Self::ModeOnce(name) => write!(f, "mode --once {name}"),
+            // In quotes where a `;` or a space would cut it from what
+            // follows, as every text argument is (one rule, read back).
+            Self::Mode(name) => write!(f, "mode {}", mode_arg(name)),
+            Self::ModeOnce(name) => write!(f, "mode --once {}", mode_arg(name)),
             Self::Pass => f.write_str("pass"),
             Self::Open(None) => f.write_str("open"),
             Self::Open(Some(component)) => write!(f, "open {}", text_arg(component)),
@@ -1426,6 +1429,16 @@ mod tests {
         assert_eq!(command, Command::Mode("my resize".to_owned()));
         assert_eq!(again(&command), command);
         assert_eq!(words(r#"exec say "hi""#), vec!["exec", "say", r#""hi""#]);
+    }
+
+    #[test]
+    fn a_mode_named_with_a_quote_reads_back_as_itself() {
+        for typed in [r#"mode x";next"#, r#"mode --once "a;b""#, "mode a\"b"] {
+            let Ok(command) = typed.parse::<Command>() else {
+                continue;
+            };
+            assert_eq!(again(&command), command, "{typed} as {command}");
+        }
     }
 
     #[test]

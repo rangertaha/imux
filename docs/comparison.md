@@ -10,7 +10,7 @@ numbers in brackets are the [sources](#sources)). Anything that could not be
 confirmed is marked *unverified*. The imux column describes this
 repository's `main` branch.
 
-Versions compared: **imux 0.0.1**, **tmux 3.8** (2026-09-09)
+Versions compared: **imux 0.0.2**, **tmux 3.8** (2026-09-09)
 [1], **zellij 0.46.1** (2026-11-24) [11] and **GNU screen 5.0.3**
 (2026-11-24) [21][24].
 
@@ -29,7 +29,7 @@ Versions compared: **imux 0.0.1**, **tmux 3.8** (2026-09-09)
 |---|---|---|---|---|
 | **Model** | i3's tree: workspaces, nested split, tabbed and stacked containers, floating panes | Sessions, windows, panes in splits; floating panes since 3.7 | Sessions, tabs, tiled, floating and stacked panes | Sessions, windows, display regions |
 | **Keys** | One modifier (`Alt`, as i3's `$mod`), no prefix by default; a prefix with `set $mod Ctrl+a` | Prefix (`C-b`) | Modes (pane, tab, resize…) or locked-first preset | Prefix (`C-a`) |
-| **Extending it** | Rune scripts: commands, binds, hooks, panes | Command language, hooks, formats, shell plugins (TPM) | WASM plugins | screenrc commands |
+| **Extending it** | Rune scripts: commands, binds, hooks, panes; extensions in any language over the kernel's JSON lines | Command language, hooks, formats, shell plugins (TPM) | WASM plugins | screenrc commands |
 | **For AI agents** | Built-in MCP server (`imux mcp`) | Many third-party MCP servers | A few third-party MCP servers | One third-party |
 | **Survives a reboot** | Yes, built in (layout, commands, cwds) | With tmux-resurrect / continuum | Yes, built in | No |
 
@@ -37,12 +37,12 @@ Versions compared: **imux 0.0.1**, **tmux 3.8** (2026-09-09)
 
 | | imux | tmux | zellij | GNU screen |
 |---|---|---|---|---|
-| **Language, license** | Rust, MIT or Apache-2.0 | C, ISC [1] | Rust, MIT [11] | C, GPL-3.0-or-later [25] |
+| **Language, license** | Rust, MIT | C, ISC [1] | Rust, MIT [11] | C, GPL-3.0-or-later [25] |
 | **Platforms** | Linux, macOS, the BSDs, Windows 10+ (ConPTY; a loopback port with a secret for the socket); CI tests Linux, macOS and Windows | OpenBSD, FreeBSD, NetBSD, Linux, macOS, Solaris; no native Windows [5][2] | Linux, macOS, native Windows since 0.44 [11][13] | Unix-like systems [25] |
 | **Processes** | One server per session; the client is a thin relay | One server holding many sessions [3] | One server per session; protobuf IPC that survives upgrades since 0.44 [11][13] | One process per session [26] |
 | **Socket** | `$XDG_RUNTIME_DIR/imux/NAME.sock` (or `$IMUX_DIR`), in a folder only its owner can open | `$TMUX_TMPDIR` or `/tmp`, `tmux-UID/default`; `-L`, `-S` [3] | `$XDG_RUNTIME_DIR/zellij/…`; `ZELLIJ_SOCKET_DIR` [13] | `$SCREENDIR` or a compile-time folder [22] |
 | **Detach and attach** | `$mod+Shift+e`, the menu's SESSION; `imux attach -t NAME` | Yes [3] | Yes; read-only `zellij watch` [11][19] | `-d`, `-r`, `-x`, `-RR` [22] |
-| **Several clients** | The session is as large as its smallest client; a larger one shows it top-left | `window-size`: latest, largest, smallest, manual [3][4] | Each client its own focus; a tab sized to the clients viewing it (0.45) [11][13] | `-x`; no automatic resize, `fit` by hand [22] |
+| **Several clients** | Each view (`attach --view NAME`) is as large as its smallest client; a larger one shows it top-left | `window-size`: latest, largest, smallest, manual [3][4] | Each client its own focus; a tab sized to the clients viewing it (0.45) [11][13] | `-x`; no automatic resize, `fit` by hand [22] |
 | **Naming, listing** | `new -s`, `ls` (running and saved), `rename`, `kill -t`; a chooser to switch sessions or start one (`$mod+o s S`); nesting refused | `new -s`, `ls`, `rename-session`, `choose-tree` [3] | `-s`, `zellij ls`, session manager with previews [12][13] | `-S`, `-ls` [22] |
 | **After a server stop or reboot** | Built in: the layout and each terminal's command and working directory are saved every 2 s while they change; `imux new -s NAME` restores them, `--fresh` forgets them. Programs start again; they are not resumed | Plugins: tmux-resurrect, tmux-continuum [9][10] | Built in: layout and commands every 60 s; restored commands wait for Enter [14] | No [22] |
 
@@ -51,8 +51,8 @@ Versions compared: **imux 0.0.1**, **tmux 3.8** (2026-09-09)
 | | imux | tmux | zellij | GNU screen |
 |---|---|---|---|---|
 | **Layout** | i3's: ten workspaces; containers split horizontally or vertically, tabbed, stacked or stacked cards (one open, the others' edges above and below in order), nested freely; floating panes and popups (`imux popup`); fullscreen | Splits; presets (even-*, main-*, tiled); zoom; popups; floating and modal panes (3.7, 3.8) [2][3] | Tiled, floating (pinnable), stacked; swap layouts by pane count [11][13] | Regions split by hand [22] |
-| **Saved layouts** | The session's own, as above | Layout strings (JSON subset in 3.8) [2] | KDL layout files [13] | `layout save`, for the session's life [22] |
-| **Keys** | Modal: COMMAND (the default) holds i3's keys without `$mod`: `Return` a terminal, `j k l ;` focus, Shift to move, `1…0` workspaces; in INPUT (`i`) every key but i3's `$mod` keys reaches the program (`passthrough nvim` gives it those too); imux's other keys in a one-key mode (`$mod+o`); the map (`$mod+g`) yanks, deletes and puts panes as Neovim does text. `set $mod Ctrl+a` for a prefix-like modifier | Prefix, key tables, repeatable keys [3][4] | Modal; `default` and `unlock-first` presets [13] | Prefix, `bindkey` [22] |
+| **Saved layouts** | The session's own, as above; layout files (`export-layout FILE`, `import-layout FILE`, i3's `append_layout`) | Layout strings (JSON subset in 3.8) [2] | KDL layout files [13] | `layout save`, for the session's life [22] |
+| **Keys** | Modal: COMMAND (the default) holds i3's keys without `$mod`: `Return` a terminal, `h j k l` focus, Shift to move, `1…0` workspaces; in INPUT (`i`) every key but i3's `$mod` keys reaches the program (`passthrough nvim` gives it those too); imux's other keys under one leader (`Space`, or `$mod+o` from every mode); the map (`$mod+g`) yanks, deletes and puts panes as Neovim does text. `set $mod Ctrl+a` for a prefix-like modifier | Prefix, key tables, repeatable keys [3][4] | Modal; `default` and `unlock-first` presets [13] | Prefix, `bindkey` [22] |
 | **Pane status list** | Built in (`$mod+o f a`): every pane active or inactive, running what or idle, bell, last output; search it, go to a pane, or bring several here as stacked cards | `choose-tree` (panes, a preview) | Session manager | `windowlist` |
 | **Fuzzy finder** | Built in: `/` finds a pane as Telescope finds files, the pane itself drawn beside; `$mod+o f p` panes, every pane's output, shell history, a line found floating its pane centred on it | `choose-tree` filters panes; output search with plugins (tmux-fzf) | Session manager, plugins | No |
 | **Copy, scroll mode** | vi-style copy mode (`$mod+PageUp`, `$mod+o y`): a cursor, word motions, search (`/`, `?`, smart case), character and line selection; 50 paste buffers; the scrollback in your editor | vi or emacs copy mode, regex search [2][4] | Scroll and search modes; edit scrollback in `$EDITOR` [13] | Copy mode with search [22] |
@@ -66,7 +66,7 @@ Versions compared: **imux 0.0.1**, **tmux 3.8** (2026-09-09)
 | **Scripting** | [Rune](https://rune-rs.github.io): `init.rn` and `plugins/*.rn` run as the session starts | Commands and `#{…}` formats [2][3] | Actions in KDL and on the CLI [13][19] | screenrc commands [22] |
 | **Commands, binds** | Scripts define commands for the command line and bind keys to Rune functions | `bind`, `command-prompt` [3] | Keybinding actions [13] | `bind` [22] |
 | **Hooks, events** | `attach`, `detach`, `focus`, `pane-open`, `pane-exit`, and output lines matching a pattern | `set-hook`; events with payloads, monitor hooks, OSC 133 (3.8) [2] | Plugin events; `zellij events` streams JSON [11][19] | None [22] |
-| **Plugins** | Rune panes: a script draws a pane and takes its keys | TPM (shell scripts) [8] | WASM, permission-gated; the UI itself is plugins [11][17] | None |
+| **Plugins** | Rune panes: a script draws a pane and takes its keys; extensions (any language) draw feed panes | TPM (shell scripts) [8] | WASM, permission-gated; the UI itself is plugins [11][17] | None |
 | **External control** | `imux send-keys`, `capture -S`, `open`, `panes --json`, `cmd`, `rename`, `reload`; the same requests behind `imux mcp` | `send-keys`, `capture-pane`, `list-*`, `pipe-pane`, `wait-for`; control mode `-CC` [2][3][6] | `zellij action`, `dump-screen`, `list-panes --json`, `subscribe`, `pipe` [19] | `-X stuff`, `-X hardcopy`, `-Q` [22] |
 | **DAG orchestration** | `imux-dag`: tasks in panes by dependency, parallel, retries, timeouts, failure policy, held panes with exit codes | No (scripts over `wait-for`) | No | No |
 | **Streams for programs** | Every pane: `output`, `input`, `events` (JSON lines) and named channels, over the session socket (`imux stream`); topics published and subscribed to from any shell (`imux pub`, `imux sub`) | `pipe-pane` (output, one command a pane), control mode | `zellij pipe` (to plugins), `subscribe` | `logfile` |
@@ -91,7 +91,7 @@ Versions compared: **imux 0.0.1**, **tmux 3.8** (2026-09-09)
 | | imux | tmux | zellij | GNU screen |
 |---|---|---|---|---|
 | **Bar, discoverability** | A transparent bar of the menu, the workspaces, the clock and the mode; the command line over the last row (or on a pane's status line, off by default); a which-key panel (Space in it); help (`?`); a config mode's keys after a pause; one menu (`M` on the bar, a right-click on a pane) that shows each item's command and key | A formattable status line, menus, `C-b ?` [2][3] | Tab and status bars with key hints, menus, settings screen [11][12] | `hardstatus`, `caption` [22] |
-| **Sharing** | One user (the socket folder is 0700); several of your own clients, read-only ones too (`attach -r`) | `server-access` ACLs, read-only [2] | Several clients; web client with tokens, read-only sharing [11] | `multiuser`, per-window ACLs [22] |
+| **Sharing** | One user per session (the socket folder is 0700); several of your own clients, read-only ones too (`attach -r`); other people through the [mesh](mesh.md), by role and certificate ([PKI](pki.md)) | `server-access` ACLs, read-only [2] | Several clients; web client with tokens, read-only sharing [11] | `multiuser`, per-window ACLs [22] |
 | **First release, community** | 2026; new | 2007 (1.0 in 2009); ~50.8k★ [1][2] | 2021; ~36.5k★ [11] | 1987; on Savannah [25] |
 
 ## Performance
@@ -142,7 +142,7 @@ meanwhile. tmux's server was 8 to 11 MB in the same runs.
   prefix, workspaces and a tree of tabbed, stacked and floating containers,
   scripting in Rune, layouts that survive a reboot, and a built-in MCP
   server so an agent can work in a session you watch. It is new: no OSC 8, no graphics, no extended
-  keys, and no sharing between users.
+  keys, and other users only through the mesh.
 
 ## Sources
 

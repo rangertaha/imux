@@ -66,11 +66,35 @@ impl<A: App> Manager<A> {
                 .graft_workspace(next, shape.as_ref(), &floats, &ws.name, fullscreen);
             made.push(next);
         }
-        // A pane its places alone show runs with no place of its own.
+        // Built whole, then started: a pane its places alone show runs
+        // with no place of its own; one nothing shows (its workspace
+        // left out, a pane beside it not made) is let go, its place too,
+        // never left running unseen; the rest run their startup scripts.
         let shown = self.tree.panes();
+        for place in self.panes.places().keys().copied().collect::<Vec<_>>() {
+            if again
+                .values()
+                .any(|pane| self.panes.pane_of(place) == *pane)
+                && !shown.contains(&place)
+            {
+                self.panes.remove(&place);
+            }
+        }
         for pane in again.into_values() {
-            if !shown.contains(&pane) {
+            let placed = shown.contains(&pane);
+            let by_places = shown
+                .iter()
+                .any(|id| *id != pane && self.panes.pane_of(*id) == pane);
+            if !placed && !by_places {
+                self.panes.remove(&pane);
+                continue;
+            }
+            if !placed {
                 self.panes.set_placeless(pane);
+            }
+            if let Some(pane) = self.panes.get_mut(&pane) {
+                // Loaded: its startup script runs.
+                pane.start();
             }
         }
         // Shows the first (going to the one showing would go back).
@@ -141,9 +165,8 @@ impl<A: App> Manager<A> {
         let saved = state.panes.get(&pane)?;
         let instance = self.make(&saved.component, Some(&saved.state))?;
         let made = self.tree.new_pane();
-        let mut pane = super::Pane::restored(saved, instance);
-        // Loaded: its startup script runs.
-        pane.start();
+        // Started once the layout is built and it is placed.
+        let pane = super::Pane::restored(saved, instance);
         self.panes.insert(made, pane);
         self.lint_pane(made);
         Some(made)

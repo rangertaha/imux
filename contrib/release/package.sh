@@ -37,7 +37,7 @@ mkdir -p "$stage"
 for program in "${programs[@]}"; do
     cp "target/$target/release/$program$exe" "$stage/"
 done
-cp README.md LICENSE-MIT LICENSE-APACHE "$stage/"
+cp README.md LICENSE "$stage/"
 mkdir -p "$stage/contrib"
 cp -R contrib/systemd "$stage/contrib/"
 

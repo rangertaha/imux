@@ -121,3 +121,31 @@ fn move_to_workspace_leaves_focus_on_the_one_focused_before() {
     let _ = m.command("move container to workspace 2");
     assert_eq!(now(m.tree()), "h[1* 3]");
 }
+
+/// i3 `con_activate_unblock`: the focus moved to the tiling takes the
+/// fullscreen from the float that had it.
+#[test]
+fn focus_mode_toggle_from_a_fullscreen_float_ends_its_fullscreen() {
+    let mut tree = Tree::new();
+    let _a = open(&mut tree);
+    let b = open(&mut tree);
+    tree.fullscreen_toggle();
+    let _ = tree.toggle_floating();
+    assert!(tree.float(b).is_some(), "b floats");
+    let _ = tree.focus_mode_toggle();
+    assert_eq!(tree.check(), Ok(()));
+    assert_ne!(tree.focused(), Some(b));
+}
+
+/// i3 `con_set_layout` on a workspace: `layout splitv` and `layout
+/// toggle split` change the workspace's own split, nesting nothing.
+#[test]
+fn a_split_layout_on_the_workspace_s_windows_is_the_workspace_s_own() {
+    let mut tree = Tree::new();
+    let _a = open(&mut tree);
+    let _b = open(&mut tree);
+    let _ = tree.set_layout(ctm::LayoutArg::Set(Layout::SplitV));
+    assert_eq!(now(&tree), "v[1 2*]");
+    let _ = tree.set_layout(ctm::LayoutArg::ToggleSplit);
+    assert_eq!(now(&tree), "h[1 2*]");
+}

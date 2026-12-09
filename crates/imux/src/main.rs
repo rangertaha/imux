@@ -509,9 +509,9 @@ const KILL_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
 
 /// Ends session `name`, returning once it has ended (its layout saved),
 /// so `imux kill; imux new` starts it afresh, not on the one ending.
-pub(crate) fn kill(dir: &Path, name: &str, keep: bool) -> Result<(), String> {
+pub(crate) fn kill(dir: &Path, name: &str, layout: server::KillLayout) -> Result<(), String> {
     let socket = live(dir, name)?;
-    client::kill(&socket, keep).map_err(|err| format!("session {name}: {err}"))?;
+    client::kill(&socket, layout).map_err(|err| format!("session {name}: {err}"))?;
     let since = std::time::Instant::now();
     while running(&socket) {
         if since.elapsed() > KILL_WAIT {
@@ -1055,7 +1055,7 @@ fn start(
     }
     let log = paths::log(dir, name);
     // What a session says may be anything: its owner's alone.
-    let stderr = imux_kernel::dirs::private_file(&log, imux_kernel::dirs::Private::Replace)
+    let stderr = imux_kernel::dirs::private_file(&log, imux_kernel::dirs::Private::Log)
         .map_err(|err| format!("{}: {err}", log.display()))?;
     let exe = imux_kernel::process::this_program()?;
     let mut server = std::process::Command::new(exe);
@@ -1864,7 +1864,9 @@ fn run(cli: Cli) -> Result<(), String> {
             list(&dir);
             Ok(())
         }
-        Some(Command::Kill { name, keep }) => kill(&dir, &target(name)?, keep),
+        Some(Command::Kill { name, keep }) => {
+            kill(&dir, &target(name)?, server::KillLayout::kept(keep))
+        }
         Some(Command::Forget { names }) => forget_saved(&dir, &names),
         Some(Command::Server {
             name,

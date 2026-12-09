@@ -29,8 +29,8 @@ send `$mod+Esc` as two Escapes). *Why:* one way back from anywhere.
 **The `$mod` layer is i3's, and no more.** COMMAND's `$mod` keys (i3's
 default config's) work from every mode, unless the mode binds the key
 itself (`Config::mode_binding`); any other `$mod` key is the program's
-in INPUT. imux's own keys are COMMAND's plain keys, or a config mode's,
-one entered for a single key (`mode --once`). *Why:* the tree is always
+in INPUT. imux's own keys are COMMAND's plain keys and the leader's tree
+(`Space` in COMMAND, `$mod+o` from every mode). *Why:* the tree is always
 one chord away while typing, and a shell keeps its Alt keys.
 
 **A pane's mode lives under ctm's.** A pane in a mode of its own that is
@@ -54,14 +54,15 @@ gives the status back. With no status line the command line is the
 screen's last row, shown only while in use. `chrome/statusline.rs`,
 `render.rs` (the `Screen::line` the focused bar becomes).
 
-**Shown when focused, blank when not, lean.** The focused pane's line
+**Shown when focused, blank when not, lean.** Off by default (the mode
+is on the bar); with `statusbars focused`, the focused pane's line
 shows the mode's first letter and how far down its history it is, on no
 colour of its own; every other pane's row is blank. *Why:* the owner's
 taste: where the focus is reads at a glance without chrome competing
 with what the panes hold.
 
-**A row held never moves.** Every pane keeps its status line's row,
-focused or not (`Bars::holds` ignores the focus). *Why:* the focus
+**A row held never moves.** With status lines on, every pane keeps its
+status line's row, focused or not (`Bars::holds` ignores the focus). *Why:* the focus
 moving must never resize a program; a terminal's program would redraw
 (SIGWINCH) on every focus change. The same holds for the line numbers'
 gutter, sized for the most lines there can be so it never widens as the
@@ -97,8 +98,8 @@ searching once.
 
 **Searching is pulled up, never a view.** A search floats over the
 screen as it is, as Telescope's find_files: a Results box (the best at
-the bottom, by the prompt; help and the map, read as a list, run down
-from the top), the prompt box under it (`> `, how many
+the bottom, by the prompt; help, read as a list, runs down from the
+top), the prompt box under it (`> `, how many
 match of how many), the preview beside them, each a rounded box titled
 on its top line; Esc and the screen is as it was. The pane search (`/`)
 previews a pane by drawing it: ctm draws the row's pane into a buffer
@@ -114,7 +115,7 @@ continues a key rises from the command line (the which-key panel, the
 completions). *Why:* the eye goes where the next key's answer is.
 
 **Typing finds, in every finder.** In every finder (the launcher, help,
-the map, the choosers, the menu's `/`) a printable key types into its
+the choosers, the menu's `/`) a printable key types into its
 search; ↑/↓ (Ctrl+p/n) move, Enter picks, Esc leaves, Tab changes tab or
 ticks a row (never steps one). Settings, the menu, the away card and the
 explorer are moved through, not typed into. The menu's `/` searches the whole menu as a command palette.
@@ -130,8 +131,8 @@ like one.
 ## Teaching
 
 **The menu teaches.** The item chosen says on the command line what it
-runs and its key; every key is listed under its mode (COMMAND's
-sub-modes and leader inside it, a pane's own keys last), from the
+runs and its key; every key is listed under its mode (the leader inside
+COMMAND, the reading modes inside VISUAL, a pane's own keys last), from the
 keymaps and the config as they are, so it is never out of date.
 `chrome/menu.rs`, `chrome/menu/keys.rs`, `chrome/help.rs`.
 
@@ -139,15 +140,14 @@ keymaps and the config as they are, so it is never out of date.
 panel's keys and the status line's hints are ordered by what usually
 follows (the model's chain of commands and keys), each with how likely.
 
-**A first run greets.** The command line names the keys to begin with
-(`i types into the pane · ? help · click M for the menu`) until a
-first `$mod` key; `:tour` walks five steps, each the key as it is bound.
+**A first run greets.** With `hints on` (off by default), the command
+line names the keys to begin with (`i types into the pane · ? help ·
+click M for the menu`) until a first `$mod` key; `:tour` walks five steps, each the key as it is bound.
 
 ## The tiling
 
 **The focus outlined, the rest faint.** Only the focused pane's outline
-is in the accent; others' lines are faint, their titles kept (`:set
-borders all` draws every pane's). A pane's name sits at its left edge
+is in the accent; others' lines are faint, their titles kept. A pane's name sits at its left edge
 on its top line, the focused one's a chip in its lines' colour.
 
 **Containers shown as what they are.** Tabs take a line (top, bottom,
@@ -171,7 +171,8 @@ its cause from anywhere, without stealing the focus.
 **Use ranks.** Panes, chords and commands are ranked by frecency
 (`ctm_core::usage`); the ranking moves the focus (`rank more|less`),
 orders the pane search, brightens titles, paces the drawing of little
-used panes and answers Tab where nothing is learned. A walk keeps its
+used panes and answers `focus predicted` (the leader's `n p`) where
+nothing is learned. A walk keeps its
 ranking while its steps follow each other. *Why:* the screen leans
 toward what the person actually uses, and says so.
 `manager/usage.rs`.
@@ -186,8 +187,8 @@ family of keys under one prefix, with the prefix still a key.
 gets a dot on the bar. *Why:* attention without a toast that steals the
 focus.
 
-**Nodes are values.** VISUAL's `y`, `d` and `p` copy, take out and put
-whole nodes (a pane or a container with all it holds) on any workspace;
+**Nodes are values.** The map's (`$mod+g`) `y`, `d` and `p` copy, take
+out and put whole nodes (a pane or a container with all it holds) on any workspace;
 a taken-out pane runs on until it is put. *Why:* the tree is edited as
 text is, with a register.
 

@@ -22,10 +22,10 @@ build components from are [ctm-widgets](https://github.com/rangertaha/imux/tree/
 application's loop and its tests, [ctm-app](https://github.com/rangertaha/imux/tree/main/crates/ctm-app).
 
 ```console
-$ make example-gallery      # every widget, a tab each
-$ make example-browse FILE=data.csv
-$ make example-dashboard
-$ make help                 # every example, with what it shows
+$ make example NAME=gallery           # every widget, a tab each
+$ FILE=data.csv make example NAME=browse
+$ make example NAME=dashboard
+$ make examples-list                 # every example
 ```
 
-MIT OR Apache-2.0.
+MIT.

@@ -1,7 +1,7 @@
 //! The menu, the one there is: the active pane's keys and commands, the
 //! workspaces, the modes, the session, help; to reach by the mouse or the
 //! keyboard. It opens from the menu's name at the bar's left end (a
-//! click, `$mod+Shift+m`, `menu`, a right-click on a pane): a one-line
+//! click, the leader's `s m`, `menu`, a right-click on a pane): a one-line
 //! bar over the main bar; an item drops its submenu below it, and a
 //! deeper one cascades sideways (left where there is no room to the
 //! right). The item chosen says on the command line what it runs and
@@ -1070,9 +1070,9 @@ impl<A: App> Overlay<A> for Menu {
 /// beside when another mode shares the word: `INPUT (filter)`, the
 /// default mode's word alone), the one
 /// it is in marked; another mode is a sub-mode of the default one, said
-/// so (`TERM › SCROLL`). A mode a key of this one enters runs that key
+/// so (`NORMAL › SCROLL`). A mode a key of this one enters runs that key
 /// (a submenu of them when several do); else the key of `pane <mode>`,
-/// when one is bound (a terminal's SCROLL, `$mod+y`); the default mode
+/// when one is bound (a terminal's SCROLL, `$mod+PageUp`); the default mode
 /// is `Esc`'s; one nothing enters is dimmed. `under` a mode's word
 /// (VISUAL), only the pane's reading modes (not its first, nor taking
 /// text), each said to be below it: `VISUAL › SCROLL`.
@@ -1104,7 +1104,7 @@ fn modes(
             } else {
                 mode.word.clone()
             };
-            // A sub-mode of the default one (TERM › SCROLL), or of `under`.
+            // A sub-mode of the default one (NORMAL › SCROLL), or of `under`.
             let word = match (under, keymaps.mode(default)) {
                 (Some(under), _) => format!("{under} › {}", mode.word),
                 (None, Some(parent)) if mode.name != default => {

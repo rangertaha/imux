@@ -3,7 +3,7 @@
 //! `:` opens the command line: ctm's commands (`q`, `split v`, `open
 //! people`), the application's `greet NAME`, and, in the counter, its own
 //! (`set 5`, `reset`; `:pane-cmdline` opens its box of them alone).
-//! `$mod+j k l ;` moves the focus; `:` then `q` quits.
+//! `$mod+h j k l` moves the focus; `:` then `q` quits.
 //!
 //! `docs/ui-tutorial.rst` walks through it, a step a file.
 #![allow(
@@ -240,7 +240,7 @@ const PARTS: [(&str, &str, &[&str]); 2] = [
     (
         "notes",
         "Notes",
-        &["A second component.", "$mod+j k l ; moves the focus."],
+        &["A second component.", "$mod+h j k l moves the focus."],
     ),
 ];
 

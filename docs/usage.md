@@ -161,7 +161,7 @@ elsewhere: [docs/keys.md](keys.md).
 | `Return`                | a new pane beside the focused one           |
 | `h j k l`, arrows       | focus left/down/up/right                    |
 | `H J K L`, Shift+arrows | move the pane; a floating one a step across the screen (or drag it by its top border) |
-| `1`…`0`                 | workspace 1…10 (the one showing: back to the one before, i3's `workspace back_and_forth`); with Shift, send the pane there (a floating one floats there; a locked one stays) |
+| `1`…`0`                 | workspace 1…10 (the one showing: it stays, as i3's default); with Shift, send the pane there (a floating one floats there; a locked one stays) |
 | `a`, `A`                | focus parent, child                         |
 | `b` / `s`               | the next pane opens to the right / below    |
 | `f`                     | fullscreen (zoom, no border) and back       |
@@ -351,12 +351,13 @@ The tree behaves as i3's does, rule for rule:
   container of their own; on an empty workspace the next pane opens in
   one. `layout` always lays out the focused node's container: with a
   container focused, the one it is in.
-* **Focus wraps.** Past the edge, `focus left|right|up|down` goes to the
+* **Focus stops at the edge** (`focus_wrapping no`, the default). With
+  `focus_wrapping yes`, past the edge `focus left|right|up|down` goes to the
   far end of the innermost container running that way, and always lands
   on a pane (from a focused container too). On a floating pane left and
   right go round the floating panes. `focus next|prev` is right or down
   as the focused node's container runs; `focus next sibling` stops at
-  the last sibling. `focus pane next|prev` (`]`, `[`) steps the panes in
+  the last sibling. `focus pane next|prev` (the leader's `n ]`, `n [`) steps the panes in
   tree order, round the end.
 * **Move** swaps with a pane beside it, goes into a container beside it
   down to its nearest edge, or leaves its container for the nearest one
@@ -791,7 +792,8 @@ shows through; `client.bar #rrggbb` paints it): `M` (the menu), the
 workspaces, the clock (with the notices not seen before it, while there
 are any), and the mode right of the clock by its first letter, in its
 colour (`C` COMMAND, `I` INPUT, `V` VISUAL, `R` RESIZE; a config mode's
-by its own first letter). Boxes and frames have square corners.
+by its own first letter). Boxes and frames have rounded corners
+(`lines`, below).
 
 A pane can have a status line on its last row, as lualine draws
 Neovim's; none is shown by default (`statusbars focused` shows the
@@ -816,7 +818,7 @@ out):
 ```
 statusline mode | percent # the default; all of them:
                           # mode git path status | keys program host position percent
-statusbars focused        # all, focused (the others' rows blank) or off
+statusbars off            # all, focused (the others' rows blank) or off
 node_numbers off          # on: a node's place on its title, tab and corner
 lines rounded             # panes', finders' and floats' lines: rounded (the
                           # default), box drawing with rounded corners; middle,
@@ -833,7 +835,7 @@ is left as it drew it.
 A segment the config names that is none of these is a plugin's
 (`imux::segment`, [scripting](scripting.md)).
 
-`Shift+n` (COMMAND and VISUAL, or `:numbers [on|off]`) shows the focused
+`Shift+n` (VISUAL, the leader's `t N`, or `:numbers [on|off]`) shows the focused
 terminal's line numbers in a gutter on its left, as Neovim's `number`
 with `relativenumber`: the cursor's line by its number in the scrollback,
 every other by how far it is from it, for a count in copy mode (`12k`).
@@ -932,7 +934,7 @@ a workspace, its VIEW); WORKSPACES; MODES: every mode with the key that
 enters it, COMMAND (Esc), INPUT (`i`), VISUAL (`v`, a terminal's
 scrollback under it: `VISUAL › SCROLL`), RESIZE (`r`) and the config's
 own modes; the one on is marked; KEYS, every key by mode; and
-SESSION: Detach, and Kill session, which ends every program in it (as
+SESSION: Detach, Sessions, and Kill session, which ends every program in it (as
 `imux kill -t NAME` does from outside); and HELP. The item chosen says
 on the bottom row what it runs (`:split v`) and its key, so the menu
 teaches both. `/` searches the whole menu, as a command palette: `spl`
@@ -1025,8 +1027,8 @@ end. `:set NAME` says its value now and what it takes; `:set` alone
 opens the command line on `set `, whose completions list every setting
 with its value now (`set hints   off · on|off`), and once a name is
 typed, each value it takes (`now` beside the one it has). The settings:
-`theme`, `statusbars`, `lines`, `focus_border`, `focus_wrapping`, `numbers`,
-`node_numbers`, `hints`, `operator`, `speculate`, `desktop-notices`,
+`theme`, `statusbars`, `lines`, `focus_wrapping`, `focus_border`, `name_chip`,
+`compact`, `numbers`, `node_numbers`, `hints`, `operator`, `speculate`, `desktop-notices`,
 `input-history`, `timeoutlen` and `editor`. A value the config would
 refuse is refused, and nothing is written.
 
@@ -1064,7 +1066,8 @@ a colour (`#00e5ff`) or a `#` in quotes (`exec sh -c 'echo # hi'`,
 A `bindsym` can bind a sequence of keys, as Neovim maps them: the keys
 are the words before the first that begins a command (`bindsym
 bracketright e errors next` is `]` then `e`). A key that begins a
-sequence and has its own binding too (`]`, focus pane next) waits
+sequence and has its own binding too (`bindsym bracketright focus pane
+next` beside the one above) waits
 `timeoutlen` (400 ms) for the rest, and runs its own when another key
 or none comes.
 

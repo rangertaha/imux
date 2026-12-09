@@ -8,7 +8,8 @@
 //! too. The weights colour the containers' lines and the workspaces'
 //! numbers (failures from the warning's colour to the danger's, matches
 //! in the info colour), so a signal is seen from anywhere and followed
-//! down to its pane (`]e`, `]m`); `Shift+c` there clears it, and a
+//! down to its pane (`errors next`, the leader's `e n`); `errors clear`
+//! (`e c`) clears it, and a
 //! pane's matches are seen once it is focused.
 
 use super::Manager;
@@ -66,7 +67,7 @@ impl<A: App> Manager<A> {
     /// Pane `id`'s weight of danger: its failures not cleared and the
     /// warnings and errors told about it not seen, together. The one
     /// weight everything that colours, paces or follows danger reads:
-    /// the lines, the frames, the bar's numbers, `]e`/`[e`.
+    /// the lines, the frames, the bar's numbers, `errors next|previous`.
     #[must_use]
     pub fn pane_danger(&self, id: PaneId) -> u64 {
         self.pane_errors(id) + self.pane_notices(id)
@@ -177,7 +178,7 @@ impl<A: App> Manager<A> {
         Some(panes[to])
     }
 
-    /// The panes weighed by `signal` in this view, in the order `]e` and
+    /// The panes weighed by `signal` in this view, in the order `errors next` and
     /// `]m` visit them: by workspace, then as the tree has them. Errors
     /// are danger's: a pane weighed by a notice is gone to as one
     /// weighed by a failure, as its lines show it.
@@ -219,7 +220,7 @@ impl<A: App> Manager<A> {
         self.workspace_weight(n, Signal::Errors)
     }
 
-    /// The panes with errors in this view, in the order `]e` visits them.
+    /// The panes with errors in this view, in the order `errors next` visits them.
     #[must_use]
     pub fn panes_with_errors(&self) -> Vec<PaneId> {
         self.panes_weighed(Signal::Errors)
@@ -266,7 +267,7 @@ impl<A: App> Manager<A> {
                 self.message = Some(match cleared {
                     None => "nothing weighs here".to_owned(),
                     Some(cleared) => {
-                        // The panes `]e` goes to: weighed by danger.
+                        // The panes `errors next` goes to: weighed by danger.
                         let left = self.panes_with_errors().len();
                         if left == 0 {
                             cleared

@@ -1,6 +1,6 @@
 //! The scope below a pane: its items (fields, columns, tabs, parts).
-//! `$mod+j k l ;` goes item to item and on to the next pane at the last;
-//! `$mod+Shift+j k l Right` moves the item, strictly; `$mod+a` lifts the scope
+//! `$mod+h j k l` goes item to item and on to the next pane at the last;
+//! `$mod+Shift+h j k l` moves the item, strictly; `$mod+a` lifts the scope
 //! to the pane and `$mod+Shift+a` takes it back down; `lock` locks what
 //! the scope is on, and a locked container is no level of its own.
 

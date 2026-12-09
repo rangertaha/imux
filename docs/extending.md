@@ -200,7 +200,7 @@ bytes, each way, until either side closes it or the pane closes.
 |---|---|
 | `output` | what the pane shows: its program's output, raw (read) |
 | `input` | bytes for the program, as if typed (write) |
-| `events` | JSON lines: `title`, `bell`, `exit` with its `code` (read) |
+| `events` | JSON lines: `title`, `bell`, `failed` with its `code` and `from` (the hooked shell, a command, the program's exit), `exit` with its `code` (read) |
 | `stdout`, `stderr` | a split pane's program's two outputs apart (read) |
 | `gate` | a gated pane starts its program once this is written to |
 | any other name | a channel of the pane's own: every connection reads what the others write |

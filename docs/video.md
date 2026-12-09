@@ -18,9 +18,9 @@ voice and posts it, linking the repository.
 | 4 | Streams (U2) | a pane's output filtered by another | `streams` | 1:00 |
 | 5 | Approval (U7) | a rollout stopping at "Deploy to production?" | `approve` | 0:45 |
 | 6 | Agents in panes (U4) | Claude spawning two agents; one waits for you | `agents` (a stand-in CLI; by hand with a real one) | 2:00 |
-| 7 | A fleet (U3, U5, U8) | `:fleet run tag:web uptime` as cards | `fleet` (its nodes over the mesh) | 1:30 |
-| 8 | The mesh (U3, U6, U9) | `:mesh` tree, a remote pane streamed, `mesh.say` | `mesh` | 2:00 |
-| 9 | Trust (PKI) | `ca init`, `ca sign`, `login`, a revoked laptop dropped | `pki` | 1:15 |
+| 7 | A fleet (U3, U5, U8) | `:fleet run tag:lab uptime` as cards | `fleet` (its nodes over the mesh) | 1:30 |
+| 8 | The mesh (U3, U6, U9) | `:mesh` tree, a remote pane streamed | `mesh` | 2:00 |
+| 9 | Trust (PKI) | `ca init`, `ca sign`, `login` | `pki` | 1:15 |
 | 10 | Extending it | `docs/extending.md`, a Python extension drawing a feed pane | `extending` | 0:45 |
 
 ## Narration
@@ -47,15 +47,14 @@ voice and posts it, linking the repository.
    is a deck of panes, their exit codes summed up on the bar."
 8. **The mesh.** "For fleets too big for SSH, or behind NAT, imux nodes
    talk over libp2p. A node lets in only the peers it names, checks every
-   request against the peer's role, and audits it. Here, hundreds of
-   nodes as a tree, a pane on another machine streamed here, and a
-   message to every node's bar."
+   request against the peer's role, and audits it. Here, the nodes as a
+   tree, and a pane on another machine streamed here."
 9. **Trust.** "For many people and machines, a fleet CA, its key on a
    YubiKey, signs nodes and people. A laptop logs in for eight hours;
    revoke a person and every session of theirs is dropped, everywhere."
 10. **Extending.** "Everything after the core is an extension: a program
     in any language speaking a few JSON lines. The docs have the whole
-    contract. imux is MIT or Apache-2.0: come build on it."
+    contract. imux is MIT: come build on it."
 
 ## Making it
 

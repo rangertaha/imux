@@ -1,7 +1,7 @@
 //! Tutorial, step 3: a pane with keys of its own: a counter.
 //!
 //! In the counter, `k` counts up, `j` down (`5k` five up), `r` resets;
-//! `?` lists the keys. `$mod+j k l ;` moves the focus; `:q` quits.
+//! `?` lists the keys. `$mod+h j k l` moves the focus; `:q` quits.
 //!
 //! `docs/ui-tutorial.rst` walks through it, a step a file.
 #![allow(
@@ -110,7 +110,7 @@ const PARTS: [(&str, &str, &[&str]); 2] = [
     (
         "notes",
         "Notes",
-        &["A second component.", "$mod+j k l ; moves the focus."],
+        &["A second component.", "$mod+h j k l moves the focus."],
     ),
 ];
 

@@ -93,6 +93,9 @@ impl Tree {
                 return Some(Note::NoTiled);
             }
             ws.float_focus = None;
+            // A float shown fullscreen loses it to the tiled pane
+            // focused (i3's `con_activate_unblock`).
+            self.settle_fullscreen();
             return Some(Note::FocusTiling);
         }
         let Some(top) = ws.floating.last() else {

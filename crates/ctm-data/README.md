@@ -19,4 +19,4 @@ interfaces, on [tokio](https://tokio.rs).
 - **Waking** (`waker`): background work wakes the application's loop
   when it lands, so nothing polls.
 
-MIT OR Apache-2.0.
+MIT.

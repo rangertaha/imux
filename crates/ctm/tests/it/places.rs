@@ -110,3 +110,84 @@ fn a_layout_file_carries_a_place_and_a_pane_its_places_alone_show() {
     assert_eq!(other.state().panes.len(), 1, "one pane");
     assert_eq!(other.state().places.len(), 2);
 }
+
+#[test]
+fn the_cursor_is_where_the_focused_place_drew_it_not_where_another_did() {
+    let mut m = plain_manager();
+    let (pane, place) = pane_and_place(&mut m);
+    let area = ratatui::layout::Rect::new(0, 0, 80, 24);
+    let shown = m.shown(area);
+    for focus in [pane, place] {
+        assert!(m.focus_pane(focus));
+        // Twice: the second restores what it kept.
+        for _ in 0..2 {
+            let mut buf = ratatui::buffer::Buffer::empty(area);
+            let cursor = some(m.render(area, &mut buf), "a cursor");
+            let at = some(
+                shown.iter().find(|(id, _)| *id == focus).map(|(_, at)| *at),
+                "the place drawn",
+            );
+            assert!(at.contains(cursor), "{cursor:?} outside {at:?}");
+        }
+    }
+}
+
+#[test]
+fn a_place_closed_by_a_program_closes_alone() {
+    let mut m = plain_manager();
+    let (pane, place) = pane_and_place(&mut m);
+    press(&mut m, "$mod+g y p Return");
+    let other = some(m.tree().focused(), "a second place");
+    m.close_pane(place);
+    let panes = m.tree().panes();
+    assert!(!panes.contains(&place), "{panes:?}");
+    assert!(panes.contains(&other) && panes.contains(&pane), "{panes:?}");
+}
+
+#[test]
+fn an_undone_place_s_pane_still_ends_with_its_last_place() {
+    let mut m = plain_manager();
+    let (pane, place) = pane_and_place(&mut m);
+    assert!(m.focus_pane(pane), "focus the pane");
+    press(&mut m, "Shift+q");
+    assert!(m.focus_pane(place), "focus the place");
+    press(&mut m, "Shift+q");
+    assert!(!m.all_panes().contains(&pane), "ended with its last place");
+    ok(m.command("undo"), "undo");
+    assert_eq!(m.tree().panes(), [place]);
+    assert!(m.focus_pane(place), "focus the place");
+    press(&mut m, "Shift+q");
+    assert!(
+        !m.all_panes().contains(&pane),
+        "ends again with its last place: {:?}",
+        m.all_panes()
+    );
+}
+
+#[test]
+fn a_workspace_deleted_in_the_map_keeps_its_floating_pane_to_put() {
+    let mut m = plain_manager();
+    press(&mut m, "Return Return $mod+Shift+space");
+    let before = m.all_panes();
+    press(&mut m, "$mod+g g g d Return");
+    press(&mut m, "$mod+g p Return");
+    let shown = m.tree().panes();
+    for id in &before {
+        assert!(
+            shown.contains(id) || !m.all_panes().contains(id),
+            "{id:?} runs, neither shown nor put: {shown:?}"
+        );
+    }
+}
+
+#[test]
+fn a_yanked_place_closed_since_still_puts_its_pane() {
+    let mut m = plain_manager();
+    let (pane, place) = pane_and_place(&mut m);
+    press(&mut m, "$mod+g y Return");
+    assert!(m.focus_pane(place), "focus the place");
+    press(&mut m, "Shift+q");
+    assert!(m.all_panes().contains(&pane), "it runs on");
+    press(&mut m, "$mod+g p Return");
+    assert_eq!(m.tree().panes().len(), 2, "{:?}", m.tree().panes());
+}

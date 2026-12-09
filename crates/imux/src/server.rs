@@ -3,8 +3,9 @@
 //!
 //! The server lives apart from any terminal, so its programs run on while
 //! no client is attached. Each client has its own ratatui terminal whose
-//! output is bytes sent over its socket; the session is as large as the
-//! smallest client attached, and a larger client shows it in its top-left.
+//! output is bytes sent over its socket; each view is as large as the
+//! smallest of its clients on each side (a client following another left
+//! out), and a larger client shows it in its top-left.
 
 use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap};
@@ -210,13 +211,34 @@ fn may_run_parsed(role: imux_kernel::Role, command: &ctm::Command) -> Result<(),
 }
 
 /// The file `command` (`export-layout`, `import-layout`) was given,
-/// `~` the home folder.
-fn layout_path(command: &str, rest: &str) -> Result<PathBuf, String> {
+/// `~` the home folder, a relative one in `base` (the focused pane's
+/// folder), never the server's.
+fn layout_path(command: &str, rest: &str, base: Option<&Path>) -> Result<PathBuf, String> {
     let rest = rest.trim().trim_matches('"');
     if rest.is_empty() {
         return Err(format!("{command} FILE: the layout's file"));
     }
-    imux_kernel::dirs::expand_home(rest).ok_or_else(|| format!("{rest}: no home folder for ~"))
+    imux_kernel::dirs::path_in(rest, base).ok_or_else(|| {
+        format!("{rest}: no home folder for ~, or no folder to find it in: give the whole path")
+    })
+}
+
+/// What a session killed does with its saved layout: said by every way
+/// a session is killed (`imux kill`, `kill-session`, an agent's tool),
+/// never a default one of them takes unawares.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum KillLayout {
+    /// Kept, for `new` to bring back (`imux kill --keep`).
+    Keep,
+    /// Forgotten: ended on purpose.
+    Forget,
+}
+
+impl KillLayout {
+    /// As `imux kill`'s `--keep` says.
+    pub(crate) const fn kept(keep: bool) -> Self {
+        if keep { Self::Keep } else { Self::Forget }
+    }
 }
 
 /// What a session starts with.
@@ -665,7 +687,7 @@ enum Msg {
     Info { replies: mpsc::SyncSender<Reply> },
     /// Someone asked the session to end, its layout kept (`imux kill
     /// --keep`) or forgotten.
-    Kill { keep: bool },
+    Kill { layout: KillLayout },
     /// A program drives the session.
     Control {
         control: Control,
@@ -925,7 +947,6 @@ struct Session {
     clients: BTreeMap<u64, Client>,
     /// The pane focused, as the scripts were last told.
     focused: Option<ctm::PaneId>,
-    /// The size every client draws at: the smallest client's.
     /// Each view's size, agreed by its clients: the smallest of each side.
     areas: HashMap<String, Rect>,
     /// The views not in the manager now, by name.
@@ -1541,7 +1562,7 @@ impl Session {
                     self.detach(id, "detached");
                 }
             }
-            KILL_SESSION => self.kill(false),
+            KILL_SESSION => self.kill(KillLayout::Forget),
             RELOAD => {
                 let said = match self.reload() {
                     Ok(said) => said,
@@ -1959,14 +1980,13 @@ impl Session {
     /// script; nothing learned from using it) written to `FILE`, `~` the
     /// home folder.
     fn export_layout(&mut self, rest: &str) -> Result<String, String> {
-        let path = layout_path(EXPORT_LAYOUT, rest)?;
+        let path = layout_path(EXPORT_LAYOUT, rest, self.focused_cwd().as_deref())?;
         let layout = self.manager.layout();
         let text = layout
             .to_json()
             .ok_or_else(|| "a pane saved what a layout file cannot hold".to_owned())?;
-        let mut file = imux_kernel::dirs::private_file(&path, imux_kernel::dirs::Private::Replace)
-            .map_err(|err| format!("{}: {err}", path.display()))?;
-        std::io::Write::write_all(&mut file, text.as_bytes())
+        // Whole or not at all: a write cut short leaves the file as it was.
+        imux_kernel::dirs::edit_theirs(&path, |_| Some(text))
             .map_err(|err| format!("{}: {err}", path.display()))?;
         let count = layout.panes.len();
         Ok(format!(
@@ -1980,7 +2000,7 @@ impl Session {
     /// workspaces added to the free ones, the first shown, each pane
     /// started again (its startup script run).
     fn import_layout(&mut self, rest: &str) -> Result<String, String> {
-        let path = layout_path(IMPORT_LAYOUT, rest)?;
+        let path = layout_path(IMPORT_LAYOUT, rest, self.focused_cwd().as_deref())?;
         let text =
             std::fs::read_to_string(&path).map_err(|err| format!("{}: {err}", path.display()))?;
         let layout = ctm::state::State::from_json(&text)
@@ -2333,6 +2353,15 @@ impl Session {
         }
     }
 
+    /// The folder of the focused pane's program, where a relative path
+    /// the person gives is found.
+    fn focused_cwd(&self) -> Option<PathBuf> {
+        self.manager
+            .tree()
+            .focused()
+            .and_then(|pane| self.manager.pane_cwd(pane))
+    }
+
     /// The folder the session's socket is in, with every other's.
     fn dir(&self) -> PathBuf {
         self.socket
@@ -2581,23 +2610,18 @@ impl Session {
             self.manager.fail("setting NAME VALUE".to_owned());
             return;
         };
-        let Some((path, _)) = &self.watch else {
+        let Some(path) = self.watch.as_ref().map(|(path, _)| path.clone()) else {
             self.manager.fail(format!(
                 "{name} {value}: for this session (no config file to keep it in)"
             ));
             return;
         };
         // A config linked from elsewhere (dotfiles) is written where the
-        // link leads, the link kept.
-        let path = std::fs::canonicalize(path).unwrap_or_else(|_| path.clone());
-        let text = std::fs::read_to_string(&path).unwrap_or_default();
-        let written = imux_kernel::dirs::private_file(&path, imux_kernel::dirs::Private::Replace)
-            .and_then(|mut file| {
-                std::io::Write::write_all(
-                    &mut file,
-                    with_setting_line(&text, name, value.trim()).as_bytes(),
-                )
-            });
+        // link leads, the link kept; whole or not at all, and one that
+        // cannot be read is left alone, never taken for empty.
+        let written = imux_kernel::dirs::edit_theirs(&path, |text| {
+            Some(with_setting_line(text, name, value.trim()))
+        });
         if let Err(err) = written {
             self.manager.fail(format!(
                 "{name} {value}: not kept in {}: {err}",
@@ -3365,9 +3389,9 @@ impl Session {
     /// purpose, its saved layout forgotten, unless `keep` (`imux kill
     /// --keep`, as `make run` restarts one) keeps it for `imux new -s
     /// NAME` to bring back.
-    fn kill(&mut self, keep: bool) {
+    fn kill(&mut self, layout: KillLayout) {
         self.ending = Some("the session was killed".to_owned());
-        self.keep = keep;
+        self.keep = layout == KillLayout::Keep;
     }
 
     /// Keeps the layout to come back to if the session was stopped (a
@@ -3417,7 +3441,7 @@ impl Session {
             Msg::Info { replies } => {
                 let _ = replies.try_send(Reply::Info(self.info()));
             }
-            Msg::Kill { keep } => self.kill(keep),
+            Msg::Kill { layout } => self.kill(layout),
             Msg::Control {
                 control: Control::Call { method, params },
                 replies,
@@ -4362,8 +4386,12 @@ fn serve(id: u64, stream: Stream, msgs: &mpsc::SyncSender<Msg>, shell: &Shared) 
             Ok(Some(Request::Info)) if !attached => Msg::Info {
                 replies: replies.clone(),
             },
-            Ok(Some(Request::Kill)) => Msg::Kill { keep: false },
-            Ok(Some(Request::KillKeeping)) => Msg::Kill { keep: true },
+            Ok(Some(Request::Kill)) => Msg::Kill {
+                layout: KillLayout::Forget,
+            },
+            Ok(Some(Request::KillKeeping)) => Msg::Kill {
+                layout: KillLayout::Keep,
+            },
             Ok(Some(Request::Control(control))) if !attached => Msg::Control {
                 control,
                 replies: replies.clone(),
@@ -5240,7 +5268,12 @@ mod tests {
     #[test]
     fn a_wake_never_waits_on_a_full_queue() {
         let (msgs, inbox) = mpsc::sync_channel(1);
-        assert!(msgs.try_send(Msg::Kill { keep: false }).is_ok());
+        assert!(
+            msgs.try_send(Msg::Kill {
+                layout: KillLayout::Forget
+            })
+            .is_ok()
+        );
         let (waker, waiting) = data_waker(msgs);
         waker.wake();
         assert!(waiting.load(Ordering::Acquire), "the flag stands for it");

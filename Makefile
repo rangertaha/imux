@@ -85,7 +85,7 @@ fmt-check: ## Check formatting without changing files
 deny: ## Audit dependencies with cargo-deny (needs cargo-deny installed)
 	$(CARGO) deny check
 
-check: fmt-check help-check clippy test ## What CI runs: all four
+check: fmt-check help-check clippy test ## Format, help widths, clippy, tests
 
 help-check: ## Fail on a help line over 80 (`make help` or its source)
 	@$(MAKE) --no-print-directory help | sed 's/\x1b\[[0-9;]*m//g' \

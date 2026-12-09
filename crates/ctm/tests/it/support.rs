@@ -21,6 +21,7 @@ use ratatui::layout::Rect;
 pub(crate) struct Probe {
     title: String,
     keys: Vec<String>,
+    at: Option<ratatui::layout::Position>,
 }
 
 impl Component for Probe {
@@ -28,7 +29,12 @@ impl Component for Probe {
         Cow::Borrowed(&self.title)
     }
 
+    fn cursor(&self) -> Option<ratatui::layout::Position> {
+        self.at
+    }
+
     fn render(&mut self, area: Rect, buf: &mut Buffer, pane: &PaneView<'_>) {
+        self.at = Some(ratatui::layout::Position::new(area.x + 1, area.y));
         let text = format!("{} {}", pane.name, self.keys.join(""));
         buf.set_stringn(
             area.x,
@@ -358,6 +364,7 @@ impl Components for Registry {
             .unwrap_or_default();
         Some(Box::new(Probe {
             title: self.title(name)?,
+            at: None,
             keys,
         }))
     }

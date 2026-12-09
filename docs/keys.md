@@ -242,9 +242,9 @@ screen; Enter stays there, Esc puts the focus back.
 | `u` | undo the last close | Neovim |
 | `Return`; `Esc`, `q` | stay on the node; marks off, then back | |
 
-Nodes are copied, deleted and put here, and only here. A yank keeps how
-to make each pane again: each put opens new ones, in the same shape,
-with the same programs and folders. A delete takes the panes themselves:
+Nodes are copied, deleted and put here, and only here. A yank keeps the
+panes themselves: each put shows the same terminals again, in the same
+shape, in places of their own (never a copy). A delete takes the panes themselves:
 the first put moves them there (`d`, `G` to a node of workspace 3, `p`),
 and leaves them yanked for the next. Panes deleted and never put run on,
 hidden, as `Space t -` hides them.
@@ -286,7 +286,7 @@ COMMAND, `i` to INPUT.
   mode, `]` paste, `d` detach, `s` sessions, `,` rename, `n`/`p` next and
   previous workspace, `o` next pane, `;` last pane, `{`/`}` swap.
 - **Setup notes, in [Systems and terminals](platforms.md#keys-and-your-desktop):** an i3 or sway desktop should keep its
-  `$mod` on Super. GNOME users should free Alt+Space (the leader) or use a prefix preset.
+  `$mod` on Super. GNOME users should free Alt+Space (i3's `focus mode_toggle`) or use a prefix preset.
   GNOME Terminal and Konsole users should switch off Alt+digit for tabs.
   macOS users should have the terminal send Option as Meta (iTerm2: Esc+;
   Terminal: Use Option as Meta; kitty: `macos_option_as_alt`; Ghostty:

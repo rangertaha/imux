@@ -365,7 +365,7 @@ def main():
                     pass
         else:
             try:
-                mcp.call("kill_session", session=args.session)
+                mcp.call("kill_session", session=args.session, layout="forget")
             except RuntimeError:
                 pass  # it never started
             if args.compose:

@@ -73,10 +73,13 @@ impl<A: App> Manager<A> {
 
     /// The nodes `nodes` copied into the register, in their order.
     pub(crate) fn yank_nodes(&mut self, nodes: &[Focus]) {
+        // The panes the nodes show, never their places: a place closed
+        // since, its pane running on, is put again.
         let shapes: Vec<Shape> = self
             .outermost(nodes)
             .into_iter()
             .filter_map(|focus| self.shape_of_focus(focus))
+            .filter_map(|shape| shape.map(&mut |id| Some(self.panes.pane_of(id))))
             .collect();
         if shapes.is_empty() {
             self.message = Some("Nothing to yank".to_owned());
@@ -109,14 +112,27 @@ impl<A: App> Manager<A> {
                 Focus::Node(id) => self.tree.focus_node(id),
                 Focus::Floating(pane) => self.tree.set_focus(pane),
             };
-            if !focused || self.tree.kill().is_none() {
+            if !focused {
                 continue;
             }
-            for pane in shape.panes() {
-                self.kept.remove(&pane);
-                self.beside.remove(&pane);
+            // What the kill took, as it says: a workspace takes its
+            // floating panes too, which its shape does not hold; each
+            // kept, never left running out of reach.
+            let Some(crate::note::Note::Killed(taken, _)) = self.tree.kill() else {
+                continue;
+            };
+            for pane in &taken {
+                self.kept.remove(pane);
+                self.beside.remove(pane);
             }
+            let held = shape.panes();
             shapes.push(shape);
+            shapes.extend(
+                taken
+                    .into_iter()
+                    .filter(|pane| !held.contains(pane))
+                    .map(|pane| self.tree.pane_shape(pane)),
+            );
         }
         if shapes.is_empty() {
             self.message = Some("Nothing to delete".to_owned());

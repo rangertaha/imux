@@ -517,8 +517,8 @@ impl<A: App> Widget<A> for Stack<A> {
         self.parts.focused()?.status()
     }
 
-    /// Its parts are items: along them `$mod+j k l ;` goes part to part and
-    /// `$mod+Shift+j k l Right` moves one; across, the pane that way.
+    /// Its parts are items: along them `$mod+h j k l` goes part to part and
+    /// `$mod+Shift+h j k l` moves one; across, the pane that way.
     fn has_items(&self) -> bool {
         self.parts.len() > 0
     }
@@ -745,8 +745,8 @@ impl<A: App> Widget<A> for Tabs<A> {
     }
 
     /// Its tabs are items, along the way they run (across for a tab line,
-    /// up and down for a column): `$mod+j k l ;` that way goes tab to tab,
-    /// `$mod+Shift+j k l Right` moves one; the other way, the pane there.
+    /// up and down for a column): `$mod+h j k l` that way goes tab to tab,
+    /// `$mod+Shift+h j k l` moves one; the other way, the pane there.
     fn has_items(&self) -> bool {
         self.parts.len() > 0
     }

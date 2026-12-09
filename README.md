@@ -101,5 +101,4 @@ in [`docs/`](docs/index.md):
 
 ## License
 
-Either of [Apache License 2.0](LICENSE-APACHE) or [MIT](LICENSE-MIT), at
-your option.
+[MIT](LICENSE).

@@ -26,8 +26,9 @@ and the extensions that join it ([architecture](architecture.md)).
 
 ## Tasks
 
-`make help` lists the tasks: `make check` runs what CI runs (format,
-clippy, tests), `make run` kills session `dev` if it runs and
+`make help` lists the tasks: `make check` runs format, clippy
+and the tests as CI does, and checks `make help`'s line widths (CI adds
+the BSD, token, recordings, performance and licence jobs), `make run` kills session `dev` if it runs and
 starts it again from a debug build, its layout kept (`SESSION=name` for
 another, `ARGS=--fresh` to drop the layout too; `make attach` to join it
 as it is; run from a terminal outside imux, as it ends the session it

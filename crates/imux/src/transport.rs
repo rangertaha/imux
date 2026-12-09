@@ -111,8 +111,8 @@ mod imp {
         let secret = secret();
         let port = inner.local_addr()?.port();
         // The secret that lets a client in: its owner's alone.
-        imux_kernel::dirs::private_file(socket, imux_kernel::dirs::Private::Replace)
-            .and_then(|mut file| file.write_all(format!("{port} {secret}\n").as_bytes()))?;
+        // Whole or not at all: a client never reads half of it.
+        imux_kernel::dirs::write_whole(socket, format!("{port} {secret}\n").as_bytes())?;
         Ok(Listener {
             inner,
             secret: secret.into(),

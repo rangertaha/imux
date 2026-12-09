@@ -48,6 +48,22 @@ pub fn runtime_dir() -> Option<PathBuf> {
     folder_var("XDG_RUNTIME_DIR")
 }
 
+/// `path`, given by a person somewhere other than where this program
+/// runs (a pane's command, a layout file): `~` the home folder, and a
+/// relative path taken from `base` (the folder of the pane it was given
+/// in), never from this program's own (a server's is wherever it was
+/// started). None when it needs a home folder or a base there is not.
+/// The one way such a path is read.
+#[must_use]
+pub fn path_in(path: &str, base: Option<&std::path::Path>) -> Option<PathBuf> {
+    let path = expand_home(path)?;
+    if path.is_absolute() {
+        Some(path)
+    } else {
+        base.map(|base| base.join(path))
+    }
+}
+
 /// A folder environment variable `name` names (imux's own, `IMUX_DIR`;
 /// Windows', `APPDATA`), by the same rule: none when it is unset, empty
 /// or not absolute. The one way a folder is read from the environment
@@ -72,8 +88,11 @@ pub enum Private {
     New,
     /// Written to its end, made when missing (a log).
     Append,
-    /// Written over, made when missing (a list kept whole).
-    Replace,
+    /// A log begun afresh: emptied, then written from its start, made
+    /// when missing. Never a file kept: a record goes by [`write_whole`],
+    /// a person's own file by [`edit_theirs`], so a write cut short never
+    /// empties it.
+    Log,
 }
 
 // The policy, stated once, every function below keeping to it:
@@ -150,6 +169,43 @@ pub fn write_whole(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> 
             Err(err)
         }
     }
+}
+
+/// Changes the person's own file `path` (a config, a manifest, a layout
+/// they named) by `change`, given what it holds (none yet is empty; one
+/// unreadable an error, never taken for empty and written over), and
+/// writes its answer whole ([`write_whole`]); `None` leaves it as it is.
+/// A link is followed (dotfiles): the file it leads to is written, the
+/// link kept; a file there keeps its mode, a new one is 0600. The one way
+/// a person's file is written. Whether it was.
+pub fn edit_theirs(
+    path: &std::path::Path,
+    change: impl FnOnce(&str) -> Option<String>,
+) -> std::io::Result<bool> {
+    let real = match std::fs::canonicalize(path) {
+        Ok(real) => real,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => path.to_path_buf(),
+        Err(err) => return Err(err),
+    };
+    let (text, mode) = match std::fs::read_to_string(&real) {
+        Ok(text) => (text, Some(std::fs::metadata(&real)?.permissions())),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => (String::new(), None),
+        Err(err) => return Err(err),
+    };
+    let Some(text) = change(&text) else {
+        return Ok(false);
+    };
+    if let Some(parent) = real
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+    {
+        make_dirs(parent)?;
+    }
+    write_whole(&real, text.as_bytes())?;
+    if let Some(mode) = mode {
+        std::fs::set_permissions(&real, mode)?;
+    }
+    Ok(true)
 }
 
 /// Adds `bytes` to kept record `path`, after what it holds, the whole
@@ -298,13 +354,13 @@ fn open_private(path: &std::path::Path, how: Private) -> std::io::Result<std::fs
         | match how {
             Private::New => OFlags::CREATE | OFlags::EXCL,
             Private::Append => OFlags::CREATE | OFlags::APPEND,
-            Private::Replace => OFlags::CREATE,
+            Private::Log => OFlags::CREATE,
         };
     let (fd, stat) = open_checked(path, flags)?;
     if stat.st_mode & 0o077 != 0 {
         rustix::fs::fchmod(&fd, Mode::from_raw_mode(0o600))?;
     }
-    if how == Private::Replace {
+    if how == Private::Log {
         // Emptied only once it is known to be ours.
         rustix::fs::ftruncate(&fd, 0)?;
     }
@@ -317,7 +373,7 @@ fn open_private(path: &std::path::Path, how: Private) -> std::io::Result<std::fs
     match how {
         Private::New => options.write(true).create_new(true),
         Private::Append => options.append(true).create(true),
-        Private::Replace => options.write(true).create(true).truncate(true),
+        Private::Log => options.write(true).create(true).truncate(true),
     };
     options.open(path)
 }
@@ -468,7 +524,7 @@ mod tests {
             assert!(wrote.is_ok());
         }
         assert_eq!(std::fs::read(&path).unwrap_or_default(), b"xx");
-        let wrote = private_file(&path, Private::Replace).and_then(|mut file| file.write_all(b"y"));
+        let wrote = private_file(&path, Private::Log).and_then(|mut file| file.write_all(b"y"));
         assert!(wrote.is_ok());
         assert_eq!(std::fs::read(&path).unwrap_or_default(), b"y");
         let _ = std::fs::remove_dir_all(&base);
@@ -530,7 +586,7 @@ mod tests {
         let _ = std::fs::write(&target, "keep");
         let link = base.join("revocations");
         let _ = std::os::unix::fs::symlink(&target, &link);
-        assert!(private_file(&link, Private::Replace).is_err());
+        assert!(private_file(&link, Private::Log).is_err());
         assert_eq!(std::fs::read_to_string(&target).unwrap_or_default(), "keep");
         let _ = std::fs::remove_dir_all(&base);
     }

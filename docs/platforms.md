@@ -7,8 +7,8 @@ title: Systems, terminals and running as a service
 ## Systems
 
 imux runs on Linux, macOS, the BSDs and Windows (10 and later, ConPTY):
-CI tests it on Linux, macOS and Windows and builds it for FreeBSD and
-NetBSD. A session's socket is a Unix socket; on Windows it is a port on
+CI tests it on Linux, macOS and Windows and checks that it compiles for
+FreeBSD and NetBSD. A session's socket is a Unix socket; on Windows it is a port on
 the loopback, its number and a secret in the socket's file, which only
 its owner can read. A pane's working directory is saved from `/proc` on
 Linux, from `lsof` (every 30 s at most) on macOS and the BSDs; on Windows
@@ -33,8 +33,8 @@ system's terminfo has.
 before imux sees them:
 
 - An i3 or sway desktop should keep its own `$mod` on Super.
-- GNOME takes Alt+Space: free it for the leader from any mode, or use
-  Space in COMMAND.
+- GNOME takes Alt+Space, i3's `focus mode_toggle`: free it, or run
+  `:focus mode_toggle`.
 - GNOME Terminal and Konsole: switch off Alt+digit for their tabs.
 - macOS: have the terminal send Option as Meta (iTerm2: Esc+; Terminal:
   Use Option as Meta; kitty: `macos_option_as_alt`; Ghostty:

@@ -155,12 +155,7 @@ fn tools() -> Vec<Value> {
             }),
             &[],
         ),
-        tool(
-            "kill_session",
-            "Ends a session and every program in it",
-            &json!({ "session": { "type": "string", "description": "The session's name" } }),
-            &["session"],
-        ),
+        kill_tool(),
     ];
     tools.extend(pane_tools(&session, &pane, &command));
     tools.extend(agent_tools(&session));
@@ -431,6 +426,19 @@ fn pane_tools(session: &Value, pane: &Value, command: &Value) -> Vec<Value> {
     ]
 }
 
+/// `kill_session`: its layout's fate said by its caller, never assumed.
+fn kill_tool() -> Value {
+    tool(
+        "kill_session",
+        "Ends a session and every program in it; its saved layout kept for start_session to bring back, or forgotten, as `layout` says",
+        &json!({
+            "session": { "type": "string", "description": "The session's name" },
+            "layout": { "type": "string", "enum": ["keep", "forget"], "description": "keep: its layout saved, start_session brings it back (imux kill --keep); forget: deleted (imux kill)" },
+        }),
+        &["session", "layout"],
+    )
+}
+
 /// What tool `name` answers for `args`: its text, or why it failed.
 fn call(dir: &Path, start: Starter<'_>, name: &str, args: &Value) -> Result<String, String> {
     let text = |key: &str| imux_kernel::params::text(args, key);
@@ -462,8 +470,19 @@ fn call(dir: &Path, start: Starter<'_>, name: &str, args: &Value) -> Result<Stri
             // ended, so start_session after it starts it afresh.
             let session = text("session")?.ok_or("which session?")?;
             let session = crate::session_name(&session)?;
-            crate::kill(dir, session, false)?;
-            Ok(format!("session {session} ended"))
+            let layout = match text("layout")?.as_deref() {
+                Some("keep") => crate::server::KillLayout::Keep,
+                Some("forget") => crate::server::KillLayout::Forget,
+                _ => return Err("layout: keep or forget its saved layout?".into()),
+            };
+            crate::kill(dir, session, layout)?;
+            Ok(format!(
+                "session {session} ended, its layout {}",
+                match layout {
+                    crate::server::KillLayout::Keep => "kept",
+                    crate::server::KillLayout::Forget => "forgotten",
+                }
+            ))
         }
         _ if name.ends_with("_agent") || name == "list_agents" || name == "agent_result" => {
             agent_call(dir, name, args)

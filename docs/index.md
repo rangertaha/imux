@@ -21,7 +21,7 @@ $ imux kill -t work             # end one
 ```
 
 Inside you start in COMMAND, where i3's keys work without `$mod`:
-`Return` opens a terminal, `j k l ;` move the focus, `1…0` switch
+`Return` opens a terminal, `h j k l` move the focus, `1…0` switch
 workspaces, `i` types into the terminal (`$mod+Esc` back), and from
 there i3's `$mod` keys alone are imux's; `$mod+Shift+e` detaches, `?`
 shows help, and `M` at the bar's
@@ -39,7 +39,7 @@ you attach again.
 
 A failing command, or a line matching a watch (`:/ ERROR`), weighs its
 pane: the borders above it and its workspace's number turn toward red,
-`]e` goes to it and `Shift+c` clears it. `/` finds any pane, previewed
+the leader's `e n` goes to it and `e c` clears it. `/` finds any pane, previewed
 live, the most used first ([usage](usage.md#errors-and-watches-the-tree-weighed-by-signals)).
 
 Layouts go beyond splits: tabbed, stacked, and a carousel with the open

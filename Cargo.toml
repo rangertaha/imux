@@ -5,21 +5,21 @@ members = ["crates/ctm-core", "crates/ctm", "crates/ctm-data", "crates/ctm-widge
 exclude = ["vendor"]
 
 [workspace.package]
-version = "0.0.1"
+version = "0.0.2"
 edition = "2024"
 rust-version = "1.95"
-license = "MIT OR Apache-2.0"
+license = "MIT"
 repository = "https://github.com/rangertaha/imux"
 authors = ["Rangertaha"]
 
 [workspace.dependencies]
-ctm-core = { path = "crates/ctm-core", version = "0.0.1" }
-ctm = { path = "crates/ctm", version = "0.0.1" }
-ctm-data = { path = "crates/ctm-data", version = "0.0.1" }
-ctm-widgets = { path = "crates/ctm-widgets", version = "0.0.1" }
-ctm-app = { path = "crates/ctm-app", version = "0.0.1" }
-imux-kernel = { path = "crates/imux-kernel", version = "0.0.1" }
-imux-fleet = { path = "crates/imux-fleet", version = "0.0.1" }
+ctm-core = { path = "crates/ctm-core", version = "0.0.2" }
+ctm = { path = "crates/ctm", version = "0.0.2" }
+ctm-data = { path = "crates/ctm-data", version = "0.0.2" }
+ctm-widgets = { path = "crates/ctm-widgets", version = "0.0.2" }
+ctm-app = { path = "crates/ctm-app", version = "0.0.2" }
+imux-kernel = { path = "crates/imux-kernel", version = "0.0.2" }
+imux-fleet = { path = "crates/imux-fleet", version = "0.0.2" }
 # The data port's methods are async, held as `dyn Api`.
 async-trait = "0.1"
 # The clock at the right end of the bar, and the time a record is shown at.

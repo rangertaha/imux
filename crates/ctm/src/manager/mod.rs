@@ -90,9 +90,11 @@ pub(crate) struct Hits {
     /// Every target, in the order drawn: the last under a point is the
     /// one on top, and the one hit.
     targets: Vec<(Rect, Target)>,
-    /// Each pane's inside, as drawn: where a click in it lands, and the
-    /// part of it its program shows (past its margin).
-    insides: Vec<(PaneId, Rect, Rect)>,
+    /// Each pane's inside, as drawn: where a click in it lands, the part
+    /// of it its program shows (past its margin), and the cell of what
+    /// its component drew that shows at its corner (a place cropped and
+    /// panned: not its first).
+    insides: Vec<(PaneId, Rect, Rect, Position)>,
 }
 
 impl Hits {
@@ -106,7 +108,35 @@ impl Hits {
     pub(crate) fn inside(&mut self, pane: PaneId, area: Rect, margin: u16) {
         let margin = margin.min(area.width);
         let program = Rect::new(area.x + margin, area.y, area.width - margin, area.height);
-        self.insides.push((pane, area, program));
+        self.insides.push((pane, area, program, Position::ORIGIN));
+    }
+
+    /// Records that pane `pane`'s inside, last recorded, shows what its
+    /// component drew from cell `from` (rows skipped, columns panned).
+    pub(crate) fn cropped(&mut self, pane: PaneId, from: Position) {
+        if let Some(inside) = self.insides.iter_mut().rev().find(|(id, ..)| *id == pane) {
+            inside.3 = from;
+        }
+    }
+
+    /// Screen point `at` as a cell of what pane `pane`'s component drew:
+    /// the one way a click, a pick or the mouse reaches it, a cropped
+    /// place's offset added. None outside its inside.
+    pub(crate) fn cell_of(&self, pane: PaneId, at: Position) -> Option<Position> {
+        let (_, inside, _, from) = self.insides.iter().rev().find(|(id, ..)| *id == pane)?;
+        inside
+            .contains(at)
+            .then(|| Position::new(at.x - inside.x + from.x, at.y - inside.y + from.y))
+    }
+
+    /// Where pane `pane`'s cropped place starts in what its component
+    /// drew: the origin for a place showing it whole.
+    pub(crate) fn crop_of(&self, pane: PaneId) -> Position {
+        self.insides
+            .iter()
+            .rev()
+            .find(|(id, ..)| *id == pane)
+            .map_or(Position::ORIGIN, |inside| inside.3)
     }
 
     /// Pane `pane`'s inside, as drawn.
@@ -114,8 +144,8 @@ impl Hits {
         self.insides
             .iter()
             .rev()
-            .find(|(id, _, _)| *id == pane)
-            .map(|(_, area, _)| *area)
+            .find(|(id, ..)| *id == pane)
+            .map(|(_, area, ..)| *area)
     }
 
     /// The part of pane `pane`'s inside its program shows, as drawn in
@@ -124,8 +154,8 @@ impl Hits {
         self.insides
             .iter()
             .rev()
-            .find(|(id, _, _)| *id == pane)
-            .map(|(_, _, program)| *program)
+            .find(|(id, ..)| *id == pane)
+            .map(|(_, _, program, _)| *program)
     }
 
     /// What is on top at `at`.
@@ -689,6 +719,9 @@ pub struct Manager<A: App = NoApp> {
     /// How far along a place showing a pane bigger than it is panned:
     /// the column it starts at (Shift and the wheel move it).
     pub(crate) pans: HashMap<PaneId, u16>,
+    /// Each place's text cursor on the screen as it was last drawn
+    /// there: the focused one's is the terminal's.
+    pub(crate) cursors: HashMap<PaneId, Option<Position>>,
 }
 
 impl<A: App> Manager<A> {
@@ -774,6 +807,7 @@ impl<A: App> Manager<A> {
             tiling: None,
             sizing: None,
             pans: HashMap::new(),
+            cursors: HashMap::new(),
         }
     }
 
@@ -1945,16 +1979,19 @@ impl<A: App> Manager<A> {
     /// Whether it took it.
     fn send_mouse(&mut self, id: PaneId, mouse: MouseEvent, at: Position, was: Rect) -> bool {
         let inside = self.hits.program_of(id).unwrap_or(was);
+        let from = self.hits.crop_of(id);
         let Some(pane) = self.panes.get_mut(&id) else {
             return false;
         };
         let mut within = mouse;
         within.column =
             at.x.saturating_sub(inside.x)
-                .min(inside.width.saturating_sub(1));
+                .min(inside.width.saturating_sub(1))
+                .saturating_add(from.x);
         within.row =
             at.y.saturating_sub(inside.y)
-                .min(inside.height.saturating_sub(1));
+                .min(inside.height.saturating_sub(1))
+                .saturating_add(from.y);
         pane.instance.mouse(within)
     }
 
@@ -2488,18 +2525,14 @@ impl<A: App> Manager<A> {
     /// inside it (a second on the same cell soon after: a double click),
     /// and does what it asks.
     fn click_in(&mut self, pane: PaneId, at: Position) {
-        let Some(inside) = self.hits.inside_of(pane) else {
+        let Some(within) = self.hits.cell_of(pane, at) else {
             return;
         };
-        if !inside.contains(at) {
-            return;
-        }
         let now = std::time::Instant::now();
         let double = self.last_click.is_some_and(|(when, on, was)| {
             on == pane && was == at && now.duration_since(when) < Self::DOUBLE
         });
         self.last_click = if double { None } else { Some((now, pane, at)) };
-        let within = Position::new(at.x - inside.x, at.y - inside.y);
         let name = self.pane_name(pane);
         let Some(found) = self.panes.get_mut(&pane) else {
             return;
@@ -3242,7 +3275,14 @@ impl<A: App> Manager<A> {
     /// groups it heads go with it), the focus kept where it was when
     /// that pane stays: how a program closes a pane (`pane.close`), as a
     /// pane's own end closes it.
+    /// A place given closes alone, as `kill` on it does: the terminal
+    /// it shows runs on in its other places.
     pub fn close_pane(&mut self, id: PaneId) {
+        if self.panes.places().contains_key(&id) {
+            self.close_one(id);
+            self.after();
+            return;
+        }
         self.reap_these(vec![id]);
     }
 
@@ -3355,13 +3395,9 @@ impl<A: App> Manager<A> {
 
     /// Hands pane `id` a pick at `at` (on the screen).
     fn pick(&mut self, id: PaneId, at: Position, how: Pick) {
-        let Some(inside) = self.hits.inside_of(id) else {
+        let Some(within) = self.hits.cell_of(id, at) else {
             return;
         };
-        if !inside.contains(at) {
-            return;
-        }
-        let within = Position::new(at.x - inside.x, at.y - inside.y);
         let name = self.pane_name(id);
         let Some(pane) = self.panes.get_mut(&id) else {
             return;

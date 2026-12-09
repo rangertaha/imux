@@ -50,26 +50,28 @@ pub(crate) fn install(dir: &Path) -> std::io::Result<bool> {
     for (name, text) in THEMES {
         write(&folder.join(name), text)?;
     }
-    let config = dir.join("config");
-    let mut text = std::fs::read_to_string(&config).unwrap_or_default();
-    if !text.contains("include themes/") {
+    // A config linked from elsewhere (dotfiles) is written where the link
+    // leads, the link kept; one unreadable is left alone.
+    imux_kernel::dirs::edit_theirs(&dir.join("config"), |text| {
+        if text.contains("include themes/") {
+            return None;
+        }
+        let mut text = text.to_owned();
         if !text.is_empty() && !text.ends_with('\n') {
             text.push('\n');
         }
         text.push_str(&listed());
-        // A config linked from elsewhere (dotfiles) is written where the
-        // link leads, the link kept.
-        let path = std::fs::canonicalize(&config).unwrap_or(config);
-        write(&path, &text)?;
-    }
+        Some(text)
+    })?;
     Ok(true)
 }
 
-/// `path` written over with `text`, made (its folder too) when missing.
+/// `path` written whole with `text`, made (its folder too) when missing.
 fn write(path: &Path, text: &str) -> std::io::Result<()> {
-    use std::io::Write as _;
-    imux_kernel::dirs::private_file(path, imux_kernel::dirs::Private::Replace)?
-        .write_all(text.as_bytes())
+    if let Some(parent) = path.parent() {
+        imux_kernel::dirs::private_dir(parent)?;
+    }
+    imux_kernel::dirs::write_whole(path, text.as_bytes())
 }
 
 #[cfg(test)]

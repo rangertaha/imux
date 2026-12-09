@@ -12,8 +12,8 @@ ignore = [
 ]
 
 [licenses]
-# The workspace is MIT OR Apache-2.0; its dependencies must be as
-# permissive, so the core binary can be shipped under those terms.
+# The workspace is MIT; its dependencies must be permissive and
+# compatible with it, so the core binary can be shipped under MIT.
 # (A SurrealDB store would be a program of its own, with its own terms.)
 allow = [
   "MIT",

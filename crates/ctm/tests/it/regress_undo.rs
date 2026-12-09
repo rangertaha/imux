@@ -346,3 +346,24 @@ fn a_layout_added_with_every_workspace_named_and_empty() {
         made.err().map(|e| e.to_string())
     );
 }
+
+#[test]
+fn a_workspace_closed_then_undone_puts_back_a_pane_its_place_still_shows() {
+    let mut m = manager();
+    m.start();
+    for line in [
+        "workspace new",
+        "yank",
+        "open",
+        "open",
+        "put",
+        "move container to workspace 3",
+    ] {
+        let _ = m.command(line);
+    }
+    let before = all(&m);
+    let _ = m.command("close workspace");
+    let _ = m.command("undo");
+    let strip = |s: String| s.replace(['!', '^', '*'], "");
+    assert_eq!(strip(all(&m)), strip(before));
+}

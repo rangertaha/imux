@@ -1101,23 +1101,37 @@ impl Tree {
     }
 
     /// The rule kept where the focus moves by place (a tab stepping
-    /// aside, a focus put back): a tiled pane shown fullscreen that has
-    /// not the focus is shown fullscreen no more, unless a float has the
-    /// focus over it. Never in `tidy`, which runs halfway through an
-    /// operation that puts the focus back after it.
+    /// aside, a focus put back, the focus moved between the layers): a
+    /// pane shown fullscreen, tiled or floating, that has not the focus
+    /// is shown fullscreen no more, unless a float has the focus over it
+    /// ([`Self::fullscreen_unfocused`], the rule [`Self::check`] holds).
+    /// Never in `tidy`, which runs halfway through an operation that puts
+    /// the focus back after it.
     pub fn settle_fullscreen(&mut self) {
         let numbers: Vec<u16> = self.workspaces.keys().copied().collect();
         for n in numbers {
-            let focused = self.focused_tiled(n);
-            let Some(ws) = self.ws_mut(n) else { continue };
-            if let Some(shown) = ws.fullscreen
-                && ws.float_focus.is_none()
-                && !ws.floating.iter().any(|f| f.pane == shown)
-                && focused != Some(shown)
+            if self.fullscreen_unfocused(n)
+                && let Some(ws) = self.ws_mut(n)
             {
                 ws.fullscreen = None;
             }
         }
+    }
+
+    /// Whether workspace `n` shows a pane fullscreen that has not the
+    /// focus, no float having it over it: the one statement of the rule.
+    fn fullscreen_unfocused(&self, n: u16) -> bool {
+        let Some(ws) = self.workspace(n) else {
+            return false;
+        };
+        let floats = |pane: PaneId| ws.floating.iter().any(|float| float.pane == pane);
+        let focused = ws
+            .float_focus
+            .filter(|pane| floats(*pane))
+            .or_else(|| self.focused_tiled(n));
+        let over = ws.float_focus.is_some_and(floats);
+        ws.fullscreen
+            .is_some_and(|pane| Some(pane) != focused && !over)
     }
 
     /// A tree an older build stored made one this build would store, as
@@ -1802,11 +1816,7 @@ impl Tree {
         }
         // The focus is where it can be seen: on the pane shown
         // fullscreen, or on a pane floating over it.
-        let over = ws.float_focus.is_some_and(floats);
-        if ws
-            .fullscreen
-            .is_some_and(|pane| Some(pane) != focused && !over)
-        {
+        if self.fullscreen_unfocused(n) {
             return bad("the fullscreen pane does not have the focus");
         }
         let leaf = self.focused_leaf_under(ws.root);

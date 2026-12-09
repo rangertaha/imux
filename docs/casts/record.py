@@ -91,7 +91,7 @@ def type_keys(*words, pause=0.6):
 
 def tiling():
     keys("M-Enter", "M-Enter", pause=1.0)
-    keys("M-j", pause=0.8)           # the focus left, as i3's $mod+j
+    keys("M-h", pause=0.8)           # the focus left: $mod+h
     type_line("echo three terminals, tiled as i3 tiles windows", 1.2)
     keys("M-w", pause=1.5)       # tabbed
     keys("M-e", pause=1.5)       # split again
@@ -105,12 +105,12 @@ def dag():
 
 def streams():
     keys("M-Enter", pause=1.0)
-    keys("M-j", pause=0.6)
+    keys("M-h", pause=0.6)
     # The reader first: pane 2's output, filtered.
     type_line("imux stream -p 2 output | grep --line-buffered 5", 1.0)
-    keys("M-\\;", pause=0.6)       # the focus right: $mod+;
+    keys("M-l", pause=0.6)         # the focus right: $mod+l
     type_line("for i in $(seq 1 40); do echo line $i; sleep 0.15; done", 7.5)
-    keys("M-j", pause=0.6)
+    keys("M-h", pause=0.6)
     type_keys("C-c", pause=1.0)
 
 
@@ -173,7 +173,7 @@ def sessions():
         time.sleep(0.04)
     keys("Escape", pause=0.6)    # vim's, as INPUT hands it Escape
     keys("M-i", pause=0.6)       # back to COMMAND
-    keys("M-D", pause=1.5)       # detach: the session runs on
+    keys("M-E", pause=1.5)       # detach ($mod+Shift+e): the session runs on
     type_line("imux ls", 2.0, inside=False)
     type_line("imux attach -t demo", 3.0, inside=False)
 
@@ -193,7 +193,7 @@ def extending():
     type_line("python3 examples/extensions/board.py &", 2.5)
     keys("M-Enter", pause=1.5)
     keys("M-Enter", pause=1.5)
-    keys("M-j", pause=1.5)
+    keys("M-h", pause=1.5)
 
 
 def fleet():
@@ -232,7 +232,7 @@ def agents():
     def call(line, pause):
         type_line(line, pause)
         # A new agent's pane takes the focus: back to the shell, at the left.
-        keys("M-j", "M-j", pause=0.4)
+        keys("M-h", "M-h", pause=0.4)
     call("imux call agent.spawn '{\"cli\":\"stand-in\",\"name\":\"refactor\",\"prompt\":\"rename the parser\"}'", 1.0)
     call("imux call agent.spawn '{\"cli\":\"stand-in\",\"name\":\"release\",\"prompt\":\"ship it\"}'", 4.0)
     call("imux call agent.answer '{\"agent\":\"refactor\",\"text\":\"1\"}'", 3.0)

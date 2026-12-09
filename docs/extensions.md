@@ -420,8 +420,8 @@ when = "kubectl apply"
 A prompt whose screen holds an `escalate` phrase anywhere waits for a
 person, and `agent.answer` weighs the screen again as it answers.
 
-Token budgets are the agent CLI's own (`args = ["--max-turns", "20"]`);
-imux enforces time.
+Token budgets are the agent CLI's own (`spawn_agent`'s `args`:
+`["--max-turns", "20"]`); imux enforces time.
 
 ## History: imux-store
 

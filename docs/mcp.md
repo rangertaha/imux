@@ -19,7 +19,7 @@ or `claude mcp add imux -- imux mcp`.
 |-----------------|------------------------------------------------------------------|
 | `list_sessions` | the running sessions                                             |
 | `start_session` | start one in the background (`session`, `command`, `cwd`, `fresh`) |
-| `kill_session`  | end one                                                          |
+| `kill_session`  | end one, its saved layout kept or forgotten (`layout`, required) |
 | `list_panes`    | a session's panes: number, workspace, title, focus               |
 | `read_pane`     | what a pane shows, as text (`scrollback` lines before it)        |
 | `type_text`     | type into a pane's program (`enter` presses Return after)        |
@@ -32,8 +32,9 @@ or `claude mcp add imux -- imux mcp`.
 | `chat_send`, `chat_read`, `chat_who` | the operators' chat: say something as an agent (`name`, `to` for one person; `@name` tells them), its newest messages, who is in it |
 | `input_history` | what the person typed and pasted, the commands their shells ran (with how each ended), their snippets: `text`, `kind`, `limit` |
 
-A pane is named by its number; left out, the focused one. A session left
-out is the only one running.
+A pane is named by its number; left out, the focused one (`focus_pane`
+and `close_pane` need one). A session left out is the only one running
+(`kill_session` needs one).
 
 With [imux-agents](extensions.md#agents-imux-agents) in the session, an
 agent can run other agents, each in a pane (and a git worktree) of its
@@ -62,7 +63,7 @@ that a change did ([performance](performance.md#instrumentation-the-architecture
 A lead agent hands out work a pane each and waits on one place for the
 answers, rather than polling every pane: each worker ends by publishing
 how it went (`imux pub crew.done "name exit 0"`), and a board pane
-prints the topic (`imux sub 'crew.*'`). The lead waits on the board
+prints the topic (`imux sub -n N crew.done`). The lead waits on the board
 (`wait_for` with `fresh`), then reads only the panes of those that
 failed. You watch the whole crew live with `imux attach -t crew -r`.
 
@@ -124,8 +125,7 @@ lead: docs reported exit 0
 lead: site reported exit 0
 lead: shots reported exit 0
 lead: kernel reported exit 0
-lead: agent waiting on '> 1. Yes'
-lead: answered it: 1
+lead: helper asked '> 1. Yes': answered 1
 lead: all passed
 ```
 
