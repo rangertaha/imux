@@ -337,6 +337,8 @@ impl ctm::ChooserSource for Previewed {
                 label: (*name).to_owned(),
                 note: "a row".to_owned(),
                 ticked: false,
+                tone: ctm::Tone::Plain,
+                chip: String::new(),
             })
             .collect()
     }
@@ -629,6 +631,8 @@ impl ctm::ChooserSource for PanesPreviewed {
                 label: format!("1 › Table {n}"),
                 note: format!("pane {n}"),
                 ticked: false,
+                tone: ctm::Tone::Plain,
+                chip: String::new(),
             })
             .collect()
     }

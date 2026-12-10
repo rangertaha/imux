@@ -1,6 +1,6 @@
-diff --color -ru '--color=never' -x Cargo.lock -x Cargo.toml.orig -x .cargo-ok -x .cargo_vcs_info.json -x target a/vt100/src/cell.rs vt100/src/cell.rs
---- a/vt100/src/cell.rs	2026-12-06 18:21:51.242373494 -0500
-+++ vt100/src/cell.rs	2026-12-06 18:21:51.246794893 -0500
+diff -ru -x Cargo.lock -x Cargo.toml.orig -x .cargo-ok -x .cargo_vcs_info.json -x target a/vt100/src/cell.rs vt100/src/cell.rs
+--- a/vt100/src/cell.rs	2026-12-10 04:59:59.554776286 -0500
++++ vt100/src/cell.rs	2026-12-10 04:59:59.558863459 -0500
 @@ -53,6 +53,17 @@
          self.attrs = a;
      }
@@ -19,10 +19,21 @@ diff --color -ru '--color=never' -x Cargo.lock -x Cargo.toml.orig -x .cargo-ok -
      pub(crate) fn append(&mut self, c: char) {
          let len = self.len();
          if len >= CONTENT_BYTES - 4 {
-diff --color -ru '--color=never' -x Cargo.lock -x Cargo.toml.orig -x .cargo-ok -x .cargo_vcs_info.json -x target a/vt100/src/grid.rs vt100/src/grid.rs
---- a/vt100/src/grid.rs	2026-12-06 18:21:51.242849792 -0500
-+++ vt100/src/grid.rs	2026-12-06 18:21:51.246835272 -0500
-@@ -22,6 +22,9 @@
+diff -ru -x Cargo.lock -x Cargo.toml.orig -x .cargo-ok -x .cargo_vcs_info.json -x target a/vt100/src/grid.rs vt100/src/grid.rs
+--- a/vt100/src/grid.rs	2026-12-10 04:59:59.555010428 -0500
++++ vt100/src/grid.rs	2026-12-10 04:59:59.558908778 -0500
+@@ -12,6 +12,10 @@
+     origin_mode: bool,
+     saved_origin_mode: bool,
+     scrollback: Option<ScrollbackState>,
++    /// What a cell blanked by scrolling, inserting or deleting is given
++    /// (imux's patch): the attributes in use, as an erase gives (the
++    /// background-colour erase `xterm-256color` says it does).
++    blank: crate::attrs::Attrs,
+ }
+ 
+ #[derive(Clone, Debug)]
+@@ -22,6 +26,9 @@
      /// The number of rows of scrollback there *would* be if the scrollback
      /// capacity were unlimited.
      unbounded_len: usize,
@@ -32,7 +43,7 @@ diff --color -ru '--color=never' -x Cargo.lock -x Cargo.toml.orig -x .cargo-ok -
  }
  
  #[derive(Clone, Copy, Debug)]
-@@ -39,6 +42,7 @@
+@@ -39,6 +46,7 @@
                  capacity,
                  offset: 0,
                  unbounded_len: 0,
@@ -40,7 +51,15 @@ diff --color -ru '--color=never' -x Cargo.lock -x Cargo.toml.orig -x .cargo-ok -
              }),
          };
          Self {
-@@ -128,6 +132,9 @@
+@@ -51,6 +59,7 @@
+             origin_mode: false,
+             saved_origin_mode: false,
+             scrollback,
++            blank: crate::attrs::Attrs::default(),
+         }
+     }
+ 
+@@ -128,6 +137,9 @@
              self.rows.splice(0..0, pulled);
              self.rows.resize_with(size.rows().into(), new_row);
              scrollback.unbounded_len -= usize::from(num_pulled);
@@ -50,7 +69,7 @@ diff --color -ru '--color=never' -x Cargo.lock -x Cargo.toml.orig -x .cargo-ok -
              num_pulled
          } else {
              self.rows.resize_with(size.rows().into(), new_row);
-@@ -174,6 +181,19 @@
+@@ -174,6 +186,19 @@
          self.pos
      }
  
@@ -70,7 +89,7 @@ diff --color -ru '--color=never' -x Cargo.lock -x Cargo.toml.orig -x .cargo-ok -
      pub fn set_pos(&mut self, mut pos: Pos) {
          if self.origin_mode {
              pos.row = pos.row.saturating_add(self.scroll_top);
-@@ -260,6 +280,11 @@
+@@ -260,6 +285,11 @@
          self.scrollback.as_ref().map_or(0, |s| s.offset)
      }
  
@@ -82,7 +101,69 @@ diff --color -ru '--color=never' -x Cargo.lock -x Cargo.toml.orig -x .cargo-ok -
      /// Ensures every visible row of scrollback is at least the width of the
      /// screen.
      fn grow_visible_scrollback(scrollback: &mut ScrollbackState, size: Size) {
-@@ -703,14 +728,6 @@
+@@ -622,17 +652,33 @@
+         }
+     }
+ 
++    /// The attributes a blanked cell is given from now (imux's patch).
++    pub fn set_blank(&mut self, attrs: crate::attrs::Attrs) {
++        self.blank = attrs;
++    }
++
++    /// `row` blanked as the attributes in use say (imux's patch).
++    fn blank_row(row: &mut crate::row::Row, blank: crate::attrs::Attrs) {
++        if blank == crate::attrs::Attrs::default() {
++            row.reset();
++        } else {
++            row.clear(blank);
++        }
++    }
++
+     pub fn insert_cells(&mut self, count: u16) {
+         let pos = self.pos;
++        let blank = self.blank;
+         let row = self.current_row_mut();
+-        row.insert(pos.col, count);
++        row.insert(pos.col, count, blank);
+     }
+ 
+     pub fn delete_cells(&mut self, count: u16) {
+         let size = self.size;
+         let pos = self.pos;
++        let blank = self.blank;
+         let row = self.current_row_mut();
+-        row.remove(pos.col..pos.col.saturating_add(count).min(size.cols()));
++        row.remove(pos.col..pos.col.saturating_add(count).min(size.cols()), blank);
+     }
+ 
+     pub fn erase_cells(&mut self, count: u16, attrs: crate::attrs::Attrs) {
+@@ -658,7 +704,7 @@
+         let num_removed = usize::from(count).min(num_between);
+         between.rotate_right(num_removed);
+         for row in &mut between[..num_removed] {
+-            row.reset();
++            Self::blank_row(row, self.blank);
+         }
+         // self.scroll_bottom is maintained to always be a valid row
+         self.rows[usize::from(self.scroll_bottom)].wrap(false);
+@@ -673,7 +719,7 @@
+         let num_between = between.len();
+         let num_removed = usize::from(count).min(num_between);
+         for row in &mut between[..num_removed] {
+-            row.reset();
++            Self::blank_row(row, self.blank);
+         }
+         between.rotate_left(num_removed);
+     }
+@@ -685,6 +731,7 @@
+         // This can be true even when `self.scrollback` is `None`; it controls
+         // whether we call the `on_row` callback.
+         let scrollback_enabled = self.scroll_top == 0;
++        let blank = self.blank;
+         let between = &mut self.rows
+             [usize::from(self.scroll_top)..=usize::from(self.scroll_bottom)];
+         let num_between = between.len();
+@@ -703,29 +750,40 @@
              // Number of rows that will be pushed to the scrollback.
              let num_pushed = count.min(scrollback.capacity);
  
@@ -97,8 +178,11 @@ diff --color -ru '--color=never' -x Cargo.lock -x Cargo.toml.orig -x .cargo-ok -
              // Number of rows that will simply be reset rather than pushed to
              // the scrollback.
              let num_reset = num_removed - num_pushed;
-@@ -720,12 +737,27 @@
-                 row.reset();
+ 
+             for row in &mut between[..num_reset] {
+                 on_row(row);
+-                row.reset();
++                Self::blank_row(row, blank);
              }
  
 -            scrollback.rows.extend(
@@ -113,6 +197,7 @@ diff --color -ru '--color=never' -x Cargo.lock -x Cargo.toml.orig -x .cargo-ok -
 +            // row. Kept untrimmed: a row trimmed here would be grown again
 +            // when it is recycled or shown.
 +            let cols = self.size.cols();
++            let blank_attrs = blank;
 +            for row in &mut between[num_reset..num_removed] {
 +                let blank = if scrollback.rows.len() >= scrollback.capacity {
 +                    scrollback.rows.pop_front().map(|mut oldest| {
@@ -124,16 +209,37 @@ diff --color -ru '--color=never' -x Cargo.lock -x Cargo.toml.orig -x .cargo-ok -
 +                } else {
 +                    None
 +                };
-+                let blank = blank.unwrap_or_else(new_row);
-+                scrollback.rows.push_back(core::mem::replace(row, blank));
++                let mut fresh = blank.unwrap_or_else(new_row);
++                if blank_attrs != crate::attrs::Attrs::default() {
++                    fresh.clear(blank_attrs);
++                }
++                scrollback.rows.push_back(core::mem::replace(row, fresh));
 +                scrollback.pushed = scrollback.pushed.wrapping_add(1);
 +            }
  
              if scrollback.offset > 0 {
                  scrollback.offset = scrollback
-diff --color -ru '--color=never' -x Cargo.lock -x Cargo.toml.orig -x .cargo-ok -x .cargo_vcs_info.json -x target a/vt100/src/lib.rs vt100/src/lib.rs
---- a/vt100/src/lib.rs	2026-12-06 18:21:51.243044589 -0500
-+++ vt100/src/lib.rs	2026-12-06 18:21:51.246879542 -0500
+@@ -739,7 +797,7 @@
+                 if scrollback_enabled {
+                     on_row(row);
+                 }
+-                row.reset();
++                Self::blank_row(row, blank);
+             }
+         }
+ 
+@@ -758,7 +816,7 @@
+         let num_removed = usize::from(count).min(num_between);
+         between.rotate_right(num_removed);
+         for row in &mut between[..num_removed] {
+-            row.reset();
++            Self::blank_row(row, self.blank);
+         }
+         // self.scroll_bottom is maintained to always be a valid row
+         self.rows[usize::from(self.scroll_bottom)].wrap(false);
+diff -ru -x Cargo.lock -x Cargo.toml.orig -x .cargo-ok -x .cargo_vcs_info.json -x target a/vt100/src/lib.rs vt100/src/lib.rs
+--- a/vt100/src/lib.rs	2026-12-10 04:59:59.555718950 -0500
++++ vt100/src/lib.rs	2026-12-10 04:59:59.558950748 -0500
 @@ -69,3 +69,34 @@
  pub use screen::{
      CursorStyle, MouseProtocolEncoding, MouseProtocolMode, Screen,
@@ -169,9 +275,28 @@ diff --color -ru '--color=never' -x Cargo.lock -x Cargo.toml.orig -x .cargo-ok -
 +        assert_eq!(parser.screen().contents(), "6\n7\n8");
 +    }
 +}
-diff --color -ru '--color=never' -x Cargo.lock -x Cargo.toml.orig -x .cargo-ok -x .cargo_vcs_info.json -x target a/vt100/src/row.rs vt100/src/row.rs
---- a/vt100/src/row.rs	2026-12-06 18:21:51.243531308 -0500
-+++ vt100/src/row.rs	2026-12-06 18:21:51.246975793 -0500
+diff -ru -x Cargo.lock -x Cargo.toml.orig -x .cargo-ok -x .cargo_vcs_info.json -x target a/vt100/src/perform.rs vt100/src/perform.rs
+--- a/vt100/src/perform.rs	2026-12-10 04:59:59.556106664 -0500
++++ vt100/src/perform.rs	2026-12-10 04:59:59.559007198 -0500
+@@ -44,6 +44,7 @@
+                 b'=' => self.deckpam(),
+                 b'>' => self.deckpnm(),
+                 b'M' => self.ri(),
++                b'H' => self.hts(),
+                 b'c' => self.ris(),
+                 b'g' => self.callbacks.visual_bell(&mut self.screen),
+                 _ => {
+@@ -98,6 +99,7 @@
+                 '`' => self.hpa(canonicalize_params_1(params, 1)),
+                 'b' => self.rep(canonicalize_params_1(params, 1)),
+                 'd' => self.vpa(canonicalize_params_1(params, 1)),
++                'g' => self.tbc(canonicalize_params_1(params, 0)),
+                 'm' => self.sgr(params, unhandled),
+                 'r' => self.decstbm(canonicalize_params_decstbm(
+                     params,
+diff -ru -x Cargo.lock -x Cargo.toml.orig -x .cargo-ok -x .cargo_vcs_info.json -x target a/vt100/src/row.rs vt100/src/row.rs
+--- a/vt100/src/row.rs	2026-12-10 04:59:59.556380198 -0500
++++ vt100/src/row.rs	2026-12-10 04:59:59.559153771 -0500
 @@ -5,6 +5,10 @@
  pub struct Row {
      cells: Vec<crate::Cell>,
@@ -207,7 +332,7 @@ diff --color -ru '--color=never' -x Cargo.lock -x Cargo.toml.orig -x .cargo-ok -
          self.wrapped = false;
      }
  
-@@ -39,12 +47,41 @@
+@@ -39,18 +47,47 @@
          self.cells.iter()
      }
  
@@ -250,7 +375,14 @@ diff --color -ru '--color=never' -x Cargo.lock -x Cargo.toml.orig -x .cargo-ok -
      }
  
      /// Inserts empty cells without changing the size of the row.
-@@ -69,6 +106,8 @@
+     ///
+     /// Cells at the end are dropped.
+-    pub fn insert(&mut self, i: u16, count: u16) {
++    pub fn insert(&mut self, i: u16, count: u16, blank: crate::attrs::Attrs) {
+         let count = usize::from(count).min(self.cells.len() - usize::from(i));
+         if count == 0 {
+             // Always "truncate", even when `count` is 0. However, because we
+@@ -69,9 +106,11 @@
              is_wc
          });
  
@@ -258,8 +390,40 @@ diff --color -ru '--color=never' -x Cargo.lock -x Cargo.toml.orig -x .cargo-ok -
 +        self.used = (self.used + count).min(self.cells.len());
          let slice = &mut self.cells[usize::from(i)..];
          slice.rotate_right(count);
-         slice[..count].fill(crate::Cell::new());
-@@ -102,6 +141,7 @@
+-        slice[..count].fill(crate::Cell::new());
++        slice[..count].fill(Self::blank_cell(blank));
+         if is_wide_continuation {
+             self.get_mut(i).unwrap().set_wide_continuation(true);
+         }
+@@ -81,7 +120,7 @@
+     /// Removes cells without changing the size of the row.
+     ///
+     /// Empty cells are added to the end.
+-    pub fn remove(&mut self, range: core::ops::Range<u16>) {
++    pub fn remove(&mut self, range: core::ops::Range<u16>, blank: crate::attrs::Attrs) {
+         self.wrapped = false;
+         if range.start >= range.end {
+             return;
+@@ -95,13 +134,25 @@
+ 
+         let count = usize::from(range.end - range.start);
+         let slice = &mut self.cells[usize::from(range.start)..];
+-        slice[..count].fill(crate::Cell::new());
++        slice[..count].fill(Self::blank_cell(blank));
+         slice.rotate_left(count);
++        if blank != crate::attrs::Attrs::default() {
++            // The blanks at its end are cells now (imux's patch).
++            self.used = self.cells.len();
++        }
++    }
++
++    /// A cell blanked with `attrs` (imux's patch).
++    fn blank_cell(attrs: crate::attrs::Attrs) -> crate::Cell {
++        let mut cell = crate::Cell::new();
++        cell.clear(attrs);
++        cell
+     }
+ 
      pub fn erase(&mut self, i: u16, attrs: crate::attrs::Attrs) {
          let wide = self.cells[usize::from(i)].is_wide();
          self.clear_wide(i);
@@ -267,7 +431,7 @@ diff --color -ru '--color=never' -x Cargo.lock -x Cargo.toml.orig -x .cargo-ok -
          self.cells[usize::from(i)].clear(attrs);
          // `wide` is captured pre-erase on purpose: a 2-wide char occupies the
          // logical last column at cols() - 2. saturating_sub guards the
-@@ -114,6 +154,7 @@
+@@ -114,6 +165,7 @@
  
      pub fn truncate(&mut self, len: u16) {
          self.cells.truncate(usize::from(len));
@@ -275,7 +439,7 @@ diff --color -ru '--color=never' -x Cargo.lock -x Cargo.toml.orig -x .cargo-ok -
          self.set_truncated();
      }
  
-@@ -128,6 +169,9 @@
+@@ -128,6 +180,9 @@
  
      fn grow_unchecked(&mut self, len: u16, cell: crate::Cell) {
          debug_assert!(self.cells.len() < usize::from(len));
@@ -285,7 +449,7 @@ diff --color -ru '--color=never' -x Cargo.lock -x Cargo.toml.orig -x .cargo-ok -
          self.cells.resize(len.into(), cell);
          self.wrapped = false;
      }
-@@ -151,18 +195,6 @@
+@@ -151,18 +206,6 @@
          }
      }
  
@@ -304,14 +468,14 @@ diff --color -ru '--color=never' -x Cargo.lock -x Cargo.toml.orig -x .cargo-ok -
      pub fn wrap(&mut self, wrap: bool) {
          self.wrapped = wrap;
      }
-@@ -610,6 +642,23 @@
+@@ -610,6 +653,23 @@
      // the clear_wide OOB fix: clear_wide itself was hardened, but its caller
      // erase computed cols() - 2 == 1 - 2 from the captured `wide` value.
      #[test]
 +    fn a_reset_clears_every_cell_written_and_no_more_need_be() {
 +        let mut row = Row::new(10);
 +        row.get_mut(3).unwrap().set('x', crate::attrs::Attrs::default());
-+        row.insert(0, 2);
++        row.insert(0, 2, crate::attrs::Attrs::default());
 +        assert_eq!(row.used, 6);
 +        row.erase(8, crate::attrs::Attrs::default());
 +        assert_eq!(row.used, 9);
@@ -328,29 +492,34 @@ diff --color -ru '--color=never' -x Cargo.lock -x Cargo.toml.orig -x .cargo-ok -
      fn erase_wide_cell_in_one_column_row_does_not_underflow() {
          let attrs = crate::attrs::Attrs::default();
          let mut row = Row::new(1);
-diff --color -ru '--color=never' -x Cargo.lock -x Cargo.toml.orig -x .cargo-ok -x .cargo_vcs_info.json -x target a/vt100/src/screen.rs vt100/src/screen.rs
---- a/vt100/src/screen.rs	2026-12-06 18:21:51.243796535 -0500
-+++ vt100/src/screen.rs	2026-12-06 18:21:51.247034263 -0500
-@@ -92,6 +92,9 @@
+diff -ru -x Cargo.lock -x Cargo.toml.orig -x .cargo-ok -x .cargo_vcs_info.json -x target a/vt100/src/screen.rs vt100/src/screen.rs
+--- a/vt100/src/screen.rs	2026-12-10 04:59:59.556674016 -0500
++++ vt100/src/screen.rs	2026-12-10 04:59:59.559061639 -0500
+@@ -92,6 +92,13 @@
      cursor_style: CursorStyle,
  
      last_char: Option<char>,
 +
 +    /// How many times the lines were numbered anew (imux's patch).
 +    epoch: u64,
++
++    /// The columns a tab stops at, when a program set them (HTS, TBC:
++    /// imux's patch); none: every eighth.
++    tab_stops: Option<alloc::collections::BTreeSet<u16>>,
  }
  
  impl Screen {
-@@ -122,6 +125,8 @@
+@@ -122,6 +129,9 @@
              cursor_style: CursorStyle::default(),
  
              last_char: None,
 +
 +            epoch: 0,
++            tab_stops: None,
          }
      }
  
-@@ -185,9 +190,19 @@
+@@ -185,9 +195,19 @@
      /// clears both the visible display and scrollback history, process both
      /// `CSI 2 J` and `CSI 3 J`.
      pub fn clear_scrollback(&mut self) {
@@ -370,7 +539,7 @@ diff --color -ru '--color=never' -x Cargo.lock -x Cargo.toml.orig -x .cargo-ok -
      /// Returns the current position in the scrollback.
      ///
      /// This position indicates the offset from the top of the screen, and is
-@@ -197,6 +212,18 @@
+@@ -197,6 +217,18 @@
          self.grid().scrollback()
      }
  
@@ -389,7 +558,7 @@ diff --color -ru '--color=never' -x Cargo.lock -x Cargo.toml.orig -x .cargo-ok -
      /// Returns the text contents of the terminal.
      ///
      /// This will not include any formatting information, and will be in plain
-@@ -626,6 +653,15 @@
+@@ -626,6 +658,15 @@
          (pos.row, pos.col)
      }
  
@@ -405,7 +574,7 @@ diff --color -ru '--color=never' -x Cargo.lock -x Cargo.toml.orig -x .cargo-ok -
      /// Returns terminal escape sequences sufficient to set the current
      /// cursor state of the terminal.
      ///
-@@ -670,6 +706,13 @@
+@@ -670,6 +711,13 @@
          self.grid().visible_cell(crate::grid::Pos { row, col })
      }
  
@@ -419,7 +588,26 @@ diff --color -ru '--color=never' -x Cargo.lock -x Cargo.toml.orig -x .cargo-ok -
      /// Returns whether the text in row `row` should wrap to the next line.
      #[must_use]
      pub fn row_wrapped(&self, row: u16) -> bool {
-@@ -911,6 +954,24 @@
+@@ -782,11 +830,16 @@
+     }
+ 
+     fn grid_mut(&mut self) -> &mut crate::grid::Grid {
+-        if self.mode(MODE_ALTERNATE_SCREEN) {
++        // Every change goes through here: a cell it blanks takes the
++        // attributes in use (imux's patch).
++        let attrs = self.attrs;
++        let grid = if self.mode(MODE_ALTERNATE_SCREEN) {
+             &mut self.alternate_grid
+         } else {
+             &mut self.grid
+-        }
++        };
++        grid.set_blank(attrs);
++        grid
+     }
+ 
+     fn enter_alternate_grid(&mut self) {
+@@ -911,6 +964,24 @@
              if last_cell.has_contents() || last_cell.is_wide_continuation() {
                  wrap = true;
              }
@@ -444,7 +632,7 @@ diff --color -ru '--color=never' -x Cargo.lock -x Cargo.toml.orig -x .cargo-ok -
          }
  
          wrap
-@@ -972,51 +1033,47 @@
+@@ -972,51 +1043,47 @@
              }
          }
  
@@ -519,7 +707,7 @@ diff --color -ru '--color=never' -x Cargo.lock -x Cargo.toml.orig -x .cargo-ok -
                  }
              }
          }
-@@ -1070,6 +1127,24 @@
+@@ -1070,6 +1137,24 @@
          let pos = screen.grid().pos();
          let attrs = screen.attrs;
  
@@ -544,7 +732,50 @@ diff --color -ru '--color=never' -x Cargo.lock -x Cargo.toml.orig -x .cargo-ok -
          let Some(width) = screen.calculate_width(c) else {
              return;
          };
-@@ -1206,10 +1281,13 @@
+@@ -1157,7 +1242,41 @@
+     }
+ 
+     pub fn tab(&mut self) {
+-        self.screen.grid_mut().col_tab();
++        let Some(stops) = &self.screen.tab_stops else {
++            self.screen.grid_mut().col_tab();
++            return;
++        };
++        let col = self.screen.grid().pos().col;
++        let last = self.screen.grid().size().cols() - 1;
++        let to = stops.range(col + 1..).next().copied().unwrap_or(last);
++        self.screen.grid_mut().col_set(to.min(last));
++    }
++
++    // ESC H (HTS: a tab stop where the cursor is; imux's patch)
++    pub(crate) fn hts(&mut self) {
++        let col = self.screen.grid().pos().col;
++        let cols = self.screen.grid().size().cols();
++        self.screen
++            .tab_stops
++            .get_or_insert_with(|| (8..cols).step_by(8).collect())
++            .insert(col);
++    }
++
++    // CSI g (TBC: 0 the stop where the cursor is, 3 every stop; imux's
++    // patch)
++    pub(crate) fn tbc(&mut self, mode: u16) {
++        let col = self.screen.grid().pos().col;
++        let cols = self.screen.grid().size().cols();
++        match mode {
++            0 => {
++                self.screen
++                    .tab_stops
++                    .get_or_insert_with(|| (8..cols).step_by(8).collect())
++                    .remove(&col);
++            }
++            3 => self.screen.tab_stops = Some(alloc::collections::BTreeSet::new()),
++            _ => {}
++        }
+     }
+ 
+     pub fn lf(&mut self) {
+@@ -1206,10 +1325,13 @@
  
      // ESC c
      pub fn ris(&mut self) {
@@ -558,7 +789,20 @@ diff --color -ru '--color=never' -x Cargo.lock -x Cargo.toml.orig -x .cargo-ok -
      }
  
      // csi codes
-@@ -1304,6 +1382,7 @@
+@@ -1282,6 +1404,12 @@
+     // CSI b (REP - Repeat last printed character)
+     pub(crate) fn rep(&mut self, count: u16) {
+         if let Some(c) = self.screen.last_char {
++            // More than the screen holds only scrolls the same character
++            // by: a few bytes asking 65535 again and again would hold the
++            // parser for seconds.
++            let size = self.screen.grid().size();
++            let area = u32::from(size.rows.get()) * u32::from(size.cols.get());
++            let count = u32::from(count).min(area);
+             for _ in 0..count {
+                 self.text(c);
+             }
+@@ -1304,6 +1432,7 @@
              1 => self.screen.grid_mut().erase_all_backward(attrs),
              2 => self.screen.grid_mut().erase_all(attrs),
              3 => {

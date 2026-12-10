@@ -17,7 +17,10 @@
 //!   |pane| ...)`), named in the config's `statusline`;
 //! - hook the session's events (`imux::on("focus", |title| ...)`) and
 //!   watch the terminals' output (`imux::on_output("error", |line| ...)`);
-//! - add panes of its own, drawn by its functions (`imux::pane(#{..})`).
+//! - add panes of its own, drawn by its functions (`imux::pane(#{..})`);
+//! - be a service of the session's kernel (`imux::service(#{..})`:
+//!   topics heard, methods answered, [`crate::script_service`]) and
+//!   publish events (`imux::publish(topic, data)`).
 //!
 //! Every script runs on the server's thread. A script's calls are queued
 //! and done after it returns, so a script never runs inside ctm.
@@ -51,6 +54,9 @@ pub(crate) enum Action {
     /// A notice posted, as `notice.send` posts one: its level, its text;
     /// about no pane.
     Notice(String, String),
+    /// An event published outside a service's functions (a hook's, a
+    /// key's): from the session, under a topic none of its own.
+    Publish(String, serde_json::Value),
 }
 
 /// A pane a script defined: drawn by its `render`, its keys to `key`.
@@ -79,10 +85,37 @@ struct Registry {
     hooks: Vec<(String, Rc<Function>)>,
     watches: Vec<(String, Rc<Function>)>,
     panes: Vec<PaneDef>,
+    /// The services the scripts declared.
+    services: Vec<crate::script_service::ServiceDef>,
+    /// Whether a service's function runs now: what it publishes is the
+    /// service's.
+    serving: bool,
+    /// What a service's function published, for it to send.
+    published: Vec<(String, serde_json::Value)>,
     actions: Vec<Action>,
     /// What went wrong, to say.
     errors: Vec<String>,
+    /// When each error was last said: the same one (a segment failing at
+    /// every draw) is said again only a minute later.
+    told: std::collections::HashMap<String, Instant>,
 }
+
+impl Registry {
+    /// Says that `name`, registered by `what` while the scripts load, was
+    /// registered before: the later one is kept (two plugins naming the
+    /// same, or one loaded twice). Changed later by a callback, it is the
+    /// script's own doing, not said.
+    fn duplicate(&mut self, what: &str, name: &str) {
+        if self.starting {
+            self.errors.push(format!(
+                "{what}({name:?}): registered before, by this script or another; the later one kept"
+            ));
+        }
+    }
+}
+
+/// How long the same error is not said again.
+const TOLD_AGAIN: Duration = Duration::from_secs(60);
 
 thread_local! {
     /// The session's scripts: all of them run on the server's thread.
@@ -173,6 +206,9 @@ fn define(name: &str, f: Function) {
             r.errors.push(format!("imux::define({name:?}): {why}"));
             return;
         }
+        if r.commands.iter().any(|(known, _)| *known == name) {
+            r.duplicate("imux::define", &name);
+        }
         r.commands.retain(|(known, _)| *known != name);
         r.commands.push((name, Rc::new(f)));
     });
@@ -185,6 +221,9 @@ fn segment(name: &str, f: Function) {
         if let Some(why) = crate::server::segment_name_refused(&name) {
             r.errors.push(format!("imux::segment: {why}"));
             return;
+        }
+        if r.segments.iter().any(|(known, _)| *known == name) {
+            r.duplicate("imux::segment", &name);
         }
         r.segments.retain(|(known, _)| *known != name);
         r.segments.push((name, Rc::new(f)));
@@ -248,11 +287,163 @@ fn pane(def: &Object) {
             r.errors.push(format!("imux::pane: {why}"));
         }
         Ok(def) => {
+            if r.panes.iter().any(|known| known.name == def.name) {
+                r.duplicate("imux::pane", &def.name);
+            }
             r.panes.retain(|known| known.name != def.name);
             r.panes.push(def);
         }
         Err(why) => r.errors.push(format!("imux::pane: {why}")),
     });
+}
+
+fn service(def: &Object) {
+    let read = || -> Result<crate::script_service::ServiceDef, String> {
+        let name: String = field(def, "name")?.ok_or("a service needs a name")?;
+        if !crate::paths::valid_name(&name) {
+            return Err(format!("{name:?}: a name is letters, digits, - and _"));
+        }
+        let subscribe: Vec<String> = field(def, "subscribe")?.unwrap_or_default();
+        for topic in &subscribe {
+            imux_kernel::pattern_allowed(topic)?;
+        }
+        let provide: Option<Object> = field(def, "provide")?;
+        let mut methods = Vec::new();
+        for (method, f) in provide.iter().flat_map(|provide| provide.iter()) {
+            let method = method.as_str().to_owned();
+            // The session's own stay its own: a plugin adds, never
+            // replaces what imux answers.
+            if crate::api::find(&method).is_some() {
+                return Err(format!("{method}: the session's own method"));
+            }
+            let f = rune::from_value::<Function>(f.clone())
+                .map_err(|err| format!("{method}: {err}"))?;
+            methods.push((method, Rc::new(f)));
+        }
+        let event: Option<Function> = field(def, "event")?;
+        Ok(crate::script_service::ServiceDef {
+            name,
+            subscribe,
+            methods,
+            event: event.map(Rc::new),
+        })
+    };
+    with(|r| match read() {
+        Ok(def) if !r.starting => r.errors.push(format!(
+            "imux::service({:?}): only while the session starts",
+            def.name
+        )),
+        Ok(def) => {
+            if r.services.iter().any(|known| known.name == def.name) {
+                r.duplicate("imux::service", &def.name);
+            }
+            r.services.retain(|known| known.name != def.name);
+            r.services.push(def);
+        }
+        Err(why) => r.errors.push(format!("imux::service: {why}")),
+    });
+}
+
+/// How deep a value crossing to JSON may nest (and how deep a script's
+/// source may): deeper, or a value holding itself, is refused, never
+/// followed until the stack is gone.
+const MOST_NESTING: usize = 256;
+
+/// `value` as JSON: refused when it nests deeper than [`MOST_NESTING`]
+/// (a list holding itself nests for ever).
+pub(crate) fn json_of(value: &Value) -> Result<serde_json::Value, String> {
+    if !shallow(value, 0) {
+        return Err(format!(
+            "nested more than {MOST_NESTING} deep, or holds itself"
+        ));
+    }
+    serde_json::to_value(value).map_err(|err| err.to_string())
+}
+
+/// Whether `value`, at `depth`, nests no deeper than [`MOST_NESTING`].
+fn shallow(value: &Value, depth: usize) -> bool {
+    use rune::TypeHash as _;
+    if depth > MOST_NESTING {
+        return false;
+    }
+    let hash = value.type_hash();
+    if hash == rune::runtime::Vec::HASH {
+        value
+            .borrow_ref::<rune::runtime::Vec>()
+            .is_ok_and(|items| items.iter().all(|item| shallow(item, depth + 1)))
+    } else if hash == rune::runtime::OwnedTuple::HASH {
+        value
+            .borrow_ref::<rune::runtime::OwnedTuple>()
+            .is_ok_and(|items| items.iter().all(|item| shallow(item, depth + 1)))
+    } else if hash == rune::runtime::Object::HASH {
+        value
+            .borrow_ref::<rune::runtime::Object>()
+            .is_ok_and(|object| object.values().all(|item| shallow(item, depth + 1)))
+    } else if hash == Option::<Value>::HASH {
+        value
+            .borrow_ref::<Option<Value>>()
+            .is_ok_and(|inner| inner.iter().all(|item| shallow(item, depth + 1)))
+    } else {
+        true
+    }
+}
+
+/// How deep `source`'s brackets nest, at most (strings and comments not
+/// told apart: a bound, not a parse).
+fn nesting(source: &str) -> usize {
+    let (mut depth, mut most) = (0_usize, 0_usize);
+    for c in source.chars() {
+        match c {
+            '(' | '[' | '{' => {
+                depth += 1;
+                most = most.max(depth);
+            }
+            ')' | ']' | '}' => depth = depth.saturating_sub(1),
+            _ => {}
+        }
+    }
+    most
+}
+
+// Rune hands its functions their arguments by value.
+#[allow(clippy::needless_pass_by_value)]
+fn publish(topic: &str, data: Value) {
+    let data = match json_of(&data) {
+        Ok(data) => data,
+        Err(err) => {
+            with(|r| r.errors.push(format!("imux::publish({topic:?}): {err}")));
+            return;
+        }
+    };
+    with(|r| {
+        if let Err(why) = imux_kernel::topic_allowed(topic) {
+            r.errors.push(format!("imux::publish: {why}"));
+        } else if r.serving {
+            r.published.push((topic.to_owned(), data));
+        } else {
+            r.actions.push(Action::Publish(topic.to_owned(), data));
+        }
+    });
+}
+
+/// The services the scripts declared.
+pub(crate) fn services() -> Vec<crate::script_service::ServiceDef> {
+    with(|r| r.services.clone())
+}
+
+/// A service's function runs now (`true`), or no longer.
+pub(crate) fn serving(on: bool) {
+    with(|r| r.serving = on);
+}
+
+/// What a service's function published.
+pub(crate) fn take_published() -> Vec<(String, serde_json::Value)> {
+    with(|r| std::mem::take(&mut r.published))
+}
+
+/// Keeps `why` to say: something a script did went wrong.
+pub(crate) fn fail(why: String) {
+    with(|r| r.errors.push(why));
 }
 
 /// The `imux` module.
@@ -272,6 +463,8 @@ fn module() -> Result<Module, rune::ContextError> {
     m.function("on", on).build()?;
     m.function("on_output", on_output).build()?;
     m.function("pane", pane).build()?;
+    m.function("service", service).build()?;
+    m.function("publish", publish).build()?;
     Ok(m)
 }
 
@@ -337,7 +530,14 @@ fn prepare() -> Result<(Context, Runtime), String> {
 /// Compiles `file` and runs its `main`, if it has one.
 fn run_file(context: &Context, runtime: &Runtime, file: &Path) -> Result<(), String> {
     let shown = file.display();
-    let source = Source::from_path(file).map_err(|err| format!("{shown}: {err}"))?;
+    let text = std::fs::read_to_string(file).map_err(|err| format!("{shown}: {err}"))?;
+    // Its compiler recurses as deep as the script nests: refused before.
+    if nesting(&text) > MOST_NESTING {
+        return Err(format!(
+            "{shown}: nested more than {MOST_NESTING} deep: refused"
+        ));
+    }
+    let source = Source::new(shown.to_string(), text).map_err(|err| format!("{shown}: {err}"))?;
     let mut sources = Sources::new();
     sources
         .insert(source)
@@ -362,8 +562,7 @@ fn run_file(context: &Context, runtime: &Runtime, file: &Path) -> Result<(), Str
     if vm.lookup_function(["main"]).is_err() {
         return Ok(());
     }
-    rune::runtime::budget::with(MAIN_BUDGET, || vm.call(["main"], ()))
-        .call()
+    bounded(MAIN_BUDGET, || vm.call(["main"], ()))
         .map(drop)
         .map_err(|err| format!("{shown}: main: {}", spent(&err.to_string())))
 }
@@ -377,6 +576,15 @@ const MAIN_BUDGET: usize = 100_000_000;
 /// frame, a hook, a bound key's), for the same reason.
 const CALL_BUDGET: usize = 10_000_000;
 
+/// The most memory a script's run may hold at once (`main`, or one
+/// callback): one that would take more fails, not the machine.
+const MEMORY: usize = 256 << 20;
+
+/// `f` run within `budget` instructions and [`MEMORY`] bytes.
+fn bounded<T>(budget: usize, f: impl FnOnce() -> T) -> T {
+    rune::alloc::limit::with(MEMORY, || rune::runtime::budget::with(budget, f).call()).call()
+}
+
 /// Rune's word for a spent budget, as a person reads it.
 fn spent(err: &str) -> String {
     if err.contains("reason `limited`") || err.contains("Limited") {
@@ -386,13 +594,23 @@ fn spent(err: &str) -> String {
     }
 }
 
+/// Calls `f` with `args`: what it returned, or why it failed.
+pub(crate) fn try_call(
+    what: &str,
+    f: &Function,
+    args: impl rune::runtime::GuardedArgs,
+) -> Result<Value, String> {
+    bounded(CALL_BUDGET, || f.call::<Value>(args).into_result())
+        .map_err(|err| format!("{what}: {}", spent(&err.to_string())))
+}
+
 /// Calls `f` with `args`, a failure kept to say.
 fn call<T: rune::FromValue>(
     what: &str,
     f: &Function,
     args: impl rune::runtime::GuardedArgs,
 ) -> Option<T> {
-    match rune::runtime::budget::with(CALL_BUDGET, || f.call::<T>(args).into_result()).call() {
+    match bounded(CALL_BUDGET, || f.call::<T>(args).into_result()) {
         Ok(value) => Some(value),
         Err(err) => {
             let said = format!("{what}: {}", spent(&err.to_string()));
@@ -547,7 +765,19 @@ pub(crate) fn take_actions() -> Vec<Action> {
 
 /// Takes what went wrong.
 pub(crate) fn take_errors() -> Vec<String> {
-    with(|r| std::mem::take(&mut r.errors))
+    with(|r| {
+        let now = Instant::now();
+        r.told.retain(|_, at| now.duration_since(*at) < TOLD_AGAIN);
+        let errors = std::mem::take(&mut r.errors);
+        let mut said = Vec::new();
+        for error in errors {
+            if !r.told.contains_key(&error) {
+                r.told.insert(error.clone(), now);
+                said.push(error);
+            }
+        }
+        said
+    })
 }
 
 /// A pane drawn by a script's `render(width, height)`, its keys handed to
@@ -848,7 +1078,7 @@ mod tests {
     fn the_examples_run() {
         let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/rune");
         let files = scripts(&dir);
-        assert_eq!(files.len(), 3, "{files:?}");
+        assert_eq!(files.len(), 4, "{files:?}");
         let config = start("example", &files, false);
         assert_eq!(take_errors(), Vec::<String>::new());
         assert_eq!(config.len(), 2, "{config:?}");
@@ -868,8 +1098,62 @@ mod tests {
         assert_eq!(take_errors(), Vec::<String>::new());
         assert_eq!(
             text.as_deref(),
-            Some("up 1s in a 40x4 pane\ncount: 0  (j/k)")
+            Some("drawn 1 times in a 40x4 pane\ncount: 0  (j/k)")
         );
+        // panelog: a service, heard, called, publishing as itself.
+        let defs = services();
+        let Some(def) = defs.into_iter().find(|def| def.name == "panelog") else {
+            panic!("panelog is declared");
+        };
+        let mut service = crate::script_service::ScriptService::new(def);
+        let started = imux_kernel::Service::start(&mut service);
+        assert!(
+            started.iter().any(|told| matches!(told, imux_kernel::ToKernel::Provide { methods, .. } if methods.len() == 2)),
+            "{started:?}"
+        );
+        let told = imux_kernel::Service::receive(
+            &mut service,
+            imux_kernel::FromKernel::Event {
+                topic: "pane.opened".to_owned(),
+                data: serde_json::json!({ "pane": 3 }),
+            },
+        );
+        assert_eq!(
+            told,
+            [imux_kernel::ToKernel::Publish {
+                topic: "panelog.changed".to_owned(),
+                data: serde_json::json!({ "event": "pane.opened", "opened": 1, "closed": 0 }),
+            }]
+        );
+        let call = |method: &str, params| imux_kernel::FromKernel::Call {
+            id: 7,
+            method: method.to_owned(),
+            params,
+            role: imux_kernel::Role::Viewer,
+        };
+        let told = imux_kernel::Service::receive(
+            &mut service,
+            call("panelog.count", serde_json::Value::Null),
+        );
+        assert_eq!(
+            told,
+            [imux_kernel::ToKernel::Reply {
+                id: 7,
+                result: Ok(serde_json::json!({ "opened": 1, "closed": 0 })),
+            }]
+        );
+        let told = imux_kernel::Service::receive(
+            &mut service,
+            call("panelog.recent", serde_json::json!({ "n": 1 })),
+        );
+        assert_eq!(
+            told,
+            [imux_kernel::ToKernel::Reply {
+                id: 7,
+                result: Ok(serde_json::json!([{ "event": "pane.opened", "pane": 3 }])),
+            }]
+        );
+        assert_eq!(take_errors(), Vec::<String>::new());
     }
 
     #[test]

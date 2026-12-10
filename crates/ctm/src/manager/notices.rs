@@ -280,6 +280,8 @@ impl<A: App> Manager<A> {
             ),
             note: format!("{ago} ago · {}{pane}", notice.from),
             ticked: false,
+            tone: crate::component::Tone::Plain,
+            chip: String::new(),
         }
     }
 }

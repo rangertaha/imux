@@ -19,6 +19,11 @@ pub(crate) struct Row {
     pub(crate) hits: Vec<usize>,
     /// What there is to know about it, shown to the right.
     pub(crate) note: String,
+    /// The note's colour.
+    pub(crate) tone: crate::component::Tone,
+    /// A chip before the label, on the tone's colour; with one, the note
+    /// is a status bar.
+    pub(crate) chip: String,
 }
 
 impl Row {
@@ -32,6 +37,8 @@ impl Row {
             label,
             hits,
             note: note.into(),
+            tone: crate::component::Tone::Plain,
+            chip: String::new(),
         }
     }
 
@@ -41,12 +48,54 @@ impl Row {
             label: label.into(),
             hits: Vec::new(),
             note: note.into(),
+            tone: crate::component::Tone::Plain,
+            chip: String::new(),
         }
+    }
+}
+
+/// How a row's note is drawn: in its tone's colour, on the selected
+/// row's ground when it is that one; a plain one dim, or as the row.
+fn note_style(tone: crate::component::Tone, selected: bool, base: Style, theme: &Theme) -> Style {
+    match tone_colour(tone, theme) {
+        Some(colour) => base.fg(colour),
+        None if selected => base,
+        None => theme.dim(),
+    }
+}
+
+/// The theme's colour for `tone`: none for a plain one.
+const fn tone_colour(tone: crate::component::Tone, theme: &Theme) -> Option<ratatui::style::Color> {
+    use crate::component::Tone;
+    match tone {
+        Tone::Plain => None,
+        Tone::Ok => Some(theme.ok),
+        Tone::Warning => Some(theme.warning),
+        Tone::Danger => Some(theme.danger),
     }
 }
 
 /// Draws `rows` in `area`, scrolled so the selected one (`on`) shows.
 pub(crate) fn draw(rows: &[Row], on: Option<usize>, area: Rect, theme: &Theme, buf: &mut Buffer) {
+    draw_chipped(rows, on, area, theme, buf, chip_width(rows));
+}
+
+/// How wide the widest chip of `rows` is: every chip is drawn as wide, so
+/// the labels after them line up.
+pub(crate) fn chip_width(rows: &[Row]) -> usize {
+    rows.iter().map(|row| width(&row.chip)).max().unwrap_or(0)
+}
+
+/// [`draw`], each chip `chips` cells wide (a list drawn a row at a time
+/// gives its own widest).
+pub(crate) fn draw_chipped(
+    rows: &[Row],
+    on: Option<usize>,
+    area: Rect,
+    theme: &Theme,
+    buf: &mut Buffer,
+    chips: usize,
+) {
     let height = usize::from(area.height);
     let top = on.map_or(0, |on| (on + 1).saturating_sub(height));
     for (line, (index, row)) in rows.iter().enumerate().skip(top).take(height).enumerate() {
@@ -58,8 +107,28 @@ pub(crate) fn draw(rows: &[Row], on: Option<usize>, area: Rect, theme: &Theme, b
         };
         let y = area.y + cells(line);
         buf.set_style(Rect::new(area.x, y, area.width, 1), base);
-        let inner = usize::from(area.width.saturating_sub(2));
-        let note = fit(&row.note, inner / 2);
+        let mut inner = usize::from(area.width.saturating_sub(2));
+        let mut x = area.x + 1;
+        if !row.chip.is_empty() {
+            let chip = format!(" {:<chips$} ", fit(&row.chip, inner / 3));
+            let colour = tone_colour(row.tone, theme).unwrap_or(theme.muted);
+            let style = Style::default()
+                .fg(theme.ground)
+                .bg(colour)
+                .add_modifier(Modifier::BOLD);
+            crate::text::put(buf, x, y, &chip, inner, style);
+            let used = width(&chip) + 1;
+            x += cells(used);
+            inner = inner.saturating_sub(used);
+        }
+        let note = if row.chip.is_empty() {
+            fit(&row.note, inner / 2)
+        } else {
+            // A status bar: its ground the bar's, a cell of room each
+            // side, as wide as the title leaves it.
+            let room = inner.saturating_sub(width(&row.label).max(8) + 3);
+            format!(" {} ", fit(&row.note, room))
+        };
         let label_width = inner.saturating_sub(width(&note) + usize::from(!note.is_empty()));
         let label = fit(&row.label, label_width);
         let marked = if selected {
@@ -77,8 +146,24 @@ pub(crate) fn draw(rows: &[Row], on: Option<usize>, area: Rect, theme: &Theme, b
                 )
             })
             .collect();
-        crate::text::put_line(buf, area.x + 1, y, &Line::from(spans), cells(label_width));
-        let note_style = if selected { base } else { theme.dim() };
+        let spans = if row.chip.is_empty() {
+            spans
+        } else {
+            // The title: bold.
+            spans
+                .into_iter()
+                .map(|span| {
+                    let style = span.style.add_modifier(Modifier::BOLD);
+                    span.style(style)
+                })
+                .collect()
+        };
+        crate::text::put_line(buf, x, y, &Line::from(spans), cells(label_width));
+        let note_style = if row.chip.is_empty() {
+            note_style(row.tone, selected, base, theme)
+        } else {
+            theme.on_bar()
+        };
         let note_x = area.x + area.width.saturating_sub(1 + cells(width(&note)));
         crate::text::put(buf, note_x, y, &note, inner, note_style);
     }
@@ -127,7 +212,7 @@ pub(crate) fn draw_columns(
             .collect();
         crate::text::put_line(buf, area.x + 1, y, &Line::from(spans), cells(label_width));
         if note_room > 0 {
-            let note_style = if selected { base } else { theme.dim() };
+            let note_style = note_style(row.tone, selected, base, theme);
             let note_x = area.x + 1 + cells(label_width + 2);
             crate::text::put(
                 buf,

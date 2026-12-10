@@ -16,8 +16,8 @@ path = "src/main.rs"
 serde_json.workspace = true
 clap.workspace = true
 imux-kernel.workspace = true
-# The store: SurrealDB embedded, on SurrealKV (pure Rust). BSL-1.1: this
-# program carries its terms; imux's core does not link it.
+# The store: SurrealDB embedded, on SurrealKV (pure Rust). BSL-1.1: an
+# imux built with its `store` feature (the default) carries its terms.
 surrealdb = { version = "4", default-features = false, features = ["kv-surrealkv"] }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync"] }
 

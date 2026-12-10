@@ -131,6 +131,8 @@ impl ChooserSource for Finder {
                     label,
                     note,
                     ticked: false,
+                    tone: ctm::Tone::Plain,
+                    chip: String::new(),
                 }
             })
             .collect()

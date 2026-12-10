@@ -444,6 +444,8 @@ impl<A: App> Overlay<A> for Picker {
                 label: item.label,
                 hits,
                 note: item.note,
+                tone: crate::component::Tone::Plain,
+                chip: String::new(),
             })
             .collect();
         self.on = self.on.min(rows.len().saturating_sub(1));

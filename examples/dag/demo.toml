@@ -1,4 +1,4 @@
-# imux-dag examples/dag/demo.toml: run in an imux session.
+# imux dag examples/dag/demo.toml: run in an imux session.
 # fetch, then lint and build at once, then test after build, then ship.
 
 [settings]

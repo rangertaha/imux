@@ -16,7 +16,7 @@ target=${1:-$host}
 shift || true
 programs=("$@")
 if [ ${#programs[@]} -eq 0 ]; then
-    programs=(imux imux-dag imux-agents imux-fleet imux-store imux-search imux-mesh)
+    programs=(imux)
 fi
 
 version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n 1)
@@ -25,7 +25,10 @@ name="imux-$version-$target"
 if [ -z "${NO_BUILD:-}" ]; then
     packages=()
     for program in "${programs[@]}"; do packages+=(-p "$program"); done
-    ${CARGO:-cargo} build --release --locked --target "$target" "${packages[@]}"
+    # FEATURES: --no-default-features for a build without the mesh and
+    # the store (the BSDs').
+    # shellcheck disable=SC2086
+    ${CARGO:-cargo} build --release --locked --target "$target" ${FEATURES:-} "${packages[@]}"
 fi
 
 exe=""

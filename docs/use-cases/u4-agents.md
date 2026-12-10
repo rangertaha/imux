@@ -8,7 +8,7 @@ title: "U4: agents in panes"
 sequenceDiagram
   participant You
   participant Claude as Claude (imux mcp)
-  participant Agents as imux-agents
+  participant Agents as imux agents
   participant Pane as a pane: an agent CLI
   You->>Claude: refactor the parser, test it
   Claude->>Agents: spawn_agent(prompt, worktree)
@@ -21,7 +21,7 @@ sequenceDiagram
   Note over You,Pane: every agent is a pane you watch; some questions only you may answer
 ```
 
-`imux-agents` runs agent CLIs (Claude, Codex, Aider, Gemini, any) in
+`imux agents` runs agent CLIs (Claude, Codex, Aider, Gemini, any) in
 panes, each in a worktree of its own, and gives an orchestrating agent
 MCP tools to drive them: `spawn_agent`, `list_agents`, `read_agent`,
 `answer_agent`, `stop_agent`, `agent_result`. Questions that matter

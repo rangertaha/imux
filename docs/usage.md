@@ -455,7 +455,7 @@ you can see it from any workspace and follow it down to the pane.
 
 - **What counts.** A command the pane's shell ran that exited non-zero,
   and the program a pane was opened on (`exec`, `popup`, a task of
-  imux-dag) exiting non-zero. A terminal joins stdin, stdout and stderr
+  imux dag) exiting non-zero. A terminal joins stdin, stdout and stderr
   on one pseudo-terminal and a command's exit status goes to its parent
   (the shell), never through the terminal, so imux asks the shell to say
   it: zsh, bash and fish opened in a pane get a prompt hook that writes
@@ -593,7 +593,7 @@ it again, paste it again, and see how you type. On by default;
   an agent's `input_history` tool. `input.replay` pastes an entry into
   a pane again (as a paste: not run until Enter).
 - **Kept for longer.** The session keeps the last 5000 entries.
-  `imux-store` keeps it for 30 days (`--input-days`), searched across
+  `imux store` keeps it for 30 days (`--input-days`), searched across
   sessions with `store.typed`. One store holds the database at a time:
   with several sessions, the first to start one keeps; the others' wait
   for it, keeping nothing until then (their `.log` says so).
@@ -615,7 +615,7 @@ Notes you write in your editor, kept and found again.
   out). Each time you save, it is kept: no command, no step of imux's.
 - **Where it is kept.** Each note is a file of its own, yours alone, in
   `$XDG_DATA_HOME/imux/notes` (`~/.local/share/imux/notes`): your
-  editor writes it as it writes any file. With `imux-store` running,
+  editor writes it as it writes any file. With `imux store` running,
   each save goes to its database too (looked for each second), for full
   text search across them (`store.notes`); a store that comes later is
   given every note.
@@ -652,7 +652,7 @@ nodes of a mesh.
   alone (`:msg`), posts a notice: the bar's ⚑ chip, and the desktop when
   no client has the focus.
 - **Over the mesh.** Messages are published as `chat.say` and
-  presence as `chat.presence`; with [imux-mesh](extensions.md#mesh-imux-mesh)
+  presence as `chat.presence`; with [imux mesh](extensions.md#mesh-imux-mesh)
   in the session, share them and take them from your peers:
 
   ```toml
@@ -667,7 +667,7 @@ nodes of a mesh.
 
   A message for one person (`:msg`) is shown only to them, but it
   travels to every node like any other: it is not secret.
-- **Kept.** With `imux-store` running, every message, heard here or
+- **Kept.** With `imux store` running, every message, heard here or
   over the mesh, is kept a month (`--chat-days 30`), searched with
   `store.chat`.
 - **For programs and agents.** `chat.send` (`name` says it as that
@@ -684,7 +684,7 @@ stays on it at least half a second (a point, and a point a minute it
 stays) and a little for each key typed into it (counted, never what was
 typed); a chord a point each press, a command each run. It is kept with
 the session (detach, restore) and published every ten seconds as
-`usage.panes` for imux-store to keep; `imux call usage.read` answers it.
+`usage.panes` for imux store to keep; `imux call usage.read` answers it.
 
 What it does:
 
@@ -748,7 +748,7 @@ From your actions:
 action by the hidden Markov model and by the chain, each with its
 record, and where time goes. It is kept with the session. Every ten
 seconds the actions since are published as `operator.events` (each
-one's kind, what, how, mode and milliseconds) for imux-store to keep,
+one's kind, what, how, mode and milliseconds) for imux store to keep,
 and `imux call operator.read` answers the whole report, the model's
 transition matrix and belief included, for agents.
 
@@ -934,7 +934,7 @@ a workspace, its VIEW); WORKSPACES; MODES: every mode with the key that
 enters it, COMMAND (Esc), INPUT (`i`), VISUAL (`v`, a terminal's
 scrollback under it: `VISUAL › SCROLL`), RESIZE (`r`) and the config's
 own modes; the one on is marked; KEYS, every key by mode; and
-SESSION: Detach, Sessions, and Kill session, which ends every program in it (as
+SESSION: Detach, Sessions, Services (`:services`: start and stop extensions here, their measurements beside them), and Kill session, which ends every program in it (as
 `imux kill -t NAME` does from outside); and HELP. The item chosen says
 on the bottom row what it runs (`:split v`) and its key, so the menu
 teaches both. `/` searches the whole menu, as a command palette: `spl`

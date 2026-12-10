@@ -33,7 +33,20 @@ pub fn given<T>(
         None | Some(Value::Null) => Ok(None),
         Some(value) => read(value)
             .map(Some)
-            .ok_or_else(|| format!("\"{key}\" is {what}, not {value}")),
+            .ok_or_else(|| format!("\"{key}\" is {what}, not {}", kind(value))),
+    }
+}
+
+/// What kind of JSON `value` is: said in place of the value itself,
+/// which may be a secret, or long.
+fn kind(value: &Value) -> &'static str {
+    match value {
+        Value::Null => "null",
+        Value::Bool(_) => "true or false",
+        Value::Number(_) => "a number",
+        Value::String(_) => "text",
+        Value::Array(_) => "a list",
+        Value::Object(_) => "an object",
     }
 }
 

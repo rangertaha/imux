@@ -110,7 +110,7 @@ pub enum Ask {
     /// Take the CA's revocation list `text`, when it checks out and is
     /// newer than the one held, and pass it on.
     Revocations {
-        /// The list, as `imux-mesh ca revoke` writes it.
+        /// The list, as `imux mesh ca revoke` writes it.
         text: String,
         /// What it came to.
         reply: oneshot::Sender<Result<Value, String>>,
@@ -142,9 +142,16 @@ pub enum Ask {
         /// Told once every connection is closed, or the wait is over.
         reply: oneshot::Sender<()>,
     },
+    /// End the node: every connection closed, its listeners with it,
+    /// however many hold a way to ask it (the door does). Answered as it
+    /// ends.
+    Stop {
+        /// Told as it ends.
+        reply: oneshot::Sender<()>,
+    },
 }
 
-/// The connections a peer may hold here at once. Every `imux-mesh run`,
+/// The connections a peer may hold here at once. Every `imux mesh run`,
 /// `stream` and `channel` of a machine is a connection of its key: each
 /// closes its own as it ends ([`Ask::Leave`]).
 pub const MOST_PER_PEER: u32 = 4;
@@ -216,7 +223,7 @@ pub enum Local {
 
 /// The audit log: a JSON line for each request answered (who, what
 /// method, what pane, how it went; never what was typed or read). Every
-/// entry is told to the session too (`mesh.audit`), which imux-store
+/// entry is told to the session too (`mesh.audit`), which imux store
 /// keeps: the file is written only while no store does ([`Audit::stored`]).
 #[derive(Debug)]
 pub struct Audit {
@@ -255,7 +262,7 @@ impl Audit {
             // One write a line, never torn into pieces. The log is not
             // worth stopping for: a full disk shows here.
             if let Err(err) = file.write_all(format!("{entry}\n").as_bytes()) {
-                eprintln!("imux-mesh: the audit log: {err}");
+                eprintln!("imux mesh: the audit log: {err}");
             }
         }
     }
@@ -789,6 +796,17 @@ impl Node {
                 Some((peer, pane)) = self.ran.1.recv() => self.guard.opened(&peer, pane),
                 event = self.swarm.select_next_some() => self.event(event),
                 ask = asked.recv() => match ask {
+                    Some(Ask::Stop { reply }) => {
+                        let peers: Vec<PeerId> = self.swarm.connected_peers().copied().collect();
+                        for peer in peers {
+                            let _ = self.swarm.disconnect_peer_id(peer);
+                        }
+                        // Told once its swarm (its listeners) is gone, so
+                        // a node started after it may take its addresses.
+                        drop(self);
+                        let _ = reply.send(());
+                        return;
+                    }
                     Some(ask) => self.ask(ask),
                     None => return,
                 },
@@ -893,7 +911,7 @@ impl Node {
             .is_none_or(|at| at.elapsed() >= Duration::from_secs(10))
         {
             eprintln!(
-                "imux-mesh: {} messages for the session dropped: it is not keeping up",
+                "imux mesh: {} messages for the session dropped: it is not keeping up",
                 self.dropped
             );
             self.dropped = 0;
@@ -917,6 +935,10 @@ impl Node {
                 reply,
             } => self.send(&node, request, reply),
             Ask::Closed { pane } => self.guard.closed(pane),
+            // Taken in the loop, which ends at it.
+            Ask::Stop { reply } => {
+                let _ = reply.send(());
+            }
             Ask::Leave { reply } => {
                 let peers: Vec<PeerId> = self.swarm.connected_peers().copied().collect();
                 for peer in peers {
@@ -1563,7 +1585,7 @@ impl Node {
     /// dropped unseen, since a node holding no list lets revoked peers in.
     fn take_revocations_told(&mut self, text: &str, whose: &str, keep: Keep) {
         if let Err(err) = self.take_revocations(text, keep) {
-            eprintln!("imux-mesh: revocation list ({whose}) refused: {err}");
+            eprintln!("imux mesh: revocation list ({whose}) refused: {err}");
         }
     }
 
@@ -1991,7 +2013,7 @@ impl Node {
                 let session = self.here.session.clone();
                 tokio::spawn(async move {
                     if let Err(err) = pipe(&imux, &session, pane, &kind, typing, stream).await {
-                        eprintln!("imux-mesh: a peer's {kind} stream: {err}");
+                        eprintln!("imux mesh: a peer's {kind} stream: {err}");
                     }
                 });
             }
@@ -2067,7 +2089,7 @@ impl Node {
                 };
                 tokio::spawn(async move {
                     if let Err(err) = ran.run(open, stream).await {
-                        eprintln!("imux-mesh: a peer's run: {err}");
+                        eprintln!("imux mesh: a peer's run: {err}");
                     }
                 });
             }
@@ -2161,7 +2183,7 @@ impl Node {
                         }
                     };
                     if let Err(err) = served.await {
-                        eprintln!("imux-mesh: a peer's channel: {err}");
+                        eprintln!("imux mesh: a peer's channel: {err}");
                     }
                     channels.ended(key, link);
                 });

@@ -14,7 +14,7 @@ voice and posts it, linking the repository.
 |---|---|---|---|---|
 | 1 | What imux is | three terminals tiled, tabbed, a second workspace | `tiling` | 0:45 |
 | 2 | Sessions that outlive you | detach, `imux ls`, attach from another terminal | `sessions` | 0:45 |
-| 3 | A plan of tasks (U1) | `imux-dag examples/dag/demo.toml`: cards filling in | `dag` | 1:15 |
+| 3 | A plan of tasks (U1) | `imux dag examples/dag/demo.toml`: cards filling in | `dag` | 1:15 |
 | 4 | Streams (U2) | a pane's output filtered by another | `streams` | 1:00 |
 | 5 | Approval (U7) | a rollout stopping at "Deploy to production?" | `approve` | 0:45 |
 | 6 | Agents in panes (U4) | Claude spawning two agents; one waits for you | `agents` (a stand-in CLI; by hand with a real one) | 2:00 |
@@ -30,7 +30,7 @@ voice and posts it, linking the repository.
    Return opens one; Alt and the arrows of vim move between them."
 2. **Sessions.** "Like tmux, a session lives on when you detach, and you
    attach from anywhere: your work is where you left it."
-3. **Plans.** "A plan is a TOML file of tasks and what each needs. imux-dag
+3. **Plans.** "A plan is a TOML file of tasks and what each needs. imux dag
    runs each in a pane as soon as it can, as many at once as you allow;
    every task is a terminal you can watch, scroll and type into."
 4. **Streams.** "Every pane's output, input and events are streams any

@@ -51,7 +51,7 @@ jobs:
       - run: rustup show active-toolchain || rustup toolchain install
       - uses: Swatinem/rust-cache@v2
       - run: cargo test --workspace
-      - run: cargo build --release -p imux -p imux-dag -p imux-agents -p imux-fleet -p imux-store -p imux-search -p imux-mesh
+      - run: cargo build --release -p imux
 
   bsd:
     name: Check (FreeBSD, NetBSD)
@@ -61,8 +61,10 @@ jobs:
       - run: rustup show active-toolchain || rustup toolchain install
       - run: rustup target add x86_64-unknown-freebsd x86_64-unknown-netbsd
       - uses: Swatinem/rust-cache@v2
-      - run: cargo check -p imux --target x86_64-unknown-freebsd
-      - run: cargo check -p imux --target x86_64-unknown-netbsd
+      # Without the mesh and the store: their crypto (aws-lc, C) does not
+      # cross-build here.
+      - run: cargo check -p imux --no-default-features --target x86_64-unknown-freebsd
+      - run: cargo check -p imux --no-default-features --target x86_64-unknown-netbsd
 
   token:
     name: A CA on a token (SoftHSM over PKCS#11)

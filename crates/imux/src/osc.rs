@@ -14,9 +14,10 @@ pub(crate) enum Osc {
     /// A command started (133;C), the shell's own words for it when it
     /// says them (`cmdline_url=`, as kitty reads it).
     Started(Option<String>),
-    /// A command ended with this status (133;D), and its words when the
-    /// shell says them only now (bash, from its history).
-    Ended(u32, Option<String>),
+    /// A command ended with this status (133;D; none: not said, or not a
+    /// status), and its words when the shell says them only now (bash,
+    /// from its history).
+    Ended(Option<u32>, Option<String>),
     /// The folder the program is in (7).
     Cwd(PathBuf),
     /// A notice: its title, if any, and text (9, 777;notify).
@@ -70,6 +71,23 @@ fn unescape(path: &str, cut: bool) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
+/// The part imux's shell hooks sign their marks with (133, 7).
+const TOKEN: &str = "imux_token=";
+
+/// What the escape whose parameters are `params` (split at `;`) says,
+/// when it is one of these, and the token it was signed with, if any
+/// (its last part, `imux_token=…`: taken out before it is read).
+pub(crate) fn parse_signed(params: &[&[u8]]) -> Option<(Osc, Option<String>)> {
+    let (params, token) = match params.split_last() {
+        Some((last, rest)) if last.starts_with(TOKEN.as_bytes()) => (
+            rest,
+            Some(String::from_utf8_lossy(&last[TOKEN.len()..]).into_owned()),
+        ),
+        _ => (params, None),
+    };
+    parse(params).map(|osc| (osc, token))
+}
+
 /// What the escape whose parameters are `params` (split at `;`) says,
 /// when it is one of these.
 pub(crate) fn parse(params: &[&[u8]]) -> Option<Osc> {
@@ -99,9 +117,7 @@ pub(crate) fn parse(params: &[&[u8]]) -> Option<Osc> {
                 b'A' => Some(Osc::Prompt),
                 b'C' => Some(Osc::Started(cmdline)),
                 b'D' => Some(Osc::Ended(
-                    rest.first()
-                        .and_then(|status| text(status).parse().ok())
-                        .unwrap_or(0),
+                    rest.first().and_then(|status| text(status).parse().ok()),
                     cmdline,
                 )),
                 _ => None,
@@ -186,21 +202,45 @@ mod tests {
     fn a_shell_s_marks() {
         assert_eq!(osc("133;A"), Some(Osc::Prompt));
         assert_eq!(osc("133;C"), Some(Osc::Started(None)));
-        assert_eq!(osc("133;D;3"), Some(Osc::Ended(3, None)));
-        assert_eq!(osc("133;D"), Some(Osc::Ended(0, None)));
+        assert_eq!(osc("133;D;3"), Some(Osc::Ended(Some(3), None)));
+        assert_eq!(osc("133;D"), Some(Osc::Ended(None, None)));
+        // Not a status: not said, never taken for success.
+        for odd in ["133;D;-1", "133;D;abc", "133;D;4294967296"] {
+            assert_eq!(osc(odd), Some(Osc::Ended(None, None)), "{odd}");
+        }
         assert_eq!(
             osc("133;C;cmdline_url=echo%20a%3Bb%0Als"),
             Some(Osc::Started(Some("echo a;b\nls".to_owned())))
         );
         assert_eq!(
             osc("133;D;1;cmdline_url=make%20test"),
-            Some(Osc::Ended(1, Some("make test".to_owned())))
+            Some(Osc::Ended(Some(1), Some("make test".to_owned())))
         );
-        assert_eq!(osc("133;D;0;cmdline_url="), Some(Osc::Ended(0, None)));
+        assert_eq!(osc("133;D;0;cmdline_url="), Some(Osc::Ended(Some(0), None)));
         assert_eq!(
             osc("133;C;cmdline=a; b"),
             Some(Osc::Started(Some("a; b".to_owned())))
         );
+    }
+
+    #[test]
+    fn a_mark_s_token_is_taken_out_before_it_is_read() {
+        let signed = |raw: &str| {
+            let parts: Vec<&[u8]> = raw.split(';').map(str::as_bytes).collect();
+            parse_signed(&parts)
+        };
+        assert_eq!(
+            signed("133;D;2;cmdline=a; b;imux_token=f00"),
+            Some((
+                Osc::Ended(Some(2), Some("a; b".to_owned())),
+                Some("f00".to_owned())
+            ))
+        );
+        assert_eq!(
+            signed("7;file://box/tmp;imux_token=f00"),
+            Some((Osc::Cwd(PathBuf::from("/tmp")), Some("f00".to_owned())))
+        );
+        assert_eq!(signed("133;A"), Some((Osc::Prompt, None)));
     }
 
     #[test]

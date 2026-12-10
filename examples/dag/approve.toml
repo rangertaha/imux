@@ -1,4 +1,4 @@
-# imux-dag examples/dag/approve.toml: a rollout that waits for a yes (use case U7).
+# imux dag examples/dag/approve.toml: a rollout that waits for a yes (use case U7).
 [settings]
 keep = false
 [task.build]

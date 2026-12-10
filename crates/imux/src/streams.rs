@@ -574,7 +574,7 @@ mod tests {
     fn a_gate_opened_before_its_reader_joins_lets_it_through() {
         let hub = Hub::default();
         hub.add_terminal(9, Arc::new(Mutex::new(Box::new(Vec::new()))));
-        // A reader of another stream, as imux-mesh run waits for.
+        // A reader of another stream, as imux mesh run waits for.
         let (_out, _out_feed) = hub.subscribe(9, OUTPUT);
         hub.publish(9, GATE, b"go", None);
         // The wrapper, slow to start, joins after.

@@ -17,12 +17,12 @@ and the extensions that join it ([architecture](architecture.md)).
 | `ctm-widgets`  | widgets to build panes from                                      |
 | `imux`         | the server, the client, terminal panes, the CLI, `imux mcp`      |
 | `imux-kernel`  | the message router between a session and its services            |
-| `imux-dag`     | a DAG of tasks, a pane each                                      |
-| `imux-agents`  | AI agents in panes, in worktrees                                 |
-| `imux-fleet`   | servers over SSH, commands across tagged nodes                   |
-| `imux-mesh`    | sessions on many machines, over libp2p                           |
-| `imux-store`   | history, metrics, spans and the audit log, in SurrealDB          |
-| `imux-search`  | panes' output searched by meaning                                |
+| `imux dag`     | a DAG of tasks, a pane each                                      |
+| `imux agents`  | AI agents in panes, in worktrees                                 |
+| `imux fleet`   | servers over SSH, commands across tagged nodes                   |
+| `imux mesh`    | sessions on many machines, over libp2p                           |
+| `imux store`   | history, metrics, spans and the audit log, in SurrealDB          |
+| `imux search`  | panes' output searched by meaning                                |
 
 ## Tasks
 

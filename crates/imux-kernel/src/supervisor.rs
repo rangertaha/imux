@@ -10,6 +10,17 @@ const FIRST_WAIT: Duration = Duration::from_millis(500);
 const MOST_WAIT: Duration = Duration::from_secs(60);
 const STEADY: Duration = Duration::from_secs(30);
 
+/// A running program's process, as [`Supervisor::stats`] tells it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Stats {
+    /// Its process id.
+    pub pid: u32,
+    /// How long since it started.
+    pub up: Duration,
+    /// How many times it ended in a row before this start.
+    pub ends: u32,
+}
+
 /// One program kept running.
 struct Kept {
     name: String,
@@ -96,6 +107,19 @@ impl Supervisor {
         self.kept
             .iter()
             .any(|kept| kept.name == name && kept.child.is_some())
+    }
+
+    /// Program `name`'s process as it is now: its id, how long since it
+    /// started, and how many times it ended in a row. None while it
+    /// waits to start again, or is not kept.
+    #[must_use]
+    pub fn stats(&self, name: &str) -> Option<Stats> {
+        let kept = self.kept.iter().find(|kept| kept.name == name)?;
+        Some(Stats {
+            pid: kept.child.as_ref()?.id(),
+            up: kept.started.elapsed(),
+            ends: kept.ends,
+        })
     }
 
     /// Stops keeping program `name`, ending it.

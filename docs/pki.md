@@ -96,21 +96,21 @@ reach it should also use `pnet`.
   `mesh.revoke` (gossiped on `revoke`) stays for peers on allow lists.
 - **Expiry**: node certificates last 90 days, user certificates a year,
   session certificates 8 hours.
-  - A node certificate is renewed by signing it again (`imux-mesh ca
+  - A node certificate is renewed by signing it again (`imux mesh ca
     sign node`, a touch on the CA's YubiKey) and `mesh.reload`.
-  - `imux-mesh login` makes a new session certificate (a touch on the
+  - `imux mesh login` makes a new session certificate (a touch on the
     person's).
 
 ## Commands
 
 ```sh
-IMUX_PKCS11_PIN=… imux-mesh ca init --pkcs11 /usr/lib/libykcs11.so --slot 9c   # the CA's key, on the YubiKey
-imux-mesh ca sign node web1 --key 12D3KooW… --tags web --days 90 > web1.cert
-imux-mesh ca sign user alice --key ecdsa:… --role operator --tags web
-imux-mesh login --user-key alice.key --user-chain alice.chain   # 8 h
+IMUX_PKCS11_PIN=… imux mesh ca init --pkcs11 /usr/lib/libykcs11.so --slot 9c   # the CA's key, on the YubiKey
+imux mesh ca sign node web1 --key 12D3KooW… --tags web --days 90 > web1.cert
+imux mesh ca sign user alice --key ecdsa:… --role operator --tags web
+imux mesh login --user-key alice.key --user-chain alice.chain   # 8 h
                                           # (on a YubiKey: --pkcs11 … --slot 9a)
-imux-mesh cert show web1.cert
-imux-mesh ca revoke SERIAL                # into the signed list, gossiped
+imux mesh cert show web1.cert
+imux mesh ca revoke SERIAL                # into the signed list, gossiped
 ```
 
 Without `--pkcs11`, keys are software keys in files (mode 0600), for
@@ -138,8 +138,8 @@ development and CI.
    - an expired chain, or a revoked one;
    - a session certificate past its user's.
 3. People: user and session certificates, `login`. **Built**:
-   `imux-mesh key new FILE` makes a person's key (P-256) and prints it
-   for `ca sign user`; `imux-mesh login --user-key … --user-chain …`
+   `imux mesh key new FILE` makes a person's key (P-256) and prints it
+   for `ca sign user`; `imux mesh login --user-key … --user-chain …`
    signs a session certificate for this machine's mesh key (8 hours by
    default, the role asked for never more than the person's) and writes
    the chain `[ca] chain` names; `mesh.reload` presents it afresh.
@@ -154,10 +154,10 @@ development and CI.
    SoftHSM token and signs a CA's certificates and revocation list on
    it; with a YubiKey, the module is `libykcs11.so`.
 5. The CA's signed revocation list, gossiped and kept; renewal.
-   **Built** (renewal is signing again): `imux-mesh ca revoke SERIAL|ID…`
+   **Built** (renewal is signing again): `imux mesh ca revoke SERIAL|ID…`
    signs the CA's list again; `mesh.revocations {text}` gives it to a
    node, which takes it when it checks out up to its root and is newer
-   than the one it holds, keeps it (in imux-store's database, else `revocations` in its state folder,
+   than the one it holds, keeps it (in imux store's database, else `revocations` in its state folder,
    and `[ca] revocations` names one to start with), closes every admitted
    peer whose key or any certificate of whose chain it names (a person
    revoked takes their sessions with them), and gossips it on

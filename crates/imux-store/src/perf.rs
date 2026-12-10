@@ -157,7 +157,7 @@ impl Perf {
             .map(|((from, to), (count, took))| json!({ "from": from, "to": to, "count": count, "took_us": took }))
             .collect();
         if let Err(err) = db.add_spans(session, &spans, &edges) {
-            eprintln!("imux-store: spans: {err}");
+            eprintln!("imux store: spans: {err}");
         }
     }
 

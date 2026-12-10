@@ -237,7 +237,7 @@ and must not lose the first message. A topic is words with
 dots between them; a pattern is `*` (every topic) or a prefix and `.*` (`build.*`), quoted so the shell leaves it alone; any other `*` is refused. The session's own topics
 (`session.`, `client.`, `pane.`, `kernel.`, `notice.`, `input.`,
 `chat.`, `note.`, `metrics.`, `usage.`, `operator.`, `perf.`: every event it
-lists; and `mesh.`, what imux-mesh says its peers said) can be subscribed to, but published only by an admin service,
+lists; and `mesh.`, what imux mesh says its peers said) can be subscribed to, but published only by an admin service,
 never by `imux pub` or `imux channel` (a program in a pane joins as the
 owner: so it cannot pass off a message as the session's). The messages are the kernel's events, so services and
 extensions see them too, and they reach them as they reach `imux sub`.

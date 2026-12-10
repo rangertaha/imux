@@ -1,16 +1,17 @@
-// A pane of its own: `:open clock`. It redraws every second and counts
-// the keys pressed in it (j and k).
+// A pane of its own: `:open clock`. It is drawn every second (and as a
+// key is pressed or it is resized), and counts the keys pressed in it (j
+// and k). Every clock pane shares this state.
 
 pub fn main() {
-    let state = #{ seconds: 0, count: 0 };
+    let state = #{ draws: 0, count: 0 };
     imux::pane(#{
         name: "clock",
         title: "Clock",
         every: 1000,
         render: |width, height| {
-            state.seconds += 1;
+            state.draws += 1;
             // Lines, one under another: the text's newlines.
-            `up ${state.seconds}s in a ${width}x${height} pane\ncount: ${state.count}  (j/k)`
+            `drawn ${state.draws} times in a ${width}x${height} pane\ncount: ${state.count}  (j/k)`
         },
         key: |key| {
             if key == "j" { state.count += 1; }

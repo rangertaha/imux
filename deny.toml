@@ -33,9 +33,9 @@ allow = [
   "Unlicense",
 ]
 confidence-threshold = 0.8
-# SurrealDB (Business Source License 1.1) is linked only by imux-store, a
-# program of its own that carries its terms; imux's core and the other
-# programs do not link it.
+# SurrealDB (Business Source License 1.1) is linked only by imux-store,
+# which imux links with its `store` feature (the default): a build with
+# it carries SurrealDB's terms, one without (--no-default-features) none.
 exceptions = [
   { crate = "surrealdb", allow = ["BUSL-1.1"] },
   { crate = "surrealdb-catalog", allow = ["BUSL-1.1"] },

@@ -426,6 +426,15 @@ impl Config {
         Ok(value)
     }
 
+    /// mesh.toml's text as JSON, not checked: what a change starts from
+    /// (a join, a leave), which must be made even when what the file
+    /// names (a key's file deleted) no longer checks. What the change
+    /// makes is checked before it is kept.
+    pub fn unchecked_value_of(text: &str) -> Result<serde_json::Value, String> {
+        let file: File = toml::from_str(text).map_err(|err| err.to_string())?;
+        serde_json::to_value(&file).map_err(|err| err.to_string())
+    }
+
     /// What the store keeps, as mesh.toml's text.
     pub fn toml_of(value: &serde_json::Value) -> Result<String, String> {
         let file: File = serde_json::from_value(value.clone()).map_err(|err| err.to_string())?;

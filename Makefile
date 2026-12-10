@@ -12,7 +12,10 @@ ARGS    ?=
 
 BIN     := target/release/imux
 # Every program imux ships: the core and its extensions.
-PROGRAMS := imux imux-dag imux-agents imux-fleet imux-store imux-search imux-mesh
+# One program: its extensions are part of it (imux mesh, imux store, …).
+PROGRAMS := imux
+# The programs they were before, taken away by uninstall.
+FORMER := imux-dag imux-agents imux-fleet imux-store imux-search imux-mesh
 
 .DEFAULT_GOAL := help
 .PHONY: help casts shots build release systemd example examples-list run attach ls test test-imux clippy fmt fmt-check bench \
@@ -100,11 +103,11 @@ bench: release ## Throughput and load benchmarks (needs python3 and tmux)
 	python3 bench/load.py $(abspath $(BIN))
 
 casts: ## Record the docs' terminal recordings again (needs tmux)
-	$(CARGO) build -p imux -p imux-dag -p imux-mesh -p imux-fleet -p imux-agents
+	$(CARGO) build -p imux
 	python3 docs/casts/record.py target/debug
 
 shots: ## Take the docs' screenshots again, docs/img/*.svg (needs tmux)
-	$(CARGO) build -p imux -p imux-dag
+	$(CARGO) build -p imux
 	python3 docs/shots/shoot.py target/debug
 
 perf-gate: ## CI's performance gates: idle CPU, flood, draw, key-to-frame, RSS
@@ -126,7 +129,7 @@ cluster-down: ## Stop the cluster and its host session
 
 ##@ Install
 
-install: release ## Install every program to BINDIR (default ~/.local/bin)
+install: release ## Install imux to BINDIR (default ~/.local/bin)
 	@for program in $(PROGRAMS); do \
 		install -Dm755 target/release/$$program $(BINDIR)/$$program && echo "installed $(BINDIR)/$$program"; \
 	done
@@ -136,8 +139,8 @@ systemd: install ## Install the systemd user unit (then enable imux@SESSION)
 	systemctl --user daemon-reload
 	@echo "systemctl --user enable --now imux@$(SESSION)   # then: imux attach -t $(SESSION)"
 
-uninstall: ## Remove every program from BINDIR
-	rm -f $(addprefix $(BINDIR)/,$(PROGRAMS))
+uninstall: ## Remove imux (and the programs it was before) from BINDIR
+	rm -f $(addprefix $(BINDIR)/,$(PROGRAMS) $(FORMER))
 
 examples: ## Copy the example Rune scripts to ~/.config/imux (no overwrite)
 	mkdir -p $(CONFIG)/plugins

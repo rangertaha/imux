@@ -17,7 +17,7 @@ use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
-use imux_dag::{End, Pipe, State};
+use crate::{End, Pipe, State};
 
 /// Where a pipe writes, shared by the pipes into it.
 struct Target {
@@ -227,7 +227,7 @@ impl Plumbing {
                     sink.write(bytes);
                 }
                 Some(Carried(None)) => eprintln!(
-                    "imux-dag: {} carried more than can be given again: its target starts without it",
+                    "imux dag: {} carried more than can be given again: its target starts without it",
                     pipe.from
                 ),
                 None => {}
@@ -407,7 +407,7 @@ fn copy(from: impl Read, to: &Target, filter: Option<&str>, mut carried: impl Fn
             }
             written
         }) {
-            eprintln!("imux-dag: a pipe's reading: {err}");
+            eprintln!("imux dag: a pipe's reading: {err}");
         }
     }
 }
@@ -415,7 +415,7 @@ fn copy(from: impl Read, to: &Target, filter: Option<&str>, mut carried: impl Fn
 #[cfg(test)]
 mod tests {
     use super::{Kept, Matcher, Plumbing};
-    use imux_dag::{Ended, Plan, Scheduler};
+    use crate::{Ended, Plan, Scheduler};
     use std::collections::HashMap;
 
     #[test]

@@ -20,6 +20,11 @@ ctm-widgets = { path = "crates/ctm-widgets", version = "0.0.2" }
 ctm-app = { path = "crates/ctm-app", version = "0.0.2" }
 imux-kernel = { path = "crates/imux-kernel", version = "0.0.2" }
 imux-fleet = { path = "crates/imux-fleet", version = "0.0.2" }
+imux-mesh = { path = "crates/imux-mesh", version = "0.0.2" }
+imux-store = { path = "crates/imux-store", version = "0.0.2" }
+imux-dag = { path = "crates/imux-dag", version = "0.0.2" }
+imux-agents = { path = "crates/imux-agents", version = "0.0.2" }
+imux-search = { path = "crates/imux-search", version = "0.0.2" }
 # The data port's methods are async, held as `dyn Api`.
 async-trait = "0.1"
 # The clock at the right end of the bar, and the time a record is shown at.

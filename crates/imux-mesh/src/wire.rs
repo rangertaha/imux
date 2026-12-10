@@ -28,7 +28,7 @@ pub const STREAM_INPUT: StreamProtocol = StreamProtocol::new("/imux/mesh/stream/
 /// Opening a gated pane's program.
 pub const STREAM_GATE: StreamProtocol = StreamProtocol::new("/imux/mesh/stream/gate/1");
 
-/// The protocol a command is run over (`imux-mesh run`), in a pane of
+/// The protocol a command is run over (`imux mesh run`), in a pane of
 /// its own there: a [`Request`] (`run`, `{"command", "cwd"?, "size"?,
 /// "tty"?}`), checked as the `pane.open` it makes; a [`Response`]
 /// (`{"pane"}`) once the pane is open, its output read and its program

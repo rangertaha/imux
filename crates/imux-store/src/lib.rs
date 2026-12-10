@@ -1,0 +1,12 @@
+//! `imux store`: part of imux, which runs it as `imux store`; its
+//! program is [`cli::main`].
+#![cfg_attr(
+    test,
+    allow(clippy::disallowed_methods, reason = "tests write as they like")
+)]
+
+pub mod cli;
+mod database;
+mod mesh;
+mod pane;
+mod perf;

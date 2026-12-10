@@ -20,8 +20,8 @@ Logs side by side are panes; filtered, they are streams piped into a
 filter (U2). Across machines, a remote pane's output streams here:
 
 ```console
-$ imux-mesh stream web1 -p 3 | grep ERROR
-$ imux open -- imux-mesh stream web1 -p 3      # in a pane of its own
+$ imux mesh stream web1 -p 3 | grep ERROR
+$ imux open -- imux mesh stream web1 -p 3      # in a pane of its own
 ```
 
 And a message to every node (or an event any extension reacts to) goes

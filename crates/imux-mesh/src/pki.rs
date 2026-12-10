@@ -1,12 +1,12 @@
-//! `imux-mesh ca` and `imux-mesh cert`: the fleet's certificates made
+//! `imux mesh ca` and `imux mesh cert`: the fleet's certificates made
 //! and read (`docs/pki.md`). Keys here are software keys in files, mode
 //! 0600, for development and CI; on a `YubiKey` they come later.
 
 use std::path::{Path, PathBuf};
 
+use crate::cert::{self, Cert, Kind, Signer};
+use crate::config;
 use clap::{Subcommand, ValueEnum};
-use imux_mesh::cert::{self, Cert, Kind, Signer};
-use imux_mesh::config;
 use serde_json::{Value, json};
 
 /// The longest a certificate the CA signs may last, in days (a century):
@@ -15,7 +15,7 @@ const MOST_DAYS: u64 = 36_500;
 /// The longest a person's session certificate may last, in hours.
 const MOST_HOURS: u64 = 8_760;
 
-/// `imux-mesh ca …`
+/// `imux mesh ca …`
 #[derive(Debug, Subcommand)]
 pub(crate) enum Ca {
     /// Make a root and a fleet CA (software keys, in the CA's folder);
@@ -78,7 +78,7 @@ pub(crate) enum Subject {
     User,
 }
 
-/// `imux-mesh key …`
+/// `imux mesh key …`
 #[derive(Debug, Subcommand)]
 pub(crate) enum Keys {
     /// Make a person's key (P-256, as a `YubiKey` holds them) in a file
@@ -116,7 +116,7 @@ pub(crate) fn signer(
     if let Some(module) = &token.pkcs11 {
         let pin = std::env::var("IMUX_PKCS11_PIN")
             .map_err(|_| "the token's PIN: set IMUX_PKCS11_PIN".to_owned())?;
-        return Ok(Box::new(imux_mesh::token::Token::open(
+        return Ok(Box::new(crate::token::Token::open(
             module,
             slot.unwrap_or(&token.slot),
             &pin,
@@ -131,13 +131,13 @@ pub(crate) fn signer(
     Ok(Box::new(config::key(file)?))
 }
 
-/// `imux-mesh login`: a session certificate for this machine's key.
+/// `imux mesh login`: a session certificate for this machine's key.
 #[derive(Debug, clap::Args)]
 pub(crate) struct LoginHow {
-    /// The person's key (`imux-mesh key new`), unless on a token
+    /// The person's key (`imux mesh key new`), unless on a token
     #[arg(long, required_unless_present = "pkcs11")]
     pub(crate) user_key: Option<PathBuf>,
-    /// The person's chain (`imux-mesh ca sign user`)
+    /// The person's chain (`imux mesh ca sign user`)
     #[arg(long)]
     pub(crate) user_chain: PathBuf,
     /// How long it lasts, 1 to 8760 hours (a year)
@@ -152,7 +152,7 @@ pub(crate) struct LoginHow {
     pub(crate) out: Option<PathBuf>,
 }
 
-/// `imux-mesh cert …`
+/// `imux mesh cert …`
 #[derive(Debug, Subcommand)]
 pub(crate) enum Certs {
     /// Show a chain's certificates, as JSON
@@ -176,7 +176,7 @@ pub(crate) fn ca_dir(dir: Option<&Path>) -> Result<PathBuf, String> {
         .ok_or_else(|| "neither XDG_STATE_HOME nor HOME is set".to_owned())
 }
 
-/// `imux-mesh ca …`
+/// `imux mesh ca …`
 pub(crate) fn ca(what: &Ca, dir: &Path, token: &TokenArgs) -> Result<String, String> {
     match what {
         Ca::Init { root_slot } => {
@@ -223,12 +223,12 @@ pub(crate) fn ca(what: &Ca, dir: &Path, token: &TokenArgs) -> Result<String, Str
                 role.parse::<imux_kernel::Role>()?;
             }
             for line in open {
-                imux_mesh::guard::Allowance::parse(line).map_err(|err| format!("--open: {err}"))?;
+                crate::guard::Allowance::parse(line).map_err(|err| format!("--open: {err}"))?;
             }
             let ca = signer(token, None, &dir.join("ca.key"))?;
             let ca_cert = std::fs::read_to_string(dir.join("ca.cert")).map_err(|err| {
                 format!(
-                    "{}: {err} (imux-mesh ca init)",
+                    "{}: {err} (imux mesh ca init)",
                     dir.join("ca.cert").display()
                 )
             })?;
@@ -261,13 +261,13 @@ fn serial_of(hex: &str) -> Option<Vec<u8>> {
     })
 }
 
-/// `imux-mesh ca revoke`: `items` added to the CA's list, the list signed
+/// `imux mesh ca revoke`: `items` added to the CA's list, the list signed
 /// again.
 fn revoke(dir: &Path, items: &[String], token: &TokenArgs) -> Result<String, String> {
     let ca = signer(token, None, &dir.join("ca.key"))?;
     let ca_cert = std::fs::read_to_string(dir.join("ca.cert")).map_err(|err| {
         format!(
-            "{}: {err} (imux-mesh ca init)",
+            "{}: {err} (imux mesh ca init)",
             dir.join("ca.cert").display()
         )
     })?;
@@ -355,7 +355,7 @@ fn revoke(dir: &Path, items: &[String], token: &TokenArgs) -> Result<String, Str
     ))
 }
 
-/// `imux-mesh key …`
+/// `imux mesh key …`
 pub(crate) fn keys(what: &Keys, token: &TokenArgs) -> Result<String, String> {
     match what {
         Keys::New { file } => {
@@ -373,7 +373,7 @@ pub(crate) fn keys(what: &Keys, token: &TokenArgs) -> Result<String, String> {
     }
 }
 
-/// `imux-mesh login`: a session certificate for `node`'s key, signed by
+/// `imux mesh login`: a session certificate for `node`'s key, signed by
 /// the person's, its chain written where `[ca] chain` reads it.
 pub(crate) fn login(
     how: &LoginHow,
@@ -417,7 +417,7 @@ pub(crate) fn login(
     ))
 }
 
-/// `imux-mesh cert …`
+/// `imux mesh cert …`
 pub(crate) fn certs(what: &Certs) -> Result<String, String> {
     match what {
         Certs::Show { file } => {

@@ -12,6 +12,10 @@ pub struct Grid {
     origin_mode: bool,
     saved_origin_mode: bool,
     scrollback: Option<ScrollbackState>,
+    /// What a cell blanked by scrolling, inserting or deleting is given
+    /// (imux's patch): the attributes in use, as an erase gives (the
+    /// background-colour erase `xterm-256color` says it does).
+    blank: crate::attrs::Attrs,
 }
 
 #[derive(Clone, Debug)]
@@ -55,6 +59,7 @@ impl Grid {
             origin_mode: false,
             saved_origin_mode: false,
             scrollback,
+            blank: crate::attrs::Attrs::default(),
         }
     }
 
@@ -647,17 +652,33 @@ impl Grid {
         }
     }
 
+    /// The attributes a blanked cell is given from now (imux's patch).
+    pub fn set_blank(&mut self, attrs: crate::attrs::Attrs) {
+        self.blank = attrs;
+    }
+
+    /// `row` blanked as the attributes in use say (imux's patch).
+    fn blank_row(row: &mut crate::row::Row, blank: crate::attrs::Attrs) {
+        if blank == crate::attrs::Attrs::default() {
+            row.reset();
+        } else {
+            row.clear(blank);
+        }
+    }
+
     pub fn insert_cells(&mut self, count: u16) {
         let pos = self.pos;
+        let blank = self.blank;
         let row = self.current_row_mut();
-        row.insert(pos.col, count);
+        row.insert(pos.col, count, blank);
     }
 
     pub fn delete_cells(&mut self, count: u16) {
         let size = self.size;
         let pos = self.pos;
+        let blank = self.blank;
         let row = self.current_row_mut();
-        row.remove(pos.col..pos.col.saturating_add(count).min(size.cols()));
+        row.remove(pos.col..pos.col.saturating_add(count).min(size.cols()), blank);
     }
 
     pub fn erase_cells(&mut self, count: u16, attrs: crate::attrs::Attrs) {
@@ -683,7 +704,7 @@ impl Grid {
         let num_removed = usize::from(count).min(num_between);
         between.rotate_right(num_removed);
         for row in &mut between[..num_removed] {
-            row.reset();
+            Self::blank_row(row, self.blank);
         }
         // self.scroll_bottom is maintained to always be a valid row
         self.rows[usize::from(self.scroll_bottom)].wrap(false);
@@ -698,7 +719,7 @@ impl Grid {
         let num_between = between.len();
         let num_removed = usize::from(count).min(num_between);
         for row in &mut between[..num_removed] {
-            row.reset();
+            Self::blank_row(row, self.blank);
         }
         between.rotate_left(num_removed);
     }
@@ -710,6 +731,7 @@ impl Grid {
         // This can be true even when `self.scrollback` is `None`; it controls
         // whether we call the `on_row` callback.
         let scrollback_enabled = self.scroll_top == 0;
+        let blank = self.blank;
         let between = &mut self.rows
             [usize::from(self.scroll_top)..=usize::from(self.scroll_bottom)];
         let num_between = between.len();
@@ -734,7 +756,7 @@ impl Grid {
 
             for row in &mut between[..num_reset] {
                 on_row(row);
-                row.reset();
+                Self::blank_row(row, blank);
             }
 
             // Each row pushed to a full scrollback takes the place of its
@@ -743,6 +765,7 @@ impl Grid {
             // row. Kept untrimmed: a row trimmed here would be grown again
             // when it is recycled or shown.
             let cols = self.size.cols();
+            let blank_attrs = blank;
             for row in &mut between[num_reset..num_removed] {
                 let blank = if scrollback.rows.len() >= scrollback.capacity {
                     scrollback.rows.pop_front().map(|mut oldest| {
@@ -754,8 +777,11 @@ impl Grid {
                 } else {
                     None
                 };
-                let blank = blank.unwrap_or_else(new_row);
-                scrollback.rows.push_back(core::mem::replace(row, blank));
+                let mut fresh = blank.unwrap_or_else(new_row);
+                if blank_attrs != crate::attrs::Attrs::default() {
+                    fresh.clear(blank_attrs);
+                }
+                scrollback.rows.push_back(core::mem::replace(row, fresh));
                 scrollback.pushed = scrollback.pushed.wrapping_add(1);
             }
 
@@ -771,7 +797,7 @@ impl Grid {
                 if scrollback_enabled {
                     on_row(row);
                 }
-                row.reset();
+                Self::blank_row(row, blank);
             }
         }
 
@@ -790,7 +816,7 @@ impl Grid {
         let num_removed = usize::from(count).min(num_between);
         between.rotate_right(num_removed);
         for row in &mut between[..num_removed] {
-            row.reset();
+            Self::blank_row(row, self.blank);
         }
         // self.scroll_bottom is maintained to always be a valid row
         self.rows[usize::from(self.scroll_bottom)].wrap(false);

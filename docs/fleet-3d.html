@@ -131,7 +131,7 @@ renderer.domElement.addEventListener("click", (e) => {
   if (hit) {
     const { name, tag, panes } = hit.object.userData;
     picked.textContent = `${name}: tag ${tag}, ${panes} panes` +
-      (name === "you" ? " (the session you are in)" : " (imux-mesh stream " + name + " -p N shows one here)");
+      (name === "you" ? " (the session you are in)" : " (imux mesh stream " + name + " -p N shows one here)");
   }
 });
 

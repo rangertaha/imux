@@ -427,6 +427,7 @@ pub(crate) fn session_menu() -> Vec<(String, Vec<ctm::MenuEntry>)> {
         vec![
             host_entry("Detach", "detach"),
             host_entry("Sessions", "sessions"),
+            host_entry("Services", "services"),
             host_entry("Kill session", "kill-session"),
         ],
     )]

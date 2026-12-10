@@ -108,6 +108,8 @@ impl<A: App> Chooser<A> {
                     label,
                     hits,
                     note: choice.note.clone(),
+                    tone: choice.tone,
+                    chip: choice.chip.clone(),
                 }
             })
             .collect()
@@ -168,7 +170,11 @@ impl<A: App> Chooser<A> {
                 } else {
                     ""
                 };
-                Row::new(format!("{tick}{}", choice.label), choice.note)
+                Row {
+                    tone: choice.tone,
+                    chip: choice.chip,
+                    ..Row::new(format!("{tick}{}", choice.label), choice.note)
+                }
             })
             .collect();
         let count = rows.len();

@@ -141,7 +141,7 @@ async fn work(db: Surreal<Db>, mut jobs: tokio::sync::mpsc::Receiver<Job>) {
             Job::Write { query, params } => {
                 if let Err(err) = run(&db, &query, params).await {
                     let what: Vec<&str> = query.split_whitespace().take(2).collect();
-                    eprintln!("imux-store: {}: {err}", what.join(" "));
+                    eprintln!("imux store: {}: {err}", what.join(" "));
                 }
             }
             Job::Query {
@@ -337,7 +337,7 @@ impl Database {
             params,
         };
         if self.jobs.blocking_send(job).is_err() {
-            eprintln!("imux-store: the database stopped: a write lost");
+            eprintln!("imux store: the database stopped: a write lost");
         }
     }
 
@@ -764,7 +764,7 @@ mod tests {
 mod bench {
     use super::*;
 
-    /// `cargo test -p imux-store --release -- --ignored --nocapture
+    /// `cargo test -p imux store --release -- --ignored --nocapture
     /// search_costs`: what a search of a full archive costs, each way.
     #[test]
     #[ignore = "a benchmark"]

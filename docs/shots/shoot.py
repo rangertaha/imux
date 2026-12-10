@@ -5,7 +5,7 @@ Scripted, so `make shots` makes them again whenever imux changes.
 
     python3 docs/shots/shoot.py BIN_DIR [NAME...]
 
-BIN_DIR holds imux and imux-dag (target/debug). Each scene writes
+BIN_DIR holds imux (target/debug). Each scene writes
 docs/img/NAME.svg. The panes run in a throwaway home as user `demo`:
 nothing of the machine they are made on shows.
 """
@@ -325,8 +325,8 @@ def command():
 
 
 def dag():
-    type_line("imux-dag examples/dag/demo.toml", 7.0)
-    return "imux-dag · a pipeline, a pane a task"
+    type_line("imux dag examples/dag/demo.toml", 7.0)
+    return "imux dag · a pipeline, a pane a task"
 
 
 def command_line(text, pause=0.6):

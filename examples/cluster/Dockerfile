@@ -1,4 +1,4 @@
-# A cluster node: imux and imux-mesh run from the host's build, mounted
+# A cluster node: imux (its mesh too) runs from the host's build, mounted
 # read-only at /opt/imux (examples/cluster/cluster.sh); nothing built here.
 # CLAUDE=1 adds Claude Code, for agents run in the node: its credential
 # comes from the environment (CLAUDE_CODE_OAUTH_TOKEN), never the image.

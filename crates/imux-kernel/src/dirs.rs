@@ -54,7 +54,7 @@ pub fn runtime_dir() -> Option<PathBuf> {
 /// `IMUX_DIR` is theirs: kept as it is, refused unless it is theirs
 /// alone. imux's own is made, and kept, its owner's alone: one someone
 /// else made first is refused. The one way it is found (`imux`, and an
-/// extension's own sockets beside its session's: imux-mesh's door).
+/// extension's own sockets beside its session's: imux mesh's door).
 pub fn socket_dir() -> std::io::Result<PathBuf> {
     if let Some(named) = folder_var("IMUX_DIR") {
         own_dir(&named)?;

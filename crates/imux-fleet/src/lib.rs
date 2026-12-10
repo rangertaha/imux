@@ -37,11 +37,13 @@
     allow(clippy::disallowed_methods, reason = "tests write as they like")
 )]
 
+pub mod cli;
+
 use std::collections::BTreeMap;
 
 use serde::Deserialize;
 
-/// A word passed to `ssh`, `kubectl`, `docker` or `imux-mesh` as an
+/// A word passed to `ssh`, `kubectl`, `docker` or `imux mesh` as an
 /// argument of its own (a host, a pod, a context, a container, a peer):
 /// made only by [`Word::new`], which refuses one that is empty, has
 /// spaces around it or a control character, or starts with `-` (taken
@@ -123,7 +125,7 @@ pub enum Way {
     Kube(Kube),
     /// The container it is, by name.
     Docker(Word),
-    /// The mesh peer it is, by its name in mesh.toml (`imux-mesh run`).
+    /// The mesh peer it is, by its name in mesh.toml (`imux mesh run`).
     Mesh(Word),
 }
 
@@ -619,7 +621,7 @@ impl Fleet {
             }
             Way::Mesh(peer) => {
                 // A pane of its own on that node's session, over the mesh.
-                let mut words = vec!["imux-mesh".to_owned(), "run".to_owned()];
+                let mut words = vec!["imux".to_owned(), "mesh".to_owned(), "run".to_owned()];
                 if tty {
                     words.push("--tty".to_owned());
                 }
@@ -1041,19 +1043,13 @@ mod tests {
         assert_eq!(
             mesh.reach("far", Some("uptime"), false),
             Ok(words(&[
-                "imux-mesh",
-                "run",
-                "laptop",
-                "--",
-                "sh",
-                "-c",
-                "uptime"
+                "imux", "mesh", "run", "laptop", "--", "sh", "-c", "uptime"
             ]))
         );
         assert_eq!(
             mesh.reach("far", None, true)
-                .map(|words| words[..4].to_vec()),
-            Ok(words(&["imux-mesh", "run", "--tty", "laptop"]))
+                .map(|words| words[..5].to_vec()),
+            Ok(words(&["imux", "mesh", "run", "--tty", "laptop"]))
         );
         assert!(
             Fleet::read("[node.x]\nhost = \"a\"").is_err(),

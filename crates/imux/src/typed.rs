@@ -2,7 +2,7 @@
 //! terminal, kept as the lines they entered, their pastes, the commands
 //! their shell ran (its own words, OSC 133;C's `cmdline_url`, with how
 //! each ended), and the snippets they kept from VISUAL. Searchable here
-//! (`input.history`), published for imux-store (`input.history`, kept
+//! (`input.history`), published for imux store (`input.history`, kept
 //! thirty days), and measured: typing speed, backspaces, pauses.
 //!
 //! What a program asks for with its echo off (a password) is typed like
@@ -291,7 +291,7 @@ impl History {
         &mut self,
         terminal: u64,
         cmdline: Option<&str>,
-        status: u32,
+        status: Option<u32>,
         took_ms: Option<u64>,
         now: u64,
     ) {
@@ -319,6 +319,11 @@ impl History {
         if entry.status.is_some() {
             return;
         }
+        // Not said (or not a status): ended, neither passed nor failed.
+        let Some(status) = status else {
+            entry.took_ms = took_ms;
+            return;
+        };
         if status != 0 {
             self.stats.failed += 1;
         }
@@ -493,7 +498,7 @@ mod tests {
         let mut h = History::default();
         let now = typed(&mut h, 1, "make\n", 1000);
         h.started(1, Some("make test"), now + 10);
-        h.finished(1, None, 2, Some(1500), now + 1510);
+        h.finished(1, None, Some(2), Some(1500), now + 1510);
         let all = h.search("", None, 10);
         assert_eq!(all.len(), 1, "{all:?}");
         assert_eq!(all[0].kind, Kind::Command);
@@ -503,7 +508,7 @@ mod tests {
         h.key(1, b"\x1b[A", now + 5000);
         h.key(1, b"\r", now + 5100);
         h.started(1, Some("make test"), now + 5110);
-        h.finished(1, None, 0, None, now + 5200);
+        h.finished(1, None, Some(0), None, now + 5200);
         assert_eq!(
             h.search("make", Some(Kind::Command), 10).len(),
             1,
@@ -519,7 +524,7 @@ mod tests {
         let mut h = History::default();
         let now = typed(&mut h, 1, "sleep 10\n", 1000);
         h.started(1, None, now + 5);
-        h.finished(1, Some("sleep 10"), 0, Some(10_000), now + 10_005);
+        h.finished(1, Some("sleep 10"), Some(0), Some(10_000), now + 10_005);
         let all = h.search("", None, 10);
         assert_eq!(all.len(), 1, "kept once: {all:?}");
         assert_eq!((all[0].kind, all[0].status), (Kind::Command, Some(0)));
@@ -527,7 +532,7 @@ mod tests {
         // A shell that says no words at all: the line stays a line.
         let now = typed(&mut h, 2, "ls\n", 20_000);
         h.started(2, None, now + 5);
-        h.finished(2, None, 0, None, now + 50);
+        h.finished(2, None, Some(0), None, now + 50);
         assert_eq!(h.search("ls", None, 10)[0].kind, Kind::Line);
     }
 

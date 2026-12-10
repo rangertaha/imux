@@ -32,6 +32,8 @@ runs unbudgeted, so an endless loop in one still holds the session. See
 | `imux::on(event, \|arg\| ...)`          | `attach`, `detach` (clients left), `focus` (title), `pane-open`, `pane-exit` (program), `rename` (the session's new name; `imux::session()` says it from then on) |
 | `imux::on_output(text, \|line, program\| ...)` | a line of any terminal's output holding `text` |
 | `imux::pane(#{ name, title, render, key, every })` | a pane of its own: `:open name` (not `terminal`, `chat` or `feed`, imux's own) |
+| `imux::service(#{ name, subscribe, provide, event })` | a service of the session's kernel (while starting): it hears the topics `subscribe` names (`event(topic, data)`), answers the methods `provide` maps to functions (`params` in, the answer out; none of the session's own), and is listed in `:services` |
+| `imux::publish(topic, data)`          | an event for the topic's subscribers: in a service's functions as that service, elsewhere as the session (never under one of its own topics, `pane.*` and the like) |
 
 Panes a script's `main` opens replace the default shell, so `init.rn`
 can lay a session out (guarded by `if !imux::restored()`, so a restored
@@ -53,4 +55,32 @@ pub fn main() {
     imux::segment("venv", |pane| if pane.cwd.ends_with("imux") { "py3.12" } else { () });
     imux::on_output("FAILED", |line, program| imux::notify(`${program}: ${line}`));
 }
+```
+
+A plugin's service joins the kernel as a program's would: `imux call`,
+`imux subscribe`, other services and AI agents (over MCP) reach it the
+same way, and `:services` lists it with what the kernel measured of it
+(messages, events, calls and how fast it answers), where Enter stops
+and starts it. Its data is JSON, as Rune values (objects, arrays,
+numbers, strings); `examples/rune/plugins/panelog.rn` keeps a log of
+panes opening and closing:
+
+```rust
+pub fn main() {
+    let state = #{ opened: 0 };
+    imux::service(#{
+        name: "panelog",
+        subscribe: ["pane.opened"],
+        provide: #{ "panelog.count": |params| #{ opened: state.opened } },
+        event: |topic, data| {
+            state.opened += 1;
+            imux::publish("panelog.changed", #{ opened: state.opened });
+        },
+    });
+}
+```
+
+```console
+$ imux call panelog.count          # {"opened":3}
+$ imux subscribe panelog.changed   # each change, as it comes
 ```

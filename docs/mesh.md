@@ -1,11 +1,11 @@
 # The mesh: design and threat model
 
 Status: the build order below is built (`crates/imux-mesh`), steps 1
-to 5; what is left is in Later. The mesh (`imux-mesh`, use cases U3, U6,
+to 5; what is left is in Later. The mesh (`imux mesh`, use cases U3, U6,
 U9) connects imux sessions on many machines over libp2p, so a client on
 one machine can list, read, type into, open and close panes on hundreds
-of others, and an orchestrator (`imux-dag`, an agent) can run work across
-them. The fleet (`imux-fleet`) reaches machines over SSH, Kubernetes, Docker
+of others, and an orchestrator (`imux dag`, an agent) can run work across
+them. The fleet (`imux fleet`) reaches machines over SSH, Kubernetes, Docker
 or the mesh; the mesh is for what SSH does badly: hundreds of nodes at once, nodes behind NAT,
 events from every node to every other, no SSH daemon to keep open.
 
@@ -15,7 +15,7 @@ default is the safe one.
 
 ## What it is
 
-- **A node** is `imux-mesh` running as an extension of one session on
+- **A node** is `imux mesh` running as an extension of one session on
   one machine (`role = "admin"`: it calls every host method for its
   peers). It has a libp2p identity: an Ed25519 key in
   `$XDG_STATE_HOME/imux/mesh/key` (mode 0600), its peer ID derived from
@@ -131,7 +131,7 @@ handlers it configured (no event runs an arbitrary command by itself).
 **T9. Nobody can tell what happened.** Answer: every request a node
 answers is written to its audit log (who, what method, what pane, the
 answer's status; never the text typed or the output read), and the
-store keeps it when `imux-store` runs. Typing into a pane from the mesh
+store keeps it when `imux store` runs. Typing into a pane from the mesh
 shows on the bar's `mesh` segment (who types where), so a person
 watching sees it.
 
@@ -189,11 +189,11 @@ One thing in the core: a service's call may name a role, at most its own
 the lower of the two. The mesh (an admin) calls the session's methods
 with each peer's role that way, so the session's own check (T4) is the
 one that refuses a viewer's typing, for host methods and extensions'
-alike. Otherwise `imux-mesh` is an extension. It provides
+alike. Otherwise `imux mesh` is an extension. It provides
 `mesh.*` (`mesh.peers`, `mesh.call` with a `node`, `mesh.publish`,
-`mesh.say`, `mesh.revoke`, `mesh.revocations` and `mesh.reload`; a pane's
-stream is `imux-mesh stream`), and the fleet's selectors reach mesh nodes as they reach
-SSH ones (a node written `mesh = "PEER"`), so `imux-dag` tasks and agents run on
+`mesh.say`, `mesh.revoke`, `mesh.revocations`, `mesh.reload`, and `mesh.join` and `mesh.leave` ([joining a network](#joining-a-network-and-leaving-it)); a pane's
+stream is `imux mesh stream`), and the fleet's selectors reach mesh nodes as they reach
+SSH ones (a node written `mesh = "PEER"`), so `imux dag` tasks and agents run on
 them unchanged. The reserved `fleet.*` namespace stays the fleet's.
 
 ## Build order
@@ -220,7 +220,7 @@ them unchanged. The reserved `fleet.*` namespace stays the fleet's.
    into, close and focus only the panes it opened (forgotten when they
    close), and call anything else as a viewer. Typing has a rate of its
    own (`typing`, bytes a second), and the bar shows who types where
-   (T9). Streams (`imux-mesh stream NODE [-p PANE] output|events|input|gate`)
+   (T9). Streams (`imux mesh stream NODE [-p PANE] output|events|input|gate`)
    travel on `/imux/mesh/stream/KIND/1`, one protocol a kind
    (`/imux/mesh/stream/0`, the older one shared by all, still taken): a header (a request, checked by the
    guard as reading the pane, or as typing into it for `input`), then
@@ -256,7 +256,7 @@ them unchanged. The reserved `fleet.*` namespace stays the fleet's.
    session as `mesh.event.TOPIC` with who sent them; `message` shows in
    the bar (`mesh.say`). `share` sends a session's events out.
    `mesh.revoke` revokes a peer here (closed at once, kept across
-   restarts, in imux-store's database or else the state folder's
+   restarts, in imux store's database or else the state folder's
    `revoked`, over whatever the configuration says) and gossips `revoke`,
    which every node that lets the revoker publish it applies too.
    `mesh.reload` takes the configuration again: peers gone are
@@ -264,8 +264,8 @@ them unchanged. The reserved `fleet.*` namespace stays the fleet's.
 5. A tree view of hundreds of nodes; the fleet's `mesh = "PEER"` nodes.
    **Built**: `:mesh` draws the peers as a tree in a feed pane, grouped by
    their first tag, a node's panes asked of it only when it is opened,
-   a pane opened watched here (`imux-mesh stream`). And a node with `mesh = "PEER"` is reached by
-   `imux-mesh run PEER -- CMD`: one stream, `/imux/mesh/run/1`, its
+   a pane opened watched here (`imux mesh stream`). And a node with `mesh = "PEER"` is reached by
+   `imux mesh run PEER -- CMD`: one stream, `/imux/mesh/run/1`, its
    header the command (`{"command", "cwd"?, "size"?, "tty"?}`), checked
    by the guard as the `pane.open` it makes. The node there does every
    step with its own session: opens a gated, held pane, reads its
@@ -280,10 +280,10 @@ them unchanged. The reserved `fleet.*` namespace stays the fleet's.
 
 ## Where its records are kept
 
-While `imux-store` runs, in its database (`store.mesh.*`): the
+While `imux store` runs, in its database (`store.mesh.*`): the
 configuration (`mesh_config`: mesh.toml's own fields as JSON, taken from
 the file the first time the store has none, then changed with
-`imux-mesh peer add|rm`, `imux-mesh config import` or `mesh.configure`,
+`imux mesh peer add|rm`, `imux mesh config import` or `mesh.configure`,
 each checked as the file is and taken at once); the revocations
 (`mesh_trust`: the peers revoked here and the CA's lists taken, only
 ever added to, joined with what the files hold); the audit trail (the
@@ -295,6 +295,34 @@ an admin. Without a store, mesh.toml, the state folder's `revoked` and
 `revocations`, `audit.log` and the sockets' folder are used as before;
 a store that comes up later (`store.ready`) takes them over, and one
 that stops answering hands them back. Keys are never kept there.
+
+## Joining a network, and leaving it
+
+A node joins a network in one step: `imux mesh join` (or `mesh.join`,
+or an agent's `mesh_join`) adds the network's addresses (`--bootstrap`,
+`--relay`), its private key (`--pnet-key FILE`), its CA (`--ca-root`,
+`--ca-most`) with this node's chain (`--chain FILE`), and with
+`mesh.join`'s `peers`, peers named outright. The secrets are read from
+files, never typed where `ps` shows them, and kept in files of their own
+in the state folder (`network.pnet`, `network.chain`, mode 0600). The
+configuration, in the store or in mesh.toml, names those files. No
+answer repeats a secret. With no `--listen` and none before, the node
+listens on port 4001: TCP with a private key (QUIC cannot carry one),
+QUIC without.
+
+`imux mesh leave` takes the network out again: its addresses, key and
+CA, and with `--forget-peers` its peers. It deletes the secrets' files.
+Both restart the node, since where it listens, its key and its CA are
+taken only at a start. The node's own key and where it listens stay.
+Both need an admin, as `mesh.configure` does.
+
+```sh
+imux mesh pnet-key > ~/net.key          # once, for the whole network
+imux mesh join --bootstrap /ip4/10.0.0.1/tcp/4001/p2p/12D3KooW... --pnet-key ~/net.key
+imux mesh leave
+```
+
+<div class="cast" data-src="casts/join.cast"></div>
 
 ## Channels
 
@@ -322,7 +350,7 @@ own messages, so a bridge does not echo. Bridges must form a tree (a
 star around a hub, as `make cluster` makes): a cycle of them would pass
 a message round.
 
-`imux-mesh channel NODE TOPICS…` puts stdin and stdout on a channel of a
+`imux mesh channel NODE TOPICS…` puts stdin and stdout on a channel of a
 peer, for a script.
 
 ### A cluster in containers

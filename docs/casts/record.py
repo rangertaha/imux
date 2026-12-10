@@ -4,7 +4,7 @@ they are made again whenever imux changes (`make casts`), never stale.
 
     python3 docs/casts/record.py BIN_DIR [NAME...]
 
-BIN_DIR holds imux and imux-dag (target/debug). Each scenario writes
+BIN_DIR holds imux (target/debug). Each scenario writes
 docs/casts/NAME.cast; the site plays them with asciinema-player.
 """
 
@@ -82,6 +82,15 @@ def type_line(text, pause=1.0, inside=True):
         keys("Enter", pause=pause)
 
 
+def command(line, pause=1.0):
+    """A line of imux's command line, typed after its `:` (COMMAND)."""
+    keys(":", pause=0.3)
+    for char in line.lstrip(":"):
+        subprocess.run([*TMUX, "send-keys", "-t", "cast", "-l", char], check=True)
+        time.sleep(0.05)
+    keys("Enter", pause=pause)
+
+
 def type_keys(*words, pause=0.6):
     """Keys for the focused terminal's program: INPUT, them, COMMAND."""
     keys("i", pause=0.1)
@@ -100,7 +109,7 @@ def tiling():
 
 
 def dag():
-    type_line("imux-dag examples/dag/demo.toml", 10.0)
+    type_line("imux dag examples/dag/demo.toml", 10.0)
 
 
 def streams():
@@ -115,7 +124,7 @@ def streams():
 
 
 def approve():
-    type_line("imux-dag examples/dag/approve.toml", 3.0)
+    type_line("imux dag examples/dag/approve.toml", 3.0)
     type_keys("y", pause=4.0)  # in the pane that asks
 
 
@@ -141,7 +150,7 @@ def mesh_setup(env, work):
     each, b allowing this one (a) as an operator."""
     b_env = dict(env, IMUX_DIR=f"{work}/b/run", XDG_STATE_HOME=f"{work}/b/state",
                  XDG_CONFIG_HOME=f"{work}/b/cfg")
-    ident = lambda e: subprocess.run([f"{BIN}/imux-mesh", "id"], env=e, capture_output=True,
+    ident = lambda e: subprocess.run([f"{BIN}/imux", "mesh", "id"], env=e, capture_output=True,
                                      text=True, check=True).stdout.strip()
     a_id, b_id = ident(env), ident(b_env)
     a_port, b_port = free_port(), free_port()
@@ -153,7 +162,7 @@ def mesh_setup(env, work):
         cfg = f"{e['XDG_CONFIG_HOME']}/imux"
         os.makedirs(f"{cfg}/extensions", exist_ok=True)
         with open(f"{cfg}/extensions/mesh.toml", "w") as manifest:
-            manifest.write(f'command = ["{BIN}/imux-mesh"]\nrole = "admin"\n')
+            manifest.write('autostart = true\n')
         with open(f"{cfg}/mesh.toml", "w") as mesh_toml:
             mesh_toml.write(f'listen = ["{addr(port)}"]\n[peer.{peer}]\nid = "{peer_id}"\n'
                             f'role = "{role}"\naddr = ["{addr(peer_port)}"]\ntags = ["lab"]\n')
@@ -179,13 +188,13 @@ def sessions():
 
 
 def pki():
-    type_line("cd ~ && imux-mesh ca init | grep root | cut -c1-60", 1.5)
-    type_line("imux-mesh ca sign node web1 --key $(imux-mesh id) --tags web > web1.chain", 1.0)
-    type_line("imux-mesh cert show web1.chain | grep -E '\"(kind|name|role)\"'", 2.0)
-    type_line("imux-mesh key new alice.key | cut -c1-40", 1.0)
-    type_line("imux-mesh ca sign user alice --key $(imux-mesh key show alice.key) "
+    type_line("cd ~ && imux mesh ca init | grep root | cut -c1-60", 1.5)
+    type_line("imux mesh ca sign node web1 --key $(imux mesh id) --tags web > web1.chain", 1.0)
+    type_line("imux mesh cert show web1.chain | grep -E '\"(kind|name|role)\"'", 2.0)
+    type_line("imux mesh key new alice.key | cut -c1-40", 1.0)
+    type_line("imux mesh ca sign user alice --key $(imux mesh key show alice.key) "
               "--role operator > alice.chain", 1.0)
-    type_line("imux-mesh login --user-key alice.key --user-chain alice.chain "
+    type_line("imux mesh login --user-key alice.key --user-chain alice.chain "
               "--out session.chain | cut -c1-30", 3.0)
 
 
@@ -205,7 +214,7 @@ def fleet_setup(env, work):
     cleanup = mesh_setup(env, work)
     cfg = f"{env['XDG_CONFIG_HOME']}/imux"
     with open(f"{cfg}/extensions/fleet.toml", "w") as manifest:
-        manifest.write(f'command = ["{BIN}/imux-fleet"]\nrole = "operator"\n')
+        manifest.write('autostart = true\n')
     with open(f"{cfg}/fleet.toml", "w") as inventory:
         inventory.write('[node.lab1]\nmesh = "b"\ntags = ["lab"]\n'
                         '[node.lab2]\nmesh = "b"\ntags = ["lab"]\n')
@@ -240,7 +249,7 @@ def agents():
 
 
 def agents_setup(env, work):
-    """imux-agents, with a stand-in agent CLI as its profile."""
+    """imux agents, with a stand-in agent CLI as its profile."""
     cfg = f"{env['XDG_CONFIG_HOME']}/imux"
     os.makedirs(f"{cfg}/extensions", exist_ok=True)
     stand_in = os.path.join(work, "stand-in")
@@ -248,19 +257,63 @@ def agents_setup(env, work):
         script.write(STAND_IN)
     os.chmod(stand_in, 0o755)
     with open(f"{cfg}/extensions/agents.toml", "w") as manifest:
-        manifest.write(f'command = ["{BIN}/imux-agents"]\nrole = "operator"\n')
+        manifest.write('autostart = true\n')
     with open(f"{cfg}/agents.toml", "w") as settings:
         settings.write(f'worktrees = false\n[profile.stand-in]\ncommand = ["{stand_in}", "{{prompt}}"]\n'
                        'waiting = ["> 1. Yes"]\n')
     return None
 
 
+def services():
+    keys("M-Enter", pause=1.0)          # a pane opened: the plugin hears it
+    type_line("imux call panelog.count", 1.5)
+    type_line("imux fleet status", 1.5)
+    command(":services", 2.5)            # its chips, bars and measurements
+    for _ in range(3):
+        keys("Up", pause=1.2)            # each service's own (rows run up)
+    keys("Enter", pause=3.0)             # dag started here: its chip turns green
+    keys("Up", pause=1.5)
+    keys("Escape", pause=1.0)
+
+
+def services_setup(env, work):
+    """A Rune plugin's service, and the fleet switched on."""
+    cfg = f"{env['XDG_CONFIG_HOME']}/imux"
+    os.makedirs(f"{cfg}/plugins", exist_ok=True)
+    shutil.copy(os.path.join(ROOT, "examples/rune/plugins/panelog.rn"), f"{cfg}/plugins/")
+    os.makedirs(f"{cfg}/extensions", exist_ok=True)
+    with open(f"{cfg}/extensions/fleet.toml", "w") as manifest:
+        manifest.write('autostart = true\n')
+    return None
+
+
+def join():
+    type_line("imux mesh start", 1.5)
+    type_line("imux mesh pnet-key > net.key", 1.0)
+    type_line("imux mesh join --pnet-key net.key --listen /ip4/127.0.0.1/tcp/0", 2.5)
+    type_line("imux mesh config show", 2.0)
+    type_line("cd $XDG_STATE_HOME/imux/mesh && stat -c '%A %n' * && cd -", 2.0)
+    type_line("imux mesh leave", 2.0)
+    type_line("imux mesh config show", 2.5)
+
+
+def mcp():
+    type_line("examples/mcp/ask.py --list | head -14", 3.0)
+    # In a pane of its own: the agent's command beside the person's shell.
+    type_line("clear; examples/mcp/ask.py run_shell_command "
+              "'{\"command\": \"ls examples; false\", \"new_pane\": true}'", 4.0)
+    keys("M-h", pause=0.8)
+    keys("M-f", pause=0.8)               # full screen: room to read
+    type_line("clear; examples/mcp/ask.py --short session_overview", 5.0)
+
+
 # Scenarios that start at a shell, outside imux, to attach themselves.
 FROM_A_SHELL = {"sessions"}
 
 SCENARIOS = {"sessions": sessions, "tiling": tiling, "dag": dag, "streams": streams, "approve": approve, "mesh": mesh,
-             "pki": pki, "extending": extending, "fleet": fleet, "agents": agents}
-SETUPS = {"mesh": mesh_setup, "fleet": fleet_setup, "agents": agents_setup}
+             "pki": pki, "extending": extending, "fleet": fleet, "agents": agents,
+             "services": services, "join": join, "mcp": mcp}
+SETUPS = {"mesh": mesh_setup, "fleet": fleet_setup, "agents": agents_setup, "services": services_setup}
 
 
 def record(name):

@@ -7,6 +7,7 @@
 //! [`crate::api`].
 
 use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, mpsc};
 
 use imux_kernel::{FromKernel, Kernel, Link};
@@ -19,8 +20,61 @@ use crate::proto::Control;
 pub(crate) use imux_kernel::BACKLOG;
 
 /// A service in another process: its messages go to the thread writing
-/// its connection.
-pub(crate) struct Remote(pub(crate) mpsc::SyncSender<Arc<FromKernel>>);
+/// its connection; that thread and the one reading it count the bytes.
+pub(crate) struct Remote(
+    pub(crate) mpsc::SyncSender<Arc<FromKernel>>,
+    pub(crate) Arc<Traffic>,
+);
+
+/// The bytes on a service's connection: those written to it, those read
+/// from it.
+#[derive(Default)]
+pub(crate) struct Traffic {
+    pub(crate) to: AtomicU64,
+    pub(crate) from: AtomicU64,
+}
+
+/// A connection's side that counts what passes it into `count`.
+pub(crate) struct Counted<T> {
+    pub(crate) inner: T,
+    pub(crate) traffic: Arc<Traffic>,
+    /// Whether it counts bytes read from the service (else written to it).
+    pub(crate) from: bool,
+}
+
+impl<T> Counted<T> {
+    fn add(&self, n: usize) {
+        let count = if self.from {
+            &self.traffic.from
+        } else {
+            &self.traffic.to
+        };
+        count.fetch_add(n as u64, Ordering::Relaxed);
+    }
+}
+
+impl<T: std::io::Read> std::io::Read for Counted<T> {
+    // A pass-through: an interrupted read goes back as it came, to the
+    // reader above (the wire's), which reads again.
+    #[allow(clippy::disallowed_methods)]
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        let n = self.inner.read(buf)?;
+        self.add(n);
+        Ok(n)
+    }
+}
+
+impl<T: std::io::Write> std::io::Write for Counted<T> {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        let n = self.inner.write(buf)?;
+        self.add(n);
+        Ok(n)
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.inner.flush()
+    }
+}
 
 impl Link for Remote {
     fn send(&mut self, message: &FromKernel) -> bool {
@@ -33,6 +87,13 @@ impl Link for Remote {
 
     fn send_owned(&mut self, message: FromKernel) -> bool {
         self.0.try_send(Arc::new(message)).is_ok()
+    }
+
+    fn traffic(&self) -> Option<(u64, u64)> {
+        Some((
+            self.1.to.load(Ordering::Relaxed),
+            self.1.from.load(Ordering::Relaxed),
+        ))
     }
 }
 

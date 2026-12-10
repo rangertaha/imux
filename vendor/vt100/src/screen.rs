@@ -95,6 +95,10 @@ pub struct Screen {
 
     /// How many times the lines were numbered anew (imux's patch).
     epoch: u64,
+
+    /// The columns a tab stops at, when a program set them (HTS, TBC:
+    /// imux's patch); none: every eighth.
+    tab_stops: Option<alloc::collections::BTreeSet<u16>>,
 }
 
 impl Screen {
@@ -127,6 +131,7 @@ impl Screen {
             last_char: None,
 
             epoch: 0,
+            tab_stops: None,
         }
     }
 
@@ -825,11 +830,16 @@ impl Screen {
     }
 
     fn grid_mut(&mut self) -> &mut crate::grid::Grid {
-        if self.mode(MODE_ALTERNATE_SCREEN) {
+        // Every change goes through here: a cell it blanks takes the
+        // attributes in use (imux's patch).
+        let attrs = self.attrs;
+        let grid = if self.mode(MODE_ALTERNATE_SCREEN) {
             &mut self.alternate_grid
         } else {
             &mut self.grid
-        }
+        };
+        grid.set_blank(attrs);
+        grid
     }
 
     fn enter_alternate_grid(&mut self) {
@@ -1232,7 +1242,41 @@ impl<CB: crate::Callbacks> WrappedScreen<CB> {
     }
 
     pub fn tab(&mut self) {
-        self.screen.grid_mut().col_tab();
+        let Some(stops) = &self.screen.tab_stops else {
+            self.screen.grid_mut().col_tab();
+            return;
+        };
+        let col = self.screen.grid().pos().col;
+        let last = self.screen.grid().size().cols() - 1;
+        let to = stops.range(col + 1..).next().copied().unwrap_or(last);
+        self.screen.grid_mut().col_set(to.min(last));
+    }
+
+    // ESC H (HTS: a tab stop where the cursor is; imux's patch)
+    pub(crate) fn hts(&mut self) {
+        let col = self.screen.grid().pos().col;
+        let cols = self.screen.grid().size().cols();
+        self.screen
+            .tab_stops
+            .get_or_insert_with(|| (8..cols).step_by(8).collect())
+            .insert(col);
+    }
+
+    // CSI g (TBC: 0 the stop where the cursor is, 3 every stop; imux's
+    // patch)
+    pub(crate) fn tbc(&mut self, mode: u16) {
+        let col = self.screen.grid().pos().col;
+        let cols = self.screen.grid().size().cols();
+        match mode {
+            0 => {
+                self.screen
+                    .tab_stops
+                    .get_or_insert_with(|| (8..cols).step_by(8).collect())
+                    .remove(&col);
+            }
+            3 => self.screen.tab_stops = Some(alloc::collections::BTreeSet::new()),
+            _ => {}
+        }
     }
 
     pub fn lf(&mut self) {
@@ -1360,6 +1404,12 @@ impl<CB: crate::Callbacks> WrappedScreen<CB> {
     // CSI b (REP - Repeat last printed character)
     pub(crate) fn rep(&mut self, count: u16) {
         if let Some(c) = self.screen.last_char {
+            // More than the screen holds only scrolls the same character
+            // by: a few bytes asking 65535 again and again would hold the
+            // parser for seconds.
+            let size = self.screen.grid().size();
+            let area = u32::from(size.rows.get()) * u32::from(size.cols.get());
+            let count = u32::from(count).min(area);
             for _ in 0..count {
                 self.text(c);
             }

@@ -1,5 +1,5 @@
-//! What runs from a shell: `imux-mesh run`, a command on another node as
-//! ssh runs one, `imux-mesh stream` and `imux-mesh channel`. Each reaches
+//! What runs from a shell: `imux mesh run`, a command on another node as
+//! ssh runs one, `imux mesh stream` and `imux mesh channel`. Each reaches
 //! the mesh through its session's node, at its door ([`crate::door`]),
 //! over the connections that node holds; only when no session's node of
 //! this machine's key answers there, as a node of its own for the while
@@ -9,10 +9,10 @@ use imux_kernel::Role;
 use std::path::PathBuf;
 use std::time::Duration;
 
+use crate::node::OLDER;
+use crate::wire;
+use crate::{Ask, Audit, Config, Here, LEAVE_WAIT, Node};
 use futures::{AsyncReadExt as _, AsyncWriteExt as _};
-use imux_mesh::node::OLDER;
-use imux_mesh::wire;
-use imux_mesh::{Ask, Audit, Config, Here, LEAVE_WAIT, Node};
 use libp2p::identity::Keypair;
 use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
@@ -127,12 +127,12 @@ where
     let id = reach.key.public().to_peer_id().to_string();
     // The store's word, asked before the runtime (a call through imux).
     let known = if reach.door {
-        imux_mesh::stored::doors(&reach.imux, reach.session.as_deref(), &id)
+        crate::stored::doors(&reach.imux, reach.session.as_deref(), &id)
     } else {
         Vec::new()
     };
     let config = if reach.door {
-        imux_mesh::stored::command_config(&reach.imux, reach.session.as_deref(), &reach.path)
+        crate::stored::command_config(&reach.imux, reach.session.as_deref(), &reach.path)
     } else {
         Config::load(&reach.path)
     };
@@ -218,7 +218,7 @@ pub(crate) async fn ask_open(
     opened.await.map_err(|_| "the node stopped".to_owned())?
 }
 
-/// `imux-mesh channel`: stdin and stdout to a channel of `topics` on
+/// `imux mesh channel`: stdin and stdout to a channel of `topics` on
 /// `node`, as JSON lines (`{"topic", "data"}`), until either ends.
 pub(crate) fn channel(reach: Reach, node: &str, topics: &[String]) -> Result<(), String> {
     linked(reach, |link| async move {
@@ -241,7 +241,7 @@ pub(crate) fn channel(reach: Reach, node: &str, topics: &[String]) -> Result<(),
     })
 }
 
-/// `imux-mesh stream`: stdin and stdout to stream `kind` of `pane` on
+/// `imux mesh stream`: stdin and stdout to stream `kind` of `pane` on
 /// `node`.
 pub(crate) fn stream(
     reach: Reach,
@@ -304,7 +304,7 @@ async fn copy_out(from: &mut (impl futures::AsyncRead + Unpin)) -> Result<(), St
     }
 }
 
-/// `imux-mesh run`: `command` in a pane of its own on `node` (in `cwd`),
+/// `imux mesh run`: `command` in a pane of its own on `node` (in `cwd`),
 /// its output here, stdin to it when `tty` (the terminal raw meanwhile):
 /// its exit code. One stream ([`wire::RUN`]), the node doing every step;
 /// a step at a time, call by call, on a node too old to take it.

@@ -64,7 +64,7 @@ jobs:
   # The core alone (imux), cross-built: the extensions are not yet built on
   # the BSDs, and a failure here does not hold the release back.
   freebsd:
-    name: Build (x86_64-unknown-freebsd, imux only)
+    name: Build (x86_64-unknown-freebsd, without the mesh and the store)
     needs: version
     if: ${{ !failure() && !cancelled() }}
     continue-on-error: true
@@ -78,7 +78,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           key: x86_64-unknown-freebsd
-      - run: CARGO=cross contrib/release/package.sh x86_64-unknown-freebsd imux
+      - run: CARGO=cross FEATURES=--no-default-features contrib/release/package.sh x86_64-unknown-freebsd imux
       - uses: actions/upload-artifact@v4
         with:
           name: imux-x86_64-unknown-freebsd

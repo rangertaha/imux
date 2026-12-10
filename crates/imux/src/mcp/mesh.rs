@@ -1,0 +1,158 @@
+//! The mesh, for an agent: where this node stands (`mesh_status`),
+//! joining a network with its addresses and secrets and leaving it
+//! (`mesh_join`, `mesh_leave`: the mesh's `mesh.join` and `mesh.leave`,
+//! an admin's; a secret given is written to a file of its own, mode 0600,
+//! and no answer repeats it), a method called on another node
+//! (`mesh_call`) and a command run there (`mesh_run`, as `imux mesh run`
+//! runs it: its output and exit code).
+
+use std::io::Read as _;
+use std::path::Path;
+use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
+
+use serde_json::{Value, json};
+
+use crate::proto::Control;
+
+/// Calls the session's mesh method `method` with `params`.
+fn mesh(dir: &Path, args: &Value, method: &str, params: Value) -> Result<Value, String> {
+    super::control(
+        dir,
+        args,
+        Control::Call {
+            method: method.to_owned(),
+            params,
+        },
+    )
+    .map_err(|why| {
+        if why.contains("no service provides") || why.contains("no method") {
+            format!("{why}: the mesh is not running here (start_service mesh)")
+        } else {
+            why
+        }
+    })
+}
+
+/// `mesh_status`: this node, its peers and its configuration (the files
+/// its secrets are kept in named, never the secrets).
+pub(super) fn status(dir: &Path, args: &Value) -> Result<String, String> {
+    let peers = mesh(dir, args, "mesh.peers", json!({}))?;
+    let config = mesh(dir, args, "mesh.config", json!({})).unwrap_or(Value::Null);
+    Ok(json!({ "node": peers, "config": config["config"], "kept_in": config["kept"] }).to_string())
+}
+
+/// `mesh_join`: the arguments as `mesh.join` takes them.
+pub(super) fn join(dir: &Path, args: &Value) -> Result<String, String> {
+    let mut params = args.clone();
+    if let Some(params) = params.as_object_mut() {
+        params.remove("session");
+    }
+    Ok(mesh(dir, args, "mesh.join", params)?.to_string())
+}
+
+/// `mesh_leave {forget_peers?}`.
+pub(super) fn leave(dir: &Path, args: &Value) -> Result<String, String> {
+    let forget = imux_kernel::params::flag(args, "forget_peers")?;
+    Ok(mesh(dir, args, "mesh.leave", json!({ "forget_peers": forget }))?.to_string())
+}
+
+/// `mesh_call {node, method, params?}`.
+pub(super) fn call(dir: &Path, args: &Value) -> Result<String, String> {
+    let node = imux_kernel::params::text(args, "node")?.ok_or("node: a peer's name")?;
+    let method = imux_kernel::params::text(args, "method")?.ok_or("method: its name")?;
+    let params = args.get("params").cloned().unwrap_or_else(|| json!({}));
+    let answer = mesh(
+        dir,
+        args,
+        "mesh.call",
+        json!({ "node": node, "method": method, "params": params }),
+    )?;
+    Ok(answer.to_string())
+}
+
+/// `mesh_run {node, command, timeout_ms?, max_lines?}`: `imux mesh run
+/// NODE -- sh -c COMMAND` through the session's node; its output, its
+/// errors and its exit code.
+pub(super) fn run(dir: &Path, args: &Value) -> Result<String, String> {
+    use imux_kernel::params;
+    let node = params::text(args, "node")?.ok_or("node: a peer's name")?;
+    let command = params::text(args, "command")?.ok_or("command: the shell command line")?;
+    let timeout = Duration::from_millis(params::count(args, "timeout_ms")?.unwrap_or(120_000))
+        .min(super::LONGEST);
+    let most = params::count(args, "max_lines")?.map_or(200, super::saturate);
+    let session = super::socket(dir, args)?
+        .file_stem()
+        .and_then(|name| name.to_str())
+        .map(str::to_owned)
+        .ok_or("no session")?;
+    let imux = imux_kernel::process::program_path()?;
+    let mut child = Command::new(imux)
+        .args([
+            "mesh", "-t", &session, "run", &node, "--", "sh", "-c", &command,
+        ])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|err| format!("imux mesh run: {err}"))?;
+    // Read as it comes, so a long output never fills its pipe and stops
+    // the command.
+    let reader = |pipe: Option<Box<dyn std::io::Read + Send>>| {
+        pipe.map(|mut pipe| {
+            std::thread::spawn(move || {
+                // Bytes: one not UTF-8 loses only itself, not the rest.
+                let mut bytes = Vec::new();
+                let _ = pipe.read_to_end(&mut bytes);
+                super::shape::plain(&String::from_utf8_lossy(&bytes))
+            })
+        })
+    };
+    let out = reader(
+        child
+            .stdout
+            .take()
+            .map(|pipe| Box::new(pipe) as Box<dyn std::io::Read + Send>),
+    );
+    let err = reader(
+        child
+            .stderr
+            .take()
+            .map(|pipe| Box::new(pipe) as Box<dyn std::io::Read + Send>),
+    );
+    let since = Instant::now();
+    let status = loop {
+        if let Some(status) = child.try_wait().map_err(|err| err.to_string())? {
+            break Some(status);
+        }
+        if since.elapsed() >= timeout {
+            let _ = child.kill();
+            let _ = child.wait();
+            break None;
+        }
+        std::thread::sleep(super::POLL);
+    };
+    let drain = |reading: Option<std::thread::JoinHandle<String>>| {
+        let text = reading
+            .and_then(|reading| reading.join().ok())
+            .unwrap_or_default();
+        super::shape::lines(&text, most)
+    };
+    let output = drain(out);
+    let errors = drain(err);
+    let mut answer = json!({
+        "node": node,
+        "command": command,
+        "done": status.is_some(),
+        "exit_code": status.and_then(|status| status.code()),
+        "duration_ms": u64::try_from(since.elapsed().as_millis()).unwrap_or(0),
+        "output": output,
+    });
+    if !errors.is_empty() {
+        answer["errors"] = json!(errors);
+    }
+    if status.is_none() {
+        answer["note"] = json!(format!("stopped after {}ms", timeout.as_millis()));
+    }
+    Ok(answer.to_string())
+}

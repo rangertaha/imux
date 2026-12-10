@@ -10,6 +10,13 @@
 //! autostart = true                         # default
 //! ```
 //!
+//! imux's own extensions are part of it (`imux mesh`, `imux store`,
+//! `imux fleet`, `imux dag`, `imux agents`, `imux search`): each is
+//! known without a manifest, off until `imux NAME enable` (a manifest of
+//! `autostart = true`, its command and role imux's own) or `imux NAME
+//! start` (this session, until it stops). A manifest of one of those
+//! names that gives a command runs that instead.
+//!
 //! A session starts every extension whose manifest says `autostart`,
 //! starts it again when it ends (waiting longer each time), and gives it
 //! `IMUX_EXTENSION` (its name) and `IMUX_EXTENSION_TOKEN`: joining with
@@ -41,17 +48,142 @@ const fn operator() -> Role {
     Role::Operator
 }
 
-/// A manifest as written.
+/// A manifest as written: imux's own extensions need neither command
+/// nor role.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Written {
-    command: Words,
+    command: Option<Words>,
     #[serde(default)]
     description: String,
-    #[serde(default = "operator")]
-    role: Role,
+    role: Option<Role>,
     #[serde(default = "yes")]
     autostart: bool,
+}
+
+/// One of imux's own extensions: run as `imux NAME ARGS…`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct BuiltIn {
+    /// Its name: `imux NAME`.
+    pub(crate) name: &'static str,
+    /// What follows its name when a session runs it.
+    pub(crate) args: &'static [&'static str],
+    /// The role it joins with.
+    pub(crate) role: Role,
+    /// What it does.
+    pub(crate) description: &'static str,
+    /// Whether this imux was built with it (`mesh` and `store` are
+    /// features: a build for the BSDs leaves them out).
+    pub(crate) built: bool,
+}
+
+/// imux's own extensions, part of the imux program.
+pub(crate) const OWN: [BuiltIn; 6] = [
+    BuiltIn {
+        name: "mesh",
+        args: &[],
+        role: Role::Admin,
+        description: "the mesh: this session on many machines, over libp2p",
+        built: cfg!(feature = "mesh"),
+    },
+    BuiltIn {
+        name: "store",
+        args: &[],
+        role: Role::Operator,
+        description: "the session's history, kept in a database: events, runs, output, the mesh's records",
+        built: cfg!(feature = "store"),
+    },
+    BuiltIn {
+        name: "fleet",
+        args: &[],
+        role: Role::Operator,
+        description: "machines in panes: ssh, Kubernetes, Docker and mesh nodes",
+        built: true,
+    },
+    BuiltIn {
+        name: "dag",
+        args: &["--serve"],
+        role: Role::Operator,
+        description: "plans of tasks run in panes, as a DAG (:dag PLAN)",
+        built: true,
+    },
+    BuiltIn {
+        name: "agents",
+        args: &[],
+        role: Role::Operator,
+        description: "AI agent CLIs in panes, each in a worktree of its own",
+        built: true,
+    },
+    BuiltIn {
+        name: "search",
+        args: &[],
+        role: Role::Operator,
+        description: "what panes show, found by meaning",
+        built: true,
+    },
+];
+
+/// imux's own extension `name`, if it is one.
+pub(crate) fn own(name: &str) -> Option<BuiltIn> {
+    OWN.into_iter().find(|own| own.name == name)
+}
+
+impl BuiltIn {
+    /// The command a session runs it with: this imux program, its name,
+    /// its arguments.
+    pub(crate) fn command(&self) -> Vec<String> {
+        let imux = imux_kernel::process::program_path()
+            .map_or_else(|_| "imux".to_owned(), |path| path.display().to_string());
+        [imux, self.name.to_owned()]
+            .into_iter()
+            .chain(self.args.iter().map(|&arg| arg.to_owned()))
+            .collect()
+    }
+
+    /// Its manifest when none is written: known, not started.
+    pub(crate) fn manifest(&self) -> Manifest {
+        Manifest {
+            name: self.name.to_owned(),
+            command: self.command(),
+            description: self.description.to_owned(),
+            role: self.role,
+            autostart: false,
+            line: false,
+        }
+    }
+}
+
+/// `manifests` (those written), and imux's own extensions none of them
+/// names: every extension there is, one a name.
+pub(crate) fn with_own(mut manifests: Vec<Manifest>) -> Vec<Manifest> {
+    for own in OWN.into_iter().filter(|own| own.built) {
+        if !manifests.iter().any(|manifest| manifest.name == own.name) {
+            manifests.push(own.manifest());
+        }
+    }
+    manifests
+}
+
+/// A manifest of imux's own extension `name` written when there is none
+/// (`autostart = false`, the rest imux's own), so it can be switched.
+pub(crate) fn write_own(folder: &Path, name: &str) -> Result<(), String> {
+    if own(name).is_none() {
+        return Ok(());
+    }
+    // One there, even one that cannot be read or does not parse, is the
+    // person's: never written over.
+    let path = folder.join(format!("{name}.toml"));
+    match std::fs::symlink_metadata(&path) {
+        Ok(_) => return manifest_of(folder, name).map(drop),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+        Err(err) => return Err(format!("{}: {err}", path.display())),
+    }
+    imux_kernel::dirs::own_dir(folder).map_err(|err| format!("{}: {err}", folder.display()))?;
+    let text = format!(
+        "# imux's own: `imux {name} enable` starts it with every session\nautostart = false\n"
+    );
+    imux_kernel::dirs::write_whole(&path, text.as_bytes())
+        .map_err(|err| format!("{}: {err}", path.display()))
 }
 
 /// An extension, as its manifest (or an `exec-service` line) says.
@@ -67,25 +199,66 @@ pub(crate) struct Manifest {
     pub(crate) role: Role,
     /// Whether a session starts it.
     pub(crate) autostart: bool,
+    /// Whether a config's `exec-service` line says it (switched in the
+    /// config, never by a manifest).
+    #[serde(skip)]
+    pub(crate) line: bool,
+}
+
+impl Manifest {
+    /// Whether `other` is the same program run the same way: whether it
+    /// starts with a session aside, which changes nothing in one running.
+    pub(crate) fn runs_as(&self, other: &Self) -> bool {
+        Self {
+            autostart: other.autostart,
+            ..self.clone()
+        } == *other
+    }
 }
 
 impl Manifest {
     /// Reads manifest `text`, named `name`.
     pub(crate) fn read(name: &str, text: &str) -> Result<Self, String> {
         let written: Written = toml::from_str(text).map_err(|err| err.to_string())?;
-        let command = match written.command {
-            Words::Line(line) => line.split_whitespace().map(str::to_owned).collect(),
-            Words::List(words) => words,
+        let builtin = own(name);
+        let command = match (written.command, builtin) {
+            (Some(Words::Line(line)), _) => line.split_whitespace().map(str::to_owned).collect(),
+            (Some(Words::List(words)), _) => words,
+            (None, Some(builtin)) => builtin.command(),
+            (None, None) => return Err("no command".to_owned()),
+        };
+        // A manifest written for the program it was before it was part of
+        // imux (`imux-dag --serve`): imux's own now, its arguments with it.
+        let command = match (builtin, command.split_first()) {
+            (Some(builtin), Some((program, args)))
+                if Path::new(program)
+                    .file_name()
+                    .is_some_and(|file| file == format!("imux-{name}").as_str()) =>
+            {
+                let mut own = builtin.command();
+                own.truncate(2);
+                own.extend(args.iter().cloned());
+                own
+            }
+            _ => command,
         };
         if command.is_empty() {
             return Err("command is empty".to_owned());
         }
+        let description = match (written.description.is_empty(), builtin) {
+            (true, Some(builtin)) => builtin.description.to_owned(),
+            _ => written.description,
+        };
         Ok(Self {
             name: name.to_owned(),
             command,
-            description: written.description,
-            role: written.role,
+            description,
+            role: written
+                .role
+                .or(builtin.map(|builtin| builtin.role))
+                .unwrap_or_else(operator),
             autostart: written.autostart,
+            line: false,
         })
     }
 
@@ -98,6 +271,7 @@ impl Manifest {
             description: "an exec-service line".to_owned(),
             role: Role::Admin,
             autostart: true,
+            line: true,
         }
     }
 }
@@ -132,6 +306,12 @@ pub(crate) fn load(folder: &Path) -> (Vec<Manifest>, Vec<String>) {
             .map_err(|err| err.to_string())
             .and_then(|text| Manifest::read(name, &text))
         {
+            // imux's own, not built into this imux: never started (it
+            // would only fail, again and again), said once.
+            Ok(_) if own(name).is_some_and(|own| !own.built) => errors.push(format!(
+                "{}: {name} is not built into this imux (its default features)",
+                path.display()
+            )),
             Ok(manifest) => manifests.push(manifest),
             Err(err) => errors.push(format!("{}: {err}", path.display())),
         }
@@ -249,17 +429,24 @@ mod tests {
     fn manifests_read_with_their_defaults() {
         let read = Manifest::read(
             "dag",
-            "command = \"imux-dag --serve\"\ndescription = \"plans\"\n",
+            "command = \"my-dag --serve\"\ndescription = \"plans\"\n",
         );
         assert_eq!(
             read,
             Ok(Manifest {
                 name: "dag".to_owned(),
-                command: vec!["imux-dag".to_owned(), "--serve".to_owned()],
+                command: vec!["my-dag".to_owned(), "--serve".to_owned()],
                 description: "plans".to_owned(),
                 role: Role::Operator,
                 autostart: true,
+                line: false,
             })
+        );
+        // The program it was before it was part of imux: imux's own now.
+        let was = Manifest::read("dag", "command = \"/usr/bin/imux-dag --serve\"\n");
+        assert_eq!(
+            was.map(|manifest| manifest.command[1..].to_vec()),
+            Ok(vec!["dag".to_owned(), "--serve".to_owned()])
         );
         let listed = Manifest::read(
             "x",

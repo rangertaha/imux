@@ -97,9 +97,19 @@ pub(crate) fn info(socket: &Path) -> io::Result<Info> {
 
 /// Asks the session at `socket` to do `control`: its answer, or why not.
 pub(crate) fn control(socket: &Path, control: Control) -> Result<serde_json::Value, String> {
+    control_waiting(socket, control, Duration::from_secs(10))
+}
+
+/// [`control`], its answer waited for `wait` (a call through the session
+/// to a service, which may take longer: a mesh peer, a node restarted).
+pub(crate) fn control_waiting(
+    socket: &Path,
+    control: Control,
+    wait: Duration,
+) -> Result<serde_json::Value, String> {
     let mut stream = connect(socket).map_err(|err| absent(socket, &err))?;
     stream
-        .set_read_timeout(Some(Duration::from_secs(10)))
+        .set_read_timeout(Some(wait))
         .map_err(|err| err.to_string())?;
     proto::send_request(&mut stream, &Request::Control(control)).map_err(|err| err.to_string())?;
     match proto::read_reply(&mut stream) {

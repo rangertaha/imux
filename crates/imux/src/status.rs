@@ -182,6 +182,8 @@ impl ChooserSource for Panes {
                     label: format!("{:>3}  {} · {}", row.pane, row.title, row.status()),
                     note: row.note(),
                     ticked: false,
+                    tone: ctm::Tone::Plain,
+                    chip: String::new(),
                 }
             })
             .collect()

@@ -1,4 +1,4 @@
-//! The mesh's records in imux-store's database (`store.mesh.*`): its
+//! The mesh's records in imux store's database (`store.mesh.*`): its
 //! configuration, its revocations, its peers' state and its doors. The
 //! files (`mesh.toml`, the state folder's `revoked` and `revocations`,
 //! `audit.log`, the sockets' folder's `NAME.mesh`) are kept or read only
@@ -30,23 +30,41 @@ pub fn call(
     method: &str,
     params: &Value,
 ) -> Result<Value, String> {
+    call_waiting(imux, session, method, params, ASK_WAIT)
+}
+
+/// [`call`], waiting `wait` for the answer. The parameters go on the
+/// call's stdin, never its command line: what they hold (a network's key)
+/// is no one else's to read with `ps`.
+pub fn call_waiting(
+    imux: &Path,
+    session: Option<&str>,
+    method: &str,
+    params: &Value,
+    wait: Duration,
+) -> Result<Value, String> {
+    use std::io::Write as _;
     let mut command = std::process::Command::new(imux);
     command.arg("call");
     if let Some(session) = session {
         command.args(["-t", session]);
     }
     let mut child = command
-        .args([method, &params.to_string()])
-        .stdin(std::process::Stdio::null())
+        .args([method, "-"])
+        .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
         .spawn()
         .map_err(|err| format!("{}: {err}", imux.display()))?;
+    if let Some(mut stdin) = child.stdin.take() {
+        // Dropped once written: the call reads to its end.
+        let _ = stdin.write_all(params.to_string().as_bytes());
+    }
     let since = std::time::Instant::now();
     loop {
         match child.try_wait() {
             Ok(Some(_)) => break,
-            Ok(None) if since.elapsed() < ASK_WAIT => {
+            Ok(None) if since.elapsed() < wait => {
                 std::thread::sleep(Duration::from_millis(10));
             }
             _ => {

@@ -1,9 +1,9 @@
 //! The chat: operators (and their agents) talking, over the mesh. A
 //! message is published in the session as `chat.say`, and who is here as
-//! `chat.presence`; imux-mesh carries `chat.*` to the other nodes when
+//! `chat.presence`; imux mesh carries `chat.*` to the other nodes when
 //! mesh.toml shares and subscribes to it (`share = ["chat.*"]`,
 //! `subscribe = ["chat.*"]`, each peer's `publish = ["chat.*"]`), where
-//! they come back as `mesh.event.chat.*`. imux-store keeps the messages
+//! they come back as `mesh.event.chat.*`. imux store keeps the messages
 //! for a while (`--chat-days`).
 //!
 //! `:chat` opens the pane: the messages, newest at the bottom, a line to
@@ -658,7 +658,7 @@ pub(crate) struct Listener(pub(crate) Arc<Shell>);
 
 impl imux_kernel::Service for Listener {
     fn name(&self) -> &str {
-        "chat"
+        NAME
     }
 
     fn start(&mut self) -> Vec<imux_kernel::ToKernel> {

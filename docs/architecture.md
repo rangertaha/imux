@@ -6,8 +6,10 @@ title: Architecture
 
 imux is a lean core and a kernel that extensions join. The core keeps
 sessions alive, tiles terminals and draws them; everything else (plans,
-agents, the fleet, history, search, the mesh) is a program of its own
-that speaks the [service protocol](extending.md) and can be replaced.
+agents, the fleet, history, search, the mesh) is an extension: part of
+the `imux` program (`imux mesh`, `imux store`, …), run by a session as a
+process of its own when switched on (`imux NAME enable`, `start`), that
+speaks the [service protocol](extending.md) and can be replaced.
 
 ```mermaid
 flowchart LR
@@ -23,13 +25,13 @@ flowchart LR
     kernel((kernel))
     streams[pane streams]
   end
-  subgraph ext[Extensions: programs of their own]
-    dag[imux-dag]
-    agents[imux-agents]
-    fleet[imux-fleet]
-    store[imux-store: SurrealDB]
-    search[imux-search]
-    mesh[imux-mesh: libp2p]
+  subgraph ext[Extensions: processes of their own, part of imux]
+    dag[imux dag]
+    agents[imux agents]
+    fleet[imux fleet]
+    store[imux store: SurrealDB]
+    search[imux search]
+    mesh[imux mesh: libp2p]
   end
   t1 & t2 --> tiles
   cli --> kernel
@@ -55,7 +57,7 @@ flowchart LR
 
 ```mermaid
 flowchart TB
-  peer[a mesh peer] -->|its role, from mesh.toml or its certificate| node[imux-mesh: admin]
+  peer[a mesh peer] -->|its role, from mesh.toml or its certificate| node[imux mesh: admin]
   node -->|call with at most the peer's role| kernel((kernel))
   svc[an extension] -->|its manifest's role| kernel
   kernel -->|refuses what the role may not| host[the session's methods]

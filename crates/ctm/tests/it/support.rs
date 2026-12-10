@@ -156,6 +156,8 @@ impl ctm::ChooserSource for Letters {
                 label: word.to_owned(),
                 note: format!("{} letters", word.len()),
                 ticked: false,
+                tone: ctm::Tone::Plain,
+                chip: String::new(),
             })
             .collect()
     }

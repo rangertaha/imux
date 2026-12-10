@@ -28,6 +28,9 @@
     allow(clippy::disallowed_methods, reason = "tests write as they like")
 )]
 
+pub mod cli;
+mod plumbing;
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 

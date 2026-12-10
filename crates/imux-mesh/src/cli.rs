@@ -1,0 +1,1351 @@
+//! `imux mesh`: a node of the mesh, as an extension of its session
+//! (manifest `role = "admin"`: it calls the session's methods for its
+//! peers, each call made with the peer's role, so the session refuses
+//! what the peer may not do).
+//!
+//! It provides `mesh.peers` (this node's ID, where it listens, its
+//! peers) and `mesh.call {node, method, params}` (a method of another
+//! node, with at most the caller's role). `imux mesh id` prints this
+//! machine's peer ID, the key made when there is none.
+#![cfg_attr(
+    test,
+    allow(clippy::disallowed_methods, reason = "tests write as they like")
+)]
+
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::process::ExitCode;
+use std::sync::mpsc as std_mpsc;
+use std::time::{Duration, Instant};
+
+use clap::{Parser, Subcommand};
+
+#[cfg(unix)]
+use crate::door;
+use crate::trust::Trust;
+use crate::{Ask, Audit, Config, Here, Local, Node, config, stored};
+use crate::{edit, pki, remote, tree};
+use imux_kernel::client::{Session, imux_program};
+use imux_kernel::{FromKernel, Role, ToKernel};
+use serde_json::{Value, json};
+use tokio::sync::{mpsc, oneshot};
+
+/// A node of the imux mesh: sessions on many machines, over libp2p
+#[derive(Debug, Parser)]
+#[command(version, about)]
+struct Cli {
+    #[command(subcommand)]
+    command: Option<Command>,
+    /// The session [default: the one this runs in, else 0]
+    #[arg(short = 't', long = "target")]
+    session: Option<String>,
+    /// The mesh's configuration [default: ~/.config/imux/mesh.toml]
+    #[arg(long)]
+    config: Option<PathBuf>,
+    /// The node's key [default: `$XDG_STATE_HOME/imux/mesh/key`]
+    #[arg(long)]
+    key: Option<PathBuf>,
+    /// The imux program [default: beside this one, else imux on PATH]
+    #[arg(long, env = "IMUX_BIN")]
+    imux: Option<PathBuf>,
+}
+
+#[derive(Debug, Subcommand)]
+enum Command {
+    /// Print this node's peer ID (its key made when there is none), to
+    /// put in other nodes' allow lists
+    Id,
+    /// The fleet's CA: made, and signing certificates (docs/pki.md)
+    Ca {
+        #[command(subcommand)]
+        what: pki::Ca,
+        /// The CA's folder [default: `$XDG_STATE_HOME/imux/mesh/ca`]
+        #[arg(long, global = true)]
+        dir: Option<PathBuf>,
+        #[command(flatten)]
+        token: pki::TokenArgs,
+    },
+    /// A person's keys: made, shown
+    Key {
+        #[command(subcommand)]
+        what: pki::Keys,
+        #[command(flatten)]
+        token: pki::TokenArgs,
+    },
+    /// A session certificate for this machine's key, signed by a
+    /// person's: their rights here for some hours (docs/pki.md)
+    Login {
+        #[command(flatten)]
+        how: pki::LoginHow,
+        #[command(flatten)]
+        token: pki::TokenArgs,
+    },
+    /// Certificates: shown
+    Cert {
+        #[command(subcommand)]
+        what: pki::Certs,
+    },
+    /// Print a new private network key (swarm.key): every node of the
+    /// network names the same one (`pnet = "PATH"`); keep it secret
+    PnetKey,
+    /// The mesh's configuration as the session's node takes it (the
+    /// store's while it runs, else mesh.toml's): shown, or a file's kept
+    /// in the store
+    Config {
+        #[command(subcommand)]
+        what: edit::ConfigWhat,
+    },
+    /// A peer of the configuration the store keeps: added or changed, or
+    /// taken away; the node takes it at once
+    Peer {
+        #[command(subcommand)]
+        what: edit::PeerWhat,
+    },
+    /// Join a mesh network: its addresses, its private key, its CA and
+    /// this node's chain, its peers; secrets read from files, kept in
+    /// files of their own (mode 0600), never in the configuration
+    Join(edit::JoinArgs),
+    /// Leave the mesh network joined: its addresses, key and CA taken
+    /// out, its secrets' files deleted
+    Leave {
+        /// Forget its peers too
+        #[arg(long)]
+        forget_peers: bool,
+    },
+    /// Connect stdin and stdout to a pane's stream on another node:
+    /// `output` (what its program writes), `events`, or `input` (an
+    /// operator's: stdin typed into it)
+    Stream {
+        /// The node: a peer's name in mesh.toml
+        node: String,
+        /// The stream
+        #[arg(default_value = "output", value_parser = ["output", "events", "input", "gate"])]
+        kind: String,
+        /// The pane, by number [default: the focused one]
+        #[arg(short = 'p', long)]
+        pane: Option<u64>,
+    },
+    /// Connect stdin and stdout to a channel on another node: a stream of
+    /// its own, JSON lines both ways (`{"topic": …, "data": …}`): what is
+    /// published there under the topics comes out; each line in is
+    /// published there, as far as that node lets this one publish
+    Channel {
+        /// The node: a peer's name in mesh.toml
+        node: String,
+        /// The topics (`crew.*`)
+        #[arg(required = true)]
+        topics: Vec<String>,
+    },
+    /// Run a command on another node, as ssh runs one: in a pane of its
+    /// own there, its output here, its exit code this one's
+    Run {
+        /// The node: a peer's name in mesh.toml
+        node: String,
+        /// Stdin to it too, the terminal raw meanwhile
+        #[arg(short, long)]
+        tty: bool,
+        /// The folder to run it in, there
+        #[arg(long)]
+        cwd: Option<String>,
+        /// The command
+        #[arg(last = true, required = true)]
+        command: Vec<String>,
+    },
+}
+
+fn key_path(cli: &Cli) -> Result<PathBuf, String> {
+    cli.key
+        .clone()
+        .or_else(|| config::state_dir().map(|dir| dir.join("key")))
+        .ok_or_else(|| "neither XDG_STATE_HOME nor HOME is set".to_owned())
+}
+
+/// A `mesh.call` answered: its number, the answer.
+type Answered = (u64, Result<Value, String>);
+
+/// The session's side: its calls served, the node's calls made.
+struct Extension {
+    session: Session,
+    /// The node, when the mesh is configured.
+    node: Option<mpsc::Sender<Ask>>,
+    /// Why it is off, when it is.
+    off: String,
+    id: String,
+    runtime: tokio::runtime::Runtime,
+    answers: (std_mpsc::Sender<Answered>, std_mpsc::Receiver<Answered>),
+    /// When the bar last said a peer typed: cleared a while after.
+    typed: Option<Instant>,
+    /// When the bar last showed a message from the mesh.
+    said: Option<Instant>,
+    /// The configuration's place, read again by `mesh.reload`.
+    path: PathBuf,
+    /// This session's events sent to the mesh.
+    share: Vec<String>,
+    /// The imux program, for the tree's pane.
+    imux: PathBuf,
+    /// The tree (`:mesh`), when it is open.
+    tree: Option<tree::Tree>,
+    /// Nodes' panes, as they answer, for the tree.
+    fetched: (std_mpsc::Sender<Fetched>, std_mpsc::Receiver<Fetched>),
+    /// Peers' calls sent to the session and not yet answered, by id: the
+    /// method, where its answer goes, when it was sent. Answered as their
+    /// replies come, so one slow method holds up no other call.
+    asked: HashMap<u64, (String, oneshot::Sender<crate::Answer>, Instant)>,
+    /// The channels kept open to peers, by peer: one each, started for
+    /// every peer the configuration names channels of, at the start and
+    /// at each reload; each ends when its peer has none.
+    kept: HashMap<String, tokio::task::JoinHandle<()>>,
+    /// This machine's key: the node is started with it, at the start or
+    /// when a configuration first comes (the store's, `mesh.reload`).
+    key: libp2p::identity::Keypair,
+    /// What the node tells the session goes here.
+    to_session: mpsc::Sender<Local>,
+    /// Whether imux store keeps the mesh's records: its configuration,
+    /// revocations, audit trail, peers' state and door. Else the files.
+    stored: bool,
+    /// The audit file's switch: not written while the store keeps it.
+    audit_stored: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
+    /// The configuration taken, as the store keeps it (mesh.toml's own
+    /// fields, as JSON).
+    configured: Option<Value>,
+    /// Where the machine's shell commands reach the node, while it runs.
+    #[cfg(unix)]
+    door: Option<door::Door>,
+}
+
+/// A node's panes, as it answered: for the tree.
+type Fetched = (String, Result<Value, String>);
+
+/// How long the bar says a peer typed.
+const TYPED_SHOWN: Duration = Duration::from_secs(10);
+/// How long the bar shows a message from the mesh.
+const SAID_SHOWN: Duration = Duration::from_secs(30);
+
+/// The methods it provides, and the role each needs of its caller.
+const METHODS: [(&str, Role); 12] = [
+    ("mesh.config", Role::Operator),
+    ("mesh.configure", Role::Admin),
+    ("mesh.join", Role::Admin),
+    ("mesh.leave", Role::Admin),
+    ("mesh.revocations", Role::Admin),
+    ("command.mesh", Role::Viewer),
+    ("mesh.peers", Role::Viewer),
+    ("mesh.call", Role::Viewer),
+    ("mesh.publish", Role::Operator),
+    ("mesh.say", Role::Operator),
+    ("mesh.revoke", Role::Admin),
+    ("mesh.reload", Role::Admin),
+];
+
+impl Extension {
+    /// Asks the node, and waits for its answer.
+    fn ask<T>(&self, make: impl FnOnce(oneshot::Sender<T>) -> Ask) -> Result<T, String> {
+        let Some(node) = &self.node else {
+            return Err(format!("the mesh is off: {}", self.off));
+        };
+        let (reply, answer) = oneshot::channel();
+        node.try_send(make(reply))
+            .map_err(|_| "the node is busy or stopped".to_owned())?;
+        self.runtime
+            .block_on(answer)
+            .map_err(|_| "the node stopped".to_owned())
+    }
+
+    /// `:mesh`: the tree, opened (or focused) and drawn.
+    fn show_tree(&mut self) -> Result<(), String> {
+        if let Some(tree) = &self.tree {
+            let pane = tree.pane;
+            return self
+                .session
+                .call("pane.focus", json!({ "pane": pane }))
+                .map(|_| ());
+        }
+        let opened = self
+            .session
+            .call("pane.open", json!({ "kind": "feed", "name": "mesh" }))?;
+        let pane = opened["pane"]
+            .as_u64()
+            .ok_or("pane.open answered no pane")?;
+        self.tree = Some(tree::Tree::new(&self.imux, &self.session.name, pane)?);
+        self.draw_tree()
+    }
+
+    /// The tree drawn again, at its pane's size.
+    fn draw_tree(&mut self) -> Result<(), String> {
+        let Some(pane) = self.tree.as_ref().map(|tree| tree.pane) else {
+            return Ok(());
+        };
+        let peers = self
+            .ask(|reply| Ask::Peers { reply })
+            .unwrap_or_else(|_| json!({ "id": null, "peers": [] }));
+        let listed = self.session.call("pane.list", json!({}))?;
+        let status = listed
+            .as_array()
+            .and_then(|panes| panes.iter().find(|listed| listed["pane"] == pane))
+            .map(|listed| listed["status"].clone())
+            .unwrap_or_default();
+        let size =
+            |key: &str, or: u64| usize::try_from(status[key].as_u64().unwrap_or(or)).unwrap_or(80);
+        let (rows, cols) = (size("rows", 24), size("cols", 80));
+        match &mut self.tree {
+            Some(tree) => tree.draw(&peers, rows, cols),
+            None => Ok(()),
+        }
+    }
+
+    /// Asks `node` for its panes, for the tree.
+    fn fetch(&self, node: String) {
+        let Some(asks) = self.node.clone() else {
+            return;
+        };
+        let fetched = self.fetched.0.clone();
+        self.runtime.spawn(async move {
+            let (reply, answer) = oneshot::channel();
+            let ask = Ask::Call {
+                node: node.clone(),
+                method: "pane.list".to_owned(),
+                params: json!({}),
+                // A look: among the peer's reads there.
+                role: Some(Role::Viewer),
+                reply,
+            };
+            let result = match asks.send(ask).await {
+                Ok(()) => answer
+                    .await
+                    .unwrap_or_else(|_| Err("the node stopped".to_owned())),
+                Err(_) => Err("the node stopped".to_owned()),
+            };
+            let _ = fetched.send((node, result));
+        });
+    }
+
+    /// A key pressed in the tree's pane.
+    fn tree_key(&mut self, key: &str) -> Result<(), String> {
+        let Some(action) = self.tree.as_mut().and_then(|tree| tree.key(key)) else {
+            return Ok(());
+        };
+        match action {
+            tree::Action::Draw => {}
+            tree::Action::Fetch(node) => self.fetch(node),
+            tree::Action::Again => {
+                for node in self
+                    .tree
+                    .as_ref()
+                    .map(tree::Tree::open_nodes)
+                    .unwrap_or_default()
+                {
+                    self.fetch(node);
+                }
+            }
+            tree::Action::Watch(node, pane) => {
+                // Handed to the session to run: a path, not this
+                // process's /proc/self/exe.
+                let mut command = crate::command(&["stream", &node]);
+                command.extend(["-p".to_owned(), pane.to_string()]);
+                self.session.call(
+                    "pane.open",
+                    json!({
+                        "command": command,
+                        "name": format!("{node}:{pane}"),
+                    }),
+                )?;
+            }
+            tree::Action::Close => {
+                if let Some(tree) = self.tree.take() {
+                    let _ = self
+                        .session
+                        .call("pane.close", json!({ "pane": tree.pane }));
+                }
+                return Ok(());
+            }
+        }
+        self.draw_tree()
+    }
+
+    /// The configuration taken (the store's, else mesh.toml's: one the
+    /// store has none of is kept there from now) and the node started
+    /// with it; off, saying why, when there is none.
+    fn begin(&mut self) -> Result<(), String> {
+        let configured = self.configured()?;
+        self.configured.clone_from(&configured);
+        let Some(value) = configured else {
+            self.off = format!(
+                "no configuration: none in the store, no {}",
+                self.path.display()
+            );
+            return Ok(());
+        };
+        let config = Config::from_value(&value)?;
+        let trust = self.trust()?;
+        self.start(config, trust)
+    }
+
+    /// The configuration: the store's while it runs (mesh.toml's kept
+    /// there when it has none), else mesh.toml's. Which it was is
+    /// [`Extension::stored`].
+    fn configured(&mut self) -> Result<Option<Value>, String> {
+        let path = self.path.clone();
+        let file = || -> Result<Option<Value>, String> {
+            match std::fs::read_to_string(&path) {
+                // Read as written: what it names is checked as the node
+                // takes it (reload, start), so a change (a leave) can be
+                // made to a file that no longer checks.
+                Ok(text) => Config::unchecked_value_of(&text)
+                    .map(Some)
+                    .map_err(|err| format!("{}: {err}", path.display())),
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(None),
+                Err(err) => Err(format!("{}: {err}", path.display())),
+            }
+        };
+        match self.session.call("store.mesh.config", json!({})) {
+            Ok(answer) => {
+                self.stored = true;
+                if answer["config"].is_object() {
+                    return Ok(Some(answer["config"].clone()));
+                }
+                let value = file()?;
+                if let Some(value) = &value {
+                    self.session
+                        .call("store.mesh.configure", json!({ "config": value }))?;
+                    eprintln!(
+                        "imux mesh: {} kept in the store: the store's is the configuration from now (imux mesh config, imux mesh peer)",
+                        path.display()
+                    );
+                }
+                Ok(value)
+            }
+            Err(err) if stored::absent(&err) => {
+                self.stored = false;
+                file()
+            }
+            Err(err) => Err(err),
+        }
+    }
+
+    /// The revocations held: the state folder's, and the store's while
+    /// it runs, joined (and the files' moved to the store): never fewer.
+    fn trust(&mut self) -> Result<Trust, String> {
+        let mut trust = Trust::read(config::state_dir().as_deref())?;
+        if self.stored {
+            let kept = Trust::from_value(&self.session.call("store.mesh.trust", json!({}))?)?;
+            let had = kept.clone();
+            trust.join(kept);
+            if trust != had {
+                self.session.call("store.mesh.trusted", trust.to_value())?;
+            }
+        }
+        Ok(trust)
+    }
+
+    /// The revocations the node holds now, kept: in the store while it
+    /// runs, else (or when it fails) in the state folder.
+    fn keep_trust(&mut self, trust: &Trust) {
+        if self.stored {
+            match self.session.call("store.mesh.trusted", trust.to_value()) {
+                Ok(_) => return,
+                Err(err) => {
+                    eprintln!(
+                        "imux mesh: the store did not keep the revocations ({err}): the files keep them"
+                    );
+                    self.store_gone();
+                }
+            }
+        }
+        let Some(dir) = config::state_dir() else {
+            eprintln!("imux mesh: no state folder: the revocations are kept only until it stops");
+            return;
+        };
+        let kept = imux_kernel::dirs::private_dir(&dir)
+            .map_err(|err| format!("{}: {err}", dir.display()))
+            .and_then(|()| trust.write(&dir));
+        if let Err(err) = kept {
+            eprintln!("imux mesh: keeping the revocations: {err}");
+        }
+    }
+
+    /// The store no longer answers: the files keep the records again.
+    fn store_gone(&mut self) {
+        self.stored = false;
+        if let Some(flag) = &self.audit_stored {
+            flag.store(false, std::sync::atomic::Ordering::Relaxed);
+        }
+    }
+
+    /// The store come up (`store.ready`): the mesh's records moved to
+    /// it (the configuration, when it has none; the revocations, joined),
+    /// the files from then a fallback; the node started, when the store
+    /// gives it its first configuration.
+    fn store_ready(&mut self) -> Result<(), String> {
+        if self.stored {
+            return Ok(());
+        }
+        let configured = self.configured()?;
+        if !self.stored {
+            return Ok(());
+        }
+        if let Some(flag) = &self.audit_stored {
+            flag.store(true, std::sync::atomic::Ordering::Relaxed);
+        }
+        let trust = self.trust()?;
+        if self.node.is_some() {
+            if let Some(node) = &self.node {
+                node.try_send(Ask::Trust { trust })
+                    .map_err(|_| "the node is busy or stopped".to_owned())?;
+            }
+            self.tell_door(true);
+            if configured != self.configured {
+                self.reload()?;
+            }
+        } else if configured.is_some() {
+            self.begin()?;
+        }
+        Ok(())
+    }
+
+    /// The node started with `config`, holding `trust`: its door opened,
+    /// its channels kept.
+    fn start(&mut self, config: Config, trust: Trust) -> Result<(), String> {
+        let share = config.share.clone();
+        if !share.is_empty() {
+            self.session.send(&ToKernel::Subscribe {
+                topics: share.clone(),
+            })?;
+        }
+        self.share = share;
+        let audit = Audit::open(crate::node::audit_path().as_deref())?;
+        let flag = audit.stored();
+        flag.store(self.stored, std::sync::atomic::Ordering::Relaxed);
+        self.audit_stored = Some(flag);
+        let here = Here {
+            session: self.session.name.clone(),
+            imux: Some(self.imux.clone()),
+            trust,
+        };
+        let started = self.runtime.block_on(Node::start(
+            config,
+            self.key.clone(),
+            here,
+            self.to_session.clone(),
+            audit,
+        ))?;
+        for addr in &started.listening {
+            eprintln!("imux mesh: {} listening on {addr}", self.id);
+        }
+        // The machine's shell commands reach the mesh through this node,
+        // while it runs.
+        #[cfg(unix)]
+        match door::Door::open(
+            &self.runtime,
+            &self.session.name,
+            started.asks.clone(),
+            self.id.clone(),
+        ) {
+            Ok(door) => self.door = Some(door),
+            Err(err) => eprintln!("imux mesh: no door: {err}"),
+        }
+        self.node = Some(started.asks);
+        self.off.clear();
+        self.tell_door(true);
+        if let Err(err) = self.keep_channels() {
+            eprintln!("imux mesh: the channels kept: {err}");
+        }
+        Ok(())
+    }
+
+    /// The store told where the door is (`open`), or that it is gone.
+    fn tell_door(&mut self, open: bool) {
+        #[cfg(unix)]
+        if self.stored
+            && let Some(door) = &self.door
+        {
+            let told = json!({
+                "path": door.path().display().to_string(),
+                "id": self.id,
+                "open": open,
+            });
+            if let Err(err) = self.session.call("store.mesh.door", told) {
+                eprintln!("imux mesh: the store did not keep the door: {err}");
+            }
+        }
+        #[cfg(not(unix))]
+        let _ = open;
+    }
+
+    /// `mesh.config`: the configuration taken, where it is kept, as
+    /// mesh.toml's text too.
+    fn config(&self) -> Result<Value, String> {
+        let text = self.configured.as_ref().map(Config::toml_of).transpose()?;
+        Ok(json!({
+            "config": self.configured,
+            "toml": text,
+            "kept": if self.stored { "store".to_owned() } else { self.path.display().to_string() },
+        }))
+    }
+
+    /// `mesh.configure {config | toml}`: a configuration checked, kept in
+    /// the store, and taken (`mesh.reload`). Without a store, mesh.toml is
+    /// the configuration: edited as a file.
+    fn configure(&mut self, params: &Value) -> Result<Value, String> {
+        let value = match (
+            params.get("config"),
+            imux_kernel::params::text(params, "toml")?,
+        ) {
+            (Some(config), None) if config.is_object() => config.clone(),
+            (None, Some(text)) => Config::value_of(&text)?,
+            _ => return Err("mesh.configure takes {config} (as JSON) or {toml}".to_owned()),
+        };
+        Config::from_value(&value)?;
+        if !self.stored {
+            return Err(format!(
+                "no store runs: {} is the configuration (edit it, then mesh.reload)",
+                self.path.display()
+            ));
+        }
+        self.session
+            .call("store.mesh.configure", json!({ "config": value }))?;
+        self.reload()
+    }
+
+    /// `mesh.join {bootstrap?, relays?, listen?, mdns?, pnet_key?, ca_root?,
+    /// ca_most?, chain?, peers?}`: a network joined ([`crate::join`]): its
+    /// secrets written to files of their own, the configuration kept and
+    /// taken. What it answers names no secret.
+    fn join(&mut self, params: &Value) -> Result<Value, String> {
+        let join = crate::join::Join::from_params(params)?;
+        let dir = config::state_dir().ok_or("no state folder for the network's secrets")?;
+        let joined = crate::join::join(self.configured()?, &join, &dir)?;
+        let kept = Config::from_value(&joined.config).and_then(|_| self.keep(&joined.config));
+        if let Err(why) = kept {
+            for path in &joined.written {
+                let _ = std::fs::remove_file(path);
+            }
+            return Err(why);
+        }
+        // The secrets this join's replaced, no longer named.
+        for path in crate::join::unnamed(&joined.config, &dir) {
+            let _ = std::fs::remove_file(path);
+        }
+        let taken = self.restart()?;
+        Ok(json!({ "network": joined.said, "node": taken }))
+    }
+
+    /// `mesh.leave {forget_peers?}`: the network left: its addresses, key
+    /// and CA taken out of the configuration (its peers too, when asked),
+    /// its secrets' files deleted.
+    fn leave(&mut self, params: &Value) -> Result<Value, String> {
+        let forget = imux_kernel::params::flag(params, "forget_peers")?;
+        let current = self
+            .configured()?
+            .ok_or("no network to leave: the mesh has no configuration")?;
+        let dir = config::state_dir().ok_or("no state folder")?;
+        let (config, files) = crate::join::leave(current, forget, &dir);
+        Config::from_value(&config)?;
+        self.keep(&config)?;
+        for path in &files {
+            let _ = std::fs::remove_file(path);
+        }
+        let taken = self.restart()?;
+        Ok(json!({ "left": true, "secrets_deleted": files.len(), "node": taken }))
+    }
+
+    /// The node started again on the configuration kept: what a join or a
+    /// leave changes (where it listens, its key, its CA) a reload takes
+    /// only at a restart. A node not running is started.
+    fn restart(&mut self) -> Result<Value, String> {
+        if let Some(node) = self.node.take() {
+            self.tell_door(false);
+            #[cfg(unix)]
+            {
+                self.door = None;
+            }
+            // The channels kept to the old node end with it: the new one
+            // keeps its own.
+            for (_, kept) in self.kept.drain() {
+                kept.abort();
+            }
+            let (reply, stopped) = oneshot::channel();
+            let asked = self.runtime.block_on(async {
+                tokio::time::timeout(Duration::from_secs(5), node.send(Ask::Stop { reply })).await
+            });
+            if matches!(asked, Ok(Ok(()))) {
+                let _ = self.runtime.block_on(async {
+                    tokio::time::timeout(Duration::from_secs(5), stopped).await
+                });
+            }
+        }
+        // Its sockets may take a moment to be let go (QUIC's endpoint
+        // closes after its connections): its addresses asked again.
+        let mut tries = 0;
+        loop {
+            match self.reload() {
+                Err(why) if tries < 10 && why.contains("in use") => {
+                    tries += 1;
+                    std::thread::sleep(Duration::from_millis(200));
+                }
+                Err(why) => {
+                    self.off = format!("restarting failed: {why}");
+                    return Err(format!(
+                        "the configuration is kept, but the node did not start again: {why}"
+                    ));
+                }
+                Ok(taken) => return Ok(taken),
+            }
+        }
+    }
+
+    /// Keeps configuration `value`: in the store while one runs, else as
+    /// mesh.toml.
+    fn keep(&mut self, value: &Value) -> Result<(), String> {
+        if self.stored {
+            return self
+                .session
+                .call("store.mesh.configure", json!({ "config": value }))
+                .map(drop);
+        }
+        let text = Config::toml_of(value)?;
+        if let Some(parent) = self.path.parent() {
+            imux_kernel::dirs::own_dir(parent)
+                .map_err(|err| format!("{}: {err}", parent.display()))?;
+        }
+        // The person's file: where a link points, its mode kept.
+        imux_kernel::dirs::edit_theirs(&self.path, |_| Some(text))
+            .map(drop)
+            .map_err(|err| format!("{}: {err}", self.path.display()))
+    }
+
+    /// `mesh.reload`: the configuration read again (the store's, else
+    /// mesh.toml's); the topics shared follow it. The node started, when
+    /// it was off.
+    fn reload(&mut self) -> Result<Value, String> {
+        let value = self.configured()?.ok_or_else(|| {
+            format!(
+                "no configuration: none in the store, no {}: to stop the mesh, stop imux mesh",
+                self.path.display()
+            )
+        })?;
+        self.configured = Some(value.clone());
+        let config = Config::from_value(&value)?;
+        if self.node.is_none() {
+            let trust = self.trust()?;
+            self.start(config, trust)?;
+            return Ok(json!({ "started": true }));
+        }
+        let (before, after) = (std::mem::take(&mut self.share), config.share.clone());
+        let gone: Vec<String> = before
+            .iter()
+            .filter(|topic| !after.contains(topic))
+            .cloned()
+            .collect();
+        if !gone.is_empty() {
+            self.session.send(&ToKernel::Unsubscribe { topics: gone })?;
+        }
+        self.session.send(&ToKernel::Subscribe {
+            topics: after.clone(),
+        })?;
+        self.share = after;
+        let changed = self.ask(|reply| Ask::Reload {
+            config: Box::new(config),
+            reply,
+        })?;
+        // The reload is made: a busy node here is said, not a failed reload
+        // (the next reload starts the channels left).
+        if let Err(err) = self.keep_channels() {
+            eprintln!("imux mesh: the channels kept: {err}");
+        }
+        Ok(changed)
+    }
+
+    /// A channel kept open to every peer the node names channels of now
+    /// and none is kept to yet: those kept already take their peer's new
+    /// grant at their next link (a changed peer is disconnected), and end
+    /// when it has none.
+    fn keep_channels(&mut self) -> Result<(), String> {
+        if self.node.is_none() {
+            return Ok(());
+        }
+        let bridged = self.ask(|reply| Ask::Channels { reply })?;
+        self.kept.retain(|_, kept| !kept.is_finished());
+        for peer in bridged.into_keys() {
+            if self.kept.contains_key(&peer) {
+                continue;
+            }
+            let Some(asks) = self.node.clone() else {
+                break;
+            };
+            let task = keep_channel(
+                asks,
+                self.imux.clone(),
+                self.session.name.clone(),
+                peer.clone(),
+            );
+            self.kept.insert(peer, self.runtime.spawn(task));
+        }
+        Ok(())
+    }
+
+    fn call(&mut self, id: u64, method: &str, params: &Value, role: Role) -> Result<(), String> {
+        if let Some((_, needs)) = METHODS.iter().find(|(name, _)| *name == method)
+            && role < *needs
+        {
+            let refused = Err(format!("{method} needs the {} role", needs.name()));
+            return self.session.send(&ToKernel::Reply {
+                id,
+                result: refused,
+            });
+        }
+        // Text at `key`, which the method needs: `usage` when not given.
+        let need = |key: &str, usage: &str| {
+            imux_kernel::params::text(params, key)?.ok_or_else(|| usage.to_owned())
+        };
+        let answer = match method {
+            "mesh.publish" => need("topic", "mesh.publish takes {topic, data}")
+                .and_then(|topic| {
+                    self.ask(|reply| Ask::Publish {
+                        topic,
+                        data: params.get("data").cloned().unwrap_or(Value::Null),
+                        reply,
+                    })
+                })
+                .and_then(|published| published.map(|()| json!({}))),
+            "mesh.say" => need("text", "mesh.say takes {text}")
+                .and_then(|said| {
+                    self.ask(|reply| Ask::Publish {
+                        topic: "message".to_owned(),
+                        data: json!({ "text": said }),
+                        reply,
+                    })
+                })
+                .and_then(|published| published.map(|()| json!({}))),
+            "mesh.revoke" => need("peer", "mesh.revoke takes {peer, why?}")
+                .and_then(|peer| {
+                    let why = imux_kernel::params::text(params, "why")?.unwrap_or_default();
+                    self.ask(|reply| Ask::Revoke { peer, why, reply })
+                })
+                .and_then(|revoked| revoked),
+            "mesh.reload" => self.reload(),
+            "mesh.config" => self.config(),
+            "mesh.configure" => self.configure(params),
+            "mesh.join" => self.join(params),
+            "mesh.leave" => self.leave(params),
+            "mesh.revocations" => need(
+                "text",
+                "mesh.revocations takes {text}: imux mesh ca revoke's list",
+            )
+            .and_then(|text| self.ask(|reply| Ask::Revocations { text, reply }))
+            .and_then(|taken| taken),
+            "command.mesh" => self.show_tree().map(|()| json!({})),
+            "mesh.peers" => match &self.node {
+                Some(node) => {
+                    let (reply, answer) = oneshot::channel();
+                    match node.try_send(Ask::Peers { reply }) {
+                        Ok(()) => self
+                            .runtime
+                            .block_on(answer)
+                            .map_err(|_| "the node stopped".to_owned()),
+                        Err(_) => Err("the node is busy or stopped".to_owned()),
+                    }
+                }
+                None => Ok(json!({"id": self.id, "off": self.off, "listening": [], "peers": []})),
+            },
+            "mesh.call" => return self.remote(id, params, role),
+            _ => Err(format!("{method}: not a mesh method")),
+        };
+        self.session.send(&ToKernel::Reply { id, result: answer })
+    }
+
+    /// `mesh.call`: answered when the other node answers.
+    fn remote(&mut self, id: u64, params: &Value, role: Role) -> Result<(), String> {
+        let Some(node) = &self.node else {
+            let off = Err(format!("the mesh is off: {}", self.off));
+            return self.session.send(&ToKernel::Reply { id, result: off });
+        };
+        let text = |key: &str| imux_kernel::params::text(params, key);
+        let asked = (|| {
+            let (Some(to), Some(method)) = (text("node")?, text("method")?) else {
+                return Err("mesh.call takes {node, method, params?, role?}".to_owned());
+            };
+            let asked = match text("role")? {
+                Some(asked) => asked.parse::<Role>()?.min(role),
+                None => role,
+            };
+            Ok((to, method, asked))
+        })();
+        let (to, method, asked) = match asked {
+            Ok(asked) => asked,
+            Err(err) => {
+                return self.session.send(&ToKernel::Reply {
+                    id,
+                    result: Err(err),
+                });
+            }
+        };
+        let (reply, answer) = oneshot::channel();
+        let ask = Ask::Call {
+            node: to,
+            method,
+            params: params.get("params").cloned().unwrap_or_else(|| json!({})),
+            role: Some(asked),
+            reply,
+        };
+        let node = node.clone();
+        let answers = self.answers.0.clone();
+        self.runtime.spawn(async move {
+            let result = match node.send(ask).await {
+                Ok(()) => answer
+                    .await
+                    .unwrap_or_else(|_| Err("the node stopped".to_owned())),
+                Err(_) => Err("the node stopped".to_owned()),
+            };
+            let _ = answers.send((id, result));
+        });
+        Ok(())
+    }
+
+    /// What the node asks of the session: peers' calls made with their
+    /// roles, audit entries and events published, the bar told.
+    fn local(&mut self, asked: Local) -> Result<(), String> {
+        match asked {
+            Local::Call {
+                method,
+                params,
+                role,
+                reply,
+            } => match self.session.call_later(&method, params, Some(role)) {
+                Ok(id) => {
+                    self.asked.insert(id, (method, reply, Instant::now()));
+                }
+                Err(err) => {
+                    let _ = reply.send(Err(err));
+                }
+            },
+            Local::Audited(entry) => self.session.publish("mesh.audit", entry)?,
+            Local::Trust(trust) => self.keep_trust(&trust),
+            Local::Peer(state) => self.session.publish("mesh.peer", state)?,
+            Local::Typed { peer, pane } => {
+                // A person watching sees who types, and where.
+                let text = format!("⌨ {peer} → pane {pane}");
+                let _ = self
+                    .session
+                    .call("bar.set", json!({"segment": "mesh", "text": text}));
+                self.typed = Some(Instant::now());
+            }
+            Local::Event { topic, data } => {
+                if topic == "message" {
+                    // A message to every node (U6): in the bar.
+                    let said: String = data["data"]["text"]
+                        .as_str()
+                        .unwrap_or_default()
+                        .chars()
+                        .take(80)
+                        .collect();
+                    let from = data["from"].as_str().unwrap_or("?");
+                    let text = format!("✉ {from}: {said}");
+                    let _ = self
+                        .session
+                        .call("bar.set", json!({"segment": "mesh-message", "text": text}));
+                    self.said = Some(Instant::now());
+                }
+                self.session.publish(&format!("mesh.event.{topic}"), data)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// What has had its time: the bar's word of a message or of typing
+    /// cleared; a peer's call the session never answered, failed.
+    fn expire(&mut self) {
+        if self.said.is_some_and(|at| at.elapsed() >= SAID_SHOWN) {
+            let _ = self
+                .session
+                .call("bar.set", json!({"segment": "mesh-message", "text": ""}));
+            self.said = None;
+        }
+        if self.typed.is_some_and(|at| at.elapsed() >= TYPED_SHOWN) {
+            let _ = self
+                .session
+                .call("bar.set", json!({"segment": "mesh", "text": ""}));
+            self.typed = None;
+        }
+        // A peer's call the session never answered.
+        let late: Vec<u64> = self
+            .asked
+            .iter()
+            .filter(|(_, (_, _, at))| at.elapsed() >= imux_kernel::client::CALL)
+            .map(|(id, _)| *id)
+            .collect();
+        for id in late {
+            if let Some((method, reply, _)) = self.asked.remove(&id) {
+                let _ = reply.send(Err(format!("{method}: the session did not answer")));
+            }
+        }
+    }
+
+    fn serve(&mut self, mut local: mpsc::Receiver<Local>) -> Result<(), String> {
+        self.session.send(&ToKernel::Provide {
+            methods: METHODS.iter().map(|(name, _)| (*name).to_owned()).collect(),
+            roles: METHODS
+                .iter()
+                .map(|(name, role)| ((*name).to_owned(), *role))
+                .collect(),
+        })?;
+        self.session.call(
+            "command.register",
+            json!({ "name": "mesh", "help": "the mesh as a tree: its nodes, their panes" }),
+        )?;
+        loop {
+            // Peers' calls, made of the session with their roles.
+            while let Ok(asked) = local.try_recv() {
+                self.local(asked)?;
+            }
+            self.expire();
+            while let Ok((id, result)) = self.answers.1.try_recv() {
+                self.session.send(&ToKernel::Reply { id, result })?;
+            }
+            let mut redraw = false;
+            while let Ok((node, panes)) = self.fetched.1.try_recv() {
+                if let Some(tree) = &mut self.tree {
+                    tree.panes.insert(node, panes);
+                    redraw = true;
+                }
+            }
+            if redraw {
+                self.draw_tree()?;
+            }
+            match self.session.next(Duration::from_millis(20)) {
+                Some(FromKernel::Call {
+                    id,
+                    method,
+                    params,
+                    role,
+                }) => self.call(id, &method, &params, role)?,
+                Some(FromKernel::Reply { id, result }) => {
+                    if let Some((method, reply, _)) = self.asked.remove(&id) {
+                        let _ = reply.send(result.map_err(|err| format!("{method}: {err}")));
+                    }
+                }
+                Some(FromKernel::Event { topic, .. }) if topic == "store.ready" => {
+                    if let Err(err) = self.store_ready() {
+                        eprintln!("imux mesh: moving its records to the store: {err}");
+                    }
+                }
+                Some(FromKernel::Event { topic, data }) if topic == "pane.closed" => {
+                    if let (Some(node), Some(pane)) = (&self.node, data["pane"].as_u64()) {
+                        let _ = node.try_send(Ask::Closed { pane });
+                    }
+                    if self
+                        .tree
+                        .as_ref()
+                        .is_some_and(|tree| data["pane"] == tree.pane)
+                    {
+                        self.tree = None;
+                    }
+                }
+                Some(FromKernel::Event { topic, data })
+                    if topic == "pane.key"
+                        && self
+                            .tree
+                            .as_ref()
+                            .is_some_and(|tree| data["pane"] == tree.pane) =>
+                {
+                    self.tree_key(data["key"].as_str().unwrap_or_default())?;
+                }
+                Some(FromKernel::Event { topic, data }) if self.share.contains(&topic) => {
+                    // This session's event, to the mesh.
+                    if let Some(node) = &self.node {
+                        let (reply, _) = oneshot::channel();
+                        let _ = node.try_send(Ask::Publish { topic, data, reply });
+                    }
+                }
+                None if self.session.gone() => {
+                    self.tell_door(false);
+                    return Err("the session ended".to_owned());
+                }
+                _ => {}
+            }
+        }
+    }
+}
+
+fn run(cli: &Cli) -> Result<(), String> {
+    match &cli.command {
+        Some(Command::PnetKey) => {
+            print!("{}", config::new_pnet_key());
+            return Ok(());
+        }
+        Some(Command::Config { what }) => {
+            let default = config_path(cli.config.clone())?;
+            let imux = imux_program(cli.imux.clone());
+            println!(
+                "{}",
+                edit::config(&imux, cli.session.as_deref(), what, &default)?
+            );
+            return Ok(());
+        }
+        Some(Command::Peer { what }) => {
+            let imux = imux_program(cli.imux.clone());
+            println!("{}", edit::peer(&imux, cli.session.as_deref(), what)?);
+            return Ok(());
+        }
+        Some(Command::Join(args)) => {
+            let imux = imux_program(cli.imux.clone());
+            println!("{}", edit::join(&imux, cli.session.as_deref(), args)?);
+            return Ok(());
+        }
+        Some(Command::Leave { forget_peers }) => {
+            let imux = imux_program(cli.imux.clone());
+            let params = json!({ "forget_peers": forget_peers });
+            println!(
+                "{}",
+                stored::call_waiting(
+                    &imux,
+                    cli.session.as_deref(),
+                    "mesh.leave",
+                    &params,
+                    edit::CHANGE_WAIT
+                )?
+            );
+            return Ok(());
+        }
+        Some(Command::Ca { what, dir, token }) => {
+            println!("{}", pki::ca(what, &pki::ca_dir(dir.as_deref())?, token)?);
+            return Ok(());
+        }
+        Some(Command::Cert { what }) => {
+            println!("{}", pki::certs(what)?);
+            return Ok(());
+        }
+        Some(Command::Key { what, token }) => {
+            println!("{}", pki::keys(what, token)?);
+            return Ok(());
+        }
+        Some(Command::Login { how, token }) => {
+            println!(
+                "{}",
+                pki::login(how, token, &config::key(&key_path(cli)?)?)?
+            );
+            return Ok(());
+        }
+        _ => {}
+    }
+    let key = config::key(&key_path(cli)?)?;
+    let id = key.public().to_peer_id().to_string();
+    if matches!(cli.command, Some(Command::Id)) {
+        println!("{id}");
+        return Ok(());
+    }
+    let path = config_path(cli.config.clone())?;
+    match &cli.command {
+        Some(Command::Stream { node, kind, pane }) => {
+            return remote::stream(reach(cli, key, path), node, kind, *pane);
+        }
+        Some(Command::Channel { node, topics }) => {
+            return remote::channel(reach(cli, key, path), node, topics);
+        }
+        _ => {}
+    }
+    extension(cli, key, id, path)
+}
+
+/// How a shell command of `cli` reaches the mesh: through its session's
+/// node (the one it runs in, or the one named, else any), unless another
+/// key or configuration is named than the sessions' nodes use.
+fn reach(cli: &Cli, key: libp2p::identity::Keypair, path: PathBuf) -> remote::Reach {
+    remote::Reach {
+        key,
+        path,
+        imux: imux_program(cli.imux.clone()),
+        door: cli.key.is_none() && cli.config.is_none(),
+        session: cli
+            .session
+            .clone()
+            .or_else(|| std::env::var("IMUX_SESSION").ok()),
+    }
+}
+
+/// The mesh's configuration: the one `given`, which must be there, else
+/// the usual one (its absence the mesh off).
+fn config_path(given: Option<PathBuf>) -> Result<PathBuf, String> {
+    match given {
+        Some(path) if !path.exists() => Err(format!("{}: no such file", path.display())),
+        Some(path) => Ok(path),
+        None => config::default_path()
+            .ok_or_else(|| "neither XDG_CONFIG_HOME nor HOME is set".to_owned()),
+    }
+}
+
+/// The node as its session's extension: started with the configuration
+/// at `path` (off, saying so, when there is none), answering until the
+/// session ends.
+fn extension(
+    cli: &Cli,
+    key: libp2p::identity::Keypair,
+    id: String,
+    path: PathBuf,
+) -> Result<(), String> {
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()
+        .map_err(|err| err.to_string())?;
+    let imux = imux_program(cli.imux.clone());
+    let target = cli
+        .session
+        .clone()
+        .or_else(|| std::env::var("IMUX_SESSION").ok());
+    // The topics it shares come with its configuration.
+    let session = Session::join(
+        &imux,
+        target.as_deref(),
+        "mesh",
+        &["pane.closed", "pane.key", "store.ready"],
+    )?;
+    let (to_session, local) = mpsc::channel(256);
+    let mut extension = Extension {
+        session,
+        node: None,
+        off: String::new(),
+        id,
+        runtime,
+        answers: std_mpsc::channel(),
+        typed: None,
+        said: None,
+        path,
+        share: Vec::new(),
+        imux,
+        tree: None,
+        fetched: std_mpsc::channel(),
+        asked: HashMap::new(),
+        kept: HashMap::new(),
+        key,
+        to_session,
+        stored: false,
+        audit_stored: None,
+        configured: None,
+        #[cfg(unix)]
+        door: None,
+    };
+    extension.begin()?;
+    extension.serve(local)
+}
+
+/// Keeps a channel open to `peer`, bridged to session `session`: opened
+/// again, a little later each time, whenever it ends (the peer not up
+/// yet, restarted, the link lost, its grant changed). Each link takes
+/// the peer's channels and what it may publish here as the node has them
+/// now (reloaded, revoked, narrowed); a peer left with no channels ends
+/// it.
+async fn keep_channel(
+    asks: tokio::sync::mpsc::Sender<crate::Ask>,
+    imux: PathBuf,
+    session: String,
+    peer: String,
+) {
+    let mut wait = Duration::from_secs(1);
+    // The session's side, kept across links: what it publishes while
+    // the link is down is sent when it is up again, not lost.
+    let mut held: Option<(Vec<String>, crate::node::Held)> = None;
+    loop {
+        let (reply, answer) = oneshot::channel();
+        if asks.send(Ask::Channels { reply }).await.is_err() {
+            return;
+        }
+        let Ok(mut now) = answer.await else {
+            return;
+        };
+        let Some((topics, publish)) = now.remove(&peer) else {
+            eprintln!("imux mesh: no channels to {peer} now: none kept");
+            return;
+        };
+        let bridged = async {
+            // Its topics changed: the session's side heard afresh.
+            if held
+                .as_ref()
+                .is_none_or(|(heard, held)| *heard != topics || held.ended())
+            {
+                held = Some((
+                    topics.clone(),
+                    crate::node::Held::start(&imux, &session, &topics)?,
+                ));
+            }
+            let stream =
+                remote::ask_open(&asks, &peer, "channel", json!({ "topics": topics })).await?;
+            eprintln!("imux mesh: channel {} to {peer} open", topics.join(" "));
+            match held.as_mut() {
+                Some((_, held)) => crate::node::bridge(held, stream, &publish).await,
+                None => Err("no session side".to_owned()),
+            }
+        };
+        let began = Instant::now();
+        if let Err(err) = bridged.await {
+            eprintln!("imux mesh: channel {} to {peer}: {err}", topics.join(" "));
+        }
+        if asks.is_closed() {
+            return;
+        }
+        // Up a good while: it was the link, not the peer; at once again.
+        wait = if began.elapsed() > Duration::from_secs(30) {
+            Duration::from_secs(1)
+        } else {
+            (wait * 2).min(Duration::from_secs(30))
+        };
+        tokio::time::sleep(wait).await;
+    }
+}
+
+/// `imux mesh run`: its command's exit code.
+fn run_there(cli: &Cli) -> Result<i32, String> {
+    let Some(Command::Run {
+        node,
+        tty,
+        cwd,
+        command,
+    }) = &cli.command
+    else {
+        return Ok(0);
+    };
+    let key = config::key(&key_path(cli)?)?;
+    let path = cli
+        .config
+        .clone()
+        .or_else(config::default_path)
+        .ok_or_else(|| "neither XDG_CONFIG_HOME nor HOME is set".to_owned())?;
+    remote::run(reach(cli, key, path), node, cwd.as_deref(), *tty, command)
+}
+
+/// `imux mesh ARGS` (`args` its words, the first the program's name):
+/// the node as its session's extension when no command is given.
+pub fn main(args: impl IntoIterator<Item = std::ffi::OsString>) -> ExitCode {
+    // Found now, before a rebuild can replace the binary.
+    let _ = imux_kernel::process::program_path();
+    let cli = Cli::parse_from(args);
+    if matches!(cli.command, Some(Command::Run { .. })) {
+        return match run_there(&cli) {
+            Ok(code) => ExitCode::from(u8::try_from(code).unwrap_or(1)),
+            Err(err) => {
+                eprintln!("imux mesh: {err}");
+                ExitCode::from(255)
+            }
+        };
+    }
+    match run(&cli) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(err) => {
+            eprintln!("imux mesh: {err}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_configuration_named_that_is_not_there_is_an_error() {
+        let missing = PathBuf::from("/nonexistent/imux/mesh.toml");
+        assert_eq!(
+            config_path(Some(missing)),
+            Err("/nonexistent/imux/mesh.toml: no such file".to_owned())
+        );
+    }
+}

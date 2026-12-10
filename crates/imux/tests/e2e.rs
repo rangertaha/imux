@@ -473,9 +473,19 @@ fn contract_an_extension_runs_from_its_manifest_with_its_role() {
         .as_array()
         .unwrap()
         .iter()
+        .filter(|found| found["started"] == true)
         .map(|found| &found["name"])
         .collect();
     assert_eq!(names, ["sleeper"], "probe stopped on disable");
+    // Every one known is listed, imux's own among them, started or not.
+    assert!(
+        services["extensions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|found| found["name"] == "mesh" && found["started"] == false),
+        "{services}"
+    );
 }
 
 #[test]

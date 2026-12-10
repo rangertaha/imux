@@ -1,0 +1,32 @@
+// A service of the session's kernel, written in Rune: it hears panes
+// open and close, keeps the last few, answers two methods, and tells of
+// each change under a topic of its own. `:services` lists it (stop and
+// start it there, see what it received, sent and how fast it answers).
+//
+//   imux call panelog.count                # {"opened": 3, "closed": 1}
+//   imux call panelog.recent '{"n": 2}'    # the last two, newest first
+//   imux subscribe panelog.changed         # each change, as it comes
+
+pub fn main() {
+    let state = #{ opened: 0, closed: 0, recent: [] };
+    imux::service(#{
+        name: "panelog",
+        subscribe: ["pane.opened", "pane.closed"],
+        provide: #{
+            "panelog.count": |params| #{ opened: state.opened, closed: state.closed },
+            "panelog.recent": |params| {
+                // The newest first, at most `n` (5 when not asked).
+                let n = params.get("n").unwrap_or(5);
+                state.recent.iter().rev().take(n).collect::<Vec>()
+            },
+        },
+        event: |topic, data| {
+            if topic == "pane.opened" { state.opened += 1; } else { state.closed += 1; }
+            state.recent.push(#{ event: topic, pane: data["pane"] });
+            // The last 20 kept.
+            if state.recent.len() > 20 { state.recent.remove(0); }
+            // Published as the service: its subscribers hear it.
+            imux::publish("panelog.changed", #{ event: topic, opened: state.opened, closed: state.closed });
+        },
+    });
+}

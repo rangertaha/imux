@@ -132,6 +132,8 @@ impl ChooserSource for Finder {
                     label: entry.text.clone(),
                     note: entry.note.clone(),
                     ticked: false,
+                    tone: ctm::Tone::Plain,
+                    chip: String::new(),
                 }
             })
             .collect()
@@ -316,6 +318,8 @@ impl ChooserSource for PaneFinder {
                     label: pane.label(),
                     note: format!("{} · {} · pane {}", pane.program, pane.dir, pane.pane),
                     ticked: false,
+                    tone: ctm::Tone::Plain,
+                    chip: String::new(),
                 }
             })
             .collect()

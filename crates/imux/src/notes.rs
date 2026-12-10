@@ -2,7 +2,7 @@
 //! file of its own (`$XDG_DATA_HOME/imux/notes/<id>.md`, theirs alone),
 //! the editor's to write; its first line is its title. The session looks
 //! at the folder each second, and a note saved (or taken away) since is
-//! published (`note.saved`, `note.deleted`) for imux-store, which keeps
+//! published (`note.saved`, `note.deleted`) for imux store, which keeps
 //! them for full text search (`store.notes`). `:notes` finds them, the
 //! titles in a list and the one on beside it; Enter opens it again.
 
@@ -282,6 +282,8 @@ impl ChooserSource for Finder {
                         format!("{lines} {word} · {}", self.ago(note.at_ms))
                     },
                     ticked: false,
+                    tone: ctm::Tone::Plain,
+                    chip: String::new(),
                 }
             })
             .collect()

@@ -1,6 +1,6 @@
 //! A session's node's door: a socket beside the session's (`NAME.mesh`,
 //! in the sockets' folder, which only its owner can open), where the
-//! machine's shell commands (`imux-mesh run`, `stream`, `channel`) reach
+//! machine's shell commands (`imux mesh run`, `stream`, `channel`) reach
 //! the mesh over the connections the node holds, not a node of their own
 //! each: no handshake a command, and one connection a peer however many
 //! run at once.
@@ -20,8 +20,8 @@
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use crate::Ask;
 use futures::AsyncWriteExt as _;
-use imux_mesh::Ask;
 use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::UnixStream;
@@ -131,6 +131,9 @@ pub(crate) async fn find(session: Option<&str>, id: &str, known: Vec<PathBuf>) -
 /// away when it is dropped.
 pub(crate) struct Door {
     path: PathBuf,
+    /// What answers its knocks: ended with it, and the way to its node
+    /// it holds with it.
+    accepting: tokio::task::JoinHandle<()>,
 }
 
 impl Door {
@@ -158,17 +161,18 @@ impl Door {
             tokio::net::UnixListener::bind(&path)
                 .map_err(|err| format!("{}: {err}", path.display()))?
         };
-        runtime.spawn(async move {
+        let accepting = runtime.spawn(async move {
             while let Ok((conn, _)) = listener.accept().await {
                 tokio::spawn(answer(conn, asks.clone(), id.clone()));
             }
         });
-        Ok(Self { path })
+        Ok(Self { path, accepting })
     }
 }
 
 impl Drop for Door {
     fn drop(&mut self) {
+        self.accepting.abort();
         let _ = std::fs::remove_file(&self.path);
     }
 }

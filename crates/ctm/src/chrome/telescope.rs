@@ -279,6 +279,7 @@ fn draw_rows(
     }
     let height = usize::from(inner.height).max(1);
     let start = (look.on + 1).saturating_sub(height);
+    let chips = list::chip_width(look.rows);
     for (index, row) in look.rows.iter().enumerate().skip(start).take(height) {
         let shown = crate::text::cells(index - start);
         let y = match look.order {
@@ -287,12 +288,13 @@ fn draw_rows(
         };
         let line = Rect::new(inner.x, y, inner.width, 1);
         let selected = index == look.on;
-        list::draw(
+        list::draw_chipped(
             std::slice::from_ref(row),
             selected.then_some(0),
             line,
             theme,
             buf,
+            chips,
         );
         if selected {
             crate::text::put(buf, inner.x, y, ">", 1, theme.selected_row());

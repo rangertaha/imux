@@ -6,11 +6,11 @@ title: "U3: a fleet"
 
 ```mermaid
 flowchart TB
-  you[your session] --> fleet[imux-fleet]
+  you[your session] --> fleet[imux fleet]
   fleet -->|ssh| web1[web1]
   fleet -->|kubectl exec| pod[prod/api-0]
   fleet -->|docker exec| box[dev-db]
-  fleet -->|imux-mesh run| far[laptop: a mesh node]
+  fleet -->|imux mesh run| far[laptop: a mesh node]
   you --> tree[":mesh: nodes grouped by tag"]
   tree -.->|open a node: its panes| far
 ```

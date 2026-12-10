@@ -173,6 +173,21 @@ pub struct MenuEntry {
     pub action: String,
 }
 
+/// What a row's note says of it, in the theme's colours: nothing more
+/// (dim), well (`ok`), a warning, or trouble (`danger`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Tone {
+    /// Said as any note is: dim.
+    #[default]
+    Plain,
+    /// Well: running, done (the theme's `ok`, green).
+    Ok,
+    /// On its way, or worth a look (`warning`).
+    Warning,
+    /// Stopped, failed (`danger`, red).
+    Danger,
+}
+
 /// One row of a chooser.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Choice {
@@ -184,6 +199,12 @@ pub struct Choice {
     pub note: String,
     /// Whether it is picked now (a list field's current values).
     pub ticked: bool,
+    /// The note's colour: [`Tone::Plain`] for most.
+    pub tone: Tone,
+    /// A chip before the label, a word on its tone's colour (a state:
+    /// `running`); a row with one has its note drawn as a status bar.
+    /// Empty for most.
+    pub chip: String,
 }
 
 /// How far a pane's program has got, as it says (OSC 9;4, as Windows

@@ -60,7 +60,7 @@ pub use crate::chrome::help::{HelpRow, HelpTab};
 pub use crate::chrome::map::{MapNode, MapRow};
 pub use crate::component::{
     Choice, ChooserSource, Component, Components, Group, METRICS, MenuEntry, Outcome, PaneCtx,
-    PaneView, Panes, Pick, Progress, STATS, SegmentPane, Subject,
+    PaneView, Panes, Pick, Progress, STATS, SegmentPane, Subject, Tone,
 };
 pub use crate::manager::{Effect, Event, Manager, Notice, Signal, View};
 pub use crate::state::{PaneState, State, StateError, keeping_shapes};

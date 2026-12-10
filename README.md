@@ -32,9 +32,9 @@ programs and AI agents drive it from the outside.
   pane streams, `imux pub` and `imux sub` messages, Rune scripts, and a
   kernel that extensions in any language join.
 - **For AI agents.** `imux mcp` is an MCP server: an agent works in
-  panes you can watch; `imux-agents` runs several side by side.
-- **Pipelines, fleets, a mesh.** `imux-dag` runs a DAG of tasks a pane
-  each, `imux-fleet` runs commands across machines, and `imux-mesh`
+  panes you can watch; `imux agents` runs several side by side.
+- **Pipelines, fleets, a mesh.** `imux dag` runs a DAG of tasks a pane
+  each, `imux fleet` runs commands across machines, and `imux mesh`
   links sessions over libp2p with certificates.
 
 ### Layouts
@@ -55,7 +55,7 @@ programs and AI agents drive it from the outside.
 
 <table><tr>
 <td><img src="docs/img/menu.svg" alt="The menu, showing each item's key and command"><br><sub><b>One menu</b>: each item's key and <code>:command</code></sub></td>
-<td><img src="docs/img/dag.svg" alt="imux-dag running a pipeline"><br><sub><b>imux-dag</b>: a pipeline, a pane a task</sub></td>
+<td><img src="docs/img/dag.svg" alt="imux dag running a pipeline"><br><sub><b>imux dag</b>: a pipeline, a pane a task</sub></td>
 </tr></table>
 
 ## Install
@@ -92,7 +92,7 @@ in [`docs/`](docs/index.md):
 | [Keys](docs/keys.md) | the pattern, and the conflicts it avoids |
 | [Scripting in Rune](docs/scripting.md) | config, commands, hooks, panes |
 | [Streams](docs/streams.md) and [extending](docs/extending.md) | programs reading and writing panes; the kernel's protocol and API |
-| [The extensions](docs/extensions.md) | imux-dag, imux-fleet, imux-mesh, imux-agents, history, search |
+| [The extensions](docs/extensions.md) | imux dag, imux fleet, imux mesh, imux agents, history, search |
 | [AI agents (MCP)](docs/mcp.md) | `imux mcp` and its tools |
 | [Systems and terminals](docs/platforms.md) | Linux, macOS, BSDs, Windows; colours; systemd |
 | [Performance](docs/performance.md) | what it costs, and the gates CI holds it to |

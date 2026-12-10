@@ -305,6 +305,15 @@ pub(crate) enum Control {
     },
     /// Renames the session.
     Rename(String),
+    /// Starts extension `name` in this session (`imux NAME start`), or
+    /// stops it, until the session ends or this is said again; none, as
+    /// its manifest says (`autostart`).
+    Run {
+        /// The extension.
+        name: String,
+        /// Started, stopped, or as its manifest says.
+        on: Option<bool>,
+    },
     /// Runs one of a terminal pane's commands in it (`clear`, `scroll`,
     /// `search`, `paste`, `send`).
     Pane {
@@ -362,6 +371,7 @@ impl Control {
             | Self::Focus { .. }
             | Self::Close { .. }
             | Self::Reload
+            | Self::Run { .. }
             | Self::Rename(_)
             | Self::Pane { .. }
             | Self::Popup { .. } => false,

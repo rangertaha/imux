@@ -28,6 +28,7 @@
 
 pub mod client;
 pub mod dirs;
+mod meter;
 /// Lengths of time, read one way: ctm-core's, so a config and the kernel agree.
 pub use ctm_core::duration;
 pub mod params;
@@ -47,6 +48,7 @@ use std::time::{Duration, Instant};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+pub use meter::Meter;
 pub use supervisor::Supervisor;
 
 /// A service, by the number the kernel gave it.
@@ -118,7 +120,7 @@ impl std::str::FromStr for Role {
 /// The topics only the host (or an admin) publishes: what the session
 /// says of itself, every event it lists (imux's `api::EVENTS`, a test
 /// holding them in step), so none can be passed off as the session's;
-/// and `mesh.`, what imux-mesh (an admin) says its peers said, so no
+/// and `mesh.`, what imux mesh (an admin) says its peers said, so no
 /// operator passes off a message as a verified peer's (`mesh.event.chat.say`).
 pub const HOST_TOPICS: [&str; 13] = [
     "session.",
@@ -291,6 +293,12 @@ pub trait Link {
     fn send_owned(&mut self, message: FromKernel) -> bool {
         self.send(&message)
     }
+
+    /// The bytes on its connection so far: those sent it, those it sent.
+    /// None where the link does not count them.
+    fn traffic(&self) -> Option<(u64, u64)> {
+        None
+    }
 }
 
 /// A call of a method the host answers.
@@ -327,6 +335,8 @@ pub struct About {
     pub protocol: u32,
     /// What it said it can do.
     pub capabilities: Vec<String>,
+    /// What it has done: messages, bytes, calls and how fast it answers.
+    pub meter: Meter,
 }
 
 /// Makes a service in this process: again after it fails.
@@ -351,10 +361,14 @@ struct Known {
     faults: u32,
     /// When it last started.
     since: Instant,
+    /// What it has done, measured.
+    metering: meter::Metering,
 }
 
 /// A service to make again, once its wait is over.
 struct Restart {
+    /// Its name, as it said it: what [`Kernel::forget_restart`] asks by.
+    name: String,
     at: Instant,
     make: std::rc::Rc<Factory>,
     faults: u32,
@@ -366,6 +380,10 @@ const FIRST_WAIT: Duration = Duration::from_millis(250);
 const MOST_WAIT: Duration = Duration::from_secs(60);
 /// A service that ran this long before failing starts its count afresh.
 const STEADY: Duration = Duration::from_secs(30);
+
+/// How many answers deep a chain of local services answering each other
+/// may go within one delivery before its next message is dropped.
+const MOST_DEPTH: u32 = 64;
 
 /// Whether `topic` is one `pattern` names: the same, `*` (every one), or
 /// a prefix and `.*` (`pane.*` names `pane.opened` and `pane.title.set`).
@@ -436,6 +454,8 @@ struct Waiting {
     provider: ServiceId,
     /// The method, for the error a late call is answered with.
     method: String,
+    /// When it was sent its provider.
+    sent: Instant,
     /// When it is given up on.
     until: Instant,
 }
@@ -456,8 +476,12 @@ pub struct Kernel {
     /// none is held for ever.
     waiting: HashMap<u64, Waiting>,
     next_call: u64,
-    /// Messages to deliver, in order: from whom, what.
-    queue: VecDeque<(ServiceId, ToKernel)>,
+    /// Messages to deliver, in order: from whom, what, and how deep in a
+    /// chain of local services answering each other it was sent.
+    queue: VecDeque<(ServiceId, ToKernel, u32)>,
+    /// How deep the message being delivered is: what a local service
+    /// answers to it is one deeper.
+    depth: u32,
     /// Calls for the host to answer.
     host_calls: Vec<HostCall>,
     /// Answers to the host's own calls, by its number.
@@ -484,6 +508,7 @@ impl Kernel {
             waiting: HashMap::new(),
             next_call: 0,
             queue: VecDeque::new(),
+            depth: 0,
             host_calls: Vec::new(),
             host_replies: Vec::new(),
             restarts: Vec::new(),
@@ -505,6 +530,9 @@ impl Kernel {
             .collect();
         for call in late {
             if let Some(waiting) = self.waiting.remove(&call) {
+                if let Some(known) = self.services.get_mut(&waiting.provider) {
+                    known.metering.timed_out();
+                }
                 let why = format!("{}: no answer in {}s", waiting.method, CALL_WAIT.as_secs());
                 self.reply_to(waiting.caller, waiting.their, Err(why));
             }
@@ -570,6 +598,7 @@ impl Kernel {
                 make: Some(make),
                 faults,
                 since: Instant::now(),
+                metering: meter::Metering::default(),
             },
         );
         self.deliver(
@@ -582,7 +611,7 @@ impl Kernel {
             },
         );
         self.queue
-            .extend(asked.into_iter().map(|message| (id, message)));
+            .extend(asked.into_iter().map(|message| (id, message, 0)));
         self.pump();
         Some(id)
     }
@@ -614,10 +643,19 @@ impl Kernel {
             wait.as_secs_f32()
         ));
         self.restarts.push(Restart {
+            name: name.to_owned(),
             at: Instant::now() + wait,
             make: std::rc::Rc::clone(make),
             faults: faults + 1,
         });
+    }
+
+    /// Forgets the restart waiting for a local service `name` that failed:
+    /// one stopped is not made again. Whether one waited.
+    pub fn forget_restart(&mut self, name: &str) -> bool {
+        let before = self.restarts.len();
+        self.restarts.retain(|restart| restart.name != name);
+        self.restarts.len() != before
     }
 
     /// Adds a service in a process of its own, reached by `link`, with
@@ -636,6 +674,7 @@ impl Kernel {
                 make: None,
                 faults: 0,
                 since: Instant::now(),
+                metering: meter::Metering::default(),
             },
         );
         self.deliver(
@@ -720,7 +759,7 @@ impl Kernel {
     /// Takes message `message` from service `id`.
     pub fn take(&mut self, id: ServiceId, message: ToKernel) {
         if self.services.contains_key(&id) || id == HOST {
-            self.queue.push_back((id, message));
+            self.queue.push_back((id, message, 0));
             self.pump();
         }
     }
@@ -822,15 +861,40 @@ impl Kernel {
                 role: known.role,
                 protocol: known.protocol,
                 capabilities: known.capabilities.clone(),
+                meter: known.metering.now(match &known.end {
+                    End::Remote(link) => link.traffic(),
+                    End::Local(_) => None,
+                }),
             })
             .collect()
     }
 
     /// Delivers what waits, in order; what a local service answers joins
     /// the queue.
+    ///
+    /// Local services answer within this call: two that answer each
+    /// other's events for ever (one publishing what the other hears, and
+    /// back) would hold the session for ever. A message [`MOST_DEPTH`]
+    /// answers deep is dropped, and its sender's error counted and told.
     fn pump(&mut self) {
-        while let Some((from, message)) = self.queue.pop_front() {
+        while let Some((from, message, depth)) = self.queue.pop_front() {
+            if depth > MOST_DEPTH {
+                let name = self
+                    .services
+                    .get_mut(&from)
+                    .map(|known| {
+                        known.metering.dropped();
+                        known.name.clone()
+                    })
+                    .unwrap_or_default();
+                eprintln!(
+                    "imux kernel: {name}: a message {depth} answers deep dropped (services answering each other's events for ever?)"
+                );
+                continue;
+            }
+            self.depth = depth;
             self.route(from, message);
+            self.depth = 0;
         }
     }
 
@@ -867,9 +931,16 @@ impl Kernel {
     fn route(&mut self, from: ServiceId, message: ToKernel) {
         // What a service said before it went (a panic, its link lost)
         // goes with it: no subscription or method of one gone is kept.
-        if from != HOST && !self.services.contains_key(&from) {
-            return;
+        match self.services.get_mut(&from) {
+            Some(known) => known.metering.sent(&message),
+            None if from != HOST => return,
+            None => {}
         }
+        self.route_checked(from, message);
+    }
+
+    /// Routes `message` from `from`, the host or a service it knows.
+    fn route_checked(&mut self, from: ServiceId, message: ToKernel) {
         let role = self.role_of(from);
         let refused = self.refusal(role, &message);
         if let Err(why) = refused {
@@ -901,7 +972,12 @@ impl Kernel {
                 capabilities,
             } => {
                 if let Some(known) = self.services.get_mut(&from) {
-                    known.name = name;
+                    // The name it was admitted with stands (an
+                    // extension's, its manifest's): a hello names only
+                    // one admitted with none.
+                    if known.name.is_empty() {
+                        known.name = name;
+                    }
                     known.protocol = protocol;
                     known.capabilities = capabilities;
                 }
@@ -958,6 +1034,11 @@ impl Kernel {
                     .is_some_and(|waiting| waiting.provider == from)
                     && let Some(waiting) = self.waiting.remove(&id)
                 {
+                    if let Some(known) = self.services.get_mut(&from) {
+                        known
+                            .metering
+                            .served(waiting.sent.elapsed(), result.is_err());
+                    }
                     self.reply_to(waiting.caller, waiting.their, result);
                 }
             }
@@ -1026,6 +1107,7 @@ impl Kernel {
                         their: id,
                         provider,
                         method: method.clone(),
+                        sent: Instant::now(),
                         until: Instant::now() + CALL_WAIT,
                     },
                 );
@@ -1069,6 +1151,8 @@ impl Kernel {
             return;
         };
         if let End::Remote(link) = &mut known.end {
+            // Counted here; a local one's in `deliver`, which takes it.
+            known.metering.received(event);
             if !link.send_shared(event) {
                 self.remove(id);
             }
@@ -1083,12 +1167,14 @@ impl Kernel {
         let Some(known) = self.services.get_mut(&id) else {
             return;
         };
+        known.metering.received(&message);
         match &mut known.end {
             End::Local(service) => {
                 match catch_unwind(AssertUnwindSafe(|| service.receive(message))) {
                     Ok(answers) => {
+                        let depth = self.depth + 1;
                         self.queue
-                            .extend(answers.into_iter().map(|answer| (id, answer)));
+                            .extend(answers.into_iter().map(|answer| (id, answer, depth)));
                     }
                     Err(panic) => {
                         // Steady for a while: its count starts afresh.
@@ -1182,6 +1268,103 @@ mod tests {
             .unwrap_or_default()
     }
 
+    /// A service that hears `hears.*` and publishes `says.ping` for each.
+    struct Answers {
+        name: &'static str,
+        hears: &'static str,
+        says: &'static str,
+    }
+
+    impl Service for Answers {
+        fn name(&self) -> &str {
+            self.name
+        }
+
+        fn start(&mut self) -> Vec<ToKernel> {
+            vec![ToKernel::Subscribe {
+                topics: vec![format!("{}.*", self.hears)],
+            }]
+        }
+
+        fn receive(&mut self, message: FromKernel) -> Vec<ToKernel> {
+            match message {
+                FromKernel::Event { .. } => vec![ToKernel::Publish {
+                    topic: format!("{}.ping", self.says),
+                    data: Value::Null,
+                }],
+                _ => Vec::new(),
+            }
+        }
+    }
+
+    #[test]
+    fn services_answering_each_other_for_ever_are_cut_off() {
+        let mut kernel = Kernel::new("s");
+        for (name, hears, says) in [("a", "b", "a"), ("b", "a", "b")] {
+            kernel.add_local(Box::new(move || Box::new(Answers { name, hears, says })));
+        }
+        // Returns: the chain is cut, not followed for ever.
+        kernel.publish("a.start", Value::Null);
+        let dropped: u64 = kernel
+            .services()
+            .into_iter()
+            .map(|about| about.meter.dropped)
+            .sum();
+        assert_eq!(dropped, 1, "the message past the most dropped");
+        // The session still answers.
+        kernel.publish("other.thing", Value::Null);
+    }
+
+    #[test]
+    fn every_service_is_metered_once_a_message_a_call_timed() {
+        let mut kernel = Kernel::new("s");
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let shared = Arc::clone(&seen);
+        kernel.add_local(Box::new(move || {
+            Box::new(Echo {
+                seen: Arc::clone(&shared),
+            })
+        }));
+        let wire = Arc::new(Mutex::new(Vec::new()));
+        let remote = kernel.add_remote("far", Box::new(Wire(Arc::clone(&wire))), Role::Operator);
+        kernel.take(
+            remote,
+            ToKernel::Subscribe {
+                topics: vec!["pane.*".to_owned()],
+            },
+        );
+        kernel.publish("pane.opened", Value::Null);
+        kernel.take(
+            remote,
+            ToKernel::Call {
+                id: 1,
+                method: "echo".to_owned(),
+                params: Value::Null,
+                role: None,
+            },
+        );
+        let meter = |name: &str| {
+            kernel
+                .services()
+                .into_iter()
+                .find(|about| about.name == name)
+                .map(|about| about.meter)
+                .unwrap_or_default()
+        };
+        let echo = meter("echo");
+        // The welcome, the event (once, though shared), the call.
+        assert_eq!((echo.received, echo.events), (3, 1), "{echo:?}");
+        assert_eq!((echo.calls_served, echo.call_errors), (1, 0));
+        assert_eq!(echo.sent, 3, "its subscribe, provide and reply");
+        let far = meter("far");
+        assert_eq!(
+            (far.received, far.events, far.calls_made),
+            (3, 1, 1),
+            "{far:?}"
+        );
+        assert_eq!(far.sent, 2);
+    }
+
     #[test]
     fn topics_match_exactly_by_prefix_or_all() {
         assert!(matches("pane.opened", "pane.opened"));
@@ -1214,7 +1397,7 @@ mod tests {
     #[test]
     fn what_a_mesh_peer_said_is_published_by_an_admin_alone() {
         let kernel = Kernel::new("work");
-        // imux-mesh (an admin) says what a verified peer said; an operator
+        // imux mesh (an admin) says what a verified peer said; an operator
         // saying it would pass off its message as the peer's.
         let forged = ToKernel::Publish {
             topic: "mesh.event.chat.say".to_owned(),

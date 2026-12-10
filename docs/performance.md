@@ -28,7 +28,7 @@ each took to draw, how long input waits for the frame that shows it
 (p50, p95, max over the last 512), bytes read from programs and sent to
 clients, messages handled, its memory and CPU time, and each pane's
 bytes and parse time. `session.metrics` answers with them; every ten
-seconds they are published as `metrics.sample`, which `imux-store` keeps
+seconds they are published as `metrics.sample`, which `imux store` keeps
 for a week.
 
 ```console
@@ -63,7 +63,7 @@ one load of a flag (no clock read, no allocation). `:instrument on`
 release one too, to catch a slowness where it happens.
 
 While on, the spans are published every second as `perf.spans`, every
-one with its parent, node and path; `imux-store` keeps them (6 hours by
+one with its parent, node and path; `imux store` keeps them (6 hours by
 default, `--perf-hours`) and grows the graph from them in its database:
 each node a `perf_node`, each parent-to-child call a `perf_calls` edge
 counting the calls and their time. It answers:

@@ -410,7 +410,7 @@ impl std::fmt::Display for Allowance {
 /// The parameters a narrowed operator may give `pane.open` and
 /// `pane.popup`: any other (`cwd`, `env`, one added later) is refused, so
 /// a new way to change what runs is closed until allowed. `gate` only
-/// holds an allowed command until its gate opens (`imux-mesh run` always
+/// holds an allowed command until its gate opens (`imux mesh run` always
 /// sends it), and opening it is typing into the peer's own pane.
 const NARROWED_OPEN: &[&str] = &[
     "command", "kind", "hold", "name", "split", "beside", "size", "gate",
@@ -711,7 +711,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!((open.role, open.typed), (Role::Operator, false));
-        // Held until its gate opens, as `imux-mesh run` asks.
+        // Held until its gate opens, as `imux mesh run` asks.
         assert!(
             ask(
                 &mut guard,

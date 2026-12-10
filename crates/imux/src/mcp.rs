@@ -8,11 +8,16 @@
 //! as any client does, over their sockets ([`client::control`]), so the
 //! agent's sessions are the person's: `imux attach` shows what it does.
 
-use std::io::{self, BufRead, Write};
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
+
+mod context;
+mod mesh;
+mod shape;
+mod shell;
 
 use crate::client;
 use crate::paths;
@@ -29,15 +34,35 @@ const LONGEST: Duration = Duration::from_secs(300);
 
 /// What the server tells an agent about using it.
 const INSTRUCTIONS: &str = "imux is a terminal multiplexer: sessions hold panes, each a \
-terminal running a program. A pane is named by its number (list_panes); leave it out for \
-the focused pane. To run a shell command: type_text with enter, then wait_for (with the \
-text you expect, or none to wait for the output to settle), then read_pane. press_keys \
-takes key names: Return, Tab, Escape, BackSpace, Up, Ctrl+c, Alt+x, F5. The person can \
-watch with `imux attach -t SESSION`. Sub-agents (when the imux-agents extension runs): \
-spawn_agent starts an agent CLI (claude, codex, aider, gemini, or a command) on a prompt in \
-a pane and a git worktree of its own; list_agents says which work, wait for an answer \
-(answer_agent), wait for a person (only they may answer), or are done; agent_result gives \
-an agent's output and its diff. Performance (when imux-store runs and `:instrument on` records): perf_graph gives the architecture's graph (each node's calls and time, each edge's), perf_hot the slowest spans with their paths, perf_compare each node's time now against an earlier window: what a change made faster or slower.";
+terminal running a program (or a pane of imux's own: chat, a plugin's). The person can watch \
+every session with `imux attach -t SESSION`.
+
+Start with session_overview: one call gives the panes (what each runs, its folder, whether \
+its shell runs a command, how the last ended, which failed), the notices not seen, the \
+services and the agents. A pane is named by its number; leave it out for the focused one; \
+leave session out when only one runs.
+
+To run a shell command, use run_shell_command: it types the line, waits for the shell to say \
+the command ended, and answers with its output and exit code (new_pane: true runs it in a \
+pane of its own, where it does not disturb the person's). For an interactive program, use \
+type_text and press_keys (Return, Tab, Escape, BackSpace, Up, Ctrl+c, Alt+x, F5), wait_for \
+text or a quiet screen, and read_pane. Long answers are cut to their last lines: max_lines \
+asks for more or fewer.
+
+Everything else is a method: list_methods lists the session's own and every service's; \
+call_method calls any of them. list_services, start_service and stop_service switch the \
+services (mesh, store, fleet, dag, agents, search, the Rune plugins') in this session, each \
+with what the kernel measured (messages, bytes, calls, latency).
+
+The mesh joins sessions on other machines: mesh_status, mesh_join (a network's addresses, \
+its private key, its CA's root and this node's chain: secrets are kept in files of their \
+own, never repeated), mesh_leave, mesh_call (a method on a node) and mesh_run (a command on \
+a node: its output and exit code).
+
+Sub-agents (the agents service): spawn_agent starts an agent CLI on a prompt in a pane and \
+a git worktree of its own; list_agents says which work, wait for an answer (answer_agent), \
+wait for a person (only they may answer), or are done; agent_result gives its output and \
+diff. Performance (the store, with `:instrument on`): perf_graph, perf_hot, perf_compare.";
 
 /// Starts a session detached: its name, its first command, where.
 pub(crate) type Starter<'a> =
@@ -45,14 +70,44 @@ pub(crate) type Starter<'a> =
 
 /// Serves the protocol on stdin and stdout until stdin ends.
 pub(crate) fn serve(dir: &Path, start: Starter<'_>) -> io::Result<()> {
-    let stdin = io::stdin().lock();
+    let mut stdin = io::stdin().lock();
     let mut out = io::stdout().lock();
-    for line in stdin.lines() {
-        let line = line?;
+    let mut bytes = Vec::new();
+    // A line longer than the most a message may be: said once, skipped to
+    // its end.
+    let mut skipping = false;
+    while let Some(ended) =
+        imux_kernel::read::line(&mut stdin, &mut bytes, imux_kernel::read::MOST_LINE)?
+    {
+        if skipping || !ended {
+            if !skipping {
+                let said = failure(
+                    &Value::Null,
+                    -32700,
+                    "a message longer than the most a line may be",
+                );
+                serde_json::to_writer(&mut out, &said)?;
+                out.write_all(b"\n")?;
+                out.flush()?;
+            }
+            skipping = !ended;
+            continue;
+        }
+        // A line not UTF-8 is a message not understood, not the end.
+        let line = String::from_utf8_lossy(&bytes);
         if line.trim().is_empty() {
             continue;
         }
         let answer = match serde_json::from_str::<Value>(&line) {
+            // A batch: each answered, the answers together (none: none).
+            Ok(Value::Array(batch)) if !batch.is_empty() => {
+                let answers: Vec<Value> = batch
+                    .iter()
+                    .filter_map(|message| answer(dir, start, message))
+                    .collect();
+                (!answers.is_empty()).then(|| Value::Array(answers))
+            }
+            Ok(Value::Array(_)) => Some(failure(&Value::Null, -32600, "an empty batch")),
             Ok(message) => answer(dir, start, &message),
             Err(err) => Some(failure(&Value::Null, -32700, &format!("not JSON: {err}"))),
         };
@@ -71,8 +126,12 @@ fn failure(id: &Value, code: i64, message: &str) -> Value {
 
 /// The answer to `message`: none for a notification.
 fn answer(dir: &Path, start: Starter<'_>, message: &Value) -> Option<Value> {
-    let method = message.get("method").and_then(Value::as_str).unwrap_or("");
     let id = message.get("id")?.clone();
+    let Some(method) = message.get("method").and_then(Value::as_str) else {
+        // An answer to a request of ours, or no request at all.
+        return (message.get("result").is_none() && message.get("error").is_none())
+            .then(|| failure(&id, -32600, "a request has a method"));
+    };
     let params = message.get("params").cloned().unwrap_or(Value::Null);
     let result = match method {
         "initialize" => {
@@ -86,24 +145,37 @@ fn answer(dir: &Path, start: Starter<'_>, message: &Value) -> Option<Value> {
                 .unwrap_or(&VERSIONS[0]);
             json!({
                 "protocolVersion": version,
-                "capabilities": { "tools": { "listChanged": false } },
+                "capabilities": {
+                    "tools": { "listChanged": false },
+                    "resources": { "listChanged": false },
+                },
                 "serverInfo": { "name": "imux", "version": env!("CARGO_PKG_VERSION") },
                 "instructions": INSTRUCTIONS,
             })
         }
         "ping" => json!({}),
-        "tools/list" => json!({ "tools": tools() }),
+        "tools/list" => {
+            json!({ "tools": tools().into_iter().map(shape::annotated).collect::<Vec<_>>() })
+        }
+        "resources/list" => context::resources(dir),
+        "resources/templates/list" => context::templates(),
+        "resources/read" => {
+            let uri = params.get("uri").and_then(Value::as_str).unwrap_or("");
+            match context::read(dir, uri) {
+                Ok(read) => read,
+                Err(why) => return Some(failure(&id, -32002, &why)),
+            }
+        }
         "tools/call" => {
             let name = params.get("name").and_then(Value::as_str).unwrap_or("");
             let args = params
                 .get("arguments")
                 .cloned()
                 .unwrap_or_else(|| json!({}));
-            let (text, error) = match call(dir, start, name, &args) {
-                Ok(text) => (text, false),
-                Err(why) => (why, true),
-            };
-            json!({ "content": [{ "type": "text", "text": text }], "isError": error })
+            match call(dir, start, name, &args) {
+                Ok(text) => shape::result(text, false),
+                Err(why) => shape::result(why, true),
+            }
         }
         _ => return Some(failure(&id, -32601, &format!("no method {method}"))),
     };
@@ -158,6 +230,8 @@ fn tools() -> Vec<Value> {
         kill_tool(),
     ];
     tools.extend(pane_tools(&session, &pane, &command));
+    tools.splice(0..0, method_tools(&session));
+    tools.extend(mesh_tools(&session));
     tools.extend(agent_tools(&session));
     tools.extend(perf_tools(&session));
     tools.push(tool(
@@ -217,6 +291,118 @@ fn tools() -> Vec<Value> {
         &[],
     ));
     tools
+}
+
+/// The tools an agent starts with (the overview), and those reaching
+/// every method and service: listed first.
+fn method_tools(session: &Value) -> Vec<Value> {
+    let name = json!({ "type": "string", "description": "The service: mesh, store, fleet, dag, agents, search, or a Rune plugin's (list_services)" });
+    vec![
+        tool(
+            "session_overview",
+            "Start here: a session's panes (what each runs, its folder, whether its shell runs a command, how its last ended, which failed), its unseen notices, its services with their measurements, and its agents",
+            &json!({ "session": session }),
+            &[],
+        ),
+        tool(
+            "list_methods",
+            "Every method there is to call: the session's own (each with the role it needs, its parameters and what it answers) and each service's",
+            &json!({ "session": session }),
+            &[],
+        ),
+        tool(
+            "call_method",
+            "Calls a method, the session's or a service's (list_methods), as `imux call` does: its answer as JSON",
+            &json!({
+                "session": session,
+                "method": { "type": "string", "description": "The method: pane.list, notice.list, store.events, a plugin's" },
+                "params": { "type": "object", "description": "Its parameters (default {})" },
+            }),
+            &["method"],
+        ),
+        tool(
+            "list_services",
+            "The services: imux's own (mesh, store, fleet, dag, agents, search), other extensions and the Rune plugins': whether each is enabled, started and running, and what the kernel measured of it (messages and bytes each way, events, calls served, errors, latency)",
+            &json!({ "session": session }),
+            &[],
+        ),
+        tool(
+            "start_service",
+            "Starts a service in this session, until it ends (imux NAME start)",
+            &json!({ "session": session, "name": name }),
+            &["name"],
+        ),
+        tool(
+            "stop_service",
+            "Stops a service in this session, until it ends (imux NAME stop)",
+            &json!({ "session": session, "name": name }),
+            &["name"],
+        ),
+    ]
+}
+
+/// The tools of the mesh.
+fn mesh_tools(session: &Value) -> Vec<Value> {
+    let node = json!({ "type": "string", "description": "The node: a peer's name in the mesh's configuration (mesh_status)" });
+    let addrs =
+        |what: &str| json!({ "type": "array", "items": { "type": "string" }, "description": what });
+    vec![
+        tool(
+            "mesh_status",
+            "This node of the mesh: its ID, where it listens, its peers (connected or not, their roles), and its configuration (secrets' files named, never their contents)",
+            &json!({ "session": session }),
+            &[],
+        ),
+        tool(
+            "mesh_join",
+            "Joins a mesh network: its nodes' addresses, its private key, its CA and this node's chain, its peers. The secrets given are written to files of their own (mode 0600) and named in the configuration; no answer repeats them. Needs the mesh running (start_service mesh) and an admin's session",
+            &json!({
+                "session": session,
+                "bootstrap": addrs("Its nodes to find the rest by: multiaddrs (/ip4/10.0.0.1/tcp/4001/p2p/12D3KooW...)"),
+                "relays": addrs("Relays, for a node behind NAT"),
+                "listen": addrs("Where this node listens (default: as before, else port 4001: TCP with a private key, QUIC without)"),
+                "mdns": { "type": "boolean", "description": "Find peers on the LAN too" },
+                "pnet_key": { "type": "string", "description": "The network's private key, its swarm.key text (/key/swarm/psk/1.0.0/ ...): a secret" },
+                "ca_root": { "type": "string", "description": "The CA's root key, as `imux mesh ca init` printed it" },
+                "ca_most": { "type": "string", "description": "The most a CA-signed peer may be here: viewer (default), operator, admin, none" },
+                "chain": { "type": "string", "description": "This node's certificate chain from that CA, its text (imux mesh ca sign node): a secret" },
+                "peers": { "type": "object", "description": "Peers named outright, by name: {\"hub\": {\"id\": \"12D3KooW...\", \"role\": \"operator\", \"addr\": [\"/ip4/...\"]}}" },
+            }),
+            &[],
+        ),
+        tool(
+            "mesh_leave",
+            "Leaves the mesh network joined: its addresses, private key and CA taken out of the configuration, its secrets' files deleted; its peers too when asked. This node's key and where it listens stay",
+            &json!({
+                "session": session,
+                "forget_peers": { "type": "boolean", "description": "Forget the peers named too (default false)" },
+            }),
+            &[],
+        ),
+        tool(
+            "mesh_call",
+            "Calls a method on another node of the mesh (pane.list, pane.read, a service's), as the role that node gives this one",
+            &json!({
+                "session": session,
+                "node": node,
+                "method": { "type": "string" },
+                "params": { "type": "object" },
+            }),
+            &["node", "method"],
+        ),
+        tool(
+            "mesh_run",
+            "Runs a shell command on another node of the mesh, in a pane there that closes when it ends: its output, errors and exit code",
+            &json!({
+                "session": session,
+                "node": node,
+                "command": { "type": "string", "description": "The shell command line" },
+                "timeout_ms": { "type": "integer", "description": "How long to wait at most (default 120000)" },
+                "max_lines": { "type": "integer", "description": "The most lines of output answered, its last (default 200)" },
+            }),
+            &["node", "command"],
+        ),
+    ]
 }
 
 /// The tools for the instrumentation the store keeps: its `perf.*`
@@ -354,8 +540,23 @@ fn pane_tools(session: &Value, pane: &Value, command: &Value) -> Vec<Value> {
                 "session": session,
                 "pane": pane,
                 "scrollback": { "type": "integer", "description": "Lines from before the screen to include (default 0)" },
+                "max_lines": { "type": "integer", "description": "The most lines answered, its last (default 400)" },
             }),
             &[],
+        ),
+        tool(
+            "run_shell_command",
+            "Runs a shell command line in a terminal pane (typed, Return pressed), waits until its shell says it ended, and answers with its output, exit code and time. Prefer it to type_text + wait_for + read_pane for commands that end",
+            &json!({
+                "session": session,
+                "pane": pane,
+                "command": { "type": "string", "description": "One line: join commands with && or ;" },
+                "new_pane": { "type": "boolean", "description": "Run it in a new pane of its own (default false): the person's panes left as they are" },
+                "cwd": { "type": "string", "description": "With new_pane: where it starts" },
+                "timeout_ms": { "type": "integer", "description": "How long to wait at most (default 120000): a command still running then is answered as not done" },
+                "max_lines": { "type": "integer", "description": "The most lines of output answered, its last (default 200)" },
+            }),
+            &["command"],
         ),
         tool(
             "type_text",
@@ -488,6 +689,18 @@ fn call(dir: &Path, start: Starter<'_>, name: &str, args: &Value) -> Result<Stri
             agent_call(dir, name, args)
         }
         "perf_graph" | "perf_hot" | "perf_compare" => perf_call(dir, name, args),
+        "session_overview" => context::overview(dir, args),
+        "list_methods" => Ok(context::list_methods(dir, args)),
+        "call_method" => context::call_method(dir, args),
+        "list_services" => context::list_services(dir, args),
+        "start_service" => context::switch_service(dir, args, true),
+        "stop_service" => context::switch_service(dir, args, false),
+        "run_shell_command" => shell::run(dir, args),
+        "mesh_status" => mesh::status(dir, args),
+        "mesh_join" => mesh::join(dir, args),
+        "mesh_leave" => mesh::leave(dir, args),
+        "mesh_call" => mesh::call(dir, args),
+        "mesh_run" => mesh::run(dir, args),
         "input_history" | "search_notes" | "read_note" | "save_note" | "chat_send"
         | "chat_read" | "chat_who" => {
             let method = match name {
@@ -557,7 +770,7 @@ fn pane_call(dir: &Path, name: &str, args: &Value) -> Result<String, String> {
         // messages): a wrongly typed argument refused, never ignored.
         "read_pane" => {
             let answer = control(dir, args, crate::host::control_of("pane.read", args)?)?;
-            Ok(screen(&answer))
+            Ok(screen(&answer, most_lines(args)?))
         }
         "type_text" => {
             let mut asked = crate::host::control_of("pane.type", args)?;
@@ -615,13 +828,19 @@ fn saturate(n: u64) -> usize {
     usize::try_from(n).unwrap_or(usize::MAX)
 }
 
-/// The text of a [`Control::Read`] answer, headed by its pane.
-fn screen(answer: &Value) -> String {
+/// The text of a [`Control::Read`] answer, headed by its pane, cut to
+/// its last `most` lines.
+fn screen(answer: &Value, most: usize) -> String {
     format!(
         "pane {}:\n{}",
         answer["pane"],
-        answer["text"].as_str().unwrap_or("")
+        shape::lines(answer["text"].as_str().unwrap_or(""), most)
     )
+}
+
+/// The most lines a read answers: `max_lines`, else 400.
+fn most_lines(args: &Value) -> Result<usize, String> {
+    Ok(imux_kernel::params::count(args, "max_lines")?.map_or(400, saturate))
 }
 
 /// The running sessions, as an agent reads them.
@@ -656,8 +875,18 @@ fn socket(dir: &Path, args: &Value) -> Result<PathBuf, String> {
 }
 
 fn control(dir: &Path, args: &Value, control: Control) -> Result<Value, String> {
-    client::control(&socket(dir, args)?, control)
+    // A call reaches a service, which may answer late (a mesh peer, a
+    // node restarted): waited for as long as a call may wait.
+    let wait = if matches!(control, Control::Call { .. }) {
+        CALL_WAIT
+    } else {
+        Duration::from_secs(10)
+    };
+    client::control_waiting(&socket(dir, args)?, control, wait)
 }
+
+/// How long a method call through the session is waited for.
+const CALL_WAIT: Duration = Duration::from_secs(60);
 
 /// Waits as `wait_for` asks, reading pane `pane`.
 fn wait(dir: &Path, args: &Value, mut pane: Option<u32>) -> Result<String, String> {
@@ -709,7 +938,7 @@ fn wait(dir: &Path, args: &Value, mut pane: Option<u32>) -> Result<String, Strin
             same_since.elapsed() >= quiet
         };
         if done {
-            return Ok(screen(&answer));
+            return Ok(screen(&answer, most_lines(args)?));
         }
         if since.elapsed() >= timeout {
             let what = wanted.map_or_else(
@@ -719,7 +948,7 @@ fn wait(dir: &Path, args: &Value, mut pane: Option<u32>) -> Result<String, Strin
             return Err(format!(
                 "waited {}ms for {what}; {}",
                 timeout.as_millis(),
-                screen(&answer)
+                screen(&answer, most_lines(args)?)
             ));
         }
         last = text;

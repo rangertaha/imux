@@ -1,4 +1,4 @@
-# imux-dag examples/dag/pipes.toml: a stream pipeline (use case U2).
+# imux dag examples/dag/pipes.toml: a stream pipeline (use case U2).
 # produce writes numbers to stdout and a warning to stderr; filter keeps
 # the lines holding 7; its output is printed, the warnings go to a file.
 

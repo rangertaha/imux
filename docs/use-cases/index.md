@@ -10,14 +10,14 @@ the core keeps.
 
 | | Use case | Built with |
 |---|---|---|
-| U1 | [A DAG of tasks, each in a pane](u1-dag.md) | `imux-dag` |
-| U2 | [Streams between tasks: pipes, filters, fan-in](u2-streams.md) | `imux-dag` pipes, pane streams |
-| U3 | [A fleet: panes on hundreds of machines](u3-fleet.md) | `imux-fleet`, `imux-mesh` |
-| U4 | [An AI agent running sub-agents in panes](u4-agents.md) | `imux-agents`, `imux mcp` |
-| U5 | [One command across tagged servers, as cards](u5-fleet-run.md) | `imux-fleet` |
-| U6 | [Logs of many services, and messages to every node](u6-logs-and-messages.md) | streams, `imux-mesh` events |
-| U7 | [Rollouts with a person's approval](u7-approval.md) | `imux-dag` |
-| U8 | [Pods, hosts and cloud inventories as panes](u8-sources.md) | `imux-fleet` sources |
+| U1 | [A DAG of tasks, each in a pane](u1-dag.md) | `imux dag` |
+| U2 | [Streams between tasks: pipes, filters, fan-in](u2-streams.md) | `imux dag` pipes, pane streams |
+| U3 | [A fleet: panes on hundreds of machines](u3-fleet.md) | `imux fleet`, `imux mesh` |
+| U4 | [An AI agent running sub-agents in panes](u4-agents.md) | `imux agents`, `imux mcp` |
+| U5 | [One command across tagged servers, as cards](u5-fleet-run.md) | `imux fleet` |
+| U6 | [Logs of many services, and messages to every node](u6-logs-and-messages.md) | streams, `imux mesh` events |
+| U7 | [Rollouts with a person's approval](u7-approval.md) | `imux dag` |
+| U8 | [Pods, hosts and cloud inventories as panes](u8-sources.md) | `imux fleet` sources |
 | U9 | [Agents orchestrating agents across machines](u9-agents-across-machines.md) | agents + fleet + mesh |
 
 What people already use multiplexers for (sessions that outlive the

@@ -12,9 +12,11 @@
 
 use std::time::Instant;
 
-/// The most cells the line being written holds: a cursor moved past it
-/// stays at it (a program's `CSI 99999 C` makes no line that long).
-pub const LINE_MOST: usize = 32 * 1024;
+/// The furthest a cursor is moved past what the line holds: no screen is
+/// wider (a pane's size is at most 1000 columns), so a program's `CSI
+/// 99999 C` makes no line of blanks longer, and ten bytes of escape never
+/// make tens of thousands of spaces.
+pub const LINE_MOST: usize = 1000;
 
 /// Bytes read as a terminal reads them, kept as text: the lines ended
 /// (each with its `\n`) until taken, and the line being written.
@@ -174,7 +176,9 @@ impl Line {
 
     /// The cursor to cell `at`, on the line or past its end.
     fn to(&mut self, at: usize) {
-        self.cursor = at.min(LINE_MOST);
+        // Within what was written (a long line's own characters), or no
+        // further than a screen is wide.
+        self.cursor = at.min(self.cells.len().max(LINE_MOST));
     }
 
     /// `CSI K`: 0 from the cursor to the end, 1 from the start to the
@@ -284,6 +288,23 @@ mod tests {
             assert_eq!(parts.ended(), whole, "cut at {cut} of {bytes:?}");
         }
         whole
+    }
+
+    #[test]
+    fn a_cursor_moved_far_pads_no_more_than_a_screen_is_wide() {
+        let mut plain = Plain::default();
+        let bytes = b"\x1b[32767Cx\n".repeat(1000);
+        plain.feed(&bytes);
+        // A thousand lines, each at most a screen's width of blanks.
+        assert!(
+            plain.ended().len() <= 1000 * (LINE_MOST + 2),
+            "{}",
+            plain.ended().len()
+        );
+        // A long line's own characters are still reached.
+        let mut long = Plain::default();
+        long.feed(format!("{}\r\x1b[1500Cx\n", "a".repeat(2000)).as_bytes());
+        assert_eq!(long.ended().find('x'), Some(1500));
     }
 
     #[test]

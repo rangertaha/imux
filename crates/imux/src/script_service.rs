@@ -1,0 +1,159 @@
+//! A Rune plugin's service: what `imux::service(#{..})` declares joins
+//! the session's kernel as a service in imux's process, as any program's
+//! would over the socket. It subscribes to topics (its `event` function
+//! hears them), provides methods (each a function: its parameters in,
+//! its answer out), and publishes (`imux::publish` in its functions, as
+//! the service). The kernel measures it as it measures every service, and
+//! `:services` lists it beside the extensions, started and stopped alike.
+//!
+//! ```rune
+//! pub fn main() {
+//!     imux::service(#{
+//!         name: "greeter",
+//!         subscribe: ["pane.opened"],
+//!         provide: #{ "greeter.hello": |params| `hello ${params.name}` },
+//!         event: |topic, data| imux::publish("greeter.seen", data),
+//!     });
+//! }
+//! ```
+
+use std::rc::Rc;
+
+use imux_kernel::{FromKernel, ToKernel};
+use rune::runtime::{Function, Value};
+
+use crate::script;
+
+/// A service a script declared.
+#[derive(Clone)]
+pub(crate) struct ServiceDef {
+    /// Its name, as the kernel and `:services` show it.
+    pub(crate) name: String,
+    /// The topics it hears.
+    pub(crate) subscribe: Vec<String>,
+    /// The methods it answers, each by a function of its parameters.
+    pub(crate) methods: Vec<(String, Rc<Function>)>,
+    /// What hears its topics' events: `|topic, data|`.
+    pub(crate) event: Option<Rc<Function>>,
+}
+
+/// A script's service, joined to the kernel.
+pub(crate) struct ScriptService {
+    def: ServiceDef,
+}
+
+impl ScriptService {
+    pub(crate) const fn new(def: ServiceDef) -> Self {
+        Self { def }
+    }
+
+    /// Runs `f` as the service: what it publishes meanwhile is the
+    /// service's, sent after the messages `told`.
+    fn serving(f: impl FnOnce() -> Vec<ToKernel>) -> Vec<ToKernel> {
+        /// Serving ends however `f` does: a panic in it unwinds past
+        /// here, and a script's publish after it must not go out as a
+        /// service's (nor what it published so far with the next one's).
+        struct Served;
+        impl Drop for Served {
+            fn drop(&mut self) {
+                script::serving(false);
+                if std::thread::panicking() {
+                    drop(script::take_published());
+                }
+            }
+        }
+        script::serving(true);
+        let served = Served;
+        let mut told = f();
+        drop(served);
+        told.extend(
+            script::take_published()
+                .into_iter()
+                .map(|(topic, data)| ToKernel::Publish { topic, data }),
+        );
+        told
+    }
+}
+
+impl imux_kernel::Service for ScriptService {
+    fn name(&self) -> &str {
+        &self.def.name
+    }
+
+    fn start(&mut self) -> Vec<ToKernel> {
+        let mut told = vec![ToKernel::Hello {
+            name: self.def.name.clone(),
+            protocol: imux_kernel::PROTOCOL,
+            capabilities: vec!["rune".to_owned()],
+        }];
+        if !self.def.subscribe.is_empty() {
+            told.push(ToKernel::Subscribe {
+                topics: self.def.subscribe.clone(),
+            });
+        }
+        if !self.def.methods.is_empty() {
+            told.push(ToKernel::Provide {
+                methods: self
+                    .def
+                    .methods
+                    .iter()
+                    .map(|(name, _)| name.clone())
+                    .collect(),
+                roles: std::collections::BTreeMap::new(),
+            });
+        }
+        told
+    }
+
+    fn receive(&mut self, message: FromKernel) -> Vec<ToKernel> {
+        match message {
+            FromKernel::Event { topic, data } => {
+                let Some(f) = self.def.event.clone() else {
+                    return Vec::new();
+                };
+                let what = format!("service {} event {topic}", self.def.name);
+                Self::serving(|| {
+                    if let Err(why) = script::try_call(&what, &f, (topic, rune_of(data))) {
+                        script::fail(why);
+                    }
+                    Vec::new()
+                })
+            }
+            FromKernel::Call {
+                id, method, params, ..
+            } => {
+                let found = self
+                    .def
+                    .methods
+                    .iter()
+                    .find(|(name, _)| *name == method)
+                    .map(|(_, f)| Rc::clone(f));
+                let what = format!("service {} {method}", self.def.name);
+                Self::serving(|| {
+                    let result = found
+                        .ok_or_else(|| format!("{method}: not this service's"))
+                        // A call with no parameters: an empty object,
+                        // so `params.get("n")` reads none.
+                        .and_then(|f| {
+                            let params = if params.is_null() {
+                                serde_json::json!({})
+                            } else {
+                                params
+                            };
+                            script::try_call(&what, &f, (rune_of(params),))
+                        })
+                        .and_then(|value| {
+                            script::json_of(&value).map_err(|err| format!("{what}: {err}"))
+                        });
+                    vec![ToKernel::Reply { id, result }]
+                })
+            }
+            _ => Vec::new(),
+        }
+    }
+}
+
+/// `data` as a Rune value: unit if it does not convert.
+fn rune_of(data: serde_json::Value) -> Value {
+    serde_json::from_value(data).unwrap_or_else(|_| Value::empty())
+}

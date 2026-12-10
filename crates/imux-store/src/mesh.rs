@@ -1,4 +1,4 @@
-//! The mesh's records (`imux-mesh`), kept here while the store runs; the
+//! The mesh's records (`imux mesh`), kept here while the store runs; the
 //! mesh keeps them in files only when no store answers:
 //!
 //! * `mesh_config:machine`: what `mesh.toml` says (its listen addresses,

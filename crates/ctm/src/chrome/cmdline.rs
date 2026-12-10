@@ -378,6 +378,8 @@ impl<A: App> Overlay<A> for CmdLine {
                     label: item.label.clone(),
                     hits: hits.clone(),
                     note: format!("{likely}{}", short_note(item, &matches)),
+                    tone: crate::component::Tone::Plain,
+                    chip: String::new(),
                 }
             })
             .collect();

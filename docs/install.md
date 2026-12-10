@@ -7,27 +7,33 @@ title: Install and build
 ## Install
 
 Each release on [GitHub](https://github.com/rangertaha/imux/releases)
-carries every program built for Linux (x86_64, aarch64; glibc 2.35 or
-later), macOS (Apple silicon, Intel) and Windows (x86_64), the core
-alone for FreeBSD, and `SHA256SUMS`:
+carries imux built for Linux (x86_64, aarch64; glibc 2.35 or
+later), macOS (Apple silicon, Intel) and Windows (x86_64), for FreeBSD
+without the mesh and the store, and `SHA256SUMS`:
 
 ```console
 $ curl -LO https://github.com/rangertaha/imux/releases/download/v0.0.2/imux-0.0.2-x86_64-unknown-linux-gnu.tar.gz
 $ grep x86_64-unknown-linux-gnu SHA256SUMS | sha256sum -c   # SHA256SUMS from the same release
 $ tar xzf imux-0.0.2-x86_64-unknown-linux-gnu.tar.gz
-$ install -m755 imux-0.0.2-x86_64-unknown-linux-gnu/imux* ~/.local/bin/
+$ install -m755 imux-0.0.2-x86_64-unknown-linux-gnu/imux ~/.local/bin/
 ```
 
 Or from the source, with Cargo and Rust 1.95 or later (a clone builds
 with the toolchain `rust-toolchain.toml` pins):
 
 ```console
-$ cargo install --locked --git https://github.com/rangertaha/imux imux   # and imux-dag, imux-agents, ...
-$ make install                                                         # in a clone: every program to ~/.local/bin
+$ cargo install --locked --git https://github.com/rangertaha/imux imux
+$ make install                                   # in a clone: to ~/.local/bin
 ```
 
+One program: the mesh, store, fleet, DAG, agents and search are part of
+it (`imux mesh`, `imux store`, …), each off until `imux NAME enable` (every
+session) or `imux NAME start` (this one). `--no-default-features` builds it
+without the mesh and the store (features `mesh` and `store`): without
+SurrealDB and its license, and buildable for the BSDs.
+
 imux is not on crates.io yet: it builds with patched `vt100` and
-`libp2p-swarm` (`vendor/`), which a crates.io package cannot carry.
+`libp2p-swarm` and `libp2p-stream` (`vendor/`), which a crates.io package cannot carry.
 
 A release is a tag: with the workspace's version set in `Cargo.toml`,
 `git tag v0.0.2 && git push origin v0.0.2` runs

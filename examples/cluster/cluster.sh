@@ -16,7 +16,7 @@
 # CLAUDE=1 puts Claude Code in the nodes and the repository at /work
 # (read-only); TOKEN_FILE names a file holding a `claude setup-token`
 # token, handed to the nodes through compose's environment only (never
-# written into $CLUSTER or the image). The host session runs imux-agents,
+# written into $CLUSTER or the image). The host session runs imux agents,
 # so crew.py --cluster runs agents in the nodes (NAME@NODE=PROMPT).
 set -eu
 cd "$(dirname "$0")/../.."
@@ -28,12 +28,12 @@ PORT=47001
 NET=172.31.250
 SESSION=cluster
 compose() { $DOCKER compose -p imux-cluster -f "$CLUSTER/compose.yaml" "$@"; }
-mesh() { "$BIN/imux-mesh" --config "$CLUSTER/host/mesh.toml" --key "$CLUSTER/host/key" "$@"; }
-id_of() { "$BIN/imux-mesh" --key "$1/key" id; }
+mesh() { "$BIN/imux" mesh --config "$CLUSTER/host/mesh.toml" --key "$CLUSTER/host/key" "$@"; }
+id_of() { "$BIN/imux" mesh --key "$1/key" id; }
 
 up() {
     nodes=${1:-3}
-    cargo build -q -p imux -p imux-mesh -p imux-agents
+    cargo build -q -p imux
     rm -rf "$CLUSTER" && mkdir -p "$CLUSTER/host/config/imux/extensions"
     if [ -n "${TOKEN_FILE:-}" ]; then
         # Into compose's environment only: never printed, never a file here.
@@ -56,11 +56,11 @@ up() {
             n=$((n + 1))
         done
     } > "$CLUSTER/host/mesh.toml"
-    printf 'command = ["%s", "--config", "%s", "--key", "%s"]\nrole = "admin"\n' \
-        "$BIN/imux-mesh" "$CLUSTER/host/mesh.toml" "$CLUSTER/host/key" \
+    printf 'command = ["%s", "mesh", "--config", "%s", "--key", "%s"]\nrole = "admin"\n' \
+        "$BIN/imux" "$CLUSTER/host/mesh.toml" "$CLUSTER/host/key" \
         > "$CLUSTER/host/config/imux/extensions/mesh.toml"
     # Agents in the nodes are spawned and watched from here.
-    printf 'command = ["%s"]\nrole = "operator"\n' "$BIN/imux-agents" \
+    printf 'autostart = true\n' \
         > "$CLUSTER/host/config/imux/extensions/agents.toml"
     # Each node: the host its one peer, an operator there too, a channel
     # of crew.* kept open to it.
@@ -81,7 +81,7 @@ addr = ["/ip4/$NET.1/udp/$PORT/quic-v1"]
 publish = ["crew.*"]
 channels = ["crew.*"]
 TOML
-            printf 'command = ["imux-mesh", "--config", "/cluster/node%s/mesh.toml", "--key", "/cluster/node%s/key"]\nrole = "admin"\n' \
+            printf 'command = ["imux", "mesh", "--config", "/cluster/node%s/mesh.toml", "--key", "/cluster/node%s/key"]\nrole = "admin"\n' \
                 "$n" "$n" > "$dir/config/imux/extensions/mesh.toml"
             cat <<YAML
   node$n:

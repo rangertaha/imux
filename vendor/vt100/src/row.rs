@@ -87,7 +87,7 @@ impl Row {
     /// Inserts empty cells without changing the size of the row.
     ///
     /// Cells at the end are dropped.
-    pub fn insert(&mut self, i: u16, count: u16) {
+    pub fn insert(&mut self, i: u16, count: u16, blank: crate::attrs::Attrs) {
         let count = usize::from(count).min(self.cells.len() - usize::from(i));
         if count == 0 {
             // Always "truncate", even when `count` is 0. However, because we
@@ -110,7 +110,7 @@ impl Row {
         self.used = (self.used + count).min(self.cells.len());
         let slice = &mut self.cells[usize::from(i)..];
         slice.rotate_right(count);
-        slice[..count].fill(crate::Cell::new());
+        slice[..count].fill(Self::blank_cell(blank));
         if is_wide_continuation {
             self.get_mut(i).unwrap().set_wide_continuation(true);
         }
@@ -120,7 +120,7 @@ impl Row {
     /// Removes cells without changing the size of the row.
     ///
     /// Empty cells are added to the end.
-    pub fn remove(&mut self, range: core::ops::Range<u16>) {
+    pub fn remove(&mut self, range: core::ops::Range<u16>, blank: crate::attrs::Attrs) {
         self.wrapped = false;
         if range.start >= range.end {
             return;
@@ -134,8 +134,19 @@ impl Row {
 
         let count = usize::from(range.end - range.start);
         let slice = &mut self.cells[usize::from(range.start)..];
-        slice[..count].fill(crate::Cell::new());
+        slice[..count].fill(Self::blank_cell(blank));
         slice.rotate_left(count);
+        if blank != crate::attrs::Attrs::default() {
+            // The blanks at its end are cells now (imux's patch).
+            self.used = self.cells.len();
+        }
+    }
+
+    /// A cell blanked with `attrs` (imux's patch).
+    fn blank_cell(attrs: crate::attrs::Attrs) -> crate::Cell {
+        let mut cell = crate::Cell::new();
+        cell.clear(attrs);
+        cell
     }
 
     pub fn erase(&mut self, i: u16, attrs: crate::attrs::Attrs) {
@@ -645,7 +656,7 @@ mod tests {
     fn a_reset_clears_every_cell_written_and_no_more_need_be() {
         let mut row = Row::new(10);
         row.get_mut(3).unwrap().set('x', crate::attrs::Attrs::default());
-        row.insert(0, 2);
+        row.insert(0, 2, crate::attrs::Attrs::default());
         assert_eq!(row.used, 6);
         row.erase(8, crate::attrs::Attrs::default());
         assert_eq!(row.used, 9);

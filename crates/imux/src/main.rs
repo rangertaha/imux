@@ -29,7 +29,9 @@ mod paths;
 mod prefetch;
 mod proto;
 mod script;
+mod script_service;
 mod server;
+mod services;
 mod shell;
 mod speculate;
 mod status;
@@ -280,7 +282,8 @@ enum Command {
         /// The method
         #[arg(required_unless_present = "list")]
         method: Option<String>,
-        /// Its parameters, as JSON
+        /// Its parameters, as JSON; `-` reads them from stdin (what
+        /// should not be on a command line, where `ps` shows it)
         #[arg(default_value = "{}")]
         params: String,
     },
@@ -468,6 +471,74 @@ enum Command {
         /// The program its first pane runs; the shell when none
         #[arg(trailing_var_arg = true, value_name = "COMMAND")]
         command: Vec<String>,
+    },
+    #[command(flatten)]
+    Own(OwnExtension),
+}
+
+/// imux's own extensions, listed for `imux --help`: run before the
+/// command line is read (`main`).
+#[derive(Debug, Subcommand)]
+enum OwnExtension {
+    /// The mesh: this session on many machines, over libp2p
+    ///
+    /// imux's own: `imux mesh enable|disable` (every session), `start|stop`
+    /// (this one), `status`, `logs`; anything else is its own (`imux mesh --help`)
+    #[command(disable_help_flag = true)]
+    Mesh {
+        /// Its words
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        args: Vec<String>,
+    },
+    /// The session's history in a database
+    ///
+    /// imux's own: `imux store enable|disable` (every session), `start|stop`
+    /// (this one), `status`, `logs`; anything else is its own (`imux store --help`)
+    #[command(disable_help_flag = true)]
+    Store {
+        /// Its words
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        args: Vec<String>,
+    },
+    /// Machines in panes: ssh, Kubernetes, Docker and mesh nodes
+    ///
+    /// imux's own: `imux fleet enable|disable` (every session), `start|stop`
+    /// (this one), `status`, `logs`; anything else is its own (`imux fleet --help`)
+    #[command(disable_help_flag = true)]
+    Fleet {
+        /// Its words
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        args: Vec<String>,
+    },
+    /// Plans of tasks run in panes, as a DAG
+    ///
+    /// imux's own: `imux dag enable|disable` (every session), `start|stop`
+    /// (this one), `status`, `logs`; anything else is its own (`imux dag --help`)
+    #[command(disable_help_flag = true)]
+    Dag {
+        /// Its words
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        args: Vec<String>,
+    },
+    /// AI agent CLIs in panes, each in a worktree of its own
+    ///
+    /// imux's own: `imux agents enable|disable` (every session), `start|stop`
+    /// (this one), `status`, `logs`; anything else is its own (`imux agents --help`)
+    #[command(disable_help_flag = true)]
+    Agents {
+        /// Its words
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        args: Vec<String>,
+    },
+    /// What panes show, found by meaning
+    ///
+    /// imux's own: `imux search enable|disable` (every session), `start|stop`
+    /// (this one), `status`, `logs`; anything else is its own (`imux search --help`)
+    #[command(disable_help_flag = true)]
+    Search {
+        /// Its words
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        args: Vec<String>,
     },
 }
 
@@ -943,6 +1014,8 @@ fn config(named: Option<&PathBuf>) -> Result<Settings, String> {
         all.extend(manifests);
         settings.extensions = one_a_name(all, &mut settings.warnings);
     }
+    // imux's own, known though no manifest names them (off till asked).
+    settings.extensions = ext::with_own(std::mem::take(&mut settings.extensions));
     Ok(settings)
 }
 
@@ -1272,6 +1345,7 @@ fn ext_command(dir: &Path, name: Option<String>, action: ExtAction) -> Result<()
     match action {
         ExtAction::List => {
             let (manifests, errors) = ext::load(&folder);
+            let manifests = ext::with_own(manifests);
             // The manifests, then what the session runs that none is (a
             // config's exec-service line): every extension, one list.
             let from_config: Vec<ext::Manifest> = session_extensions(running.as_ref())
@@ -1317,15 +1391,25 @@ fn ext_command(dir: &Path, name: Option<String>, action: ExtAction) -> Result<()
             Ok(())
         }
         ExtAction::Enable { extension } | ExtAction::Disable { extension }
-            if ext::manifest_of(&folder, &extension).is_err()
-                && session_extension(running.as_ref(), &extension).is_some() =>
+            if session_extension(running.as_ref(), &extension)
+                .is_some_and(|found| found["line"] == true) =>
         {
             Err(format!(
                 "{extension}: an exec-service line of the config, no manifest: switched in the config"
             ))
         }
-        ExtAction::Enable { extension } => switch_extension(&folder, &socket, &extension, true),
-        ExtAction::Disable { extension } => switch_extension(&folder, &socket, &extension, false),
+        ExtAction::Enable { extension } if ext::own(&extension).is_some() => {
+            switch_own(dir, &extension, "enable", Some(name))
+        }
+        ExtAction::Disable { extension } if ext::own(&extension).is_some() => {
+            switch_own(dir, &extension, "disable", Some(name))
+        }
+        ExtAction::Enable { extension } => {
+            switch_extension_here(&folder, &socket, running.as_ref(), extension, true)
+        }
+        ExtAction::Disable { extension } => {
+            switch_extension_here(&folder, &socket, running.as_ref(), extension, false)
+        }
         ExtAction::Logs { extension } => {
             // A manifest's or a config's exec-service line's: its log by
             // its name, never a path.
@@ -1708,6 +1792,14 @@ fn remote(dir: &Path, command: Command) -> Result<(), String> {
                 return Ok(());
             };
             let socket = paths::socket(dir, &target(name)?);
+            let params = if params == "-" {
+                let mut read = String::new();
+                std::io::Read::read_to_string(&mut std::io::stdin(), &mut read)
+                    .map_err(|err| format!("the parameters on stdin: {err}"))?;
+                read
+            } else {
+                params
+            };
             let params: serde_json::Value =
                 serde_json::from_str(&params).map_err(|err| format!("the parameters: {err}"))?;
             let answer = client::control(&socket, proto::Control::Call { method, params })?;
@@ -1830,7 +1922,8 @@ fn run(cli: Cli) -> Result<(), String> {
             | Command::Notify { .. }
             | Command::History { .. }),
         ) => remote(&dir, command),
-        Some(Command::TaskWrap { .. }) => Ok(()),
+        // Each taken in `main`, before this.
+        Some(Command::TaskWrap { .. } | Command::Own(_)) => Ok(()),
         Some(Command::Progress { state, percent }) => {
             let escape = progress_escape(&state, percent)?;
             write_to_terminal(&escape)
@@ -1916,52 +2009,64 @@ fn serve(
         // session neither saving over it nor forgetting it when it ends.
         .filter(|path| fresh || command.is_empty() || !path.exists());
     let listener = server::bind(&socket).map_err(|err| format!("{}: {err}", socket.display()))?;
-    server::run(
-        server::Options {
-            name,
-            socket,
-            first: Spawn {
-                command,
-                ..Spawn::default()
-            },
-            config: settings.config,
-            scrollback: settings.scrollback,
-            scripts: config_dir()
-                .map(|dir| script::scripts(&dir))
-                .unwrap_or_default(),
-            saved,
-            fresh,
-            reload: {
-                let named = named.cloned();
-                Box::new(move || {
-                    config(named.as_ref()).map(|settings| server::Reloaded {
-                        config: settings.config,
-                        extensions: settings.extensions,
-                        off: settings.off,
-                        scrollback: settings.scrollback,
-                        unshown_ttl: settings.unshown_ttl,
-                        warnings: settings.warnings,
-                    })
-                })
-            },
-            extensions: settings.extensions,
-            off: settings.off,
-            unshown_ttl: settings.unshown_ttl,
-            warnings: settings.warnings,
-            // A view's name as attach --view takes one: else main.
-            view: std::env::var("USER")
-                .or_else(|_| std::env::var("USERNAME"))
-                .ok()
-                .filter(|user| paths::valid_name(user))
-                .unwrap_or_else(|| "main".to_owned()),
-            watch: named
-                .cloned()
-                .or_else(|| config_dir().map(|dir| dir.join("config"))),
+    let options = server::Options {
+        name,
+        socket,
+        first: Spawn {
+            command,
+            ..Spawn::default()
         },
-        listener,
-    )
-    .map_err(|err| err.to_string())
+        config: settings.config,
+        scrollback: settings.scrollback,
+        scripts: config_dir()
+            .map(|dir| script::scripts(&dir))
+            .unwrap_or_default(),
+        saved,
+        fresh,
+        reload: {
+            let named = named.cloned();
+            Box::new(move || {
+                config(named.as_ref()).map(|settings| server::Reloaded {
+                    config: settings.config,
+                    extensions: settings.extensions,
+                    off: settings.off,
+                    scrollback: settings.scrollback,
+                    unshown_ttl: settings.unshown_ttl,
+                    warnings: settings.warnings,
+                })
+            })
+        },
+        extensions: settings.extensions,
+        off: settings.off,
+        unshown_ttl: settings.unshown_ttl,
+        warnings: settings.warnings,
+        // A view's name as attach --view takes one: else main.
+        view: std::env::var("USER")
+            .or_else(|_| std::env::var("USERNAME"))
+            .ok()
+            .filter(|user| paths::valid_name(user))
+            .unwrap_or_else(|| "main".to_owned()),
+        watch: named
+            .cloned()
+            .or_else(|| config_dir().map(|dir| dir.join("config"))),
+    };
+    // On a thread with a stack of its own, deep: a script's value is
+    // dropped, and its file compiled, by recursion as deep as it nests
+    // (within its budget, a list a million deep), and a stack gone takes
+    // the whole session with it. Only what is used is ever touched.
+    std::thread::Builder::new()
+        .name("imux-session".to_owned())
+        .stack_size(SESSION_STACK)
+        .spawn(move || server::run(options, listener))
+        .map_err(|err| format!("the session's thread: {err}"))?
+        .join()
+        .map_err(|_| "the session's thread panicked".to_owned())?
+        .map_err(|err| err.to_string())
 }
+
+/// The session's thread's stack (1 GiB of address space; only what a
+/// recursion as deep as a script nests touches is ever used).
+const SESSION_STACK: usize = 1 << 30;
 
 /// `imux ls | head`: every command prints by `println!`, which panics
 /// when the reader has gone; a command whose output no one reads ends
@@ -1982,10 +2087,212 @@ fn quiet_on_a_closed_pipe() {
     }));
 }
 
+/// `imux NAME VERB`: imux's own extension `NAME` switched, said, or its
+/// output read.
+#[derive(Debug, Parser)]
+struct Switch {
+    /// The session [default: this one, else 0]
+    #[arg(short = 't', long = "target")]
+    name: Option<String>,
+}
+
+/// What `imux NAME VERB` does to imux's own extension `NAME`.
+const VERBS: [&str; 6] = ["enable", "disable", "start", "stop", "status", "logs"];
+
+/// `imux NAME ARGS…` for imux's own extension `NAME`: a verb of [`VERBS`]
+/// (switched, said), else its own program's (its commands, or with none
+/// what a session runs).
+fn own_extension(name: &'static str, args: Vec<std::ffi::OsString>) -> ExitCode {
+    // The verb first, or after the session named (`-t S status`).
+    let at = match args.first().and_then(|arg| arg.to_str()) {
+        Some("-t" | "--target") => 2,
+        Some(arg) if arg.starts_with("--target=") || (arg.starts_with("-t") && arg.len() > 2) => 1,
+        _ => 0,
+    };
+    let verb = args
+        .get(at)
+        .and_then(|arg| arg.to_str())
+        .and_then(|arg| VERBS.into_iter().find(|verb| *verb == arg));
+    if let Some(verb) = verb {
+        let rest = args
+            .iter()
+            .enumerate()
+            .filter(|(index, _)| *index != at)
+            .map(|(_, arg)| arg.clone());
+        let switch =
+            Switch::parse_from(std::iter::once(format!("imux {name} {verb}").into()).chain(rest));
+        let done = paths::socket_dir()
+            .map_err(|err| format!("the sockets' folder: {err}"))
+            .and_then(|dir| switch_own(&dir, name, verb, switch.name));
+        return match done {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(why) => {
+                eprintln!("imux {name}: {why}");
+                ExitCode::FAILURE
+            }
+        };
+    }
+    let args = std::iter::once(format!("imux {name}").into()).chain(args);
+    match name {
+        #[cfg(feature = "mesh")]
+        "mesh" => imux_mesh::cli::main(args),
+        #[cfg(feature = "store")]
+        "store" => imux_store::cli::main(args),
+        #[cfg(not(feature = "mesh"))]
+        "mesh" => not_built(name),
+        #[cfg(not(feature = "store"))]
+        "store" => not_built(name),
+        "fleet" => imux_fleet::cli::main(args),
+        "dag" => imux_dag::cli::main(args),
+        "agents" => imux_agents::cli::main(args),
+        _ => imux_search::cli::main(args),
+    }
+}
+
+/// `imux NAME` for an extension this imux was built without.
+#[cfg(any(not(feature = "mesh"), not(feature = "store")))]
+fn not_built(name: &str) -> ExitCode {
+    eprintln!("imux {name}: this imux was built without it (the `{name}` feature)");
+    ExitCode::FAILURE
+}
+
+/// `imux NAME enable|disable|start|stop|status|logs` for imux's own
+/// extension `name`, in session `session`.
+/// `imux ext enable|disable NAME`: its manifest's autostart set, and in
+/// the session running, as its manifest says from now, whatever was
+/// started or stopped there before (as `imux NAME enable` does).
+fn switch_extension_here(
+    folder: &Path,
+    socket: &Path,
+    running: Option<&serde_json::Value>,
+    extension: String,
+    on: bool,
+) -> Result<(), String> {
+    switch_extension(folder, socket, &extension, on)?;
+    if running.is_some() {
+        client::control(
+            socket,
+            proto::Control::Run {
+                name: extension,
+                on: None,
+            },
+        )?;
+    }
+    Ok(())
+}
+
+fn switch_own(dir: &Path, name: &str, verb: &str, session: Option<String>) -> Result<(), String> {
+    if ext::own(name).is_some_and(|own| !own.built) && verb != "status" && verb != "logs" {
+        return Err(format!(
+            "{name} is not built into this imux (built without its feature)"
+        ));
+    }
+    let folder = config_dir()
+        .map(|config| ext::folder(&config))
+        .ok_or("no config folder (neither XDG_CONFIG_HOME nor HOME is set)")?;
+    let session = target(session)?;
+    let socket = paths::socket(dir, &session);
+    let run = |on: Option<bool>| {
+        client::control(
+            &socket,
+            proto::Control::Run {
+                name: name.to_owned(),
+                on,
+            },
+        )
+    };
+    match verb {
+        "enable" | "disable"
+            if session_extension(
+                client::control(&socket, proto::Control::Services)
+                    .ok()
+                    .as_ref(),
+                name,
+            )
+            .is_some_and(|found| found["line"] == true) =>
+        {
+            Err(format!(
+                "{name}: an exec-service line of the config runs it: switched in the config"
+            ))
+        }
+        "enable" | "disable" => {
+            let on = verb == "enable";
+            ext::write_own(&folder, name)?;
+            switch_extension(&folder, &socket, name, on)?;
+            // As its manifest says from now, whatever was started or
+            // stopped here before.
+            if running(&socket) {
+                run(None)?;
+            }
+            Ok(())
+        }
+        "start" | "stop" => {
+            let answer = run(Some(verb == "start"))?;
+            println!(
+                "{name}: {} in {session}",
+                if answer["started"] == true {
+                    "started"
+                } else {
+                    "stopped"
+                }
+            );
+            Ok(())
+        }
+        "status" => {
+            let (manifests, errors) = ext::load(&folder);
+            // What keeps its manifest from being read, said.
+            let file = format!("{name}.toml");
+            for error in errors.iter().filter(|error| error.contains(&file)) {
+                eprintln!("imux {name}: {error}");
+            }
+            let enabled = ext::with_own(manifests)
+                .into_iter()
+                .find(|manifest| manifest.name == name)
+                .is_some_and(|manifest| manifest.autostart);
+            let services = client::control(&socket, proto::Control::Services).ok();
+            let state = session_extension(services.as_ref(), name).map_or_else(
+                || format!("no session {session}"),
+                |found| {
+                    let running = if found["running"] == true {
+                        "running"
+                    } else {
+                        "not running"
+                    };
+                    format!("{running} in {session}")
+                },
+            );
+            println!(
+                "{name}: {}, {state}",
+                if enabled {
+                    "enabled (every session)"
+                } else {
+                    "disabled"
+                }
+            );
+            Ok(())
+        }
+        _ => ext_command(
+            dir,
+            Some(session),
+            ExtAction::Logs {
+                extension: name.to_owned(),
+            },
+        ),
+    }
+}
+
 fn main() -> ExitCode {
     // Found now, before a rebuild can replace the binary under a server.
     let _ = imux_kernel::process::program_path();
     quiet_on_a_closed_pipe();
+    // imux's own extensions: their words are theirs (`imux mesh run …`).
+    let mut args = std::env::args_os().skip(1);
+    if let Some(own) = args
+        .next()
+        .and_then(|first| first.to_str().and_then(ext::own))
+    {
+        return own_extension(own.name, args.collect());
+    }
     let cli = Cli::parse();
     if let Some(Command::TaskWrap {
         split,

@@ -66,8 +66,8 @@ pane in front and its neighbours behind.
 ## Extending and the extensions
 
 * [Extending imux: the service protocol, host API, streams](extending.md)
-* [The kernel and the extensions](extensions.md): imux-dag, imux-fleet,
-  imux-mesh, imux-agents, imux-store, imux-search
+* [The kernel and the extensions](extensions.md): imux dag, imux fleet,
+  imux mesh, imux agents, imux store, imux search
 * [Use cases: what imux is for, each with its diagram](use-cases/index.md)
 * [Architecture: the core, the kernel, the extensions](architecture.md)
 * [The mesh: design and threat model](mesh.md)

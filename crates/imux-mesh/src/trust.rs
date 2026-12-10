@@ -1,6 +1,6 @@
 //! What a node holds beyond its configuration: the peers revoked here
 //! (`mesh.revoke`), and the revocation lists taken (each the list and the
-//! CA's certificate, two lines). Kept in imux-store's database while it
+//! CA's certificate, two lines). Kept in imux store's database while it
 //! runs (`store.mesh.trust`); in the state folder's files (`revoked`, a
 //! peer ID a line; `revocations`) only when no store answers.
 //!

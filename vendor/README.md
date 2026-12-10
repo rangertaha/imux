@@ -33,6 +33,18 @@ marked "imux's patch" in the code, and all are in `vt100.patch`:
 - **Numberings are counted** (`Screen::epoch`): the scrollback cleared
   (`CSI 3 J`, `clear`) or the terminal reset (`ESC c`) numbers the lines
   anew, so copy mode drops places kept in the old numbering.
+- **REP repeats no more than the screen holds** (`Screen::rep`): more
+  only scrolls the same character by, and 64 KB of `CSI 65535 b` held the
+  parser for seconds (7 s at 80×24; 0.47 s now).
+- **A blanked cell takes the attributes in use** (`Grid::set_blank`, set
+  wherever the screen changes its grid): scrolling (a line feed at the
+  bottom, `CSI S`, `CSI T`, `ESC M`), inserting and deleting lines and
+  characters fill with the background in use, as an erase already did:
+  the background-colour erase `xterm-256color` says the terminal does.
+- **Tab stops can be set and cleared** (`Screen::hts`, `Screen::tbc`):
+  `ESC H` sets one where the cursor is, `CSI g` clears it and `CSI 3 g`
+  clears every one; a tab goes to the next (every eighth column until a
+  program sets its own).
 
 Measured on 30 MB at 120×40, scrollback 2000 (scrollback 0 in brackets),
 in ns a byte, 0.18.1 → patched: line feeds alone 405 → 61 (161 → 47);
