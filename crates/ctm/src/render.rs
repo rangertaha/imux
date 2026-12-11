@@ -159,6 +159,17 @@ fn theme_key(theme: &Theme) -> u64 {
     hasher.finish()
 }
 
+/// The mode's letter in a pane's top left corner (`mode_chip`).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Letter {
+    /// None: no top line, or `mode_chip off`.
+    None,
+    /// A chip in the mode's colour, as the bar's: the focused pane's.
+    Chip,
+    /// In its lines' style.
+    In(Style),
+}
+
 impl<A: App> Manager<A> {
     /// Draws the whole screen into `frame`, and puts the terminal's
     /// cursor where a line of text is being typed.
@@ -659,6 +670,7 @@ impl<A: App> Manager<A> {
         for placed in placement.panes.iter().filter(|placed| !placed.floating) {
             self.draw_progress(placed, theme, buf);
         }
+        self.draw_side_letters(placement, tiling, theme, buf);
     }
 
     /// Where the tiled panes' box-drawn lines meet, the glyph that joins
@@ -953,24 +965,102 @@ impl<A: App> Manager<A> {
         }
         let inner = block.inner(placed.area);
         block.render(placed.area, buf);
-        // The name at the pane's left edge, its corner under it: a chip
-        // when focused, on the top line it names.
-        if let Some((title, style)) = named {
-            crate::text::put(
-                buf,
-                placed.area.x,
-                placed.area.y,
-                &title,
-                usize::from(placed.area.width),
-                style,
-            );
-        }
+        // The mode's letter in the top left corner (`mode_chip`), then the
+        // name: the focused pane's a chip, the others' in their lines'
+        // colour.
+        let letter = if !(self.config().mode_chip
+            && sides.contains(Borders::TOP)
+            && placed.frame == crate::layout::Frame::Titled)
+        {
+            Letter::None
+        } else if focused {
+            Letter::Chip
+        } else if faint {
+            Letter::In(Theme::coloured(theme.unfocused).add_modifier(Modifier::DIM))
+        } else {
+            Letter::In(Theme::coloured(colour))
+        };
+        self.draw_top_left(placed.area, letter, named, theme, buf);
         // A floating pane's progress as it is drawn; a tiled one's over
         // the outline ([`Self::draw_lines`]).
         if placed.floating {
             self.draw_progress(placed, theme, buf);
         }
         inner
+    }
+
+    /// The mode's letter for each tiled pane with no top line to hold it
+    /// (`mode_chip`): on the top cell of the line left of it, else, the
+    /// leftmost, on its own first cell. Drawn after the panes, so their
+    /// programs draw none over it.
+    fn draw_side_letters(
+        &self,
+        placement: &crate::layout::Placement,
+        tiling: Rect,
+        theme: &Theme,
+        buf: &mut Buffer,
+    ) {
+        if !self.config().mode_chip {
+            return;
+        }
+        let focused = self.tree().focused();
+        for placed in placement.panes.iter().filter(|placed| !placed.floating) {
+            let topped = self.sides(placed).contains(Borders::TOP)
+                && placed.frame == crate::layout::Frame::Titled;
+            if topped || placed.frame == crate::layout::Frame::Compact || placed.area.is_empty() {
+                continue;
+            }
+            let at = if placed.area.x > tiling.x {
+                Rect::new(placed.area.x - 1, placed.area.y, 2, 1)
+            } else {
+                Rect::new(placed.area.x, placed.area.y, 2, 1)
+            };
+            let letter = if focused == Some(placed.pane) {
+                Letter::Chip
+            } else {
+                Letter::In(Theme::coloured(theme.unfocused))
+            };
+            self.draw_top_left(at, letter, None, theme, buf);
+        }
+    }
+
+    /// A pane's top left: the mode's letter (`C`, `I`) in its corner as
+    /// `letter` says, then its `named` name right of it, else over the
+    /// corner.
+    fn draw_top_left(
+        &self,
+        area: Rect,
+        letter: Letter,
+        named: Option<(String, Style)>,
+        theme: &Theme,
+        buf: &mut Buffer,
+    ) {
+        let lettered = letter != Letter::None && area.width >= 2;
+        if lettered {
+            let word = self.chip();
+            let shown: String = word
+                .chars()
+                .next()
+                .into_iter()
+                .flat_map(char::to_uppercase)
+                .collect();
+            let style = match letter {
+                Letter::In(style) => style,
+                Letter::None | Letter::Chip => crate::chrome::bar::mode_style(self, &word, theme),
+            };
+            crate::text::put(buf, area.x, area.y, &shown, 1, style);
+        }
+        if let Some((title, style)) = named {
+            let skip = u16::from(lettered);
+            crate::text::put(
+                buf,
+                area.x + skip,
+                area.y,
+                &title,
+                usize::from(area.width.saturating_sub(skip)),
+                style,
+            );
+        }
     }
 
     /// Draws the tabs' lines, and keeps what a click hits, in the order

@@ -19,12 +19,35 @@ saved layouts are in `%LOCALAPPDATA%\imux`.
 ## Terminals
 
 Each attached terminal gets frames it can show: colours are brought down
-to 256 or 16 where it lacks 24-bit colour, and lines drawn in ASCII on a
-console without box drawing (the Linux and BSD consoles, a VT100). The
-client tells from `COLORTERM`, `TERM` and `TERM_PROGRAM` (kitty, WezTerm,
-Alacritty, foot, Ghostty, iTerm2, Konsole and VS Code are 24-bit; Apple's
-Terminal 256); `IMUX_COLORS=truecolor|256|16|none` and `IMUX_ASCII=1`
-say it outright. Programs inside see `TERM=xterm-256color`, which every
+to 256 or 16 where it lacks 24-bit colour, and symbols its font lacks
+given a stand-in it has. The client tells from `COLORTERM`, `TERM` and
+`TERM_PROGRAM` (kitty, WezTerm, Alacritty, foot, Ghostty, iTerm2, Konsole
+and VS Code are 24-bit; Apple's Terminal 256);
+`IMUX_COLORS=truecolor|256|16|none` says it outright.
+
+The symbols come in three sets, each client its own:
+
+- `unicode`: every one, as drawn: the default.
+- `basic`: those Windows' console fonts have (Consolas, Lucida Console:
+  the console `cmd` and PowerShell run in, and an `ssh` from them). Lines
+  stay, their corners square and heavy ones light; `▸` is `►`, `✓` `√`,
+  `⚑` `!`, `⇄` `↔`. imux on Windows, in that console, takes it itself.
+- `ascii`: `+ - | > * #` alone: the Linux and BSD consoles and a VT100
+  take it themselves.
+
+A client says its own with `IMUX_GLYPHS=unicode|basic|ascii`
+(`IMUX_ASCII=1` is `ascii`); one that does not gets the config's
+`glyphs` (`:set glyphs basic`, Tab listing them). From `cmd` on Windows,
+over SSH:
+
+```console
+> ssh -t host IMUX_GLYPHS=basic imux attach
+```
+
+The program in a pane is sent the same stand-ins (a prompt's `➜ ✗` is
+`→ x`), since that font could not show it either. Windows Terminal
+(`wt`, in Windows 11) has every symbol in its font, Cascadia Mono, and
+needs none of this. Programs inside see `TERM=xterm-256color`, which every
 system's terminfo has.
 
 ### Keys and your desktop
@@ -38,8 +61,15 @@ before imux sees them:
 - GNOME Terminal and Konsole: switch off Alt+digit for their tabs.
 - macOS: have the terminal send Option as Meta (iTerm2: Esc+; Terminal:
   Use Option as Meta; kitty: `macos_option_as_alt`; Ghostty:
-  `macos-option-as-alt`; Alacritty: `option_as_alt`).
-- Windows Terminal: unbind Alt+Enter and Alt+arrows.
+  `macos-option-as-alt`; Alacritty: `option_as_alt`). Without it, a
+  client on macOS (`os mac`, or `:set os mac` over SSH from a Mac) reads
+  the characters Option types as the Alt keys pressed: `˙` is `$mod+h`.
+- Windows Terminal: unbind Alt+Enter and Alt+arrows. Where Alt+Enter
+  stays taken (Windows' own console, `cmd`), `$mod+o Return` opens a pane,
+  and `$mod+i` leaves INPUT (Windows takes Alt+Esc to switch windows).
+- `:set os win` or `os mac` (over SSH, where imux cannot tell): that
+  system's keys and symbols, and an `os win { ... }` block of your own
+  keys that win over the rest ([Each system's keys](usage.md#each-systems-keys)).
 
 Or set `$mod` to a prefix key (`set $mod Ctrl+a`), as tmux does.
 

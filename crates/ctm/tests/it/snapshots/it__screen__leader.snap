@@ -25,4 +25,4 @@ expression: terminal.backend()
 " : cmdline           ? help              e +errors           f +find            "
 " g map               l +layout           m +mode             n +navigate        "
 " p picker commands   s +session          t +tools            v pass             "
-" SPC picker launch                                                              "
+" Return open         SPC picker launch                                          "

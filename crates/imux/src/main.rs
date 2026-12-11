@@ -24,6 +24,7 @@ mod keys;
 mod mcp;
 mod metrics;
 mod notes;
+mod os_keys;
 mod osc;
 mod paths;
 mod prefetch;

@@ -536,7 +536,7 @@ fn every_pane_holds_its_status_line_s_row_whether_it_says_anything_or_not() {
     };
     assert_eq!(quiet_rows, saying_rows, "the same row held by both");
     // `statusbars focused` (off by default) takes a row.
-    let Ok(config) = ctm::Config::parse("statusbars focused\n") else {
+    let Ok(config) = ctm::Config::parse("mode_chip off\nstatusbars focused\n") else {
         panic!("statusbars focused reads");
     };
     quiet.set_config(config);
@@ -888,6 +888,79 @@ fn the_focused_pane_s_title_is_a_chip_in_its_mode_s_colour_the_others_plain() {
     assert_eq!(
         background_at(&mut m, two, 1),
         Some(theme.indicator),
+        "{shown}"
+    );
+}
+
+#[test]
+fn a_pane_with_no_top_line_shows_the_mode_s_letter_on_the_line_left_of_it() {
+    // h[1 2*], the default lines: only the one between them.
+    let mut m = manager_with("mode_chip on\n");
+    press(&mut m, "$mod+Return");
+    press(&mut m, "$mod+Return");
+    let _ = m.command("nop");
+    let shown = screen(&mut m, 80, 24);
+    let row: Vec<char> = shown.lines().nth(1).unwrap_or_default().chars().collect();
+    let line = shown
+        .lines()
+        .nth(3)
+        .unwrap_or_default()
+        .chars()
+        .position(|c| c == '│')
+        .unwrap_or_else(|| panic!("the line between them: {shown}"));
+    // The leftmost on its own first cell, the other on its line's top.
+    assert_eq!(row[0], 'C', "{shown}");
+    assert_eq!(row[line], 'C', "{shown}");
+    let at = u16::try_from(line).unwrap_or(0);
+    assert_eq!(
+        background_at(&mut m, at, 1),
+        Some(Theme::default().focused),
+        "the focused pane's a chip: {shown}"
+    );
+    ok(m.command("set mode_chip off"), "set mode_chip off");
+    let _ = m.command("nop");
+    let shown = screen(&mut m, 80, 24);
+    assert!(
+        !shown.lines().nth(1).unwrap_or_default().contains('C'),
+        "{shown}"
+    );
+}
+
+#[test]
+fn each_pane_s_corner_shows_the_mode_s_letter_and_mode_chip_off_none() {
+    let theme = Theme::default();
+    // h[alpha beta*], boxed so both have a top line.
+    let mut m = manager_with("focus_border box\nmode_chip on\n");
+    press(&mut m, "$mod+Return");
+    ok(m.command("label alpha"), "label alpha");
+    press(&mut m, "$mod+Return");
+    ok(m.command("label beta"), "label beta");
+    let _ = m.command("nop");
+    let shown = screen(&mut m, 80, 24);
+    let row = shown.lines().nth(1).unwrap_or_default();
+    // COMMAND's C in each pane's top left corner, its name right of it.
+    assert!(row.starts_with("C alpha "), "{shown}");
+    let two = row
+        .find("C beta ")
+        .unwrap_or_else(|| panic!("beta's corner: {shown}"));
+    let two = u16::try_from(row[..two].chars().count()).unwrap_or(0);
+    // The focused pane's letter a chip in the mode's colour.
+    assert_eq!(
+        background_at(&mut m, two, 1),
+        Some(theme.focused),
+        "{shown}"
+    );
+    assert_ne!(background_at(&mut m, 0, 1), Some(theme.focused), "{shown}");
+    // Off: the corner and the name back where they were.
+    ok(m.command("set mode_chip off"), "set mode_chip off");
+    let _ = m.command("nop");
+    let shown = screen(&mut m, 80, 24);
+    assert!(
+        shown
+            .lines()
+            .nth(1)
+            .unwrap_or_default()
+            .starts_with(" alpha "),
         "{shown}"
     );
 }

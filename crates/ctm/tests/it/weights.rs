@@ -70,7 +70,8 @@ impl Components for Parts {
 /// on pane 1.
 fn jobs(config: &str) -> (Manager, Counts) {
     let counts = Counts::default();
-    let Ok(config) = Config::parse(config) else {
+    // The lines alone: no mode's letter on them (`mode_chip off`).
+    let Ok(config) = Config::parse(&format!("mode_chip off\n{config}")) else {
         panic!("the test's config reads");
     };
     let mut m = Manager::new(config, Box::new(Parts(Rc::clone(&counts))));

@@ -421,6 +421,11 @@ pub struct Config {
     pub statusline: StatusLine,
     /// Which panes show their status line (`statusbars focused`).
     pub statusbars: Bars,
+    /// The symbols sent a terminal that does not say (`glyphs basic`):
+    /// none written, its system's ([`Os::glyphs`]).
+    pub glyphs: Option<Glyphs>,
+    /// The system a client that does not say its own is on (`os win`).
+    pub os: Os,
     /// Whether terminals show line numbers (`numbers on`).
     pub numbers: bool,
     /// Whether a pane's title, a tab and a container's corner show the
@@ -440,6 +445,10 @@ pub struct Config {
     /// Whether a pane's name shows on its top line, the focused one's a
     /// chip (`name_chip on`, the default), or none does (`off`).
     pub name_chip: bool,
+    /// Whether each pane's top left corner shows the mode's letter (`C`,
+    /// `I`, `V`, `R`), the focused pane's a chip in its colour
+    /// (`mode_chip on`, the default), or the corner its line's (`off`).
+    pub mode_chip: bool,
     /// Whether a pane too small to use is drawn compact, its name and
     /// description alone, and the part holding the focus opens up
     /// (`compact on`, the default); `off`, every pane drawn whole.
@@ -457,6 +466,15 @@ pub struct Config {
     /// winning: `line 12: $mod+h in COMMAND, bound on line 4 too`. Said
     /// when a config is read, and by `keys --conflicts`.
     pub doubled: Vec<String>,
+    /// The `os NAME { ... }` blocks read, each with its lines (as read,
+    /// variables put in) and the line it opened on: those of [`Self::os`]
+    /// read after all the rest, so their keys win over the others'.
+    pub os_blocks: Vec<(Os, String, usize)>,
+    /// This config as it was before its system's blocks were read over
+    /// it: what another text, or another `os`, is read over, so a block of
+    /// a system no longer this one leaves nothing behind.
+    #[doc(hidden)]
+    pub before_os: Option<Box<Config>>,
     /// Where the text being read is: empty once it is read.
     #[doc(hidden)]
     pub reading: Reading,
@@ -636,6 +654,93 @@ impl Lines {
     }
 }
 
+/// Which symbols a terminal is sent (`glyphs`): every one ctm and its
+/// programs draw, or stand-ins a plainer font has. A client's own
+/// terminal may say (`IMUX_GLYPHS`); this is for those that do not.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Glyphs {
+    /// Every symbol as drawn: the default.
+    #[default]
+    Unicode,
+    /// Those of Windows' core fonts (WGL4: Consolas, Lucida Console, the
+    /// console's), the rest given a stand-in among them: square corners,
+    /// light lines, `►` for `▸`, `√` for `✓`.
+    Basic,
+    /// ASCII alone: `+`, `-`, `|`, `>`, `*`.
+    Ascii,
+}
+
+impl Glyphs {
+    /// Its name, as the config writes it.
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Unicode => "unicode",
+            Self::Basic => "basic",
+            Self::Ascii => "ascii",
+        }
+    }
+
+    /// The set named `name` (`unicode`, `basic`, `ascii`).
+    #[must_use]
+    pub fn named(name: &str) -> Option<Self> {
+        match name {
+            "unicode" => Some(Self::Unicode),
+            "basic" => Some(Self::Basic),
+            "ascii" => Some(Self::Ascii),
+            _ => None,
+        }
+    }
+}
+
+/// The system the person types on (`os`): what its terminals take for
+/// themselves and show, for clients that do not say their own.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Os {
+    /// Linux and the BSDs: as imux is.
+    #[default]
+    Nix,
+    /// Windows: its console's fonts (`glyphs basic`), and Alt+Enter
+    /// taken (`$mod+t` opens a pane).
+    Win,
+    /// macOS: Option typing its characters (`˙`, `∆`) read as Alt keys,
+    /// with or without the terminal's Option as Meta.
+    Mac,
+}
+
+impl Os {
+    /// Its name, as the config writes it.
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Nix => "nix",
+            Self::Win => "win",
+            Self::Mac => "mac",
+        }
+    }
+
+    /// The system named `name` (`nix`, `win`, `mac`; `linux`, `windows`,
+    /// `macos` too).
+    #[must_use]
+    pub fn named(name: &str) -> Option<Self> {
+        match name.to_lowercase().as_str() {
+            "nix" | "linux" | "unix" | "bsd" => Some(Self::Nix),
+            "win" | "windows" => Some(Self::Win),
+            "mac" | "macos" | "darwin" => Some(Self::Mac),
+            _ => None,
+        }
+    }
+
+    /// The symbols its terminals show, unless said otherwise.
+    #[must_use]
+    pub const fn glyphs(self) -> Glyphs {
+        match self {
+            Self::Win => Glyphs::Basic,
+            Self::Nix | Self::Mac => Glyphs::Unicode,
+        }
+    }
+}
+
 /// A setting `:set` changes and the config keeps: its name as a config
 /// line starts, its value as one would write it now, and the values it
 /// takes (none listed: any, as `timeoutlen` or `editor`).
@@ -653,6 +758,13 @@ pub struct Setting {
 const ON_OFF: &[&str] = &["on", "off"];
 
 impl Config {
+    /// The symbols sent a terminal that does not say: `glyphs`, else its
+    /// system's.
+    #[must_use]
+    pub fn glyphs(&self) -> Glyphs {
+        self.glyphs.unwrap_or_else(|| self.os.glyphs())
+    }
+
     /// The settings `:set` changes, each with its value now: one config
     /// line each, at the top level.
     #[must_use]
@@ -679,6 +791,12 @@ impl Config {
                 self.lines.name().to_owned(),
                 &["rounded", "middle", "edge"],
             ),
+            setting("os", self.os.name().to_owned(), &["nix", "win", "mac"]),
+            setting(
+                "glyphs",
+                self.glyphs().name().to_owned(),
+                &["unicode", "basic", "ascii"],
+            ),
             setting(
                 "focus_wrapping",
                 if self.focus_wrapping { "yes" } else { "no" }.to_owned(),
@@ -690,6 +808,7 @@ impl Config {
                 &["box", "lines"],
             ),
             setting("name_chip", on(self.name_chip), ON_OFF),
+            setting("mode_chip", on(self.mode_chip), ON_OFF),
             setting("compact", on(self.compact), ON_OFF),
             setting("numbers", on(self.numbers), ON_OFF),
             setting("node_numbers", on(self.node_numbers), ON_OFF),
@@ -894,16 +1013,21 @@ impl Config {
             host_lines: Vec::new(),
             statusline: StatusLine::default(),
             statusbars: Bars::Off,
+            glyphs: None,
+            os: Os::Nix,
             numbers: false,
             node_numbers: false,
             focus_wrapping: false,
             lines: Lines::Rounded,
             focus_box: false,
             name_chip: true,
+            mode_chip: true,
             compact: true,
             pane_commands: BTreeMap::new(),
             passthrough: Vec::new(),
             doubled: Vec::new(),
+            os_blocks: Vec::new(),
+            before_os: None,
             reading: Reading::default(),
         }
     }
@@ -946,12 +1070,60 @@ impl Config {
         text: &str,
         comment_off: fn(&str) -> &str,
     ) -> Result<(), ConfigError> {
+        // Read over the config without its system's blocks, then they
+        // over it again: the system may be another now.
+        let mut base = self
+            .before_os
+            .as_deref()
+            .cloned()
+            .unwrap_or_else(|| self.clone());
+        // What the host sets on the config to read with: its own words,
+        // the lines of them read so far.
+        base.host_words.clone_from(&self.host_words);
+        base.host_lines.clone_from(&self.host_lines);
+        *self = base.read(text, comment_off)?.with_os()?;
+        Ok(())
+    }
+
+    /// This config with its system's `os` blocks read over it, last, each
+    /// in the order read; it as it was kept to read over again.
+    fn with_os(self) -> Result<Self, ConfigError> {
+        let blocks: Vec<(Os, String, usize)> = self
+            .os_blocks
+            .iter()
+            .filter(|(os, _, _)| *os == self.os)
+            .cloned()
+            .collect();
+        if blocks.is_empty() {
+            return Ok(self);
+        }
+        let mut applied = self.clone();
+        for (os, text, opened) in blocks {
+            applied = applied
+                .read(&text, |line| line)
+                .map_err(|err| ConfigError {
+                    line: opened + err.line,
+                    why: format!("os {}: {}", os.name(), err.why),
+                })?;
+        }
+        applied.doubled.clone_from(&self.doubled);
+        applied.before_os = Some(Box::new(self));
+        Ok(applied)
+    }
+
+    /// `text` read over this config: a new one, its system's blocks not
+    /// read yet ([`Self::with_os`]).
+    fn read(&self, text: &str, comment_off: fn(&str) -> &str) -> Result<Self, ConfigError> {
         let mut next = self.clone();
+        next.before_os = None;
         next.doubled.clear();
         next.reading = Reading::default();
         let mut block = Block::Top;
         let mut vars: BTreeMap<String, String> = BTreeMap::new();
         let mut opened = 0;
+        // An `os NAME {` block being read: its system, lines, the line it
+        // opened on, and how deep in blocks of its own it is.
+        let mut os_block: Option<(Os, Vec<String>, usize, usize)> = None;
         for (index, raw) in text.lines().enumerate() {
             let line = comment_off(raw.trim());
             if line.is_empty() || line.starts_with('#') {
@@ -963,6 +1135,38 @@ impl Config {
             };
             let line = substitute(line, &vars);
             let words = crate::command::words(&line);
+            if let Some((os, lines, at, depth)) = &mut os_block {
+                if words.as_slice() == ["}"] && *depth == 0 {
+                    let text = lines.join("\n");
+                    // Read now to say a line that does not read, where it is.
+                    next.read(&text, |line| line).map_err(|err| ConfigError {
+                        line: *at + err.line,
+                        why: format!("os {}: {}", os.name(), err.why),
+                    })?;
+                    next.os_blocks.push((*os, text, *at));
+                    os_block = None;
+                    continue;
+                }
+                if words.first() == Some(&"os") && words.last() == Some(&"{") {
+                    return Err(fail("an os block is not read inside another".to_owned()));
+                }
+                if words.last() == Some(&"{") {
+                    *depth += 1;
+                } else if words.as_slice() == ["}"] {
+                    *depth -= 1;
+                }
+                lines.push(line.clone());
+                continue;
+            }
+            if let ["os", name, "{"] = words.as_slice() {
+                if !matches!(block, Block::Top) {
+                    return Err(fail("an os block is at the top level".to_owned()));
+                }
+                let os = Os::named(name)
+                    .ok_or_else(|| fail(format!("os is nix, win or mac, not {name}")))?;
+                os_block = Some((os, Vec::new(), index + 1, 0));
+                continue;
+            }
             // The host's own line: kept for it, at the top level only.
             if let Some(first) = words
                 .first()
@@ -997,6 +1201,12 @@ impl Config {
                 opened = index + 1;
             }
         }
+        if let Some((_, _, at, _)) = os_block {
+            return Err(ConfigError {
+                line: at,
+                why: "this block is not closed with }".to_owned(),
+            });
+        }
         if !matches!(block, Block::Top) {
             return Err(ConfigError {
                 line: opened,
@@ -1005,8 +1215,7 @@ impl Config {
         }
         next.mod_for_alt();
         next.reading = Reading::default();
-        *self = next;
-        Ok(())
+        Ok(next)
     }
 
     /// Reads one line in `block`, and gives the block the next line is in.
@@ -1164,6 +1373,18 @@ impl Config {
                     .ok_or_else(|| format!("statusbars is all, focused or off, not {which}"))?;
                 Ok(Block::Top)
             }
+            (Block::Top, ["glyphs", which]) => {
+                self.glyphs =
+                    Some(Glyphs::named(which).ok_or_else(|| {
+                        format!("glyphs is unicode, basic or ascii, not {which}")
+                    })?);
+                Ok(Block::Top)
+            }
+            (Block::Top, ["os", which]) => {
+                self.os = Os::named(which)
+                    .ok_or_else(|| format!("os is nix, win or mac, not {which}"))?;
+                Ok(Block::Top)
+            }
             (Block::Top, ["numbers", on @ ("on" | "off")]) => {
                 self.numbers = *on == "on";
                 Ok(Block::Top)
@@ -1186,6 +1407,10 @@ impl Config {
             }
             (Block::Top, ["compact", on @ ("on" | "off")]) => {
                 self.compact = *on == "on";
+                Ok(Block::Top)
+            }
+            (Block::Top, ["mode_chip", on @ ("on" | "off")]) => {
+                self.mode_chip = *on == "on";
                 Ok(Block::Top)
             }
             (Block::Top, ["name_chip", on @ ("on" | "off")]) => {
@@ -2026,6 +2251,79 @@ mod tests {
         // `[` is tmux's copy mode: the pane's scrollback, not the tree.
         assert_eq!(bound("bracketleft").as_deref(), Some("pane scroll"));
         assert!(Config::parse("keys emacs\n").is_err());
+    }
+
+    #[test]
+    fn a_systems_keys_win_over_the_others_and_go_with_it() {
+        let text = "bindsym $mod+t split v\n\
+                    os win {\n    bindsym $mod+t open\n    mode \"command\" {\n        bindsym x kill\n    }\n}\n\
+                    os mac {\n    bindsym $mod+t layout tabbed\n}\n\
+                    bindsym $mod+y split h\n";
+        let read = |os: &str| match Config::parse(&format!("{text}os {os}\n")) {
+            Ok(config) => config,
+            Err(err) => panic!("it reads: {err}"),
+        };
+        let bound = |config: &Config, mode: &str, key: &str| {
+            config
+                .mode_binding(mode, &chord(key))
+                .map(ToString::to_string)
+        };
+        let nix = read("nix");
+        assert_eq!(
+            bound(&nix, DEFAULT_MODE, "$mod+t").as_deref(),
+            Some("split v")
+        );
+        let win = read("win");
+        // Read after the rest: over the line before it and the one after.
+        assert_eq!(bound(&win, DEFAULT_MODE, "$mod+t").as_deref(), Some("open"));
+        assert_eq!(bound(&win, DEFAULT_MODE, "x").as_deref(), Some("kill"));
+        assert_eq!(
+            bound(&win, DEFAULT_MODE, "$mod+y").as_deref(),
+            Some("split h")
+        );
+        assert!(win.doubled.is_empty(), "{:?}", win.doubled);
+        let mac = read("mac");
+        assert_eq!(
+            bound(&mac, DEFAULT_MODE, "$mod+t").as_deref(),
+            Some("layout tabbed")
+        );
+        // Another system set: the last one's keys gone, the new one's read.
+        let Ok(back) = win.with_setting("os", "nix") else {
+            panic!("os nix sets")
+        };
+        assert_eq!(
+            bound(&back, DEFAULT_MODE, "$mod+t").as_deref(),
+            Some("split v")
+        );
+        assert_eq!(
+            bound(&back, DEFAULT_MODE, "x"),
+            bound(&Config::parse("").unwrap_or_default(), DEFAULT_MODE, "x")
+        );
+        let Ok(to_mac) = win.with_setting("os", "mac") else {
+            panic!("os mac sets")
+        };
+        assert_eq!(
+            bound(&to_mac, DEFAULT_MODE, "$mod+t").as_deref(),
+            Some("layout tabbed")
+        );
+        // Read again over: the blocks stay what they were.
+        let mut again = to_mac.clone();
+        assert!(again.extend("bindsym $mod+u kill\n").is_ok());
+        assert_eq!(
+            bound(&again, DEFAULT_MODE, "$mod+t").as_deref(),
+            Some("layout tabbed")
+        );
+        // The test's two, after the default config's own.
+        let default = Config::parse("").map_or(0, |config| config.os_blocks.len());
+        assert_eq!(again.os_blocks.len(), default + 2);
+        // A line in a block that does not read is said, at its line.
+        let Err(err) = Config::parse("os win {\n    bindsym $mod+t nosuchthing\n}\n") else {
+            panic!("a bad line is refused")
+        };
+        assert_eq!(err.line, 2, "{err:?}");
+        assert!(Config::parse("os dos {\n}\n").is_err());
+        assert!(Config::parse("os win {\n    os mac {\n    }\n}\n").is_err());
+        assert!(Config::parse("os win {\n").is_err());
     }
 
     #[test]

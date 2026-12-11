@@ -1,10 +1,19 @@
 //! What a client's terminal can show, and each frame made to fit it:
-//! colours brought down to the 256 or 16 it has, and lines drawn in ASCII
-//! for a console without box-drawing characters.
+//! colours brought down to the 256 or 16 it has, and symbols its font
+//! lacks given a stand-in it has: those of Windows' core fonts (`basic`:
+//! the console `cmd` and an SSH from it run in), or ASCII (a Linux or BSD
+//! console, a VT100).
 //!
 //! The client works it out from its environment (`COLORTERM`, `TERM`,
 //! `TERM_PROGRAM`); `IMUX_COLORS` (`truecolor`, `256`, `16`, `none`) and
-//! `IMUX_ASCII=1` say it outright.
+//! `IMUX_GLYPHS` (`unicode`, `basic`, `ascii`; `IMUX_ASCII=1` is `ascii`)
+//! say it outright. A terminal that does not say gets the config's
+//! `glyphs` (`:set glyphs`), else its system's: `basic` on Windows.
+//!
+//! The system it types on, too (`nix`, `win`, `mac`): its own when imux
+//! runs there, none over SSH (the config's `os` then, `:set os`);
+//! `IMUX_OS` says it outright. Its keys are read as that system's
+//! terminals send them ([`crate::os_keys`]).
 
 use ratatui::buffer::Buffer;
 use ratatui::style::{Color, Modifier};
@@ -24,13 +33,96 @@ pub(crate) enum Colors {
     True,
 }
 
+/// The symbols a terminal shows: as [`ctm::config::Glyphs`], said over
+/// the socket.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum Glyphs {
+    /// Every one.
+    Unicode,
+    /// Those of Windows' core fonts (WGL4).
+    Basic,
+    /// ASCII.
+    Ascii,
+}
+
+impl Glyphs {
+    fn named(name: &str) -> Option<Self> {
+        match name.to_lowercase().as_str() {
+            "unicode" | "utf8" | "utf-8" => Some(Self::Unicode),
+            "basic" | "wgl4" | "windows" => Some(Self::Basic),
+            "ascii" => Some(Self::Ascii),
+            _ => None,
+        }
+    }
+
+    /// The config's set as this one.
+    pub(crate) const fn of(set: ctm::config::Glyphs) -> Self {
+        match set {
+            ctm::config::Glyphs::Unicode => Self::Unicode,
+            ctm::config::Glyphs::Basic => Self::Basic,
+            ctm::config::Glyphs::Ascii => Self::Ascii,
+        }
+    }
+}
+
+/// The system a client types on: as [`ctm::config::Os`], said over the
+/// socket.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum Os {
+    Nix,
+    Win,
+    Mac,
+}
+
+impl Os {
+    /// As the config's.
+    pub(crate) const fn config(self) -> ctm::config::Os {
+        match self {
+            Self::Nix => ctm::config::Os::Nix,
+            Self::Win => ctm::config::Os::Win,
+            Self::Mac => ctm::config::Os::Mac,
+        }
+    }
+
+    const fn of(os: ctm::config::Os) -> Self {
+        match os {
+            ctm::config::Os::Nix => Self::Nix,
+            ctm::config::Os::Win => Self::Win,
+            ctm::config::Os::Mac => Self::Mac,
+        }
+    }
+
+    /// The system this client runs on, if it can tell: not over SSH,
+    /// where the person types on another.
+    fn here(over_ssh: bool) -> Option<Self> {
+        if cfg!(windows) {
+            Some(Self::Win)
+        } else if cfg!(target_os = "macos") {
+            Some(Self::Mac)
+        } else if over_ssh {
+            None
+        } else {
+            Some(Self::Nix)
+        }
+    }
+}
+
 /// What a client's terminal can show.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct Caps {
     /// Its colours.
     pub(crate) colors: Colors,
-    /// Lines and marks in ASCII.
+    /// ASCII alone: what a client before `glyphs` said, and says still
+    /// for a session from before it.
     pub(crate) ascii: bool,
+    /// Its symbols, when it says: else the config's.
+    #[serde(default)]
+    pub(crate) glyphs: Option<Glyphs>,
+    /// The system it types on, when it can tell: else the config's.
+    #[serde(default)]
+    pub(crate) os: Option<Os>,
 }
 
 impl Caps {
@@ -44,6 +136,80 @@ impl Caps {
             &var("IMUX_COLORS"),
             &var("IMUX_ASCII"),
         )
+        .with_glyphs(&var("IMUX_GLYPHS"), Self::console_host())
+        .with_os(
+            &var("IMUX_OS"),
+            ["SSH_CONNECTION", "SSH_TTY", "SSH_CLIENT"]
+                .iter()
+                .any(|name| std::env::var_os(name).is_some()),
+        )
+    }
+
+    /// These caps with the system `os` names (`IMUX_OS`), else the one
+    /// this runs on, unless `over_ssh`. On Windows, a terminal not its
+    /// console (Windows Terminal) shows every symbol: said so, over the
+    /// system's `basic`.
+    pub(crate) fn with_os(mut self, os: &str, over_ssh: bool) -> Self {
+        self.os = ctm::config::Os::named(os)
+            .map(Os::of)
+            .or_else(|| Os::here(over_ssh));
+        if cfg!(windows) && self.glyphs.is_none() && os.is_empty() {
+            self.glyphs = Some(Glyphs::Unicode);
+        }
+        self
+    }
+
+    /// The system this client types on: its own, else the config's.
+    pub(crate) fn os(self, config: &ctm::config::Config) -> Os {
+        self.os.unwrap_or(Os::of(config.os))
+    }
+
+    /// The symbols a terminal that does not say is sent: the config's
+    /// `glyphs`, else this client's system's.
+    pub(crate) fn default_glyphs(self, config: &ctm::config::Config) -> Glyphs {
+        Glyphs::of(
+            config
+                .glyphs
+                .unwrap_or_else(|| self.os(config).config().glyphs()),
+        )
+    }
+
+    /// Whether this runs in Windows' own console (`cmd`, PowerShell in
+    /// conhost), whose fonts lack most symbols: Windows, and no terminal
+    /// that says it is another (Windows Terminal, VS Code, `WezTerm`).
+    fn console_host() -> bool {
+        cfg!(windows)
+            && [
+                "WT_SESSION",
+                "TERM_PROGRAM",
+                "WEZTERM_PANE",
+                "ALACRITTY_WINDOW_ID",
+            ]
+            .iter()
+            .all(|name| std::env::var_os(name).is_none())
+    }
+
+    /// These caps with the symbols `glyphs` says (`IMUX_GLYPHS`), else
+    /// `basic` in Windows' console, else as they are.
+    pub(crate) fn with_glyphs(mut self, glyphs: &str, console_host: bool) -> Self {
+        let said = Glyphs::named(glyphs);
+        if said.is_some() {
+            self.glyphs = said;
+        } else if console_host && !self.ascii {
+            self.glyphs = Some(Glyphs::Basic);
+        }
+        // A session from before `glyphs` reads `ascii` alone.
+        self.ascii = self.glyphs == Some(Glyphs::Ascii) || (said.is_none() && self.ascii);
+        self
+    }
+
+    /// The symbols this terminal is sent: its own, else `default`.
+    pub(crate) fn glyphs(self, default: Glyphs) -> Glyphs {
+        match self.glyphs {
+            Some(glyphs) => glyphs,
+            None if self.ascii => Glyphs::Ascii,
+            None => default,
+        }
     }
 
     /// What a terminal of `term`, `colorterm` and `program` can show,
@@ -102,16 +268,29 @@ impl Caps {
             "linux" | "vt100" | "vt102" | "vt220" | "cons25" | "wsvt25" | "pccon" | "dumb"
         );
         let ascii = match ascii {
-            "1" | "yes" | "true" | "on" => true,
-            "0" | "no" | "false" | "off" => false,
-            _ => console,
+            "1" | "yes" | "true" | "on" => Some(true),
+            "0" | "no" | "false" | "off" => Some(false),
+            _ => None,
         };
-        Self { colors, ascii }
+        let glyphs = match ascii {
+            Some(true) => Some(Glyphs::Ascii),
+            Some(false) => Some(Glyphs::Unicode),
+            None if console => Some(Glyphs::Ascii),
+            None => None,
+        };
+        Self {
+            colors,
+            ascii: glyphs == Some(Glyphs::Ascii),
+            glyphs,
+            os: None,
+        }
     }
 
-    /// Brings every cell of `buf` within what the terminal can show.
-    pub(crate) fn fit(self, buf: &mut Buffer) {
-        if self.colors == Colors::True && !self.ascii {
+    /// Brings every cell of `buf` within what the terminal can show, its
+    /// symbols the terminal's own set, else `default` (the config's).
+    pub(crate) fn fit(self, buf: &mut Buffer, default: Glyphs) {
+        let glyphs = self.glyphs(default);
+        if self.colors == Colors::True && glyphs == Glyphs::Unicode {
             return;
         }
         for cell in &mut buf.content {
@@ -124,9 +303,12 @@ impl Caps {
                 cell.fg = fg;
                 cell.bg = bg;
             }
-            if self.ascii
-                && let Some(plain) = ascii(cell.symbol())
-            {
+            let plain = match glyphs {
+                Glyphs::Unicode => None,
+                Glyphs::Basic => basic(cell.symbol()),
+                Glyphs::Ascii => ascii(cell.symbol()),
+            };
+            if let Some(plain) = plain {
                 cell.set_symbol(plain);
             }
         }
@@ -249,30 +431,92 @@ fn to_16(r: u8, g: u8, b: u8) -> Color {
     NAMES[nearest]
 }
 
-/// A line or mark drawn in ASCII, if `symbol` is one that needs it.
-fn ascii(symbol: &str) -> Option<&'static str> {
+/// `symbol`'s one character, when it is one and not ASCII.
+fn lone(symbol: &str) -> Option<char> {
     let mut chars = symbol.chars();
     let c = chars.next()?;
-    if chars.next().is_some() || c.is_ascii() {
-        return None;
+    (chars.next().is_none() && !c.is_ascii()).then_some(c)
+}
+
+/// A stand-in for `symbol` among the symbols of Windows' core fonts
+/// (WGL4: Consolas, Lucida Console, Courier New, the console's raster
+/// font), if it is one they lack: heavy, dashed and rounded lines light
+/// and square, the eighths a half or a line, the shapes and marks
+/// their nearest. Those fonts have the light and double lines and their
+/// joins, `█ ▀ ▄ ▌ ▐ ░ ▒ ▓`, `■ □ ▪ ▫ ▲ ► ▼ ◄ ○ ● ◊ ♦`, the arrows `← ↑ → ↓
+/// ↔ ↕`, `√ • … ‹ › « » ⌂`.
+fn basic(symbol: &str) -> Option<&'static str> {
+    Some(match lone(symbol)? {
+        '━' | '┄' | '┅' | '┈' | '┉' | '╌' | '╍' | '╴' | '╶' | '╸' | '╺' | '╼' | '╾' => {
+            "─"
+        }
+        '┃' | '┆' | '┇' | '┊' | '┋' | '╎' | '╏' | '╵' | '╷' | '╹' | '╻' | '╽' | '╿' | '▏' | '▎'
+        | '▕' => "│",
+        '┍'..='┏' | '╭' => "┌",
+        '┑'..='┓' | '╮' => "┐",
+        '┕'..='┗' | '╰' => "└",
+        '┙'..='┛' | '╯' => "┘",
+        '┝'..='┣' => "├",
+        '┥'..='┫' => "┤",
+        '┭'..='┳' => "┬",
+        '┵'..='┻' => "┴",
+        '┽'..='╋' => "┼",
+        '╱' => "/",
+        '╲' => "\\",
+        '╳' => "X",
+        '▍' | '▋' => "▌",
+        '▉' | '▊' | '▅' | '▆' | '▇' | '▙' | '▛' | '▜' | '▟' | '▚' | '▞' => {
+            "█"
+        }
+        '▁' => "_",
+        '▂' | '▃' | '▖' | '▗' => "▄",
+        '▔' | '▘' | '▝' => "▀",
+        '▶' | '▸' | '▹' | '▷' | '⏵' => "►",
+        '◀' | '◂' | '◃' | '◁' | '⏴' | '⏎' | '↵' | '↩' => "◄",
+        '▾' | '▿' | '▽' | '⏷' => "▼",
+        '▴' | '▵' | '△' | '⏶' => "▲",
+        '◆' | '◈' | '❖' => "♦",
+        '◇' => "◊",
+        '◎' | '◯' | '❍' => "○",
+        '◉' | '⬤' | '⏺' => "●",
+        '✓' | '✔' | '🗸' => "√",
+        '✗' | '✘' | '✕' | '✖' => "x",
+        '⚑' | '⚐' => "!",
+        '✎' | '✏' => "»",
+        '⇄' | '⇆' | '⟷' => "↔",
+        '⇅' => "↕",
+        '⇒' | '⟶' | '➜' | '➔' => "→",
+        '⇐' | '⟵' => "←",
+        '⏱' | '⌚' | '⏲' => "°",
+        '‖' => "║",
+        '⋯' | '⋮' => "…",
+        _ => return None,
+    })
+}
+
+/// A line or mark drawn in ASCII, if `symbol` is one that needs it: the
+/// basic set's stand-in (or itself) brought down to ASCII.
+fn ascii(symbol: &str) -> Option<&'static str> {
+    let basic = basic(symbol);
+    if let Some(plain) = basic.filter(|plain| plain.is_ascii()) {
+        return Some(plain);
     }
+    let c = lone(basic.unwrap_or(symbol))?;
     Some(match c {
-        '─' | '━' | '═' | '┄' | '┅' | '╌' | '╍' | '╴' | '╶' | '╸' | '╺' => {
-            "-"
-        }
-        '│' | '┃' | '║' | '┆' | '┇' | '╎' | '╏' | '╵' | '╷' | '╹' | '╻' | '╿' | '╽' => {
-            "|"
-        }
-        '┌'..='╋' | '╒'..='╬' | '╭'..='╰' => "+",
-        '›' | '»' | '▶' | '▸' | '→' => ">",
-        '‹' | '«' | '◀' | '◂' | '←' => "<",
-        '…' => ".",
-        '●' | '•' | '◆' | '■' => "*",
-        '○' | '◇' | '□' => "o",
+        '─' | '═' => "-",
+        '│' | '║' | '↕' => "|",
+        '┌'..='┼' | '╒'..='╬' => "+",
+        '›' | '»' | '►' | '→' => ">",
+        '‹' | '«' | '◄' | '←' => "<",
+        '…' | '·' => ".",
+        '●' | '•' | '♦' | '■' | '▪' | '◘' | '◙' => "*",
+        '○' | '◊' | '□' | '▫' | '◦' | '°' => "o",
         '█' | '▓' | '▒' | '░' | '▀' | '▄' | '▌' | '▐' => "#",
-        '↑' => "^",
-        '↓' | '✓' | '✔' => "v",
-        '✗' | '✘' | '×' => "x",
+        '↑' | '▲' => "^",
+        '↓' | '▼' | '√' => "v",
+        '↔' => "=",
+        '⌂' => "~",
+        '×' => "x",
         _ => return None,
     })
 }
@@ -300,9 +544,96 @@ mod tests {
             Caps::of("xterm", "", "", "truecolor", "1"),
             Caps {
                 colors: Colors::True,
-                ascii: true
+                ascii: true,
+                glyphs: Some(Glyphs::Ascii),
+                os: None,
             }
         );
+        // Unsaid, the config's; said, the terminal's own.
+        let plain = caps("xterm-256color", "", "");
+        assert_eq!(plain.glyphs(Glyphs::Basic), Glyphs::Basic);
+        let said = plain.with_glyphs("basic", false);
+        assert_eq!(said.glyphs(Glyphs::Unicode), Glyphs::Basic);
+        assert!(!said.ascii);
+        assert_eq!(
+            plain.with_glyphs("ascii", false).glyphs(Glyphs::Unicode),
+            Glyphs::Ascii
+        );
+        // Windows' console, unsaid: basic; said, as said.
+        assert_eq!(
+            plain.with_glyphs("", true).glyphs(Glyphs::Unicode),
+            Glyphs::Basic
+        );
+        assert_eq!(
+            plain.with_glyphs("unicode", true).glyphs(Glyphs::Basic),
+            Glyphs::Unicode
+        );
+        // A client from before `glyphs`: its `ascii` alone.
+        let Ok(old) = serde_json::from_str::<Caps>(r#"{"colors":"True","ascii":true}"#) else {
+            panic!("a client from before reads")
+        };
+        assert_eq!(old.glyphs(Glyphs::Unicode), Glyphs::Ascii);
+    }
+
+    #[test]
+    fn a_clients_system_is_its_own_else_the_configs() {
+        let config = |text: &str| ctm::config::Config::parse(text).unwrap_or_default();
+        let plain = Caps::of("xterm-256color", "", "", "", "");
+        // Over SSH, unsaid: the config's system, and its symbols.
+        let ssh = plain.with_os("", true);
+        assert_eq!(ssh.os(&config("os win\n")), Os::Win);
+        assert_eq!(ssh.default_glyphs(&config("os win\n")), Glyphs::Basic);
+        assert_eq!(ssh.default_glyphs(&config("os mac\n")), Glyphs::Unicode);
+        // The config's `glyphs` over its system's.
+        assert_eq!(
+            ssh.default_glyphs(&config("os win\nglyphs unicode\n")),
+            Glyphs::Unicode
+        );
+        // Said: over the config's.
+        let mac = plain.with_os("mac", true);
+        assert_eq!(mac.os(&config("os win\n")), Os::Mac);
+        assert_eq!(mac.default_glyphs(&config("os win\n")), Glyphs::Unicode);
+        // Here, not over SSH: this system's own.
+        if cfg!(target_os = "linux") {
+            assert_eq!(plain.with_os("", false).os(&config("os win\n")), Os::Nix);
+        }
+    }
+
+    #[test]
+    fn basic_keeps_what_windows_fonts_have() {
+        let fitted = |glyphs, symbol: &str| {
+            let mut buf = Buffer::empty(ratatui::layout::Rect::new(0, 0, 1, 1));
+            buf[(0, 0)].set_symbol(symbol);
+            Caps {
+                glyphs: Some(glyphs),
+                ..Caps::default()
+            }
+            .fit(&mut buf, Glyphs::Unicode);
+            buf[(0, 0)].symbol().to_owned()
+        };
+        for (symbol, basic, ascii) in [
+            ("╭", "┌", "+"),
+            ("┏", "┌", "+"),
+            ("━", "─", "-"),
+            ("╬", "╬", "+"),
+            ("▸", "►", ">"),
+            ("▾", "▼", "v"),
+            ("⚑", "!", "!"),
+            ("✓", "√", "v"),
+            ("✗", "x", "x"),
+            ("⇄", "↔", "="),
+            ("⌂", "⌂", "~"),
+            ("⏎", "◄", "<"),
+            ("▏", "│", "|"),
+            ("█", "█", "#"),
+            ("…", "…", "."),
+            ("é", "é", "é"),
+            ("日", "日", "日"),
+        ] {
+            assert_eq!(fitted(Glyphs::Basic, symbol), basic, "{symbol} basic");
+            assert_eq!(fitted(Glyphs::Ascii, symbol), ascii, "{symbol} ascii");
+            assert_eq!(fitted(Glyphs::Unicode, symbol), symbol, "{symbol} as it is");
+        }
     }
 
     #[test]
@@ -331,8 +662,10 @@ mod tests {
         Caps {
             colors: Colors::Ansi,
             ascii: true,
+            glyphs: None,
+            os: None,
         }
-        .fit(&mut buf);
+        .fit(&mut buf, Glyphs::Unicode);
         assert_eq!(buf[(0, 0)].symbol(), "+");
         assert_eq!(buf[(0, 0)].fg, Color::LightRed);
         assert_eq!(buf[(1, 0)].symbol(), "-");

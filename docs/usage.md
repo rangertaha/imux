@@ -212,6 +212,7 @@ closing it gives the focus back.
 | the leader: `Space` in COMMAND, `$mod+o` anywhere | does   |
 |------------------------|---------------------------------------------|
 | `Space`, `p`, `:`, `?`  | the launcher; the commands; the command line; help |
+| `Return`               | a new pane, as `$mod+Return` (where the terminal takes Alt+Enter: Windows' console, Windows Terminal) |
 | `g`, `v`; `y`, `/`      | the map; the next key to the program as typed; the scrollback, searching up |
 | `f` find               | `f` launch, `o` open, `c` commands, `i` what was typed, `n` the notes, `p` find (panes, every pane's output, shell history), `a` the panes and their status, `b` a paste buffer |
 | `l` layout             | `v`, `b` split below, beside; `e` toggle split; `s` stacked, `w` tabbed, `t` tabs at the left; `c` stacked cards (one open, the rest's titles above and below), `z` the carousel; `f`, `u` collapse, expand; `x` explode, implode |
@@ -310,7 +311,7 @@ focus moves (`focus_border lines`, the default, draws only the lines
 that part panes). Every line of the focus is its colour. A pane's name
 sits at its left edge on its top line: the focused pane's a chip in its
 lines' colour (the focus's in COMMAND, INPUT's in INPUT), every other
-pane's plain; `name_chip off` (`:set name_chip off`) shows no name. The selected row of a menu, a list or a finder is
+pane's plain; `name_chip off` (`:set name_chip off`) shows no name. Left of the name, in the top left corner, each pane shows the mode's letter (`C`, `I`, `V`, `R`), the focused pane's a chip in the mode's colour as on the bar. A pane with no top line (the default lines draw only those between panes) has it on the top of the line left of it, or, the leftmost, on its own first cell. `mode_chip off` shows none. The selected row of a menu, a list or a finder is
 `client.selected`'s colour, `client.focused`'s unless the config sets it.
 
 **Compact panes.** A pane too small to use (under 16 columns or 4 rows,
@@ -826,7 +827,41 @@ lines rounded             # panes', finders' and floats' lines: rounded (the
                           # edge (a top line on its row's top, a bottom line on
                           # its bottom, a side line on its inner side, no corners)
 focus_border lines        # box: the focused pane closed on all four sides
+name_chip on              # off: no pane's name on its top line
+mode_chip on              # off: no mode letter in a pane's top left corner
+os nix                    # win, mac: the system you type on, for a client
+                          # that cannot tell (over SSH; IMUX_OS says it)
+glyphs unicode            # basic: the symbols of Windows' console fonts;
+                          # ascii; for a terminal that does not say its own
+                          # (IMUX_GLYPHS); none written, os win's is basic
 ```
+
+### Each system's keys
+
+`:set os nix|win|mac` (Tab lists them) says which system you type on.
+Keys of a system's own go in an `os` block, read after the rest of the
+config: for the same key, the block's binding wins over the others, and
+setting another system takes them away again.
+
+```
+os win {
+    bindsym $mod+t open          # Alt+Enter is the terminal's fullscreen
+    bindsym $mod+Shift+q kill
+}
+os mac {
+    mode "command" {
+        bindsym x kill
+    }
+}
+```
+
+The default config has one: `os win` binds `$mod+t` to open a pane. On
+`mac`, the characters Option types (`˙` for Option+h, `¡` for Option+1,
+the US layout's) are read as the Alt keys pressed, so `$mod` keys work
+in Terminal.app and iTerm2 without Option as Meta. Option+e, i, n and u
+type an accent that waits for the next key: `$mod+i` is Option+i then
+Space there. A client on Windows or macOS knows its system; over SSH it
+takes the config's `os`, unless `IMUX_OS=mac` says it.
 
 With `rounded` or `middle`, where the tiled panes' lines meet they are
 joined (`├`, `┤`, `┬`, `┴`, `┼`); a program's own box drawing beside them
@@ -1027,7 +1062,7 @@ end. `:set NAME` says its value now and what it takes; `:set` alone
 opens the command line on `set `, whose completions list every setting
 with its value now (`set hints   off · on|off`), and once a name is
 typed, each value it takes (`now` beside the one it has). The settings:
-`theme`, `statusbars`, `lines`, `focus_wrapping`, `focus_border`, `name_chip`,
+`theme`, `statusbars`, `lines`, `focus_wrapping`, `focus_border`, `name_chip`, `mode_chip`, `os`, `glyphs`,
 `compact`, `numbers`, `node_numbers`, `hints`, `operator`, `speculate`, `desktop-notices`,
 `input-history`, `timeoutlen` and `editor`. A value the config would
 refuse is refused, and nothing is written.

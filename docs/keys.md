@@ -41,6 +41,10 @@ for word editing, and some editors and tools use it everywhere.
 | `$mod+Esc`, `$mod+Shift+Esc` | leave INPUT; the next key as typed | GNOME: cycle windows (`$mod+i` leaves INPUT too) |
 | `$mod+Return` | a new pane | WezTerm, Windows Terminal: fullscreen |
 | `$mod+arrows` | focus | Windows Terminal: focus among its own panes |
+| `$mod+Shift+arrows`, `$mod+Shift+-`, `$mod+Shift+=` | move; splits | Windows Terminal: resize and split its own panes |
+| `$mod+Return`, `$mod+Space`, `$mod+F4` | | Windows' console (`cmd`): fullscreen, the window menu, close |
+| `Ctrl+v`, `Ctrl+a`, `Ctrl+f`, `Ctrl+m` (programs' keys) | | Windows' console with its Ctrl shortcuts on (Properties › Options): paste, select all, find, mark |
+| the Windows key | | Windows itself: it never reaches a terminal, so `$mod` cannot be it there |
 | everything on `$mod` | | i3 or sway with `$mod` set to Alt |
 | everything on `$mod` | | macOS, unless the terminal sends Option as Meta |
 
@@ -291,7 +295,10 @@ COMMAND, `i` to INPUT.
   macOS users should have the terminal send Option as Meta (iTerm2: Esc+;
   Terminal: Use Option as Meta; kitty: `macos_option_as_alt`; Ghostty:
   `macos-option-as-alt`; Alacritty: `option_as_alt`). Windows Terminal
-  users should unbind Alt+Enter and Alt+arrows.
+  users should unbind Alt+Enter, Alt+arrows and Alt+Shift+arrows (Settings ›
+  Actions); in Windows' own console, switch off "Enable Ctrl key shortcuts"
+  (Properties › Options) and use `$mod+o` where Alt+Space or Alt+Enter is
+  taken.
 
 ### Later: seamless Neovim splits
 

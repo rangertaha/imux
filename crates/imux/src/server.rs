@@ -1455,7 +1455,16 @@ impl Session {
                 return;
             }
             Event::Key(key) if key.kind == KeyEventKind::Release => return,
-            Event::Key(key) => ctm::Event::Key(key),
+            // As its system's terminal meant it (a Mac's Option).
+            Event::Key(key) => {
+                let os = self
+                    .clients
+                    .get(&id)
+                    .map_or(crate::caps::Os::Nix, |client| {
+                        client.caps.os(self.manager.config())
+                    });
+                ctm::Event::Key(crate::os_keys::read(os, key))
+            }
             Event::Mouse(mouse) => ctm::Event::Mouse(mouse),
             Event::Paste(text) => ctm::Event::Paste(text),
             Event::FocusGained | Event::FocusLost => {
@@ -4523,13 +4532,14 @@ impl Session {
                 }
                 client.waited = None;
                 let caps = client.caps;
+                let glyphs = caps.default_glyphs(manager.config());
                 let phase = phases.start("imux.draw.render");
                 let drawn = client.terminal.draw(|frame| {
                     match full.filter(|full| *full != frame.area()) {
                         Some(full) => cropped(manager, full, frame),
                         None => manager.view(frame),
                     }
-                    caps.fit(frame.buffer_mut());
+                    caps.fit(frame.buffer_mut(), glyphs);
                 });
                 phases.add(phase);
                 if drawn.is_err() {
@@ -5682,8 +5692,10 @@ pub(crate) fn with_setting_line(text: &str, name: &str, value: &str) -> String {
     let mut out: Vec<String> = Vec::new();
     let mut placed = false;
     for kept in text.lines() {
-        let own =
-            !kept.starts_with(char::is_whitespace) && kept.split_whitespace().next() == Some(name);
+        // Its line, not a block it opens (`os win {`).
+        let own = !kept.starts_with(char::is_whitespace)
+            && kept.split_whitespace().next() == Some(name)
+            && !kept.trim_end().ends_with('{');
         if !own {
             out.push(kept.to_owned());
         } else if !placed {
@@ -5721,6 +5733,11 @@ mod setting_tests {
         assert_eq!(
             with_setting_line("hintsy on\n", "hints", "on"),
             "hintsy on\nhints on\n"
+        );
+        // A block it opens is not its line: its own goes at the end.
+        assert_eq!(
+            with_setting_line("os win {\n    bindsym $mod+t open\n}\n", "os", "mac"),
+            "os win {\n    bindsym $mod+t open\n}\nos mac\n"
         );
     }
 }

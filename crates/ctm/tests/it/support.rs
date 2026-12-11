@@ -467,8 +467,12 @@ pub(crate) fn manager() -> Manager {
 /// A manager over the default config with `config` read over it. The
 /// tests press the keys a person has: a key the defaults lack is bound by
 /// the test that needs it, here, so no test leans on keys nobody has.
+///
+/// The mode's letter in a pane's corner is off here (`mode_chip off`), so
+/// a test of the lines sees their corners; a test of the letter turns it
+/// on.
 pub(crate) fn manager_with(config: &str) -> Manager {
-    let Ok(config) = Config::parse(config) else {
+    let Ok(config) = Config::parse(&format!("mode_chip off\n{config}")) else {
         panic!("the test's config reads");
     };
     Manager::new(config, Box::new(Registry))
