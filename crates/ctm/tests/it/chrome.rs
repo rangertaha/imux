@@ -1020,3 +1020,80 @@ fn the_menus_current_workspace_does_nothing() {
     crate::support::press(&mut m, "Return");
     assert_eq!(m.tree().current(), 1, "still on the one showing");
 }
+
+/// A host whose command takes arguments it completes (imux's `trigger
+/// NAME key=value`): Tab puts its completions in the line.
+mod host_completes {
+    use std::borrow::Cow;
+
+    use ctm::{Component, Components, Config, Manager, PaneView};
+    use ratatui::buffer::Buffer;
+    use ratatui::layout::Rect;
+
+    use crate::support::{press, screen, type_in};
+
+    struct Blank;
+
+    impl Component for Blank {
+        fn title(&self) -> Cow<'_, str> {
+            Cow::Borrowed("blank")
+        }
+        fn render(&mut self, _: Rect, _: &mut Buffer, _: &PaneView<'_>) {}
+    }
+
+    struct Parts;
+
+    impl Components for Parts {
+        fn names(&self) -> Vec<String> {
+            vec!["blank".to_owned()]
+        }
+        fn default_name(&self) -> String {
+            "blank".to_owned()
+        }
+        fn title(&self, _: &str) -> Option<String> {
+            Some("Blank".to_owned())
+        }
+        fn create(&mut self, _: &str, _: Option<&serde_json::Value>) -> Option<Box<dyn Component>> {
+            Some(Box::new(Blank))
+        }
+        fn commands(&self) -> Vec<String> {
+            vec!["trigger".to_owned()]
+        }
+        fn complete(&self, line: &str) -> Vec<(String, String)> {
+            match line.trim_start() {
+                "trigger de" => vec![("trigger deploy ".to_owned(), "ship it".to_owned())],
+                "trigger deploy " => vec![("trigger deploy env=".to_owned(), "string".to_owned())],
+                _ => Vec::new(),
+            }
+        }
+    }
+
+    /// The command line's text, as drawn.
+    fn line(m: &mut Manager) -> String {
+        let shown = screen(m, 100, 30);
+        shown
+            .lines()
+            .find(|line| line.starts_with(':'))
+            .unwrap_or_default()
+            .trim_end_matches(['│', ' '])
+            .trim_start_matches(':')
+            .to_owned()
+    }
+
+    #[test]
+    fn tab_completes_a_host_command_s_arguments_as_the_host_says() {
+        let mut m = Manager::new(Config::default(), Box::new(Parts));
+        press(&mut m, "$mod+Return");
+        press(&mut m, ":");
+        type_in(&mut m, "trigger de");
+        let shown = screen(&mut m, 100, 30);
+        assert!(shown.contains("ship it"), "its note shown: {shown}");
+        press(&mut m, "Tab");
+        assert_eq!(line(&mut m), "trigger deploy");
+        press(&mut m, "Escape");
+        press(&mut m, ":");
+        type_in(&mut m, "trigger deploy ");
+        press(&mut m, "Tab");
+        assert_eq!(line(&mut m), "trigger deploy env=");
+    }
+}

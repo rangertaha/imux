@@ -108,6 +108,8 @@ const EXPORT_LAYOUT: &str = "export-layout";
 /// `import-layout FILE`: a layout file's workspaces added to the free
 /// ones, its panes started (their startup scripts run).
 const IMPORT_LAYOUT: &str = "import-layout";
+/// `trigger NAME key=value …`: a script's action triggered.
+const TRIGGER: &str = "trigger";
 /// i3's name for `import-layout`.
 const APPEND_LAYOUT: &str = "append_layout";
 /// Host commands a service's command line runs only as an admin: a file
@@ -385,6 +387,14 @@ impl Components for Parts {
         host_command_about(name).map(str::to_owned)
     }
 
+    fn complete(&self, line: &str) -> Vec<(String, String)> {
+        let typed = line.trim_start();
+        match typed.split_once(' ') {
+            Some((TRIGGER, rest)) => script::complete(TRIGGER, rest),
+            _ => Vec::new(),
+        }
+    }
+
     fn hidden_commands(&self) -> Vec<String> {
         HIDDEN_COMMANDS
             .iter()
@@ -524,6 +534,20 @@ enum Pending {
     Control(mpsc::SyncSender<Reply>),
     /// An extension command's run: its answer is said.
     Command(String),
+    /// A script's call (`imux::call`, a program's `call`), by the number
+    /// its answer is waited for by ([`script::answer`]).
+    Script(u64),
+}
+
+/// A script's program's name in `:services`: its own and its number
+/// (`deploy#3`), so two of one name are told apart; one word, as
+/// `services stop NAME` reads it.
+fn program_row_name(program: &script::ProgramRow) -> String {
+    format!(
+        "{}#{}",
+        program.name.replace(char::is_whitespace, "-"),
+        program.id
+    )
 }
 
 /// Whether `name` is one of imux's own commands or ctm's (`kill`,
@@ -547,6 +571,7 @@ fn host_command_about(name: &str) -> Option<&'static str> {
         RENAME => "rename this session",
         SESSIONS => "list the sessions",
         SERVICES => "start and stop services",
+        TRIGGER => "trigger a script's action",
         SWITCH => "go to another session",
         NEW_SESSION => "start another session",
         POPUP => "a floating shell",
@@ -663,6 +688,7 @@ impl Parts {
             VIEW,
             HIDE,
             SERVICES,
+            TRIGGER,
             INSTRUMENT,
             EXPORT_LAYOUT,
             IMPORT_LAYOUT,
@@ -972,6 +998,15 @@ struct Runs {
     /// Panes services opened as their own (`pane.open`'s `owned`): each
     /// closed when its service's connection ends ([`Session::forget`]).
     owned: Vec<(imux_kernel::ServiceId, u32)>,
+    /// The service hearing the topics the scripts listen to, and those
+    /// topics ([`Session::listen_topics`]).
+    listening: (
+        Option<imux_kernel::ServiceId>,
+        std::collections::BTreeSet<String>,
+    ),
+    /// The scripts' tasks as the monitor was last given them: how many,
+    /// how many times one was set ([`script::tasks_changed`]).
+    tasks_seen: (usize, u64),
 }
 
 /// The session: its tree, its clients, and whether it is ending.
@@ -1627,7 +1662,7 @@ impl Session {
             }
             KILL_SESSION => self.kill(KillLayout::Forget),
             RELOAD => {
-                let said = match self.reload() {
+                let said = match self.reload(true) {
                     Ok(said) => said,
                     Err(why) => {
                         self.manager.fail(why);
@@ -1675,6 +1710,7 @@ impl Session {
                     CHAT | UNAME | STATUS | WHO | ME | MSG => self.chat_command(word, rest),
                     VIEW => self.view_command(by, rest),
                     SERVICES => self.services_command(rest),
+                    TRIGGER => self.trigger_command(rest),
                     NEW_SESSION => self
                         .new_session(rest)
                         .and_then(|name| self.switch(by, &name)),
@@ -2530,13 +2566,17 @@ impl Session {
     /// again ([`Self::rerun_scripts`]).
     ///
     /// What is said of it: read again, or what did not read with it.
-    fn reload(&mut self) -> Result<String, String> {
+    /// Reads the config again; with `scripts`, the Rune scripts run again
+    /// too (`:reload`), what they held let go. A setting changed (`:set`)
+    /// or the config file edited reads the config alone: the scripts'
+    /// programs, timers and progress go on.
+    fn reload(&mut self, scripts: bool) -> Result<String, String> {
         let reloaded = (self.reload)()?;
         let mut config = reloaded.config;
         let mut warnings = reloaded.warnings;
         // The scripts run again, what they held let go first: their lines
         // are read below as the new ones.
-        let stopped = self.rerun_scripts();
+        let stopped = scripts.then(|| self.rerun_scripts());
         // The scripts' lines and the keys bound since, read as at start
         // (imux's own lines too), over what the file says now.
         let mut own = crate::Own {
@@ -2560,14 +2600,17 @@ impl Session {
         extensions.extend(own.manifests());
         let extensions = crate::one_a_name(extensions, &mut warnings);
         // The plugins' services as at start, each joined again unless it
-        // was stopped (`imux NAME stop`).
-        let plugins = plugins_named_apart(script::services(), &extensions, &mut warnings);
-        for def in &plugins {
-            if !stopped.contains(&def.name) {
-                self.kernel.add_local(script_service_maker(def.clone()));
+        // was stopped (`imux NAME stop`); the scripts not run again, theirs
+        // run on as they are.
+        if let Some(stopped) = stopped {
+            let plugins = plugins_named_apart(script::services(), &extensions, &mut warnings);
+            for def in &plugins {
+                if !stopped.contains(&def.name) {
+                    self.kernel.add_local(script_service_maker(def.clone()));
+                }
             }
+            self.runs.plugins = plugins;
         }
-        self.runs.plugins = plugins;
         // One namespace: a plugin's service running here keeps its name.
         let extensions = manifests_named_apart(extensions, &self.runs.plugins, &mut warnings);
         self.off = own.off;
@@ -2771,6 +2814,21 @@ impl Session {
     /// does whichever it is not (toggle): an extension, or a Rune
     /// plugin's service.
     fn switch_service(&mut self, verb: &str, name: &str) -> Result<String, String> {
+        // A script's program: stopped, never started again from here.
+        if let Some(program) = script::programs()
+            .into_iter()
+            .find(|program| program_row_name(program) == name)
+        {
+            if verb == "start" {
+                return Err(format!("{name}: a script's program, started by its script"));
+            }
+            // Nothing of it left running, or ending already: not stopped
+            // by this.
+            if !script::stop_program(program.id) {
+                return Err(format!("{name}: not running: ended, or ending already"));
+            }
+            return Ok(format!("{name} stopped"));
+        }
         let plugin = self
             .runs
             .plugins
@@ -2874,6 +2932,7 @@ impl Session {
                 failing: self.supervisor.failing(&manifest.name),
                 meter: meter(&manifest.name, true),
                 log: crate::paths::extension_log(&dir, &self.name, &manifest.name),
+                program: None,
             });
         let plugins = self.runs.plugins.iter().map(|def| {
             let meter = meter(&def.name, false);
@@ -2894,9 +2953,28 @@ impl Session {
                 failing: false,
                 meter,
                 log: std::path::PathBuf::new(),
+                program: None,
             }
         });
-        extensions.chain(plugins).collect()
+        // The scripts' programs, each named with its number: `deploy#3`.
+        let programs = script::programs()
+            .into_iter()
+            .map(|program| crate::services::Service {
+                name: program_row_name(&program),
+                description: format!("a program script {} started", program.script),
+                role: String::new(),
+                command: program.command.clone(),
+                kind: crate::services::Kind::Program,
+                enabled: false,
+                started: true,
+                stats: None,
+                waiting: None,
+                failing: false,
+                meter: None,
+                log: std::path::PathBuf::new(),
+                program: Some(program),
+            });
+        extensions.chain(plugins).chain(programs).collect()
     }
 
     /// Whether built-in `name` is switched off: said if so.
@@ -2941,7 +3019,7 @@ impl Session {
             ));
             return;
         }
-        if let Err(why) = self.reload() {
+        if let Err(why) = self.reload(false) {
             self.manager.fail(why);
             return;
         }
@@ -2969,7 +3047,7 @@ impl Session {
             return;
         }
         *seen = now;
-        let said = match self.reload() {
+        let said = match self.reload(false) {
             Ok(said) => format!(
                 "the config changed: {}",
                 said.trim_start_matches("the config was ")
@@ -3600,9 +3678,23 @@ impl Session {
             Control::Views => Ok(self.views_report()),
             Control::Metrics => Ok(self.sample(false)),
             Control::Services => Ok(self.services_report()),
+            Control::Actions => Ok(json!({ "actions": script::actions() })),
+            Control::Trigger { name, params } => self.trigger(&name, params, self.caller),
+            Control::Tasks => Ok(json!({
+                "tasks": script::tasks()
+                    .into_iter()
+                    .map(|(script, name, value, text, age)| json!({
+                        "script": script,
+                        "name": name,
+                        "value": value,
+                        "text": text,
+                        "age_ms": u64::try_from(age.as_millis()).unwrap_or(u64::MAX),
+                    }))
+                    .collect::<Vec<_>>(),
+            })),
             // Answered in `handle`, where a service's answer can wait.
             Control::Call { method, .. } => Err(format!("{method}: no answer here")),
-            Control::Reload => Ok(json!({ "said": self.reload()? })),
+            Control::Reload => Ok(json!({ "said": self.reload(true)? })),
             // A plugin's service: started or stopped as `:services` does.
             Control::Run { name, on } if self.runs.plugins.iter().any(|def| def.name == name) => {
                 self.run_plugin(&name, on)
@@ -3787,6 +3879,10 @@ impl Session {
     /// `--keep`; forgets it when it was ended on purpose (killed, quit)
     /// or its last pane closed.
     fn finish(&mut self) {
+        // The scripts' programs end with the session, given their grace.
+        for ending in script::end_programs() {
+            let _ = ending.join();
+        }
         if self.kernel.heard("session.ending") {
             let why = self.ending.clone().unwrap_or_default();
             self.kernel
@@ -3906,7 +4002,11 @@ impl Session {
             return answer;
         }
         let owner = owner_of(call)?;
-        let answer = crate::host::control_of(&call.method, &call.params).and_then(|control| {
+        // The panes open before: a pane asked to be owned is the
+        // service's only when it is made now, never one there already
+        // (the one chat pane `pane.open` answers with).
+        let before = owner.map(|_| self.open_panes());
+        let mut answer = crate::host::control_of(&call.method, &call.params).and_then(|control| {
             self.caller = caller;
             let answer = self.control(control);
             self.caller = None;
@@ -3917,26 +4017,28 @@ impl Session {
             self.script_actions();
             answer
         });
-        if let (Some(owner), Ok(opened)) = (owner, &answer)
-            && let Some(pane) = opened["pane"]
-                .as_u64()
-                .and_then(|pane| u32::try_from(pane).ok())
+        if let (Some(owner), Some(before), Ok(opened)) = (owner, &before, &mut answer)
+            && let Some(pane) = made_now(opened, before)
         {
             self.own_pane(owner, pane);
         }
         answer
     }
 
+    /// The panes open now, by number.
+    fn open_panes(&self) -> std::collections::HashSet<u32> {
+        self.manager
+            .all_panes()
+            .into_iter()
+            .map(ctm::PaneId::get)
+            .collect()
+    }
+
     /// Pane `pane` service `owner`'s: closed when its connection ends,
     /// whatever became of the service (killed, stopped). Those already
     /// closed are let go of here.
     fn own_pane(&mut self, owner: imux_kernel::ServiceId, pane: u32) {
-        let open: std::collections::HashSet<u32> = self
-            .manager
-            .all_panes()
-            .into_iter()
-            .map(ctm::PaneId::get)
-            .collect();
+        let open = self.open_panes();
         self.runs.owned.retain(|(_, pane)| open.contains(pane));
         self.runs.owned.push((owner, pane));
     }
@@ -3992,6 +4094,7 @@ impl Session {
                 Some(Pending::Control(replies)) => {
                     let _ = replies.try_send(Reply::Control(answer));
                 }
+                Some(Pending::Script(id)) => script::answer(id, answer),
                 Some(Pending::Command(name)) => match answer {
                     Ok(serde_json::Value::Null) => {}
                     Ok(serde_json::Value::String(said)) => self.manager.say(said),
@@ -4075,9 +4178,11 @@ impl Session {
         // Over the config as it is now, never read again from disk (a
         // config file with an error since is no reason to refuse it);
         // kept for the reloads after.
+        // For its key of its mode: a key bound again takes the place of
+        // the line kept before, in the config as in `bound`.
         let mut config = self.manager.config().clone();
         config
-            .extend_lines(&line)
+            .extend_lines_for(&format!("{mode} {held}"), &line)
             .map_err(|err| format!("{line}: {err}"))?;
         self.bound.keep(mode, held, line);
         self.apply_config(config);
@@ -4305,6 +4410,12 @@ impl Session {
                 }
             }
         }
+        // The timers due, and what the scripts' programs wrote: lines
+        // left for the next turn wake it.
+        script::run_timers();
+        if script::programs_turn() {
+            self.shell.waker.wake();
+        }
         // Lines a flood brought past the most that wait: counted, said.
         for (pattern, n) in shell.take_skipped() {
             script::skipped(&pattern, n);
@@ -4317,6 +4428,7 @@ impl Session {
             }
         }
         self.script_actions();
+        self.listen_topics();
         // Only the patterns new since the last turn: the shell's list is
         // written (a lock the pane readers wait on) only when it grows.
         for pattern in script::patterns_from(self.watched) {
@@ -4439,14 +4551,18 @@ impl Session {
     }
 
     /// Does what the scripts asked, each held to the role it was queued
-    /// with. An action may run a script that asks for more: as deep as
-    /// this a turn; what is left waits for the next turn, its role kept.
+    /// with. An action may run a script that asks for more: done in the
+    /// same turn, up to [`script::MOST_A_TURN`] in all; what is left
+    /// waits for the next turn, in order, its role kept, the loop woken
+    /// for it.
     fn script_actions(&mut self) {
-        for _ in 0..8 {
-            let actions = script::take_queued();
+        let mut left = script::MOST_A_TURN;
+        while left > 0 {
+            let actions = script::take_some(left);
             if actions.is_empty() {
                 break;
             }
+            left -= actions.len();
             for (action, role) in actions {
                 self.act(action, role);
             }
@@ -4458,17 +4574,24 @@ impl Session {
     /// later.
     fn act(&mut self, action: Action, role: Option<imux_kernel::Role>) {
         if let Some(role) = role {
+            // A call is held to its method's own least role, as any
+            // caller's is.
             let needs = match action {
-                Action::Say(_) => imux_kernel::Role::Viewer,
+                Action::Say(_) | Action::Call { .. } => imux_kernel::Role::Viewer,
                 _ => imux_kernel::Role::Operator,
             };
             if role < needs {
-                self.manager.say(format!(
+                let why = format!(
                     "script: {} needs the {} role; its caller is {}",
                     action.what(),
                     needs.name(),
                     role.name()
-                ));
+                );
+                // A call refused is still answered: its function hears why.
+                if let Action::Call { id, .. } = action {
+                    script::answer(id, Err(why.clone()));
+                }
+                self.manager.say(why);
                 return;
             }
         }
@@ -4537,7 +4660,143 @@ impl Session {
                     .say(format!("script: {topic} is the session's own topic"));
             }
             Action::Publish(topic, data) => self.kernel.publish(&topic, data),
+            Action::Call { method, params, id } => self.script_call(&method, params, id, role),
+            Action::Trigger(name, params, depth) => {
+                if let Err(why) = self.trigger_at(&name, params, role, depth) {
+                    self.manager.say(format!("script: {why}"));
+                }
+            }
         }
+    }
+
+    /// A script's call of kernel method `method` (`imux::call`, a
+    /// program's `call`), as `role` (none: the session's own, an
+    /// admin's): a service's answer handed back when it comes, the
+    /// host's at once, by the number `id` the script waits for it by.
+    fn script_call(
+        &mut self,
+        method: &str,
+        params: serde_json::Value,
+        id: u64,
+        role: Option<imux_kernel::Role>,
+    ) {
+        self.next_call += 1;
+        let call = self.next_call;
+        if self.kernel.call_as(call, method, params.clone(), role) {
+            self.calls.insert(call, Pending::Script(id));
+            return;
+        }
+        // The host's own, answered as `imux call` answers it, held to the
+        // method's least role and its command lines to the caller's.
+        let host = imux_kernel::HostCall {
+            from: imux_kernel::HOST,
+            id: call,
+            method: method.to_owned(),
+            params,
+            role: role.unwrap_or(imux_kernel::Role::Admin),
+        };
+        let answer = crate::api::allowed(method, host.role)
+            .and_then(|()| self.answer_host_call(&host, role));
+        script::answer(id, answer);
+    }
+
+    /// Action `name` triggered with `params`, as `role` (none: the
+    /// session's own): it needs an operator (an action runs code), its
+    /// parameters are checked, `action.NAME` is published with them for
+    /// the kernel's services, and the scripts' listeners hear it.
+    fn trigger(
+        &mut self,
+        name: &str,
+        params: serde_json::Value,
+        role: Option<imux_kernel::Role>,
+    ) -> Result<serde_json::Value, String> {
+        self.trigger_at(name, params, role, 0)
+    }
+
+    /// [`Self::trigger`], `depth` triggers deep: what its listeners
+    /// trigger is one deeper ([`script::Action::Trigger`]).
+    fn trigger_at(
+        &mut self,
+        name: &str,
+        params: serde_json::Value,
+        role: Option<imux_kernel::Role>,
+        depth: usize,
+    ) -> Result<serde_json::Value, String> {
+        let params = script::may_trigger(name, params, role)?;
+        let topic = format!("action.{name}");
+        if self.kernel.heard(&topic) {
+            self.kernel
+                .publish(&topic, serde_json::Value::Object(params.clone()));
+        }
+        let heard = script::fire(name, &params, role, depth);
+        Ok(serde_json::json!({ "action": name, "listeners": heard }))
+    }
+
+    /// `trigger NAME key=value …`: action NAME triggered, its parameters
+    /// read as their types.
+    fn trigger_command(&mut self, rest: &str) -> Result<String, String> {
+        let (name, words) = rest.split_once(' ').unwrap_or((rest, ""));
+        if name.is_empty() {
+            let names: Vec<String> = script::actions()
+                .iter()
+                .filter_map(|action| action["name"].as_str().map(str::to_owned))
+                .collect();
+            return Err(if names.is_empty() {
+                format!("{TRIGGER} NAME key=value …: no script registered an action")
+            } else {
+                format!("{TRIGGER} NAME key=value …: {}", names.join(", "))
+            });
+        }
+        let params = script::words_of(name, words)?;
+        let answer = self.trigger(name, serde_json::Value::Object(params), self.caller)?;
+        Ok(format!(
+            "{name} triggered ({} listening)",
+            answer["listeners"].as_u64().unwrap_or(0)
+        ))
+    }
+
+    /// The kernel's topics the scripts listen to, subscribed: by a
+    /// service of their own (a viewer's, which hears all a viewer may),
+    /// made again when they change.
+    fn listen_topics(&mut self) {
+        let wanted = script::topics();
+        if wanted == self.runs.listening.1 {
+            return;
+        }
+        if let Some(id) = self.runs.listening.0.take() {
+            self.kernel.remove(id);
+        }
+        if !wanted.is_empty() {
+            self.runs.listening.0 = self.kernel.add_local(Box::new(|| {
+                Box::new(crate::script_service::Listening::new(script::topics()))
+            }));
+        }
+        self.runs.listening.1 = wanted;
+    }
+
+    /// The scripts' tasks given to the monitor: whether they changed.
+    /// Copied only when they did.
+    fn show_tasks(&mut self) -> bool {
+        let Some(tasks) = script::tasks_changed(&mut self.runs.tasks_seen) else {
+            return false;
+        };
+        let tasks = tasks
+            .into_iter()
+            .map(|(script, name, value, text, _)| ctm::Task {
+                chip: if name == script {
+                    script
+                } else {
+                    format!("{script}:{name}")
+                },
+                text,
+                progress: value.map_or(ctm::Progress::Busy, |value| {
+                    // Held to 0..=100 when it was set.
+                    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+                    ctm::Progress::Percent(value.round() as u8)
+                }),
+            })
+            .collect();
+        self.manager.set_tasks(tasks)
     }
 
     fn info(&self) -> Info {
@@ -4663,7 +4922,7 @@ impl Session {
             self.show_status();
             dirty = true;
         }
-        dirty
+        dirty | self.show_tasks()
     }
 
     /// The panes closed by any way left out of every view no client has
@@ -5122,6 +5381,27 @@ fn owner_of(call: &imux_kernel::HostCall) -> Result<Option<imux_kernel::ServiceI
         }
         Some(_) => Err("\"owned\": true or false".to_owned()),
     }
+}
+
+/// The pane a `pane.open` answered with (`opened`) when it was made by
+/// it, not open `before`. One open before (a pane of which there is one,
+/// as the chat) is said in the answer to be no one's own: `"owned":
+/// false, "existing": true`.
+fn made_now(
+    opened: &mut serde_json::Value,
+    before: &std::collections::HashSet<u32>,
+) -> Option<u32> {
+    let pane = opened["pane"]
+        .as_u64()
+        .and_then(|pane| u32::try_from(pane).ok())?;
+    if before.contains(&pane) {
+        if let Some(fields) = opened.as_object_mut() {
+            fields.insert("owned".to_owned(), false.into());
+            fields.insert("existing".to_owned(), true.into());
+        }
+        return None;
+    }
+    Some(pane)
 }
 
 /// Takes connections on `listener`, each served on a thread of its own.
@@ -5676,6 +5956,8 @@ fn run_within(options: Options, listener: Listener) -> io::Result<()> {
     let shared: Shared = Arc::default();
     accept(listener, msgs, Arc::clone(&shared));
 
+    // A script's program's lines wake the loop.
+    script::set_waker(waker.clone());
     let (mut session, shell) = start(options, waker)?;
     // Its first pane (or the layout's) open: closed before the first
     // turn ends, the session ends too.
@@ -5725,6 +6007,10 @@ fn run_within(options: Options, listener: Listener) -> io::Result<()> {
         } else {
             SLOW
         };
+        // A script's timer (or what the scripts left asked) wakes it sooner.
+        let wait = script::next_due().map_or(wait, |due| {
+            wait.min(due.saturating_duration_since(Instant::now()))
+        });
         let first = match inbox.recv_timeout(wait) {
             Ok(msg) => Some(msg),
             Err(mpsc::RecvTimeoutError::Timeout) => None,
@@ -5858,6 +6144,21 @@ mod tests {
         assert!(owner_of(&call(7, json("yes".into()))).is_err());
         // From no service (`imux call`): no connection to end with it.
         assert!(owner_of(&call(imux_kernel::HOST, json(true.into()))).is_err());
+    }
+
+    #[test]
+    fn a_pane_open_before_is_never_made_a_services_own() {
+        let before: std::collections::HashSet<u32> = [1, 4].into_iter().collect();
+        let mut opened = serde_json::json!({ "pane": 5 });
+        assert_eq!(made_now(&mut opened, &before), Some(5));
+        assert_eq!(opened, serde_json::json!({ "pane": 5 }));
+        // The one chat pane, there already: answered, said to be no one's.
+        let mut opened = serde_json::json!({ "pane": 4 });
+        assert_eq!(made_now(&mut opened, &before), None);
+        assert_eq!(
+            opened,
+            serde_json::json!({ "pane": 4, "owned": false, "existing": true })
+        );
     }
 
     #[test]

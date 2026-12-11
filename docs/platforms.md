@@ -38,7 +38,8 @@ The symbols come in three sets, each client its own:
 
 A client says its own with `IMUX_GLYPHS=unicode|basic|ascii`
 (`IMUX_ASCII=1` is `ascii`); one that does not gets the config's
-`glyphs` (`:set glyphs basic`, Tab listing them). From `cmd` on Windows,
+`glyphs` (`:set glyphs basic`, Tab listing them), else its system's
+(`basic` for `os win`, `unicode` for the others). From `cmd` on Windows,
 over SSH:
 
 ```console
@@ -70,7 +71,8 @@ before imux sees them:
   pressed, when that key is bound: `˙` is `$mod+h`. Off (the default),
   they are typed: `ß`, `ø`, `ç` are letters of other layouts.
 - Windows Terminal: unbind Alt+Enter and Alt+arrows. Where Alt+Enter
-  stays taken (Windows' own console, `cmd`), `$mod+o Return` opens a pane,
+  stays taken (Windows' own console, `cmd`), `$mod+o Return` opens a pane
+  (and `$mod+t`, the default config's `os win` block),
   and `$mod+i` leaves INPUT (Windows takes Alt+Esc to switch windows).
   Windows Terminal's own Ctrl+V (paste) and Alt+Shift+D (duplicate a
   pane) are taken too: defaults you can unbind in its settings.

@@ -350,9 +350,10 @@ with no `cwd`, `env` or other parameter that changes what runs, and then it may 
 nothing else an operator may. What a peer types is held to `typing`
 bytes a second (default 4096), and the session's bar shows who is
 typing where (`⌨ ci → pane 4`). Every request answered is published as
-`mesh.audit` (which `imux store` keeps), and written to
-`$XDG_STATE_HOME/imux/mesh/audit.log` only while no store runs: who,
-which method, which pane, how it went, never what was typed or read. `mesh.peers` lists this node's ID, where
+`mesh.audit` (which `imux store` keeps a copy of), and always written
+to `$XDG_STATE_HOME/imux/mesh/audit.log` (moved to `audit.log.1` past
+16 MiB): who, which method, which pane, how it went, never what was
+typed or read. `mesh.peers` lists this node's ID, where
 it listens and its peers.
 
 A pane's streams reach across too, as bytes, on libp2p streams of their
@@ -380,7 +381,16 @@ tasks and agents run on mesh nodes unchanged.
 ```sh
 imux mesh run laptop -- make test      # exit code: make's
 imux mesh run --tty laptop -- htop     # stdin too, the terminal raw
+imux mesh run --cwd ~/src laptop -- ls # a folder there: one not there is refused
 ```
+
+Its output comes out as the program wrote it, byte for byte (without
+`--tty`, nothing echoed, the terminal's `\r\n` made `\n` again). A
+program killed there, or the command interrupted here, exits with 128
+and the signal, as a shell says it. The pane there is the node's own:
+it closes when the command goes, and with the node if that ends first.
+A node silent for 15 seconds is taken for gone
+([the mesh's build order](mesh.md#build-order) has the protocol).
 
 `:mesh` opens the mesh as a tree, for hundreds of nodes: peers grouped
 by their first tag (`tags = ["prod"]` in mesh.toml), each with whether it

@@ -30,6 +30,7 @@ mod paths;
 mod prefetch;
 mod proto;
 mod script;
+mod script_program;
 mod script_service;
 mod server;
 mod services;
@@ -200,6 +201,18 @@ enum Command {
         /// The line
         #[arg(required = true, trailing_var_arg = true, allow_hyphen_values = true)]
         line: Vec<String>,
+    },
+    /// Triggers a script's action (`imux::action`) with its parameters,
+    /// each `key=value`, read as its type: `imux trigger deploy env=prod`
+    Trigger {
+        /// The session [default: this one, else 0]
+        #[arg(short = 't', long = "target")]
+        name: Option<String>,
+        /// The action
+        action: String,
+        /// Its parameters: key=value
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        params: Vec<String>,
     },
     /// Lists a session's panes
     #[command(visible_alias = "list-panes")]
@@ -1843,6 +1856,7 @@ fn remote(dir: &Path, command: Command) -> Result<(), String> {
             let socket = paths::socket(dir, &target(name)?);
             told(&socket, proto::Control::Command(line.join(" ")))
         }
+        command @ Command::Trigger { .. } => trigger(dir, command),
         Command::Panes { name, json } => list_panes(dir, name, json),
         Command::Open {
             name,
@@ -1924,6 +1938,52 @@ fn remote(dir: &Path, command: Command) -> Result<(), String> {
 
 /// Asks the session at `socket` for `control`, printing what its answer
 /// says: every command that acts says it one way.
+/// The command line `trigger ACTION key=value …` for `imux trigger`'s
+/// words: a value with spaces quoted, as the command line reads it; one
+/// that would end the line or its word (a quote, `;`, a line end) refused.
+fn trigger_line(action: &str, params: &[String]) -> Result<String, String> {
+    use std::fmt::Write as _;
+    // The name goes into the line as it is: one no action may have
+    // (`none; open`) would be read as more than a name.
+    if let Some(why) = script::action_name_refused(action) {
+        return Err(why);
+    }
+    let mut line = format!("trigger {action}");
+    for param in params {
+        if param.contains(['"', ';', '\n', '\r']) {
+            return Err(format!(
+                "{param:?}: a value holding a quote, ; or a line end: give it with imux call action.trigger"
+            ));
+        }
+        let (key, value) = param
+            .split_once('=')
+            .ok_or_else(|| format!("{param:?}: a parameter is key=value"))?;
+        if value.contains(char::is_whitespace) {
+            let _ = write!(line, " {key}=\"{value}\"");
+        } else {
+            let _ = write!(line, " {key}={value}");
+        }
+    }
+    Ok(line)
+}
+
+/// `imux trigger ACTION key=value …`.
+fn trigger(dir: &Path, command: Command) -> Result<(), String> {
+    let Command::Trigger {
+        name,
+        action,
+        params,
+    } = command
+    else {
+        return Err("not imux trigger".to_owned());
+    };
+    let socket = paths::socket(dir, &target(name)?);
+    told(
+        &socket,
+        proto::Control::Command(trigger_line(&action, &params)?),
+    )
+}
+
 fn told(socket: &Path, control: proto::Control) -> Result<(), String> {
     let done = client::control(socket, control)?;
     if let Some(said) = done["said"].as_str().filter(|said| !said.is_empty()) {
@@ -1987,6 +2047,7 @@ fn run(cli: Cli) -> Result<(), String> {
             command @ (Command::SendKeys { .. }
             | Command::Capture { .. }
             | Command::Run { .. }
+            | Command::Trigger { .. }
             | Command::Panes { .. }
             | Command::Open { .. }
             | Command::Rename { .. }
@@ -2018,14 +2079,7 @@ fn run(cli: Cli) -> Result<(), String> {
         }
         Some(Command::Ext { name, action }) => ext_command(&dir, name, action),
         Some(Command::Api { markdown }) => {
-            print!(
-                "{}",
-                if markdown {
-                    api::markdown()
-                } else {
-                    api::text()
-                }
-            );
+            print!("{}", api_tables(markdown));
             Ok(())
         }
         Some(Command::Mcp) => {
@@ -2049,6 +2103,15 @@ fn run(cli: Cli) -> Result<(), String> {
             fresh,
             command,
         }) => serve(&dir, cli.config.as_ref(), &name, fresh, command),
+    }
+}
+
+/// The host's API tables (`imux api`): as Markdown, or as text.
+fn api_tables(markdown: bool) -> String {
+    if markdown {
+        api::markdown()
+    } else {
+        api::text()
     }
 }
 
@@ -2710,5 +2773,15 @@ mod tests {
         assert_eq!(name.as_deref(), Some("work"));
         assert!(detached);
         assert_eq!(command, ["htop", "-d", "5"]);
+    }
+
+    #[test]
+    fn imux_trigger_puts_no_name_in_the_line_that_is_no_action_s() {
+        assert!(super::trigger_line("none; open", &[]).is_err());
+        assert!(super::trigger_line("a b", &[]).is_err());
+        assert_eq!(
+            super::trigger_line("deploy", &["env=two words".to_owned()]),
+            Ok("trigger deploy env=\"two words\"".to_owned())
+        );
     }
 }

@@ -703,6 +703,9 @@ pub struct Manager<A: App = NoApp> {
     /// Whether the monitor shows (`monitor`): a row for each pane in
     /// progress, at the tiling's top right.
     pub(crate) monitor: bool,
+    /// The host's tasks in progress, rows of the monitor under the
+    /// panes' ([`Manager::set_tasks`]).
+    pub(crate) tasks: Vec<crate::compact::Task>,
     /// Whether a panel rises in steps (the host's `smooth`), or at once.
     smooth: bool,
     /// What the keymap lint found in the person's `map` lines, said at
@@ -801,6 +804,7 @@ impl<A: App> Manager<A> {
             edge_flash: None,
             exploded: false,
             monitor: false,
+            tasks: Vec::new(),
             smooth: false,
             lint_said: None,
             theme,
@@ -818,6 +822,16 @@ impl<A: App> Manager<A> {
         // first picker is no command of the person's for the model to count.
         let picker = crate::chrome::picker::Picker::new(self, &crate::command::PickerTab::Start);
         self.open_overlay(Box::new(picker));
+    }
+
+    /// Sets the host's tasks in progress (a script's work), each a row of
+    /// the monitor under the panes in progress: whether they changed.
+    pub fn set_tasks(&mut self, tasks: Vec<crate::compact::Task>) -> bool {
+        if self.tasks == tasks {
+            return false;
+        }
+        self.tasks = tasks;
+        true
     }
 
     /// Sets the host's text at the bar's right end, before the clock.
@@ -1276,6 +1290,12 @@ impl<A: App> Manager<A> {
     /// What the host's command `name` does, in a few words.
     pub(crate) fn host_command_about(&self, name: &str) -> Option<String> {
         self.components.command_about(name)
+    }
+
+    /// What the host completes typed `line` to: whole lines, each with a
+    /// note.
+    pub(crate) fn host_complete(&self, line: &str) -> Vec<(String, String)> {
+        self.components.complete(line)
     }
 
     /// What a typed line runs. Every way of running a line (the command

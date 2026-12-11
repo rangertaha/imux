@@ -42,7 +42,7 @@ for word editing, and some editors and tools use it everywhere.
 | `$mod+Return` | a new pane | WezTerm, Windows Terminal: fullscreen |
 | `$mod+arrows` | focus | Windows Terminal: focus among its own panes |
 | `$mod+Shift+arrows`, `$mod+Shift+-`, `$mod+Shift+=` | move; splits | Windows Terminal: resize and split its own panes |
-| `$mod+Return`, `$mod+Space`, `$mod+F4` | | Windows' console (`cmd`): fullscreen, the window menu, close |
+| `$mod+Return`, `$mod+Space`, `$mod+F4` | | Windows' console (`cmd`): fullscreen, the window menu, close (`$mod+o Return` opens a pane; with `os win`, `$mod+t` too) |
 | `$mod+Esc` | leave INPUT | Windows: switch windows (`$mod+i` leaves INPUT too) |
 | `Ctrl+v`, `$mod+Shift+d` (programs' keys; imux's none) | | Windows Terminal: paste, duplicate the pane (its defaults: unbind them in its settings) |
 | `Ctrl+v`, `Ctrl+a`, `Ctrl+f`, `Ctrl+m` (programs' keys) | | Windows' console with its Ctrl shortcuts on (Properties › Options): paste, select all, find, mark |
@@ -210,6 +210,7 @@ without leaving the program for long. `imux keys` lists the whole tree.
 | keys | does |
 |---|---|
 | `Space`, `p`, `:`, `?` | the launcher, the commands, the command line, help |
+| `Return` | a new pane, as `$mod+Return` (where the terminal takes Alt+Enter) |
 | `g`, `v` | the map; the next key to the program as typed |
 | `y`, `/` | the scrollback, a search in it |
 | `f` find | `f` launch, `o` open, `c` commands, `i` what was typed, `n` the notes, `p` find in the panes, `a` the panes, `b` a paste buffer |
@@ -300,7 +301,7 @@ COMMAND, `i` to INPUT.
   users should unbind Alt+Enter, Alt+arrows and Alt+Shift+arrows (Settings ›
   Actions); in Windows' own console, switch off "Enable Ctrl key shortcuts"
   (Properties › Options) and use `$mod+o` where Alt+Space or Alt+Enter is
-  taken.
+  taken (`$mod+o Return` opens a pane; `os win` binds `$mod+t` too).
 
 ### Later: seamless Neovim splits
 

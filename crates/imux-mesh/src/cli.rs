@@ -224,6 +224,33 @@ struct Extension {
 /// there).
 type Stamp = Option<(Option<std::time::SystemTime>, u64)>;
 
+/// How giving the node the revocations went.
+#[derive(Debug, PartialEq, Eq)]
+enum Given {
+    /// It has them (or there is no node to give them).
+    Taken,
+    /// Its queue full: to be given them again.
+    Busy,
+    /// They could not be read, or the node stopped: why.
+    Failed(String),
+}
+
+impl Given {
+    /// Whether nothing is left to try again until they change.
+    fn done(&self) -> bool {
+        *self != Self::Busy
+    }
+}
+
+/// `trust` given to `node`, without waiting.
+fn give(node: &mpsc::Sender<Ask>, trust: Trust) -> Given {
+    match node.try_send(Ask::Trust { trust }) {
+        Ok(()) => Given::Taken,
+        Err(mpsc::error::TrySendError::Full(_)) => Given::Busy,
+        Err(mpsc::error::TrySendError::Closed(_)) => Given::Failed("the node stopped".to_owned()),
+    }
+}
+
 /// A node's panes, as it answered: for the tree.
 type Fetched = (String, Result<Value, String>);
 
@@ -521,12 +548,23 @@ impl Extension {
     /// while it runs) and given to the node: what another session's node
     /// revoked since, taken (it only ever adds). Nothing when it is off.
     fn retrust(&mut self) -> Result<(), String> {
+        match self.give_trust() {
+            Given::Taken => Ok(()),
+            Given::Busy => Err("the node is busy".to_owned()),
+            Given::Failed(err) => Err(err),
+        }
+    }
+
+    /// [`Self::retrust`], how it went said apart: a node too busy to
+    /// take them now is to be given them again.
+    fn give_trust(&mut self) -> Given {
         let Some(node) = self.node.clone() else {
-            return Ok(());
+            return Given::Taken;
         };
-        let trust = self.trust()?;
-        node.try_send(Ask::Trust { trust })
-            .map_err(|_| "the node is busy or stopped".to_owned())
+        match self.trust() {
+            Ok(trust) => give(&node, trust),
+            Err(err) => Given::Failed(err),
+        }
     }
 
     /// Every [`TRUST_LOOK`], while the node runs: when the state folder's
@@ -549,8 +587,14 @@ impl Extension {
         if self.trust_seen.as_ref() == Some(&now) {
             return;
         }
-        self.trust_seen = Some(now);
-        if let Err(err) = self.retrust() {
+        // Seen once the node took them, or they could not be read (read
+        // again when they change): a node busy now is given them at the
+        // next look, or a revocation would wait for the next change.
+        let given = self.give_trust();
+        if given.done() {
+            self.trust_seen = Some(now);
+        }
+        if let Given::Failed(err) = given {
             eprintln!("imux mesh: the revocations read again: {err}");
         }
     }
@@ -1530,6 +1574,21 @@ pub fn main(args: impl IntoIterator<Item = std::ffi::OsString>) -> ExitCode {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn revocations_a_busy_node_could_not_take_are_given_again() {
+        let (node, mut asked) = mpsc::channel(1);
+        assert_eq!(give(&node, Trust::default()), Given::Taken);
+        // Its queue full: not done, so the next look gives them again.
+        let busy = give(&node, Trust::default());
+        assert_eq!(busy, Given::Busy);
+        assert!(!busy.done());
+        assert!(asked.try_recv().is_ok());
+        assert!(give(&node, Trust::default()).done());
+        drop(asked);
+        let stopped = give(&node, Trust::default());
+        assert!(matches!(stopped, Given::Failed(_)) && stopped.done());
+    }
 
     #[test]
     fn a_configuration_named_that_is_not_there_is_an_error() {

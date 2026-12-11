@@ -72,6 +72,9 @@ fn about(name: &str) -> (&'static str, Kind, bool) {
         "chat_read" => ("Read the chat", Read, false),
         "chat_who" => ("Who is in the chat", Read, false),
         "input_history" => ("Input history", Read, false),
+        "list_actions" => ("List the scripts' actions", Read, false),
+        // An action runs whatever its scripts do.
+        "trigger_action" => ("Trigger a script's action", Act, false),
         _ => ("", Act, false),
     }
 }
@@ -103,8 +106,22 @@ const MOST_TEXT: usize = 60_000;
 /// and when it is JSON, the same as structured content (an object: an
 /// array is given as `items`). A JSON answer too long is fitted
 /// ([`fit`]), never cut as text: it stays JSON, and its text and its
-/// structured content each within [`MOST_TEXT`].
+/// structured content each within [`MOST_TEXT`]. Its lists are taken to
+/// hold their newest last (logs, output): [`result_newest_first`] for
+/// an answer whose lists hold their newest first.
 pub(super) fn result(text: String, error: bool) -> Value {
+    answer(text, error, false)
+}
+
+/// [`result`] for an answer whose lists hold their newest first (the
+/// input history, the notes): when too long, their last (oldest) items
+/// are dropped, not their first.
+pub(super) fn result_newest_first(text: String, error: bool) -> Value {
+    answer(text, error, true)
+}
+
+/// [`result`], its lists' newest first when `newest_first`.
+fn answer(text: String, error: bool, newest_first: bool) -> Value {
     let parsed = (!error)
         .then(|| serde_json::from_str::<Value>(&text).ok())
         .flatten()
@@ -117,7 +134,7 @@ pub(super) fn result(text: String, error: bool) -> Value {
             } else {
                 MOST_TEXT
             };
-            fit(&mut value, most);
+            fit(&mut value, most, newest_first);
             let text = value.to_string();
             let structured = match value {
                 Value::Array(_) => json!({ "items": value }),
@@ -151,10 +168,11 @@ fn length(value: &Value) -> usize {
 
 /// `value` made to be written in `most` characters, still JSON: its
 /// longest texts cut first, their ends kept, said so in each; then, if
-/// it is still too long, the first items of its lists of the most items dropped (logs
-/// and histories keep their newest last), said so in a text put first;
-/// at worst, said too long to give.
-fn fit(value: &mut Value, most: usize) {
+/// it is still too long, the oldest items of its lists of the most items
+/// dropped, said so in a text where they were: the first items (logs and
+/// output keep their newest last), or the last when `newest_first`; at
+/// worst, said too long to give.
+fn fit(value: &mut Value, most: usize, newest_first: bool) {
     /// The texts and lists of `value`: a pointer to each, and how many
     /// characters a text is written in, how many items a list holds.
     fn parts(
@@ -210,7 +228,7 @@ fn fit(value: &mut Value, most: usize) {
         *text = format!("[{dropped} earlier characters cut: ask for less]\n{kept}");
     }
     // Lists, those of the most items first (where an answer's bulk is,
-    // not the list of one that holds it): their first items dropped.
+    // not the list of one that holds it): their oldest items dropped.
     lists.sort_by_key(|(_, count)| std::cmp::Reverse(*count));
     for (at, _) in lists {
         let over = length(value).saturating_sub(most);
@@ -221,18 +239,28 @@ fn fit(value: &mut Value, most: usize) {
             continue;
         };
         let (mut dropped, mut gone) = (0, 0);
-        for item in items.iter() {
+        let oldest: Box<dyn Iterator<Item = &Value>> = if newest_first {
+            Box::new(items.iter().rev())
+        } else {
+            Box::new(items.iter())
+        };
+        for item in oldest {
             if gone >= over + 80 {
                 break;
             }
             gone += length(item) + 1;
             dropped += 1;
         }
-        items.drain(..dropped);
-        items.insert(
-            0,
-            json!(format!("[{dropped} earlier items cut: ask for less]")),
-        );
+        if newest_first {
+            items.truncate(items.len() - dropped);
+            items.push(json!(format!("[{dropped} older items cut: ask for less]")));
+        } else {
+            items.drain(..dropped);
+            items.insert(
+                0,
+                json!(format!("[{dropped} earlier items cut: ask for less]")),
+            );
+        }
     }
     if length(value) > most {
         *value = json!({
@@ -314,6 +342,10 @@ mod tests {
         let tool = annotated(json!({ "name": "read_pane" }));
         assert_eq!(tool["annotations"]["readOnlyHint"], true);
         assert_eq!(
+            annotated(json!({ "name": "list_actions" }))["annotations"]["readOnlyHint"],
+            true
+        );
+        assert_eq!(
             annotated(json!({ "name": "mesh_run" }))["annotations"]["openWorldHint"],
             true
         );
@@ -364,6 +396,7 @@ mod tests {
             "call_method",
             "mesh_join",
             "save_note",
+            "trigger_action",
         ] {
             assert_eq!(
                 annotated(json!({ "name": name }))["annotations"]["destructiveHint"],
@@ -405,6 +438,33 @@ mod tests {
         let r = result(json!([{ "pane": 1, "lines": lines }]).to_string(), false);
         assert_eq!(r["structuredContent"]["items"][0]["pane"], 1);
         assert!(r["structuredContent"].to_string().chars().count() <= MOST_TEXT);
+    }
+
+    #[test]
+    fn a_list_newest_first_loses_its_oldest() {
+        let v = json!({"entries": (0..2000).rev().map(|i| json!({"id": i, "text": "x".repeat(20)})).collect::<Vec<_>>()});
+        let r = result_newest_first(v.to_string(), false);
+        assert!(r["structuredContent"].to_string().chars().count() <= MOST_TEXT);
+        let entries = r["structuredContent"]["entries"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default();
+        assert_eq!(entries[0]["id"], 1999, "the newest kept");
+        assert_eq!(entries[1]["id"], 1998);
+        let kept = entries.len() - 1;
+        assert_eq!(entries[kept - 1]["id"], 2000 - kept);
+        assert_eq!(
+            entries[kept],
+            json!(format!("[{} older items cut: ask for less]", 2000 - kept))
+        );
+        // The same list oldest first: its first (oldest) items cut.
+        let v = json!({"entries": (0..2000).map(|i| json!({"id": i, "text": "x".repeat(20)})).collect::<Vec<_>>()});
+        let r = result(v.to_string(), false);
+        let entries = r["structuredContent"]["entries"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default();
+        assert_eq!(entries[entries.len() - 1]["id"], 1999);
     }
 
     #[test]

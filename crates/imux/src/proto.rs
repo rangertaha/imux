@@ -335,6 +335,17 @@ pub(crate) enum Control {
         /// The command.
         line: String,
     },
+    /// The actions the scripts registered.
+    Actions,
+    /// Triggers a script's action `name` with `params`.
+    Trigger {
+        /// The action.
+        name: String,
+        /// Its parameters, an object.
+        params: serde_json::Value,
+    },
+    /// What the scripts say is in progress.
+    Tasks,
     /// Opens a terminal floating over the tiling, running `command`: a
     /// popup, gone when its program ends.
     Popup {
@@ -368,6 +379,8 @@ impl Control {
             | Self::Views
             | Self::Services
             | Self::Metrics
+            | Self::Actions
+            | Self::Tasks
             | Self::Streams { .. } => true,
             Self::Call { method, .. } => crate::api::find(method)
                 .is_some_and(|found| found.role == imux_kernel::Role::Viewer),
@@ -388,6 +401,7 @@ impl Control {
             | Self::Run { .. }
             | Self::Rename(_)
             | Self::Pane { .. }
+            | Self::Trigger { .. }
             | Self::Popup { .. } => false,
         }
     }

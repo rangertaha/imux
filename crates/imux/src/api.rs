@@ -95,7 +95,7 @@ pub(crate) const METHODS: &[Method] = &[
         Operator,
         r#"{"kind"?, "command"?, "cwd"?, "env"?, "name"?, "hold"?, "split"?, "gate"?, "no_echo"?, "owned"?, "beside"?, "size"?}"#,
         r#"{"pane"}"#,
-        "opens a pane beside the focused one (or after `beside`, when it is tiled on the workspace showing, without going to it first): a terminal (the default), a `feed` pane an extension draws, or any other kind `:open` names (`chat`, a script's pane); `size` [rows, cols] until it is first drawn; `no_echo`: what is fed to its input not echoed (a program feeding it); `cwd` must be a folder; `owned`: the calling service's, closed when its connection ends",
+        "opens a pane beside the focused one (or after `beside`, when it is tiled on the workspace showing, without going to it first): a terminal (the default), a `feed` pane an extension draws, or any other kind `:open` names (`chat`, a script's pane); `size` [rows, cols] until it is first drawn; `no_echo`: what is fed to its input not echoed (a program feeding it); `cwd` must be a folder; `owned`: the calling service's, closed when its connection ends; one there already (the one chat pane) is answered as no one's own, `\"owned\": false, \"existing\": true`",
     ),
     method(
         "pane.popup",
@@ -294,6 +294,27 @@ pub(crate) const METHODS: &[Method] = &[
         "what the session costs: frames and their draw times, input-to-frame latency (p50, p95, max in µs), bytes, memory, CPU, each pane's counters",
     ),
     method(
+        "action.list",
+        Viewer,
+        "{}",
+        r#"{"actions": [{"name", "description", "params": {"NAME": "string|number|bool|any, ? after one that may be left out"}, "script"}]}"#,
+        "the actions the Rune scripts registered (imux::action), each with its parameters' types and the script that registered it",
+    ),
+    method(
+        "action.trigger",
+        Operator,
+        r#"{"name", "params"?}"#,
+        r#"{"action", "listeners"}"#,
+        "triggers a script's action: its parameters checked (each required one given, of its type), action.NAME published with them, the scripts' listeners run; how many listened",
+    ),
+    method(
+        "progress.list",
+        Viewer,
+        "{}",
+        r#"{"tasks": [{"script", "name", "value", "text", "age_ms"}]}"#,
+        "what the Rune scripts and their programs say is in progress (imux::progress), as the monitor shows it: value 0 to 100, null while busy with no measure",
+    ),
+    method(
         "kernel.services",
         Viewer,
         "{}",
@@ -398,6 +419,11 @@ pub(crate) const EVENTS: &[Event] = &[
         topic: "notice.posted",
         data: r#"{"id", "level", "title", "text", "pane", "pane_title", "from", "at_ms"}"#,
         about: "a notice was posted: by notify (from command), imux notify (cli), a service (service), a script's imux::notice (script), a program's OSC 9 or 777 (osc), or a command of ten seconds or more ending (shell)",
+    },
+    Event {
+        topic: "action.NAME",
+        data: r#"{"PARAM": value, ...}"#,
+        about: "a script's action was triggered (trigger, action.trigger, imux::trigger, a script's program), its parameters checked",
     },
     Event {
         topic: "perf.spans",

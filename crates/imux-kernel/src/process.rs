@@ -120,6 +120,62 @@ pub fn end_group(mut child: Child, grace: std::time::Duration) -> std::io::Resul
     stop_group(&mut child)
 }
 
+/// Whether process group `leader` (one [`own_group`] made) still has a
+/// process in it: its leader may have ended, what it started run on.
+#[must_use]
+pub fn group_runs(leader: u32) -> bool {
+    #[cfg(unix)]
+    {
+        group_of(leader).is_some_and(|group| {
+            rustix::process::test_kill_process_group(group) != Err(rustix::io::Errno::SRCH)
+        })
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = leader;
+        false
+    }
+}
+
+/// Ends process group `leader` whose leader was waited for already (no
+/// [`Child`] left to end), as [`end_group`] does: asked to end
+/// (`SIGTERM`), given `grace`, then what is left stopped (`SIGKILL`).
+/// Blocks for up to `grace`.
+pub fn end_group_of(leader: u32, grace: std::time::Duration) -> std::io::Result<()> {
+    #[cfg(unix)]
+    {
+        let Some(group) = group_of(leader) else {
+            return Ok(());
+        };
+        let gone =
+            || rustix::process::test_kill_process_group(group) == Err(rustix::io::Errno::SRCH);
+        if rustix::process::kill_process_group(group, rustix::process::Signal::TERM).is_ok() {
+            let until = std::time::Instant::now() + grace;
+            while std::time::Instant::now() < until && !gone() {
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+        }
+        match rustix::process::kill_process_group(group, rustix::process::Signal::KILL) {
+            Err(rustix::io::Errno::SRCH) => Ok(()),
+            stopped => stopped.map_err(std::io::Error::from),
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = (leader, grace);
+        Ok(())
+    }
+}
+
+/// Process group `leader`'s id, when it is one (never 0: this process's
+/// own group).
+#[cfg(unix)]
+fn group_of(leader: u32) -> Option<rustix::process::Pid> {
+    i32::try_from(leader)
+        .ok()
+        .and_then(rustix::process::Pid::from_raw)
+}
+
 /// Hangs up process group `leader` (a pane's program, which leads its
 /// own), as closing its terminal would: what it started there ends with
 /// it, what was made to outlive a hang-up (`nohup`) runs on.
@@ -190,6 +246,33 @@ mod tests {
         let ended = mark.exists();
         let _ = std::fs::remove_file(&mark);
         assert!(ended, "the leader's child was killed inside its grace");
+    }
+
+    #[test]
+    fn a_group_whose_leader_was_waited_for_is_ended_by_its_id() {
+        use std::io::Read as _;
+        use std::time::Duration;
+        let mut command = Command::new("sh");
+        command
+            .args(["-c", "sleep 30 & exit 0"])
+            .stdout(std::process::Stdio::piped());
+        own_group(&mut command);
+        let Ok(mut child) = command.spawn() else {
+            return;
+        };
+        let leader = child.id();
+        let _ = child.wait();
+        assert!(group_runs(leader), "its sleep runs on");
+        assert!(end_group_of(leader, Duration::from_secs(2)).is_ok());
+        // Its sleep held the pipe: it closes as the sleep ends.
+        let Some(mut out) = child.stdout.take() else {
+            panic!("piped");
+        };
+        let (to, from) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = to.send(out.read_to_end(&mut Vec::new()).is_ok());
+        });
+        assert_eq!(from.recv_timeout(Duration::from_secs(5)), Ok(true), "ended");
     }
 
     #[test]

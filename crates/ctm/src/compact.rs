@@ -1,7 +1,8 @@
 //! Panes drawn compact (`compact on`): too small to use, a pane shows
 //! what it is and how it is doing, never its program (kept at its last
 //! size). The same row lists the panes in progress on the monitor
-//! (`monitor`).
+//! (`monitor`), and under them the host's tasks in progress (a script's,
+//! [`Task`]).
 //!
 //! As small as it gets, a pane is, row by row:
 //!
@@ -106,6 +107,18 @@ impl<A: App> Manager<A> {
 /// The widest the monitor is.
 const MONITOR_W: u16 = 56;
 
+/// Something in progress that is no pane (a script's work): a row of the
+/// monitor under the panes', drawn as a compact pane's.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Task {
+    /// Its chip: whose it is (a plugin's name).
+    pub chip: String,
+    /// What it says it is doing.
+    pub text: String,
+    /// How far it has got: a percent, or busy with no measure.
+    pub progress: Progress,
+}
+
 impl<A: App> Manager<A> {
     /// The panes in progress, in any workspace, as the monitor lists
     /// them: by workspace, then as they were opened.
@@ -123,12 +136,14 @@ impl<A: App> Manager<A> {
     /// then a row for each pane in progress, as a compact pane's (its
     /// workspace and name a chip, its strip its description filled as
     /// far as it has got); a click on one brings its pane into view.
+    /// Under them, a row for each of the host's tasks ([`Task`]).
     pub(crate) fn draw_monitor(&mut self, tiling: Rect, theme: &Theme, buf: &mut Buffer) {
         if !self.monitor {
             return;
         }
         let panes = self.in_progress();
-        let rows = u16::try_from(panes.len().max(1)).unwrap_or(u16::MAX);
+        let count = panes.len() + self.tasks.len();
+        let rows = u16::try_from(count.max(1)).unwrap_or(u16::MAX);
         let width = MONITOR_W.min(tiling.width);
         let height = rows.saturating_add(1).min(tiling.height);
         let area = Rect::new(tiling.right() - width, tiling.y, width, height);
@@ -138,9 +153,9 @@ impl<A: App> Manager<A> {
         }
         crate::text::clear(buf, area);
         buf.set_style(area, theme.plain());
-        let title = format!(" Monitor · {} in progress", panes.len());
+        let title = format!(" Monitor · {count} in progress");
         crate::text::put(buf, area.x, area.y, &title, usize::from(width), theme.dim());
-        if panes.is_empty() {
+        if count == 0 {
             let row = Rect::new(area.x, area.y + 1, width, 1).intersection(area);
             crate::text::put(
                 buf,
@@ -152,7 +167,9 @@ impl<A: App> Manager<A> {
             );
             return;
         }
-        for (y, id) in (area.y + 1..area.bottom()).zip(panes) {
+        let mut ys = area.y + 1..area.bottom();
+        // The panes first in the zip: none left takes no row from `ys`.
+        for (id, y) in panes.into_iter().zip(ys.by_ref()) {
             let row = Rect::new(area.x, y, width, 1);
             let name = match self.tree().workspace_of(id) {
                 Some(n) => format!("{n}:{}", self.pane_caption(id)),
@@ -161,6 +178,21 @@ impl<A: App> Manager<A> {
             let state = self.compact_state(id, theme);
             draw_row(&name, &self.compact_text(id), state, row, theme, buf);
             self.hits.put(row, crate::manager::Target::Reach(id));
+        }
+        // Read where they are, never copied: as many as rows are left.
+        for (y, task) in ys.zip(&self.tasks) {
+            let row = Rect::new(area.x, y, width, 1);
+            let colour = match task.progress {
+                Progress::Busy => theme.info,
+                Progress::Error(_) => theme.danger,
+                Progress::Paused(_) => theme.warning,
+                Progress::Percent(_) => theme.ok,
+            };
+            let state = State {
+                colour,
+                progress: Some(task.progress),
+            };
+            draw_row(&task.chip, &task.text, state, row, theme, buf);
         }
     }
 }

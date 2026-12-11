@@ -1,0 +1,37 @@
+// Actions: messages with parameters, triggered by name and heard by the
+// functions listening. `greet` takes a name, and how many times to say
+// it if given; it shows its progress on the monitor (`:monitor`), calls
+// the session's `pane.list`, and is done a moment later.
+//
+//   :trigger greet name=Ada             (Tab completes names and parameters)
+//   imux trigger greet name=Ada times=2
+//   imux call action.list               # the actions, their parameters
+//   imux subscribe action.greet         # each trigger, its parameters
+
+pub fn main() {
+    imux::action(#{
+        name: "greet",
+        description: "say hello, and count the panes",
+        params: #{ name: "string", times: "number?" },
+    });
+    imux::listen("greet", |params| {
+        let times = params.get("times").unwrap_or(1);
+        imux::progress("greet", #{ text: `greeting ${params.name}` });
+        // The answer comes later, to this function.
+        imux::call("pane.list", #{}, |panes, error| {
+            if let Some(why) = error {
+                imux::notify(`pane.list: ${why}`);
+                return;
+            }
+            for n in 0..times {
+                imux::notify(`hello ${params.name}: ${panes.len()} panes here`);
+            }
+            imux::progress("greet", #{ value: 100, text: `greeted ${params.name}` });
+            imux::after(2000, || imux::done("greet"));
+        });
+    });
+    // A kernel topic, heard as #{ topic, data }.
+    imux::listen("pane.failed", |event| {
+        imux::notify(`${event.data.program} failed (${event.data.code})`);
+    });
+}

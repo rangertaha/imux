@@ -146,7 +146,7 @@ uninstall: ## Remove imux (and the programs it was before) from BINDIR
 examples: ## Copy the example Rune scripts to ~/.config/imux (no overwrite)
 	mkdir -p $(CONFIG)/plugins
 	cp -n examples/rune/init.rn $(CONFIG)/ || true
-	cp -n examples/rune/plugins/*.rn $(CONFIG)/plugins/ || true
+	cp -n examples/rune/plugins/*.rn examples/rune/plugins/*.py $(CONFIG)/plugins/ || true
 	@echo "scripts in $(CONFIG)"
 
 ##@ Housekeeping

@@ -14,9 +14,9 @@ in [keys](keys.md).
 
 **Four modes, one chip.** COMMAND (the default: i3's keys without
 `$mod`), INPUT (`i`: every key the pane's), VISUAL (`v`: vim's motions on
-the tree) and RESIZE (`r`, the config's own). The bar's chip and the
-focused pane's status line show the mode by its first letter (C, I, V,
-R) in its colour: COMMAND in the
+the tree) and RESIZE (`r`, the config's own). The bar's chip, each
+pane's top left corner (`mode_chip`) and the focused pane's status line
+show the mode by its first letter (C, I, V, R) in its colour: COMMAND in the
 accent, INPUT (and PREFIX, PROMPT) in the indicator, the rest in their
 own (`mode "x" --colour`). *Why:* a key means one thing in one mode, and
 the screen always says which. `crates/ctm-core/src/modes.config`,
@@ -148,7 +148,8 @@ click M for the menu`) until a first `$mod` key; `:tour` walks five steps, each 
 
 **The focus outlined, the rest faint.** Only the focused pane's outline
 is in the accent; others' lines are faint, their titles kept. A pane's name sits at its left edge
-on its top line, the focused one's a chip in its lines' colour.
+on its top line, the focused one's a chip in its lines' colour, after
+the mode's letter in the corner.
 
 **Containers shown as what they are.** Tabs take a line (top, bottom,
 left or right), a stack a line a pane, a carousel shows one card between

@@ -96,7 +96,7 @@ Every service has a role; each allows what the one before does and more.
 |---|---|
 | `viewer` | subscribe; call methods that read (`pane.list`, `pane.read`) |
 | `operator` | also call methods that act (type, open, close, run commands); publish its own topics; provide methods of its own |
-| `admin` | also publish the session's topics (`session.*`, `client.*`, `pane.*`, `kernel.*`, `notice.*`, `input.*`, `chat.*`, `note.*`, `metrics.*`, `usage.*`, `operator.*`, `perf.*`, `mesh.*`); provide, and so replace, the session's methods; rename and reload the session |
+| `admin` | also publish the session's topics (`session.*`, `client.*`, `pane.*`, `kernel.*`, `notice.*`, `input.*`, `chat.*`, `note.*`, `metrics.*`, `usage.*`, `operator.*`, `perf.*`, `mesh.*`, `action.*`); provide, and so replace, the session's methods; rename and reload the session |
 
 A program that joins through the session's socket is its owner's (the
 socket's folder is the owner's alone) and is an `admin`. The host refuses
@@ -125,7 +125,7 @@ segment is an extension's own, so only an extension makes one).
 | `pane.streams` | viewer | `{"pane"?}` | `{"pane", "terminal", "open": [{"stream", "readers"}]}` | a terminal's number and the streams being read |
 | `pane.type` | operator | `{"pane"?, "text"}` | `{"pane"}` | types text into a pane's program |
 | `pane.keys` | operator | `{"pane"?, "keys": ["Ctrl+c", "Return"]}` | `{"pane"}` | presses keys in a pane's program, by name |
-| `pane.open` | operator | `{"kind"?, "command"?, "cwd"?, "env"?, "name"?, "hold"?, "split"?, "gate"?, "no_echo"?, "owned"?, "beside"?, "size"?}` | `{"pane"}` | opens a pane beside the focused one (or after `beside`, when it is tiled on the workspace showing, without going to it first): a terminal (the default), a `feed` pane an extension draws, or any other kind `:open` names (`chat`, a script's pane); `size` [rows, cols] until it is first drawn; `no_echo`: what is fed to its input not echoed (a program feeding it); `cwd` must be a folder; `owned`: the calling service's, closed when its connection ends |
+| `pane.open` | operator | `{"kind"?, "command"?, "cwd"?, "env"?, "name"?, "hold"?, "split"?, "gate"?, "no_echo"?, "owned"?, "beside"?, "size"?}` | `{"pane"}` | opens a pane beside the focused one (or after `beside`, when it is tiled on the workspace showing, without going to it first): a terminal (the default), a `feed` pane an extension draws, or any other kind `:open` names (`chat`, a script's pane); `size` [rows, cols] until it is first drawn; `no_echo`: what is fed to its input not echoed (a program feeding it); `cwd` must be a folder; `owned`: the calling service's, closed when its connection ends; one there already (the one chat pane) is answered as no one's own, `"owned": false, "existing": true` |
 | `pane.popup` | operator | `{"command"?, "cwd"?}` | `{"pane"}` | opens a terminal floating over the tiling |
 | `pane.errors` | viewer | `{"pane"?}` | `{"panes": [{"pane", "errors", "notices", "matches", "workspace"}], "total"}` | the panes whose programs failed since they were last cleared (a hooked shell's commands, a program's exit), those a warning or error told about weighs on (its weight in notices, until seen), and those with lines matching the watch (:/ PATTERN) not yet seen: one pane's, when given; total counts the errors |
 | `usage.read` | viewer | `{}` | `{"panes": [{"pane", "name", "workspace", "score", "visits", "focus_ms", "keys"}], "keys": [{"name", "score", "uses"}], "commands": [...]}` | how each pane, key chord and command is used, as frecency (a score that halves every four hours unused), the most used first |
@@ -154,6 +154,9 @@ segment is an extension's own, so only an extension makes one).
 | `session.rename` | admin | `{"name"}` | `{"session", "said"}` | renames the session; `said` is what it says of it |
 | `session.reload` | admin | `{}` | `{"said"}` | reads the config again |
 | `session.metrics` | viewer | `{}` | `{"uptime_s", "frames", "fps", "draw_us", "input_to_frame_us", "bytes_in", "bytes_out", "messages", "clients", "rss_kb", "cpu_ms", "panes": [{"pane", "bytes_in", "parse_us"}]}` | what the session costs: frames and their draw times, input-to-frame latency (p50, p95, max in µs), bytes, memory, CPU, each pane's counters |
+| `action.list` | viewer | `{}` | `{"actions": [{"name", "description", "params": {"NAME": "string|number|bool|any, ? after one that may be left out"}, "script"}]}` | the actions the Rune scripts registered (imux::action), each with its parameters' types and the script that registered it |
+| `action.trigger` | operator | `{"name", "params"?}` | `{"action", "listeners"}` | triggers a script's action: its parameters checked (each required one given, of its type), action.NAME published with them, the scripts' listeners run; how many listened |
+| `progress.list` | viewer | `{}` | `{"tasks": [{"script", "name", "value", "text", "age_ms"}]}` | what the Rune scripts and their programs say is in progress (imux::progress), as the monitor shows it: value 0 to 100, null while busy with no measure |
 | `kernel.services` | viewer | `{}` | `{"services": [{"id", "name", "remote", "role", "topics", "methods", "protocol", "capabilities"}], "programs", "extensions": [{"name", "role", "description", "command", "autostart", "running", "log"}], "built_ins": [{"name", "on"}]}` | the kernel's services, the programs kept running, the extensions and the built-ins |
 
 | event | data | when |
@@ -177,6 +180,7 @@ segment is an extension's own, so only an extension makes one).
 | `chat.say` | `{"id", "from", "name", "text", "me", "to"?, "at_ms", "agent"}` | a message said in the chat here (the pane, :me, :msg, chat.send); share chat.* over the mesh to reach other nodes, whose messages come as mesh.event.chat.say |
 | `chat.presence` | `{"key", "name", "status", "at_ms", "agent"}` | this session is in the chat: each minute once it is used there, and at each uname or status |
 | `notice.posted` | `{"id", "level", "title", "text", "pane", "pane_title", "from", "at_ms"}` | a notice was posted: by notify (from command), imux notify (cli), a service (service), a script's imux::notice (script), a program's OSC 9 or 777 (osc), or a command of ten seconds or more ending (shell) |
+| `action.NAME` | `{"PARAM": value, ...}` | a script's action was triggered (trigger, action.trigger, imux::trigger, a script's program), its parameters checked |
 | `perf.spans` | `{"session", "spans": [{"sid", "parent", "node", "parent_node", "path", "detail", "at_us", "took_us", "thread"}], "dropped"}` | the spans timed since the last batch, each few seconds while :instrument is on |
 <!-- api:end -->
 
@@ -237,7 +241,8 @@ and must not lose the first message. A topic is words with
 dots between them; a pattern is `*` (every topic) or a prefix and `.*` (`build.*`), quoted so the shell leaves it alone; any other `*` is refused. The session's own topics
 (`session.`, `client.`, `pane.`, `kernel.`, `notice.`, `input.`,
 `chat.`, `note.`, `metrics.`, `usage.`, `operator.`, `perf.`: every event it
-lists; and `mesh.`, what imux mesh says its peers said) can be subscribed to, but published only by an admin service,
+lists; `mesh.`, what imux mesh says its peers said; and `action.`, a
+script's action triggered, its parameters checked) can be subscribed to, but published only by an admin service,
 never by `imux pub` or `imux channel` (a program in a pane joins as the
 owner: so it cannot pass off a message as the session's). The messages are the kernel's events, so services and
 extensions see them too, and they reach them as they reach `imux sub`.
@@ -311,9 +316,13 @@ to what their manifests say; they are guardrails, not a wall between
 programs of the same user, any of which can reach the socket. Only the
 provider a call went to can answer it, and a method one service
 provides is not taken over by another (an admin's excepted). Its stdout and
-stderr go to `NAME+EXTENSION.log` beside the session's socket. One that
-ends is started again after a wait that doubles each time (from half a
-second to a minute), counting afresh once it has run steadily.
+stderr go to `SESSION+NAME.log` beside the session's socket (moved to
+`.log.1` past 4 MiB). One that ends is started again after a wait that
+doubles each time (from half a second to a minute), counting afresh once
+it has run steadily (30 s); one that ended twice in a row and has not
+run steadily since is `failing`. One stopped is sent `SIGTERM`, its
+whole process group, and stopped two seconds later
+([imux's own extensions](extensions.md#imuxs-own-extensions) has more).
 
 ```console
 $ imux ext list                 # manifests, roles, which run

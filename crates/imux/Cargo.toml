@@ -34,7 +34,8 @@ ctm.workspace = true
 imux-kernel.workspace = true
 ctm-data.workspace = true
 ratatui.workspace = true
-serde_json.workspace = true
+# raw_value: a program's call id answered exactly as it was given.
+serde_json = { workspace = true, features = ["raw_value"] }
 clap.workspace = true
 # The clock on the bar.
 chrono.workspace = true

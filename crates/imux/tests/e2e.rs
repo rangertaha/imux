@@ -1626,3 +1626,106 @@ fn a_reload_runs_the_scripts_again_and_a_failing_command_fails_the_run() {
         assert!(started.elapsed() < Duration::from_secs(30));
     }
 }
+
+#[test]
+fn a_setting_changed_leaves_the_scripts_running_and_a_reload_runs_them_again() {
+    let session = Session::start("keeps");
+    let init = session.dir.join("config/imux/init.rn");
+    std::fs::write(
+        &init,
+        r#"pub fn main() { imux::progress("long", #{ value: 10, text: "on its way" }); }"#,
+    )
+    .unwrap();
+    let done = session.imux(&["reload", "-t", "keeps"]);
+    assert!(done.status.success(), "{done:?}");
+    let tasks = || {
+        let out = session.imux(&["call", "-t", "keeps", "progress.list"]);
+        String::from_utf8_lossy(&out.stdout).into_owned()
+    };
+    assert!(tasks().contains("on its way"), "{}", tasks());
+    // A setting changed reads the config alone: the task stays.
+    let set = session.imux(&["run", "-t", "keeps", "set hints off"]);
+    assert!(set.status.success(), "{set:?}");
+    assert!(tasks().contains("on its way"), "{}", tasks());
+    // Read again on purpose, the scripts run again: what they held goes.
+    std::fs::write(&init, "pub fn main() {}").unwrap();
+    let done = session.imux(&["reload", "-t", "keeps"]);
+    assert!(done.status.success(), "{done:?}");
+    assert!(!tasks().contains("on its way"), "{}", tasks());
+}
+
+#[test]
+fn a_plugin_s_program_shows_its_progress_and_triggers_an_action_heard_by_its_script() {
+    let name = "actions";
+    let dir = std::env::temp_dir().join(format!("imux-e2e-{}-{name}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("config/imux/plugins")).unwrap();
+    // A program beside the session: its progress, then a `built` for each
+    // `build` streamed into its stdin.
+    std::fs::write(
+        dir.join("config/imux/plugins/build.rn"),
+        r#"pub fn main() {
+    imux::action(#{ name: "build", params: #{ target: "string" } });
+    imux::action(#{ name: "built", params: #{ target: "string", n: "number" } });
+    imux::listen("built", |params| imux::notice("info", `built ${params.target} ${params.n}`));
+    let p = imux::spawn(#{
+        name: "builder",
+        command: ["sh", "-c", "echo '{\"progress\": 40, \"text\": \"compiling\"}'; n=0; while read line; do n=$((n+1)); echo \"{\\\"trigger\\\": \\\"built\\\", \\\"params\\\": {\\\"target\\\": \\\"all\\\", \\\"n\\\": $n}}\"; done"],
+    });
+    imux::listen("build", p);
+}
+"#,
+    )
+    .unwrap();
+    let session = Session {
+        name: name.to_owned(),
+        dir,
+    };
+    let out = session.imux(&["new", "-s", name, "-d"]);
+    assert!(out.status.success(), "the session starts: {out:?}");
+    // Its progress, as the monitor shows it.
+    wait_for("its progress", || {
+        let tasks = session.call("progress.list", "{}");
+        tasks["tasks"][0]["text"] == "compiling"
+    });
+    let tasks = session.call("progress.list", "{}");
+    assert_eq!(tasks["tasks"][0]["script"], "build", "{tasks}");
+    assert_eq!(tasks["tasks"][0]["name"], "builder", "{tasks}");
+    assert_eq!(tasks["tasks"][0]["value"], 40.0, "{tasks}");
+    let actions = session.call("action.list", "{}");
+    assert_eq!(actions["actions"][0]["name"], "build", "{actions}");
+    assert_eq!(
+        actions["actions"][1]["params"],
+        serde_json::json!({ "n": "number", "target": "string" })
+    );
+    // A required parameter missing: refused, and said so.
+    let refused = session.imux(&["trigger", "-t", name, "build"]);
+    assert!(!refused.status.success(), "{refused:?}");
+    assert!(
+        String::from_utf8_lossy(&refused.stderr).contains("build needs target"),
+        "{refused:?}"
+    );
+    // Triggered from the command line, then by a call: each streamed into
+    // the program, its `built` heard by the script.
+    let done = session.imux(&["trigger", "-t", name, "build", "target=all"]);
+    assert!(done.status.success(), "{done:?}");
+    assert!(
+        String::from_utf8_lossy(&done.stdout).contains("build triggered (1 listening)"),
+        "{done:?}"
+    );
+    let called = session.call(
+        "action.trigger",
+        r#"{"name": "build", "params": {"target": "all"}}"#,
+    );
+    assert_eq!(called["listeners"], 1, "{called}");
+    wait_for("the script heard built twice", || {
+        let notices = session.call("notice.list", "{}");
+        let texts: Vec<&str> = notices["notices"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|notice| notice["text"].as_str())
+            .collect();
+        texts.contains(&"built all 1") && texts.contains(&"built all 2")
+    });
+}

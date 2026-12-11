@@ -150,6 +150,16 @@ impl CmdLine {
             };
             found.insert(0, (whole, Vec::new(), 0.0));
         }
+        // The host's completions of its commands' arguments (`trigger
+        // deploy env=`), first of all, before the line as it is.
+        if !query.is_empty() {
+            for item in host_completions(manager, self.text.text())
+                .into_iter()
+                .rev()
+            {
+                found.insert(0, (item, Vec::new(), 0.0));
+            }
+        }
         // One row a name: the launcher's `chat` and the host's are one
         // to whoever types it.
         let mut seen = std::collections::HashSet::new();
@@ -157,6 +167,22 @@ impl CmdLine {
         found.truncate(Self::ROWS);
         found
     }
+}
+
+/// The host's completions of `line` (its commands' arguments), as
+/// entries.
+fn host_completions<A: App>(manager: &Manager<A>, line: &str) -> Vec<Item> {
+    manager
+        .host_complete(line)
+        .into_iter()
+        .map(|(line, note)| Item {
+            tab: PickerTab::Commands,
+            label: line.clone(),
+            note,
+            does: Does::Run(crate::command::Command::CommandLine(line.clone())),
+            completes: Some(line),
+        })
+        .collect()
 }
 
 /// What a row of the menu says of `item`, short: what it does, as the

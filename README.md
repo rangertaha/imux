@@ -90,11 +90,11 @@ in [`docs/`](docs/index.md):
 | [Install and build](docs/install.md) | releases, checksums, Cargo, `make` |
 | [Using imux](docs/usage.md) | sessions, views, keys, layouts, the bar and menu, modes, config |
 | [Keys](docs/keys.md) | the pattern, and the conflicts it avoids |
-| [Scripting in Rune](docs/scripting.md) | config, commands, hooks, panes |
+| [Scripting in Rune](docs/scripting.md) | config, commands, hooks, panes, services, actions, timers, programs |
 | [Streams](docs/streams.md) and [extending](docs/extending.md) | programs reading and writing panes; the kernel's protocol and API |
 | [The extensions](docs/extensions.md) | imux dag, imux fleet, imux mesh, imux agents, history, search |
 | [AI agents (MCP)](docs/mcp.md) | `imux mcp` and its tools |
-| [Systems and terminals](docs/platforms.md) | Linux, macOS, BSDs, Windows; colours; systemd |
+| [Systems and terminals](docs/platforms.md) | Linux, macOS, BSDs, Windows; colours and symbols; each system's keys; systemd |
 | [Performance](docs/performance.md) | what it costs, and the gates CI holds it to |
 | [Compared](docs/comparison.md) | imux, tmux, zellij and GNU screen |
 | [Development](docs/development.md) | the crates, `make check`, the ctm tutorial |

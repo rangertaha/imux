@@ -341,6 +341,16 @@ pub(crate) fn control_of(method: &str, params: &Value) -> Result<Control, String
         "session.reload" => Control::Reload,
         "kernel.services" => Control::Services,
         "session.metrics" => Control::Metrics,
+        "action.list" => Control::Actions,
+        "action.trigger" => Control::Trigger {
+            name: needs("name")?,
+            params: match params.get("params") {
+                None | Some(Value::Null) => Value::Object(serde_json::Map::new()),
+                Some(given @ Value::Object(_)) => given.clone(),
+                Some(_) => return Err(format!("{method}: \"params\": an object")),
+            },
+        },
+        "progress.list" => Control::Tasks,
         _ => {
             return Err(match crate::api::reserved(method) {
                 Some(what) => format!("{method}: no {what} extension is running"),

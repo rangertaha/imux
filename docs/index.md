@@ -56,11 +56,13 @@ pane in front and its neighbours behind.
 * [Keys: the pattern and the conflicts it avoids](keys.md)
 * [TUI design patterns](tui-patterns.md): modes, the one bar, overlays,
   teaching, the tiling, terminals, registering, drawing
-* [Scripting in Rune](scripting.md): config, commands, hooks, panes
+* [Scripting in Rune](scripting.md): config, commands, hooks, panes,
+  services, progress, calls, actions, timers, programs
 * [Streams](streams.md): programs reading and writing a pane, and
   messages with `imux pub` and `imux sub`
 * [AI agents (MCP)](mcp.md): `imux mcp` and its tools
-* [Systems, terminals and running as a service](platforms.md)
+* [Systems, terminals and running as a service](platforms.md): symbols
+  (`glyphs`), each system's keys (`os`), systemd
 * [Performance](performance.md)
 
 ## Extending and the extensions

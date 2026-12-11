@@ -58,6 +58,7 @@ pub use crate::chrome::frame::{Bars, Outline};
 pub use crate::chrome::fuzzy;
 pub use crate::chrome::help::{HelpRow, HelpTab};
 pub use crate::chrome::map::{MapNode, MapRow};
+pub use crate::compact::Task;
 pub use crate::component::{
     Choice, ChooserSource, Component, Components, Group, METRICS, MenuEntry, Outcome, PaneCtx,
     PaneView, Panes, Pick, Progress, STATS, SegmentPane, Subject, Tone,

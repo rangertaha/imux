@@ -22,12 +22,10 @@
 //! }
 //! ```
 
-use std::rc::Rc;
-
 use imux_kernel::{FromKernel, Role, ToKernel};
-use rune::runtime::{Function, Value};
+use rune::runtime::Value;
 
-use crate::script;
+use crate::script::{self, Callback};
 
 /// A service a script declared.
 #[derive(Clone)]
@@ -37,9 +35,9 @@ pub(crate) struct ServiceDef {
     /// The topics it hears.
     pub(crate) subscribe: Vec<String>,
     /// The methods it answers, each by a function of its parameters.
-    pub(crate) methods: Vec<(String, Rc<Function>)>,
+    pub(crate) methods: Vec<(String, Callback)>,
     /// What hears its topics' events: `|topic, data|`.
-    pub(crate) event: Option<Rc<Function>>,
+    pub(crate) event: Option<Callback>,
 }
 
 /// A script's service, joined to the kernel.
@@ -150,7 +148,7 @@ impl imux_kernel::Service for ScriptService {
                     .methods
                     .iter()
                     .find(|(name, _)| *name == method)
-                    .map(|(_, f)| Rc::clone(f));
+                    .map(|(_, f)| f.clone());
                 let what = format!("service {} {method}", self.def.name);
                 Self::serving(|| {
                     let result = found
@@ -179,7 +177,73 @@ impl imux_kernel::Service for ScriptService {
     }
 }
 
-/// `data` as a Rune value: unit if it does not convert.
-fn rune_of(data: serde_json::Value) -> Value {
-    serde_json::from_value(data).unwrap_or_else(|_| Value::empty())
+/// `data` as a Rune value: unit if it does not convert. A whole number
+/// past Rune's integers (above `i64::MAX`) is a float, never wrapped.
+pub(crate) fn rune_of(data: serde_json::Value) -> Value {
+    serde_json::from_value(fitted(data)).unwrap_or_else(|_| Value::empty())
+}
+
+/// `value` with every number above `i64::MAX` a float. JSON read from a
+/// line nests at most serde's limit deep; the scripts' own, as deep as
+/// [`script::json_of`] lets them.
+fn fitted(value: serde_json::Value) -> serde_json::Value {
+    use serde_json::Value as Json;
+    match value {
+        Json::Number(n) if n.is_u64() && n.as_i64().is_none() => n
+            .as_f64()
+            .and_then(serde_json::Number::from_f64)
+            .map_or(Json::Null, Json::Number),
+        Json::Array(values) => Json::Array(values.into_iter().map(fitted).collect()),
+        Json::Object(map) => Json::Object(map.into_iter().map(|(k, v)| (k, fitted(v))).collect()),
+        value => value,
+    }
+}
+
+/// The service that hears the kernel's topics the scripts listen to
+/// (`imux::listen("pane.exited", ...)`): a viewer, which hears all a
+/// viewer may; each event handed to the scripts' listeners
+/// ([`script::heard`]), each as the role it listened with, at most an
+/// operator's for a topic any operator may publish.
+pub(crate) struct Listening {
+    topics: std::collections::BTreeSet<String>,
+}
+
+impl Listening {
+    pub(crate) const fn new(topics: std::collections::BTreeSet<String>) -> Self {
+        Self { topics }
+    }
+}
+
+/// The name of the service that hears the scripts' topics ([`Listening`]):
+/// no script's service takes it.
+pub(crate) const LISTENING: &str = "scripts";
+
+impl imux_kernel::Service for Listening {
+    fn name(&self) -> &'static str {
+        LISTENING
+    }
+
+    fn role(&self) -> Role {
+        Role::Viewer
+    }
+
+    fn start(&mut self) -> Vec<ToKernel> {
+        vec![
+            ToKernel::Hello {
+                name: LISTENING.to_owned(),
+                protocol: imux_kernel::PROTOCOL,
+                capabilities: vec!["rune".to_owned()],
+            },
+            ToKernel::Subscribe {
+                topics: self.topics.iter().cloned().collect(),
+            },
+        ]
+    }
+
+    fn receive(&mut self, message: FromKernel) -> Vec<ToKernel> {
+        if let FromKernel::Event { topic, data } = message {
+            script::heard(&topic, &data);
+        }
+        Vec::new()
+    }
 }

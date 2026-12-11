@@ -30,6 +30,7 @@ $ imux capture -t dev -S 100                # what a pane shows, 100 lines back
 $ imux open -t dev -c ~/src -- htop         # a terminal beside the focus: its number
 $ imux panes -t dev [--json]                # the panes
 $ imux cmd -t dev layout tabbed             # any line of the command line
+$ imux trigger -t dev deploy env=prod       # a script's action (scripting.md), as :trigger
 $ imux reload -t dev                        # read the config again
 $ imux popup -t dev -- lazygit              # a floating terminal, gone when it ends
 $ imux pane -t dev -p 2 clear               # one of a terminal's commands
@@ -107,8 +108,8 @@ them only with the admin role: they read and write files as the session.
 
 A pane's top line carries a name only when you give it one (the menu's
 PANE › Rename, or `label NAME`); otherwise the line runs unbroken: no
-program's name (`zsh`), no mode (the line's weight shows that), never
-the title a program sets (a shell's `user@host:~/dir`). With
+program's name (`zsh`), only the mode's letter in its corner
+(`mode_chip`, below), never the title a program sets (a shell's `user@host:~/dir`). With
 `node_numbers on` its place comes first (`2 · build logs`, `2`). Its
 tab, card or row in a finder still names it (`zsh 2`).
 
@@ -465,7 +466,11 @@ you can see it from any workspace and follow it down to the pane.
   kitty, WezTerm and VS Code do. It goes in through the environment
   alone (zsh's `ZDOTDIR`, bash's `PROMPT_COMMAND`, fish's
   `XDG_DATA_DIRS`), each put back as the shell starts; your files are
-  read as ever and never written. bash's hook puts itself back first in
+  read as ever and never written. Each mark the hook writes is signed
+  with a secret of the pane's own, which the shell reads from a file and
+  removes as it starts (never in its environment): in a hooked pane an
+  unsigned mark (`cat` of a file holding one, a remote shell's) is a
+  program's output, never the shell's word. bash's hook puts itself back first in
   `PROMPT_COMMAND` at each prompt (what your files put before it is
   kept, after it), so it reads the command's status, not another's. A
   bash started from the hooked one (`exec bash`) has no secret to sign
@@ -475,8 +480,10 @@ you can see it from any workspace and follow it down to the pane.
   (`PROMPT_SP`, `PROMPT_EOL_MARK`) is drawn by the hook after it says the
   command ended, so it is never taken for output; where your files turn
   `prompt_sp` off, none is drawn. `service shell-integration off` in the
-  config leaves shells as they are. A prompt that already writes OSC
-  133;D (yours, or another tool's) is read the same way.
+  config leaves shells as they are. In a pane imux did not hook (that
+  setting, or a shell it does not know), a prompt that writes OSC 133;D
+  itself (yours, or another tool's) is read the same way, though the
+  commands it names are not kept in the input history.
 - **The weights.** A pane weighs its failures since it was last
   cleared; a container the sum of the panes under it; a workspace the
   sum of its panes, floating ones too.
@@ -1072,7 +1079,9 @@ more than the 2000 lines a terminal keeps by default). Without it, the
 defaults apply; imux writes to it when you `:set` a setting (below), and
 once, the first time it starts, to list its themes (below).
 A session reads it again when it
-changes, or on `:reload`: everything in it applies at once, but
+changes, or on `:reload` (which runs the [Rune scripts](scripting.md)
+again too; a changed file or `:set` reads the config alone, the scripts'
+programs, timers and progress going on): everything in it applies at once, but
 `$scrollback`, which terminals opened from then on keep, and workspace
 names: a workspace renamed while the session runs keeps its name until
 its own `workspace N NAME` line changes.

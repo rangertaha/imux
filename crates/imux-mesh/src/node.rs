@@ -280,6 +280,18 @@ impl Audit {
     }
 
     fn write(&mut self, entry: &Value) {
+        // Another node on the machine may have moved the log aside (and
+        // the one before it away): then this one's file is no longer the
+        // log, and is opened again, or its lines would go to a file no
+        // one reads.
+        if let Some((file, path)) = &self.file
+            && !same_file(file, path)
+        {
+            let path = path.clone();
+            if let Err(err) = self.reopen(&path) {
+                eprintln!("imux mesh: the audit log: {err}");
+            }
+        }
         let Some((file, _)) = &mut self.file else {
             return;
         };
@@ -290,7 +302,10 @@ impl Audit {
             eprintln!("imux mesh: the audit log: {err}");
             return;
         }
-        self.size += line.len() as u64;
+        // Its size as it is, the other nodes' lines in it too.
+        self.size = file
+            .metadata()
+            .map_or(self.size + line.len() as u64, |meta| meta.len());
         if self.size > self.most
             && let Err(err) = self.rotate()
         {
@@ -352,6 +367,26 @@ impl Audit {
         self.hushed.1 += 1;
         self.refused.insert(peer, (Instant::now(), 0));
         Some(std::mem::take(&mut self.hushed.2))
+    }
+}
+
+/// Whether `file` is the one at `path` still: not moved away, nor
+/// another put there. Where that cannot be told, it is.
+fn same_file(file: &File, path: &Path) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt as _;
+        match (file.metadata(), std::fs::metadata(path)) {
+            (Ok(open), Ok(there)) => open.dev() == there.dev() && open.ino() == there.ino(),
+            // Gone from there: made again when opened.
+            (Ok(_), Err(_)) => false,
+            (Err(_), _) => true,
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = (file, path);
+        true
     }
 }
 
@@ -3201,6 +3236,39 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         assert!(now <= 300 && before > 300, "{now} {before}");
         assert!(last.contains("\"n\":19"), "{last}");
+        Ok(())
+    }
+
+    #[test]
+    fn nodes_sharing_the_audit_log_lose_no_line_when_one_moves_it_aside() -> Result<(), String> {
+        let dir = std::env::temp_dir().join(format!("imux-audit-two-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let path = dir.join("audit.log");
+        // One writes much, moving the log aside again and again; the
+        // other little, never past the most by its own lines.
+        let mut busy = Audit::open_most(Some(&path), 2000)?;
+        let mut quiet = Audit::open_most(Some(&path), 2000)?;
+        quiet.write(&json!({ "quiet": "first" }));
+        for n in 0..200 {
+            busy.write(&json!({ "busy": n, "status": "ok: a line of some length" }));
+        }
+        // Its file moved aside, and that one away, many times since.
+        quiet.write(&json!({ "quiet": "last" }));
+        let read = |name: &str| std::fs::read_to_string(dir.join(name)).unwrap_or_default();
+        let (now, before) = (read("audit.log"), read("audit.log.1"));
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(
+            now.contains(r#""quiet":"last""#),
+            "the quiet one's last line is in the log: {now}"
+        );
+        // Both the log and the one before it hold what was written last.
+        assert!(now.contains(r#""busy":199"#) || before.contains(r#""busy":199"#));
+        assert!(
+            now.len() + before.len() < 6000,
+            "{} {}",
+            now.len(),
+            before.len()
+        );
         Ok(())
     }
 

@@ -21,7 +21,7 @@
 //! starts it again when it ends (waiting longer each time), and gives it
 //! `IMUX_EXTENSION` (its name) and `IMUX_EXTENSION_TOKEN`: joining with
 //! that token (`imux service` sends it) gives it its manifest's role; its
-//! output goes to `NAME.log` beside the session's socket.
+//! output goes to `SESSION+NAME.log` beside the session's socket.
 
 use std::path::{Path, PathBuf};
 

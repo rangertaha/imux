@@ -972,6 +972,13 @@ pub trait Components<A: App = NoApp> {
         None
     }
 
+    /// What the host completes typed `line` to, beyond the commands'
+    /// names: whole lines to put in its place, each with a note (a
+    /// command's arguments: `trigger deploy env=`). None by default.
+    fn complete(&self, _line: &str) -> Vec<(String, String)> {
+        Vec::new()
+    }
+
     /// Commands the host takes that are no person's to type (a script's
     /// bound key's line): run as its own are, never offered.
     fn hidden_commands(&self) -> Vec<String> {

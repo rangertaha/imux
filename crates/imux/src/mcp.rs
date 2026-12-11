@@ -447,6 +447,10 @@ fn answer(dir: &Path, start: Starter<'_>, message: &Value) -> Option<Value> {
                 .cloned()
                 .unwrap_or_else(|| json!({}));
             match call(dir, start, name, &args) {
+                // Their lists hold the newest first: the oldest cut.
+                Ok(text) if matches!(name, "input_history" | "search_notes") => {
+                    shape::result_newest_first(text, false)
+                }
                 Ok(text) => shape::result(text, false),
                 // Cancelled: its command (if one ran) interrupted, and
                 // nothing said (the client asked for no answer).
@@ -511,6 +515,7 @@ fn tools() -> Vec<Value> {
     tools.extend(mesh_tools(&session));
     tools.extend(agent_tools(&session));
     tools.extend(perf_tools(&session));
+    tools.extend(action_tools(&session));
     tools.push(tool(
         "search_notes",
         "The person's notes holding every word of text (all when left out), the newest saved first: each one's id, title (its first line) and when",
@@ -678,6 +683,28 @@ fn mesh_tools(session: &Value) -> Vec<Value> {
                 "max_lines": { "type": "integer", "description": "The most lines of output answered, its last (default 200)" },
             }),
             &["node", "command"],
+        ),
+    ]
+}
+
+/// The scripts' actions (`imux::action`): listed, and one triggered.
+fn action_tools(session: &Value) -> Vec<Value> {
+    vec![
+        tool(
+            "list_actions",
+            "The actions the session's Rune scripts registered (imux::action): each one's name, what it does, its parameters with their types (string, number, bool, any; a ? after one that may be left out) and the script that registered it",
+            &json!({ "session": session }),
+            &[],
+        ),
+        tool(
+            "trigger_action",
+            "Triggers one of the scripts' actions (list_actions) with its parameters: each required one given, of its type; the scripts listening run (it may start programs, deploy, anything a script does), and action.NAME is published with them",
+            &json!({
+                "session": session,
+                "name": { "type": "string", "description": "The action's name" },
+                "params": { "type": "object", "description": "Its parameters (default {})" },
+            }),
+            &["name"],
         ),
     ]
 }
@@ -979,8 +1006,10 @@ fn call(dir: &Path, start: Starter<'_>, name: &str, args: &Value) -> Result<Stri
         "mesh_call" => mesh::call(dir, args),
         "mesh_run" => mesh::run(dir, args),
         "input_history" | "search_notes" | "read_note" | "save_note" | "chat_send"
-        | "chat_read" | "chat_who" => {
+        | "chat_read" | "chat_who" | "list_actions" | "trigger_action" => {
             let method = match name {
+                "list_actions" => "action.list",
+                "trigger_action" => "action.trigger",
                 "chat_send" => "chat.send",
                 "chat_read" => "chat.read",
                 "chat_who" => "chat.who",
@@ -1348,6 +1377,8 @@ mod tests {
             "type_text",
             "wait_for",
             "run_command",
+            "list_actions",
+            "trigger_action",
         ] {
             assert!(names.contains(&name), "{name} is listed");
         }

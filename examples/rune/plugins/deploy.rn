@@ -1,0 +1,40 @@
+// A program beside the session: deploy.py, next to this file, started at
+// the first `deploy` and kept. It reads each `deploy` on its stdin, a
+// JSON line, and writes its progress and a `deployed` action back on its
+// stdout; `:services` lists it (Enter stops it).
+//
+//   :trigger deploy env=staging
+//   imux trigger deploy env=prod force=true
+
+pub fn main() {
+    imux::action(#{
+        name: "deploy",
+        description: "deploy, by deploy.py",
+        params: #{ env: "string", force: "bool?" },
+    });
+    imux::action(#{
+        name: "deployed",
+        description: "deploy.py is done",
+        params: #{ env: "string", ok: "bool" },
+    });
+    let state = #{ running: false, p: () };
+    imux::listen("deploy", |params| {
+        if !state.running {
+            // Running once it started: a start that failed (no python3)
+            // is tried again at the next deploy.
+            state.p = imux::spawn(#{
+                name: "deploy",
+                command: ["python3", "deploy.py"],
+                on_line: |line| imux::notify(`deploy.py: ${line}`),
+                on_error: |line| imux::notify(`deploy.py: ${line}`),
+                on_exit: |code| { state.running = false; },
+            });
+            state.running = true;
+        }
+        state.p.send("deploy", params);
+    });
+    imux::listen("deployed", |params| {
+        let level = if params.ok { "info" } else { "error" };
+        imux::notice(level, `deployed to ${params.env}`);
+    });
+}

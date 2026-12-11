@@ -121,8 +121,10 @@ impl std::str::FromStr for Role {
 /// says of itself, every event it lists (imux's `api::EVENTS`, a test
 /// holding them in step), so none can be passed off as the session's;
 /// and `mesh.`, what imux mesh (an admin) says its peers said, so no
-/// operator passes off a message as a verified peer's (`mesh.event.chat.say`).
-pub const HOST_TOPICS: [&str; 13] = [
+/// operator passes off a message as a verified peer's (`mesh.event.chat.say`);
+/// and `action.`, a script's action triggered, published only once its
+/// parameters were checked, so none is passed off as triggered.
+pub const HOST_TOPICS: [&str; 14] = [
     "session.",
     "client.",
     "pane.",
@@ -136,6 +138,7 @@ pub const HOST_TOPICS: [&str; 13] = [
     "operator.",
     "perf.",
     "mesh.",
+    "action.",
 ];
 
 /// What a service tells the kernel.

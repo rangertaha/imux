@@ -34,14 +34,26 @@ command's line, the new prompt left out (as many lines as the prompt it
 was typed at, none for an empty one). A command that closes its pane
 (`exit`) is done, its output gone with the pane, said so.
 
+A pane runs one agent's command at a time: `run_shell_command` claims
+it (a lock on a file beside the session's socket, let go if the agent's
+`imux mcp` dies) while it waits, and a second asking for that pane is
+refused, as is a pane already running a command: `new_pane` gives one
+of its own. Whatever was left typed on the pane's line is cleared first
+(`Ctrl+e`, `Ctrl+u`). A command holding a control character (a tab, an
+escape) is refused: the terminal would take it as keys. It waits
+`timeout_ms` (two minutes by default, five at most); the output is cut
+to its last `max_lines` (200) and 50,000 characters, said so.
+
 Every tool carries a title and hints (read-only, destructive, idempotent,
 reaching other machines), so a client can ask before the ones that
 change things. A JSON answer is also given as structured content. Long
 text is cut to its last lines (`max_lines` asks for more or fewer), and
 the cut is said. An answer is at most 60,000 characters: a JSON one too
 long stays JSON, its longest texts cut to their ends first, then the
-first items of its longest lists dropped (the newest kept), each cut
-said where it was made. The sessions are resources too
+oldest items of its longest lists dropped (the newest kept: the first
+of a list, or the last of one that holds its newest first, as
+`input_history` and `search_notes` do), each cut said where it was
+made. The sessions are resources too
 (`imux://session/NAME`, `imux://session/NAME/pane/N`), to attach as
 context.
 
@@ -65,7 +77,7 @@ session's overview.
 | `session_overview` | a session at once: panes and what runs in them, failures, unseen notices, services, agents |
 | `run_shell_command` | a command line run in a pane (`new_pane` for one of its own, `cwd`): its output, exit code and time |
 | `list_methods`, `call_method` | every method there is, the session's and each service's, and any of them called (`method`, `params`) |
-| `list_services`, `start_service`, `stop_service` | the services (imux's own, extensions, Rune plugins'), each with its state and measurements; started or stopped in this session (`start_service` answers once the service gives its methods, or after 5 seconds, `ready` saying which) |
+| `list_services`, `start_service`, `stop_service` | the services (imux's own, extensions, Rune plugins'), each with its state and measurements; started or stopped in this session (`start_service` answers once the service gives its methods, or it is `failing` or stopped, or after 5 seconds, `ready` saying which) |
 | `list_sessions` | the running sessions                                             |
 | `start_session` | start one in the background (`session`, `command`, `cwd`, `fresh`) |
 | `kill_session`  | end one, its saved layout kept or forgotten (`layout`, required) |
@@ -80,6 +92,8 @@ session's overview.
 | `search_notes`, `read_note`, `save_note` | the person's notes: found by every word, read whole, written (a new one without an `id`; its first line is its title) |
 | `chat_send`, `chat_read`, `chat_who` | the operators' chat: say something as an agent (`name`, `to` for one person; `@name` tells them), its newest messages, who is in it |
 | `input_history` | what the person typed and pasted, the commands their shells ran (with how each ended), their snippets: `text`, `kind`, `limit` |
+| `list_actions`  | the actions the session's [Rune scripts](scripting.md#actions-messages-with-parameters) registered: each one's name, description, parameters and their types, and the script's name |
+| `trigger_action` | one of them triggered (`name`, `params`): its parameters checked as the script declared them, its listeners run; it acts, so it needs an operator's session |
 
 A pane is named by its number; left out, the focused one (`focus_pane`
 and `close_pane` need one). A session left out is the only one running

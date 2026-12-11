@@ -17,7 +17,10 @@ import tempfile
 import threading
 import time
 
-BIN = os.path.abspath(sys.argv[1])
+SOURCE = os.path.abspath(sys.argv[1])
+# Where imux runs from: a copy under each recording's throwaway home, so
+# no path a recording shows (a service's command) is the real checkout's.
+BIN = SOURCE
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(os.path.dirname(HERE))
 COLS, ROWS = 100, 28
@@ -307,17 +310,49 @@ def mcp():
     type_line("clear; examples/mcp/ask.py --short session_overview", 5.0)
 
 
+def actions():
+    command(":monitor", 1.0)             # the monitor: progress, top right
+    keys(":", pause=0.3)
+    for char in "trigger ":
+        subprocess.run([*TMUX, "send-keys", "-t", "cast", "-l", char], check=True)
+        time.sleep(0.05)
+    keys("Tab", pause=1.5)               # the actions' names
+    keys("Escape", pause=0.8)
+    command(":trigger greet name=Ada times=2", 3.5)
+    type_line("clear; imux call action.list | grep -o '\"name\":\"[a-z]*\"'", 2.5)
+    # deploy.py, a Python program beside the session: the action streamed
+    # into its stdin, its progress and a `deployed` action back.
+    type_line("imux trigger deploy env=staging", 5.0)
+    command(":services", 2.5)            # the program, among the services
+    keys("Escape", pause=1.0)
+
+
+def actions_setup(env, work):
+    """The example plugins: greet, and deploy with its Python program."""
+    plugins = f"{env['XDG_CONFIG_HOME']}/imux/plugins"
+    os.makedirs(plugins, exist_ok=True)
+    for name in ("actions.rn", "deploy.rn", "deploy.py"):
+        shutil.copy(os.path.join(ROOT, "examples/rune/plugins", name), plugins)
+    return None
+
+
 # Scenarios that start at a shell, outside imux, to attach themselves.
 FROM_A_SHELL = {"sessions"}
 
 SCENARIOS = {"sessions": sessions, "tiling": tiling, "dag": dag, "streams": streams, "approve": approve, "mesh": mesh,
              "pki": pki, "extending": extending, "fleet": fleet, "agents": agents,
-             "services": services, "join": join, "mcp": mcp}
-SETUPS = {"mesh": mesh_setup, "fleet": fleet_setup, "agents": agents_setup, "services": services_setup}
+             "services": services, "join": join, "mcp": mcp,
+             "actions": actions}
+SETUPS = {"mesh": mesh_setup, "fleet": fleet_setup, "agents": agents_setup, "services": services_setup,
+          "actions": actions_setup}
 
 
 def record(name):
+    global BIN
     work = tempfile.mkdtemp(prefix="imux-cast-")
+    BIN = os.path.join(work, "bin")
+    os.makedirs(BIN)
+    shutil.copy2(os.path.join(SOURCE, "imux"), BIN)
     # Every pane's shell: bash, no rc files, a bare prompt (no user or host).
     shell = os.path.join(work, "shell")
     with open(shell, "w") as script:

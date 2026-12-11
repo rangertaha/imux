@@ -476,8 +476,11 @@ pub struct Config {
     /// The texts read with [`Self::extend_lines`] (keys bound by a call
     /// or `:bind`, a script's lines), the host's own lines taken out:
     /// read after the os blocks, so theirs win over a block's, and again
-    /// each time the blocks are.
-    pub added: Vec<String>,
+    /// each time the blocks are. Each with what it is for when it is
+    /// read with [`Self::extend_lines_for`] (a key of a mode): a later
+    /// text for the same takes its place, so binding one key again and
+    /// again keeps one line, not every one.
+    pub added: Vec<(Option<String>, String)>,
     /// This config as it was before its system's blocks and the lines
     /// added were read over it: what another text, or another `os`, is
     /// read over, so a block of a system no longer this one leaves
@@ -888,7 +891,7 @@ impl Bars {
     }
 
     /// Whether a pane that holds the row draws its whole line there (else
-    /// a faint one): when focused, or every pane's.
+    /// none, the row left blank): when focused, or every pane's.
     #[must_use]
     pub const fn whole(self, focused: bool) -> bool {
         focused || matches!(self, Self::All)
@@ -1144,10 +1147,33 @@ impl Config {
     ///
     /// The first line that does not read.
     pub fn extend_lines(&mut self, text: &str) -> Result<(), ConfigError> {
+        self.extend_added(None, text)
+    }
+
+    /// As [`Self::extend_lines`], `text` for `what` (a key of a mode, as
+    /// `default $mod+u`): the text kept before for the same is dropped,
+    /// this one kept in its place. A key bound over and over keeps one
+    /// line to read again, not one a bind.
+    ///
+    /// # Errors
+    ///
+    /// The first line that does not read.
+    pub fn extend_lines_for(&mut self, what: &str, text: &str) -> Result<(), ConfigError> {
+        self.extend_added(Some(what), text)
+    }
+
+    /// [`Self::extend_lines`], `text` kept for `what` when given.
+    fn extend_added(&mut self, what: Option<&str>, text: &str) -> Result<(), ConfigError> {
         let mut next = self.read(text, |line| line)?;
         let mut base = self.base();
-        base.added
-            .push(without_host(text, &self.host_words, |line| line));
+        if let Some(what) = what {
+            base.added
+                .retain(|(earlier, _)| earlier.as_deref() != Some(what));
+        }
+        base.added.push((
+            what.map(str::to_owned),
+            without_host(text, &self.host_words, |line| line),
+        ));
         // An os block among them is read here, not kept: the lines are
         // read again, and would add it again.
         next.os_blocks.clone_from(&base.os_blocks);
@@ -1198,7 +1224,7 @@ impl Config {
                 applied.host_lines.extend(block.host.iter().cloned());
             }
         }
-        for text in &self.added {
+        for (_, text) in &self.added {
             // One that no longer reads over what changed under it is
             // left out, not the change refused.
             if let Ok(next) = applied.read(text, |line| line) {
@@ -2517,6 +2543,47 @@ mod tests {
         assert_eq!(
             config
                 .mode_binding(DEFAULT_MODE, &chord("$mod+t"))
+                .map(ToString::to_string)
+                .as_deref(),
+            Some("kill")
+        );
+    }
+
+    #[test]
+    fn a_key_bound_again_and_again_keeps_one_line() {
+        let mut config = Config::default();
+        assert_eq!(config.extend_lines("bindsym $mod+u kill"), Ok(()));
+        for at in 0..10_000 {
+            let command = if at % 2 == 0 {
+                "kill"
+            } else {
+                "fullscreen toggle"
+            };
+            assert_eq!(
+                config.extend_lines_for("default $mod+t", &format!("bindsym $mod+t {command}")),
+                Ok(())
+            );
+        }
+        assert_eq!(config.added.len(), 2, "{:?}", config.added.first());
+        assert_eq!(
+            config
+                .mode_binding(DEFAULT_MODE, &chord("$mod+t"))
+                .map(ToString::to_string)
+                .as_deref(),
+            Some("fullscreen toggle")
+        );
+        // Still read over again after what is read over them: the last kept.
+        assert_eq!(config.extend("hints on\n"), Ok(()));
+        assert_eq!(
+            config
+                .mode_binding(DEFAULT_MODE, &chord("$mod+t"))
+                .map(ToString::to_string)
+                .as_deref(),
+            Some("fullscreen toggle")
+        );
+        assert_eq!(
+            config
+                .mode_binding(DEFAULT_MODE, &chord("$mod+u"))
                 .map(ToString::to_string)
                 .as_deref(),
             Some("kill")

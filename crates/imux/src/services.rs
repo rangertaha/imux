@@ -1,5 +1,6 @@
 //! `:services`: the session's extensions in a list (imux's own first),
-//! and the services the Rune plugins declared, each a row of its own: a
+//! the services the Rune plugins declared, and the programs the scripts
+//! started (`imux::spawn`), each a row of its own: a
 //! chip of its state (running green, starting amber, failing and stopped
 //! red), its name as the title, and a status bar of what
 //! it is (role, every session or not, how long it has run). Enter starts
@@ -30,6 +31,9 @@ pub(crate) enum Kind {
     /// A Rune plugin's: in imux's process, its `command` the methods it
     /// answers.
     Plugin,
+    /// A program a script started (`imux::spawn`, `imux::run`): stopped
+    /// from the list, never started from it.
+    Program,
 }
 
 /// An extension as the list shows it.
@@ -60,6 +64,8 @@ pub(crate) struct Service {
     pub(crate) meter: Option<imux_kernel::Meter>,
     /// Where its output is written.
     pub(crate) log: PathBuf,
+    /// A script's program: what it is, its lines each way.
+    pub(crate) program: Option<crate::script::ProgramRow>,
 }
 
 impl Service {
@@ -68,7 +74,7 @@ impl Service {
     /// joins is starting still, never seen running).
     const fn running(&self) -> bool {
         match self.kind {
-            Kind::Plugin => self.started,
+            Kind::Plugin | Kind::Program => self.started,
             Kind::Own | Kind::Extension => self.stats.is_some() && self.meter.is_some(),
         }
     }
@@ -91,6 +97,9 @@ impl Service {
     /// Its status bar: its role, whether every session starts it, and
     /// how long it has run.
     fn bar(&self) -> String {
+        if let Some(program) = &self.program {
+            return program_words(program).join(" · ");
+        }
         let mut said = vec![
             self.role.clone(),
             if self.enabled { "enabled" } else { "disabled" }.to_owned(),
@@ -106,6 +115,21 @@ impl Service {
         }
         said.join(" · ")
     }
+}
+
+/// What a script's program's row and preview say of it: whose, its
+/// process, its lines each way.
+fn program_words(program: &crate::script::ProgramRow) -> Vec<String> {
+    let mut said = vec![
+        format!("{}'s", program.script),
+        format!("pid {}", program.pid),
+        format!("{} lines in", program.lines_in),
+        format!("{} out", program.lines_out),
+    ];
+    if program.dropped > 0 {
+        said.push(format!("{} dropped", program.dropped));
+    }
+    said
 }
 
 /// A service's state in a word, one way for the list, `imux NAME status`
@@ -226,6 +250,24 @@ impl ctm::ChooserSource for Services {
             service.description.clone(),
             String::new(),
         ];
+        if let Some(program) = &service.program {
+            lines.extend([
+                format!("script    {}", program.script),
+                format!("command   {}", program.command.join(" ")),
+                format!("pid       {}", program.pid),
+                format!(
+                    "lines     {} read · {} written",
+                    program.lines_in, program.lines_out
+                ),
+                format!(
+                    "dropped   {} (written while it did not read its stdin)",
+                    program.dropped
+                ),
+                String::new(),
+                "Enter stops it (and what it started); :reload ends it too".to_owned(),
+            ]);
+            return lines;
+        }
         if service.kind == Kind::Plugin {
             lines.push("process   imux's own: a Rune plugin's, no process of its own".to_owned());
         } else {
@@ -493,6 +535,7 @@ mod tests {
             }),
             failing: false,
             log: PathBuf::from("/nonexistent/log"),
+            program: None,
             meter: running.then(|| imux_kernel::Meter {
                 received: 4,
                 sent: 6,

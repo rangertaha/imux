@@ -238,6 +238,44 @@ fn the_monitor_lists_every_pane_in_progress_and_a_click_reaches_one() {
 }
 
 #[test]
+fn the_monitor_lists_the_host_s_tasks_under_the_panes() {
+    let going = Rc::new(Cell::new(None));
+    let mut m = six_jobs("", &going);
+    let _ = m.command("monitor");
+    let task = |chip: &str, text: &str, progress| ctm::Task {
+        chip: chip.to_owned(),
+        text: text.to_owned(),
+        progress,
+    };
+    let tasks = vec![
+        task("deploy", "copying (prod)", Progress::Percent(40)),
+        task("fetch", "waiting", Progress::Busy),
+    ];
+    assert!(m.set_tasks(tasks.clone()), "changed");
+    assert!(!m.set_tasks(tasks), "the same: no change");
+    // No pane in progress: the tasks are the rows, none left out.
+    let (rows, _) = drawn(&mut m);
+    assert!(rows[1].contains("Monitor · 2 in progress"), "{rows:#?}");
+    assert!(
+        rows[2].contains("deploy") && rows[2].contains("copying (prod)") && rows[2].contains("40%"),
+        "{rows:#?}"
+    );
+    assert!(
+        rows[3].contains("fetch") && rows[3].contains("waiting"),
+        "{rows:#?}"
+    );
+    // Panes in progress first, the tasks under them.
+    going.set(Some(Progress::Percent(25)));
+    let (rows, _) = drawn(&mut m);
+    assert!(rows[1].contains("Monitor · 8 in progress"), "{rows:#?}");
+    assert!(rows[2].contains("1:Job 1"), "{rows:#?}");
+    assert!(rows[8].contains("deploy"), "{rows:#?}");
+    assert!(m.set_tasks(Vec::new()));
+    let (rows, _) = drawn(&mut m);
+    assert!(rows[1].contains("Monitor · 6 in progress"), "{rows:#?}");
+}
+
+#[test]
 fn panes_split_below_one_inside_another_are_each_shown_compact() {
     let going = Rc::new(Cell::new(None));
     let mut m = Manager::new(Config::default(), Box::new(Parts(Rc::clone(&going))));

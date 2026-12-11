@@ -1696,11 +1696,6 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// What one of the program's escapes said, signed with `token`, acted
-/// on. A shell imux hooked is believed only when the mark is signed with
-/// its secret; one it did not (its own integration, a remote's) is
-/// believed as ever, but its words for a command never go in the
-/// history, where any program's output could write them.
 /// Whether `osc`, signed with `token` or not, is taken: none for a
 /// shell's mark not signed where the shell was given a secret (its word
 /// not taken, the hooks lost meanwhile), else whether it was signed.
@@ -1779,6 +1774,11 @@ fn output_ended((from, _): OutputRows, began: ((u64, u64), bool), at: MarkedAt) 
     (from, Some(to))
 }
 
+/// What one of the program's escapes said, signed with `token`, acted
+/// on. A shell imux hooked is believed only when the mark is signed with
+/// its secret; one it did not (its own integration, a remote's) is
+/// believed as ever, but its words for a command never go in the
+/// history, where any program's output could write them.
 fn told(reading: &Reader, osc: crate::osc::Osc, token: Option<&str>, at: MarkedAt) {
     use crate::osc::Osc;
     let shared = &reading.shared;
