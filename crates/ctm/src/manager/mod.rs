@@ -4000,6 +4000,19 @@ impl<A: App> Manager<A> {
         self.panes.get(&id)?.instance.text(scrollback)
     }
 
+    /// Pane `id`'s rows `from` to `to`, as text, and how many of them it
+    /// no longer keeps ([`Component::text_rows`]).
+    #[must_use]
+    pub fn pane_text_rows(
+        &self,
+        id: PaneId,
+        from: u64,
+        to: u64,
+        last_cols: Option<u16>,
+    ) -> Option<(String, u64)> {
+        self.panes.get(&id)?.instance.text_rows(from, to, last_cols)
+    }
+
     /// A key of pane `id`'s text ([`crate::Component::text_key`]): the
     /// same while its text is. None when its component keeps none.
     #[must_use]

@@ -77,6 +77,86 @@ pub enum CursorStyle {
     SteadyVerticalBar,
 }
 
+/// The columns a tab stops at, one bit each, as far as any width reaches
+/// (imux's patch): set up in a fill of 8 KB, searched a word at a time.
+#[derive(Clone)]
+struct TabStops(alloc::boxed::Box<[u64]>);
+
+impl TabStops {
+    /// As many words as a column numbered by a `u16` needs (65536 / 64).
+    const WORDS: usize = 1024;
+
+    /// Every eighth column, past the first.
+    fn eighths() -> Self {
+        let mut words =
+            vec![0x0101_0101_0101_0101_u64; Self::WORDS].into_boxed_slice();
+        words[0] &= !1;
+        Self(words)
+    }
+
+    /// None.
+    fn none() -> Self {
+        Self(vec![0; Self::WORDS].into_boxed_slice())
+    }
+
+    fn set(&mut self, col: u16, on: bool) {
+        let (word, bit) = (usize::from(col / 64), col % 64);
+        if on {
+            self.0[word] |= 1 << bit;
+        } else {
+            self.0[word] &= !(1 << bit);
+        }
+    }
+
+    /// The first stop past `col`.
+    fn after(&self, col: u16) -> Option<u16> {
+        let from = col.checked_add(1)?;
+        let (mut word, bit) = (usize::from(from / 64), from % 64);
+        let mut bits = self.0[word] & (u64::MAX << bit);
+        loop {
+            if bits != 0 {
+                let at = u32::try_from(word * 64).ok()? + bits.trailing_zeros();
+                return u16::try_from(at).ok();
+            }
+            word += 1;
+            bits = *self.0.get(word)?;
+        }
+    }
+
+    /// The last stop before `col`.
+    fn before(&self, col: u16) -> Option<u16> {
+        if col == 0 {
+            return None;
+        }
+        let to = col - 1;
+        let (mut word, bit) = (usize::from(to / 64), to % 64);
+        let mut bits = self.0[word] & (u64::MAX >> (63 - bit));
+        loop {
+            if bits != 0 {
+                let at = u32::try_from(word * 64).ok()? + 63 - bits.leading_zeros();
+                return u16::try_from(at).ok();
+            }
+            word = word.checked_sub(1)?;
+            bits = self.0[word];
+        }
+    }
+}
+
+impl core::fmt::Debug for TabStops {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        let mut stops = f.debug_set();
+        let mut col = 0;
+        while let Some(stop) = self.after(col) {
+            stops.entry(&stop);
+            col = stop;
+        }
+        if self.0[0] & 1 != 0 {
+            stops.entry(&0);
+        }
+        stops.finish()
+    }
+}
+
 /// Represents the overall terminal state.
 #[derive(Clone, Debug)]
 pub struct Screen {
@@ -84,7 +164,6 @@ pub struct Screen {
     alternate_grid: crate::grid::Grid,
 
     attrs: crate::attrs::Attrs,
-    saved_attrs: crate::attrs::Attrs,
 
     modes: u8,
     mouse_protocol_mode: MouseProtocolMode,
@@ -98,7 +177,7 @@ pub struct Screen {
 
     /// The columns a tab stops at, when a program set them (HTS, TBC:
     /// imux's patch); none: every eighth.
-    tab_stops: Option<alloc::collections::BTreeSet<u16>>,
+    tab_stops: Option<TabStops>,
 }
 
 impl Screen {
@@ -121,7 +200,6 @@ impl Screen {
             ),
 
             attrs: crate::attrs::Attrs::default(),
-            saved_attrs: crate::attrs::Attrs::default(),
 
             modes: 0,
             mouse_protocol_mode: MouseProtocolMode::default(),
@@ -217,7 +295,8 @@ impl Screen {
         self.grid().scrollback()
     }
 
-    /// How many rows have ever scrolled up into the scrollback, wrapping:
+    /// How many rows have ever scrolled off the screen's top, kept in the
+    /// scrollback or not (a small one, or none), wrapping:
     /// the difference between two readings is how far every line moved
     /// up between them, even when a full scrollback let its oldest go and
     /// kept the view's offset where it was (imux's patch). The main
@@ -227,6 +306,38 @@ impl Screen {
     #[must_use]
     pub fn scrolled(&self) -> u64 {
         self.grid.scrolled()
+    }
+
+    /// The main screen's rows, oldest first: its scrollback's, then those
+    /// it shows, whichever screen is shown and wherever the view is
+    /// scrolled to (imux's patch). Each the text of `width` columns from
+    /// `start`, and whether it wraps onto the next. The first is the one
+    /// [`Self::scrolled`] less [`Self::main_scrollback_len`] counts.
+    pub fn main_rows(
+        &self,
+        start: u16,
+        width: u16,
+    ) -> impl DoubleEndedIterator<Item = (String, bool)> + '_ {
+        self.grid.all_rows().map(move |row| {
+            let mut contents = String::new();
+            row.write_contents(&mut contents, start, width, false);
+            (contents, row.wrapped())
+        })
+    }
+
+    /// The lines the main screen's scrollback keeps, whichever screen is
+    /// shown (imux's patch).
+    #[must_use]
+    pub fn main_scrollback_len(&self) -> usize {
+        self.grid.scrollback_len()
+    }
+
+    /// Where the main screen's cursor is, whichever screen is shown
+    /// (imux's patch): (row, col), as [`Self::cursor_position`].
+    #[must_use]
+    pub fn main_cursor_position(&self) -> (u16, u16) {
+        let pos = self.grid.pos();
+        (pos.row, pos.col)
     }
 
     /// Returns the text contents of the terminal.
@@ -831,8 +942,8 @@ impl Screen {
 
     fn grid_mut(&mut self) -> &mut crate::grid::Grid {
         // Every change goes through here: a cell it blanks takes the
-        // attributes in use (imux's patch).
-        let attrs = self.attrs;
+        // background in use (imux's patch).
+        let attrs = self.attrs.erased();
         let grid = if self.mode(MODE_ALTERNATE_SCREEN) {
             &mut self.alternate_grid
         } else {
@@ -852,14 +963,16 @@ impl Screen {
         self.clear_mode(MODE_ALTERNATE_SCREEN);
     }
 
+    // imux's patch: the attributes are saved with the cursor, in the grid
+    // in use (each screen its own, as xterm keeps them): `ESC 7` on the
+    // alternate screen leaves what entering it saved.
     fn save_cursor(&mut self) {
-        self.grid_mut().save_cursor();
-        self.saved_attrs = self.attrs;
+        let attrs = self.attrs;
+        self.grid_mut().save_cursor(attrs);
     }
 
     fn restore_cursor(&mut self) {
-        self.grid_mut().restore_cursor();
-        self.attrs = self.saved_attrs;
+        self.attrs = self.grid_mut().restore_cursor();
     }
 
     fn set_mode(&mut self, mode: u8) {
@@ -1167,7 +1280,7 @@ impl<CB: crate::Callbacks> WrappedScreen<CB> {
         if width > 0 {
             let wrap = screen.new_character_should_wrap(width);
             let on_row = Self::on_row(screen, &mut self.callbacks);
-            screen.grid_mut().col_wrap(width, wrap, on_row);
+            let _ = screen.grid_mut().col_wrap(width, wrap, on_row);
             // col_wrap always sets self.grid().pos() to a valid cell
             base_pos = screen.grid().pos();
             cell_was_wide =
@@ -1185,16 +1298,18 @@ impl<CB: crate::Callbacks> WrappedScreen<CB> {
             // self.grid().pos() which we assume to always have a
             // valid row value. pos.col - 1 is valid because we just
             // returned early if pos.col == 0.
+            // imux's patch: the cell before the cursor, the last when
+            // the cursor is past it (a wrap pending, or a cell widened
+            // and moved on); none (a cursor somewhere no cell is) leaves
+            // the character out, never a panic.
             base_pos = crate::grid::Pos {
                 row: pos.row,
-                col: pos.col - 1,
+                col: (pos.col - 1).min(screen.grid().size().cols() - 1),
             };
-            if screen
-                .grid_mut()
-                .drawing_cell_mut(base_pos)
-                .unwrap()
-                .is_wide_continuation()
-            {
+            let Some(base) = screen.grid().drawing_cell(base_pos) else {
+                return;
+            };
+            if base.is_wide_continuation() && base_pos.col > 0 {
                 // pos.row is valid, since it comes directly from
                 // self.grid().pos() which we assume to always have a
                 // valid row value. we know pos.col - 2 is valid
@@ -1203,7 +1318,7 @@ impl<CB: crate::Callbacks> WrappedScreen<CB> {
                 // the first half of the wide character before it.
                 base_pos = crate::grid::Pos {
                     row: pos.row,
-                    col: pos.col - 2,
+                    col: base_pos.col - 1,
                 };
             }
             cell_was_wide =
@@ -1218,7 +1333,11 @@ impl<CB: crate::Callbacks> WrappedScreen<CB> {
                 screen.grid().drawing_cell(base_pos).unwrap().is_wide();
             if !cell_was_wide && cell_is_wide {
                 let on_row = Self::on_row(screen, &mut self.callbacks);
-                screen.grid_mut().col_wrap(1, false, on_row);
+                let scrolled = screen.grid_mut().col_wrap(1, false, on_row);
+                // imux's patch: wrapped from the bottom row, the screen
+                // scrolled and the character moved up with it; it is
+                // looked for there, not on the row now under it.
+                base_pos.row = base_pos.row.saturating_sub(scrolled);
                 // col_wrap always leaves self.grid().pos() on a valid cell,
                 // so .drawing_cell(new_pos).unwrap() will always be valid.
                 let new_pos = screen.grid().pos();
@@ -1242,41 +1361,98 @@ impl<CB: crate::Callbacks> WrappedScreen<CB> {
     }
 
     pub fn tab(&mut self) {
-        let Some(stops) = &self.screen.tab_stops else {
-            self.screen.grid_mut().col_tab();
-            return;
-        };
-        let col = self.screen.grid().pos().col;
+        self.cht(1);
+    }
+
+    /// The column a tab from `col` goes to: the next stop, else the last
+    /// column (imux's patch).
+    fn next_stop(&self, col: u16) -> u16 {
         let last = self.screen.grid().size().cols() - 1;
-        let to = stops.range(col + 1..).next().copied().unwrap_or(last);
-        self.screen.grid_mut().col_set(to.min(last));
+        let to = self.screen.tab_stops.as_ref().map_or_else(
+            || Some((col / 8).saturating_add(1).saturating_mul(8)),
+            |stops| stops.after(col),
+        );
+        to.unwrap_or(last).min(last)
+    }
+
+    /// The column a back tab from `col` goes to: the stop before, else
+    /// the first column (imux's patch).
+    fn previous_stop(&self, col: u16) -> u16 {
+        self.screen.tab_stops.as_ref().map_or_else(
+            || col.saturating_sub(1) / 8 * 8,
+            |stops| stops.before(col).unwrap_or(0),
+        )
+    }
+
+    /// The column the cursor is in for HTS, TBC and CBT: the last while
+    /// a write there waits to wrap (the cursor is kept one past it).
+    fn cursor_col(&self) -> u16 {
+        let cols = self.screen.grid().size().cols();
+        self.screen.grid().pos().col.min(cols - 1)
+    }
+
+    /// The stops a program first sets or clears from (imux's patch):
+    /// every eighth column as far as any screen reaches, so the screen
+    /// made wider later still has them.
+    fn default_stops() -> TabStops {
+        TabStops::eighths()
     }
 
     // ESC H (HTS: a tab stop where the cursor is; imux's patch)
     pub(crate) fn hts(&mut self) {
-        let col = self.screen.grid().pos().col;
-        let cols = self.screen.grid().size().cols();
+        let col = self.cursor_col();
         self.screen
             .tab_stops
-            .get_or_insert_with(|| (8..cols).step_by(8).collect())
-            .insert(col);
+            .get_or_insert_with(Self::default_stops)
+            .set(col, true);
     }
 
     // CSI g (TBC: 0 the stop where the cursor is, 3 every stop; imux's
     // patch)
     pub(crate) fn tbc(&mut self, mode: u16) {
-        let col = self.screen.grid().pos().col;
-        let cols = self.screen.grid().size().cols();
+        let col = self.cursor_col();
         match mode {
             0 => {
                 self.screen
                     .tab_stops
-                    .get_or_insert_with(|| (8..cols).step_by(8).collect())
-                    .remove(&col);
+                    .get_or_insert_with(Self::default_stops)
+                    .set(col, false);
             }
-            3 => self.screen.tab_stops = Some(alloc::collections::BTreeSet::new()),
+            3 => self.screen.tab_stops = Some(TabStops::none()),
             _ => {}
         }
+    }
+
+    // CSI I (CHT: forward `count` tab stops; imux's patch)
+    pub(crate) fn cht(&mut self, count: u16) {
+        let mut col = self.screen.grid().pos().col;
+        // imux's patch: with a wrap pending (the cursor kept one past the
+        // last column) a tab leaves it there, and what comes next goes on
+        // the next row, as xterm and tmux; going to the last stop would
+        // write over the last column.
+        if col >= self.screen.grid().size().cols() {
+            return;
+        }
+        for _ in 0..count {
+            let to = self.next_stop(col);
+            if to == col {
+                break;
+            }
+            col = to;
+        }
+        self.screen.grid_mut().col_set(col);
+    }
+
+    // CSI Z (CBT: back `count` tab stops; imux's patch)
+    pub(crate) fn cbt(&mut self, count: u16) {
+        let mut col = self.cursor_col();
+        for _ in 0..count {
+            if col == 0 {
+                break;
+            }
+            col = self.previous_stop(col);
+        }
+        self.screen.grid_mut().col_set(col);
     }
 
     pub fn lf(&mut self) {
@@ -1327,11 +1503,16 @@ impl<CB: crate::Callbacks> WrappedScreen<CB> {
     pub fn ris(&mut self) {
         // A new screen, numbered anew: its epoch past the old one's.
         let epoch = self.screen.epoch.wrapping_add(1);
+        // And the count of rows scrolled goes on (imux's patch): a reader
+        // holding a row's number before it (where a command's output
+        // began) finds the screen's rows after its own, not before.
+        let scrolled = self.screen.grid.scrolled();
         self.screen = Screen::new(
             self.screen.grid.size(),
             self.screen.grid.scrollback_capacity(),
         );
         self.screen.epoch = epoch;
+        self.screen.grid.set_scrolled(scrolled);
     }
 
     // csi codes
@@ -1404,13 +1585,15 @@ impl<CB: crate::Callbacks> WrappedScreen<CB> {
     // CSI b (REP - Repeat last printed character)
     pub(crate) fn rep(&mut self, count: u16) {
         if let Some(c) = self.screen.last_char {
-            // More than the screen holds only scrolls the same character
-            // by: a few bytes asking 65535 again and again would hold the
-            // parser for seconds.
-            let size = self.screen.grid().size();
-            let area = u32::from(size.rows.get()) * u32::from(size.cols.get());
-            let count = u32::from(count).min(area);
-            for _ in 0..count {
+            // imux's patch: no further than the line's end, as tmux
+            // repeats (a program repeats a run within a line): each
+            // repeat costs at most a row, so a few bytes asking 65535
+            // again and again cannot hold the parser.
+            let cols = self.screen.grid().size().cols();
+            let left = cols.saturating_sub(self.screen.grid().pos().col);
+            let width = u16::try_from(c.width().unwrap_or(1).clamp(1, 2))
+                .unwrap_or(1);
+            for _ in 0..count.min(left.div_ceil(width)) {
                 self.text(c);
             }
         }
@@ -1426,7 +1609,8 @@ impl<CB: crate::Callbacks> WrappedScreen<CB> {
 
     // CSI J
     pub fn ed(&mut self, mode: u16, mut unhandled: impl FnMut(&mut Self)) {
-        let attrs = self.screen.attrs;
+        // imux's patch: the background alone, as xterm erases.
+        let attrs = self.screen.attrs.erased();
         match mode {
             0 => self.screen.grid_mut().erase_all_forward(attrs),
             1 => self.screen.grid_mut().erase_all_backward(attrs),
@@ -1447,7 +1631,8 @@ impl<CB: crate::Callbacks> WrappedScreen<CB> {
 
     // CSI K
     pub fn el(&mut self, mode: u16, mut unhandled: impl FnMut(&mut Self)) {
-        let attrs = self.screen.attrs;
+        // imux's patch: the background alone, as xterm erases.
+        let attrs = self.screen.attrs.erased();
         match mode {
             0 => self.screen.grid_mut().erase_row_forward(attrs),
             1 => self.screen.grid_mut().erase_row_backward(attrs),
@@ -1489,7 +1674,8 @@ impl<CB: crate::Callbacks> WrappedScreen<CB> {
 
     // CSI X
     pub fn ech(&mut self, count: u16) {
-        let attrs = self.screen.attrs;
+        // imux's patch: the background alone, as xterm erases.
+        let attrs = self.screen.attrs.erased();
         self.screen.grid_mut().erase_cells(count, attrs);
     }
 
@@ -1511,7 +1697,9 @@ impl<CB: crate::Callbacks> WrappedScreen<CB> {
                 [6] => screen.grid_mut().set_origin_mode(true),
                 [9] => screen.set_mouse_mode(MouseProtocolMode::Press),
                 [25] => screen.clear_mode(MODE_HIDE_CURSOR),
-                [47] => screen.enter_alternate_grid(),
+                // imux's patch: 1047 as 47, 1048 as DECSC (as xterm).
+                [47 | 1047] => screen.enter_alternate_grid(),
+                [1048] => self.decsc(),
                 [1000] => {
                     screen.set_mouse_mode(MouseProtocolMode::PressRelease);
                 }
@@ -1552,6 +1740,17 @@ impl<CB: crate::Callbacks> WrappedScreen<CB> {
                 [47] => {
                     screen.exit_alternate_grid();
                 }
+                // imux's patch: 1047 leaves the alternate screen cleared
+                // (as xterm), 1048 is DECRC.
+                [1047] => {
+                    if screen.mode(MODE_ALTERNATE_SCREEN) {
+                        screen
+                            .alternate_grid
+                            .erase_all(crate::attrs::Attrs::default());
+                    }
+                    screen.exit_alternate_grid();
+                }
+                [1048] => self.decrc(),
                 [1000] => {
                     screen.clear_mouse_mode(MouseProtocolMode::PressRelease);
                 }

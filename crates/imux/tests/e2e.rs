@@ -1589,3 +1589,40 @@ fn a_startup_script_runs_when_a_layout_brings_its_pane_back_and_a_layout_carries
         marker.exists() && read(&marker).contains("started-42")
     });
 }
+
+#[test]
+fn a_reload_runs_the_scripts_again_and_a_failing_command_fails_the_run() {
+    let session = Session::start("rerun");
+    let init = session.dir.join("config/imux/init.rn");
+    let run = |name: &str| session.imux(&["run", "-t", "rerun", name]);
+    assert!(!run("hello").status.success(), "no script defines it yet");
+    std::fs::write(
+        &init,
+        r#"pub fn main() { imux::define("hello", |a| imux::notify("hi")); }"#,
+    )
+    .unwrap();
+    let done = session.imux(&["reload", "-t", "rerun"]);
+    assert!(done.status.success(), "{done:?}");
+    let hello = run("hello");
+    assert!(hello.status.success(), "{hello:?}");
+    // Run again: what it defines now, the old one gone; a command that
+    // never ends stopped, and the run fails, each time.
+    std::fs::write(
+        &init,
+        r#"pub fn main() { imux::define("spin", |a| (0..).iter().count()); }"#,
+    )
+    .unwrap();
+    let done = session.imux(&["reload", "-t", "rerun"]);
+    assert!(done.status.success(), "{done:?}");
+    assert!(!run("hello").status.success(), "gone with the reload");
+    for _ in 0..2 {
+        let started = Instant::now();
+        let spin = run("spin");
+        assert!(!spin.status.success(), "{spin:?}");
+        assert!(
+            String::from_utf8_lossy(&spin.stderr).contains("ran too long"),
+            "{spin:?}"
+        );
+        assert!(started.elapsed() < Duration::from_secs(30));
+    }
+}

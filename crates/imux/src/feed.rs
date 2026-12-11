@@ -35,11 +35,13 @@ struct Feeding {
 
 impl Write for Feeding {
     fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-        self.screen
+        let mut parser = self
+            .screen
             .parser
             .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .process(bytes);
+            .unwrap_or_else(PoisonError::into_inner);
+        process_guarded(&mut parser, bytes);
+        drop(parser);
         if !self.screen.dirty.swap(true, Ordering::AcqRel) {
             self.shell.waker.wake();
         }
@@ -48,6 +50,22 @@ impl Write for Feeding {
 
     fn flush(&mut self) -> io::Result<()> {
         Ok(())
+    }
+}
+
+/// The fewest columns the screen is given: a pane narrower draws what
+/// fits (the parser takes no fewer either).
+const LEAST_COLS: u16 = 2;
+
+/// A fault in the terminal parser (whatever an extension writes might
+/// find one) costs the pane its screen, never the writer's thread: the
+/// feed goes on, on a blank screen of the same size.
+fn process_guarded(parser: &mut vt100::Parser, bytes: &[u8]) {
+    let processed =
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| parser.process(bytes)));
+    if processed.is_err() {
+        let (rows, cols) = parser.screen().size();
+        *parser = vt100::Parser::new(rows, cols, 0);
     }
 }
 
@@ -116,7 +134,7 @@ impl Component for Feed {
         if (area.height, area.width) != self.size && area.height > 0 && area.width > 0 {
             self.size = (area.height, area.width);
             let rows = std::num::NonZeroU16::MIN.saturating_add(area.height - 1);
-            let cols = std::num::NonZeroU16::MIN.saturating_add(area.width - 1);
+            let cols = std::num::NonZeroU16::MIN.saturating_add(area.width.max(LEAST_COLS) - 1);
             parser.set_size(rows, cols);
             self.shell.streams.event(
                 self.id,

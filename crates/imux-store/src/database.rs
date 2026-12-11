@@ -517,9 +517,8 @@ mod tests {
     /// A database in a folder of its own, given to `test`, then taken
     /// away.
     fn with_database(name: &str, test: impl FnOnce(&Path)) {
-        let dir = std::env::temp_dir().join(format!("imux-store-{name}-{}", std::process::id()));
-        test(&dir);
-        let _ = std::fs::remove_dir_all(&dir);
+        let dir = crate::scratch::Scratch::new(name);
+        test(dir.path());
     }
 
     fn texts(database: &Database) -> Value {
@@ -769,8 +768,9 @@ mod bench {
     #[test]
     #[ignore = "a benchmark"]
     fn search_costs() {
-        let dir = std::env::temp_dir().join(format!("imux-store-bench-{}", std::process::id()));
-        let database = Database::open(&dir).unwrap_or_else(|err| panic!("open: {err}"));
+        let scratch = crate::scratch::Scratch::new("bench");
+        let dir = scratch.path();
+        let database = Database::open(dir).unwrap_or_else(|err| panic!("open: {err}"));
         let line = "INFO 2026-12-05 request served path=/api/items status=200 took=12ms\n";
         let chunk = line.repeat(8 * 1024 / line.len());
         let rows: Vec<String> = (0..5000)
@@ -842,6 +842,5 @@ mod bench {
                 println!("{name:<20} {word:<12} found {found}: {:?}", began.elapsed());
             }
         }
-        let _ = std::fs::remove_dir_all(&dir);
     }
 }

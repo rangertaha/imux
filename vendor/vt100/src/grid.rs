@@ -6,6 +6,9 @@ pub struct Grid {
     size: Size,
     pos: Pos,
     saved_pos: Pos,
+    /// The attributes `ESC 7` saved with the cursor (imux's patch: each
+    /// grid its own, as its saved place is).
+    saved_attrs: crate::attrs::Attrs,
     rows: Vec<crate::row::Row>,
     scroll_top: u16,
     scroll_bottom: u16,
@@ -39,6 +42,7 @@ pub enum Scrollback {
 
 impl Grid {
     pub fn new(size: Size, scrollback: Scrollback) -> Self {
+        let size = size.least();
         let scrollback = match scrollback {
             Scrollback::Disabled => None,
             Scrollback::Enabled { capacity } => Some(ScrollbackState {
@@ -53,6 +57,7 @@ impl Grid {
             size,
             pos: Pos::default(),
             saved_pos: Pos::default(),
+            saved_attrs: crate::attrs::Attrs::default(),
             rows: Vec::new(),
             scroll_top: 0,
             scroll_bottom: size.rows() - 1,
@@ -74,6 +79,7 @@ impl Grid {
     pub fn clear(&mut self) {
         self.pos = Pos::default();
         self.saved_pos = Pos::default();
+        self.saved_attrs = crate::attrs::Attrs::default();
         for row in self.drawing_rows_mut() {
             row.reset();
         }
@@ -91,6 +97,7 @@ impl Grid {
     where
         F: FnMut(&crate::row::Row),
     {
+        let size = size.least();
         if size == self.size {
             return;
         }
@@ -209,14 +216,18 @@ impl Grid {
         self.col_clamp();
     }
 
-    pub fn save_cursor(&mut self) {
+    pub fn save_cursor(&mut self, attrs: crate::attrs::Attrs) {
         self.saved_pos = self.pos;
         self.saved_origin_mode = self.origin_mode;
+        self.saved_attrs = attrs;
     }
 
-    pub fn restore_cursor(&mut self) {
+    /// The cursor put back where it was saved; the attributes saved with
+    /// it.
+    pub fn restore_cursor(&mut self) -> crate::attrs::Attrs {
         self.pos = self.saved_pos;
         self.origin_mode = self.saved_origin_mode;
+        self.saved_attrs
     }
 
     pub fn visible_rows(&self) -> impl Iterator<Item = &crate::row::Row> {
@@ -285,9 +296,29 @@ impl Grid {
         self.scrollback.as_ref().map_or(0, |s| s.offset)
     }
 
-    /// Rows ever pushed into the scrollback (imux's patch).
+    /// Rows ever scrolled off the top, kept in the scrollback or not
+    /// (imux's patch).
     pub fn scrolled(&self) -> u64 {
         self.scrollback.as_ref().map_or(0, |s| s.pushed)
+    }
+
+    /// The count [`Self::scrolled`] goes on from (imux's patch): a
+    /// screen made anew (`ESC c`) keeps the old one's.
+    pub fn set_scrolled(&mut self, scrolled: u64) {
+        if let Some(scrollback) = &mut self.scrollback {
+            scrollback.pushed = scrolled;
+        }
+    }
+
+    /// Every row, oldest first: the scrollback's, then the screen's,
+    /// wherever the view is scrolled to (imux's patch).
+    pub fn all_rows(&self) -> impl DoubleEndedIterator<Item = &crate::row::Row> {
+        self.scrollback
+            .as_ref()
+            .map(|s| s.rows.iter())
+            .into_iter()
+            .flatten()
+            .chain(&self.rows)
     }
 
     /// Ensures every visible row of scrollback is at least the width of the
@@ -636,7 +667,7 @@ impl Grid {
 
     pub fn erase_row_forward(&mut self, attrs: crate::attrs::Attrs) {
         let size = self.size;
-        let pos = self.pos;
+        let pos = self.edit_pos();
         let row = self.current_row_mut();
         for col in pos.col..size.cols() {
             row.erase(col, attrs);
@@ -666,8 +697,18 @@ impl Grid {
         }
     }
 
+    /// Where an erase or edit in the cursor's row acts (imux's patch): the
+    /// cursor's place, the last column while a write there waits to wrap
+    /// (the cursor kept one past it), as xterm acts.
+    fn edit_pos(&self) -> Pos {
+        Pos {
+            row: self.pos.row,
+            col: self.pos.col.min(self.size.cols() - 1),
+        }
+    }
+
     pub fn insert_cells(&mut self, count: u16) {
-        let pos = self.pos;
+        let pos = self.edit_pos();
         let blank = self.blank;
         let row = self.current_row_mut();
         row.insert(pos.col, count, blank);
@@ -675,7 +716,7 @@ impl Grid {
 
     pub fn delete_cells(&mut self, count: u16) {
         let size = self.size;
-        let pos = self.pos;
+        let pos = self.edit_pos();
         let blank = self.blank;
         let row = self.current_row_mut();
         row.remove(pos.col..pos.col.saturating_add(count).min(size.cols()), blank);
@@ -683,7 +724,7 @@ impl Grid {
 
     pub fn erase_cells(&mut self, count: u16, attrs: crate::attrs::Attrs) {
         let size = self.size;
-        let pos = self.pos;
+        let pos = self.edit_pos();
         let row = self.current_row_mut();
         for col in pos.col..((pos.col.saturating_add(count)).min(size.cols()))
         {
@@ -746,6 +787,12 @@ impl Grid {
         {
             scrollback.unbounded_len =
                 scrollback.unbounded_len.saturating_add(num_removed);
+            // Every row scrolled off the top is counted, kept in the
+            // scrollback or not (a small or no scrollback): the lines
+            // below moved up all the same (imux's patch).
+            scrollback.pushed = scrollback
+                .pushed
+                .wrapping_add(u64::try_from(num_removed).unwrap_or(u64::MAX));
 
             // Number of rows that will be pushed to the scrollback.
             let num_pushed = count.min(scrollback.capacity);
@@ -782,7 +829,6 @@ impl Grid {
                     fresh.clear(blank_attrs);
                 }
                 scrollback.rows.push_back(core::mem::replace(row, fresh));
-                scrollback.pushed = scrollback.pushed.wrapping_add(1);
             }
 
             if scrollback.offset > 0 {
@@ -831,7 +877,9 @@ impl Grid {
             self.scroll_top = 0;
             self.scroll_bottom = self.size().rows() - 1;
         }
-        self.pos.row = self.scroll_top;
+        // imux's patch: the cursor goes home, the region's top only in
+        // origin mode (as xterm and tmux).
+        self.pos.row = if self.origin_mode { self.scroll_top } else { 0 };
         self.pos.col = 0;
     }
 
@@ -873,6 +921,13 @@ impl Grid {
 
     pub fn row_dec_scroll(&mut self, count: u16) {
         let in_scroll_region = self.in_scroll_region();
+        // imux's patch: outside the scroll region (above its top) the
+        // cursor moves up and stops at the screen's top; only the
+        // region's top scrolls it (as xterm and tmux).
+        if !in_scroll_region {
+            self.pos.row = self.pos.row.saturating_sub(count);
+            return;
+        }
         // need to account for clamping by both row_clamp_top and by
         // saturating_sub
         let extra_lines = count.saturating_sub(self.pos.row);
@@ -882,6 +937,14 @@ impl Grid {
     }
 
     pub fn row_set(&mut self, i: u16) {
+        // imux's patch: in origin mode counted from the scroll region's
+        // top and kept in it (VPA as CUP places a row).
+        if self.origin_mode {
+            self.pos.row = i.saturating_add(self.scroll_top);
+            self.row_clamp_top(true);
+            self.row_clamp_bottom(true);
+            return;
+        }
         self.pos.row = i;
         self.row_clamp();
     }
@@ -899,24 +962,21 @@ impl Grid {
         self.pos.col = self.pos.col.saturating_sub(count);
     }
 
-    pub fn col_tab(&mut self) {
-        self.pos.col -= self.pos.col % 8;
-        self.pos.col = self.pos.col.saturating_add(8);
-        self.col_clamp();
-    }
-
     pub fn col_set(&mut self, i: u16) {
         self.pos.col = i;
         self.col_clamp();
     }
 
-    pub fn col_wrap<F>(&mut self, width: u16, wrap: bool, on_row: F)
+    /// Moves to the next row when a character `width` wide does not fit;
+    /// the rows scrolled to make room (imux's patch: a caller holding a
+    /// place on the screen moves it up as much).
+    pub fn col_wrap<F>(&mut self, width: u16, wrap: bool, on_row: F) -> u16
     where
         F: FnMut(&crate::row::Row),
     {
         if self.pos.col <= self.size.cols() - width {
             // we haven't reached the end of the row yet
-            return;
+            return 0;
         }
 
         let mut prev_pos = self.pos;
@@ -928,7 +988,7 @@ impl Grid {
             // this case, we want to do the scrolling (via row_inc_scroll)
             // but don't want to set the wrap state (since it never makes
             // sense on a 1-height grid).
-            return;
+            return scrolled;
         }
 
         prev_pos.row -= scrolled;
@@ -939,6 +999,7 @@ impl Grid {
             // self.pos.row
             .unwrap()
             .wrap(wrap && prev_pos.row + 1 == new_pos.row);
+        scrolled
     }
 
     fn row_clamp_top(&mut self, limit_to_scroll_region: bool) -> u16 {
@@ -986,6 +1047,23 @@ pub struct Size {
 }
 
 impl Size {
+    /// The fewest columns a screen has (imux's patch): a character made
+    /// wide (U+FE0F) needs two, and one column left the cursor past a
+    /// cell that is not there. A size narrower is taken as two columns
+    /// (the screen reports it so); a caller draws what fits.
+    pub const LEAST_COLS: u16 = 2;
+
+    /// This size, at least [`Self::LEAST_COLS`] wide.
+    pub fn least(self) -> Self {
+        Self {
+            rows: self.rows,
+            cols: self.cols.max(
+                core::num::NonZeroU16::new(Self::LEAST_COLS)
+                    .unwrap_or(core::num::NonZeroU16::MAX),
+            ),
+        }
+    }
+
     pub fn rows(self) -> u16 {
         self.rows.get()
     }

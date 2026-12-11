@@ -969,6 +969,9 @@ struct Runs {
     /// The services the Rune plugins declared, joined to the kernel as
     /// the session starts.
     plugins: Vec<crate::script_service::ServiceDef>,
+    /// Panes services opened as their own (`pane.open`'s `owned`): each
+    /// closed when its service's connection ends ([`Session::forget`]).
+    owned: Vec<(imux_kernel::ServiceId, u32)>,
 }
 
 /// The session: its tree, its clients, and whether it is ending.
@@ -1455,15 +1458,29 @@ impl Session {
                 return;
             }
             Event::Key(key) if key.kind == KeyEventKind::Release => return,
-            // As its system's terminal meant it (a Mac's Option).
+            // As its system's terminal meant it (a Mac's Option, when
+            // `option_as_alt` and the key it makes is bound now).
             Event::Key(key) => {
+                let config = self.manager.config();
                 let os = self
                     .clients
                     .get(&id)
-                    .map_or(crate::caps::Os::Nix, |client| {
-                        client.caps.os(self.manager.config())
-                    });
-                ctm::Event::Key(crate::os_keys::read(os, key))
+                    .map_or(crate::caps::Os::Nix, |client| client.caps.os(config));
+                let mode = self.manager.mode();
+                let bound = |pressed: &ratatui::crossterm::event::KeyEvent| {
+                    ctm::input::chord(pressed).is_some_and(|chord| {
+                        let chord = match config.modkey {
+                            ctm::ModKey::Alt if chord.alt => ctm::Chord {
+                                alt: false,
+                                ..chord
+                            }
+                            .under_mod(),
+                            _ => chord,
+                        };
+                        config.mode_binding(mode, &chord).is_some()
+                    })
+                };
+                ctm::Event::Key(crate::os_keys::read(os, config.option_as_alt, key, bound))
             }
             Event::Mouse(mouse) => ctm::Event::Mouse(mouse),
             Event::Paste(text) => ctm::Event::Paste(text),
@@ -1571,7 +1588,9 @@ impl Session {
     /// Runs `line` if it is a command a script or an extension added:
     /// whether it was one (a script's bound key gone since fails).
     fn added_command(&mut self, line: &str) -> bool {
-        match script::host(line) {
+        // A script's command runs as the line's caller: what it asks for
+        // is held to that role, however late it is done.
+        match script::host(line, self.caller) {
             Some(Ok(())) => true,
             Some(Err(why)) => {
                 self.manager.fail(why);
@@ -2480,7 +2499,7 @@ impl Session {
     fn popup(&mut self, command: Vec<String>, cwd: Option<String>) -> Result<ctm::PaneId, String> {
         let spawn = Spawn {
             command,
-            cwd: cwd.map(PathBuf::from),
+            cwd: folder(cwd)?,
             ..Spawn::default()
         };
         self.manager
@@ -2507,13 +2526,17 @@ impl Session {
 
     /// Reads the config again: keys, theme, workspace names, extensions,
     /// built-ins and how long an unshown pane is kept change; terminals
-    /// opened from now on keep the scrollback it says.
+    /// opened from now on keep the scrollback it says; the scripts run
+    /// again ([`Self::rerun_scripts`]).
     ///
     /// What is said of it: read again, or what did not read with it.
     fn reload(&mut self) -> Result<String, String> {
         let reloaded = (self.reload)()?;
         let mut config = reloaded.config;
         let mut warnings = reloaded.warnings;
+        // The scripts run again, what they held let go first: their lines
+        // are read below as the new ones.
+        let stopped = self.rerun_scripts();
         // The scripts' lines and the keys bound since, read as at start
         // (imux's own lines too), over what the file says now.
         let mut own = crate::Own {
@@ -2536,6 +2559,17 @@ impl Session {
         let mut extensions = reloaded.extensions;
         extensions.extend(own.manifests());
         let extensions = crate::one_a_name(extensions, &mut warnings);
+        // The plugins' services as at start, each joined again unless it
+        // was stopped (`imux NAME stop`).
+        let plugins = plugins_named_apart(script::services(), &extensions, &mut warnings);
+        for def in &plugins {
+            if !stopped.contains(&def.name) {
+                self.kernel.add_local(script_service_maker(def.clone()));
+            }
+        }
+        self.runs.plugins = plugins;
+        // One namespace: a plugin's service running here keeps its name.
+        let extensions = manifests_named_apart(extensions, &self.runs.plugins, &mut warnings);
         self.off = own.off;
         self.unshown_ttl = own.unshown_ttl;
         self.extensions(extensions);
@@ -2543,6 +2577,39 @@ impl Session {
             || "the config was read again".to_owned(),
             |said| format!("the config was read again, but {said}"),
         ))
+    }
+
+    /// The scripts run again (`:reload`), as at start but for
+    /// `imux::restored()`, true: the session has its panes. What they held
+    /// is let go first, so their memory comes back ([`script::start`]):
+    /// their plugins' services leave the kernel, their watches go, and
+    /// their panes open now are drawn by what they define now. Their
+    /// config lines are kept for the reload to read; the names of the
+    /// plugins' services that were stopped (`imux NAME stop`) come back,
+    /// to stay stopped.
+    fn rerun_scripts(&mut self) -> Vec<String> {
+        let mut stopped = Vec::new();
+        for def in std::mem::take(&mut self.runs.plugins) {
+            let waiting = self.kernel.forget_restart(&def.name);
+            let running = self
+                .kernel
+                .services()
+                .into_iter()
+                .find(|about| !about.remote && about.name == def.name)
+                .map(|about| about.id);
+            match running {
+                Some(id) => self.kernel.remove(id),
+                None if !waiting => stopped.push(def.name.clone()),
+                None => {}
+            }
+        }
+        self.shell.unwatch();
+        self.watched = 0;
+        let files = crate::config_dir()
+            .map(|dir| script::scripts(&dir))
+            .unwrap_or_default();
+        self.script_config = script::start(&self.name, &files, true);
+        stopped
     }
 
     /// Keeps `extensions` running, as their manifests say: started (or
@@ -2581,7 +2648,7 @@ impl Session {
             let log = crate::paths::extension_log(&self.dir(), &self.name, &manifest.name);
             self.supervisor.add(
                 &manifest.name,
-                manifest.command.clone(),
+                crate::ext::runnable(manifest.command.clone()),
                 vec![
                     ("IMUX_EXTENSION".to_owned(), manifest.name.clone()),
                     ("IMUX_EXTENSION_TOKEN".to_owned(), token.clone()),
@@ -2680,10 +2747,17 @@ impl Session {
         Ok(said.unwrap_or_default())
     }
 
-    /// A Rune plugin's service started or stopped (`on`: stopped only when
-    /// false), as `:services` does it.
+    /// A Rune plugin's service started or stopped, as `:services` does it;
+    /// `on` none (`imux ext enable|disable`, `imux NAME enable|disable`):
+    /// back to as it is configured, never switched by a manifest (none
+    /// may take a plugin's name): its script declares it, so it runs.
     fn run_plugin(&mut self, name: &str, on: Option<bool>) -> Result<serde_json::Value, String> {
-        let verb = if on == Some(false) { "stop" } else { "start" };
+        let configured = true;
+        let verb = if on.unwrap_or(configured) {
+            "start"
+        } else {
+            "stop"
+        };
         self.switch_service(verb, name)?;
         let started = self
             .kernel
@@ -2796,6 +2870,8 @@ impl Session {
                     .iter()
                     .any(|(kept, _)| kept.name == manifest.name),
                 stats: self.supervisor.stats(&manifest.name),
+                waiting: self.supervisor.waiting(&manifest.name),
+                failing: self.supervisor.failing(&manifest.name),
                 meter: meter(&manifest.name, true),
                 log: crate::paths::extension_log(&dir, &self.name, &manifest.name),
             });
@@ -2814,6 +2890,8 @@ impl Session {
                 enabled: true,
                 started: meter.is_some(),
                 stats: None,
+                waiting: None,
+                failing: false,
                 meter,
                 log: std::path::PathBuf::new(),
             }
@@ -2926,17 +3004,27 @@ impl Session {
             _ => format!("rename: {err}"),
         })?;
         // An ended session's log there goes, as a start writes over it;
-        // the extensions' logs move with the session's.
+        // the extensions' logs move with the session's, every one (those
+        // stopped and rotated too), never left under a name no longer its.
         let _ = std::fs::remove_file(&to_files.log);
         let _ = crate::paths::move_new(&from.log, &to_files.log);
-        for (manifest, _) in &self.runs.kept {
-            let (was, now) = (
-                crate::paths::extension_log(&dir, &self.name, &manifest.name),
-                crate::paths::extension_log(&dir, to, &manifest.name),
-            );
-            let _ = std::fs::remove_file(&now);
-            let _ = crate::paths::move_new(&was, &now);
-            self.supervisor.set_log(&manifest.name, &now);
+        for stale in crate::ext::logs_of(&dir, to) {
+            let _ = std::fs::remove_file(stale);
+        }
+        let from_prefix = format!("{}+", self.name);
+        for was in crate::ext::logs_of(&dir, &self.name) {
+            let Some(rest) = was
+                .file_name()
+                .and_then(|name| name.to_str())
+                .and_then(|name| name.strip_prefix(&from_prefix))
+            else {
+                continue;
+            };
+            let _ = crate::paths::move_new(&was, &dir.join(format!("{to}+{rest}")));
+        }
+        for name in self.supervisor.names() {
+            self.supervisor
+                .set_log(&name, &crate::paths::extension_log(&dir, to, &name));
         }
         // Moved whole, never deleted before its copy exists (a one-off:
         // a kill between the two lost it); written again at the next save.
@@ -3011,6 +3099,35 @@ impl Session {
         }
     }
 
+    /// A pane's text: what it shows ([`Control::Read`]) or some of its
+    /// rows ([`Control::ReadRows`]).
+    fn read_pane(&self, control: &Control) -> Result<serde_json::Value, String> {
+        match control {
+            Control::Read { pane, scrollback } => {
+                let id = self.pane(*pane)?;
+                let text = self
+                    .manager
+                    .pane_text(id, *scrollback)
+                    .ok_or_else(|| format!("pane {id} shows no text"))?;
+                Ok(serde_json::json!({ "pane": id.get(), "text": text }))
+            }
+            Control::ReadRows {
+                pane,
+                from,
+                to,
+                last_cols,
+            } => {
+                let id = self.pane(*pane)?;
+                let (text, lost) = self
+                    .manager
+                    .pane_text_rows(id, *from, *to, *last_cols)
+                    .ok_or_else(|| format!("pane {id} keeps no rows"))?;
+                Ok(serde_json::json!({ "pane": id.get(), "text": text, "lost": lost }))
+            }
+            _ => Err("not a read".to_owned()),
+        }
+    }
+
     fn control(&mut self, control: Control) -> Result<serde_json::Value, String> {
         use serde_json::json;
         match control {
@@ -3037,14 +3154,7 @@ impl Session {
                     .collect();
                 Ok(json!(panes))
             }
-            Control::Read { pane, scrollback } => {
-                let id = self.pane(pane)?;
-                let text = self
-                    .manager
-                    .pane_text(id, scrollback)
-                    .ok_or_else(|| format!("pane {id} shows no text"))?;
-                Ok(json!({ "pane": id.get(), "text": text }))
-            }
+            Control::Read { .. } | Control::ReadRows { .. } => self.read_pane(&control),
             Control::Type { pane, text } => {
                 let id = self.typed_into(pane, "send")?;
                 self.in_pane(id, &format!("send {}", shell::escape(&text)))
@@ -3070,7 +3180,7 @@ impl Session {
             } => {
                 let spawn = Spawn {
                     command,
-                    cwd: cwd.map(PathBuf::from),
+                    cwd: folder(cwd)?,
                     env,
                     hold,
                     name,
@@ -3390,20 +3500,39 @@ impl Session {
     /// extensions known (each with how it runs), the built-ins.
     fn services_report(&self) -> serde_json::Value {
         use serde_json::json;
+        let services = self.kernel.services();
         json!({
-            "services": self.kernel.services(),
+            "services": &services,
             "programs": self.supervisor.names(),
-            "extensions": self.runs.known.iter().map(|manifest| json!({
-                "name": manifest.name,
-                "role": manifest.role,
-                "description": manifest.description,
-                "command": manifest.command,
-                "autostart": manifest.autostart,
-                "line": manifest.line,
-                "started": self.runs.kept.iter().any(|(kept, _)| kept.name == manifest.name),
-                "running": self.supervisor.running(&manifest.name),
-                "log": crate::paths::extension_log(&self.dir(), &self.name, &manifest.name),
-            })).collect::<Vec<_>>(),
+            "extensions": self.runs.known.iter().map(|manifest| {
+                let started = self.runs.kept.iter().any(|(kept, _)| kept.name == manifest.name);
+                let running = self.supervisor.running(&manifest.name);
+                let failing = self.supervisor.failing(&manifest.name);
+                let waiting = self.supervisor.waiting(&manifest.name);
+                let joined = services
+                    .iter()
+                    .any(|service| service.remote && service.name == manifest.name);
+                json!({
+                    "name": manifest.name,
+                    "role": manifest.role,
+                    "description": manifest.description,
+                    "command": manifest.command,
+                    "autostart": manifest.autostart,
+                    "line": manifest.line,
+                    "started": started,
+                    "running": running,
+                    // running, starting, failing or stopped, as :services.
+                    // Running once its process is up and it has joined, as
+                    // :services says it.
+                    "state": crate::services::state(started, running && joined, failing),
+                    "ends": waiting.as_ref().map(|waiting| waiting.ends),
+                    "next_start_ms": waiting.as_ref().map(|waiting| {
+                        u64::try_from(waiting.next.as_millis()).unwrap_or(u64::MAX)
+                    }),
+                    "last_exit": waiting.and_then(|waiting| waiting.last),
+                    "log": crate::paths::extension_log(&self.dir(), &self.name, &manifest.name),
+                })
+            }).collect::<Vec<_>>(),
             "built_ins": crate::ext::BUILT_INS.iter().map(|name| json!({
                 "name": name,
                 "on": !self.off.iter().any(|off| off == name),
@@ -3673,8 +3802,12 @@ impl Session {
             self.write_layout(&state);
         } else if self.keep {
             self.persist();
-        } else if let Some(path) = &self.saved {
-            let _ = std::fs::remove_file(path);
+        } else {
+            if let Some(path) = &self.saved {
+                let _ = std::fs::remove_file(path);
+            }
+            // Ended on purpose: its extensions' logs go with its layout.
+            forget_logs(&self.socket, &self.name);
         }
     }
 
@@ -3772,26 +3905,40 @@ impl Session {
         if let Some(answer) = self.extension_method(call) {
             return answer;
         }
-        crate::host::control_of(&call.method, &call.params).and_then(|control| {
+        let owner = owner_of(call)?;
+        let answer = crate::host::control_of(&call.method, &call.params).and_then(|control| {
             self.caller = caller;
             let answer = self.control(control);
-            // What a script it ran asked for (`imux::command` in a command
-            // or key of a script) is done now, held to the same role: never
-            // later, as the session's own.
-            if caller.is_some() {
-                for _ in 0..8 {
-                    let actions = script::take_actions();
-                    if actions.is_empty() {
-                        break;
-                    }
-                    for action in actions {
-                        self.act(action);
-                    }
-                }
-            }
             self.caller = None;
-            self.refused.take().map_or(answer, Err)
-        })
+            let answer = self.refused.take().map_or(answer, Err);
+            // What a script it ran asked for (`imux::command` in a command
+            // or key of a script) is done now, each held to the role it was
+            // queued with (the caller's).
+            self.script_actions();
+            answer
+        });
+        if let (Some(owner), Ok(opened)) = (owner, &answer)
+            && let Some(pane) = opened["pane"]
+                .as_u64()
+                .and_then(|pane| u32::try_from(pane).ok())
+        {
+            self.own_pane(owner, pane);
+        }
+        answer
+    }
+
+    /// Pane `pane` service `owner`'s: closed when its connection ends,
+    /// whatever became of the service (killed, stopped). Those already
+    /// closed are let go of here.
+    fn own_pane(&mut self, owner: imux_kernel::ServiceId, pane: u32) {
+        let open: std::collections::HashSet<u32> = self
+            .manager
+            .all_panes()
+            .into_iter()
+            .map(ctm::PaneId::get)
+            .collect();
+        self.runs.owned.retain(|(_, pane)| open.contains(pane));
+        self.runs.owned.push((owner, pane));
     }
 
     /// The kernel's turn, after the session's: what changed published,
@@ -4068,8 +4215,20 @@ impl Session {
         true
     }
 
-    /// Forgets what service `id` registered: its commands, its segments.
+    /// Forgets what service `id` registered: its commands, its segments;
+    /// closes the panes it opened as its own.
     fn forget(&mut self, id: imux_kernel::ServiceId) {
+        // Its own panes closed: a program it ran for someone (a peer's
+        // run) does not outlive what was to read it.
+        let (its, others) = std::mem::take(&mut self.runs.owned)
+            .into_iter()
+            .partition::<Vec<_>, _>(|(of, _)| *of == id);
+        self.runs.owned = others;
+        for (_, pane) in its {
+            if let Ok(pane) = self.pane(Some(pane)) {
+                self.manager.close_pane(pane);
+            }
+        }
         self.shell
             .commands
             .write()
@@ -4146,6 +4305,10 @@ impl Session {
                 }
             }
         }
+        // Lines a flood brought past the most that wait: counted, said.
+        for (pattern, n) in shell.take_skipped() {
+            script::skipped(&pattern, n);
+        }
         let focused = self.manager.tree().focused();
         if focused != self.focused {
             self.focused = focused;
@@ -4153,16 +4316,7 @@ impl Session {
                 script::emit("focus", &title);
             }
         }
-        // A hook's action may run a hook: as deep as this, no deeper.
-        for _ in 0..8 {
-            let actions = script::take_actions();
-            if actions.is_empty() {
-                break;
-            }
-            for action in actions {
-                self.act(action);
-            }
-        }
+        self.script_actions();
         // Only the patterns new since the last turn: the shell's list is
         // written (a lock the pane readers wait on) only when it grows.
         for pattern in script::patterns_from(self.watched) {
@@ -4284,9 +4438,64 @@ impl Session {
         );
     }
 
-    /// Does what a script asked.
-    fn act(&mut self, action: Action) {
+    /// Does what the scripts asked, each held to the role it was queued
+    /// with. An action may run a script that asks for more: as deep as
+    /// this a turn; what is left waits for the next turn, its role kept.
+    fn script_actions(&mut self) {
+        for _ in 0..8 {
+            let actions = script::take_queued();
+            if actions.is_empty() {
+                break;
+            }
+            for (action, role) in actions {
+                self.act(action, role);
+            }
+        }
+    }
+
+    /// Does what a script asked, as `role` (none: the session's own): a
+    /// caller's script never does more than its caller may, done now or
+    /// later.
+    fn act(&mut self, action: Action, role: Option<imux_kernel::Role>) {
+        if let Some(role) = role {
+            let needs = match action {
+                Action::Say(_) => imux_kernel::Role::Viewer,
+                _ => imux_kernel::Role::Operator,
+            };
+            if role < needs {
+                self.manager.say(format!(
+                    "script: {} needs the {} role; its caller is {}",
+                    action.what(),
+                    needs.name(),
+                    role.name()
+                ));
+                return;
+            }
+        }
+        let (caller, refused) = (self.caller, self.refused.take());
+        self.caller = role;
+        // What it runs (a script's command) acts as the same role.
+        script::acting(role, || self.act_as(action, role));
+        if let Some(why) = self.refused.take() {
+            self.manager.say(format!("script: {why}"));
+        }
+        (self.caller, self.refused) = (caller, refused);
+    }
+
+    fn act_as(&mut self, action: Action, role: Option<imux_kernel::Role>) {
         match action {
+            // Checked as a call's command line is, before it runs: what it
+            // binds or defines runs later with no caller to hold it to.
+            Action::Command(line)
+                if let Some(role) = role
+                    && let Err(why) = self
+                        .manager
+                        .resolve(&line)
+                        .map_err(|err| err.to_string())
+                        .and_then(|parsed| may_run_parsed(role, &parsed)) =>
+            {
+                self.manager.say(format!("script: {why}"));
+            }
             Action::Command(line) => {
                 if let Err(err) = self.command(&line) {
                     self.manager.say(format!("script: {err}"));
@@ -4886,6 +5095,35 @@ fn connect_service(
     let _ = msgs.send(Msg::Left { id });
 }
 
+/// The folder a pane is asked to start in, when one is: refused when it
+/// is not one, rather than started elsewhere (the terminal would start
+/// it in the home folder) as if it were.
+fn folder(cwd: Option<String>) -> Result<Option<PathBuf>, String> {
+    match cwd.map(PathBuf::from) {
+        Some(cwd) if !cwd.is_dir() => Err(format!("no such folder: {}", cwd.display())),
+        cwd => Ok(cwd),
+    }
+}
+
+/// The service a `pane.open` makes its pane's owner (`"owned": true`):
+/// none but a service's own call does (a pane of no one's connection is
+/// no one's to close).
+fn owner_of(call: &imux_kernel::HostCall) -> Result<Option<imux_kernel::ServiceId>, String> {
+    if call.method != "pane.open" {
+        return Ok(None);
+    }
+    match call.params.get("owned") {
+        None | Some(serde_json::Value::Null | serde_json::Value::Bool(false)) => Ok(None),
+        Some(serde_json::Value::Bool(true)) if call.from != imux_kernel::HOST => {
+            Ok(Some(call.from))
+        }
+        Some(serde_json::Value::Bool(true)) => {
+            Err("\"owned\": a service's, for a pane of its own".to_owned())
+        }
+        Some(_) => Err("\"owned\": true or false".to_owned()),
+    }
+}
+
 /// Takes connections on `listener`, each served on a thread of its own.
 fn accept(listener: Listener, msgs: mpsc::SyncSender<Msg>, shell: Shared) {
     std::thread::spawn(move || {
@@ -4921,6 +5159,20 @@ impl Drop for Bound {
         let log = crate::paths::log_of(&self.0);
         if std::fs::metadata(&log).is_ok_and(|meta| meta.len() == 0) {
             let _ = std::fs::remove_file(log);
+        }
+        // The panes `imux mcp` claimed for a command (`{socket}.mcp-pane-N`).
+        let (Some(dir), Some(name)) = (self.0.parent(), self.0.file_name()) else {
+            return;
+        };
+        let mut prefix = name.to_os_string();
+        prefix.push(".mcp-pane-");
+        let prefix = prefix.to_string_lossy().into_owned();
+        for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+            let file = entry.file_name();
+            let claimed = file.to_str().and_then(|file| file.strip_prefix(&prefix));
+            if claimed.is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit())) {
+                let _ = std::fs::remove_file(entry.path());
+            }
         }
     }
 }
@@ -5006,6 +5258,10 @@ impl Start {
 /// The layout a session starts from: the one saved under its name,
 /// unless it starts afresh or with a command of its own.
 fn restoring(options: &Options, named: bool) -> Start {
+    // Afresh: what its extensions wrote in a session before goes too.
+    if options.fresh {
+        forget_logs(&options.socket, &options.name);
+    }
     match &options.saved {
         Some(path) if options.fresh => {
             let _ = std::fs::remove_file(path);
@@ -5121,36 +5377,124 @@ fn kernel_of(
 /// extension known: each is started, stopped and listed by its name.
 const SESSION_SERVICES: [&str; 1] = [crate::chat::NAME];
 
-/// `plugins` whose service names are their own: one that takes the name
-/// of the session's own service, of an extension, or of a plugin before
-/// it is left out, said in `warnings`.
+/// `plugins` whose names are their own: one whose service takes the name
+/// of the session's own service, of an extension, or of a plugin before,
+/// or one of whose methods is in such a one's namespace (`mesh.join`,
+/// `store.query`: what an agent calling it takes for the extension's),
+/// in any other plugin's, before it or after, or the session's own
+/// (`pane.`), is left out, said in `warnings`.
 fn plugins_named_apart(
     plugins: Vec<crate::script_service::ServiceDef>,
     extensions: &[crate::ext::Manifest],
     warnings: &mut Vec<String>,
 ) -> Vec<crate::script_service::ServiceDef> {
+    // Every plugin's name first: a namespace is the plugin's of that
+    // name, whichever loaded first (plugin `a` answering `b.who` is
+    // refused, plugin `b` kept, in either order).
+    let names: Vec<String> = plugins.iter().map(|def| def.name.clone()).collect();
     let mut kept: Vec<crate::script_service::ServiceDef> = Vec::new();
     for def in plugins {
-        let taken = if SESSION_SERVICES.contains(&def.name.as_str()) {
-            Some("the session's own service")
-        } else if crate::ext::own(&def.name).is_some() {
-            Some("imux's own extension")
-        } else if extensions.iter().any(|manifest| manifest.name == def.name) {
-            Some("an extension")
-        } else if kept.iter().any(|known| known.name == def.name) {
-            Some("another plugin's service")
-        } else {
-            None
+        // Whose `name` is, a service's or a namespace: none when no one
+        // else's, nor `mine` (a plugin's methods under its own name). A
+        // service's name is refused only after a plugin kept before it;
+        // a namespace after any plugin of that name.
+        let whose = |name: &str, mine: Option<&str>| {
+            if mine == Some(name) {
+                None
+            } else if SESSION_SERVICES.contains(&name) {
+                Some("the session's own service")
+            } else if crate::ext::own(name).is_some() {
+                Some("imux's own extension")
+            } else if extensions.iter().any(|manifest| manifest.name == name) {
+                Some("an extension")
+            } else if kept.iter().any(|known| known.name == name)
+                || (mine.is_some() && names.iter().any(|known| known == name))
+            {
+                Some("another plugin's service")
+            } else {
+                None
+            }
         };
+        let taken = whose(&def.name, None)
+            .map(|whose| format!("the name is {whose}"))
+            .or_else(|| {
+                def.methods.iter().find_map(|(method, _)| {
+                    let space = method
+                        .split_once('.')
+                        .map_or(method.as_str(), |(space, _)| space);
+                    let host = crate::api::METHODS.iter().any(|known| {
+                        known
+                            .name
+                            .split_once('.')
+                            .is_some_and(|(of, _)| of == space)
+                    });
+                    if host {
+                        Some(format!(
+                            "{method} is in the session's own namespace, {space}."
+                        ))
+                    } else {
+                        whose(space, Some(&def.name)).map(|whose| {
+                            format!("{method} is in the namespace of {whose}, {space}.")
+                        })
+                    }
+                })
+            });
         match taken {
-            Some(whose) => warnings.push(format!(
-                "a plugin's service {:?} left out: the name is {whose}",
-                def.name
-            )),
+            Some(why) => {
+                warnings.push(format!("a plugin's service {:?} left out: {why}", def.name));
+            }
             None => kept.push(def),
         }
     }
     kept
+}
+
+/// The logs session `name`'s extensions wrote beside its `socket`,
+/// deleted (rotated ones too).
+fn forget_logs(socket: &Path, name: &str) {
+    let dir = socket.parent().unwrap_or_else(|| Path::new(""));
+    for log in crate::ext::logs_of(dir, name) {
+        let _ = std::fs::remove_file(log);
+    }
+}
+
+/// `extensions` whose names no plugin's service running holds: one read
+/// again (a manifest written, the config reloaded) that takes a plugin's
+/// name, or the namespace of a plugin's method (`foo` when a plugin
+/// answers `foo.bar`), is refused, said in `warnings`: every service is
+/// started, stopped and listed by its name, one namespace.
+fn manifests_named_apart(
+    extensions: Vec<crate::ext::Manifest>,
+    plugins: &[crate::script_service::ServiceDef],
+    warnings: &mut Vec<String>,
+) -> Vec<crate::ext::Manifest> {
+    // Every name the plugins hold, first: theirs and their methods'
+    // namespaces.
+    let mut held: Vec<(&str, &str)> = Vec::new();
+    for def in plugins {
+        held.push((def.name.as_str(), "a plugin's service"));
+        for (method, _) in &def.methods {
+            if let Some((space, _)) = method.split_once('.') {
+                held.push((space, "the namespace of a plugin's method"));
+            }
+        }
+    }
+    extensions
+        .into_iter()
+        .filter(|manifest| {
+            let taken = held
+                .iter()
+                .find(|(name, _)| *name == manifest.name)
+                .map(|(_, whose)| *whose);
+            if let Some(whose) = taken {
+                warnings.push(format!(
+                    "extension {:?} left out: the name is {whose}",
+                    manifest.name
+                ));
+            }
+            taken.is_none()
+        })
+        .collect()
 }
 
 /// The config file to watch, with when it was last changed.
@@ -5303,6 +5647,13 @@ fn data_waker(msgs: mpsc::SyncSender<Msg>) -> (Waker, Arc<AtomicBool>) {
 }
 
 pub(crate) fn run(options: Options, listener: Listener) -> io::Result<()> {
+    // The scripts' memory is counted for the session's whole life: what
+    // they keep between calls as well as what a call takes.
+    script::within_allowance(|| run_within(options, listener))
+}
+
+/// [`run`], its scripts within their allowance.
+fn run_within(options: Options, listener: Listener) -> io::Result<()> {
     // Before a layout named `chat` is looked for: who this is, out of
     // the layouts' folder.
     crate::chat::move_kept();
@@ -5456,6 +5807,58 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn a_session_s_end_removes_the_panes_mcp_claimed() {
+        let dir = std::env::temp_dir().join(format!("imux-bound-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let socket = dir.join("work");
+        let files = ["work", "work.mcp-pane-3", "work.mcp-pane-12"];
+        let kept = ["work.mcp-pane-x", "other.mcp-pane-3", "work2.mcp-pane-1"];
+        for name in files.iter().chain(&kept) {
+            if std::fs::write(dir.join(name), "").is_err() {
+                return; // No temporary folder to write in.
+            }
+        }
+        drop(Bound(socket));
+        for name in files {
+            assert!(!dir.join(name).exists(), "{name} removed");
+        }
+        for name in kept {
+            assert!(dir.join(name).exists(), "{name} kept");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_folder_that_is_not_one_is_refused_not_the_home_folder() {
+        assert_eq!(folder(None), Ok(None));
+        assert_eq!(folder(Some("/".to_owned())), Ok(Some(PathBuf::from("/"))));
+        assert_eq!(
+            folder(Some("/no/such/folder".to_owned())),
+            Err("no such folder: /no/such/folder".to_owned())
+        );
+        // A file is no folder either.
+        assert!(folder(Some("/dev/null".to_owned())).is_err());
+    }
+
+    #[test]
+    fn a_pane_is_owned_only_by_the_service_that_asks_for_it() {
+        let call = |from, params: serde_json::Value| imux_kernel::HostCall {
+            from,
+            id: 1,
+            method: "pane.open".to_owned(),
+            params,
+            role: imux_kernel::Role::Operator,
+        };
+        let json = |owned: serde_json::Value| serde_json::json!({ "owned": owned });
+        assert_eq!(owner_of(&call(7, json(true.into()))), Ok(Some(7)));
+        assert_eq!(owner_of(&call(7, json(false.into()))), Ok(None));
+        assert_eq!(owner_of(&call(7, serde_json::json!({}))), Ok(None));
+        assert!(owner_of(&call(7, json("yes".into()))).is_err());
+        // From no service (`imux call`): no connection to end with it.
+        assert!(owner_of(&call(imux_kernel::HOST, json(true.into()))).is_err());
+    }
 
     #[test]
     fn a_paste_into_a_terminal_in_copy_mode_leaves_copy_mode_as_typing_does() {
@@ -5692,10 +6095,12 @@ pub(crate) fn with_setting_line(text: &str, name: &str, value: &str) -> String {
     let mut out: Vec<String> = Vec::new();
     let mut placed = false;
     for kept in text.lines() {
-        // Its line, not a block it opens (`os win {`).
+        // Its line, not a block it opens (`os win {`, `os win {  # keys`):
+        // told by its words, a comment after them taken off.
+        let words: Vec<&str> = ctm::uncommented(kept).split_whitespace().collect();
         let own = !kept.starts_with(char::is_whitespace)
-            && kept.split_whitespace().next() == Some(name)
-            && !kept.trim_end().ends_with('{');
+            && words.first() == Some(&name)
+            && words.last() != Some(&"{");
         if !own {
             out.push(kept.to_owned());
         } else if !placed {
@@ -5738,6 +6143,158 @@ mod setting_tests {
         assert_eq!(
             with_setting_line("os win {\n    bindsym $mod+t open\n}\n", "os", "mac"),
             "os win {\n    bindsym $mod+t open\n}\nos mac\n"
+        );
+        // Nor with a comment after its `{`.
+        assert_eq!(
+            with_setting_line(
+                "os win {  # keys\n    bindsym $mod+t open\n}\n",
+                "os",
+                "mac"
+            ),
+            "os win {  # keys\n    bindsym $mod+t open\n}\nos mac\n"
+        );
+        // A setting's line with a comment after it is its line.
+        assert_eq!(
+            with_setting_line("os win  # at work\n", "os", "mac"),
+            "os mac\n"
+        );
+    }
+
+    #[test]
+    fn a_plugin_s_methods_stay_out_of_others_namespaces() {
+        let dir = std::env::temp_dir().join(format!("imux-plugins-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let file = dir.join("init.rn");
+        let services = [
+            ("mine", "mine.ok"),
+            ("bare", "bare"),
+            ("joiner", "mesh.join"),
+            ("lister", "pane.everything"),
+            ("ext", "other.thing"),
+            ("later", "mine.too"),
+        ];
+        let declared: Vec<String> = services
+            .iter()
+            .map(|(name, method)| {
+                format!(
+                    "imux::service(#{{ name: \"{name}\", provide: #{{ \"{method}\": |p| 1 }} }});"
+                )
+            })
+            .collect();
+        let declared = declared.join(" ");
+        assert!(std::fs::write(&file, format!("pub fn main() {{ {declared} }}")).is_ok());
+        crate::script::start("test", &[file], false);
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(crate::script::take_errors(), Vec::<String>::new());
+        let manifests = [crate::ext::Manifest::from_line(
+            "other",
+            vec!["o".to_owned()],
+        )];
+        let mut warnings = Vec::new();
+        let kept = super::plugins_named_apart(crate::script::services(), &manifests, &mut warnings);
+        let names: Vec<&str> = kept.iter().map(|def| def.name.as_str()).collect();
+        assert_eq!(names, ["mine", "bare"], "{warnings:?}");
+        for said in [
+            "mesh.join is in the namespace of imux's own extension",
+            "pane.everything is in the session's own namespace",
+            "other.thing is in the namespace of an extension",
+            "mine.too is in the namespace of another plugin's service",
+        ] {
+            assert!(
+                warnings.iter().any(|warning| warning.contains(said)),
+                "{said}: {warnings:?}"
+            );
+        }
+    }
+
+    /// A plugin of the given name answering `methods`.
+    fn plugin_def(name: &str, methods: &[&str]) -> crate::script_service::ServiceDef {
+        let source = methods
+            .iter()
+            .map(|method| format!("\"{method}\": |p| 1"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let dir =
+            std::env::temp_dir().join(format!("imux-plugin-def-{}-{name}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let file = dir.join("p.rn");
+        assert!(
+            std::fs::write(
+                &file,
+                format!(
+                    "pub fn main() {{ imux::service(#{{ name: \"{name}\", provide: #{{ {source} }} }}); }}"
+                )
+            )
+            .is_ok()
+        );
+        crate::script::start("test", &[file], false);
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(crate::script::take_errors(), Vec::<String>::new());
+        let Some(def) = crate::script::services().into_iter().next() else {
+            panic!("the plugin's service");
+        };
+        def
+    }
+
+    #[test]
+    fn a_plugin_s_namespace_is_its_own_whichever_loads_first() {
+        for plugins in [
+            vec![plugin_def("a", &["b.who"]), plugin_def("b", &["b.mine"])],
+            vec![plugin_def("b", &["b.mine"]), plugin_def("a", &["b.who"])],
+        ] {
+            let mut warnings = Vec::new();
+            let kept = super::plugins_named_apart(plugins, &[], &mut warnings);
+            let names: Vec<&str> = kept.iter().map(|def| def.name.as_str()).collect();
+            assert_eq!(names, ["b"], "{warnings:?}");
+            assert!(
+                warnings
+                    .iter()
+                    .any(|said| said.contains("b.who is in the namespace of another plugin")),
+                "{warnings:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_manifest_read_again_never_takes_a_plugin_s_method_namespace() {
+        let plugin = plugin_def("watch", &["seen.who"]);
+        let manifests = vec![
+            crate::ext::Manifest::from_line("seen", vec!["s".to_owned()]),
+            crate::ext::Manifest::from_line("other", vec!["o".to_owned()]),
+        ];
+        let mut warnings = Vec::new();
+        let kept = super::manifests_named_apart(manifests, &[plugin], &mut warnings);
+        let names: Vec<&str> = kept.iter().map(|manifest| manifest.name.as_str()).collect();
+        assert_eq!(names, ["other"]);
+        assert!(
+            warnings
+                .first()
+                .is_some_and(|said| said.contains("\"seen\" left out")),
+            "{warnings:?}"
+        );
+    }
+
+    #[test]
+    fn a_manifest_read_again_never_takes_a_running_plugin_s_name() {
+        let plugin = crate::script_service::ServiceDef {
+            name: "watch".to_owned(),
+            subscribe: Vec::new(),
+            methods: Vec::new(),
+            event: None,
+        };
+        let manifests = vec![
+            crate::ext::Manifest::from_line("watch", vec!["w".to_owned()]),
+            crate::ext::Manifest::from_line("other", vec!["o".to_owned()]),
+        ];
+        let mut warnings = Vec::new();
+        let kept = super::manifests_named_apart(manifests, &[plugin], &mut warnings);
+        let names: Vec<&str> = kept.iter().map(|manifest| manifest.name.as_str()).collect();
+        assert_eq!(names, ["other"]);
+        assert!(
+            warnings
+                .first()
+                .is_some_and(|said| said.contains("\"watch\" left out")),
+            "{warnings:?}"
         );
     }
 }

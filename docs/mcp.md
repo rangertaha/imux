@@ -21,15 +21,38 @@ the last one ended), the panes that failed, the notices not seen, the
 services with what the kernel measured of each, and the agents. A shell
 command it runs with `run_shell_command`, which types the line, waits for
 the shell to say the command ended (the OSC 133 marks imux's shell hooks
-write), and answers with its output, exit code and time. In a shell not
-hooked, it waits for the output to settle and says the code is unknown.
+write), and answers with its output, exit code and time. The output is
+the rows between those marks, read from the main screen (an editor left
+open shows another); where the command cleared the screen, reset it
+(`ESC c`) or sent the cursor up, from the screen's top. A mark a program
+prints (`cat` of a file holding one) is not the shell's and is passed
+over: a hooked shell's command is waited on until the shell itself says
+it ended. Where the marks make no span, what the pane added is read
+instead. In a shell not hooked, it waits for the output to settle and
+says the code is unknown; the output is what the pane added after the
+command's line, the new prompt left out (as many lines as the prompt it
+was typed at, none for an empty one). A command that closes its pane
+(`exit`) is done, its output gone with the pane, said so.
 
 Every tool carries a title and hints (read-only, destructive, idempotent,
 reaching other machines), so a client can ask before the ones that
 change things. A JSON answer is also given as structured content. Long
 text is cut to its last lines (`max_lines` asks for more or fewer), and
-the cut is said. The sessions are resources too (`imux://session/NAME`,
-`imux://session/NAME/pane/N`), to attach as context.
+the cut is said. An answer is at most 60,000 characters: a JSON one too
+long stays JSON, its longest texts cut to their ends first, then the
+first items of its longest lists dropped (the newest kept), each cut
+said where it was made. The sessions are resources too
+(`imux://session/NAME`, `imux://session/NAME/pane/N`), to attach as
+context.
+
+A tool call or a resource read is answered on a thread of its own, so
+pings, other calls and cancellations (`notifications/cancelled`) are
+taken while one waits; a cancelled call stops waiting, its command is
+interrupted, and it is not answered. At most 32 are answered at once:
+one more is answered with error -32000 (busy), to ask again later. An
+id still being answered is not taken again (-32600). A batch (protocol
+revisions before 2025-06-18) with a call in it is answered on a thread
+too, each call in it cancellable by its id.
 
 `examples/mcp/ask.py` calls one tool from a shell, as an agent calls it:
 the tools with their hints, a command run in a pane of its own, a
@@ -42,7 +65,7 @@ session's overview.
 | `session_overview` | a session at once: panes and what runs in them, failures, unseen notices, services, agents |
 | `run_shell_command` | a command line run in a pane (`new_pane` for one of its own, `cwd`): its output, exit code and time |
 | `list_methods`, `call_method` | every method there is, the session's and each service's, and any of them called (`method`, `params`) |
-| `list_services`, `start_service`, `stop_service` | the services (imux's own, extensions, Rune plugins'), each with its state and measurements; started or stopped in this session |
+| `list_services`, `start_service`, `stop_service` | the services (imux's own, extensions, Rune plugins'), each with its state and measurements; started or stopped in this session (`start_service` answers once the service gives its methods, or after 5 seconds, `ready` saying which) |
 | `list_sessions` | the running sessions                                             |
 | `start_session` | start one in the background (`session`, `command`, `cwd`, `fresh`) |
 | `kill_session`  | end one, its saved layout kept or forgotten (`layout`, required) |
@@ -71,7 +94,7 @@ sessions on other machines, and can join and leave a network itself:
 | `mesh_join`     | a network joined: `bootstrap`, `relays`, `listen`, `mdns`, `pnet_key` (its private key), `ca_root`, `ca_most` and `chain` (its CA, this node's certificates), `peers` by name |
 | `mesh_leave`    | the network left: its addresses, key and CA taken out, its secrets' files deleted (`forget_peers` for its peers too) |
 | `mesh_call`     | a method called on a node (`node`, `method`, `params`), as the role that node gives this one |
-| `mesh_run`      | a command run on a node, in a pane there that closes as it ends: its output and exit code |
+| `mesh_run`      | a command run on a node, in a pane there that closes as it ends: its output and exit code; cancelled or out of time (`timeout_ms`), its pane there is closed too |
 
 A secret given to `mesh_join` (the private key, the chain) is written to
 a file of its own in the mesh's state folder, mode 0600, and the

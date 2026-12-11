@@ -10,6 +10,8 @@
 
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
@@ -31,6 +33,27 @@ const VERSIONS: [&str; 4] = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-
 const POLL: Duration = Duration::from_millis(100);
 /// The longest a wait may be asked to take.
 const LONGEST: Duration = Duration::from_secs(300);
+
+/// What a wait cancelled by the client says (never sent: a cancelled
+/// request is not answered).
+const CANCELLED: &str = "cancelled";
+
+thread_local! {
+    /// The request this thread answers, set when its client cancels it
+    /// (`notifications/cancelled`): the waits stop.
+    static CANCEL: std::cell::RefCell<Option<Arc<AtomicBool>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// Whether the request this thread answers was cancelled.
+fn cancelled() -> bool {
+    CANCEL.with(|cancel| {
+        cancel
+            .borrow()
+            .as_ref()
+            .is_some_and(|flag| flag.load(std::sync::atomic::Ordering::Acquire))
+    })
+}
 
 /// What the server tells an agent about using it.
 const INSTRUCTIONS: &str = "imux is a terminal multiplexer: sessions hold panes, each a \
@@ -66,58 +89,299 @@ diff. Performance (the store, with `:instrument on`): perf_graph, perf_hot, perf
 
 /// Starts a session detached: its name, its first command, where.
 pub(crate) type Starter<'a> =
-    &'a dyn Fn(&str, &[String], Option<&Path>, bool) -> Result<Option<String>, String>;
+    &'a (dyn Fn(&str, &[String], Option<&Path>, bool) -> Result<Option<String>, String> + Sync);
 
-/// Serves the protocol on stdin and stdout until stdin ends.
+/// A request's id as a key of those in flight.
+fn key_of(id: &Value) -> String {
+    id.to_string()
+}
+
+/// The most requests answered at once on threads of their own: one more
+/// is refused as busy, rather than a thread asked of an OS that may have
+/// none to give.
+const MOST_IN_FLIGHT: usize = 32;
+
+/// What a busy server says to a request it will not take now.
+const BUSY: i64 = -32000;
+
+/// What answers a message: its answer, none for a notification.
+type Answerer<'a> = &'a (dyn Fn(&Value) -> Option<Value> + Sync);
+
+/// The requests in flight, by id: each one's cancel flag.
+type InFlight = std::sync::Mutex<std::collections::HashMap<String, Arc<AtomicBool>>>;
+
+/// Whether `message` may take long to answer (a tool's call, a resource
+/// read: each may wait on a session): answered on a thread of its own.
+fn slow(message: &Value) -> bool {
+    matches!(
+        message.get("method").and_then(Value::as_str),
+        Some("tools/call" | "resources/read")
+    )
+}
+
+/// A message of a line, as it is to be answered.
+enum Job {
+    /// Answered as it is.
+    Answer(Value),
+    /// A slow request, its id in flight under `key` with its cancel flag.
+    Flagged(Value, String, Arc<AtomicBool>),
+    /// Refused: this is its answer.
+    Refused(Value),
+}
+
+/// Writes `message` to `out`, a line of its own.
+fn say<W: Write>(out: &std::sync::Mutex<W>, message: &Value) -> io::Result<()> {
+    let mut out = out
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    serde_json::to_writer(&mut *out, message)?;
+    out.write_all(b"\n")?;
+    out.flush()
+}
+
+/// Writes a line's answers: a batch's together (none: nothing), a
+/// message's alone.
+fn say_all<W: Write>(
+    out: &std::sync::Mutex<W>,
+    batch: bool,
+    answers: Vec<Value>,
+) -> io::Result<()> {
+    if batch {
+        if answers.is_empty() {
+            return Ok(());
+        }
+        return say(out, &Value::Array(answers));
+    }
+    answers
+        .into_iter()
+        .next()
+        .map_or(Ok(()), |answer| say(out, &answer))
+}
+
+/// The message `line` holds: none for a blank line, or one not JSON
+/// (said so).
+fn parsed<W: Write>(line: &[u8], out: &std::sync::Mutex<W>) -> io::Result<Option<Value>> {
+    // A line not UTF-8 is a message not understood, not the end.
+    let line = String::from_utf8_lossy(line);
+    if line.trim().is_empty() {
+        return Ok(None);
+    }
+    match serde_json::from_str::<Value>(&line) {
+        Ok(message) => Ok(Some(message)),
+        Err(err) => {
+            let said = failure(&Value::Null, -32700, &format!("not JSON: {err}"));
+            say(out, &said).map(|()| None)
+        }
+    }
+}
+
+/// Whether `message` cancels a request (`notifications/cancelled`): its
+/// flag, if it is in flight, set.
+fn cancels(message: &Value, in_flight: &InFlight) -> bool {
+    if message.get("method").and_then(Value::as_str) != Some("notifications/cancelled") {
+        return false;
+    }
+    let asked = &message["params"]["requestId"];
+    let flags = in_flight
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if let Some(flag) = flags.get(&key_of(asked)) {
+        flag.store(true, Ordering::Release);
+    }
+    true
+}
+
+/// `members` as jobs: each slow request with an id put in flight, so a
+/// cancel finds it; one whose id is in flight already refused.
+fn register(members: Vec<Value>, in_flight: &InFlight) -> Vec<Job> {
+    let mut flags = in_flight
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    members
+        .into_iter()
+        .map(
+            |message| match message.get("id").filter(|id| valid_id(id)) {
+                Some(id) if slow(&message) => {
+                    let key = key_of(id);
+                    if flags.contains_key(&key) {
+                        return Job::Refused(failure(
+                            id,
+                            -32600,
+                            &format!(
+                                "request {id} is still being answered: one id, one request at a time"
+                            ),
+                        ));
+                    }
+                    let flag = Arc::new(AtomicBool::new(false));
+                    flags.insert(key.clone(), Arc::clone(&flag));
+                    Job::Flagged(message, key, flag)
+                }
+                _ => Job::Answer(message),
+            },
+        )
+        .collect()
+}
+
+/// `jobs` refused as `why` says (busy, no thread to be had): its slow
+/// requests taken out of flight and answered so, the rest left to answer.
+fn refuse(jobs: Vec<Job>, why: &str, in_flight: &InFlight) -> Vec<Job> {
+    let mut flags = in_flight
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    jobs.into_iter()
+        .map(|job| match job {
+            Job::Flagged(message, key, _) => {
+                flags.remove(&key);
+                Job::Refused(failure(&message["id"], BUSY, why))
+            }
+            job => job,
+        })
+        .collect()
+}
+
+/// The answers to `jobs`: a slow request's with its cancel flag set for
+/// its waits, its id out of flight once answered (only if still its own),
+/// and no answer if it was cancelled.
+fn finish(jobs: Vec<Job>, answering: Answerer<'_>, in_flight: &InFlight) -> Vec<Value> {
+    jobs.into_iter()
+        .filter_map(|job| match job {
+            Job::Refused(answer) => Some(answer),
+            Job::Answer(message) => answering(&message),
+            Job::Flagged(message, key, flag) => {
+                CANCEL.with(|cancel| *cancel.borrow_mut() = Some(Arc::clone(&flag)));
+                let answer = answering(&message);
+                CANCEL.with(|cancel| *cancel.borrow_mut() = None);
+                let mut flags = in_flight
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                if flags.get(&key).is_some_and(|kept| Arc::ptr_eq(kept, &flag)) {
+                    flags.remove(&key);
+                }
+                drop(flags);
+                answer.filter(|_| !flag.load(Ordering::Acquire))
+            }
+        })
+        .collect()
+}
+
+/// Serves the protocol on stdin and stdout until stdin ends. A tool call
+/// or a resource read is answered on a thread of its own (one may wait
+/// minutes for a command), so pings, other calls and cancellations are
+/// taken meanwhile; a cancelled call's waits stop, its command is
+/// interrupted, and it is not answered. The rest are answered as they
+/// come.
 pub(crate) fn serve(dir: &Path, start: Starter<'_>) -> io::Result<()> {
-    let mut stdin = io::stdin().lock();
-    let mut out = io::stdout().lock();
+    let answering = |message: &Value| answer(dir, start, message);
+    serve_on(
+        &mut io::stdin().lock(),
+        &std::sync::Mutex::new(io::stdout()),
+        &answering,
+        MOST_IN_FLIGHT,
+    )
+}
+
+/// Serves the protocol on `input` and `out`, `answering` each message, at
+/// most `most` lines of slow requests at once (a batch with any is one):
+/// one more is answered busy, each of its slow requests an error. A slow
+/// request whose id is in flight already is refused (-32600): its cancel
+/// would be lost, its id answered twice. A batch with a slow request in
+/// it is answered on a thread as a single one is, so a batched wait
+/// neither stops pings nor escapes its cancel.
+fn serve_on<W: Write + Send>(
+    input: &mut dyn io::BufRead,
+    out: &std::sync::Mutex<W>,
+    answering: Answerer<'_>,
+    most: usize,
+) -> io::Result<()> {
+    let in_flight: InFlight = std::sync::Mutex::new(std::collections::HashMap::new());
+    let running = AtomicUsize::new(0);
     let mut bytes = Vec::new();
     // A line longer than the most a message may be: said once, skipped to
     // its end.
     let mut skipping = false;
-    while let Some(ended) =
-        imux_kernel::read::line(&mut stdin, &mut bytes, imux_kernel::read::MOST_LINE)?
-    {
-        if skipping || !ended {
-            if !skipping {
-                let said = failure(
-                    &Value::Null,
-                    -32700,
-                    "a message longer than the most a line may be",
+    std::thread::scope(|scope| -> io::Result<()> {
+        while let Some(ended) =
+            imux_kernel::read::line(input, &mut bytes, imux_kernel::read::MOST_LINE)?
+        {
+            if skipping || !ended {
+                if !skipping {
+                    say(
+                        out,
+                        &failure(
+                            &Value::Null,
+                            -32700,
+                            "a message longer than the most a line may be",
+                        ),
+                    )?;
+                }
+                skipping = !ended;
+                continue;
+            }
+            let Some(message) = parsed(&bytes, out)? else {
+                continue;
+            };
+            if cancels(&message, &in_flight) {
+                continue;
+            }
+            let batch = message.is_array();
+            let members = match message {
+                Value::Array(members) => members,
+                message => vec![message],
+            };
+            if members.is_empty() {
+                say(out, &failure(&Value::Null, -32600, "an empty batch"))?;
+                continue;
+            }
+            if !members.iter().any(slow) {
+                let answers = members.iter().filter_map(answering).collect();
+                say_all(out, batch, answers)?;
+                continue;
+            }
+            let jobs = register(members, &in_flight);
+            if running.fetch_add(1, Ordering::AcqRel) >= most {
+                running.fetch_sub(1, Ordering::AcqRel);
+                let why = format!(
+                    "busy: {most} requests are being answered; ask again when one ends (or cancel one)"
                 );
-                serde_json::to_writer(&mut out, &said)?;
-                out.write_all(b"\n")?;
-                out.flush()?;
+                let answers = finish(refuse(jobs, &why, &in_flight), answering, &in_flight);
+                say_all(out, batch, answers)?;
+                continue;
             }
-            skipping = !ended;
-            continue;
-        }
-        // A line not UTF-8 is a message not understood, not the end.
-        let line = String::from_utf8_lossy(&bytes);
-        if line.trim().is_empty() {
-            continue;
-        }
-        let answer = match serde_json::from_str::<Value>(&line) {
-            // A batch: each answered, the answers together (none: none).
-            Ok(Value::Array(batch)) if !batch.is_empty() => {
-                let answers: Vec<Value> = batch
-                    .iter()
-                    .filter_map(|message| answer(dir, start, message))
-                    .collect();
-                (!answers.is_empty()).then(|| Value::Array(answers))
+            // Kept where the thread takes them, and taken back if no
+            // thread is to be had.
+            let kept = Arc::new(std::sync::Mutex::new(Some(jobs)));
+            let (in_flight, running, given) = (&in_flight, &running, Arc::clone(&kept));
+            let spawned = std::thread::Builder::new()
+                .name("imux-mcp-call".to_owned())
+                .spawn_scoped(scope, move || {
+                    let jobs = given
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .take()
+                        .unwrap_or_default();
+                    let answers = finish(jobs, answering, in_flight);
+                    running.fetch_sub(1, Ordering::AcqRel);
+                    let _ = say_all(out, batch, answers);
+                });
+            if let Err(err) = spawned {
+                running.fetch_sub(1, Ordering::AcqRel);
+                let jobs = kept
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .take()
+                    .unwrap_or_default();
+                let why = format!("busy: no thread to answer on ({err}); ask again soon");
+                let answers = finish(refuse(jobs, &why, in_flight), answering, in_flight);
+                say_all(out, batch, answers)?;
             }
-            Ok(Value::Array(_)) => Some(failure(&Value::Null, -32600, "an empty batch")),
-            Ok(message) => answer(dir, start, &message),
-            Err(err) => Some(failure(&Value::Null, -32700, &format!("not JSON: {err}"))),
-        };
-        if let Some(answer) = answer {
-            serde_json::to_writer(&mut out, &answer)?;
-            out.write_all(b"\n")?;
-            out.flush()?;
         }
-    }
-    Ok(())
+        Ok(())
+    })
+}
+
+/// Whether `id` may be a request's id: a string, a number, or null.
+fn valid_id(id: &Value) -> bool {
+    matches!(id, Value::String(_) | Value::Number(_) | Value::Null)
 }
 
 fn failure(id: &Value, code: i64, message: &str) -> Value {
@@ -126,7 +390,17 @@ fn failure(id: &Value, code: i64, message: &str) -> Value {
 
 /// The answer to `message`: none for a notification.
 fn answer(dir: &Path, start: Starter<'_>, message: &Value) -> Option<Value> {
+    if !message.is_object() {
+        return Some(failure(&Value::Null, -32600, "a message is a JSON object"));
+    }
     let id = message.get("id")?.clone();
+    if !valid_id(&id) {
+        return Some(failure(
+            &Value::Null,
+            -32600,
+            "an id is a string or a number",
+        ));
+    }
     let Some(method) = message.get("method").and_then(Value::as_str) else {
         // An answer to a request of ours, or no request at all.
         return (message.get("result").is_none() && message.get("error").is_none())
@@ -174,6 +448,9 @@ fn answer(dir: &Path, start: Starter<'_>, message: &Value) -> Option<Value> {
                 .unwrap_or_else(|| json!({}));
             match call(dir, start, name, &args) {
                 Ok(text) => shape::result(text, false),
+                // Cancelled: its command (if one ran) interrupted, and
+                // nothing said (the client asked for no answer).
+                Err(why) if why == CANCELLED => return None,
                 Err(why) => shape::result(why, true),
             }
         }
@@ -693,7 +970,7 @@ fn call(dir: &Path, start: Starter<'_>, name: &str, args: &Value) -> Result<Stri
         "list_methods" => Ok(context::list_methods(dir, args)),
         "call_method" => context::call_method(dir, args),
         "list_services" => context::list_services(dir, args),
-        "start_service" => context::switch_service(dir, args, true),
+        "start_service" => start_service(dir, args),
         "stop_service" => context::switch_service(dir, args, false),
         "run_shell_command" => shell::run(dir, args),
         "mesh_status" => mesh::status(dir, args),
@@ -885,6 +1162,57 @@ fn control(dir: &Path, args: &Value, control: Control) -> Result<Value, String> 
     client::control_waiting(&socket(dir, args)?, control, wait)
 }
 
+/// The longest `start_service` waits for a service to provide its
+/// methods.
+const READY_WAIT: Duration = Duration::from_secs(5);
+
+/// `start_service {name}`: started, then waited for (at most
+/// [`READY_WAIT`]) until it provides its methods, so a call made right
+/// after finds them; said whether it is ready, and its state.
+fn start_service(dir: &Path, args: &Value) -> Result<String, String> {
+    let said = context::switch_service(dir, args, true)?;
+    let mut answer: Value = serde_json::from_str(&said).unwrap_or_else(|_| json!({ "said": said }));
+    let name = imux_kernel::params::text(args, "name")?.unwrap_or_default();
+    let socket = socket(dir, args)?;
+    let since = Instant::now();
+    loop {
+        let Ok(report) = client::control(&socket, Control::Services) else {
+            return Ok(answer.to_string());
+        };
+        let named = |list: &str| {
+            report[list]
+                .as_array()
+                .and_then(|all| all.iter().find(|about| about["name"] == name.as_str()))
+                .cloned()
+        };
+        // A plugin's service, not an extension: started where it runs,
+        // nothing to wait for.
+        let Some(extension) = named("extensions") else {
+            return Ok(answer.to_string());
+        };
+        let methods =
+            named("services").map_or(0, |about| about["methods"].as_array().map_or(0, Vec::len));
+        let state = extension["state"].as_str().unwrap_or("").to_owned();
+        let ready = methods > 0;
+        let given_up = matches!(state.as_str(), "failing" | "stopped");
+        if ready || given_up || since.elapsed() >= READY_WAIT {
+            answer["state"] = json!(state);
+            answer["ready"] = json!(ready);
+            answer["methods"] = json!(methods);
+            if !ready {
+                answer["note"] = json!(format!(
+                    "{name} provides no methods yet ({state}): list_services says when it does"
+                ));
+            }
+            return Ok(answer.to_string());
+        }
+        if cancelled() {
+            return Err(CANCELLED.to_owned());
+        }
+        std::thread::sleep(POLL);
+    }
+}
+
 /// How long a method call through the session is waited for.
 const CALL_WAIT: Duration = Duration::from_secs(60);
 
@@ -952,6 +1280,9 @@ fn wait(dir: &Path, args: &Value, mut pane: Option<u32>) -> Result<String, Strin
             ));
         }
         last = text;
+        if cancelled() {
+            return Err(CANCELLED.to_owned());
+        }
         std::thread::sleep(POLL);
     }
 }
@@ -1056,5 +1387,93 @@ mod tests {
         assert!(said("wait_for", json!({"text": 5})).contains("\"text\" is"));
         assert!(said("wait_for", json!({"timeout_ms": "1"})).contains("\"timeout_ms\" is"));
         assert!(said("list_panes", json!({"session": 5})).contains("\"session\" is"));
+    }
+
+    /// Serves `lines` with `most` slow requests at once, each tool call
+    /// waiting `ms` milliseconds (a call to `cancel_me`: until
+    /// cancelled); the lines answered, in the order said.
+    fn served(lines: &[Value], most: usize, ms: u64) -> Vec<Value> {
+        let answering = |message: &Value| -> Option<Value> {
+            if message["method"] == "tools/call" {
+                let since = Instant::now();
+                while since.elapsed() < Duration::from_millis(ms) {
+                    if cancelled() {
+                        return None;
+                    }
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+            }
+            let id = message.get("id")?;
+            Some(json!({ "jsonrpc": "2.0", "id": id, "result": {} }))
+        };
+        let text: String = lines.iter().map(|line| line.to_string() + "\n").collect();
+        let out = std::sync::Mutex::new(Vec::new());
+        let served = serve_on(&mut text.as_bytes(), &out, &answering, most);
+        assert!(served.is_ok(), "{served:?}");
+        let out = out.into_inner().unwrap_or_default();
+        String::from_utf8_lossy(&out)
+            .lines()
+            .filter_map(|line| serde_json::from_str(line).ok())
+            .collect()
+    }
+
+    fn tool_call(id: u64) -> Value {
+        json!({"jsonrpc": "2.0", "id": id, "method": "tools/call",
+            "params": {"name": "wait_for", "arguments": {}}})
+    }
+
+    fn cancel(id: u64) -> Value {
+        json!({"jsonrpc": "2.0", "method": "notifications/cancelled",
+            "params": {"requestId": id}})
+    }
+
+    #[test]
+    fn calls_past_the_most_in_flight_are_answered_busy() {
+        let mut lines: Vec<Value> = (1..=5).map(tool_call).collect();
+        lines.push(json!({"jsonrpc": "2.0", "id": 99, "method": "ping"}));
+        let answers = served(&lines, 2, 400);
+        assert_eq!(answers.len(), 6, "{answers:?}");
+        let busy = answers
+            .iter()
+            .filter(|answer| answer["error"]["code"] == BUSY)
+            .count();
+        let done = answers
+            .iter()
+            .filter(|answer| answer.get("result").is_some() && answer["id"] != 99)
+            .count();
+        assert_eq!((busy, done), (3, 2), "{answers:?}");
+        // The ping is not kept waiting behind the calls.
+        let ping = answers.iter().position(|answer| answer["id"] == 99);
+        assert!(ping.is_some_and(|at| at < 5), "{answers:?}");
+    }
+
+    #[test]
+    fn an_id_in_flight_is_not_taken_twice_nor_its_cancel_lost() {
+        // Two calls with id 7, then 7 cancelled: the first is cancelled
+        // (not answered), the second refused.
+        let answers = served(&[tool_call(7), tool_call(7), cancel(7)], 8, 3_000);
+        assert_eq!(answers.len(), 1, "{answers:?}");
+        assert_eq!(answers[0]["id"], 7);
+        assert_eq!(answers[0]["error"]["code"], -32600);
+    }
+
+    #[test]
+    fn a_batched_call_waits_on_a_thread_and_may_be_cancelled() {
+        let batch = json!([tool_call(1), {"jsonrpc": "2.0", "id": 2, "method": "ping"}]);
+        let ping = json!({"jsonrpc": "2.0", "id": 3, "method": "ping"});
+        let started = Instant::now();
+        let answers = served(&[batch, ping, cancel(1)], 8, 3_000);
+        assert!(
+            started.elapsed() < Duration::from_secs(2),
+            "the cancel stopped it"
+        );
+        assert_eq!(answers.len(), 2, "{answers:?}");
+        // The ping after the batch is answered first; the batch without
+        // its cancelled call.
+        assert_eq!(answers[0]["id"], 3);
+        assert_eq!(
+            answers[1],
+            json!([{"jsonrpc": "2.0", "id": 2, "result": {}}])
+        );
     }
 }

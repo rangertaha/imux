@@ -10,3 +10,5 @@ mod database;
 mod mesh;
 mod pane;
 mod perf;
+#[cfg(test)]
+mod scratch;

@@ -84,6 +84,42 @@ pub fn stop_group(child: &mut Child) -> std::io::Result<()> {
     stopped
 }
 
+/// Stops `child` and its group in two steps: asked to end (`SIGTERM`, to
+/// the whole group) and given `grace` to do so (a store writes what it
+/// holds, a mesh node says goodbye), then stopped whole as
+/// [`stop_group`] does. Blocks for up to `grace`: run it on a thread of
+/// its own where a loop must not wait.
+pub fn end_group(mut child: Child, grace: std::time::Duration) -> std::io::Result<()> {
+    #[cfg(unix)]
+    {
+        let asked = rustix::process::kill_process_group(
+            rustix::process::Pid::from_child(&child),
+            rustix::process::Signal::TERM,
+        );
+        if asked.is_ok() {
+            // Waits for the whole group, not its leader alone: a wrapper
+            // (`sh -c 'a; b'`, a launcher script) may end at the TERM while
+            // what it started is still ending in its grace.
+            let group = rustix::process::Pid::from_child(&child);
+            let until = std::time::Instant::now() + grace;
+            while std::time::Instant::now() < until {
+                let leader_gone = !matches!(child.try_wait(), Ok(None));
+                if leader_gone
+                    && rustix::process::test_kill_process_group(group)
+                        == Err(rustix::io::Errno::SRCH)
+                {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = grace;
+    // What it left in its group (or itself, still there) goes now.
+    stop_group(&mut child)
+}
+
 /// Hangs up process group `leader` (a pane's program, which leads its
 /// own), as closing its terminal would: what it started there ends with
 /// it, what was made to outlive a hang-up (`nohup`) runs on.
@@ -103,6 +139,58 @@ pub fn hang_up_group(leader: u32) {
 mod tests {
     use super::*;
     use std::os::unix::ffi::OsStrExt as _;
+
+    #[test]
+    fn a_group_asked_to_end_ends_within_its_grace_or_is_stopped() {
+        use std::time::{Duration, Instant};
+        // One that ends when asked: well within its grace.
+        let mut command = Command::new("sleep");
+        command.arg("30");
+        own_group(&mut command);
+        let Ok(child) = command.spawn() else { return };
+        let since = Instant::now();
+        assert!(end_group(child, Duration::from_secs(5)).is_ok());
+        assert!(
+            since.elapsed() < Duration::from_secs(4),
+            "ended at the TERM"
+        );
+        // One that will not: stopped once its grace is over.
+        let mut command = Command::new("sh");
+        command.args(["-c", "trap '' TERM; sleep 30"]);
+        own_group(&mut command);
+        let Ok(child) = command.spawn() else { return };
+        std::thread::sleep(Duration::from_millis(200));
+        let since = Instant::now();
+        assert!(end_group(child, Duration::from_millis(300)).is_ok());
+        let took = since.elapsed();
+        assert!(
+            took >= Duration::from_millis(300) && took < Duration::from_secs(5),
+            "{took:?}"
+        );
+    }
+
+    #[test]
+    fn a_group_whose_leader_ends_first_still_has_its_grace() {
+        use std::time::Duration;
+        let mark = std::env::temp_dir().join(format!("imux-grace-{}", std::process::id()));
+        let _ = std::fs::remove_file(&mark);
+        // The leader ends at the TERM; its child takes 0.3 s to end.
+        let mut command = Command::new("sh");
+        command.args([
+            "-c",
+            &format!(
+                "sh -c 'trap \"sleep 0.3; touch {}; exit\" TERM; while :; do sleep 0.05; done' & wait",
+                mark.display()
+            ),
+        ]);
+        own_group(&mut command);
+        let Ok(child) = command.spawn() else { return };
+        std::thread::sleep(Duration::from_millis(200));
+        let _ = end_group(child, Duration::from_secs(3));
+        let ended = mark.exists();
+        let _ = std::fs::remove_file(&mark);
+        assert!(ended, "the leader's child was killed inside its grace");
+    }
 
     #[test]
     fn a_replaced_binarys_path_is_the_one_it_was_at_bytes_and_all() {

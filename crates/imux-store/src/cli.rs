@@ -300,6 +300,9 @@ struct Store {
     /// `perf.spans`' spans, kept `--perf-hours`: taken away by the clock
     /// as every table is, instrumentation on or off.
     spans: Retention,
+    /// Set when it is asked to end (`SIGTERM`: its session stops it, or
+    /// ends): what panes wrote and is not yet kept is written first.
+    asked_to_end: std::sync::Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl Store {
@@ -607,6 +610,16 @@ impl Store {
             return answer;
         }
         if let Some(answer) = mesh::call(&self.db, &self.session.name, method, params) {
+            // A change of the mesh's access told, whoever made it: the
+            // node takes it, and refreshes its copy, at once.
+            if answer.is_ok()
+                && let Some(what) = mesh::changes(method)
+                && let Err(err) = self
+                    .session
+                    .publish(mesh::CHANGED_TOPIC, json!({ "what": what }))
+            {
+                eprintln!("imux store: {}: {err}", mesh::CHANGED_TOPIC);
+            }
             return answer;
         }
         // The archive, the events and the metrics are a session's: this
@@ -751,6 +764,8 @@ impl Store {
             methods: roles.keys().cloned().collect(),
             roles,
         })?;
+        // What this session's node said of its peers in a run before.
+        mesh::forget_peers(&self.db, &self.session.name);
         // Told, so what keeps records in files while no store runs (the
         // mesh) moves them here.
         self.session.publish("store.ready", json!({}))?;
@@ -775,9 +790,15 @@ impl Store {
                 None => {
                     if self.session.gone() {
                         self.archive(Flush::All);
+                        mesh::forget_peers(&self.db, &self.session.name);
                         return Err("the session ended".to_owned());
                     }
                 }
+            }
+            if self.asked_to_end.load(std::sync::atomic::Ordering::Relaxed) {
+                // Within the session's grace: nothing held is lost.
+                self.archive(Flush::All);
+                return Ok(());
             }
             self.archive(Flush::Due);
             for table in [
@@ -812,7 +833,16 @@ pub fn main(args: impl IntoIterator<Item = std::ffi::OsString>) -> ExitCode {
         let imux = imux_program(cli.imux.clone());
         let session = Session::join(&imux, target.as_deref(), "store", &TOPICS)?;
         let (feed, text) = mpsc::channel();
+        // Asked to end, it ends at its next turn (half a second at most),
+        // what it holds written, rather than at once with it lost.
+        let asked_to_end = std::sync::Arc::default();
+        signal_hook::flag::register(
+            signal_hook::consts::SIGTERM,
+            std::sync::Arc::clone(&asked_to_end),
+        )
+        .map_err(|err| format!("SIGTERM: {err}"))?;
         let mut store = Store {
+            asked_to_end,
             session,
             db,
             text,
@@ -845,9 +875,8 @@ mod tests {
 
     #[test]
     fn old_spans_are_taken_away_by_the_clock_as_every_table_s_rows() -> Result<(), String> {
-        let folder = std::env::temp_dir().join(format!("imux-store-spans-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&folder);
-        let db = database::Database::open(&folder.join("db"))?;
+        let folder = crate::scratch::Scratch::new("spans");
+        let db = database::Database::open(&folder.path().join("db"))?;
         let now = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |since| {
@@ -861,16 +890,14 @@ mod tests {
         spans.prune_due(&db);
         let left = db.query("SELECT VALUE node FROM span", json!({}))?;
         drop(db);
-        let _ = std::fs::remove_dir_all(&folder);
         assert_eq!(left, [json!(["new"])]);
         Ok(())
     }
 
     #[test]
     fn a_table_no_longer_written_still_loses_its_old_rows() -> Result<(), String> {
-        let folder = std::env::temp_dir().join(format!("imux-store-prune-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&folder);
-        let db = database::Database::open(&folder.join("db"))?;
+        let folder = crate::scratch::Scratch::new("prune");
+        let db = database::Database::open(&folder.path().join("db"))?;
         db.query(
             "CREATE chat CONTENT { at: time::now() - 40d, text: 'old' }; CREATE chat CONTENT { at: time::now(), text: 'new' }",
             json!({}),
@@ -880,7 +907,6 @@ mod tests {
         chat.prune_due(&db);
         let left = db.query("SELECT VALUE text FROM chat", json!({}))?;
         drop(db);
-        let _ = std::fs::remove_dir_all(&folder);
         assert_eq!(left, [json!(["new"])]);
         assert!(chat.pruned.is_some());
         Ok(())

@@ -1,0 +1,366 @@
+diff -ruN -x Cargo.lock -x Cargo.toml.orig -x .cargo-ok -x .cargo_vcs_info.json -x target -x benches -x LICENSE-MIT a/rune/src/compile/v1/assemble.rs rune/src/compile/v1/assemble.rs
+--- a/rune/src/compile/v1/assemble.rs	2026-12-10 22:24:02.709804603 -0500
++++ rune/src/compile/v1/assemble.rs	2026-12-10 07:17:05.171615779 -0500
+@@ -921,6 +921,12 @@
+         None
+     };
+ 
++    // imux's patch: the block's value gets a place outside the block's
++    // scope before the scope is made. Left deferred, it took the place of
++    // the variable the block ends with (`|| { let v = [1]; v }`), which
++    // the scope's end then cleared: the block's value was empty.
++    needs.try_alloc_output()?;
++
+     let scope = cx.scopes.child(hir)?;
+     let asm = block_without_scope(cx, hir, needs)?;
+     cx.scopes.pop(hir, scope)?;
+diff -ruN -x Cargo.lock -x Cargo.toml.orig -x .cargo-ok -x .cargo_vcs_info.json -x target -x benches -x LICENSE-MIT a/rune/src/runtime/budget.rs rune/src/runtime/budget.rs
+--- a/rune/src/runtime/budget.rs	2026-12-10 22:24:02.790311000 -0500
++++ rune/src/runtime/budget.rs	2026-12-10 23:01:16.126262415 -0500
+@@ -93,7 +93,43 @@
+ /// Use [`BudgetGuard::take`] to take permites from the returned budget.
+ #[inline(never)]
+ pub fn acquire() -> BudgetGuard {
+-    BudgetGuard(self::no_std::rune_budget_replace(usize::MAX))
++    // imux's patch: the budget stays the thread's, taken from where it is
++    // kept, not moved into the guard. A virtual machine run inside another
++    // (a closure called back by a native function: `sort_by`, `map`)
++    // takes from the same budget; 0.14.2 left it `usize::MAX` meanwhile,
++    // so a nested run was never stopped.
++    BudgetGuard(None)
++}
++
++/// imux's patch: what one step of native code costs, in instructions. A
++/// step (an item taken from an iterator through its protocol, a node
++/// compared or hashed) takes 20 to 35 times as long as an instruction
++/// (90 and 170 ns against 5, optimized); counted as 4, ten million
++/// instructions stop one within half a second, and a list of 100,000
++/// sorted (1.7 million comparisons) still fits in them.
++const STEP_COST: usize = 4;
++
++/// imux's patch: a step taken from the thread's budget by native code
++/// that loops on a script's behalf (an iterator driven by `count`, `nth`,
++/// `fold` or `collect`; a value compared, ordered or hashed node by node),
++/// or why not: the budget is spent. Those loops took nothing from it, so
++/// `(0..).iter().count()`, or a list holding the same list twice 60 levels
++/// deep compared with itself, ran on unstopped where `loop {}` stopped.
++/// The error is the virtual machine's own for a spent budget.
++#[inline]
++pub(crate) fn step() -> crate::runtime::VmResult<()> {
++    let left = self::no_std::rune_budget_get();
++    if left == usize::MAX {
++        return crate::runtime::VmResult::Ok(());
++    }
++    if left < STEP_COST {
++        let _ = self::no_std::rune_budget_replace(0);
++        return crate::runtime::VmResult::err(crate::runtime::VmErrorKind::Halted {
++            halt: crate::runtime::VmHaltInfo::Limited,
++        });
++    }
++    let _ = self::no_std::rune_budget_replace(left - STEP_COST);
++    crate::runtime::VmResult::Ok(())
+ }
+ 
+ /// A locally acquired budget.
+@@ -102,27 +138,33 @@
+ ///
+ /// [`take`]: BudgetGuard::take
+ #[repr(transparent)]
+-pub struct BudgetGuard(usize);
++pub struct BudgetGuard(Option<usize>);
+ 
+ impl BudgetGuard {
+     /// Take a ticker from the budget.
+     pub fn take(&mut self) -> bool {
+-        if self.0 == usize::MAX {
++        // imux's patch: from the thread's budget, shared by every run.
++        let left = self::no_std::rune_budget_get();
++
++        if left == usize::MAX {
+             return true;
+         }
+ 
+-        if self.0 == 0 {
++        if left == 0 {
+             return false;
+         }
+ 
+-        self.0 -= 1;
++        let _ = self::no_std::rune_budget_replace(left - 1);
+         true
+     }
+ }
+ 
+ impl Drop for BudgetGuard {
+     fn drop(&mut self) {
+-        let _ = self::no_std::rune_budget_replace(self.0);
++        // imux's patch: only a budget given by `with` is put back.
++        if let Some(before) = self.0 {
++            let _ = self::no_std::rune_budget_replace(before);
++        }
+     }
+ }
+ 
+@@ -144,7 +186,7 @@
+ 
+     #[inline]
+     fn call(self) -> Self::Output {
+-        let _guard = BudgetGuard(self::no_std::rune_budget_replace(self.budget));
++        let _guard = BudgetGuard(Some(self::no_std::rune_budget_replace(self.budget)));
+         self.value.call()
+     }
+ }
+@@ -158,7 +200,7 @@
+     fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
+         let this = self.project();
+ 
+-        let _guard = BudgetGuard(self::no_std::rune_budget_replace(*this.budget));
++        let _guard = BudgetGuard(Some(self::no_std::rune_budget_replace(*this.budget)));
+         let poll = this.value.poll(cx);
+         *this.budget = self::no_std::rune_budget_get();
+         poll
+diff -ruN -x Cargo.lock -x Cargo.toml.orig -x .cargo-ok -x .cargo_vcs_info.json -x target -x benches -x LICENSE-MIT a/rune/src/runtime/value/serde.rs rune/src/runtime/value/serde.rs
+--- a/rune/src/runtime/value/serde.rs	2026-12-10 22:24:02.805027020 -0500
++++ rune/src/runtime/value/serde.rs	2026-12-10 07:07:33.309684802 -0500
+@@ -26,6 +26,8 @@
+     where
+         S: ser::Serializer,
+     {
++        // imux's patch: no deeper than the other operations go.
++        let _deeper = super::Deeper::enter().map_err(ser::Error::custom)?;
+         match self.as_ref() {
+             Repr::Inline(value) => match *value {
+                 Inline::Empty => Err(ser::Error::custom("cannot serialize empty values")),
+diff -ruN -x Cargo.lock -x Cargo.toml.orig -x .cargo-ok -x .cargo_vcs_info.json -x target -x benches -x LICENSE-MIT a/rune/src/runtime/value.rs rune/src/runtime/value.rs
+--- a/rune/src/runtime/value.rs	2026-12-10 22:24:02.805460068 -0500
++++ rune/src/runtime/value.rs	2026-12-10 22:08:31.361358416 -0500
+@@ -73,6 +73,52 @@
+     VmResult::err(error)
+ }
+ 
++/// imux's patch: how deep the operations that follow a value into what it
++/// holds (comparing, ordering, hashing, formatting, serializing) may go. A
++/// list holding itself (`let v = []; v.push(v); v == v`) went on until the
++/// thread's stack was gone, and the process with it; past this they fail.
++pub(crate) const MOST_DEPTH: usize = 256;
++
++#[cfg(feature = "std")]
++std::thread_local!(static DEPTH: core::cell::Cell<usize> = const { core::cell::Cell::new(0) });
++
++/// imux's patch: one level deeper into a value, for as long as it lives.
++pub(crate) struct Deeper(());
++
++impl Deeper {
++    /// A level deeper, or why not: past [`MOST_DEPTH`].
++    pub(crate) fn enter() -> Result<Self, &'static str> {
++        #[cfg(feature = "std")]
++        {
++            let depth = DEPTH.with(|depth| depth.get());
++            if depth >= MOST_DEPTH {
++                return Err("a value nested more than 256 deep, or holding itself");
++            }
++            DEPTH.with(|cell| cell.set(depth + 1));
++        }
++        Ok(Self(()))
++    }
++
++    /// A level deeper, for an operation that fails with a `VmResult`;
++    /// each node it reaches takes a step from the budget
++    /// ([`super::budget::step`]): a value holding the same one twice at
++    /// each of 60 levels is 2^60 nodes, nothing allocated, 60 deep.
++    pub(crate) fn vm() -> VmResult<Self> {
++        vm_try!(super::budget::step());
++        match Self::enter() {
++            Ok(deeper) => VmResult::Ok(deeper),
++            Err(why) => VmResult::panic(why),
++        }
++    }
++}
++
++impl Drop for Deeper {
++    fn drop(&mut self) {
++        #[cfg(feature = "std")]
++        DEPTH.with(|depth| depth.set(depth.get().saturating_sub(1)));
++    }
++}
++
+ #[derive(Clone)]
+ pub(crate) enum Repr {
+     Inline(Inline),
+@@ -309,6 +355,7 @@
+         f: &mut Formatter,
+         caller: &mut dyn ProtocolCaller,
+     ) -> VmResult<()> {
++        let _deeper = vm_try!(Deeper::vm());
+         'fallback: {
+             match self.as_ref() {
+                 Repr::Inline(value) => match value {
+@@ -412,6 +459,7 @@
+         f: &mut Formatter,
+         caller: &mut dyn ProtocolCaller,
+     ) -> VmResult<()> {
++        let _deeper = vm_try!(Deeper::vm());
+         match &self.repr {
+             Repr::Inline(value) => {
+                 vm_try!(vm_write!(f, "{value:?}"));
+@@ -1068,6 +1116,7 @@
+         b: &Value,
+         caller: &mut dyn ProtocolCaller,
+     ) -> VmResult<bool> {
++        let _deeper = vm_try!(Deeper::vm());
+         self.bin_op_with(
+             b,
+             caller,
+@@ -1102,6 +1151,7 @@
+     /// This is the basis for the eq operation (`==`).
+     #[cfg_attr(feature = "bench", inline(never))]
+     pub(crate) fn eq_with(&self, b: &Value, caller: &mut dyn ProtocolCaller) -> VmResult<bool> {
++        let _deeper = vm_try!(Deeper::vm());
+         self.bin_op_with(b, caller, &Protocol::EQ, Inline::eq, |lhs, rhs, caller| {
+             if lhs.0.variant_hash != rhs.0.variant_hash {
+                 return VmResult::Ok(false);
+@@ -1134,6 +1184,7 @@
+         b: &Value,
+         caller: &mut dyn ProtocolCaller,
+     ) -> VmResult<Option<Ordering>> {
++        let _deeper = vm_try!(Deeper::vm());
+         self.bin_op_with(
+             b,
+             caller,
+@@ -1174,6 +1225,7 @@
+         b: &Value,
+         caller: &mut dyn ProtocolCaller,
+     ) -> VmResult<Ordering> {
++        let _deeper = vm_try!(Deeper::vm());
+         self.bin_op_with(
+             b,
+             caller,
+@@ -1204,6 +1256,7 @@
+         hasher: &mut Hasher,
+         caller: &mut dyn ProtocolCaller,
+     ) -> VmResult<()> {
++        let _deeper = vm_try!(Deeper::vm());
+         match self.as_ref() {
+             Repr::Inline(value) => {
+                 vm_try!(value.hash(hasher));
+@@ -1413,6 +1466,8 @@
+     }
+ 
+     pub(crate) fn protocol_next(&self) -> VmResult<Option<Value>> {
++        // imux's patch: native code advancing an iterator takes a step.
++        vm_try!(super::budget::step());
+         let value =
+             vm_try!(EnvProtocolCaller.call_protocol_fn(&Protocol::NEXT, self.clone(), &mut ()));
+ 
+@@ -1420,6 +1475,8 @@
+     }
+ 
+     pub(crate) fn protocol_next_back(&self) -> VmResult<Option<Value>> {
++        // imux's patch: native code advancing an iterator takes a step.
++        vm_try!(super::budget::step());
+         let value = vm_try!(EnvProtocolCaller.call_protocol_fn(
+             &Protocol::NEXT_BACK,
+             self.clone(),
+@@ -1430,6 +1487,8 @@
+     }
+ 
+     pub(crate) fn protocol_nth_back(&self, n: usize) -> VmResult<Option<Value>> {
++        // imux's patch: native code advancing an iterator takes a step.
++        vm_try!(super::budget::step());
+         let value = vm_try!(EnvProtocolCaller.call_protocol_fn(
+             &Protocol::NTH_BACK,
+             self.clone(),
+diff -ruN -x Cargo.lock -x Cargo.toml.orig -x .cargo-ok -x .cargo_vcs_info.json -x target -x benches -x LICENSE-MIT a/rune/src/shared/caller.rs rune/src/shared/caller.rs
+--- a/rune/src/shared/caller.rs	2026-12-10 22:24:02.813044006 -0500
++++ rune/src/shared/caller.rs	2026-12-10 22:08:31.360870803 -0500
+@@ -45,6 +45,10 @@
+             assert!(N > 0, "Must be used with non-zero arguments");
+         }
+ 
++        // imux's patch: a native loop advancing an iterator (`count`,
++        // `nth`, `fold`, ...) through this takes a step a call.
++        vm_try!(crate::runtime::budget::step());
++
+         let mut args = vm_try!(args.into_array());
+ 
+         vm_try!((self.handler)(
+diff -ruN -x Cargo.lock -x Cargo.toml.orig -x .cargo-ok -x .cargo_vcs_info.json -x target -x benches -x LICENSE-MIT a/rune/src/tests/imux_budget.rs rune/src/tests/imux_budget.rs
+--- a/rune/src/tests/imux_budget.rs	1969-12-31 19:00:00.000000000 -0500
++++ rune/src/tests/imux_budget.rs	2026-12-10 23:14:03.270679980 -0500
+@@ -0,0 +1,64 @@
++//! imux's patch: native loops take from the instruction budget.
++
++prelude!();
++
++use core::time::Duration;
++use std::time::Instant;
++
++use crate::runtime::budget;
++
++/// Runs `main` of `source` within a budget of a million instructions:
++/// the error it ends with, and how long it took.
++fn spent(source: &str) -> (String, Duration) {
++    let context = Context::with_default_modules().expect("modules");
++    let mut sources = crate::tests::sources(source);
++    let mut diagnostics = Diagnostics::new();
++    let mut vm = crate::tests::vm(&context, &mut sources, &mut diagnostics, false).expect("vm");
++    let at = Instant::now();
++    let out = budget::with(1_000_000, || vm.call(["main"], ())).call();
++    let took = at.elapsed();
++    let error = out.expect_err("ran within the budget").to_string();
++    (error, took)
++}
++
++#[track_caller]
++fn stopped(source: &str) {
++    let (error, took) = spent(source);
++    assert!(error.contains("`limited`"), "{source}: {error}");
++    // Unbudgeted, each runs for hours (2^60 nodes, 2^63 numbers); a
++    // million steps take well under a second optimized.
++    assert!(took < Duration::from_secs(60), "{source}: {took:?}");
++}
++
++/// A list holding the same list twice, 60 levels deep: 2^60 nodes.
++const DAG: &str = "let v = [1]; for i in 0..60 { let n = []; n.push(v); n.push(v); v = n; }";
++
++#[test]
++fn iterator_drivers_take_from_the_budget() {
++    stopped("pub fn main() { (0..9223372036854775807).iter().count() }");
++    stopped("pub fn main() { (0..).iter().count() }");
++    stopped("pub fn main() { (0..).iter().nth(9223372036854775807) }");
++    stopped("pub fn main() { (0..).iter().fold(0, |a, b| a) }");
++    stopped("pub fn main() { (0..).iter().skip(9223372036854775807).next() }");
++    stopped("pub fn main() { (0..).iter().chain(0..1).map(|x| x).count() }");
++}
++
++#[test]
++fn comparing_or_hashing_a_shared_structure_takes_from_the_budget() {
++    stopped(&format!("pub fn main() {{ {DAG} v == v }}"));
++    stopped(&format!("pub fn main() {{ {DAG} v < v }}"));
++    stopped(&format!("pub fn main() {{ {DAG} v.cmp(v) }}"));
++    stopped(&format!(
++        "pub fn main() {{ {DAG} let s = std::collections::HashSet::new(); s.insert(v); }}"
++    ));
++}
++
++#[test]
++fn without_a_budget_nothing_is_taken() {
++    let context = Context::with_default_modules().expect("modules");
++    let mut sources = crate::tests::sources("pub fn main() { (0..1000).iter().count() }");
++    let mut diagnostics = Diagnostics::new();
++    let mut vm = crate::tests::vm(&context, &mut sources, &mut diagnostics, false).expect("vm");
++    let n: usize = from_value(vm.call(["main"], ()).expect("runs")).expect("a count");
++    assert_eq!(n, 1000);
++}
+diff -ruN -x Cargo.lock -x Cargo.toml.orig -x .cargo-ok -x .cargo_vcs_info.json -x target -x benches -x LICENSE-MIT a/rune/src/tests.rs rune/src/tests.rs
+--- a/rune/src/tests.rs	2026-12-10 22:24:02.833454715 -0500
++++ rune/src/tests.rs	2026-12-10 22:08:53.024519020 -0500
+@@ -486,6 +486,8 @@
+ #[cfg(not(miri))]
+ mod getter_setter;
+ #[cfg(not(miri))]
++mod imux_budget;
++#[cfg(not(miri))]
+ mod iterator;
+ #[cfg(not(miri))]
+ mod macros;

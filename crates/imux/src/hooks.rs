@@ -21,53 +21,91 @@
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
-/// imux's `.zshenv`: `ZDOTDIR` put back, the person's `.zshenv` read,
-/// then the hooks, in an interactive shell only.
+/// imux's `.zshenv`: `ZDOTDIR` put back, the pane's secret taken from
+/// its file (the file removed) before any of the person's files run, the
+/// person's `.zshenv` read, then the hooks, in an interactive shell only.
+///
+/// The secret is first in each mark (`133;D;imux_token=…;0`), so a long
+/// command line cut short by the terminal's limit on an escape's length
+/// never cuts it off; every control character in a command or folder is
+/// written as something else (a CAN or SUB would end the escape there,
+/// showing the rest). The hooks run with tracing off (`set -x` would
+/// print the secret).
 const ZSHENV: &str = r#"# imux's shell integration: each command's exit status told to the
 # pane (OSC 133;D). Your own files are read as ever.
 if [[ -n ${IMUX_ZDOTDIR+x} ]]; then ZDOTDIR=$IMUX_ZDOTDIR; else unset ZDOTDIR; fi
 unset IMUX_ZDOTDIR
+# The pane's secret, kept in the shell alone (never exported), its file
+# removed once read: what the shell says is told apart from a program's
+# output saying the same.
+if [[ -n ${IMUX_HOOK_FILE-} && -r $IMUX_HOOK_FILE ]]; then
+  typeset -g _imux_t="$(<$IMUX_HOOK_FILE)"
+  command rm -f -- "$IMUX_HOOK_FILE"
+fi
+unset IMUX_HOOK_FILE
 [[ -f ${ZDOTDIR:-$HOME}/.zshenv ]] && source ${ZDOTDIR:-$HOME}/.zshenv
-if [[ -o interactive ]]; then
-  # The pane's secret, kept in the shell alone (never exported): what it
-  # says is told apart from a program's output saying the same.
-  typeset -g _imux_t=${IMUX_HOOK_TOKEN-}
-  unset IMUX_HOOK_TOKEN
+if [[ -o interactive && -n ${_imux_t-} ]]; then
+  _imux_enc() {
+    _imux_e=${1//\%/%25}
+    _imux_e=${_imux_e//;/%3B}
+    _imux_e=${_imux_e//$'\n'/%0A}
+    _imux_e=${_imux_e//[[:cntrl:]]/?}
+  }
   _imux_preexec() {
+    setopt localoptions noxtrace
     _imux_ran=1
-    local c=$1
-    c=${c//\%/%25}
-    c=${c//;/%3B}
-    c=${c//$'\n'/%0A}
-    c=${c//$'\e'/%1B}
-    c=${c//$'\a'/%07}
-    printf '\e]133;C;cmdline_url=%s;imux_token=%s\a' "$c" "$_imux_t"
+    _imux_enc "$1"
+    printf '\e]133;C;imux_token=%s;cmdline_url=%s\a' "$_imux_t" "$_imux_e"
   }
   _imux_precmd() {
     local s=$?
-    (( ${_imux_ran:-0} )) && printf '\e]133;D;%d;imux_token=%s\a' $s "$_imux_t"
+    setopt localoptions noxtrace
+    (( ${_imux_ran:-0} )) && printf '\e]133;D;imux_token=%s;%d\a' "$_imux_t" $s
     _imux_ran=0
-    local d=${PWD//\%/%25}
-    d=${d//;/%3B}
-    d=${d//$'\n'/%0A}
-    d=${d//$'\e'/%1B}
-    d=${d//$'\a'/%07}
-    printf '\e]7;file://%s%s;imux_token=%s\a' "${HOST}" "$d" "$_imux_t"
+    # zsh marks a line a command left unended (PROMPT_SP) before this
+    # runs, so the mark would be taken for its output: drawn here
+    # instead, after the end is said, as zsh draws it.
+    if [[ -o promptsp ]]; then
+      _imux_sp=1
+    elif (( ${_imux_sp:-0} )) && [[ -o promptcr ]]; then
+      setopt localoptions promptpercent extendedglob
+      local m=${(%)${PROMPT_EOL_MARK-%B%S%#%s%b}} w
+      w=${(m)#${m//$'\e'\[[0-9;?]#[@-~]/}}
+      printf '%s%*s\r%*s\r' "$m" $(( ${COLUMNS:-80} > w ? ${COLUMNS:-80} - w : 0 )) '' $w ''
+    fi
+    _imux_enc "$PWD"
+    printf '\e]7;imux_token=%s;file://%s%s\a' "$_imux_t" "${HOST-}" "$_imux_e"
   }
+  # zsh's own PROMPT_SP turned off once the person's files have set it
+  # (a function of its own: localoptions would put it back).
+  _imux_nosp() { [[ -o promptsp ]] && unsetopt promptsp; return 0; }
   autoload -Uz add-zsh-hook
   add-zsh-hook preexec _imux_preexec
   add-zsh-hook precmd _imux_precmd
+  add-zsh-hook precmd _imux_nosp
 fi
 "#;
 
-/// bash's hook, as `PROMPT_COMMAND`: `PS0`, shown as a command starts
-/// (bash 4.4 and later), says so (`133;C`) and marks that one ran (its
-/// `${_imux_ran:=1}` sets it in the shell itself, written inside the
-/// escape so nothing shows); the prompt then says its status with the
-/// command, from the history when it was kept there (`HISTCMD` moved: a
-/// line led by a space under `ignorespace` is not), the folder, and
-/// gives `$?` back for PS1.
-const BASH: &str = r#"_imux_s=$?; if [[ -n ${IMUX_HOOK_TOKEN+x} ]]; then _imux_t=$IMUX_HOOK_TOKEN; unset IMUX_HOOK_TOKEN; fi; if [[ -n $_imux_ran ]]; then _imux_c=; if [[ $HISTCMD != "$_imux_h" ]]; then _imux_c=$(HISTTIMEFORMAT= builtin history 1); _imux_c=${_imux_c#*[0-9]  }; _imux_c=${_imux_c//\%/%25}; _imux_c=${_imux_c//;/%3B}; _imux_c=${_imux_c//$'\n'/%0A}; _imux_c=${_imux_c//$'\e'/%1B}; _imux_c=${_imux_c//$'\a'/%07}; fi; printf '\e]133;D;%d;cmdline_url=%s;imux_token=%s\a' "$_imux_s" "$_imux_c" "$_imux_t"; fi; _imux_h=$HISTCMD; _imux_ran=; [[ $PS0 == *'133;C'* ]] || PS0=$'\e]133;C;r=''${_imux_ran:=1};imux_token=${_imux_t}'$'\a'"$PS0"; _imux_d=${PWD//\%/%25}; _imux_d=${_imux_d//;/%3B}; _imux_d=${_imux_d//$'\n'/%0A}; _imux_d=${_imux_d//$'\e'/%1B}; _imux_d=${_imux_d//$'\a'/%07}; printf '\e]7;file://%s%s;imux_token=%s\a' "$HOSTNAME" "$_imux_d" "$_imux_t"; (exit $_imux_s)"#;
+/// bash's hook, a function handed in the environment as bash takes one
+/// (`BASH_FUNC_<name>%%`), run as `PROMPT_COMMAND`. Its first run takes
+/// the pane's secret from its file and removes it. `PS0`, shown as a
+/// command starts (bash 4.4 and later), says so (`133;C`) and marks that
+/// one ran (its `${_imux_ran:=1}` sets it in the shell itself, written
+/// inside the escape so nothing shows); the prompt then says its status
+/// with the command, from the history when it was kept there (`HISTCMD`
+/// moved: a line led by a space under `ignorespace` is not), the folder,
+/// and gives `$?` back for PS1. It puts itself back first in
+/// `PROMPT_COMMAND` each time, what the person's files put before it
+/// kept after it (a string kept a string, so it is still handed on to a
+/// bash started from this one; an array, bash 5.1's, its first): run
+/// after another command, its `$?` would be that command's. A bash
+/// started from this one (`exec bash`, a nested one) finds the function
+/// and, a string, `PROMPT_COMMAND`, but no secret: it says once,
+/// unsigned, that a prompt of its own is drawn (`133;A`), so the pane
+/// knows the hooked shell no longer speaks, and nothing more (an array
+/// is never handed on: that bash says nothing). Tracing is off while it
+/// runs; every variable read is one it may find unset (`set -u`).
+const BASH: &str = r#"() { local s=$? x=$-; set +x; if [[ -z ${_imux_t+x} ]]; then _imux_t=; if [[ -n ${IMUX_HOOK_FILE-} && -r $IMUX_HOOK_FILE ]]; then _imux_t=$(< "$IMUX_HOOK_FILE"); command rm -f -- "$IMUX_HOOK_FILE"; fi; unset IMUX_HOOK_FILE; [[ -n $_imux_t ]] || printf '\e]133;A\a'; fi; if [[ -n $_imux_t ]]; then if [[ ${PROMPT_COMMAND-} != _imux_hook && ${PROMPT_COMMAND-} != '_imux_hook;'* && ${PROMPT_COMMAND-} != _imux_hook[[:space:]]* ]]; then local i p; if (( BASH_VERSINFO[0] * 100 + BASH_VERSINFO[1] >= 501 )) && [[ ${PROMPT_COMMAND@a} == *a* ]]; then for i in "${!PROMPT_COMMAND[@]}"; do p=${PROMPT_COMMAND[i]//_imux_hook; /}; p=${p//_imux_hook;/}; PROMPT_COMMAND[i]=${p//_imux_hook/}; done; PROMPT_COMMAND=(_imux_hook "${PROMPT_COMMAND[@]}"); else p=${PROMPT_COMMAND-}; p=${p//_imux_hook; /}; p=${p//_imux_hook;/}; p=${p//_imux_hook/}; if [[ -n ${p//[[:space:];]/} ]]; then PROMPT_COMMAND="_imux_hook; $p"; else PROMPT_COMMAND=_imux_hook; fi; fi; fi; if [[ -n ${_imux_ran-} ]]; then local c=; if [[ $HISTCMD != "${_imux_h-}" ]]; then c=$(HISTTIMEFORMAT= builtin history 1); c=${c#*[0-9]  }; c=${c//\%/%25}; c=${c//;/%3B}; c=${c//$'\n'/%0A}; c=${c//[[:cntrl:]]/?}; fi; printf '\e]133;D;imux_token=%s;%d;cmdline_url=%s\a' "$_imux_t" "$s" "$c"; fi; _imux_h=$HISTCMD; _imux_ran=; [[ ${PS0-} == *'133;C'* ]] || PS0=$'\e]133;C;imux_token=${_imux_t};r=${_imux_ran:=1}\a'"${PS0-}"; local d=${PWD//\%/%25}; d=${d//;/%3B}; d=${d//[[:cntrl:]]/?}; printf '\e]7;imux_token=%s;file://%s%s\a' "$_imux_t" "${HOSTNAME-}" "$d"; fi; [[ $x == *x* ]] && set -x; return $s; }"#;
 
 /// fish's hook, a `vendor_conf.d` file: `fish_postexec` comes only after
 /// a command ran.
@@ -79,18 +117,22 @@ else
     set -e XDG_DATA_DIRS
 end
 set -e IMUX_XDG_DATA_DIRS
-if status is-interactive
-    # The pane's secret, kept in the shell alone (never exported).
-    set -g __imux_t "$IMUX_HOOK_TOKEN"
-    set -e IMUX_HOOK_TOKEN
+# The pane's secret, kept in the shell alone (never exported), its file
+# removed once read.
+if set -q IMUX_HOOK_FILE; and test -r "$IMUX_HOOK_FILE"
+    read -g __imux_t < "$IMUX_HOOK_FILE"
+    command rm -f -- "$IMUX_HOOK_FILE"
+end
+set -e IMUX_HOOK_FILE
+if status is-interactive; and test -n "$__imux_t"
     function __imux_preexec --on-event fish_preexec
-        printf '\e]133;C;cmdline_url=%s;imux_token=%s\a' (string escape --style=url -- $argv) $__imux_t
+        printf '\e]133;C;imux_token=%s;cmdline_url=%s\a' $__imux_t (string escape --style=url -- $argv)
     end
     function __imux_postexec --on-event fish_postexec
-        printf '\e]133;D;%d;imux_token=%s\a' $status $__imux_t
+        printf '\e]133;D;imux_token=%s;%d\a' $__imux_t $status
     end
     function __imux_cwd --on-event fish_prompt
-        printf '\e]7;file://%s%s;imux_token=%s\a' (hostname) (string escape --style=url -- $PWD) $__imux_t
+        printf '\e]7;imux_token=%s;file://%s%s\a' $__imux_t (hostname) (string escape --style=url -- $PWD)
     end
 end
 "#;
@@ -159,20 +201,22 @@ fn write(dir: &Path) -> std::io::Result<()> {
 }
 
 /// What to add to the environment of `shell`, its hook files in `dir`,
-/// given the environment it inherits (`inherited`): the variables, and
-/// their values. A folder variable read here (`ZDOTDIR`,
+/// its secret in the file `secret` (read and removed by the shell before
+/// anything else runs: the secret itself is never in an environment a
+/// program could read, `/proc/PID/environ` keeping a process's first
+/// one), given the environment it inherits (`inherited`): the variables,
+/// and their values. A folder variable read here (`ZDOTDIR`,
 /// `XDG_DATA_DIRS`) is only handed on to the shell to be put back, never
 /// a folder imux reaches.
 pub(crate) fn env_for(
     shell: Shell,
     dir: &Path,
-    token: &str,
+    secret: &Path,
     inherited: impl Fn(&str) -> Option<String>,
 ) -> Vec<(String, String)> {
     let mut env = vec![
         ("IMUX_SHELL_INTEGRATION".to_owned(), "1".to_owned()),
-        // Taken into the shell and out of its environment at once.
-        ("IMUX_HOOK_TOKEN".to_owned(), token.to_owned()),
+        ("IMUX_HOOK_FILE".to_owned(), secret.display().to_string()),
     ];
     match shell {
         Shell::Zsh => {
@@ -182,9 +226,10 @@ pub(crate) fn env_for(
             env.push(("ZDOTDIR".to_owned(), dir.join("zsh").display().to_string()));
         }
         Shell::Bash => {
+            env.push(("BASH_FUNC__imux_hook%%".to_owned(), BASH.to_owned()));
             let command = match inherited("PROMPT_COMMAND").filter(|was| !was.trim().is_empty()) {
-                Some(was) => format!("{BASH}; {was}"),
-                None => BASH.to_owned(),
+                Some(was) => format!("_imux_hook; {was}"),
+                None => "_imux_hook".to_owned(),
             };
             env.push(("PROMPT_COMMAND".to_owned(), command));
         }
@@ -203,14 +248,45 @@ pub(crate) fn env_for(
     env
 }
 
-/// The hook's environment for a pane running `command`, its marks
-/// signed with `token`, when it is a shell imux hooks: none when it is
-/// not, or the files cannot be written.
-pub(crate) fn env(command: &[String], token: &str) -> Option<Vec<(String, String)>> {
+/// A hooked shell's secret, in a file of its own the shell reads and
+/// removes as it starts: removed here too when it is dropped (the pane
+/// ended, or the shell said something signed: it has read it), so a
+/// shell that never read it (its hook taken out by the person's files)
+/// leaves it no longer than its pane.
+#[derive(Debug)]
+pub(crate) struct Secret(PathBuf);
+
+impl Drop for Secret {
+    fn drop(&mut self) {
+        // Gone already when the shell read it.
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
+/// The hook's environment for a pane `id` running `command`, its marks
+/// signed with `token` (written to the file the shell reads it from),
+/// when it is a shell imux hooks: none when it is not, or the files
+/// cannot be written.
+pub(crate) fn env(
+    command: &[String],
+    id: u64,
+    token: &str,
+) -> Option<(Vec<(String, String)>, Secret)> {
+    use std::io::Write as _;
     let shell = shell_of(command)?;
-    Some(env_for(shell, folder()?, token, |key| {
-        std::env::var(key).ok()
-    }))
+    let dir = folder()?;
+    // Named by a secret of its own: no other process guesses it to put a
+    // file of theirs in its place first (the folder is the person's
+    // alone besides).
+    let name = crate::ext::token(&format!("hook file {id}"));
+    let path = dir.join(format!("secret-{id}-{}", &name[..16.min(name.len())]));
+    let mut file = imux_kernel::dirs::private_file(&path, imux_kernel::dirs::Private::New).ok()?;
+    let secret = Secret(path);
+    file.write_all(format!("{token}\n").as_bytes()).ok()?;
+    Some((
+        env_for(shell, dir, &secret.0, |key| std::env::var(key).ok()),
+        secret,
+    ))
 }
 
 #[cfg(test)]
@@ -231,23 +307,33 @@ mod tests {
     #[test]
     fn the_hooks_go_in_by_the_environment_and_put_it_back() {
         let dir = Path::new("/run/imux/shell");
-        let zsh = env_for(Shell::Zsh, dir, "t0k", |key| {
+        let secret = Path::new("/run/imux/shell/secret-1");
+        let zsh = env_for(Shell::Zsh, dir, secret, |key| {
             (key == "ZDOTDIR").then(|| "/home/me/.config/zsh".to_owned())
         });
         assert!(zsh.contains(&("ZDOTDIR".to_owned(), "/run/imux/shell/zsh".to_owned())));
         assert!(zsh.contains(&("IMUX_ZDOTDIR".to_owned(), "/home/me/.config/zsh".to_owned())));
-        let bash = env_for(Shell::Bash, dir, "t0k", |key| {
+        let bash = env_for(Shell::Bash, dir, secret, |key| {
             (key == "PROMPT_COMMAND").then(|| "history -a".to_owned())
         });
-        let prompt = bash.iter().find(|(key, _)| key == "PROMPT_COMMAND");
         assert!(
-            prompt.is_some_and(
-                |(_, value)| value.starts_with("_imux_s=$?") && value.ends_with("; history -a")
-            ),
+            bash.contains(&(
+                "PROMPT_COMMAND".to_owned(),
+                "_imux_hook; history -a".to_owned()
+            )),
             "imux's first, to read $?: {bash:?}"
         );
-        let fish = env_for(Shell::Fish, dir, "t0k", |_| None);
-        assert!(fish.contains(&("IMUX_HOOK_TOKEN".to_owned(), "t0k".to_owned())));
+        assert!(
+            bash.iter()
+                .any(|(key, value)| key == "BASH_FUNC__imux_hook%%" && value.starts_with("() {")),
+            "the hook handed as a function: {bash:?}"
+        );
+        let fish = env_for(Shell::Fish, dir, secret, |_| None);
+        // The secret's file named, never the secret.
+        assert!(fish.contains(&(
+            "IMUX_HOOK_FILE".to_owned(),
+            "/run/imux/shell/secret-1".to_owned()
+        )));
         assert!(fish.contains(&(
             "XDG_DATA_DIRS".to_owned(),
             "/run/imux/shell:/usr/local/share:/usr/share".to_owned()
@@ -256,11 +342,29 @@ mod tests {
 
     /// Runs `shell` with its hooks on `script` and gives what it wrote.
     fn hooked(shell: Shell, program: &str, args: &[&str], script: &str) -> Option<String> {
+        hooked_with(shell, program, args, script, &[])
+    }
+
+    /// [`hooked`], the person's `files` (name, text) in its home.
+    fn hooked_with(
+        shell: Shell,
+        program: &str,
+        args: &[&str],
+        script: &str,
+        files: &[(&str, &str)],
+    ) -> Option<String> {
         use std::io::Write as _;
-        let dir = std::env::temp_dir().join(format!("imux-hooks-{}-{program}", std::process::id()));
+        // A folder each run: the tests run at once, two of one shell too.
+        static RUNS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let run = RUNS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let dir =
+            std::env::temp_dir().join(format!("imux-hooks-{}-{program}-{run}", std::process::id()));
         write(&dir).ok()?;
         let home = dir.join("home");
         std::fs::create_dir_all(&home).ok()?;
+        for (name, text) in files {
+            std::fs::write(home.join(name), text).ok()?;
+        }
         let mut command = std::process::Command::new(program);
         command
             .args(args)
@@ -271,13 +375,17 @@ mod tests {
             .stdin(std::process::Stdio::piped())
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::piped());
-        for (key, value) in env_for(shell, &dir, "s3cret", |_| None) {
+        let secret = dir.join("secret");
+        std::fs::write(&secret, "s3cret\n").ok()?;
+        for (key, value) in env_for(shell, &dir, &secret, |_| None) {
             command.env(key, value);
         }
         let mut child = command.spawn().ok()?;
         child.stdin.take()?.write_all(script.as_bytes()).ok()?;
         let out = child.wait_with_output().ok()?;
+        let left = secret.exists();
         let _ = std::fs::remove_dir_all(&dir);
+        assert!(!left, "the shell removed its secret's file");
         Some(format!(
             "{}{}",
             String::from_utf8_lossy(&out.stdout),
@@ -290,9 +398,9 @@ mod tests {
     fn signed(out: &str) -> bool {
         ["\x1b]133;", "\x1b]7;"].iter().all(|mark| {
             out.split(mark).skip(1).all(|rest| {
-                rest.split('\x07')
-                    .next()
-                    .is_some_and(|said| said.ends_with(";imux_token=s3cret"))
+                rest.split('\x07').next().is_some_and(|said| {
+                    said.starts_with("imux_token=s3cret;") || said.contains(";imux_token=s3cret;")
+                })
             })
         })
     }
@@ -301,7 +409,11 @@ mod tests {
     fn said(out: &str) -> Vec<String> {
         out.split("\x1b]133;D;")
             .skip(1)
-            .filter_map(|rest| rest.split(['\x07', ';']).next().map(str::to_owned))
+            .filter_map(|rest| {
+                rest.split(['\x07', ';'])
+                    .find(|part| !part.starts_with("imux_token="))
+                    .map(str::to_owned)
+            })
             .collect()
     }
 
@@ -311,11 +423,11 @@ mod tests {
             Shell::Zsh,
             "zsh",
             &["-i"],
-            "true\nfalse\n\n(exit 3)\nprintenv IMUX_HOOK_TOKEN\nexit\n",
+            "true\nfalse\n\n(exit 3)\nprintenv IMUX_HOOK_FILE\nexit\n",
         ) else {
             return; // No zsh here.
         };
-        // printenv found no secret: the shell kept it to itself.
+        // printenv found no file named: the shell kept it to itself.
         assert_eq!(said(&out), ["0", "1", "3", "1"], "{out:?}");
         assert!(signed(&out), "every mark signed: {out:?}");
         assert!(out.contains("\x1b]133;C"), "a start said: {out:?}");
@@ -323,7 +435,10 @@ mod tests {
             out.contains("cmdline_url=(exit 3)"),
             "the command said: {out:?}"
         );
-        assert!(out.contains("\x1b]7;file://"), "the folder said: {out:?}");
+        assert!(
+            out.contains("\x1b]7;imux_token=s3cret;file://"),
+            "the folder said: {out:?}"
+        );
     }
 
     #[test]
@@ -332,11 +447,11 @@ mod tests {
             Shell::Bash,
             "bash",
             &["--norc", "-i"],
-            "true\nfalse\n\n(exit 3)\nprintenv IMUX_HOOK_TOKEN\nexit\n",
+            "true\nfalse\n\n(exit 3)\nprintenv IMUX_HOOK_FILE\nexit\n",
         ) else {
             return; // No bash here.
         };
-        // printenv found no secret: the shell kept it to itself.
+        // printenv found no file named: the shell kept it to itself.
         assert_eq!(said(&out), ["0", "1", "3", "1"], "{out:?}");
         assert!(signed(&out), "every mark signed: {out:?}");
         assert!(out.contains("\x1b]133;C"), "a start said: {out:?}");
@@ -344,6 +459,157 @@ mod tests {
             out.contains("cmdline_url=(exit 3)"),
             "the command said: {out:?}"
         );
-        assert!(out.contains("\x1b]7;file://"), "the folder said: {out:?}");
+        assert!(
+            out.contains("\x1b]7;imux_token=s3cret;file://"),
+            "the folder said: {out:?}"
+        );
+    }
+
+    /// Whether `out` shows the tests' secret only in marks (never traced,
+    /// never on the screen).
+    fn only_in_marks(out: &str) -> bool {
+        out.matches("s3cret").count() == out.matches("imux_token=s3cret").count()
+    }
+
+    #[test]
+    fn traced_long_and_odd_the_marks_stay_signed_and_the_secret_unseen() {
+        let long = format!("echo {}", "x".repeat(1500));
+        let script = format!(
+            "set -x\ntrue\nset +x\nmkdir -p 'a\x18b' && cd 'a\x18b'\n{long}\nfalse\nexit\n"
+        );
+        for (shell, program, args) in [
+            (Shell::Zsh, "zsh", &["-i"][..]),
+            (Shell::Bash, "bash", &["--norc", "-i"][..]),
+        ] {
+            let Some(out) = hooked(shell, program, args, &script) else {
+                continue; // Not here.
+            };
+            assert!(only_in_marks(&out), "{program}: {out:?}");
+            assert!(signed(&out), "{program}: every mark signed: {out:?}");
+            // The CAN in the folder's name written as something else.
+            assert!(!out.contains("b;imux_token"), "{program}: {out:?}");
+            assert_eq!(
+                said(&out).last().map(String::as_str),
+                Some("1"),
+                "{program}"
+            );
+        }
+    }
+
+    #[test]
+    fn bash_puts_its_hook_back_first_when_the_person_s_files_prepend() {
+        // As `PROMPT_COMMAND="history -a; $PROMPT_COMMAND"` in a .bashrc:
+        // run after it, the hook would read its status, never the
+        // command's.
+        let out = hooked_with(
+            Shell::Bash,
+            "bash",
+            &["-i"],
+            "false\nfalse\necho \"[$PROMPT_COMMAND]\"\nprintenv PROMPT_COMMAND | sed 's/.*/<&>/'\nexit\n",
+            &[(".bashrc", "PROMPT_COMMAND=\"true; $PROMPT_COMMAND\"\n")],
+        );
+        // An array, as bash 5.1 runs one: the hook made its first.
+        let array = hooked(
+            Shell::Bash,
+            "bash",
+            &["--norc", "-i"],
+            "PROMPT_COMMAND=(true \"$PROMPT_COMMAND\")\nfalse\nfalse\ndeclare -p PROMPT_COMMAND\nexit\n",
+        );
+        let (Some(out), Some(array)) = (out, array) else {
+            return; // No bash here.
+        };
+        assert_eq!(said(&out)[..2], ["1", "1"], "{out:?}");
+        assert!(out.contains("[_imux_hook; true; ]"), "theirs kept: {out:?}");
+        assert!(
+            out.contains("<_imux_hook; true; >"),
+            "still handed on, a string: {out:?}"
+        );
+        assert_eq!(said(&array)[1..3], ["1", "1"], "{array:?}");
+        assert!(
+            array.contains(r#"PROMPT_COMMAND=([0]="_imux_hook" [1]="true" [2]="")"#),
+            "{array:?}"
+        );
+    }
+
+    #[test]
+    fn a_bash_that_inherited_the_hook_without_its_secret_says_so_once() {
+        // `exec bash`: the new one finds the function, not the secret.
+        let Some(out) = hooked(
+            Shell::Bash,
+            "bash",
+            &["--norc", "-i"],
+            // Its hook put back first before: still handed on.
+            "PROMPT_COMMAND=\"true; $PROMPT_COMMAND\"\ntrue\nexec bash --norc -i\ntrue\nfalse\nexit\n",
+        ) else {
+            return;
+        };
+        assert_eq!(out.matches("\x1b]133;A\x07").count(), 1, "{out:?}");
+        // Only the first shell's command said: the new one says nothing signed.
+        assert_eq!(said(&out), ["0", "0"], "{out:?}");
+        assert!(only_in_marks(&out), "{out:?}");
+    }
+
+    #[test]
+    fn zsh_marks_a_line_left_unended_after_saying_its_end() {
+        let Some(out) = hooked(
+            Shell::Zsh,
+            "zsh",
+            &["-i"],
+            // zsh draws its marks on stderr when it has no terminal.
+            "exec 2>&1\nprintf abc\nprintf def\nexit\n",
+        ) else {
+            return;
+        };
+        for output in ["abc", "def"] {
+            assert!(
+                out.contains(&format!("{output}\x1b]133;D;imux_token=s3cret;0\x07%")),
+                "the end said before the mark: {out:?}"
+            );
+        }
+        // The person's own mark kept.
+        let Some(out) = hooked_with(
+            Shell::Zsh,
+            "zsh",
+            &["-i"],
+            "exec 2>&1\nprintf abc\nexit\n",
+            &[(".zshrc", "PROMPT_EOL_MARK='<eol>'\n")],
+        ) else {
+            return;
+        };
+        assert!(
+            out.contains("abc\x1b]133;D;imux_token=s3cret;0\x07<eol>"),
+            "{out:?}"
+        );
+    }
+
+    #[test]
+    fn zsh_draws_no_mark_where_the_person_turned_it_off() {
+        let Some(out) = hooked_with(
+            Shell::Zsh,
+            "zsh",
+            &["-i"],
+            "exec 2>&1\nprintf abc\nexit\n",
+            &[(".zshrc", "unsetopt promptsp\n")],
+        ) else {
+            return;
+        };
+        assert!(
+            out.contains("abc\x1b]133;D;imux_token=s3cret;0\x07\x1b]7;"),
+            "{out:?}"
+        );
+    }
+
+    #[test]
+    fn bash_under_set_u_still_says() {
+        let Some(out) = hooked(
+            Shell::Bash,
+            "bash",
+            &["--norc", "-i"],
+            "set -u\ntrue\nfalse\nexit\n",
+        ) else {
+            return;
+        };
+        assert!(!out.contains("unbound"), "{out:?}");
+        assert_eq!(said(&out), ["0", "0", "1"], "{out:?}");
     }
 }

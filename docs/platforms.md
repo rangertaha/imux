@@ -33,7 +33,8 @@ The symbols come in three sets, each client its own:
   stay, their corners square and heavy ones light; `▸` is `►`, `✓` `√`,
   `⚑` `!`, `⇄` `↔`. imux on Windows, in that console, takes it itself.
 - `ascii`: `+ - | > * #` alone: the Linux and BSD consoles and a VT100
-  take it themselves.
+  take it themselves. Latin-1 (`°`, `×`, `·`, `«`, `»`), which the Linux
+  console shows, stays.
 
 A client says its own with `IMUX_GLYPHS=unicode|basic|ascii`
 (`IMUX_ASCII=1` is `ascii`); one that does not gets the config's
@@ -47,7 +48,9 @@ over SSH:
 The program in a pane is sent the same stand-ins (a prompt's `➜ ✗` is
 `→ x`), since that font could not show it either. Windows Terminal
 (`wt`, in Windows 11) has every symbol in its font, Cascadia Mono, and
-needs none of this. Programs inside see `TERM=xterm-256color`, which every
+needs none of this; WSL in that console takes `basic`, in Windows
+Terminal every symbol. An emoji's form (`✔️`, a variation selector
+after it) gets the same stand-in as the symbol alone. Programs inside see `TERM=xterm-256color`, which every
 system's terminfo has.
 
 ### Keys and your desktop
@@ -61,15 +64,20 @@ before imux sees them:
 - GNOME Terminal and Konsole: switch off Alt+digit for their tabs.
 - macOS: have the terminal send Option as Meta (iTerm2: Esc+; Terminal:
   Use Option as Meta; kitty: `macos_option_as_alt`; Ghostty:
-  `macos-option-as-alt`; Alacritty: `option_as_alt`). Without it, a
-  client on macOS (`os mac`, or `:set os mac` over SSH from a Mac) reads
-  the characters Option types as the Alt keys pressed: `˙` is `$mod+h`.
+  `macos-option-as-alt`; Alacritty: `option_as_alt`). Without it,
+  `option_as_alt on` has a client on macOS (`os mac`, or `:set os mac`
+  over SSH from a Mac) read the characters Option types as the Alt keys
+  pressed, when that key is bound: `˙` is `$mod+h`. Off (the default),
+  they are typed: `ß`, `ø`, `ç` are letters of other layouts.
 - Windows Terminal: unbind Alt+Enter and Alt+arrows. Where Alt+Enter
   stays taken (Windows' own console, `cmd`), `$mod+o Return` opens a pane,
   and `$mod+i` leaves INPUT (Windows takes Alt+Esc to switch windows).
+  Windows Terminal's own Ctrl+V (paste) and Alt+Shift+D (duplicate a
+  pane) are taken too: defaults you can unbind in its settings.
 - `:set os win` or `os mac` (over SSH, where imux cannot tell): that
   system's keys and symbols, and an `os win { ... }` block of your own
   keys that win over the rest ([Each system's keys](usage.md#each-systems-keys)).
+  Not over SSH, it is the system imux runs on: WSL counts as Windows.
 
 Or set `$mod` to a prefix key (`set $mod Ctrl+a`), as tmux does.
 

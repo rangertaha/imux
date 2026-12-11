@@ -45,7 +45,12 @@ impl Components for Gallery {
 
 /// Part `name` alone, drawn at 72 by 16.
 fn drawn(name: &str) -> String {
-    let mut manager = Manager::new(Config::default(), Box::new(Gallery));
+    // The parts alone: no mode letter over a part's first cell.
+    let config = Config {
+        mode_chip: false,
+        ..Config::default()
+    };
+    let mut manager = Manager::new(config, Box::new(Gallery));
     assert!(
         manager.command(&format!("open {name}")).is_ok(),
         "{name} opens"

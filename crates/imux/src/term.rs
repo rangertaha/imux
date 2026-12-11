@@ -278,8 +278,23 @@ struct Events {
     resets: u64,
     /// What the program's escapes said since the reader last looked
     /// ([`crate::osc`]): a command started or ended, its folder, a
-    /// notice, its progress; each with the token it was signed with.
-    oscs: Vec<(crate::osc::Osc, Option<String>)>,
+    /// notice, its progress; each with the token it was signed with
+    /// and where the cursor was as it came ([`MarkedAt`]).
+    oscs: Vec<(crate::osc::Osc, Option<String>, MarkedAt)>,
+}
+
+/// Where a shell's mark came: the main screen's cursor, its row counted
+/// from the first line ever written ([`row_of`]), and its column; the
+/// screen's top row then, counted so; its numbering (the parser's
+/// resets, the screen's epoch); and whether the alternate screen was
+/// shown.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct MarkedAt {
+    row: u64,
+    col: u16,
+    top: u64,
+    numbering: (u64, u64),
+    alternate: bool,
 }
 
 impl Events {
@@ -301,7 +316,7 @@ impl vt100::Callbacks for Events {
         self.retitle(&String::from_utf8_lossy(title));
     }
 
-    fn unhandled_osc(&mut self, _: &mut vt100::Screen, params: &[&[u8]]) {
+    fn unhandled_osc(&mut self, screen: &mut vt100::Screen, params: &[&[u8]]) {
         // A title holding `;` (`make; make install`, a folder `a;b`) is
         // split as any escape is, so vt100 leaves it: put back whole, as
         // xterm takes it.
@@ -315,8 +330,15 @@ impl vt100::Callbacks for Events {
             self.retitle(&title.join(";"));
             return;
         }
-        if let Some(signed) = crate::osc::parse_signed(params) {
-            self.oscs.push(signed);
+        if let Some((osc, token)) = crate::osc::parse_signed(params) {
+            let at = MarkedAt {
+                row: row_of(screen),
+                col: screen.main_cursor_position().1,
+                top: screen.scrolled(),
+                numbering: (self.resets, screen.epoch()),
+                alternate: screen.alternate_screen(),
+            };
+            self.oscs.push((osc, token, at));
         }
     }
 
@@ -343,6 +365,11 @@ impl vt100::Callbacks for Events {
         }
     }
 }
+
+/// Where the last command's output is (`output_rows`): the row it began
+/// on, then the row it ended before and, when it ended mid-row, that
+/// row's column.
+type OutputRows = (Option<u64>, Option<(u64, Option<u16>)>);
 
 /// What the pane and its reader thread share.
 struct Shared {
@@ -397,6 +424,28 @@ struct Shared {
     /// gave them: a mark not signed with it is a program's output
     /// (`cat` of a file, a remote's), never the shell's word.
     hook_token: Option<String>,
+    /// The file the shell reads that secret from, removed once the shell
+    /// has said something signed (it read it), or the pane ends.
+    hook_file: Mutex<Option<crate::hooks::Secret>>,
+    /// Whether its shell has said anything signed: hooked, as it was
+    /// given (the person's files may have taken the hook out).
+    signed_seen: AtomicBool,
+    /// Whether the shell given the hooks is no longer the one saying
+    /// things: it ran `exec`, or a mark came unsigned (a shell of its
+    /// own, not imux's) while no signed one followed.
+    hooks_lost: AtomicBool,
+    /// Where the last command's output began (the row after its 133;C's,
+    /// or its own when the mark came mid-line) and ended (the row of its
+    /// 133;D, not with it; with it up to the mark's column when the
+    /// output ended mid-line, a prompt drawn after it on the same row),
+    /// counted as [`row_of`] counts.
+    output_rows: Mutex<OutputRows>,
+    /// Where its 133;C came: the numbering and screen its rows are in
+    /// ([`MarkedAt`]), for its 133;D to see whether they still are.
+    output_began: Mutex<((u64, u64), bool)>,
+    /// How many are waiting for the screen's lock (a draw, a read)
+    /// while the reader parses: it lets them have it between slices.
+    waiting: std::sync::atomic::AtomicU64,
     /// How many commands its shell said ended (OSC 133;D), and the last
     /// one's exit code and time in milliseconds: what an agent waiting
     /// for a command reads.
@@ -410,8 +459,90 @@ struct Shared {
 }
 
 impl Shared {
+    /// A pane's shared state, its screen `size` with `scrollback` lines
+    /// kept, its program `child`, and its shell's hooks' secret and file
+    /// when it was given them.
+    fn new(
+        size: PaneSize,
+        scrollback: usize,
+        child: Box<dyn portable_pty::Child + Send + Sync>,
+        hooks: Option<(String, crate::hooks::Secret)>,
+    ) -> Self {
+        let (rows, cols) = (size.rows(), size.cols());
+        let given_hooks = hooks.is_some();
+        let (hook_token, hook_file) = hooks.unzip();
+        Self {
+            parser: Mutex::new(vt100::Parser::new_with_callbacks(
+                rows,
+                cols,
+                scrollback,
+                Events::default(),
+            )),
+            scrollback,
+            dirty: AtomicBool::new(true),
+            exited: AtomicBool::new(false),
+            wrote: std::sync::atomic::AtomicU64::new(now_ms()),
+            bytes: std::sync::atomic::AtomicU64::new(0),
+            parse_ns: std::sync::atomic::AtomicU64::new(0),
+            child: Mutex::new(child),
+            code: Mutex::new(None),
+            closed: AtomicBool::new(false),
+            title: Mutex::new(None),
+            bell: AtomicBool::new(false),
+            failures: std::sync::atomic::AtomicU64::new(0),
+            watch: Mutex::new(None),
+            matches: std::sync::atomic::AtomicU64::new(0),
+            running_since: Mutex::new(None),
+            marks: std::sync::atomic::AtomicU64::new(0),
+            given_hooks,
+            hook_token,
+            hook_file: Mutex::new(hook_file),
+            signed_seen: AtomicBool::new(false),
+            hooks_lost: AtomicBool::new(false),
+            output_rows: Mutex::new((None, None)),
+            output_began: Mutex::new(((0, 0), false)),
+            waiting: std::sync::atomic::AtomicU64::new(0),
+            ended: std::sync::atomic::AtomicU64::new(0),
+            last: Mutex::new(None),
+            progress: Mutex::new(None),
+            osc_cwd: Mutex::new(None),
+        }
+    }
+
     fn parser(&self) -> MutexGuard<'_, vt100::Parser<Events>> {
-        self.parser.lock().unwrap_or_else(PoisonError::into_inner)
+        if let Ok(parser) = self.parser.try_lock() {
+            return parser;
+        }
+        // Counted while waiting: the reader, between two slices of a
+        // flood, lets the waiting have it first (a mutex let go and taken
+        // again at once is most often taken again by the same thread).
+        self.waiting.fetch_add(1, Ordering::AcqRel);
+        let parser = self.parser.lock().unwrap_or_else(PoisonError::into_inner);
+        self.waiting.fetch_sub(1, Ordering::AcqRel);
+        parser
+    }
+
+    /// The reader's turn again, once those waiting for the screen have
+    /// had it (or a few milliseconds passed).
+    fn parser_after_others(&self) -> MutexGuard<'_, vt100::Parser<Events>> {
+        let since = std::time::Instant::now();
+        while self.waiting.load(Ordering::Acquire) > 0
+            && since.elapsed() < std::time::Duration::from_millis(5)
+        {
+            std::thread::yield_now();
+        }
+        self.parser()
+    }
+
+    /// Whether its shell says how its commands end, as far as is known
+    /// now: given the hooks, it said something signed and is still the
+    /// one saying things; or not given them, it says so of its own.
+    fn hooked(&self) -> bool {
+        if self.given_hooks {
+            self.signed_seen.load(Ordering::Acquire) && !self.hooks_lost.load(Ordering::Acquire)
+        } else {
+            self.marks.load(Ordering::Acquire) > 0
+        }
     }
 }
 
@@ -523,6 +654,18 @@ struct Copy {
 }
 
 impl Terminal {
+    /// Where its shell's last command's output was: `[from, to]`, or
+    /// `[from, to, columns]` when its last row is the command's only up
+    /// to a column; `to` null while it runs (`pane.read`'s `rows`).
+    fn output_rows(&self) -> serde_json::Value {
+        let (from, to) = *lock(&self.shared.output_rows);
+        match to {
+            Some((to, Some(col))) => serde_json::json!([from, to, col]),
+            Some((to, None)) => serde_json::json!([from, to]),
+            None => serde_json::json!([from, null]),
+        }
+    }
+
     /// Starts `spawn` in a new pseudo-terminal, `shell`'s environment
     /// added; its output wakes `shell`'s loop as it arrives.
     pub(crate) fn spawn(spawn: Spawn, shell: &Arc<Shell>) -> Result<Self, String> {
@@ -539,7 +682,7 @@ impl Terminal {
             .map_err(|err| format!("no pseudo-terminal: {err}"))?;
         let id = shell.next_id();
         let mut command = command_for(&spawn)?;
-        let hook_token = environment(&mut command, &spawn, shell, id);
+        let (hook_token, hook_file) = environment(&mut command, &spawn, shell, id).unzip();
         let hooked = hook_token.is_some();
         let cwd = spawn.cwd.clone().or_else(|| std::env::current_dir().ok());
         if let Some(cwd) = &cwd {
@@ -566,38 +709,13 @@ impl Terminal {
         // The program holds the other end now: its output ends when it
         // (and whatever it started on the terminal) has gone.
         drop(pair.slave);
-        let (rows, cols) = (size.rows(), size.cols());
         let scrollback = shell.scrollback.load(Ordering::Relaxed);
-        let shared = Arc::new(Shared {
-            parser: Mutex::new(vt100::Parser::new_with_callbacks(
-                rows,
-                cols,
-                scrollback,
-                Events::default(),
-            )),
+        let shared = Arc::new(Shared::new(
+            size,
             scrollback,
-            dirty: AtomicBool::new(true),
-            exited: AtomicBool::new(false),
-            wrote: std::sync::atomic::AtomicU64::new(now_ms()),
-            bytes: std::sync::atomic::AtomicU64::new(0),
-            parse_ns: std::sync::atomic::AtomicU64::new(0),
-            child: Mutex::new(child),
-            code: Mutex::new(None),
-            closed: AtomicBool::new(false),
-            title: Mutex::new(None),
-            bell: AtomicBool::new(false),
-            failures: std::sync::atomic::AtomicU64::new(0),
-            watch: Mutex::new(None),
-            matches: std::sync::atomic::AtomicU64::new(0),
-            running_since: Mutex::new(None),
-            marks: std::sync::atomic::AtomicU64::new(0),
-            given_hooks: hooked,
-            hook_token,
-            ended: std::sync::atomic::AtomicU64::new(0),
-            last: Mutex::new(None),
-            progress: Mutex::new(None),
-            osc_cwd: Mutex::new(None),
-        });
+            child,
+            hook_token.zip(hook_file),
+        ));
         read_output(
             Reader {
                 id,
@@ -1479,7 +1597,7 @@ fn read_chunks(reading: &Reader, reader: &mut Box<dyn Read + Send>) {
                 process_guarded(&mut parser, slice, reading.shared.scrollback);
                 if slices.peek().is_some() {
                     drop(parser);
-                    parser = reading.shared.parser();
+                    parser = reading.shared.parser_after_others();
                 }
             }
             drop(span);
@@ -1497,8 +1615,8 @@ fn read_chunks(reading: &Reader, reader: &mut Box<dyn Read + Send>) {
                 std::mem::take(&mut events.oscs),
             )
         };
-        for (osc, token) in oscs {
-            told(reading, osc, token.as_deref());
+        for (osc, token, row) in oscs {
+            told(reading, osc, token.as_deref(), row);
         }
         let streams = &reading.shell.streams;
         streams.publish(reading.id, crate::streams::OUTPUT, chunk, None);
@@ -1583,9 +1701,11 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 /// its secret; one it did not (its own integration, a remote's) is
 /// believed as ever, but its words for a command never go in the
 /// history, where any program's output could write them.
-fn told(reading: &Reader, osc: crate::osc::Osc, token: Option<&str>) {
+/// Whether `osc`, signed with `token` or not, is taken: none for a
+/// shell's mark not signed where the shell was given a secret (its word
+/// not taken, the hooks lost meanwhile), else whether it was signed.
+fn signed(shared: &Shared, osc: &crate::osc::Osc, token: Option<&str>) -> Option<bool> {
     use crate::osc::Osc;
-    let shared = &reading.shared;
     let shell_mark = matches!(
         osc,
         Osc::Prompt | Osc::Started(_) | Osc::Ended(..) | Osc::Cwd(_)
@@ -1595,8 +1715,76 @@ fn told(reading: &Reader, osc: crate::osc::Osc, token: Option<&str>) {
         .as_deref()
         .is_some_and(|secret| token == Some(secret));
     if shell_mark && shared.hook_token.is_some() && !signed {
-        return;
+        // A shell's mark, not signed: its word is not taken. It may say
+        // the hooked shell is no longer the one saying things (what it
+        // said running then not waited on, until it says something
+        // signed again), or be a program's output.
+        if unsigned_loses_hooks(osc, shared.signed_seen.load(Ordering::Acquire)) {
+            shared.hooks_lost.store(true, Ordering::Release);
+            *lock(&shared.running_since) = None;
+        }
+        return None;
     }
+    if signed {
+        shared.signed_seen.store(true, Ordering::Release);
+        shared.hooks_lost.store(false, Ordering::Release);
+        // It read its secret: its file goes.
+        lock(&shared.hook_file).take();
+    }
+    Some(signed)
+}
+
+/// Whether a shell's mark not signed, where the shell was given a
+/// secret, says the hooks are lost. A prompt (133;A) does: a shell of
+/// its own draws prompts now (an `exec`ed one, a child that kept the
+/// hook but not the secret). A command's start or end (133;C, 133;D)
+/// does only while nothing signed was seen yet: once the hooked shell
+/// has said something signed, they are a program's output (`cat` of a
+/// file holding one), as a folder (OSC 7) always is.
+fn unsigned_loses_hooks(osc: &crate::osc::Osc, signed_seen: bool) -> bool {
+    use crate::osc::Osc;
+    match osc {
+        Osc::Prompt => true,
+        Osc::Started(_) | Osc::Ended(..) => !signed_seen,
+        _ => false,
+    }
+}
+
+/// Where a command's output is, its 133;C come at `at`: from the row
+/// after the mark, or the mark's own when it came mid-row; and the
+/// numbering and screen those rows are in.
+fn output_started(at: MarkedAt) -> (OutputRows, ((u64, u64), bool)) {
+    (
+        (Some(at.row + u64::from(at.col > 0)), None),
+        (at.numbering, at.alternate),
+    )
+}
+
+/// Where a command's output is, its 133;D come at `at` (`began`: the
+/// numbering and screen at its 133;C). It ends before the mark's row,
+/// or with it up to the mark's column when it came mid-row. It begins
+/// where it began while that is still a row of the screen as it is now;
+/// else at the screen's top: where the screen was numbered anew since
+/// (`clear`, `ESC c`) or another screen shown, or the end is above the
+/// start (the cursor sent up, `tput cup`), what it wrote is on the
+/// screen as it is.
+fn output_ended((from, _): OutputRows, began: ((u64, u64), bool), at: MarkedAt) -> OutputRows {
+    let to = if at.col > 0 {
+        (at.row + 1, Some(at.col))
+    } else {
+        (at.row, None)
+    };
+    let moved = began != (at.numbering, at.alternate);
+    let from = from.map(|from| if moved || to.0 < from { at.top } else { from });
+    (from, Some(to))
+}
+
+fn told(reading: &Reader, osc: crate::osc::Osc, token: Option<&str>, at: MarkedAt) {
+    use crate::osc::Osc;
+    let shared = &reading.shared;
+    let Some(signed) = signed(shared, &osc, token) else {
+        return;
+    };
     let osc = match osc {
         Osc::Started(_) if !signed => Osc::Started(None),
         Osc::Ended(code, _) if !signed => Osc::Ended(code, None),
@@ -1610,7 +1798,19 @@ fn told(reading: &Reader, osc: crate::osc::Osc, token: Option<&str>) {
             shared.marks.fetch_add(1, Ordering::AcqRel);
         }
         Osc::Started(cmdline) => {
-            *lock(&shared.running_since) = Some(std::time::Instant::now());
+            let (rows, began) = output_started(at);
+            *lock(&shared.output_rows) = rows;
+            *lock(&shared.output_began) = began;
+            // `exec` puts another program in the shell's place: nothing
+            // signed follows unless it fails, so it is not waited on.
+            let replaced = cmdline
+                .as_deref()
+                .is_some_and(|line| line.trim_start().starts_with("exec "));
+            if replaced && signed {
+                shared.hooks_lost.store(true, Ordering::Release);
+            } else {
+                *lock(&shared.running_since) = Some(std::time::Instant::now());
+            }
             shared.marks.fetch_add(1, Ordering::AcqRel);
             reading
                 .shell
@@ -1618,6 +1818,9 @@ fn told(reading: &Reader, osc: crate::osc::Osc, token: Option<&str>) {
                 .started(reading.id, cmdline.as_deref(), now_ms());
         }
         Osc::Ended(code, cmdline) => {
+            let mut rows = lock(&shared.output_rows);
+            *rows = output_ended(*rows, *lock(&shared.output_began), at);
+            drop(rows);
             let began = lock(&shared.running_since).take();
             let took =
                 began.map(|began| u64::try_from(began.elapsed().as_millis()).unwrap_or(u64::MAX));
@@ -1752,14 +1955,14 @@ fn pane_ended(reading: Reader) {
 /// The environment terminal `id`'s program starts with: imux's, the
 /// session's, the shell's hooks to say how each command ended
 /// ([`crate::hooks`], unless `service shell-integration off`), then the
-/// pane's own. The secret its hooks sign with, when the shell was
-/// hooked.
+/// pane's own. The secret its hooks sign with, and the file the shell
+/// reads it from, when the shell was hooked.
 fn environment(
     command: &mut CommandBuilder,
     spawn: &Spawn,
     shell: &Shell,
     id: u64,
-) -> Option<String> {
+) -> Option<(String, crate::hooks::Secret)> {
     command.env("IMUX_TERMINAL", id.to_string());
     command.env("TERM", "xterm-256color");
     command.env("COLORTERM", "truecolor");
@@ -1773,16 +1976,16 @@ fn environment(
     }
     let token = crate::ext::token(&format!("hook {id}"));
     let hooks = (!shell.plain_shells.load(Ordering::Relaxed))
-        .then(|| crate::hooks::env(&spawn.command, &token))
+        .then(|| crate::hooks::env(&spawn.command, id, &token))
         .flatten();
-    let hooked = hooks.is_some();
-    for (key, value) in hooks.unwrap_or_default() {
+    let (env, secret) = hooks.unzip();
+    for (key, value) in env.unwrap_or_default() {
         command.env(key, value);
     }
     for (key, value) in &spawn.env {
         command.env(key, value);
     }
-    hooked.then_some(token)
+    secret.map(|secret| (token, secret))
 }
 
 /// The command a pane of `spawn` runs: its program, or the shell, or
@@ -2099,6 +2302,58 @@ fn style(cell: &vt100::Cell) -> Style {
 /// line the terminal wrapped onto the next row is one line again, so a
 /// search or a wait finds what crosses the pane's edge, and a resize
 /// does not change the text.
+/// The row the cursor is on, counted from the first the screen ever
+/// showed: the rows scrolled off its top, and the cursor's below it.
+fn row_of(screen: &vt100::Screen) -> u64 {
+    // The main screen's cursor, whichever is shown: the rows counted are
+    // the main screen's, as [`rows_of`] reads them.
+    screen
+        .scrolled()
+        .wrapping_add(u64::from(screen.main_cursor_position().0))
+}
+
+/// The text of rows `from` up to (not with) `to`, counted as [`row_of`]
+/// counts, and how many of them are no longer kept (scrolled out of the
+/// scrollback, or the screen made anew). With `last_cols`, only as many
+/// columns of the last row. The main screen's rows, whichever screen is
+/// shown (an editor opened since leaves them be) and wherever the view
+/// is scrolled to.
+fn rows_of(screen: &vt100::Screen, from: u64, to: u64, last_cols: Option<u16>) -> (String, u64) {
+    let (rows, cols) = screen.size();
+    let top = screen.scrolled();
+    // The first row still kept.
+    let first = top.saturating_sub(screen.main_scrollback_len() as u64);
+    let lost = first.saturating_sub(from).min(to.saturating_sub(from));
+    let (start, end) = (from.max(first), to.min(top + u64::from(rows.get())));
+    let mut lines: Vec<(String, bool)> = Vec::new();
+    if start < end {
+        let skip = usize::try_from(start - first).unwrap_or(usize::MAX);
+        let take = usize::try_from(end - start).unwrap_or(usize::MAX);
+        lines.extend(screen.main_rows(0, cols.get()).skip(skip).take(take));
+        if let (Some(width), true) = (last_cols, end == to)
+            && let Some(last) = lines.last_mut()
+        {
+            let cut = screen
+                .main_rows(0, width.min(cols.get()))
+                .nth(skip + take - 1)
+                .map(|(text, _)| text)
+                .unwrap_or_default();
+            *last = (cut, false);
+        }
+    }
+    while lines.last().is_some_and(|(line, _)| line.trim().is_empty()) {
+        lines.pop();
+    }
+    let mut text = String::new();
+    for (line, wrapped) in &lines {
+        text.push_str(crate::copy::row_end(line, *wrapped));
+        if !*wrapped {
+            text.push('\n');
+        }
+    }
+    (text, lost)
+}
+
 fn text_of<C: vt100::Callbacks>(parser: &mut vt100::Parser<C>, scrollback: usize) -> String {
     // The person's place as it is now (output moves it on), put back
     // as it was found.
@@ -2688,6 +2943,10 @@ impl Component for Terminal {
         Some(text_of(&mut self.shared.parser(), scrollback))
     }
 
+    fn text_rows(&self, from: u64, to: u64, last_cols: Option<u16>) -> Option<(String, u64)> {
+        Some(rows_of(self.shared.parser().screen(), from, to, last_cols))
+    }
+
     /// What it wrote, its size, and its screen's epoch (bumped when its
     /// scrollback is cleared, `pane clear` or `ESC c`, which write no
     /// bytes): its text changes with nothing else.
@@ -2795,13 +3054,17 @@ impl Component for Terminal {
             // What its shell said of its commands (OSC 133): hooked, one
             // running, how many ended, how the last did.
             "shell": {
-                "hooked": self.shared.given_hooks
-                    || self.shared.marks.load(Ordering::Acquire) > 0,
+                "hooked": self.shared.hooked(),
                 "marks": self.shared.marks.load(Ordering::Acquire),
                 "running": lock(&self.shared.running_since).is_some(),
                 "ended": self.shared.ended.load(Ordering::Acquire),
                 "last_exit": lock(&self.shared.last).map(|(code, _)| code),
                 "last_ms": lock(&self.shared.last).and_then(|(_, took)| took),
+                // Where the last command's output began and ended, and
+                // where the screen's top is now, each a row counted from
+                // the first ever written: `pane.read`'s `rows`.
+                "output_rows": self.output_rows(),
+                "top_row": self.shared.parser().screen().scrolled(),
             },
         }))
     }
@@ -3451,6 +3714,80 @@ mod tests {
             cell.is_some_and(|cell| cell.bgcolor() == vt100::Color::Default),
             "no colour kept from a recycled row"
         );
+    }
+
+    /// The rows a command wrote are the main screen's, read so while an
+    /// editor shows the alternate screen.
+    #[test]
+    fn rows_are_read_from_the_main_screen_while_another_is_shown() {
+        let mut screen = parser(4, 20, 100);
+        screen.process(b"1\r\n2\r\n3\r\n4\r\n5\r\n6\r\n\x1b[?1049hEDITOR");
+        assert_eq!(
+            rows_of(screen.screen(), 0, 6, None),
+            ("1\n2\n3\n4\n5\n6\n".to_owned(), 0)
+        );
+        screen.screen_mut().set_scrollback(2);
+        assert_eq!(rows_of(screen.screen(), 4, 6, Some(0)).0, "5\n");
+    }
+
+    /// What a command wrote, between its shell's marks (`133;C`, `133;D`)
+    /// as the reader keeps them: its output rows read back.
+    fn output_of(before: &str, output: &str) -> (String, OutputRows, u64) {
+        let size = |n: u16| std::num::NonZeroU16::new(n).unwrap_or(std::num::NonZeroU16::MIN);
+        let mut screen =
+            vt100::Parser::new_with_callbacks(size(6), size(20), 100, Events::default());
+        screen.process(before.as_bytes());
+        screen.process(format!("$ cmd\r\n\x1b]133;C\x07{output}\x1b]133;D;0\x07$ ").as_bytes());
+        let mut rows: OutputRows = (None, None);
+        let mut began = ((0, 0), false);
+        for (osc, _, at) in std::mem::take(&mut screen.callbacks_mut().oscs) {
+            match osc {
+                crate::osc::Osc::Started(_) => (rows, began) = output_started(at),
+                crate::osc::Osc::Ended(..) => rows = output_ended(rows, began, at),
+                _ => {}
+            }
+        }
+        let (Some(from), Some((to, cols))) = rows else {
+            panic!("no output rows: {rows:?}");
+        };
+        let text = rows_of(screen.screen(), from, to, cols).0;
+        (text, rows, screen.screen().scrolled())
+    }
+
+    /// Output is found where the cursor ends above where it began: the
+    /// screen cleared or reset, the cursor sent up, the alternate screen
+    /// left open; and none where none was written.
+    #[test]
+    fn output_is_found_where_the_cursor_ends_above_its_start() {
+        let filled = "a\r\nb\r\nc\r\nd\r\ne\r\nf\r\n";
+        assert_eq!(output_of(filled, "x\r\ny\r\n").0, "x\ny\n");
+        assert_eq!(output_of(filled, "").0, "");
+        assert_eq!(output_of("", "\x1b[H\x1b[2J\x1b[3Jafter\r\n").0, "after\n");
+        assert_eq!(output_of(filled, "\x1b[H\x1b[2Jafter\r\n").0, "after\n");
+        assert_eq!(output_of(filled, "\x1bcreset\r\n").0, "reset\n");
+        let (text, _, _) = output_of("", "\x1b[3;1Hmoved\r\n");
+        assert!(text.ends_with("moved\n"), "{text:?}");
+        // An editor opened and closed wrote nothing on the main screen.
+        assert_eq!(output_of(filled, "\x1b[?1049hEDIT\x1b[?1049l").0, "");
+        // Left open: read from the screen's top.
+        let (_, (from, _), top) = output_of(filled, "\x1b[?1049hfull");
+        assert_eq!(from, Some(top));
+    }
+
+    /// Once its shell said something signed, a command's start or end
+    /// not signed is a program's output (`cat` of a file holding one),
+    /// not a sign the hooks are lost; a prompt not signed still is.
+    #[test]
+    fn unsigned_marks_after_a_signed_one_are_output_but_a_prompt() {
+        use crate::osc::Osc;
+        assert!(unsigned_loses_hooks(&Osc::Prompt, true));
+        assert!(unsigned_loses_hooks(&Osc::Prompt, false));
+        for mark in [Osc::Started(None), Osc::Ended(Some(0), None)] {
+            assert!(!unsigned_loses_hooks(&mark, true), "{mark:?}");
+            assert!(unsigned_loses_hooks(&mark, false), "{mark:?}");
+        }
+        assert!(!unsigned_loses_hooks(&Osc::Cwd("/tmp".into()), true));
+        assert!(!unsigned_loses_hooks(&Osc::Cwd("/tmp".into()), false));
     }
 }
 

@@ -44,6 +44,17 @@ impl Attrs {
         }
     }
 
+    /// What a cell erased or blanked while these are in use is given
+    /// (imux's patch): the background colour alone, as xterm and tmux
+    /// erase (no foreground, underline, inverse or other mode).
+    pub const fn erased(&self) -> Self {
+        Self {
+            fgcolor: Color::Default,
+            bgcolor: self.bgcolor,
+            mode: 0,
+        }
+    }
+
     pub fn bold(&self) -> bool {
         self.mode & TEXT_MODE_BOLD != 0
     }

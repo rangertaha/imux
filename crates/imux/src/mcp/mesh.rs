@@ -121,17 +121,7 @@ pub(super) fn run(dir: &Path, args: &Value) -> Result<String, String> {
             .map(|pipe| Box::new(pipe) as Box<dyn std::io::Read + Send>),
     );
     let since = Instant::now();
-    let status = loop {
-        if let Some(status) = child.try_wait().map_err(|err| err.to_string())? {
-            break Some(status);
-        }
-        if since.elapsed() >= timeout {
-            let _ = child.kill();
-            let _ = child.wait();
-            break None;
-        }
-        std::thread::sleep(super::POLL);
-    };
+    let status = wait(&mut child, timeout)?;
     let drain = |reading: Option<std::thread::JoinHandle<String>>| {
         let text = reading
             .and_then(|reading| reading.join().ok())
@@ -155,4 +145,108 @@ pub(super) fn run(dir: &Path, args: &Value) -> Result<String, String> {
         answer["note"] = json!(format!("stopped after {}ms", timeout.as_millis()));
     }
     Ok(answer.to_string())
+}
+
+/// Waits for `child` (an `imux mesh run`) to end: its status, none if it
+/// took longer than `timeout`. Cancelled or too long, it is ended as
+/// `imux mesh run` ends on a signal, its pane there closed, not left
+/// running.
+fn wait(
+    child: &mut std::process::Child,
+    timeout: Duration,
+) -> Result<Option<std::process::ExitStatus>, String> {
+    let since = Instant::now();
+    loop {
+        if let Some(status) = child.try_wait().map_err(|err| err.to_string())? {
+            return Ok(Some(status));
+        }
+        if super::cancelled() {
+            stop(child, "INT");
+            return Err(super::CANCELLED.to_owned());
+        }
+        if since.elapsed() >= timeout {
+            stop(child, "TERM");
+            return Ok(None);
+        }
+        std::thread::sleep(super::POLL);
+    }
+}
+
+/// How long `imux mesh run`, sent a signal, is given to close its pane
+/// on the node before it is killed.
+const STOP_WAIT: Duration = Duration::from_secs(3);
+
+/// Ends `child` (an `imux mesh run`) with signal `signal` (`INT`,
+/// `TERM`): it closes the pane its command runs in on the node and
+/// ends; killed if it has not within [`STOP_WAIT`] (its command there
+/// then left as it is).
+fn stop(child: &mut std::process::Child, signal: &str) {
+    let signalled = Command::new("kill")
+        .args(["-s", signal, &child.id().to_string()])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .is_ok_and(|status| status.success());
+    let since = Instant::now();
+    while signalled && since.elapsed() < STOP_WAIT {
+        if !matches!(child.try_wait(), Ok(None)) {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_run_stopped_is_signalled_first_and_ends_as_it_asks() {
+        // A program that ends on SIGINT as `imux mesh run` does (its
+        // trap the pane's closing there): it ends of the signal, in
+        // time, not killed.
+        let Ok(mut child) = Command::new("sh")
+            .args(["-c", "trap 'exit 130' INT; while :; do sleep 0.05; done"])
+            .spawn()
+        else {
+            panic!("sh starts");
+        };
+        std::thread::sleep(Duration::from_millis(200));
+        let since = Instant::now();
+        stop(&mut child, "INT");
+        let status = child.wait().ok().and_then(|status| status.code());
+        assert_eq!(status, Some(130));
+        assert!(since.elapsed() < STOP_WAIT);
+    }
+
+    #[test]
+    fn a_cancelled_run_ends_at_once_signalled_and_is_not_answered() {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let Ok(mut child) = Command::new("sh")
+            .args(["-c", "trap 'exit 130' INT; while :; do sleep 0.05; done"])
+            .spawn()
+        else {
+            panic!("sh starts");
+        };
+        let flag = Arc::new(AtomicBool::new(false));
+        super::super::CANCEL.with(|cancel| *cancel.borrow_mut() = Some(Arc::clone(&flag)));
+        let cancel = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(300));
+            flag.store(true, Ordering::Release);
+        });
+        let since = Instant::now();
+        let waited = wait(&mut child, Duration::from_secs(30));
+        let _ = cancel.join();
+        super::super::CANCEL.with(|cancel| *cancel.borrow_mut() = None);
+        assert_eq!(waited, Err(super::super::CANCELLED.to_owned()));
+        assert!(since.elapsed() < Duration::from_secs(5));
+        assert_eq!(
+            child.wait().ok().and_then(|status| status.code()),
+            Some(130)
+        );
+    }
 }

@@ -73,6 +73,7 @@ test: ## Run every workspace test, and the vendored crates' own
 	$(CARGO) test --workspace
 	$(CARGO) test --manifest-path vendor/vt100/Cargo.toml --target-dir target/vendor
 	$(CARGO) test --manifest-path vendor/libp2p-stream/Cargo.toml --target-dir target/vendor
+	$(CARGO) test --manifest-path vendor/rune/Cargo.toml --target-dir target/vendor --lib imux_budget
 
 test-imux: ## Run the imux crate's tests only
 	$(CARGO) test -p imux

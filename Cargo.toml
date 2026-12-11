@@ -107,3 +107,6 @@ libp2p-swarm = { path = "vendor/libp2p-swarm" }
 # libp2p-stream 0.5.0-alpha, its inbound streams given a backlog, not one
 # slot that drops the next (vendor/README.md).
 libp2p-stream = { path = "vendor/libp2p-stream" }
+# rune 0.14.2, its scripts held to one budget and a depth however they
+# call back (vendor/README.md).
+rune = { path = "vendor/rune" }

@@ -11,57 +11,64 @@ use serde_json::{Value, json};
 enum Kind {
     /// Reads only.
     Read,
-    /// Changes something, harmlessly again with the same arguments.
-    Idempotent,
-    /// Changes something; again, changes it again (types twice).
+    /// Adds something (a pane, a message), destroying nothing; again,
+    /// adds another.
+    Add,
+    /// Adds or sets something to what is asked, destroying nothing:
+    /// again, to the same effect.
+    Set,
+    /// Sets something to what is asked, what was there replaced or
+    /// ended: again, to the same effect.
+    Replace,
+    /// Acts as a person at the keyboard would, or ends something: any
+    /// effect, again any again. MCP's default for a tool that writes.
     Act,
-    /// Ends or deletes something.
-    Destroy,
 }
 
 /// A tool's title and kind, and whether it reaches other machines (the
 /// mesh, a fleet).
 fn about(name: &str) -> (&'static str, Kind, bool) {
-    use Kind::{Act, Destroy, Idempotent, Read};
+    use Kind::{Act, Add, Read, Replace, Set};
     match name {
         "session_overview" => ("Session overview", Read, false),
         "list_sessions" => ("List sessions", Read, false),
-        "start_session" => ("Start a session", Act, false),
-        "kill_session" => ("Kill a session", Destroy, false),
+        "start_session" => ("Start a session", Add, false),
+        "kill_session" => ("Kill a session", Act, false),
         "list_panes" => ("List panes", Read, false),
         "read_pane" => ("Read a pane", Read, false),
         "run_shell_command" => ("Run a shell command", Act, false),
         "type_text" => ("Type text", Act, false),
         "press_keys" => ("Press keys", Act, false),
         "wait_for" => ("Wait for output", Read, false),
-        "open_pane" => ("Open a pane", Act, false),
-        "focus_pane" => ("Focus a pane", Idempotent, false),
-        "close_pane" => ("Close a pane", Destroy, false),
+        "open_pane" => ("Open a pane", Add, false),
+        "focus_pane" => ("Focus a pane", Set, false),
+        "close_pane" => ("Close a pane", Act, false),
         "run_command" => ("Run an imux command", Act, false),
         "list_methods" => ("List methods", Read, false),
         "call_method" => ("Call a method", Act, false),
         "list_services" => ("List services", Read, false),
-        "start_service" => ("Start a service", Idempotent, false),
-        "stop_service" => ("Stop a service", Idempotent, false),
+        "start_service" => ("Start a service", Set, false),
+        "stop_service" => ("Stop a service", Replace, false),
         "mesh_status" => ("Mesh status", Read, true),
-        "mesh_join" => ("Join a mesh network", Idempotent, true),
-        "mesh_leave" => ("Leave the mesh network", Destroy, true),
+        "mesh_join" => ("Join a mesh network", Replace, true),
+        "mesh_leave" => ("Leave the mesh network", Replace, true),
         "mesh_call" => ("Call a method on a mesh node", Act, true),
         "mesh_run" => ("Run a command on a mesh node", Act, true),
-        "spawn_agent" => ("Spawn an agent", Act, false),
+        "spawn_agent" => ("Spawn an agent", Add, false),
         "list_agents" => ("List agents", Read, false),
         "read_agent" => ("Read an agent", Read, false),
         "answer_agent" => ("Answer an agent", Act, false),
-        "stop_agent" => ("Stop an agent", Act, false),
+        "stop_agent" => ("Stop an agent", Replace, false),
         "agent_result" => ("An agent's result", Read, false),
-        "remove_agent" => ("Remove an agent", Destroy, false),
+        "remove_agent" => ("Remove an agent", Act, false),
         "perf_graph" => ("Performance graph", Read, false),
         "perf_hot" => ("Slowest spans", Read, false),
         "perf_compare" => ("Compare performance", Read, false),
         "search_notes" => ("Search notes", Read, false),
         "read_note" => ("Read a note", Read, false),
-        "save_note" => ("Save a note", Idempotent, false),
-        "chat_send" => ("Send to the chat", Act, true),
+        // Without an id, a new note each time.
+        "save_note" => ("Save a note", Act, false),
+        "chat_send" => ("Send to the chat", Add, true),
         "chat_read" => ("Read the chat", Read, false),
         "chat_who" => ("Who is in the chat", Read, false),
         "input_history" => ("Input history", Read, false),
@@ -69,7 +76,9 @@ fn about(name: &str) -> (&'static str, Kind, bool) {
     }
 }
 
-/// `tool` with its title and annotations, as MCP describes them.
+/// `tool` with its title and annotations, as MCP describes them: a tool
+/// that may change anything is said to be destructive (MCP's default),
+/// only one that adds or sets without ending anything is not.
 pub(super) fn annotated(mut tool: Value) -> Value {
     let name = tool["name"].as_str().unwrap_or("").to_owned();
     let (title, kind, open) = about(&name);
@@ -80,8 +89,8 @@ pub(super) fn annotated(mut tool: Value) -> Value {
     tool["annotations"] = json!({
         "title": title,
         "readOnlyHint": kind == Kind::Read,
-        "destructiveHint": kind == Kind::Destroy,
-        "idempotentHint": matches!(kind, Kind::Read | Kind::Idempotent),
+        "destructiveHint": matches!(kind, Kind::Act | Kind::Replace),
+        "idempotentHint": matches!(kind, Kind::Read | Kind::Set | Kind::Replace),
         "openWorldHint": open,
     });
     tool
@@ -92,19 +101,31 @@ const MOST_TEXT: usize = 60_000;
 
 /// A tool's answer as MCP carries it: its text (cut to [`MOST_TEXT`]),
 /// and when it is JSON, the same as structured content (an object: an
-/// array is given as `items`).
+/// array is given as `items`). A JSON answer too long is fitted
+/// ([`fit`]), never cut as text: it stays JSON, and its text and its
+/// structured content each within [`MOST_TEXT`].
 pub(super) fn result(text: String, error: bool) -> Value {
-    // Too long to give whole: given only as text, cut and said so.
-    let structured = if error || text.chars().count() > MOST_TEXT {
-        None
-    } else {
-        serde_json::from_str::<Value>(&text)
-            .ok()
-            .and_then(|value| match value {
-                Value::Object(_) => Some(value),
-                Value::Array(_) => Some(json!({ "items": value })),
-                _ => None,
-            })
+    let parsed = (!error)
+        .then(|| serde_json::from_str::<Value>(&text).ok())
+        .flatten()
+        .filter(|value| value.is_object() || value.is_array());
+    let (text, structured) = match parsed {
+        Some(mut value) => {
+            // An array is given as `{"items":…}`: room left for that.
+            let most = if value.is_array() {
+                MOST_TEXT - r#"{"items":}"#.len()
+            } else {
+                MOST_TEXT
+            };
+            fit(&mut value, most);
+            let text = value.to_string();
+            let structured = match value {
+                Value::Array(_) => json!({ "items": value }),
+                value => value,
+            };
+            (text, Some(structured))
+        }
+        None => (text, None),
     };
     let text = cut(text);
     let mut result = json!({ "content": [{ "type": "text", "text": text }], "isError": error });
@@ -112,6 +133,112 @@ pub(super) fn result(text: String, error: bool) -> Value {
         result["structuredContent"] = structured;
     }
     result
+}
+
+/// How many characters `c` is written in, in a JSON string.
+const fn written(c: char) -> usize {
+    match c {
+        '"' | '\\' | '\n' | '\r' | '\t' | '\u{8}' | '\u{c}' => 2,
+        c if (c as u32) < 0x20 => 6,
+        _ => 1,
+    }
+}
+
+/// How many characters `value` is written in, as JSON.
+fn length(value: &Value) -> usize {
+    value.to_string().chars().count()
+}
+
+/// `value` made to be written in `most` characters, still JSON: its
+/// longest texts cut first, their ends kept, said so in each; then, if
+/// it is still too long, the first items of its lists of the most items dropped (logs
+/// and histories keep their newest last), said so in a text put first;
+/// at worst, said too long to give.
+fn fit(value: &mut Value, most: usize) {
+    /// The texts and lists of `value`: a pointer to each, and how many
+    /// characters a text is written in, how many items a list holds.
+    fn parts(
+        value: &Value,
+        at: &str,
+        texts: &mut Vec<(String, usize)>,
+        lists: &mut Vec<(String, usize)>,
+    ) {
+        match value {
+            Value::String(text) => {
+                texts.push((at.to_owned(), text.chars().map(written).sum::<usize>() + 2));
+            }
+            Value::Array(items) => {
+                lists.push((at.to_owned(), items.len()));
+                for (index, item) in items.iter().enumerate() {
+                    parts(item, &format!("{at}/{index}"), texts, lists);
+                }
+            }
+            Value::Object(fields) => {
+                for (key, item) in fields {
+                    let key = key.replace('~', "~0").replace('/', "~1");
+                    parts(item, &format!("{at}/{key}"), texts, lists);
+                }
+            }
+            _ => {}
+        }
+    }
+    if length(value) <= most {
+        return;
+    }
+    let (mut texts, mut lists) = (Vec::new(), Vec::new());
+    parts(value, "", &mut texts, &mut lists);
+    texts.sort_by_key(|(_, length)| std::cmp::Reverse(*length));
+    for (at, size) in texts {
+        let over = length(value).saturating_sub(most);
+        if over == 0 || size < 200 {
+            break;
+        }
+        let Some(Value::String(text)) = value.pointer_mut(&at) else {
+            continue;
+        };
+        // Characters dropped from its start until what they were written
+        // in makes up for the excess and the note said instead.
+        let (mut dropped, mut gone) = (0, 0);
+        for c in text.chars() {
+            if gone >= over + 80 {
+                break;
+            }
+            gone += written(c);
+            dropped += 1;
+        }
+        let kept: String = text.chars().skip(dropped).collect();
+        *text = format!("[{dropped} earlier characters cut: ask for less]\n{kept}");
+    }
+    // Lists, those of the most items first (where an answer's bulk is,
+    // not the list of one that holds it): their first items dropped.
+    lists.sort_by_key(|(_, count)| std::cmp::Reverse(*count));
+    for (at, _) in lists {
+        let over = length(value).saturating_sub(most);
+        if over == 0 {
+            return;
+        }
+        let Some(Value::Array(items)) = value.pointer_mut(&at) else {
+            continue;
+        };
+        let (mut dropped, mut gone) = (0, 0);
+        for item in items.iter() {
+            if gone >= over + 80 {
+                break;
+            }
+            gone += length(item) + 1;
+            dropped += 1;
+        }
+        items.drain(..dropped);
+        items.insert(
+            0,
+            json!(format!("[{dropped} earlier items cut: ask for less]")),
+        );
+    }
+    if length(value) > most {
+        *value = json!({
+            "cut": format!("an answer too long to give ({} characters): ask for less", length(value)),
+        });
+    }
 }
 
 /// `text` cut to [`MOST_TEXT`] characters, its end kept (where the
@@ -214,8 +341,99 @@ mod tests {
             plain("\x1b[1;31mred\x1b[0m\r\n\x1b]0;title\x07ok"),
             "red\nok"
         );
-        // Too long: text only, not structured.
-        let long = format!("[{}]", "1,".repeat(MOST_TEXT) + "1");
-        assert!(result(long, false).get("structuredContent").is_none());
+        // Too long in its texts: they are cut, the JSON stays whole.
+        let long = json!({ "pane": 2, "done": true, "output": "y".repeat(3 * MOST_TEXT) });
+        let answer = result(long.to_string(), false);
+        let text = answer["content"][0]["text"].as_str().unwrap_or("");
+        let again: Value = serde_json::from_str(text).unwrap_or(Value::Null);
+        assert_eq!(again["pane"], 2, "still JSON");
+        assert!(text.chars().count() <= MOST_TEXT);
+        assert_eq!(answer["structuredContent"]["done"], true);
+        assert!(
+            again["output"]
+                .as_str()
+                .is_some_and(|output| output.starts_with('[') && output.ends_with('y'))
+        );
+    }
+
+    #[test]
+    fn a_tool_that_may_change_anything_is_destructive() {
+        for name in [
+            "run_shell_command",
+            "type_text",
+            "call_method",
+            "mesh_join",
+            "save_note",
+        ] {
+            assert_eq!(
+                annotated(json!({ "name": name }))["annotations"]["destructiveHint"],
+                true,
+                "{name}"
+            );
+        }
+        for name in ["open_pane", "start_service", "chat_send"] {
+            assert_eq!(
+                annotated(json!({ "name": name }))["annotations"]["destructiveHint"],
+                false,
+                "{name}"
+            );
+        }
+    }
+
+    #[test]
+    fn many_short_texts_still_fit_as_json() {
+        let items: Vec<Value> = (0..8000)
+            .map(|i| json!({"line": format!("message number {i:05}")}))
+            .collect();
+        let r = result(Value::Array(items).to_string(), false);
+        let text = r["content"][0]["text"].as_str().unwrap_or("");
+        let again: Value = serde_json::from_str(text).unwrap_or(Value::Null);
+        assert!(again.is_array(), "still JSON");
+        assert!(r["structuredContent"].to_string().chars().count() <= MOST_TEXT);
+        // The newest kept, the cut said first.
+        assert_eq!(
+            again[again.as_array().map_or(0, Vec::len) - 1]["line"],
+            "message number 07999"
+        );
+        assert!(
+            again[0]
+                .as_str()
+                .is_some_and(|note| note.contains("earlier items cut"))
+        );
+        // A list in a list of one: the inner one's items dropped.
+        let lines: Vec<Value> = (0..8000).map(|i| json!(format!("line {i:05}"))).collect();
+        let r = result(json!([{ "pane": 1, "lines": lines }]).to_string(), false);
+        assert_eq!(r["structuredContent"]["items"][0]["pane"], 1);
+        assert!(r["structuredContent"].to_string().chars().count() <= MOST_TEXT);
+    }
+
+    #[test]
+    fn texts_written_escaped_are_cut_by_what_they_are_written_in() {
+        for c in (0..0x80u8).map(char::from) {
+            let json = Value::String(c.to_string()).to_string();
+            assert_eq!(written(c), json.chars().count() - 2, "{c:?}");
+        }
+        let answer = result(
+            json!({ "output": "\u{1}".repeat(30_000) }).to_string(),
+            false,
+        );
+        let output = answer["structuredContent"]["output"].as_str().unwrap_or("");
+        assert!(output.ends_with('\u{1}'), "its end kept");
+        let kept = output.chars().filter(|c| *c == '\u{1}').count();
+        assert!(kept > 9_000, "only {kept} kept");
+        assert!(
+            answer["content"][0]["text"]
+                .as_str()
+                .unwrap_or("")
+                .chars()
+                .count()
+                <= MOST_TEXT
+        );
+    }
+
+    #[test]
+    fn saving_a_note_again_saves_another() {
+        let tool = annotated(json!({ "name": "save_note" }));
+        assert_eq!(tool["annotations"]["idempotentHint"], false);
     }
 }

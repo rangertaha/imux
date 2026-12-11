@@ -116,10 +116,36 @@ pub(crate) fn run(split: bool, gate: bool, no_echo: bool, command: &[String]) ->
     for copy in copies {
         let _ = copy.join();
     }
-    match status.map(|status| status.code()) {
-        Ok(Some(code)) => ExitCode::from(u8::try_from(code).unwrap_or(1)),
-        // Ended by a signal.
-        Ok(None) => ExitCode::from(130),
-        Err(_) => ExitCode::FAILURE,
+    status.map_or(ExitCode::FAILURE, |status| ExitCode::from(code_of(status)))
+}
+
+/// The code a program's `status` is told as: its own, or, ended by a
+/// signal, 128 and the signal's number, as a shell tells it.
+fn code_of(status: std::process::ExitStatus) -> u8 {
+    #[cfg(unix)]
+    if let Some(signal) = std::os::unix::process::ExitStatusExt::signal(&status) {
+        return u8::try_from(128 + signal).unwrap_or(255);
+    }
+    status
+        .code()
+        .map_or(1, |code| u8::try_from(code).unwrap_or(1))
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_program_killed_ends_with_128_and_its_signal() {
+        // No sh: 0, which no case here is.
+        let code = |script: &str| {
+            Command::new("sh")
+                .args(["-c", script])
+                .status()
+                .map_or(0, code_of)
+        };
+        assert_eq!(code("kill -9 $$"), 137);
+        assert_eq!(code("kill -TERM $$"), 143);
+        assert_eq!(code("exit 3"), 3);
     }
 }

@@ -26,12 +26,33 @@ pub(crate) const GATE: &str = "gate";
 
 /// Whether stream `name` is written by the pane alone: its reader sends
 /// nothing and never closes its side while it reads, so its connection
-/// ending is its reader gone.
+/// ending is its reader gone. A reader's [`WAIT`] said or not.
 pub(crate) fn read_only(name: &str) -> bool {
-    matches!(name, OUTPUT | EVENTS | "stdout" | "stderr")
+    matches!(
+        name.strip_suffix(WAIT).unwrap_or(name),
+        OUTPUT | EVENTS | "stdout" | "stderr"
+    )
 }
 
-/// How many chunks a reader may fall behind before it misses some.
+/// Said after a stream the pane writes (`output:wait`), what its reader
+/// asks: all of it, the pane held back while the reader is behind (as
+/// a pipe holds back its writer), never a chunk missed. `imux mesh run`
+/// reads its command's output so. Without it a reader too far behind
+/// misses chunks, and is told so: `{"event":"missed","stream","bytes"}`
+/// on the pane's `events` (in its own queue, for a reader of `events`)
+/// once it has room again. Never a channel's: its name is its own.
+pub(crate) const WAIT: &str = ":wait";
+
+/// The stream a reader of `name` reads, and whether it waits ([`WAIT`]).
+fn reading_as(name: &str) -> (&str, bool) {
+    match name.strip_suffix(WAIT) {
+        Some(base) if read_only(base) => (base, true),
+        _ => (name, false),
+    }
+}
+
+/// How many chunks a reader may fall behind before it misses some (or,
+/// one that waits, holds its pane back).
 const BACKLOG: usize = 4096;
 
 /// Where a program's input goes.
@@ -113,6 +134,46 @@ struct Reader {
     /// drops what a slow reader has no room for): read after the queue
     /// ends.
     last: Arc<OnceLock<Arc<[u8]>>>,
+    /// Whether it waits for room rather than missing chunks ([`WAIT`]).
+    wait: bool,
+    /// The bytes it missed, not told yet.
+    missed: usize,
+    /// Whether it is still a reader: false once let go (however: its
+    /// connection gone, its stream ended, its terminal gone), so a
+    /// publisher waiting for its room stops waiting.
+    live: Arc<AtomicBool>,
+}
+
+impl Drop for Reader {
+    fn drop(&mut self) {
+        self.live.store(false, Ordering::Release);
+    }
+}
+
+/// The event telling a reader it missed `bytes` of stream `name`.
+fn missed_event(name: &str, bytes: usize) -> serde_json::Value {
+    serde_json::json!({ "event": "missed", "stream": name, "bytes": bytes })
+}
+
+/// `chunk` sent to a reader that waits ([`WAIT`]), waiting for its room
+/// while it is `live`: the publisher (the pane's reader) held back, as
+/// a pipe holds back its writer, no lock held meanwhile.
+fn send_waiting(tx: &mpsc::SyncSender<Arc<[u8]>>, live: &AtomicBool, chunk: Arc<[u8]>) {
+    let mut chunk = chunk;
+    let mut pause = std::time::Duration::from_millis(1);
+    loop {
+        match tx.try_send(chunk) {
+            Ok(()) | Err(mpsc::TrySendError::Disconnected(_)) => return,
+            Err(mpsc::TrySendError::Full(back)) => {
+                if !live.load(Ordering::Acquire) {
+                    return;
+                }
+                chunk = back;
+                std::thread::sleep(pause);
+                pause = (pause * 2).min(std::time::Duration::from_millis(20));
+            }
+        }
+    }
 }
 
 /// What a reader of a stream is sent: its chunks as they come (some
@@ -366,7 +427,10 @@ impl Hub {
     /// go when dropped, and what it is sent.
     /// A terminal gone (closed since its reader found it) gives one that
     /// has ended already: its reader sees the end at once.
+    /// A name with [`WAIT`] after a stream the pane writes is a reader of
+    /// that stream that waits for room, never missing a chunk.
     pub(crate) fn subscribe(&self, term: u64, name: &str) -> (Reading<'_>, Feed) {
+        let (name, wait) = reading_as(name);
         let conn = self.next.fetch_add(1, Ordering::Relaxed) + 1;
         let (tx, rx) = mpsc::sync_channel(BACKLOG);
         let last = Arc::new(OnceLock::new());
@@ -404,7 +468,14 @@ impl Hub {
             .or_default()
             .entry(name.to_owned())
             .or_default()
-            .push(Reader { conn, tx, last });
+            .push(Reader {
+                conn,
+                tx,
+                last,
+                wait,
+                missed: 0,
+                live: Arc::new(AtomicBool::new(true)),
+            });
         self.any.store(true, Ordering::Relaxed);
         drop(inputs);
         (reading, feed)
@@ -428,8 +499,9 @@ impl Hub {
     }
 
     /// Sends `bytes` to every reader of terminal `term`'s stream `name`
-    /// but connection `from`. A reader too far behind misses them; one
-    /// gone is dropped.
+    /// but connection `from`. A reader too far behind misses them, and is
+    /// told so once it has room again (`missed`, [`WAIT`]); one that waits
+    /// holds this publisher back until it has room; one gone is dropped.
     ///
     /// A gate opens once, for good: written, it ends with what was written
     /// as its last words, so a reader joining after (the wrapper, slow to
@@ -443,20 +515,58 @@ impl Hub {
         if !self.any.load(Ordering::Relaxed) || bytes.is_empty() {
             return;
         }
-        let mut readers = self.readers.lock().unwrap_or_else(PoisonError::into_inner);
-        let Some(list) = readers.get_mut(&term).and_then(|names| names.get_mut(name)) else {
-            return;
-        };
         let chunk: Arc<[u8]> = Arc::from(bytes);
-        list.retain(|reader| {
-            if Some(reader.conn) == from {
-                return true;
-            }
-            !matches!(
-                reader.tx.try_send(Arc::clone(&chunk)),
-                Err(mpsc::TrySendError::Disconnected(_))
-            )
-        });
+        // Those that wait for room, and the misses to tell: done after
+        // the lock is let go, so a reader behind never holds up the rest.
+        let mut waiting = Vec::new();
+        let mut told = Vec::new();
+        {
+            let mut readers = self.readers.lock().unwrap_or_else(PoisonError::into_inner);
+            let Some(list) = readers.get_mut(&term).and_then(|names| names.get_mut(name)) else {
+                return;
+            };
+            list.retain_mut(|reader| {
+                if Some(reader.conn) == from {
+                    return true;
+                }
+                // A reader of `events` is told in its own queue, first.
+                if reader.missed > 0 && name == EVENTS {
+                    let mut line = missed_event(EVENTS, reader.missed).to_string();
+                    line.push('\n');
+                    match reader.tx.try_send(Arc::from(line.as_bytes())) {
+                        Ok(()) => reader.missed = 0,
+                        Err(mpsc::TrySendError::Full(_)) => {
+                            reader.missed += chunk.len();
+                            return true;
+                        }
+                        Err(mpsc::TrySendError::Disconnected(_)) => return false,
+                    }
+                }
+                match reader.tx.try_send(Arc::clone(&chunk)) {
+                    Ok(()) => {
+                        if reader.missed > 0 {
+                            told.push(std::mem::take(&mut reader.missed));
+                        }
+                        true
+                    }
+                    Err(mpsc::TrySendError::Full(_)) if reader.wait => {
+                        waiting.push((reader.tx.clone(), Arc::clone(&reader.live)));
+                        true
+                    }
+                    Err(mpsc::TrySendError::Full(_)) => {
+                        reader.missed += chunk.len();
+                        true
+                    }
+                    Err(mpsc::TrySendError::Disconnected(_)) => false,
+                }
+            });
+        }
+        for (tx, live) in waiting {
+            send_waiting(&tx, &live, Arc::clone(&chunk));
+        }
+        for bytes in told {
+            self.event(term, &missed_event(name, bytes));
+        }
     }
 
     /// Ends terminal `term`'s `events` with `event` (a JSON object, the
@@ -723,6 +833,69 @@ mod tests {
         drop(reading);
         assert!(chat.recv().is_none());
         assert!(hub.has(3));
+    }
+
+    #[test]
+    fn a_reader_that_waits_gets_every_chunk_and_holds_its_pane_back() {
+        let hub = Arc::new(Hub::default());
+        hub.add_terminal(5, Arc::new(Mutex::new(Box::new(Vec::new()))));
+        assert!(read_only("output:wait") && !read_only("chat:wait"));
+        let total = BACKLOG * 3;
+        let reader = {
+            let hub = Arc::clone(&hub);
+            std::thread::spawn(move || {
+                let (_reading, feed) = hub.subscribe(5, "output:wait");
+                // Slow at first: the publisher waits, nothing is missed.
+                std::thread::sleep(std::time::Duration::from_millis(300));
+                feed.take(total).count()
+            })
+        };
+        while hub.names(5).is_empty() {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert_eq!(hub.names(5), [(OUTPUT.to_owned(), 1)], "read as output");
+        let (_events, events) = hub.subscribe(5, EVENTS);
+        for _ in 0..total {
+            hub.publish(5, OUTPUT, b"x", None);
+        }
+        assert_eq!(reader.join().ok(), Some(total), "every chunk");
+        assert!(events.try_recv().is_none(), "none missed, none told");
+    }
+
+    #[test]
+    fn a_reader_too_far_behind_is_told_what_it_missed() {
+        let hub = Hub::default();
+        hub.add_terminal(6, Arc::new(Mutex::new(Box::new(Vec::new()))));
+        let (_slow, slow) = hub.subscribe(6, OUTPUT);
+        let (_events, events) = hub.subscribe(6, EVENTS);
+        for _ in 0..BACKLOG + 3 {
+            hub.publish(6, OUTPUT, b"ab", None);
+        }
+        assert!(events.try_recv().is_none(), "told once it has room");
+        assert_eq!(slow.try_recv().as_deref(), Some(&b"ab"[..]));
+        hub.publish(6, OUTPUT, b"ab", None);
+        let told = events.try_recv().map(|line| line.to_vec());
+        let told: serde_json::Value =
+            serde_json::from_slice(&told.unwrap_or_default()).unwrap_or(serde_json::Value::Null);
+        assert_eq!(told, missed_event(OUTPUT, 6));
+        // A reader of events is told in its own queue.
+        let (_late, late) = hub.subscribe(6, EVENTS);
+        for _ in 0..=BACKLOG {
+            hub.event(6, &serde_json::json!({ "event": "title" }));
+        }
+        // Room for two: the word of what it missed, then the bell.
+        let _ = (late.try_recv(), late.try_recv());
+        hub.event(6, &serde_json::json!({ "event": "bell" }));
+        let lines: Vec<Arc<[u8]>> = std::iter::from_fn(|| late.try_recv()).collect();
+        let tail: Vec<String> = lines[lines.len() - 2..]
+            .iter()
+            .map(|line| String::from_utf8_lossy(line).into_owned())
+            .collect();
+        assert!(
+            tail[0].contains("\"missed\"") && tail[0].contains("\"events\""),
+            "{tail:?}"
+        );
+        assert!(tail[1].contains("bell"), "{tail:?}");
     }
 
     #[test]

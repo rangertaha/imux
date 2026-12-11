@@ -30,13 +30,17 @@ pub const STREAM_GATE: StreamProtocol = StreamProtocol::new("/imux/mesh/stream/g
 
 /// The protocol a command is run over (`imux mesh run`), in a pane of
 /// its own there: a [`Request`] (`run`, `{"command", "cwd"?, "size"?,
-/// "tty"?}`), checked as the `pane.open` it makes; a [`Response`]
-/// (`{"pane"}`) once the pane is open, its output read and its program
-/// started; then [`frame`]s: its output ([`OUTPUT`]) and at last its
-/// exit ([`EXIT`], `{"code"}`) from the node, what is typed
-/// ([`INPUT`]) from the peer. The node does every step itself, its own
-/// session's calls, so a run is one stream, not a call a step. A peer
-/// that goes (its side closed or reset) closes the pane.
+/// "tty"?, "start"?}`), checked as the `pane.open` it makes; a
+/// [`Response`] (`{"pane"}`) once the pane is open and its output read,
+/// before its program starts; with `"start": "go"`, the peer's [`GO`]
+/// then starts it (a peer that goes before saying it, or a run opened
+/// again for want of an answer, starts nothing: no command runs twice);
+/// without, it starts at once. Then [`frame`]s: its output ([`OUTPUT`];
+/// an empty one now and then, to find a peer gone) and at last its exit
+/// ([`EXIT`], `{"code"}`) from the node, what is typed ([`INPUT`]) from
+/// the peer. The node does every step itself, its own session's calls,
+/// so a run is one stream, not a call a step. A peer that goes (its side
+/// closed or reset, a frame to it failing) closes the pane.
 pub const RUN: StreamProtocol = StreamProtocol::new("/imux/mesh/run/1");
 
 /// A run's frame of its program's output.
@@ -46,6 +50,9 @@ pub const OUTPUT: u8 = 1;
 pub const EXIT: u8 = 2;
 /// A run's frame of what is typed into it (`--tty`).
 pub const INPUT: u8 = 3;
+/// A run's first frame from the peer, its answer read: start the
+/// program (`"start": "go"`). A node that does not wait for it skips it.
+pub const GO: u8 = 4;
 
 /// The largest frame a run takes.
 pub const MOST_FRAME: usize = 1 << 20;

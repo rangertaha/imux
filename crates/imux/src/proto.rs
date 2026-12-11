@@ -115,6 +115,19 @@ pub(crate) enum Control {
         /// Lines of scrollback before the screen.
         scrollback: usize,
     },
+    /// A terminal pane's rows `from` up to (not with) `to`, counted from
+    /// the first it ever showed (`pane.list`'s `status.shell.output_rows`
+    /// and `top_row`), as text, with how many are no longer kept.
+    ReadRows {
+        /// The pane.
+        pane: Option<u32>,
+        /// The first row.
+        from: u64,
+        /// The row after the last.
+        to: u64,
+        /// How many columns of the last row, when not all.
+        last_cols: Option<u16>,
+    },
     /// Types `text` into a pane's program, as it is.
     Type {
         /// The pane.
@@ -341,6 +354,7 @@ impl Control {
         match self {
             Self::Panes
             | Self::Read { .. }
+            | Self::ReadRows { .. }
             | Self::Errors { .. }
             | Self::Usage
             | Self::Operator

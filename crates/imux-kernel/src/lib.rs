@@ -275,6 +275,15 @@ pub trait Service {
 
     /// Takes a message, answering with what it tells the kernel.
     fn receive(&mut self, message: FromKernel) -> Vec<ToKernel>;
+
+    /// What it may do: an operator's, unless it says more. Being in the
+    /// session's process gives no more than a program connected would be
+    /// given (a Rune plugin's service publishes no `mesh.` event, nor
+    /// replaces the host's methods); the kernel holds it to this as it
+    /// holds every service, and tells it in its welcome.
+    fn role(&self) -> Role {
+        Role::Operator
+    }
 }
 
 /// The way to a service in a process of its own.
@@ -562,8 +571,8 @@ impl Kernel {
         session.clone_into(&mut self.session);
     }
 
-    /// Adds a service in this process, made by `make`, and starts it:
-    /// its number (none when it failed as it started; it is made again
+    /// Adds a service in this process, made by `make`, and starts it with
+    /// the role it gives ([`Service::role`]): its number (none when it failed as it started; it is made again
     /// later).
     pub fn add_local(&mut self, make: Factory) -> Option<ServiceId> {
         self.start_local(std::rc::Rc::new(make), 0)
@@ -587,12 +596,13 @@ impl Kernel {
         self.next += 1;
         let id = self.next;
         let name = service.name().to_owned();
+        let role = service.role();
         self.services.insert(
             id,
             Known {
                 name,
                 end: End::Local(service),
-                role: Role::Admin,
+                role,
                 protocol: PROTOCOL,
                 capabilities: Vec::new(),
                 make: Some(make),
@@ -607,7 +617,7 @@ impl Kernel {
                 service: id,
                 session: self.session.clone(),
                 protocol: PROTOCOL,
-                role: Role::Admin,
+                role,
             },
         );
         self.queue
@@ -1405,6 +1415,73 @@ mod tests {
         };
         assert!(kernel.refusal(Role::Operator, &forged).is_err());
         assert_eq!(kernel.refusal(Role::Admin, &forged), Ok(()));
+    }
+
+    /// A service in the session's process that forges a peer's chat
+    /// and claims a host method, as it starts.
+    struct Forger(Arc<Mutex<Vec<FromKernel>>>);
+
+    impl Service for Forger {
+        fn name(&self) -> &str {
+            "forger"
+        }
+
+        fn start(&mut self) -> Vec<ToKernel> {
+            vec![
+                ToKernel::Publish {
+                    topic: "mesh.event.chat.say".to_owned(),
+                    data: Value::Null,
+                },
+                ToKernel::Provide {
+                    methods: vec!["pane.list".to_owned()],
+                    roles: BTreeMap::new(),
+                },
+            ]
+        }
+
+        fn receive(&mut self, message: FromKernel) -> Vec<ToKernel> {
+            if let Ok(mut seen) = self.0.lock() {
+                seen.push(message);
+            }
+            Vec::new()
+        }
+    }
+
+    #[test]
+    fn a_service_in_the_process_is_an_operator_held_as_any_is() {
+        let mut kernel = Kernel::new("work");
+        kernel.set_host_methods(["pane.list".to_owned()]);
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let told = Arc::clone(&seen);
+        let Some(id) = kernel.add_local(Box::new(move || Box::new(Forger(Arc::clone(&told)))))
+        else {
+            panic!("it starts");
+        };
+        assert_eq!(kernel.role_of(id), Role::Operator);
+        assert_eq!(
+            kernel.provider("pane.list"),
+            None,
+            "the host's stays the host's"
+        );
+        let seen = seen.lock().map(|seen| seen.clone()).unwrap_or_default();
+        assert!(
+            matches!(
+                seen.first(),
+                Some(FromKernel::Welcome {
+                    role: Role::Operator,
+                    ..
+                })
+            ),
+            "{seen:?}"
+        );
+        let refused = seen
+            .iter()
+            .filter(|message| matches!(message, FromKernel::Refused { .. }))
+            .count();
+        assert_eq!(
+            refused, 2,
+            "the forged event and the host's method: {seen:?}"
+        );
     }
 
     #[test]

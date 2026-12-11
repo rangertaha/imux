@@ -3509,6 +3509,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2 0.10.9",
+ "signal-hook 0.4.6",
  "tokio",
  "tokio-util",
  "toml",
@@ -3531,6 +3532,7 @@ dependencies = [
  "clap",
  "imux-kernel",
  "serde_json",
+ "signal-hook 0.4.6",
  "surrealdb",
  "tokio",
 ]
@@ -6903,8 +6905,6 @@ dependencies = [
 [[package]]
 name = "rune"
 version = "0.14.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e7a577a0dc4b3e4cfe89247325b14b5f30096ddc82fa51fffb1d823fbc85b410"
 dependencies = [
  "anyhow",
  "codespan-reporting",

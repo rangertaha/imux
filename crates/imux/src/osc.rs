@@ -76,16 +76,25 @@ const TOKEN: &str = "imux_token=";
 
 /// What the escape whose parameters are `params` (split at `;`) says,
 /// when it is one of these, and the token it was signed with, if any
-/// (its last part, `imux_token=…`: taken out before it is read).
+/// (the part `imux_token=…`, imux's hooks put it right after the kind,
+/// where a long command line cut short never reaches it): taken out
+/// before it is read. The first such part is the token; any other is
+/// left to be read as what it says.
 pub(crate) fn parse_signed(params: &[&[u8]]) -> Option<(Osc, Option<String>)> {
-    let (params, token) = match params.split_last() {
-        Some((last, rest)) if last.starts_with(TOKEN.as_bytes()) => (
-            rest,
-            Some(String::from_utf8_lossy(&last[TOKEN.len()..]).into_owned()),
-        ),
-        _ => (params, None),
+    let at = params
+        .iter()
+        .position(|part| part.starts_with(TOKEN.as_bytes()));
+    let Some(at) = at else {
+        return parse(params).map(|osc| (osc, None));
     };
-    parse(params).map(|osc| (osc, token))
+    let token = String::from_utf8_lossy(&params[at][TOKEN.len()..]).into_owned();
+    let rest: Vec<&[u8]> = params
+        .iter()
+        .enumerate()
+        .filter(|(index, _)| *index != at)
+        .map(|(_, part)| *part)
+        .collect();
+    parse(&rest).map(|osc| (osc, Some(token)))
 }
 
 /// What the escape whose parameters are `params` (split at `;`) says,
@@ -241,6 +250,19 @@ mod tests {
             Some((Osc::Cwd(PathBuf::from("/tmp")), Some("f00".to_owned())))
         );
         assert_eq!(signed("133;A"), Some((Osc::Prompt, None)));
+        // First, as imux's hooks write it: a command cut short by the
+        // escape's limit leaves it whole.
+        assert_eq!(
+            signed("133;D;imux_token=f00;3;cmdline_url=make%20te"),
+            Some((
+                Osc::Ended(Some(3), Some("make te".to_owned())),
+                Some("f00".to_owned())
+            ))
+        );
+        assert_eq!(
+            signed("7;imux_token=f00;file://box/tmp/a%3Bb"),
+            Some((Osc::Cwd(PathBuf::from("/tmp/a;b")), Some("f00".to_owned())))
+        );
     }
 
     #[test]

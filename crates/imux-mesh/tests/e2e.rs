@@ -367,6 +367,58 @@ fn two_sessions_call_each_other_within_their_roles() {
     let _ = running.wait();
     let _ = b.until("pane.list", "{}", |panes| count(panes) == before);
 
+    // Interrupted (Ctrl+C), a run exits as a shell's (130), its pane
+    // there closed.
+    let mut command = Command::new(env!("CARGO_BIN_EXE_imux-mesh"));
+    command
+        .args(["run", "b", "--", "sleep", "60"])
+        .stdout(std::process::Stdio::null());
+    a.env(&mut command);
+    let mut running = command.spawn().unwrap();
+    let _ = b.until("pane.list", "{}", |panes| count(panes) == before + 1);
+    let interrupted = Command::new("kill")
+        .args(["-INT", &running.id().to_string()])
+        .status()
+        .unwrap();
+    assert!(interrupted.success());
+    assert_eq!(running.wait().unwrap().code(), Some(130));
+    let _ = b.until("pane.list", "{}", |panes| count(panes) == before);
+
+    // A run whose command is killed while a frame to it waits (its
+    // output read by no one) has its pane closed all the same.
+    let mut command = Command::new(env!("CARGO_BIN_EXE_imux-mesh"));
+    command
+        .args(["run", "b", "--", "yes"])
+        .stdout(std::process::Stdio::piped());
+    a.env(&mut command);
+    let mut running = command.spawn().unwrap();
+    let _ = b.until("pane.list", "{}", |panes| count(panes) == before + 1);
+    std::thread::sleep(Duration::from_secs(1));
+    running.kill().unwrap();
+    let _ = running.wait();
+    let _ = b.until("pane.list", "{}", |panes| count(panes) == before);
+
+    // A reader slower than the program loses nothing: the program is held
+    // back, as a pipe holds back its writer.
+    let lines = 300_000;
+    let mut command = Command::new(env!("CARGO_BIN_EXE_imux-mesh"));
+    command
+        .args(["run", "b", "--", "seq", "1", &lines.to_string()])
+        .stdout(std::process::Stdio::piped());
+    a.env(&mut command);
+    let mut running = command.spawn().unwrap();
+    let mut stdout = running.stdout.take().unwrap();
+    std::thread::sleep(Duration::from_secs(4));
+    let mut text = String::new();
+    {
+        use std::io::Read as _;
+        stdout.read_to_string(&mut text).unwrap();
+    }
+    let status = running.wait().unwrap();
+    assert!(status.success(), "{status:?}");
+    let last = text.lines().filter(|line| !line.trim().is_empty()).count();
+    assert_eq!(last, lines, "every line: {}", text.len());
+
     // The tree: a feed pane listing the peers, connected or not.
     a.call("command.mesh", "{}").unwrap();
     let tree = a.call("pane.list", "{}").unwrap();
@@ -398,6 +450,211 @@ fn two_sessions_call_each_other_within_their_roles() {
             .is_ok_and(|read| read["text"].as_str().unwrap().contains("▾ ● b"))
     })
     .unwrap();
+}
+
+#[test]
+fn a_node_asked_to_end_leaves_and_takes_its_door_away_at_once() {
+    let a = Node::new("meshterm");
+    std::fs::write(
+        a.dir.join("config/imux/mesh.toml"),
+        format!("listen = [\"/ip4/127.0.0.1/udp/{}/quic-v1\"]\n", port()),
+    )
+    .unwrap();
+    assert!(
+        a.imux(&["new", "-s", a.name, "-d", "--", "sh"])
+            .status
+            .success()
+    );
+    let _ = a.until("mesh.peers", "{}", |answer| {
+        answer
+            .as_ref()
+            .is_ok_and(|peers| !peers["listening"].as_array().unwrap().is_empty())
+    });
+    let door = a.dir.join("run/meshterm.mesh");
+    assert!(door.exists(), "its door");
+    let pid = node_pid(&a);
+    let asked = Command::new("kill")
+        .args(["-TERM", &pid.to_string()])
+        .status()
+        .unwrap();
+    assert!(asked.success());
+    // Within the 2 s a session gives it: gone, its door with it.
+    let gone = (0..20).any(|_| {
+        std::thread::sleep(Duration::from_millis(100));
+        !std::path::Path::new(&format!("/proc/{pid}")).exists()
+            || std::fs::read_to_string(format!("/proc/{pid}/stat"))
+                .is_ok_and(|stat| stat.contains(") Z "))
+    });
+    assert!(gone, "still running");
+    assert!(!door.exists(), "its door taken away");
+}
+
+/// The process of `node`'s session's mesh node: a process of imux's
+/// (`imux mesh`, run by its session) whose environment names its folder.
+fn node_pid(node: &Node) -> u32 {
+    let theirs = node.dir.display().to_string();
+    std::fs::read_dir("/proc")
+        .unwrap()
+        .filter_map(Result::ok)
+        .filter_map(|entry| entry.file_name().to_str()?.parse::<u32>().ok())
+        .find(|pid| {
+            let words = std::fs::read(format!("/proc/{pid}/cmdline")).unwrap_or_default();
+            let words: Vec<&[u8]> = words.split(|byte| *byte == 0).collect();
+            let environ = std::fs::read(format!("/proc/{pid}/environ")).unwrap_or_default();
+            let mesh = match words.as_slice() {
+                [program, word, ..] => {
+                    String::from_utf8_lossy(program).ends_with("imux-mesh") || *word == b"mesh"
+                }
+                _ => false,
+            };
+            mesh && String::from_utf8_lossy(&environ).contains(&theirs)
+        })
+        .unwrap()
+}
+
+/// Sends `signal` to process `pid`.
+fn signal(signal: &str, pid: u32) {
+    let sent = Command::new("kill")
+        .args([&format!("-{signal}"), &pid.to_string()])
+        .status()
+        .unwrap();
+    assert!(sent.success());
+}
+
+#[test]
+fn a_run_over_tcp_is_byte_exact_and_ends_when_its_node_does() {
+    let (a, b) = (Node::new("meshtcpa"), Node::new("meshtcpb"));
+    let (a_id, b_id) = (a.id(), b.id());
+    let tcp = || {
+        std::net::TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port()
+    };
+    let (a_port, b_port) = (tcp(), tcp());
+    let addr = |port: u16| format!("/ip4/127.0.0.1/tcp/{port}");
+    std::fs::write(
+        a.dir.join("config/imux/mesh.toml"),
+        format!(
+            "listen = [\"{}\"]\n[peer.b]\nid = \"{b_id}\"\naddr = [\"{}\"]\n",
+            addr(a_port),
+            addr(b_port)
+        ),
+    )
+    .unwrap();
+    std::fs::write(
+        b.dir.join("config/imux/mesh.toml"),
+        format!(
+            "listen = [\"{}\"]\n[peer.a]\nid = \"{a_id}\"\nrole = \"operator\"\naddr = [\"{}\"]\n",
+            addr(b_port),
+            addr(a_port)
+        ),
+    )
+    .unwrap();
+    for node in [&a, &b] {
+        assert!(
+            node.imux(&["new", "-s", node.name, "-d", "--", "sh"])
+                .status
+                .success()
+        );
+        node.until("mesh.peers", "{}", |answer| {
+            answer
+                .as_ref()
+                .is_ok_and(|peers| !peers["listening"].as_array().unwrap().is_empty())
+        })
+        .unwrap();
+    }
+    let run = |args: &[&str]| {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_imux-mesh"));
+        command
+            .arg("run")
+            .args(args)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped());
+        a.env(&mut command);
+        command
+    };
+
+    // Its output as the program wrote it: no `\r` added, nothing the
+    // terminal there answered echoed into it.
+    let ran = run(&[
+        "b",
+        "--",
+        "sh",
+        "-c",
+        "printf 'one\\ntwo\\r\\nthree\\033[c'; sleep 1; printf 'four\\n'",
+    ])
+    .output()
+    .unwrap();
+    assert!(ran.status.success(), "{ran:?}");
+    assert_eq!(
+        String::from_utf8_lossy(&ran.stdout),
+        "one\ntwo\r\nthree\x1b[cfour\n",
+        "{ran:?}"
+    );
+
+    // Killed by a signal there: 128 and the signal, as a shell says it.
+    let ran = run(&["b", "--", "sh", "-c", "kill -9 $$"])
+        .output()
+        .unwrap();
+    assert_eq!(ran.status.code(), Some(137), "{ran:?}");
+
+    // A folder that is not there is refused, never the home folder.
+    let ran = run(&["--cwd", "/no/such/folder", "b", "--", "pwd"])
+        .output()
+        .unwrap();
+    assert!(!ran.status.success(), "{ran:?}");
+    assert!(
+        String::from_utf8_lossy(&ran.stderr).contains("no such folder: /no/such/folder"),
+        "{ran:?}"
+    );
+
+    let count = |answer: &Result<Value, String>| {
+        answer
+            .as_ref()
+            .map_or(0, |panes| panes.as_array().map_or(0, Vec::len))
+    };
+    let before = 1;
+    let _ = b.until("pane.list", "{}", |panes| count(panes) == before);
+
+    // Its node stopped (nothing on TCP says so): the run gives up on it
+    // within three of its empty frames' times, not never.
+    let mut running = run(&["b", "--", "sleep", "100"]).spawn().unwrap();
+    let _ = b.until("pane.list", "{}", |panes| count(panes) == before + 1);
+    std::thread::sleep(Duration::from_secs(1));
+    let node = node_pid(&b);
+    signal("STOP", node);
+    let since = std::time::Instant::now();
+    let ended = (0..250).find_map(|_| {
+        std::thread::sleep(Duration::from_millis(100));
+        running.try_wait().unwrap()
+    });
+    signal("CONT", node);
+    if ended.is_none() {
+        let _ = running.kill();
+    }
+    let out = running.wait_with_output().unwrap();
+    assert!(
+        ended.is_some_and(|status| !status.success()) && since.elapsed() < Duration::from_secs(20),
+        "{ended:?} after {:?}: {out:?}",
+        since.elapsed()
+    );
+    assert!(
+        String::from_utf8_lossy(&out.stderr).contains("no word from the node"),
+        "{out:?}"
+    );
+    let _ = b.until("pane.list", "{}", |panes| count(panes) == before);
+
+    // Its node killed mid-run: its session closes the pane, the program
+    // with it, rather than leave it running for no one.
+    let mut running = run(&["b", "--", "sleep", "100"]).spawn().unwrap();
+    let _ = b.until("pane.list", "{}", |panes| count(panes) == before + 1);
+    signal("KILL", node_pid(&b));
+    let _ = b.until("pane.list", "{}", |panes| count(panes) == before);
+    let _ = running.kill();
+    let _ = running.wait();
 }
 
 /// The first pane of `node`'s session.

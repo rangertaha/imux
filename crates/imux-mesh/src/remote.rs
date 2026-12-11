@@ -136,6 +136,9 @@ where
     } else {
         Config::load(&reach.path)
     };
+    // The machine's revocations, for a node of its own: a peer revoked
+    // here is barred from it as from the sessions' nodes.
+    let trust = crate::stored::command_trust(&reach.imux, reach.session.as_deref());
     let done = runtime.block_on(async {
         #[cfg(unix)]
         if reach.door
@@ -149,7 +152,8 @@ where
                 reach.path.display()
             )
         })?;
-        let asks = own(reach.key, config).await?;
+        let trust = trust.map_err(|err| format!("the revocations: {err}"))?;
+        let asks = own(reach.key, config, trust).await?;
         let done = work(Link::Own(asks.clone())).await;
         let (reply, left) = oneshot::channel();
         if asks.send(Ask::Leave { reply }).await.is_ok() {
@@ -162,17 +166,36 @@ where
     done
 }
 
-/// A node of its own, with `key`, for the peers in the configuration at
-/// `path`, listening on nothing.
-async fn own(key: Keypair, mut config: Config) -> Result<mpsc::Sender<Ask>, String> {
+/// A node of its own, with `key`, for the peers in `config`, listening on
+/// nothing, holding the machine's revocations `trust`: none of those
+/// peers reached.
+async fn own(
+    key: Keypair,
+    mut config: Config,
+    trust: crate::trust::Trust,
+) -> Result<mpsc::Sender<Ask>, String> {
     config.listen.clear();
     config.relay = false;
-    let (local, _unused) = mpsc::channel(1);
-    Ok(
-        Node::start(config, key, Here::default(), local, Audit::open(None)?)
-            .await?
-            .asks,
-    )
+    let (local, told) = mpsc::channel(1);
+    tokio::spawn(no_session(told));
+    let here = Here {
+        trust,
+        ..Here::default()
+    };
+    Ok(Node::start(config, key, here, local, Audit::open(None)?)
+        .await?
+        .asks)
+}
+
+/// What a node of its own tells its session, with none to tell: a call
+/// for one (a peer's) refused, the rest let go, never counted as dropped
+/// by a session not keeping up. Ends as the node does.
+async fn no_session(mut told: mpsc::Receiver<crate::Local>) {
+    while let Some(said) = told.recv().await {
+        if let crate::Local::Call { method, reply, .. } = said {
+            let _ = reply.send(Err(format!("{method}: no session on this node")));
+        }
+    }
 }
 
 /// Calls `method` on `node`, through the node `asks` reaches.
@@ -231,7 +254,7 @@ pub(crate) fn channel(reach: Reach, node: &str, topics: &[String]) -> Result<(),
             let _ = writer.close().await;
             Ok::<(), String>(())
         };
-        let outbound = copy_out(&mut reader);
+        let outbound = copy_out(&mut reader, None);
         // Stdin ended: what is still coming is read to its end.
         tokio::pin!(outbound);
         tokio::select! {
@@ -262,7 +285,7 @@ pub(crate) fn stream(
             let _ = stream.read(&mut [0; 1]).await;
             Ok(())
         } else {
-            copy_out(&mut stream).await
+            copy_out(&mut stream, None).await
         }
     })
 }
@@ -285,8 +308,12 @@ async fn copy_in(to: &mut (impl futures::AsyncWrite + Unpin)) -> Result<(), Stri
     }
 }
 
-/// `from` to stdout, until it ends.
-async fn copy_out(from: &mut (impl futures::AsyncRead + Unpin)) -> Result<(), String> {
+/// `from` to stdout, until it ends: a terminal's output as its program
+/// wrote it when `plain` ([`Unterminal`]).
+async fn copy_out(
+    from: &mut (impl futures::AsyncRead + Unpin),
+    mut plain: Option<Unterminal>,
+) -> Result<(), String> {
     let (mut stdout, mut buffer) = (tokio::io::stdout(), vec![0; 16 * 1024]);
     loop {
         let read = from
@@ -294,10 +321,22 @@ async fn copy_out(from: &mut (impl futures::AsyncRead + Unpin)) -> Result<(), St
             .await
             .map_err(|err| err.to_string())?;
         if read == 0 {
+            if let Some(plain) = &mut plain {
+                let _ = stdout.write_all(plain.end()).await;
+                let _ = stdout.flush().await;
+            }
             return Ok(());
         }
+        let undone;
+        let bytes = match &mut plain {
+            Some(plain) => {
+                undone = plain.undo(&buffer[..read]);
+                &undone[..]
+            }
+            None => &buffer[..read],
+        };
         stdout
-            .write_all(&buffer[..read])
+            .write_all(bytes)
             .await
             .map_err(|err| err.to_string())?;
         stdout.flush().await.map_err(|err| err.to_string())?;
@@ -316,38 +355,69 @@ pub(crate) fn run(
     command: &[String],
 ) -> Result<i32, String> {
     linked(reach, |link| async move {
-        let mut params = json!({ "command": command, "tty": tty });
+        // Its program started by this side's go, once the answer is here:
+        // a run opened again, or this side gone first, starts nothing.
+        let mut params = json!({ "command": command, "tty": tty, "start": "go" });
         if let Some(cwd) = cwd {
             params["cwd"] = cwd.into();
         }
         // This terminal's size, for a node no client shows (its layout's,
-        // when one does).
-        if tty && let Ok((cols, rows)) = crossterm::terminal::size() {
-            params["size"] = json!([rows, cols]);
+        // when one does); none when it is not known.
+        if tty
+            && let Ok(size) = crossterm::terminal::size()
+            && let Some(size) = run_size(size)
+        {
+            params["size"] = size;
         }
-        let ran = match link.open(node, "run", params.clone()).await {
-            Ok(pipe) => Ran::Stream(pipe),
-            Err(why) if why.contains(OLDER) => {
-                let mut open = params;
-                if let Some(open) = open.as_object_mut() {
-                    open.remove("tty");
+        // Interrupted (a signal), the run ends here: its pane there closed
+        // (a held one, on an older node, by this side alone), its code the
+        // signal's, as a shell's.
+        let interrupted = interrupted();
+        tokio::pin!(interrupted);
+        let opening = async {
+            match link.open(node, "run", params.clone()).await {
+                Ok(pipe) => Ok(Ran::Stream(pipe)),
+                Err(why) if why.contains(OLDER) => {
+                    let mut open = params.clone();
+                    if let Some(open) = open.as_object_mut() {
+                        open.remove("tty");
+                        open.remove("start");
+                    }
+                    open["gate"] = true.into();
+                    open["hold"] = true.into();
+                    let opened = link.call(node, "pane.open", open).await?;
+                    Ok(Ran::Steps(
+                        opened["pane"]
+                            .as_u64()
+                            .ok_or("pane.open answered no pane")?,
+                    ))
                 }
-                open["gate"] = true.into();
-                open["hold"] = true.into();
-                let opened = link.call(node, "pane.open", open).await?;
-                Ran::Steps(
-                    opened["pane"]
-                        .as_u64()
-                        .ok_or("pane.open answered no pane")?,
-                )
+                Err(why) => Err(why),
             }
-            Err(why) => return Err(why),
+        };
+        tokio::pin!(opening);
+        let ran = tokio::select! {
+            ran = &mut opening => ran?,
+            code = &mut interrupted => {
+                // What was being opened, closed once it is: a pane held
+                // there (an older node's) would stay, waiting at its gate.
+                if let Ok(Ok(Ran::Steps(pane))) = tokio::time::timeout(OPEN_WAIT, opening).await {
+                    let _ = link.call(node, "pane.close", json!({ "pane": pane })).await;
+                }
+                return Ok(code);
+            }
         };
         let raw = tty && crossterm::terminal::enable_raw_mode().is_ok();
         let code = match ran {
-            Ran::Stream(pipe) => ran_in(node, pipe, tty).await,
+            Ran::Stream(pipe) => tokio::select! {
+                code = ran_in(node, pipe, tty) => code,
+                code = &mut interrupted => Ok(code),
+            },
             Ran::Steps(pane) => {
-                let code = by_steps(&link, node, pane, tty).await;
+                let code = tokio::select! {
+                    code = by_steps(&link, node, pane, tty) => code,
+                    code = &mut interrupted => Ok(code),
+                };
                 let _ = link.call(node, "pane.close", json!({ "pane": pane })).await;
                 code
             }
@@ -359,16 +429,107 @@ pub(crate) fn run(
     })
 }
 
+/// A terminal's size, `(cols, rows)`, as a run asks for it (`[rows,
+/// cols]`, rows 1 to 1000, columns 2 to 1000, as a pane takes it): none
+/// when it is not known (0).
+fn run_size((cols, rows): (u16, u16)) -> Option<Value> {
+    (cols > 0 && rows > 0).then(|| json!([rows.clamp(1, 1000), cols.clamp(2, 1000)]))
+}
+
+/// The code a run ends with when this process is told to stop (Ctrl+C,
+/// a hangup, a kill but -9), as a shell's: 128 and the signal.
+async fn interrupted() -> i32 {
+    #[cfg(unix)]
+    {
+        use tokio::signal::unix::{SignalKind, signal};
+        let mut kinds = Vec::new();
+        for (kind, code) in [
+            (SignalKind::interrupt(), 130),
+            (SignalKind::terminate(), 143),
+            (SignalKind::hangup(), 129),
+        ] {
+            if let Ok(listening) = signal(kind) {
+                kinds.push((listening, code));
+            }
+        }
+        if kinds.is_empty() {
+            return std::future::pending().await;
+        }
+        let heard = kinds.iter_mut().map(|(listening, code)| {
+            let code = *code;
+            Box::pin(async move {
+                listening.recv().await;
+                code
+            })
+        });
+        futures::future::select_all(heard).await.0
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = tokio::signal::ctrl_c().await;
+        130
+    }
+}
+
 /// How a run went on: one stream, or a step at a time on pane `pane`.
 enum Ran {
     Stream(Pipe),
     Steps(u64),
 }
 
-/// A run's frames from `pipe` to its exit: its output to stdout, stdin
-/// to it when `tty`.
+/// How long a run interrupted waits for the pane it was opening, to
+/// close it.
+const OPEN_WAIT: Duration = Duration::from_secs(5);
+
+/// How long a run waits for a word from a node that keeps it alive
+/// (an empty frame every [`crate::node::RUN_KEEPALIVE`], the first as it
+/// starts) before it takes the node for gone: stopped, or its link lost
+/// with nothing to say so (TCP, a relay).
+const RUN_QUIET: Duration = crate::node::RUN_KEEPALIVE.saturating_mul(3);
+
+/// A run's output as its program wrote it, with no terminal here to show
+/// it: the far terminal's `\n` to `\r\n` undone (every `\n` came with a
+/// `\r` before it, so each `\r\n` was a `\n`). A `\r` at the end of
+/// a chunk is held for the next.
+#[derive(Default)]
+struct Unterminal {
+    held: bool,
+}
+
+impl Unterminal {
+    fn undo(&mut self, bytes: &[u8]) -> Vec<u8> {
+        let mut out = Vec::with_capacity(bytes.len() + 1);
+        for &byte in bytes {
+            if std::mem::take(&mut self.held) && byte != b'\n' {
+                out.push(b'\r');
+            }
+            if byte == b'\r' {
+                self.held = true;
+            } else {
+                out.push(byte);
+            }
+        }
+        out
+    }
+
+    /// What is held, at the end.
+    fn end(&mut self) -> &'static [u8] {
+        if std::mem::take(&mut self.held) {
+            b"\r"
+        } else {
+            b""
+        }
+    }
+}
+
+/// A run's frames from `pipe` to its exit: its output to stdout (as its
+/// program wrote it, unless `tty`), stdin to it when `tty`.
 async fn ran_in(node: &str, pipe: Pipe, tty: bool) -> Result<i32, String> {
     let (mut from, mut to) = futures::AsyncReadExt::split(pipe);
+    // Its program started (a node that does not wait for this skips it).
+    wire::send_frame(&mut to, wire::GO, &[])
+        .await
+        .map_err(|err| format!("{node}: {err}"))?;
     // This side stays open while it runs: its end is this one gone,
     // which closes the pane there.
     if tty {
@@ -388,12 +549,26 @@ async fn ran_in(node: &str, pipe: Pipe, tty: bool) -> Result<i32, String> {
         });
     }
     let mut stdout = tokio::io::stdout();
+    let mut plain = (!tty).then(Unterminal::default);
+    // Whether the node keeps the run alive (its first empty frame says
+    // so; an older node never does): then one quiet too long is gone.
+    let mut kept = false;
     loop {
-        match wire::frame(&mut from)
-            .await
-            .map_err(|err| format!("{node}: {err}"))?
-        {
+        let next = wire::frame(&mut from);
+        let said = if kept {
+            tokio::time::timeout(RUN_QUIET, next).await.map_err(|_| {
+                format!("{node}: no word from the node in {} s", RUN_QUIET.as_secs())
+            })?
+        } else {
+            next.await
+        };
+        match said.map_err(|err| format!("{node}: {err}"))? {
+            Some((wire::OUTPUT, bytes)) if bytes.is_empty() => kept = true,
             Some((wire::OUTPUT, bytes)) => {
+                let bytes = match &mut plain {
+                    Some(plain) => plain.undo(&bytes),
+                    None => bytes,
+                };
                 stdout
                     .write_all(&bytes)
                     .await
@@ -401,6 +576,10 @@ async fn ran_in(node: &str, pipe: Pipe, tty: bool) -> Result<i32, String> {
                 stdout.flush().await.map_err(|err| err.to_string())?;
             }
             Some((wire::EXIT, bytes)) => {
+                if let Some(plain) = &mut plain {
+                    let _ = stdout.write_all(plain.end()).await;
+                    let _ = stdout.flush().await;
+                }
                 let exit: Value = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
                 let code = exit["code"]
                     .as_i64()
@@ -471,10 +650,114 @@ async fn by_steps(link: &Link, node: &str, pane: u64, tty: bool) -> Result<i32, 
         watched.await;
         let _ = link.call(node, "pane.close", json!({ "pane": pane })).await;
     };
-    let (read, ()) = futures::join!(copy_out(&mut output), closed);
+    let plain = (!tty).then(Unterminal::default);
+    let (read, ()) = futures::join!(copy_out(&mut output, plain), closed);
     read?;
     let code = code
         .await
         .map_err(|_| "the pane closed before its program ended")?;
     Ok(i32::try_from(code).unwrap_or(1))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_size_not_known_is_not_sent_and_one_too_large_is_cut() {
+        assert_eq!(run_size((0, 0)), None);
+        assert_eq!(run_size((80, 0)), None);
+        assert_eq!(run_size((80, 24)), Some(json!([24, 80])));
+        assert_eq!(run_size((1, 1)), Some(json!([1, 2])));
+        assert_eq!(run_size((5000, 2000)), Some(json!([1000, 1000])));
+    }
+
+    #[test]
+    fn a_terminal_s_line_ends_are_undone_byte_for_byte() {
+        // What a program wrote, and its terminal's output of it (each
+        // `\n` after a `\r`), cut anywhere.
+        let wrote: &[u8] = b"one\ntwo\r\nthree\rfour\r\r\n\n\x1b[?1;2c\r";
+        let shown: Vec<u8> = wrote
+            .iter()
+            .flat_map(|&byte| {
+                if byte == b'\n' {
+                    vec![b'\r', b'\n']
+                } else {
+                    vec![byte]
+                }
+            })
+            .collect();
+        for cut in 0..=shown.len() {
+            let mut plain = Unterminal::default();
+            let mut out = plain.undo(&shown[..cut]);
+            out.extend(plain.undo(&shown[cut..]));
+            out.extend_from_slice(plain.end());
+            assert_eq!(out, wrote, "cut at {cut}");
+        }
+    }
+
+    #[test]
+    fn a_node_of_its_own_refuses_a_call_for_its_session_and_drops_nothing() -> Result<(), String> {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .map_err(|err| err.to_string())?;
+        let answer = runtime.block_on(async {
+            let (local, told) = mpsc::channel(1);
+            tokio::spawn(no_session(told));
+            let (reply, answer) = oneshot::channel();
+            let call = crate::Local::Call {
+                method: "pane.open".to_owned(),
+                params: json!({}),
+                role: Role::Operator,
+                reply,
+            };
+            let gone = |_| "no one took it".to_owned();
+            local.send(call).await.map_err(gone)?;
+            // Its queue taken as it comes: more never finds it full.
+            for _ in 0..8 {
+                local
+                    .send(crate::Local::Audited(json!({})))
+                    .await
+                    .map_err(gone)?;
+            }
+            answer.await.map_err(|_| "no answer".to_owned())
+        })?;
+        assert_eq!(answer, Err("pane.open: no session on this node".to_owned()));
+        Ok(())
+    }
+
+    #[test]
+    fn a_node_of_its_own_never_reaches_a_peer_revoked_here() -> Result<(), String> {
+        let bob = Keypair::generate_ed25519().public().to_peer_id();
+        let config = Config::from_value(&json!({
+            "peer": { "bob": { "id": bob.to_string(), "addr": ["/ip4/127.0.0.1/tcp/9"] } }
+        }))?;
+        let trust = crate::trust::Trust {
+            revoked: std::collections::BTreeSet::from([bob]),
+            revocations: Vec::new(),
+        };
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(1)
+            .enable_all()
+            .build()
+            .map_err(|err| err.to_string())?;
+        let called = runtime.block_on(async {
+            let asks = own(Keypair::generate_ed25519(), config, trust).await?;
+            let called = tokio::time::timeout(
+                Duration::from_secs(5),
+                ask_call(&asks, "bob", "pane.list", json!({}), None),
+            )
+            .await
+            .map_err(|_| "no answer".to_owned());
+            let (reply, _) = oneshot::channel();
+            let _ = asks.send(Ask::Leave { reply }).await;
+            Ok::<_, String>(called)
+        })?;
+        runtime.shutdown_background();
+        match called {
+            Ok(Err(err)) if err.contains("no such peer") => Ok(()),
+            other => Err(format!("bob reached: {other:?}")),
+        }
+    }
 }

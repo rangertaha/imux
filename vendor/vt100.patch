@@ -1,6 +1,42 @@
+diff -ru -x Cargo.lock -x Cargo.toml.orig -x .cargo-ok -x .cargo_vcs_info.json -x target a/vt100/Cargo.toml vt100/Cargo.toml
+--- a/vt100/Cargo.toml	2026-12-10 21:56:19.605197802 -0500
++++ vt100/Cargo.toml	2026-12-10 21:50:59.370507574 -0500
+@@ -43,7 +43,10 @@
+ 
+ [features]
+ default = ["std"]
+-std = ["vte/std"]
++# imux's patch: vte without its `std`, which keeps an OSC string in a
++# Vec without limit (an OSC never ended grows without end); without it,
++# 1024 bytes at most.
++std = []
+ 
+ [lib]
+ name = "vt100"
+diff -ru -x Cargo.lock -x Cargo.toml.orig -x .cargo-ok -x .cargo_vcs_info.json -x target a/vt100/src/attrs.rs vt100/src/attrs.rs
+--- a/vt100/src/attrs.rs	2026-12-10 21:56:19.605892241 -0500
++++ vt100/src/attrs.rs	2026-12-10 07:04:49.580419331 -0500
+@@ -44,6 +44,17 @@
+         }
+     }
+ 
++    /// What a cell erased or blanked while these are in use is given
++    /// (imux's patch): the background colour alone, as xterm and tmux
++    /// erase (no foreground, underline, inverse or other mode).
++    pub const fn erased(&self) -> Self {
++        Self {
++            fgcolor: Color::Default,
++            bgcolor: self.bgcolor,
++            mode: 0,
++        }
++    }
++
+     pub fn bold(&self) -> bool {
+         self.mode & TEXT_MODE_BOLD != 0
+     }
 diff -ru -x Cargo.lock -x Cargo.toml.orig -x .cargo-ok -x .cargo_vcs_info.json -x target a/vt100/src/cell.rs vt100/src/cell.rs
---- a/vt100/src/cell.rs	2026-12-10 04:59:59.554776286 -0500
-+++ vt100/src/cell.rs	2026-12-10 04:59:59.558863459 -0500
+--- a/vt100/src/cell.rs	2026-12-10 21:56:19.606657243 -0500
++++ vt100/src/cell.rs	2026-12-05 01:18:21.894886678 -0500
 @@ -53,6 +53,17 @@
          self.attrs = a;
      }
@@ -20,9 +56,18 @@ diff -ru -x Cargo.lock -x Cargo.toml.orig -x .cargo-ok -x .cargo_vcs_info.json -
          let len = self.len();
          if len >= CONTENT_BYTES - 4 {
 diff -ru -x Cargo.lock -x Cargo.toml.orig -x .cargo-ok -x .cargo_vcs_info.json -x target a/vt100/src/grid.rs vt100/src/grid.rs
---- a/vt100/src/grid.rs	2026-12-10 04:59:59.555010428 -0500
-+++ vt100/src/grid.rs	2026-12-10 04:59:59.558908778 -0500
-@@ -12,6 +12,10 @@
+--- a/vt100/src/grid.rs	2026-12-10 21:56:19.606925665 -0500
++++ vt100/src/grid.rs	2026-12-10 21:50:02.166910154 -0500
+@@ -6,12 +6,19 @@
+     size: Size,
+     pos: Pos,
+     saved_pos: Pos,
++    /// The attributes `ESC 7` saved with the cursor (imux's patch: each
++    /// grid its own, as its saved place is).
++    saved_attrs: crate::attrs::Attrs,
+     rows: Vec<crate::row::Row>,
+     scroll_top: u16,
+     scroll_bottom: u16,
      origin_mode: bool,
      saved_origin_mode: bool,
      scrollback: Option<ScrollbackState>,
@@ -33,7 +78,7 @@ diff -ru -x Cargo.lock -x Cargo.toml.orig -x .cargo-ok -x .cargo_vcs_info.json -
  }
  
  #[derive(Clone, Debug)]
-@@ -22,6 +26,9 @@
+@@ -22,6 +29,9 @@
      /// The number of rows of scrollback there *would* be if the scrollback
      /// capacity were unlimited.
      unbounded_len: usize,
@@ -43,7 +88,15 @@ diff -ru -x Cargo.lock -x Cargo.toml.orig -x .cargo-ok -x .cargo_vcs_info.json -
  }
  
  #[derive(Clone, Copy, Debug)]
-@@ -39,6 +46,7 @@
+@@ -32,6 +42,7 @@
+ 
+ impl Grid {
+     pub fn new(size: Size, scrollback: Scrollback) -> Self {
++        let size = size.least();
+         let scrollback = match scrollback {
+             Scrollback::Disabled => None,
+             Scrollback::Enabled { capacity } => Some(ScrollbackState {
+@@ -39,18 +50,21 @@
                  capacity,
                  offset: 0,
                  unbounded_len: 0,
@@ -51,7 +104,13 @@ diff -ru -x Cargo.lock -x Cargo.toml.orig -x .cargo-ok -x .cargo_vcs_info.json -
              }),
          };
          Self {
-@@ -51,6 +59,7 @@
+             size,
+             pos: Pos::default(),
+             saved_pos: Pos::default(),
++            saved_attrs: crate::attrs::Attrs::default(),
+             rows: Vec::new(),
+             scroll_top: 0,
+             scroll_bottom: size.rows() - 1,
              origin_mode: false,
              saved_origin_mode: false,
              scrollback,
@@ -59,7 +118,23 @@ diff -ru -x Cargo.lock -x Cargo.toml.orig -x .cargo-ok -x .cargo_vcs_info.json -
          }
      }
  
-@@ -128,6 +137,9 @@
+@@ -65,6 +79,7 @@
+     pub fn clear(&mut self) {
+         self.pos = Pos::default();
+         self.saved_pos = Pos::default();
++        self.saved_attrs = crate::attrs::Attrs::default();
+         for row in self.drawing_rows_mut() {
+             row.reset();
+         }
+@@ -82,6 +97,7 @@
+     where
+         F: FnMut(&crate::row::Row),
+     {
++        let size = size.least();
+         if size == self.size {
+             return;
+         }
+@@ -128,6 +144,9 @@
              self.rows.splice(0..0, pulled);
              self.rows.resize_with(size.rows().into(), new_row);
              scrollback.unbounded_len -= usize::from(num_pulled);
@@ -69,7 +144,7 @@ diff -ru -x Cargo.lock -x Cargo.toml.orig -x .cargo-ok -x .cargo_vcs_info.json -
              num_pulled
          } else {
              self.rows.resize_with(size.rows().into(), new_row);
-@@ -174,6 +186,19 @@
+@@ -174,6 +193,19 @@
          self.pos
      }
  
@@ -89,19 +164,69 @@ diff -ru -x Cargo.lock -x Cargo.toml.orig -x .cargo-ok -x .cargo_vcs_info.json -
      pub fn set_pos(&mut self, mut pos: Pos) {
          if self.origin_mode {
              pos.row = pos.row.saturating_add(self.scroll_top);
-@@ -260,6 +285,11 @@
+@@ -184,14 +216,18 @@
+         self.col_clamp();
+     }
+ 
+-    pub fn save_cursor(&mut self) {
++    pub fn save_cursor(&mut self, attrs: crate::attrs::Attrs) {
+         self.saved_pos = self.pos;
+         self.saved_origin_mode = self.origin_mode;
++        self.saved_attrs = attrs;
+     }
+ 
+-    pub fn restore_cursor(&mut self) {
++    /// The cursor put back where it was saved; the attributes saved with
++    /// it.
++    pub fn restore_cursor(&mut self) -> crate::attrs::Attrs {
+         self.pos = self.saved_pos;
+         self.origin_mode = self.saved_origin_mode;
++        self.saved_attrs
+     }
+ 
+     pub fn visible_rows(&self) -> impl Iterator<Item = &crate::row::Row> {
+@@ -260,6 +296,31 @@
          self.scrollback.as_ref().map_or(0, |s| s.offset)
      }
  
-+    /// Rows ever pushed into the scrollback (imux's patch).
++    /// Rows ever scrolled off the top, kept in the scrollback or not
++    /// (imux's patch).
 +    pub fn scrolled(&self) -> u64 {
 +        self.scrollback.as_ref().map_or(0, |s| s.pushed)
++    }
++
++    /// The count [`Self::scrolled`] goes on from (imux's patch): a
++    /// screen made anew (`ESC c`) keeps the old one's.
++    pub fn set_scrolled(&mut self, scrolled: u64) {
++        if let Some(scrollback) = &mut self.scrollback {
++            scrollback.pushed = scrolled;
++        }
++    }
++
++    /// Every row, oldest first: the scrollback's, then the screen's,
++    /// wherever the view is scrolled to (imux's patch).
++    pub fn all_rows(&self) -> impl DoubleEndedIterator<Item = &crate::row::Row> {
++        self.scrollback
++            .as_ref()
++            .map(|s| s.rows.iter())
++            .into_iter()
++            .flatten()
++            .chain(&self.rows)
 +    }
 +
      /// Ensures every visible row of scrollback is at least the width of the
      /// screen.
      fn grow_visible_scrollback(scrollback: &mut ScrollbackState, size: Size) {
-@@ -622,17 +652,33 @@
+@@ -606,7 +667,7 @@
+ 
+     pub fn erase_row_forward(&mut self, attrs: crate::attrs::Attrs) {
+         let size = self.size;
+-        let pos = self.pos;
++        let pos = self.edit_pos();
+         let row = self.current_row_mut();
+         for col in pos.col..size.cols() {
+             row.erase(col, attrs);
+@@ -622,22 +683,48 @@
          }
      }
  
@@ -119,8 +244,19 @@ diff -ru -x Cargo.lock -x Cargo.toml.orig -x .cargo-ok -x .cargo_vcs_info.json -
 +        }
 +    }
 +
++    /// Where an erase or edit in the cursor's row acts (imux's patch): the
++    /// cursor's place, the last column while a write there waits to wrap
++    /// (the cursor kept one past it), as xterm acts.
++    fn edit_pos(&self) -> Pos {
++        Pos {
++            row: self.pos.row,
++            col: self.pos.col.min(self.size.cols() - 1),
++        }
++    }
++
      pub fn insert_cells(&mut self, count: u16) {
-         let pos = self.pos;
+-        let pos = self.pos;
++        let pos = self.edit_pos();
 +        let blank = self.blank;
          let row = self.current_row_mut();
 -        row.insert(pos.col, count);
@@ -129,7 +265,8 @@ diff -ru -x Cargo.lock -x Cargo.toml.orig -x .cargo-ok -x .cargo_vcs_info.json -
  
      pub fn delete_cells(&mut self, count: u16) {
          let size = self.size;
-         let pos = self.pos;
+-        let pos = self.pos;
++        let pos = self.edit_pos();
 +        let blank = self.blank;
          let row = self.current_row_mut();
 -        row.remove(pos.col..pos.col.saturating_add(count).min(size.cols()));
@@ -137,7 +274,13 @@ diff -ru -x Cargo.lock -x Cargo.toml.orig -x .cargo-ok -x .cargo_vcs_info.json -
      }
  
      pub fn erase_cells(&mut self, count: u16, attrs: crate::attrs::Attrs) {
-@@ -658,7 +704,7 @@
+         let size = self.size;
+-        let pos = self.pos;
++        let pos = self.edit_pos();
+         let row = self.current_row_mut();
+         for col in pos.col..((pos.col.saturating_add(count)).min(size.cols()))
+         {
+@@ -658,7 +745,7 @@
          let num_removed = usize::from(count).min(num_between);
          between.rotate_right(num_removed);
          for row in &mut between[..num_removed] {
@@ -146,7 +289,7 @@ diff -ru -x Cargo.lock -x Cargo.toml.orig -x .cargo-ok -x .cargo_vcs_info.json -
          }
          // self.scroll_bottom is maintained to always be a valid row
          self.rows[usize::from(self.scroll_bottom)].wrap(false);
-@@ -673,7 +719,7 @@
+@@ -673,7 +760,7 @@
          let num_between = between.len();
          let num_removed = usize::from(count).min(num_between);
          for row in &mut between[..num_removed] {
@@ -155,7 +298,7 @@ diff -ru -x Cargo.lock -x Cargo.toml.orig -x .cargo-ok -x .cargo_vcs_info.json -
          }
          between.rotate_left(num_removed);
      }
-@@ -685,6 +731,7 @@
+@@ -685,6 +772,7 @@
          // This can be true even when `self.scrollback` is `None`; it controls
          // whether we call the `on_row` callback.
          let scrollback_enabled = self.scroll_top == 0;
@@ -163,7 +306,17 @@ diff -ru -x Cargo.lock -x Cargo.toml.orig -x .cargo-ok -x .cargo_vcs_info.json -
          let between = &mut self.rows
              [usize::from(self.scroll_top)..=usize::from(self.scroll_bottom)];
          let num_between = between.len();
-@@ -703,29 +750,40 @@
+@@ -699,33 +787,49 @@
+         {
+             scrollback.unbounded_len =
+                 scrollback.unbounded_len.saturating_add(num_removed);
++            // Every row scrolled off the top is counted, kept in the
++            // scrollback or not (a small or no scrollback): the lines
++            // below moved up all the same (imux's patch).
++            scrollback.pushed = scrollback
++                .pushed
++                .wrapping_add(u64::try_from(num_removed).unwrap_or(u64::MAX));
+ 
              // Number of rows that will be pushed to the scrollback.
              let num_pushed = count.min(scrollback.capacity);
  
@@ -214,12 +367,11 @@ diff -ru -x Cargo.lock -x Cargo.toml.orig -x .cargo-ok -x .cargo_vcs_info.json -
 +                    fresh.clear(blank_attrs);
 +                }
 +                scrollback.rows.push_back(core::mem::replace(row, fresh));
-+                scrollback.pushed = scrollback.pushed.wrapping_add(1);
 +            }
  
              if scrollback.offset > 0 {
                  scrollback.offset = scrollback
-@@ -739,7 +797,7 @@
+@@ -739,7 +843,7 @@
                  if scrollback_enabled {
                      on_row(row);
                  }
@@ -228,7 +380,7 @@ diff -ru -x Cargo.lock -x Cargo.toml.orig -x .cargo-ok -x .cargo_vcs_info.json -
              }
          }
  
-@@ -758,7 +816,7 @@
+@@ -758,7 +862,7 @@
          let num_removed = usize::from(count).min(num_between);
          between.rotate_right(num_removed);
          for row in &mut between[..num_removed] {
@@ -237,10 +389,121 @@ diff -ru -x Cargo.lock -x Cargo.toml.orig -x .cargo-ok -x .cargo_vcs_info.json -
          }
          // self.scroll_bottom is maintained to always be a valid row
          self.rows[usize::from(self.scroll_bottom)].wrap(false);
+@@ -773,7 +877,9 @@
+             self.scroll_top = 0;
+             self.scroll_bottom = self.size().rows() - 1;
+         }
+-        self.pos.row = self.scroll_top;
++        // imux's patch: the cursor goes home, the region's top only in
++        // origin mode (as xterm and tmux).
++        self.pos.row = if self.origin_mode { self.scroll_top } else { 0 };
+         self.pos.col = 0;
+     }
+ 
+@@ -815,6 +921,13 @@
+ 
+     pub fn row_dec_scroll(&mut self, count: u16) {
+         let in_scroll_region = self.in_scroll_region();
++        // imux's patch: outside the scroll region (above its top) the
++        // cursor moves up and stops at the screen's top; only the
++        // region's top scrolls it (as xterm and tmux).
++        if !in_scroll_region {
++            self.pos.row = self.pos.row.saturating_sub(count);
++            return;
++        }
+         // need to account for clamping by both row_clamp_top and by
+         // saturating_sub
+         let extra_lines = count.saturating_sub(self.pos.row);
+@@ -824,6 +937,14 @@
+     }
+ 
+     pub fn row_set(&mut self, i: u16) {
++        // imux's patch: in origin mode counted from the scroll region's
++        // top and kept in it (VPA as CUP places a row).
++        if self.origin_mode {
++            self.pos.row = i.saturating_add(self.scroll_top);
++            self.row_clamp_top(true);
++            self.row_clamp_bottom(true);
++            return;
++        }
+         self.pos.row = i;
+         self.row_clamp();
+     }
+@@ -841,24 +962,21 @@
+         self.pos.col = self.pos.col.saturating_sub(count);
+     }
+ 
+-    pub fn col_tab(&mut self) {
+-        self.pos.col -= self.pos.col % 8;
+-        self.pos.col = self.pos.col.saturating_add(8);
+-        self.col_clamp();
+-    }
+-
+     pub fn col_set(&mut self, i: u16) {
+         self.pos.col = i;
+         self.col_clamp();
+     }
+ 
+-    pub fn col_wrap<F>(&mut self, width: u16, wrap: bool, on_row: F)
++    /// Moves to the next row when a character `width` wide does not fit;
++    /// the rows scrolled to make room (imux's patch: a caller holding a
++    /// place on the screen moves it up as much).
++    pub fn col_wrap<F>(&mut self, width: u16, wrap: bool, on_row: F) -> u16
+     where
+         F: FnMut(&crate::row::Row),
+     {
+         if self.pos.col <= self.size.cols() - width {
+             // we haven't reached the end of the row yet
+-            return;
++            return 0;
+         }
+ 
+         let mut prev_pos = self.pos;
+@@ -870,7 +988,7 @@
+             // this case, we want to do the scrolling (via row_inc_scroll)
+             // but don't want to set the wrap state (since it never makes
+             // sense on a 1-height grid).
+-            return;
++            return scrolled;
+         }
+ 
+         prev_pos.row -= scrolled;
+@@ -881,6 +999,7 @@
+             // self.pos.row
+             .unwrap()
+             .wrap(wrap && prev_pos.row + 1 == new_pos.row);
++        scrolled
+     }
+ 
+     fn row_clamp_top(&mut self, limit_to_scroll_region: bool) -> u16 {
+@@ -928,6 +1047,23 @@
+ }
+ 
+ impl Size {
++    /// The fewest columns a screen has (imux's patch): a character made
++    /// wide (U+FE0F) needs two, and one column left the cursor past a
++    /// cell that is not there. A size narrower is taken as two columns
++    /// (the screen reports it so); a caller draws what fits.
++    pub const LEAST_COLS: u16 = 2;
++
++    /// This size, at least [`Self::LEAST_COLS`] wide.
++    pub fn least(self) -> Self {
++        Self {
++            rows: self.rows,
++            cols: self.cols.max(
++                core::num::NonZeroU16::new(Self::LEAST_COLS)
++                    .unwrap_or(core::num::NonZeroU16::MAX),
++            ),
++        }
++    }
++
+     pub fn rows(self) -> u16 {
+         self.rows.get()
+     }
 diff -ru -x Cargo.lock -x Cargo.toml.orig -x .cargo-ok -x .cargo_vcs_info.json -x target a/vt100/src/lib.rs vt100/src/lib.rs
---- a/vt100/src/lib.rs	2026-12-10 04:59:59.555718950 -0500
-+++ vt100/src/lib.rs	2026-12-10 04:59:59.558950748 -0500
-@@ -69,3 +69,34 @@
+--- a/vt100/src/lib.rs	2026-12-10 21:56:19.607070253 -0500
++++ vt100/src/lib.rs	2026-12-10 21:51:14.526034844 -0500
+@@ -69,3 +69,307 @@
  pub use screen::{
      CursorStyle, MouseProtocolEncoding, MouseProtocolMode, Screen,
  };
@@ -274,10 +537,283 @@ diff -ru -x Cargo.lock -x Cargo.toml.orig -x .cargo-ok -x .cargo_vcs_info.json -
 +        parser.screen_mut().set_scrollback(2);
 +        assert_eq!(parser.screen().contents(), "6\n7\n8");
 +    }
++
++    fn screen(rows: u16, cols: u16) -> crate::Parser {
++        crate::Parser::new(
++            NonZeroU16::new(rows).unwrap(),
++            NonZeroU16::new(cols).unwrap(),
++            10,
++        )
++    }
++
++    /// Where `X` is on the screen.
++    fn find_x(parser: &crate::Parser) -> (u16, u16) {
++        let (rows, cols) = parser.screen().size();
++        for row in 0..rows.get() {
++            for col in 0..cols.get() {
++                if parser.screen().cell(row, col).unwrap().contents() == "X" {
++                    return (row, col);
++                }
++            }
++        }
++        panic!("no X on the screen");
++    }
++
++    /// A row scrolled in takes the background in use, not its underline
++    /// or inverse (as xterm and tmux); an erase likewise.
++    #[test]
++    fn a_blank_takes_the_background_alone() {
++        let mut parser = screen(2, 6);
++        parser.process(b"a\r\nb\x1b[4;7;44mX\r\n\x1b[m");
++        let cell = parser.screen().cell(1, 3).unwrap();
++        assert_eq!(cell.bgcolor(), crate::Color::Idx(4));
++        assert!(!cell.underline() && !cell.inverse());
++        parser.process(b"\x1b[1;31;4;7;42m\x1b[K\x1b[2X\x1b[J");
++        let cell = parser.screen().cell(1, 0).unwrap();
++        assert_eq!(cell.bgcolor(), crate::Color::Idx(2));
++        assert_eq!(cell.fgcolor(), crate::Color::Default);
++        assert!(!cell.underline() && !cell.inverse() && !cell.bold());
++    }
++
++    /// `ESC 7` on the alternate screen keeps its attributes there: leaving
++    /// it restores those saved on entering.
++    #[test]
++    fn the_alternate_screen_saves_attributes_of_its_own() {
++        let mut parser = screen(5, 5);
++        parser.process(b"\x1b[?1049h\x1b[44m\x1b7\x1b[m\x1b[?1049l\r\n\r\n\r\nX");
++        assert_eq!(parser.screen().bgcolor(), crate::Color::Default);
++        assert_eq!(
++            parser.screen().cell(3, 0).unwrap().bgcolor(),
++            crate::Color::Default
++        );
++    }
++
++    /// A screen asked for one column has two, and a character widened
++    /// then combined at its edge is no panic.
++    #[test]
++    fn one_column_is_two_and_no_panic() {
++        let mut parser = screen(3, 1);
++        assert_eq!(parser.screen().size().1.get(), 2);
++        parser.process("\u{2764}\u{fe0f}\u{301}".as_bytes());
++        parser.set_size(NonZeroU16::new(3).unwrap(), NonZeroU16::new(1).unwrap());
++        assert_eq!(parser.screen().size().1.get(), 2);
++        parser.process("\u{2764}\u{fe0f}\u{301}\u{2764}\u{fe0f}\u{301}".as_bytes());
++    }
++
++    /// REP repeats no further than the line's end, as tmux.
++    #[test]
++    fn rep_stops_at_the_end_of_the_line() {
++        let mut parser = screen(3, 10);
++        parser.process(b"abc\x1b[65535b");
++        assert_eq!(parser.screen().contents(), "abcccccccc");
++        assert_eq!(parser.screen().cursor_position(), (0, 10));
++        parser.process(b"\x1b[65535b");
++        assert_eq!(parser.screen().contents(), "abcccccccc");
++    }
++
++    /// Stops set by a program reach past the screen's width: widened, the
++    /// screen still has every eighth; HTS with a wrap pending sets the
++    /// last column.
++    #[test]
++    fn tab_stops_reach_past_a_resize() {
++        let mut parser = screen(2, 20);
++        parser.process(b"\x1b[5G\x1bH\r");
++        parser.set_size(NonZeroU16::new(2).unwrap(), NonZeroU16::new(40).unwrap());
++        parser.process(b"\t1\t2\t3\t4");
++        let row: alloc::string::String = (0..40)
++            .map(|col| parser.screen().cell(0, col).unwrap().contents())
++            .map(|c| if c.is_empty() { " " } else { c })
++            .collect();
++        assert_eq!(row.trim_end(), "    1   2       3       4");
++
++        let mut parser = screen(2, 10);
++        parser.process(b"\x1b[3g0123456789\x1bH\r\tX");
++        assert_eq!(find_x(&parser), (0, 9));
++    }
++
++    /// CHT (`CSI n I`) and CBT (`CSI n Z`) move by tab stops.
++    #[test]
++    fn cht_and_cbt_move_by_tab_stops() {
++        let mut parser = screen(3, 80);
++        parser.process(b"abcdefghijklmnop\x1b[ZX");
++        assert_eq!(find_x(&parser), (0, 8));
++        let mut parser = screen(3, 80);
++        parser.process(b"\x1b[2IX");
++        assert_eq!(find_x(&parser), (0, 16));
++        let mut parser = screen(3, 80);
++        parser.process(b"\x1b[20G\x1b[9ZX");
++        assert_eq!(find_x(&parser), (0, 0));
++    }
++
++    /// VPA (`CSI d`) counts from the scroll region's top in origin mode.
++    #[test]
++    fn vpa_in_origin_mode() {
++        let mut parser = screen(5, 5);
++        parser.process(b"\x1b[2;4r\x1b[?6h\x1b[1dX");
++        assert_eq!(find_x(&parser), (1, 0));
++        parser.process(b"\x1b[9dY");
++        assert_eq!(parser.screen().cell(3, 1).unwrap().contents(), "Y");
++    }
++
++    /// EL, ECH, DCH and ICH with a wrap pending act on the last column.
++    #[test]
++    fn edits_with_a_wrap_pending_act_on_the_last_column() {
++        for edit in ["\x1b[K", "\x1b[X", "\x1b[P", "\x1b[@"] {
++            let mut parser = screen(2, 10);
++            parser.process(alloc::format!("abcdefghij{edit}").as_bytes());
++            assert_eq!(parser.screen().contents(), "abcdefghi", "{edit:?}");
++        }
++    }
++
++    /// An OSC string is kept to 1024 bytes, `std` or not: one never
++    /// ended (`ESC ] 0 ;` then output for ever) cannot grow the parser.
++    #[test]
++    fn an_osc_string_is_kept_to_1024_bytes() {
++        struct Title(usize);
++        impl crate::Callbacks for Title {
++            fn set_window_title(&mut self, _: &mut crate::Screen, title: &[u8]) {
++                self.0 = title.len();
++            }
++        }
++        let mut parser = crate::Parser::new_with_callbacks(
++            NonZeroU16::new(2).unwrap(),
++            NonZeroU16::new(10).unwrap(),
++            0,
++            Title(0),
++        );
++        parser.process(b"\x1b]0;");
++        for _ in 0..64 {
++            parser.process(&[b'y'; 1024]);
++        }
++        parser.process(b"\x07");
++        assert!(parser.callbacks().0 <= 1024, "{}", parser.callbacks().0);
++    }
++
++    /// RI above the scroll region moves up, and scrolls nothing.
++    #[test]
++    fn ri_above_the_scroll_region_scrolls_nothing() {
++        let mut parser = screen(5, 4);
++        parser.process(b"1111\r\n2222\r\n3333\r\n4444\r\n5555");
++        let before = parser.screen().contents();
++        parser.process(b"\x1b[3;4r\x1b[1;1H\x1bM");
++        assert_eq!(parser.screen().contents(), before);
++        parser.process(b"\x1b[2;1H\x1bMX");
++        assert_eq!(find_x(&parser), (0, 0));
++    }
++
++    /// A character widened by U+FE0F in the last column of the bottom
++    /// row goes to the next row, the screen scrolled: it is not lost.
++    #[test]
++    fn a_character_widened_on_the_bottom_row_is_kept() {
++        let mut parser = screen(2, 4);
++        parser.process("ab\r\nxyz\u{2764}\u{fe0f}Q".as_bytes());
++        let screen = parser.screen();
++        assert_eq!(screen.cell(1, 0).unwrap().contents(), "\u{2764}\u{fe0f}");
++        assert_eq!(screen.cell(1, 2).unwrap().contents(), "Q");
++        assert_eq!(screen.cell(0, 3).unwrap().contents(), "");
++    }
++
++    /// A tab with a wrap pending leaves the cursor: what follows goes on
++    /// the next row, not over the last column (as xterm and tmux).
++    #[test]
++    fn a_tab_with_a_wrap_pending_leaves_the_last_column() {
++        let mut parser = screen(3, 4);
++        parser.process(b"abcd\tX");
++        assert_eq!(parser.screen().contents(), "abcdX");
++        assert_eq!(find_x(&parser), (1, 0));
++    }
++
++    /// DECSTBM homes the cursor to the screen's top, to the region's
++    /// only in origin mode.
++    #[test]
++    fn decstbm_homes_to_the_top() {
++        let mut parser = screen(5, 5);
++        parser.process(b"\x1b[3;5H\x1b[2;4rX");
++        assert_eq!(find_x(&parser), (0, 0));
++        let mut parser = screen(5, 5);
++        parser.process(b"\x1b[?6h\x1b[3;5H\x1b[2;4rX");
++        assert_eq!(find_x(&parser), (1, 0));
++    }
++
++    /// Rows scrolled off are counted though the scrollback keeps none,
++    /// or not all.
++    #[test]
++    fn scrolled_counts_rows_not_kept() {
++        let rows = NonZeroU16::new(3).unwrap();
++        let cols = NonZeroU16::new(10).unwrap();
++        let mut parser = crate::Parser::new(rows, cols, 0);
++        parser.process(b"1\r\n2\r\n3\r\n4\r\n");
++        assert_eq!(parser.screen().scrolled(), 2);
++        let mut parser = crate::Parser::new(rows, cols, 1);
++        parser.process(b"1\r\n2\r\n3\r\n4\r\n5\r\n");
++        assert_eq!(parser.screen().scrolled(), 3);
++    }
++
++    /// `ESC c` makes the screen anew, the count of rows scrolled going
++    /// on from the old one's.
++    #[test]
++    fn a_reset_keeps_the_count_scrolled() {
++        let mut parser = screen(3, 10);
++        parser.process(b"1\r\n2\r\n3\r\n4\r\n5\r\n");
++        assert_eq!(parser.screen().scrolled(), 3);
++        let epoch = parser.screen().epoch();
++        parser.process(b"\x1bc");
++        assert_eq!(parser.screen().scrolled(), 3);
++        assert_ne!(parser.screen().epoch(), epoch);
++    }
++
++    /// Tab stops: a set and a clear after a reset, cheap; every eighth
++    /// as before, the one set, the one cleared.
++    #[test]
++    fn tab_stops_set_and_cleared() {
++        let mut parser = screen(2, 40);
++        parser.process(b"\x1b[3G\x1bH\x1b[17G\x1b[g\r\t1\t2\t3\t4");
++        let row: alloc::string::String = (0..40)
++            .map(|col| parser.screen().cell(0, col).unwrap().contents())
++            .map(|c| if c.is_empty() { " " } else { c })
++            .collect();
++        assert_eq!(row.trim_end(), "  1     2               3       4");
++        parser.process(b"\x1b[3ZX");
++        assert_eq!(find_x(&parser), (0, 8));
++    }
++
++    /// 1047 is the alternate screen, cleared on leaving; 1048 saves and
++    /// restores the cursor (as xterm).
++    #[test]
++    fn modes_1047_and_1048() {
++        let mut parser = screen(3, 10);
++        parser.process(b"main\x1b[?1047hALT");
++        assert!(parser.screen().alternate_screen());
++        assert_eq!(parser.screen().contents(), "ALT");
++        parser.process(b"\x1b[?1047l");
++        assert!(!parser.screen().alternate_screen());
++        assert_eq!(parser.screen().contents(), "main");
++        parser.process(b"\x1b[?47h");
++        assert_eq!(parser.screen().contents(), "");
++        parser.process(b"\x1b[?47l");
++
++        let mut parser = screen(3, 10);
++        parser.process(b"\x1b[2;3H\x1b[?1048h\x1b[HX\x1b[?1048lY");
++        assert_eq!(parser.screen().cell(1, 2).unwrap().contents(), "Y");
++    }
++
++    /// The main screen's rows are read whatever screen is shown.
++    #[test]
++    fn the_main_rows_whatever_screen_is_shown() {
++        let mut parser = screen(3, 10);
++        parser.process(b"1\r\n2\r\n3\r\n4\r\n5\r\n6\x1b[?1049hEDITOR");
++        let screen = parser.screen();
++        assert_eq!(screen.main_scrollback_len(), 3);
++        assert_eq!(screen.scrolled(), 3);
++        let rows: alloc::vec::Vec<_> =
++            screen.main_rows(0, 10).map(|(text, _)| text).collect();
++        assert_eq!(rows, ["1", "2", "3", "4", "5", "6"]);
++        assert_eq!(screen.main_cursor_position(), (2, 1));
++    }
 +}
 diff -ru -x Cargo.lock -x Cargo.toml.orig -x .cargo-ok -x .cargo_vcs_info.json -x target a/vt100/src/perform.rs vt100/src/perform.rs
---- a/vt100/src/perform.rs	2026-12-10 04:59:59.556106664 -0500
-+++ vt100/src/perform.rs	2026-12-10 04:59:59.559007198 -0500
+--- a/vt100/src/perform.rs	2026-12-10 21:56:19.607481142 -0500
++++ vt100/src/perform.rs	2026-12-10 07:05:20.824851948 -0500
 @@ -44,6 +44,7 @@
                  b'=' => self.deckpam(),
                  b'>' => self.deckpnm(),
@@ -286,7 +822,19 @@ diff -ru -x Cargo.lock -x Cargo.toml.orig -x .cargo-ok -x .cargo_vcs_info.json -
                  b'c' => self.ris(),
                  b'g' => self.callbacks.visual_bell(&mut self.screen),
                  _ => {
-@@ -98,6 +99,7 @@
+@@ -84,6 +85,7 @@
+                 'E' => self.cnl(canonicalize_params_1(params, 1)),
+                 'F' => self.cpl(canonicalize_params_1(params, 1)),
+                 'G' => self.cha(canonicalize_params_1(params, 1)),
++                'I' => self.cht(canonicalize_params_1(params, 1)),
+                 'H' | 'f' => {
+                     self.cup(canonicalize_params_2(params, 1, 1));
+                 }
+@@ -95,9 +97,11 @@
+                 'S' => self.su(canonicalize_params_1(params, 1)),
+                 'T' => self.sd(canonicalize_params_1(params, 1)),
+                 'X' => self.ech(canonicalize_params_1(params, 1)),
++                'Z' => self.cbt(canonicalize_params_1(params, 1)),
                  '`' => self.hpa(canonicalize_params_1(params, 1)),
                  'b' => self.rep(canonicalize_params_1(params, 1)),
                  'd' => self.vpa(canonicalize_params_1(params, 1)),
@@ -295,8 +843,8 @@ diff -ru -x Cargo.lock -x Cargo.toml.orig -x .cargo-ok -x .cargo_vcs_info.json -
                  'r' => self.decstbm(canonicalize_params_decstbm(
                      params,
 diff -ru -x Cargo.lock -x Cargo.toml.orig -x .cargo-ok -x .cargo_vcs_info.json -x target a/vt100/src/row.rs vt100/src/row.rs
---- a/vt100/src/row.rs	2026-12-10 04:59:59.556380198 -0500
-+++ vt100/src/row.rs	2026-12-10 04:59:59.559153771 -0500
+--- a/vt100/src/row.rs	2026-12-10 21:56:19.607844367 -0500
++++ vt100/src/row.rs	2026-12-10 04:58:27.935872326 -0500
 @@ -5,6 +5,10 @@
  pub struct Row {
      cells: Vec<crate::Cell>,
@@ -493,9 +1041,104 @@ diff -ru -x Cargo.lock -x Cargo.toml.orig -x .cargo-ok -x .cargo_vcs_info.json -
          let attrs = crate::attrs::Attrs::default();
          let mut row = Row::new(1);
 diff -ru -x Cargo.lock -x Cargo.toml.orig -x .cargo-ok -x .cargo_vcs_info.json -x target a/vt100/src/screen.rs vt100/src/screen.rs
---- a/vt100/src/screen.rs	2026-12-10 04:59:59.556674016 -0500
-+++ vt100/src/screen.rs	2026-12-10 04:59:59.559061639 -0500
-@@ -92,6 +92,13 @@
+--- a/vt100/src/screen.rs	2026-12-10 21:56:19.608175626 -0500
++++ vt100/src/screen.rs	2026-12-10 21:50:37.543070834 -0500
+@@ -77,6 +77,86 @@
+     SteadyVerticalBar,
+ }
+ 
++/// The columns a tab stops at, one bit each, as far as any width reaches
++/// (imux's patch): set up in a fill of 8 KB, searched a word at a time.
++#[derive(Clone)]
++struct TabStops(alloc::boxed::Box<[u64]>);
++
++impl TabStops {
++    /// As many words as a column numbered by a `u16` needs (65536 / 64).
++    const WORDS: usize = 1024;
++
++    /// Every eighth column, past the first.
++    fn eighths() -> Self {
++        let mut words =
++            vec![0x0101_0101_0101_0101_u64; Self::WORDS].into_boxed_slice();
++        words[0] &= !1;
++        Self(words)
++    }
++
++    /// None.
++    fn none() -> Self {
++        Self(vec![0; Self::WORDS].into_boxed_slice())
++    }
++
++    fn set(&mut self, col: u16, on: bool) {
++        let (word, bit) = (usize::from(col / 64), col % 64);
++        if on {
++            self.0[word] |= 1 << bit;
++        } else {
++            self.0[word] &= !(1 << bit);
++        }
++    }
++
++    /// The first stop past `col`.
++    fn after(&self, col: u16) -> Option<u16> {
++        let from = col.checked_add(1)?;
++        let (mut word, bit) = (usize::from(from / 64), from % 64);
++        let mut bits = self.0[word] & (u64::MAX << bit);
++        loop {
++            if bits != 0 {
++                let at = u32::try_from(word * 64).ok()? + bits.trailing_zeros();
++                return u16::try_from(at).ok();
++            }
++            word += 1;
++            bits = *self.0.get(word)?;
++        }
++    }
++
++    /// The last stop before `col`.
++    fn before(&self, col: u16) -> Option<u16> {
++        if col == 0 {
++            return None;
++        }
++        let to = col - 1;
++        let (mut word, bit) = (usize::from(to / 64), to % 64);
++        let mut bits = self.0[word] & (u64::MAX >> (63 - bit));
++        loop {
++            if bits != 0 {
++                let at = u32::try_from(word * 64).ok()? + 63 - bits.leading_zeros();
++                return u16::try_from(at).ok();
++            }
++            word = word.checked_sub(1)?;
++            bits = self.0[word];
++        }
++    }
++}
++
++impl core::fmt::Debug for TabStops {
++    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
++        let mut stops = f.debug_set();
++        let mut col = 0;
++        while let Some(stop) = self.after(col) {
++            stops.entry(&stop);
++            col = stop;
++        }
++        if self.0[0] & 1 != 0 {
++            stops.entry(&0);
++        }
++        stops.finish()
++    }
++}
++
+ /// Represents the overall terminal state.
+ #[derive(Clone, Debug)]
+ pub struct Screen {
+@@ -84,7 +164,6 @@
+     alternate_grid: crate::grid::Grid,
+ 
+     attrs: crate::attrs::Attrs,
+-    saved_attrs: crate::attrs::Attrs,
+ 
+     modes: u8,
+     mouse_protocol_mode: MouseProtocolMode,
+@@ -92,6 +171,13 @@
      cursor_style: CursorStyle,
  
      last_char: Option<char>,
@@ -505,11 +1148,19 @@ diff -ru -x Cargo.lock -x Cargo.toml.orig -x .cargo-ok -x .cargo_vcs_info.json -
 +
 +    /// The columns a tab stops at, when a program set them (HTS, TBC:
 +    /// imux's patch); none: every eighth.
-+    tab_stops: Option<alloc::collections::BTreeSet<u16>>,
++    tab_stops: Option<TabStops>,
  }
  
  impl Screen {
-@@ -122,6 +129,9 @@
+@@ -114,7 +200,6 @@
+             ),
+ 
+             attrs: crate::attrs::Attrs::default(),
+-            saved_attrs: crate::attrs::Attrs::default(),
+ 
+             modes: 0,
+             mouse_protocol_mode: MouseProtocolMode::default(),
+@@ -122,6 +207,9 @@
              cursor_style: CursorStyle::default(),
  
              last_char: None,
@@ -519,7 +1170,7 @@ diff -ru -x Cargo.lock -x Cargo.toml.orig -x .cargo-ok -x .cargo_vcs_info.json -
          }
      }
  
-@@ -185,9 +195,19 @@
+@@ -185,9 +273,19 @@
      /// clears both the visible display and scrollback history, process both
      /// `CSI 2 J` and `CSI 3 J`.
      pub fn clear_scrollback(&mut self) {
@@ -539,11 +1190,12 @@ diff -ru -x Cargo.lock -x Cargo.toml.orig -x .cargo-ok -x .cargo_vcs_info.json -
      /// Returns the current position in the scrollback.
      ///
      /// This position indicates the offset from the top of the screen, and is
-@@ -197,6 +217,18 @@
+@@ -197,6 +295,51 @@
          self.grid().scrollback()
      }
  
-+    /// How many rows have ever scrolled up into the scrollback, wrapping:
++    /// How many rows have ever scrolled off the screen's top, kept in the
++    /// scrollback or not (a small one, or none), wrapping:
 +    /// the difference between two readings is how far every line moved
 +    /// up between them, even when a full scrollback let its oldest go and
 +    /// kept the view's offset where it was (imux's patch). The main
@@ -555,10 +1207,42 @@ diff -ru -x Cargo.lock -x Cargo.toml.orig -x .cargo-ok -x .cargo_vcs_info.json -
 +        self.grid.scrolled()
 +    }
 +
++    /// The main screen's rows, oldest first: its scrollback's, then those
++    /// it shows, whichever screen is shown and wherever the view is
++    /// scrolled to (imux's patch). Each the text of `width` columns from
++    /// `start`, and whether it wraps onto the next. The first is the one
++    /// [`Self::scrolled`] less [`Self::main_scrollback_len`] counts.
++    pub fn main_rows(
++        &self,
++        start: u16,
++        width: u16,
++    ) -> impl DoubleEndedIterator<Item = (String, bool)> + '_ {
++        self.grid.all_rows().map(move |row| {
++            let mut contents = String::new();
++            row.write_contents(&mut contents, start, width, false);
++            (contents, row.wrapped())
++        })
++    }
++
++    /// The lines the main screen's scrollback keeps, whichever screen is
++    /// shown (imux's patch).
++    #[must_use]
++    pub fn main_scrollback_len(&self) -> usize {
++        self.grid.scrollback_len()
++    }
++
++    /// Where the main screen's cursor is, whichever screen is shown
++    /// (imux's patch): (row, col), as [`Self::cursor_position`].
++    #[must_use]
++    pub fn main_cursor_position(&self) -> (u16, u16) {
++        let pos = self.grid.pos();
++        (pos.row, pos.col)
++    }
++
      /// Returns the text contents of the terminal.
      ///
      /// This will not include any formatting information, and will be in plain
-@@ -626,6 +658,15 @@
+@@ -626,6 +769,15 @@
          (pos.row, pos.col)
      }
  
@@ -574,7 +1258,7 @@ diff -ru -x Cargo.lock -x Cargo.toml.orig -x .cargo-ok -x .cargo_vcs_info.json -
      /// Returns terminal escape sequences sufficient to set the current
      /// cursor state of the terminal.
      ///
-@@ -670,6 +711,13 @@
+@@ -670,6 +822,13 @@
          self.grid().visible_cell(crate::grid::Pos { row, col })
      }
  
@@ -588,14 +1272,14 @@ diff -ru -x Cargo.lock -x Cargo.toml.orig -x .cargo-ok -x .cargo_vcs_info.json -
      /// Returns whether the text in row `row` should wrap to the next line.
      #[must_use]
      pub fn row_wrapped(&self, row: u16) -> bool {
-@@ -782,11 +830,16 @@
+@@ -782,11 +941,16 @@
      }
  
      fn grid_mut(&mut self) -> &mut crate::grid::Grid {
 -        if self.mode(MODE_ALTERNATE_SCREEN) {
 +        // Every change goes through here: a cell it blanks takes the
-+        // attributes in use (imux's patch).
-+        let attrs = self.attrs;
++        // background in use (imux's patch).
++        let attrs = self.attrs.erased();
 +        let grid = if self.mode(MODE_ALTERNATE_SCREEN) {
              &mut self.alternate_grid
          } else {
@@ -607,7 +1291,28 @@ diff -ru -x Cargo.lock -x Cargo.toml.orig -x .cargo-ok -x .cargo_vcs_info.json -
      }
  
      fn enter_alternate_grid(&mut self) {
-@@ -911,6 +964,24 @@
+@@ -799,14 +963,16 @@
+         self.clear_mode(MODE_ALTERNATE_SCREEN);
+     }
+ 
++    // imux's patch: the attributes are saved with the cursor, in the grid
++    // in use (each screen its own, as xterm keeps them): `ESC 7` on the
++    // alternate screen leaves what entering it saved.
+     fn save_cursor(&mut self) {
+-        self.grid_mut().save_cursor();
+-        self.saved_attrs = self.attrs;
++        let attrs = self.attrs;
++        self.grid_mut().save_cursor(attrs);
+     }
+ 
+     fn restore_cursor(&mut self) {
+-        self.grid_mut().restore_cursor();
+-        self.attrs = self.saved_attrs;
++        self.attrs = self.grid_mut().restore_cursor();
+     }
+ 
+     fn set_mode(&mut self, mode: u8) {
+@@ -911,6 +1077,24 @@
              if last_cell.has_contents() || last_cell.is_wide_continuation() {
                  wrap = true;
              }
@@ -632,7 +1337,7 @@ diff -ru -x Cargo.lock -x Cargo.toml.orig -x .cargo-ok -x .cargo_vcs_info.json -
          }
  
          wrap
-@@ -972,51 +1043,47 @@
+@@ -972,51 +1156,47 @@
              }
          }
  
@@ -707,7 +1412,7 @@ diff -ru -x Cargo.lock -x Cargo.toml.orig -x .cargo-ok -x .cargo_vcs_info.json -
                  }
              }
          }
-@@ -1070,6 +1137,24 @@
+@@ -1070,6 +1250,24 @@
          let pos = screen.grid().pos();
          let attrs = screen.attrs;
  
@@ -732,77 +1437,208 @@ diff -ru -x Cargo.lock -x Cargo.toml.orig -x .cargo-ok -x .cargo_vcs_info.json -
          let Some(width) = screen.calculate_width(c) else {
              return;
          };
-@@ -1157,7 +1242,41 @@
+@@ -1082,7 +1280,7 @@
+         if width > 0 {
+             let wrap = screen.new_character_should_wrap(width);
+             let on_row = Self::on_row(screen, &mut self.callbacks);
+-            screen.grid_mut().col_wrap(width, wrap, on_row);
++            let _ = screen.grid_mut().col_wrap(width, wrap, on_row);
+             // col_wrap always sets self.grid().pos() to a valid cell
+             base_pos = screen.grid().pos();
+             cell_was_wide =
+@@ -1100,16 +1298,18 @@
+             // self.grid().pos() which we assume to always have a
+             // valid row value. pos.col - 1 is valid because we just
+             // returned early if pos.col == 0.
++            // imux's patch: the cell before the cursor, the last when
++            // the cursor is past it (a wrap pending, or a cell widened
++            // and moved on); none (a cursor somewhere no cell is) leaves
++            // the character out, never a panic.
+             base_pos = crate::grid::Pos {
+                 row: pos.row,
+-                col: pos.col - 1,
++                col: (pos.col - 1).min(screen.grid().size().cols() - 1),
+             };
+-            if screen
+-                .grid_mut()
+-                .drawing_cell_mut(base_pos)
+-                .unwrap()
+-                .is_wide_continuation()
+-            {
++            let Some(base) = screen.grid().drawing_cell(base_pos) else {
++                return;
++            };
++            if base.is_wide_continuation() && base_pos.col > 0 {
+                 // pos.row is valid, since it comes directly from
+                 // self.grid().pos() which we assume to always have a
+                 // valid row value. we know pos.col - 2 is valid
+@@ -1118,7 +1318,7 @@
+                 // the first half of the wide character before it.
+                 base_pos = crate::grid::Pos {
+                     row: pos.row,
+-                    col: pos.col - 2,
++                    col: base_pos.col - 1,
+                 };
+             }
+             cell_was_wide =
+@@ -1133,7 +1333,11 @@
+                 screen.grid().drawing_cell(base_pos).unwrap().is_wide();
+             if !cell_was_wide && cell_is_wide {
+                 let on_row = Self::on_row(screen, &mut self.callbacks);
+-                screen.grid_mut().col_wrap(1, false, on_row);
++                let scrolled = screen.grid_mut().col_wrap(1, false, on_row);
++                // imux's patch: wrapped from the bottom row, the screen
++                // scrolled and the character moved up with it; it is
++                // looked for there, not on the row now under it.
++                base_pos.row = base_pos.row.saturating_sub(scrolled);
+                 // col_wrap always leaves self.grid().pos() on a valid cell,
+                 // so .drawing_cell(new_pos).unwrap() will always be valid.
+                 let new_pos = screen.grid().pos();
+@@ -1157,7 +1361,98 @@
      }
  
      pub fn tab(&mut self) {
 -        self.screen.grid_mut().col_tab();
-+        let Some(stops) = &self.screen.tab_stops else {
-+            self.screen.grid_mut().col_tab();
-+            return;
-+        };
-+        let col = self.screen.grid().pos().col;
++        self.cht(1);
++    }
++
++    /// The column a tab from `col` goes to: the next stop, else the last
++    /// column (imux's patch).
++    fn next_stop(&self, col: u16) -> u16 {
 +        let last = self.screen.grid().size().cols() - 1;
-+        let to = stops.range(col + 1..).next().copied().unwrap_or(last);
-+        self.screen.grid_mut().col_set(to.min(last));
++        let to = self.screen.tab_stops.as_ref().map_or_else(
++            || Some((col / 8).saturating_add(1).saturating_mul(8)),
++            |stops| stops.after(col),
++        );
++        to.unwrap_or(last).min(last)
++    }
++
++    /// The column a back tab from `col` goes to: the stop before, else
++    /// the first column (imux's patch).
++    fn previous_stop(&self, col: u16) -> u16 {
++        self.screen.tab_stops.as_ref().map_or_else(
++            || col.saturating_sub(1) / 8 * 8,
++            |stops| stops.before(col).unwrap_or(0),
++        )
++    }
++
++    /// The column the cursor is in for HTS, TBC and CBT: the last while
++    /// a write there waits to wrap (the cursor is kept one past it).
++    fn cursor_col(&self) -> u16 {
++        let cols = self.screen.grid().size().cols();
++        self.screen.grid().pos().col.min(cols - 1)
++    }
++
++    /// The stops a program first sets or clears from (imux's patch):
++    /// every eighth column as far as any screen reaches, so the screen
++    /// made wider later still has them.
++    fn default_stops() -> TabStops {
++        TabStops::eighths()
 +    }
 +
 +    // ESC H (HTS: a tab stop where the cursor is; imux's patch)
 +    pub(crate) fn hts(&mut self) {
-+        let col = self.screen.grid().pos().col;
-+        let cols = self.screen.grid().size().cols();
++        let col = self.cursor_col();
 +        self.screen
 +            .tab_stops
-+            .get_or_insert_with(|| (8..cols).step_by(8).collect())
-+            .insert(col);
++            .get_or_insert_with(Self::default_stops)
++            .set(col, true);
 +    }
 +
 +    // CSI g (TBC: 0 the stop where the cursor is, 3 every stop; imux's
 +    // patch)
 +    pub(crate) fn tbc(&mut self, mode: u16) {
-+        let col = self.screen.grid().pos().col;
-+        let cols = self.screen.grid().size().cols();
++        let col = self.cursor_col();
 +        match mode {
 +            0 => {
 +                self.screen
 +                    .tab_stops
-+                    .get_or_insert_with(|| (8..cols).step_by(8).collect())
-+                    .remove(&col);
++                    .get_or_insert_with(Self::default_stops)
++                    .set(col, false);
 +            }
-+            3 => self.screen.tab_stops = Some(alloc::collections::BTreeSet::new()),
++            3 => self.screen.tab_stops = Some(TabStops::none()),
 +            _ => {}
 +        }
++    }
++
++    // CSI I (CHT: forward `count` tab stops; imux's patch)
++    pub(crate) fn cht(&mut self, count: u16) {
++        let mut col = self.screen.grid().pos().col;
++        // imux's patch: with a wrap pending (the cursor kept one past the
++        // last column) a tab leaves it there, and what comes next goes on
++        // the next row, as xterm and tmux; going to the last stop would
++        // write over the last column.
++        if col >= self.screen.grid().size().cols() {
++            return;
++        }
++        for _ in 0..count {
++            let to = self.next_stop(col);
++            if to == col {
++                break;
++            }
++            col = to;
++        }
++        self.screen.grid_mut().col_set(col);
++    }
++
++    // CSI Z (CBT: back `count` tab stops; imux's patch)
++    pub(crate) fn cbt(&mut self, count: u16) {
++        let mut col = self.cursor_col();
++        for _ in 0..count {
++            if col == 0 {
++                break;
++            }
++            col = self.previous_stop(col);
++        }
++        self.screen.grid_mut().col_set(col);
      }
  
      pub fn lf(&mut self) {
-@@ -1206,10 +1325,13 @@
+@@ -1206,10 +1501,18 @@
  
      // ESC c
      pub fn ris(&mut self) {
 +        // A new screen, numbered anew: its epoch past the old one's.
 +        let epoch = self.screen.epoch.wrapping_add(1);
++        // And the count of rows scrolled goes on (imux's patch): a reader
++        // holding a row's number before it (where a command's output
++        // began) finds the screen's rows after its own, not before.
++        let scrolled = self.screen.grid.scrolled();
          self.screen = Screen::new(
              self.screen.grid.size(),
              self.screen.grid.scrollback_capacity(),
          );
 +        self.screen.epoch = epoch;
++        self.screen.grid.set_scrolled(scrolled);
      }
  
      // csi codes
-@@ -1282,6 +1404,12 @@
+@@ -1282,7 +1585,15 @@
      // CSI b (REP - Repeat last printed character)
      pub(crate) fn rep(&mut self, count: u16) {
          if let Some(c) = self.screen.last_char {
-+            // More than the screen holds only scrolls the same character
-+            // by: a few bytes asking 65535 again and again would hold the
-+            // parser for seconds.
-+            let size = self.screen.grid().size();
-+            let area = u32::from(size.rows.get()) * u32::from(size.cols.get());
-+            let count = u32::from(count).min(area);
-             for _ in 0..count {
+-            for _ in 0..count {
++            // imux's patch: no further than the line's end, as tmux
++            // repeats (a program repeats a run within a line): each
++            // repeat costs at most a row, so a few bytes asking 65535
++            // again and again cannot hold the parser.
++            let cols = self.screen.grid().size().cols();
++            let left = cols.saturating_sub(self.screen.grid().pos().col);
++            let width = u16::try_from(c.width().unwrap_or(1).clamp(1, 2))
++                .unwrap_or(1);
++            for _ in 0..count.min(left.div_ceil(width)) {
                  self.text(c);
              }
-@@ -1304,6 +1432,7 @@
+         }
+@@ -1298,12 +1609,14 @@
+ 
+     // CSI J
+     pub fn ed(&mut self, mode: u16, mut unhandled: impl FnMut(&mut Self)) {
+-        let attrs = self.screen.attrs;
++        // imux's patch: the background alone, as xterm erases.
++        let attrs = self.screen.attrs.erased();
+         match mode {
+             0 => self.screen.grid_mut().erase_all_forward(attrs),
              1 => self.screen.grid_mut().erase_all_backward(attrs),
              2 => self.screen.grid_mut().erase_all(attrs),
              3 => {
@@ -810,3 +1646,52 @@ diff -ru -x Cargo.lock -x Cargo.toml.orig -x .cargo-ok -x .cargo_vcs_info.json -
                  let on_row = Self::on_row(&self.screen, &mut self.callbacks);
                  self.screen.grid_mut().erase_all_scrollback(on_row);
              }
+@@ -1318,7 +1631,8 @@
+ 
+     // CSI K
+     pub fn el(&mut self, mode: u16, mut unhandled: impl FnMut(&mut Self)) {
+-        let attrs = self.screen.attrs;
++        // imux's patch: the background alone, as xterm erases.
++        let attrs = self.screen.attrs.erased();
+         match mode {
+             0 => self.screen.grid_mut().erase_row_forward(attrs),
+             1 => self.screen.grid_mut().erase_row_backward(attrs),
+@@ -1360,7 +1674,8 @@
+ 
+     // CSI X
+     pub fn ech(&mut self, count: u16) {
+-        let attrs = self.screen.attrs;
++        // imux's patch: the background alone, as xterm erases.
++        let attrs = self.screen.attrs.erased();
+         self.screen.grid_mut().erase_cells(count, attrs);
+     }
+ 
+@@ -1382,7 +1697,9 @@
+                 [6] => screen.grid_mut().set_origin_mode(true),
+                 [9] => screen.set_mouse_mode(MouseProtocolMode::Press),
+                 [25] => screen.clear_mode(MODE_HIDE_CURSOR),
+-                [47] => screen.enter_alternate_grid(),
++                // imux's patch: 1047 as 47, 1048 as DECSC (as xterm).
++                [47 | 1047] => screen.enter_alternate_grid(),
++                [1048] => self.decsc(),
+                 [1000] => {
+                     screen.set_mouse_mode(MouseProtocolMode::PressRelease);
+                 }
+@@ -1423,6 +1740,17 @@
+                 [47] => {
+                     screen.exit_alternate_grid();
+                 }
++                // imux's patch: 1047 leaves the alternate screen cleared
++                // (as xterm), 1048 is DECRC.
++                [1047] => {
++                    if screen.mode(MODE_ALTERNATE_SCREEN) {
++                        screen
++                            .alternate_grid
++                            .erase_all(crate::attrs::Attrs::default());
++                    }
++                    screen.exit_alternate_grid();
++                }
++                [1048] => self.decrc(),
+                 [1000] => {
+                     screen.clear_mouse_mode(MouseProtocolMode::PressRelease);
+                 }

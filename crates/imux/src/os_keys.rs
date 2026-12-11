@@ -2,19 +2,27 @@
 //!
 //! On macOS a terminal not set to send Option as Meta (Terminal.app's
 //! default, iTerm2's) types Option's character instead: Option+h is `˙`,
-//! Option+1 `¡`. A client on `mac` ([`crate::caps::Os`]) has them read as
-//! the Alt keys they were pressed as, so `$mod` keys work with the
-//! terminal as it comes, and only there: elsewhere `˙` is typed.
+//! Option+1 `¡`. With `option_as_alt on`, a client on `mac`
+//! ([`crate::caps::Os`]) has them read as the Alt keys they were pressed
+//! as when that key is bound in the mode the keys are read in, so `$mod`
+//! keys work with the terminal as it comes; a character whose key is not
+//! bound is typed. Off (the default), and elsewhere, `˙` is typed: `ß`,
+//! `ø`, `ç` are letters of other layouts, typed without Option.
 //!
-//! The characters are the US layout's, and the ones it types at once:
-//! Option+e, i, n, u and the backtick wait for the next key (an accent),
-//! so they reach no terminal alone. Their accent typed alone (Option+i
-//! then Space, `ˆ`) reads as the key itself: `$mod+i` (leave INPUT) is
-//! Option+i Space there, or `$mod+Esc`.
+//! The characters are the US layout's. Option+e, i, n, u and the
+//! backtick wait for the next key (an accent): the letters they make
+//! (`Ó`, `Á`) are typed, never keys; their accent alone, the key then
+//! Space (`´ ˆ ˜ ¨`), reads as Option and that key, so Option+i then
+//! Space is `$mod+i`, out of INPUT. Shift+Option+e, i, n, u type the
+//! same accents, so they read as the unshifted keys; the backtick's
+//! accent is the backtick itself, never a key.
 
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
 use crate::caps::Os;
+
+/// The accents Option+e, i, n, u type, followed by Space, and their key.
+const MAC_ACCENTS: &[(char, char)] = &[('´', 'e'), ('ˆ', 'i'), ('˜', 'n'), ('¨', 'u')];
 
 /// Option and a key on a US Mac keyboard, the character it types first,
 /// then the key: unshifted, then with Shift.
@@ -41,11 +49,6 @@ const MAC_OPTION: &[(char, char)] = &[
     ('≈', 'x'),
     ('¥', 'y'),
     ('Ω', 'z'),
-    // The dead keys' accents, typed alone: the key itself.
-    ('´', 'e'),
-    ('ˆ', 'i'),
-    ('˜', 'n'),
-    ('¨', 'u'),
     ('¡', '1'),
     ('™', '2'),
     ('£', '3'),
@@ -70,24 +73,16 @@ const MAC_OPTION: &[(char, char)] = &[
     ('Å', 'A'),
     ('ı', 'B'),
     ('Ç', 'C'),
-    ('Î', 'D'),
-    ('Ï', 'F'),
     ('˝', 'G'),
-    ('Ó', 'H'),
-    ('Ô', 'J'),
     ('\u{f8ff}', 'K'),
-    ('Ò', 'L'),
-    ('Â', 'M'),
     ('Ø', 'O'),
     ('∏', 'P'),
     ('Œ', 'Q'),
     ('‰', 'R'),
-    ('Í', 'S'),
     ('ˇ', 'T'),
     ('◊', 'V'),
     ('„', 'W'),
     ('˛', 'X'),
-    ('Á', 'Y'),
     ('¸', 'Z'),
     ('⁄', '!'),
     ('€', '@'),
@@ -104,18 +99,24 @@ const MAC_OPTION: &[(char, char)] = &[
     ('”', '{'),
     ('’', '}'),
     ('»', '|'),
-    ('Ú', ':'),
     ('Æ', '"'),
     ('¯', '<'),
     ('˘', '>'),
     ('¿', '?'),
 ];
 
-/// `key` as a client on `os` meant it: on `mac`, a character Option
-/// types read as Alt and its key, as a terminal sending Option as Meta
-/// sends it (ESC and the key: an upper-case letter with Shift too).
-pub(crate) fn read(os: Os, key: KeyEvent) -> KeyEvent {
-    if os != Os::Mac {
+/// `key` as a client on `os` meant it: on `mac` with `option_as_alt`,
+/// a character Option types read as Alt and its key, as a terminal
+/// sending Option as Meta sends it (ESC and the key: an upper-case
+/// letter with Shift too), when `bound` says that key is bound now;
+/// else the character, typed.
+pub(crate) fn read(
+    os: Os,
+    option_as_alt: bool,
+    key: KeyEvent,
+    bound: impl Fn(&KeyEvent) -> bool,
+) -> KeyEvent {
+    if os != Os::Mac || !option_as_alt {
         return key;
     }
     let KeyCode::Char(typed) = key.code else {
@@ -128,18 +129,23 @@ pub(crate) fn read(os: Os, key: KeyEvent) -> KeyEvent {
     {
         return key;
     }
-    let Some((_, pressed)) = MAC_OPTION.iter().find(|(option, _)| *option == typed) else {
+    let Some((_, pressed)) = MAC_OPTION
+        .iter()
+        .chain(MAC_ACCENTS)
+        .find(|(option, _)| *option == typed)
+    else {
         return key;
     };
     let mut modifiers = KeyModifiers::ALT;
     if pressed.is_ascii_uppercase() {
         modifiers |= KeyModifiers::SHIFT;
     }
-    KeyEvent {
+    let pressed = KeyEvent {
         code: KeyCode::Char(*pressed),
         modifiers,
         ..key
-    }
+    };
+    if bound(&pressed) { pressed } else { key }
 }
 
 #[cfg(test)]
@@ -150,23 +156,27 @@ mod tests {
         KeyEvent::new(KeyCode::Char(c), modifiers)
     }
 
+    /// Read on a Mac with `option_as_alt` on, every key bound.
+    fn on_mac(key: KeyEvent) -> KeyEvent {
+        read(Os::Mac, true, key, |_| true)
+    }
+
     #[test]
     fn options_characters_are_alt_keys_on_a_mac_only() {
         let alt = |c| key(c, KeyModifiers::ALT);
-        assert_eq!(read(Os::Mac, key('˙', KeyModifiers::NONE)), alt('h'));
-        assert_eq!(read(Os::Mac, key('∆', KeyModifiers::NONE)), alt('j'));
-        assert_eq!(read(Os::Mac, key('¡', KeyModifiers::NONE)), alt('1'));
-        assert_eq!(read(Os::Mac, key('ˆ', KeyModifiers::NONE)), alt('i'));
+        assert_eq!(on_mac(key('˙', KeyModifiers::NONE)), alt('h'));
+        assert_eq!(on_mac(key('∆', KeyModifiers::NONE)), alt('j'));
+        assert_eq!(on_mac(key('¡', KeyModifiers::NONE)), alt('1'));
         // Shift's letter: as ESC and the capital reads, Shift too.
         assert_eq!(
-            read(Os::Mac, key('Ó', KeyModifiers::SHIFT)),
-            key('H', KeyModifiers::ALT | KeyModifiers::SHIFT)
+            on_mac(key('Å', KeyModifiers::SHIFT)),
+            key('A', KeyModifiers::ALT | KeyModifiers::SHIFT)
         );
-        assert_eq!(read(Os::Mac, key('⁄', KeyModifiers::SHIFT)), alt('!'));
+        assert_eq!(on_mac(key('⁄', KeyModifiers::SHIFT)), alt('!'));
         // Elsewhere, and what Option does not type, as it came.
         for os in [Os::Nix, Os::Win] {
             assert_eq!(
-                read(os, key('˙', KeyModifiers::NONE)),
+                read(os, true, key('˙', KeyModifiers::NONE), |_| true),
                 key('˙', KeyModifiers::NONE)
             );
         }
@@ -175,13 +185,41 @@ mod tests {
             key('h', KeyModifiers::ALT),
             key('é', KeyModifiers::NONE),
             key('˙', KeyModifiers::CONTROL),
+            // A dead key's letter: typed, never a key.
+            key('Ó', KeyModifiers::SHIFT),
+            key('Á', KeyModifiers::SHIFT),
         ] {
-            assert_eq!(read(Os::Mac, kept), kept);
+            assert_eq!(on_mac(kept), kept);
         }
+        // An accent then Space: Option and its key, out of INPUT with ˆ.
+        assert_eq!(on_mac(key('ˆ', KeyModifiers::NONE)), alt('i'));
+        assert_eq!(on_mac(key('´', KeyModifiers::NONE)), alt('e'));
         // One character a key: none read as two.
         let mut seen = std::collections::HashSet::new();
-        for (option, _) in MAC_OPTION {
+        for (option, _) in MAC_OPTION.iter().chain(MAC_ACCENTS) {
             assert!(seen.insert(option), "{option} twice");
         }
+    }
+
+    #[test]
+    fn letters_are_typed_unless_asked_and_their_key_bound() {
+        let letters = ['ß', 'ø', 'Ó', 'ç', '•', 'å', '©', '…'];
+        for c in letters {
+            let typed = key(c, KeyModifiers::NONE);
+            // `option_as_alt` off, the default: typed, bound or not.
+            assert_eq!(read(Os::Mac, false, typed, |_| true), typed, "{c} off");
+            // On, its key not bound: typed.
+            assert_eq!(read(Os::Mac, true, typed, |_| false), typed, "{c} unbound");
+        }
+        // On, only the bound key read as one.
+        let only_h = |pressed: &KeyEvent| pressed.code == KeyCode::Char('h');
+        assert_eq!(
+            read(Os::Mac, true, key('˙', KeyModifiers::NONE), only_h),
+            key('h', KeyModifiers::ALT)
+        );
+        assert_eq!(
+            read(Os::Mac, true, key('ß', KeyModifiers::NONE), only_h),
+            key('ß', KeyModifiers::NONE)
+        );
     }
 }

@@ -1,8 +1,9 @@
 //! The mesh's records in imux store's database (`store.mesh.*`): its
 //! configuration, its revocations, its peers' state and its doors. The
-//! files (`mesh.toml`, the state folder's `revoked` and `revocations`,
-//! `audit.log`, the sockets' folder's `NAME.mesh`) are kept or read only
-//! when no store answers.
+//! files (the state folder's copy of the configuration, `revoked` and
+//! `revocations`, `audit.log`) are kept all the same, never older than
+//! the store, and read when no store answers (mesh.toml too); the sockets' folder's `NAME.mesh` is
+//! looked for then.
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -10,6 +11,7 @@ use std::time::Duration;
 use serde_json::{Value, json};
 
 use crate::config::Config;
+use crate::trust::Trust;
 
 /// Whether a call's failure says no store runs (or none could be asked):
 /// the files are used.
@@ -83,7 +85,8 @@ pub fn call_waiting(
 }
 
 /// The configuration a shell command's own node takes: the store's, as a
-/// session answers for it, else the file at `path`'s.
+/// session answers for it, else what a node takes without one
+/// ([`fallback`]).
 pub fn command_config(
     imux: &Path,
     session: Option<&str>,
@@ -93,7 +96,162 @@ pub fn command_config(
         Ok(answer) if answer["config"].is_object() => Config::from_value(&answer["config"])
             .map(Some)
             .map_err(|err| format!("the store's mesh configuration: {err}")),
-        _ => Config::load(path),
+        _ => fallback(path, crate::config::state_dir().as_deref())?
+            .map(|value| Config::from_value(&value))
+            .transpose(),
+    }
+}
+
+/// The revocations a shell command's own node holds: the state folder's
+/// (never older than the store), joined to the store's when a session
+/// answers for one; refused when either cannot be read, never taken for
+/// fewer.
+pub fn command_trust(imux: &Path, session: Option<&str>) -> Result<Trust, String> {
+    let mut trust = Trust::read(crate::config::state_dir().as_deref())?;
+    if let Ok(kept) = call(imux, session, "store.mesh.trust", &json!({})) {
+        trust.join(Trust::from_value(&kept)?);
+    }
+    Ok(trust)
+}
+
+/// The store's configuration's copy in the mesh's state folder: the
+/// store's word, kept where only imux writes, for when no store answers.
+const COPY: &str = "config.json";
+
+/// mesh.toml at `path`, read as written: what it names is checked as the
+/// node takes it (reload, start), so a change (a leave) can be made to a
+/// file that no longer checks.
+pub fn file_config(path: &Path) -> Result<Option<Value>, String> {
+    match std::fs::read_to_string(path) {
+        Ok(text) => Config::unchecked_value_of(&text)
+            .map(Some)
+            .map_err(|err| format!("{}: {err}", path.display())),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(err) => Err(format!("{}: {err}", path.display())),
+    }
+}
+
+/// Configuration `config`, as the store holds it, copied into the state
+/// folder `dir`, with what mesh.toml at `path` said then: a node that
+/// finds no store takes the copy ([`fallback`]), never an older file.
+pub fn keep_copy(config: &Value, path: &Path, dir: &Path) -> Result<(), String> {
+    let copy = json!({
+        "config": config,
+        "path": path.display().to_string(),
+        "file": file_config(path).ok().flatten(),
+    });
+    if read_copy(dir).as_ref() == Some(&copy) {
+        return Ok(());
+    }
+    imux_kernel::dirs::private_dir(dir).map_err(|err| format!("{}: {err}", dir.display()))?;
+    let at = dir.join(COPY);
+    imux_kernel::dirs::write_whole(&at, copy.to_string().as_bytes())
+        .map_err(|err| format!("{}: {err}", at.display()))
+}
+
+/// Configuration `value` kept: its copy in the state folder `dir` first,
+/// then in the store (`store`); when the store does not take it, the copy
+/// put back as it was, so it never names what the store does not hold
+/// (a join's new secrets' files, deleted as it fails).
+pub fn keep_stored(
+    value: &Value,
+    path: &Path,
+    dir: &Path,
+    store: impl FnOnce(&Value) -> Result<(), String>,
+) -> Result<(), String> {
+    let at = dir.join(COPY);
+    let before =
+        imux_kernel::dirs::read_kept(&at).map_err(|err| format!("{}: {err}", at.display()))?;
+    keep_copy(value, path, dir)?;
+    if let Err(err) = store(value) {
+        let put_back = if before.is_empty() {
+            std::fs::remove_file(&at).or_else(|err| match err.kind() {
+                std::io::ErrorKind::NotFound => Ok(()),
+                _ => Err(err),
+            })
+        } else {
+            imux_kernel::dirs::write_whole(&at, before.as_bytes())
+        };
+        if let Err(not) = put_back {
+            return Err(format!(
+                "{err} (and its copy, {}, not put back: {not})",
+                at.display()
+            ));
+        }
+        return Err(err);
+    }
+    Ok(())
+}
+
+/// What a node takes when the store answers with configuration `store`.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Settled {
+    /// The store's.
+    Store(Value),
+    /// mesh.toml's, changed while no store answered (the store's
+    /// unchanged since): to be kept in the store, in place of its own.
+    Files(Value),
+}
+
+/// Said when mesh.toml and the store both changed while apart.
+const BOTH_CHANGED: &str =
+    "changed while no store answered, and the store's configuration changed too";
+
+/// Whether a failure says mesh.toml and the store both changed.
+#[must_use]
+pub fn both_changed(err: &str) -> bool {
+    err.contains(BOTH_CHANGED)
+}
+
+/// The store's configuration `store` weighed against mesh.toml at `path`
+/// and the copy in the state folder `dir` ([`keep_copy`]): the store's,
+/// unless mesh.toml changed since the copy was made (edited while no
+/// store answered, a peer taken away, a role lowered), when mesh.toml's
+/// is the newer word, kept in the store. When the store's changed since
+/// the copy too, neither is taken: either could let back in a peer the
+/// other took away.
+pub fn settle(store: &Value, path: &Path, dir: Option<&Path>) -> Result<Settled, String> {
+    let file = file_config(path)?;
+    let copy = dir
+        .and_then(read_copy)
+        .filter(|copy| copy["config"].is_object() && copy["path"] == path.display().to_string());
+    let (Some(copy), Some(file)) = (copy, file) else {
+        return Ok(Settled::Store(store.clone()));
+    };
+    if copy["file"] == file || file == *store {
+        Ok(Settled::Store(store.clone()))
+    } else if copy["config"] == *store {
+        Ok(Settled::Files(file))
+    } else {
+        Err(format!(
+            "{} {BOTH_CHANGED}: neither is taken, either could let back in a peer the other took away; `imux mesh config import FILE` keeps the one to keep (`imux call store.mesh.config` shows the store's)",
+            path.display()
+        ))
+    }
+}
+
+fn read_copy(dir: &Path) -> Option<Value> {
+    let text = imux_kernel::dirs::read_kept(&dir.join(COPY)).ok()?;
+    serde_json::from_str(&text).ok()
+}
+
+/// The configuration a node takes when no store answers: the store's
+/// last word, copied into the state folder `dir` ([`keep_copy`]), while
+/// mesh.toml at `path` says what it said then; mesh.toml once it has
+/// been changed since (by the person, or with no store running): theirs
+/// is the configuration then.
+pub fn fallback(path: &Path, dir: Option<&Path>) -> Result<Option<Value>, String> {
+    let file = file_config(path)?;
+    let copy = dir.and_then(read_copy);
+    match copy {
+        Some(copy)
+            if copy["config"].is_object()
+                && copy["path"] == path.display().to_string()
+                && copy["file"] == file.clone().unwrap_or(Value::Null) =>
+        {
+            Ok(Some(copy["config"].clone()))
+        }
+        _ => Ok(file),
     }
 }
 
@@ -120,4 +278,101 @@ pub fn doors(imux: &Path, session: Option<&str>, id: &str) -> Vec<PathBuf> {
                     .is_some_and(|extension| extension == "mesh")
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn with_no_store_the_store_s_last_word_is_taken_until_mesh_toml_changes() {
+        let dir = std::env::temp_dir().join(format!("imux-stored-copy-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let (path, state) = (dir.join("mesh.toml"), dir.join("state"));
+        let _ = imux_kernel::dirs::private_dir(&dir);
+        let write = |text: &str| imux_kernel::dirs::write_whole(&path, text.as_bytes());
+        assert!(write("[peer.bob]\nid = \"x\"\n").is_ok());
+        assert_eq!(
+            fallback(&path, Some(&state))
+                .ok()
+                .flatten()
+                .map(|c| c["peer"]["bob"]["id"].clone()),
+            Some(json!("x"))
+        );
+        // The store took bob away: its copy is taken, not mesh.toml.
+        let store = json!({ "peer": { "dash": { "id": "y" } } });
+        assert!(keep_copy(&store, &path, &state).is_ok());
+        assert_eq!(fallback(&path, Some(&state)).ok().flatten(), Some(store));
+        // mesh.toml changed since: the person's word.
+        assert!(write("[peer.eve]\nid = \"z\"\n").is_ok());
+        let taken = fallback(&path, Some(&state))
+            .ok()
+            .flatten()
+            .unwrap_or_default();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(taken["peer"]["eve"]["id"], "z");
+    }
+
+    #[test]
+    fn mesh_toml_changed_with_no_store_is_kept_when_it_comes_back_never_lost() {
+        let dir = std::env::temp_dir().join(format!("imux-stored-settle-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let (path, state) = (dir.join("mesh.toml"), dir.join("state"));
+        let _ = imux_kernel::dirs::private_dir(&dir);
+        let write = |text: &str| imux_kernel::dirs::write_whole(&path, text.as_bytes());
+        let both = "[peer.bob]\nid = \"b\"\n[peer.dash]\nid = \"d\"\n";
+        assert!(write(both).is_ok());
+        let store = file_config(&path).ok().flatten().unwrap_or_default();
+        assert!(keep_copy(&store, &path, &state).is_ok());
+        // Nothing changed: the store's.
+        assert_eq!(
+            settle(&store, &path, Some(&state)),
+            Ok(Settled::Store(store.clone()))
+        );
+        // dash taken away while no store answered: mesh.toml's, to keep.
+        assert!(write("[peer.bob]\nid = \"b\"\n").is_ok());
+        let file = file_config(&path).ok().flatten().unwrap_or_default();
+        assert_eq!(
+            settle(&store, &path, Some(&state)),
+            Ok(Settled::Files(file.clone()))
+        );
+        // The store changed too (another session, an admin): neither.
+        let other = json!({ "peer": { "bob": { "id": "b" }, "dash": { "id": "d" }, "eve": { "id": "e" } } });
+        let refused = settle(&other, &path, Some(&state));
+        assert!(
+            refused.as_ref().is_err_and(|err| both_changed(err)),
+            "{refused:?}"
+        );
+        // Both the same: no matter.
+        assert_eq!(
+            settle(&file, &path, Some(&state)),
+            Ok(Settled::Store(file.clone()))
+        );
+        // No copy (none ever made): the store's.
+        let _ = std::fs::remove_dir_all(&state);
+        assert_eq!(
+            settle(&other, &path, Some(&state)),
+            Ok(Settled::Store(other.clone()))
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_copy_the_store_did_not_take_is_put_back() {
+        let dir = std::env::temp_dir().join(format!("imux-stored-keep-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let (path, state) = (dir.join("mesh.toml"), dir.join("state"));
+        let old = json!({ "pnet": "network-1.pnet" });
+        let new = json!({ "pnet": "network-2.pnet" });
+        // None before: none after.
+        let failed = keep_stored(&new, &path, &state, |_| Err("the store failed".to_owned()));
+        assert_eq!(failed, Err("the store failed".to_owned()));
+        assert_eq!(read_copy(&state), None);
+        assert_eq!(keep_stored(&old, &path, &state, |_| Ok(())), Ok(()));
+        let failed = keep_stored(&new, &path, &state, |_| Err("the store failed".to_owned()));
+        assert!(failed.is_err());
+        let kept = read_copy(&state).map(|copy| copy["config"].clone());
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(kept, Some(old), "the copy names what the store holds");
+    }
 }

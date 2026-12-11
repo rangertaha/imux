@@ -201,17 +201,28 @@ struct Extension {
     /// What the node tells the session goes here.
     to_session: mpsc::Sender<Local>,
     /// Whether imux store keeps the mesh's records: its configuration,
-    /// revocations, audit trail, peers' state and door. Else the files.
+    /// revocations, audit trail, peers' state and door. The files keep
+    /// the configuration, revocations and audit trail all the same, so
+    /// they are never older than the store.
     stored: bool,
-    /// The audit file's switch: not written while the store keeps it.
-    audit_stored: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
     /// The configuration taken, as the store keeps it (mesh.toml's own
     /// fields, as JSON).
     configured: Option<Value>,
+    /// The state folder's revocations' files as last looked at (when
+    /// changed, size), and when ([`Extension::watch_trust`]).
+    trust_seen: Option<[Stamp; 2]>,
+    trust_looked: Instant,
     /// Where the machine's shell commands reach the node, while it runs.
     #[cfg(unix)]
     door: Option<door::Door>,
+    /// Set when it is asked to end (SIGTERM): it ends at its next turn
+    /// ([`Extension::end`]).
+    asked_to_end: std::sync::Arc<std::sync::atomic::AtomicBool>,
 }
+
+/// A file as looked at: when it was changed, and its size (none: not
+/// there).
+type Stamp = Option<(Option<std::time::SystemTime>, u64)>;
 
 /// A node's panes, as it answered: for the tree.
 type Fetched = (String, Result<Value, String>);
@@ -220,11 +231,15 @@ type Fetched = (String, Result<Value, String>);
 const TYPED_SHOWN: Duration = Duration::from_secs(10);
 /// How long the bar shows a message from the mesh.
 const SAID_SHOWN: Duration = Duration::from_secs(30);
+/// How often the state folder's revocations are looked at for another
+/// session's.
+const TRUST_LOOK: Duration = Duration::from_secs(1);
 
 /// The methods it provides, and the role each needs of its caller.
-const METHODS: [(&str, Role); 12] = [
+const METHODS: [(&str, Role); 13] = [
     ("mesh.config", Role::Operator),
     ("mesh.configure", Role::Admin),
+    ("mesh.peer", Role::Admin),
     ("mesh.join", Role::Admin),
     ("mesh.leave", Role::Admin),
     ("mesh.revocations", Role::Admin),
@@ -366,7 +381,16 @@ impl Extension {
     /// store has none of is kept there from now) and the node started
     /// with it; off, saying why, when there is none.
     fn begin(&mut self) -> Result<(), String> {
-        let configured = self.configured()?;
+        let configured = match self.configured() {
+            // mesh.toml and the store both changed while apart: off until
+            // the person says which to keep.
+            Err(why) if stored::both_changed(&why) => {
+                eprintln!("imux mesh: {why}");
+                self.off = why;
+                return Ok(());
+            }
+            configured => configured?,
+        };
         self.configured.clone_from(&configured);
         let Some(value) = configured else {
             self.off = format!(
@@ -380,52 +404,84 @@ impl Extension {
         self.start(config, trust)
     }
 
+    /// mesh.toml's configuration, read as written.
+    fn file_config(&self) -> Result<Option<Value>, String> {
+        stored::file_config(&self.path)
+    }
+
+    /// The store's configuration `value` copied into the state folder,
+    /// for when no store answers ([`stored::fallback`]).
+    fn keep_copy(&self, value: &Value) -> Result<(), String> {
+        let dir = config::state_dir().ok_or("no state folder")?;
+        stored::keep_copy(value, &self.path, &dir)
+    }
+
     /// The configuration: the store's while it runs (mesh.toml's kept
-    /// there when it has none), else mesh.toml's. Which it was is
-    /// [`Extension::stored`].
+    /// there when it has none, or when it was changed while no store
+    /// answered: [`stored::settle`]), else mesh.toml's. Which it was is
+    /// [`Extension::stored`]. The store's is copied into the state folder
+    /// too: what a node takes when no store answers is never older than
+    /// the store (a peer taken away there stays away), nor the store's
+    /// than what was changed while it was away. When both changed, neither
+    /// is taken: refused.
     fn configured(&mut self) -> Result<Option<Value>, String> {
-        let path = self.path.clone();
-        let file = || -> Result<Option<Value>, String> {
-            match std::fs::read_to_string(&path) {
-                // Read as written: what it names is checked as the node
-                // takes it (reload, start), so a change (a leave) can be
-                // made to a file that no longer checks.
-                Ok(text) => Config::unchecked_value_of(&text)
-                    .map(Some)
-                    .map_err(|err| format!("{}: {err}", path.display())),
-                Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(None),
-                Err(err) => Err(format!("{}: {err}", path.display())),
-            }
-        };
         match self.session.call("store.mesh.config", json!({})) {
             Ok(answer) => {
                 self.stored = true;
                 if answer["config"].is_object() {
-                    return Ok(Some(answer["config"].clone()));
+                    let dir = config::state_dir();
+                    let settled = stored::settle(&answer["config"], &self.path, dir.as_deref())
+                        .inspect_err(|_| self.stored = false)?;
+                    let value = match settled {
+                        stored::Settled::Store(value) => {
+                            if let Err(err) = self.keep_copy(&value) {
+                                eprintln!("imux mesh: the store's configuration not copied: {err}");
+                            }
+                            value
+                        }
+                        stored::Settled::Files(value) => {
+                            Config::from_value(&value)
+                                .map_err(|err| format!("{}: {err}", self.path.display()))?;
+                            let dir = dir.ok_or("no state folder")?;
+                            let (session, path) = (&mut self.session, &self.path);
+                            stored::keep_stored(&value, path, &dir, |value| {
+                                session
+                                    .call("store.mesh.configure", json!({ "config": value }))
+                                    .map(drop)
+                            })?;
+                            eprintln!(
+                                "imux mesh: {} was changed while no store answered: kept in the store, in place of its older one",
+                                self.path.display()
+                            );
+                            value
+                        }
+                    };
+                    return Ok(Some(value));
                 }
-                let value = file()?;
+                let value = self.file_config()?;
                 if let Some(value) = &value {
                     self.session
                         .call("store.mesh.configure", json!({ "config": value }))?;
                     eprintln!(
                         "imux mesh: {} kept in the store: the store's is the configuration from now (imux mesh config, imux mesh peer)",
-                        path.display()
+                        self.path.display()
                     );
                 }
                 Ok(value)
             }
             Err(err) if stored::absent(&err) => {
                 self.stored = false;
-                file()
+                stored::fallback(&self.path, config::state_dir().as_deref())
             }
             Err(err) => Err(err),
         }
     }
 
     /// The revocations held: the state folder's, and the store's while
-    /// it runs, joined (and the files' moved to the store): never fewer.
+    /// it runs, joined, and kept in both: never fewer, in either.
     fn trust(&mut self) -> Result<Trust, String> {
-        let mut trust = Trust::read(config::state_dir().as_deref())?;
+        let dir = config::state_dir();
+        let mut trust = Trust::read(dir.as_deref())?;
         if self.stored {
             let kept = Trust::from_value(&self.session.call("store.mesh.trust", json!({}))?)?;
             let had = kept.clone();
@@ -434,67 +490,129 @@ impl Extension {
                 self.session.call("store.mesh.trusted", trust.to_value())?;
             }
         }
-        Ok(trust)
+        match dir {
+            Some(dir) => trust.keep_in(&dir),
+            None => Ok(trust),
+        }
     }
 
-    /// The revocations the node holds now, kept: in the store while it
-    /// runs, else (or when it fails) in the state folder.
+    /// The revocations the node holds now, kept: in the state folder
+    /// always (joined to what it has, under its lock), and in the store
+    /// while it runs.
     fn keep_trust(&mut self, trust: &Trust) {
-        if self.stored {
-            match self.session.call("store.mesh.trusted", trust.to_value()) {
-                Ok(_) => return,
-                Err(err) => {
-                    eprintln!(
-                        "imux mesh: the store did not keep the revocations ({err}): the files keep them"
-                    );
-                    self.store_gone();
+        match config::state_dir() {
+            Some(dir) => {
+                if let Err(err) = trust.keep_in(&dir) {
+                    eprintln!("imux mesh: keeping the revocations: {err}");
                 }
             }
+            None => eprintln!("imux mesh: no state folder: the revocations are not kept in files"),
         }
-        let Some(dir) = config::state_dir() else {
-            eprintln!("imux mesh: no state folder: the revocations are kept only until it stops");
-            return;
-        };
-        let kept = imux_kernel::dirs::private_dir(&dir)
-            .map_err(|err| format!("{}: {err}", dir.display()))
-            .and_then(|()| trust.write(&dir));
-        if let Err(err) = kept {
-            eprintln!("imux mesh: keeping the revocations: {err}");
+        if self.stored {
+            match self.session.call("store.mesh.trusted", trust.to_value()) {
+                Ok(_) => {}
+                Err(err) if stored::absent(&err) => self.stored = false,
+                Err(err) => eprintln!("imux mesh: the store did not keep the revocations: {err}"),
+            }
         }
     }
 
-    /// The store no longer answers: the files keep the records again.
-    fn store_gone(&mut self) {
-        self.stored = false;
-        if let Some(flag) = &self.audit_stored {
-            flag.store(false, std::sync::atomic::Ordering::Relaxed);
+    /// The revocations read again (the state folder's, and the store's
+    /// while it runs) and given to the node: what another session's node
+    /// revoked since, taken (it only ever adds). Nothing when it is off.
+    fn retrust(&mut self) -> Result<(), String> {
+        let Some(node) = self.node.clone() else {
+            return Ok(());
+        };
+        let trust = self.trust()?;
+        node.try_send(Ask::Trust { trust })
+            .map_err(|_| "the node is busy or stopped".to_owned())
+    }
+
+    /// Every [`TRUST_LOOK`], while the node runs: when the state folder's
+    /// revocations changed (another session's node revoked a peer, or
+    /// took a list), the node takes them.
+    fn watch_trust(&mut self) {
+        if self.node.is_none() || self.trust_looked.elapsed() < TRUST_LOOK {
+            return;
         }
+        self.trust_looked = Instant::now();
+        let Some(dir) = config::state_dir() else {
+            return;
+        };
+        let stamp = |name: &str| {
+            std::fs::metadata(dir.join(name))
+                .ok()
+                .map(|meta| (meta.modified().ok(), meta.len()))
+        };
+        let now = [stamp("revoked"), stamp("revocations")];
+        if self.trust_seen.as_ref() == Some(&now) {
+            return;
+        }
+        self.trust_seen = Some(now);
+        if let Err(err) = self.retrust() {
+            eprintln!("imux mesh: the revocations read again: {err}");
+        }
+    }
+
+    /// The store told of a change of the mesh's access
+    /// (`store.mesh.changed`), whoever made it (an admin's call straight
+    /// to the store as much as this node's own): the revocations given to
+    /// the node, or the configuration taken (and copied) when it is not
+    /// the one taken already.
+    fn store_changed(&mut self, data: &Value) -> Result<(), String> {
+        if data["what"] == "trust" {
+            return self.retrust();
+        }
+        let answer = self.session.call("store.mesh.config", json!({}))?;
+        if Some(&answer["config"]) == self.configured.as_ref() {
+            return Ok(());
+        }
+        self.reload().map(drop)
+    }
+
+    /// `mesh.peer {name, id?, role?, addr?, tags?}` (added or changed) or
+    /// `{name, rm: true}` (taken away): made here, on the configuration as
+    /// it is kept now, one change at a time (never two commands each
+    /// sending back a whole configuration, one losing the other's
+    /// change); kept and taken as [`Extension::configure`] does.
+    fn peer(&mut self, params: &Value) -> Result<Value, String> {
+        let mut value = self.configured()?.unwrap_or_else(|| json!({}));
+        edit::change_peer(&mut value, params)?;
+        Config::from_value(&value)?;
+        self.keep(&value)?;
+        self.reload()
     }
 
     /// The store come up (`store.ready`): the mesh's records moved to
-    /// it (the configuration, when it has none; the revocations, joined),
-    /// the files from then a fallback; the node started, when the store
-    /// gives it its first configuration.
+    /// it (the configuration, when it has none; the revocations, joined;
+    /// its peers' state), the files from then a fallback; the node
+    /// started, when the store gives it its first configuration. Done
+    /// whenever it comes, each step as good done twice: a store killed
+    /// and started again was never seen to go.
     fn store_ready(&mut self) -> Result<(), String> {
-        if self.stored {
-            return Ok(());
-        }
         let configured = self.configured()?;
         if !self.stored {
             return Ok(());
         }
-        if let Some(flag) = &self.audit_stored {
-            flag.store(true, std::sync::atomic::Ordering::Relaxed);
-        }
-        let trust = self.trust()?;
         if self.node.is_some() {
-            if let Some(node) = &self.node {
-                node.try_send(Ask::Trust { trust })
-                    .map_err(|_| "the node is busy or stopped".to_owned())?;
-            }
+            self.retrust()?;
             self.tell_door(true);
             if configured != self.configured {
                 self.reload()?;
+            }
+            // Its peers as they are now: a store come up (again) forgot
+            // what this session's node said of them before.
+            if let Ok(peers) = self.ask(|reply| Ask::Peers { reply }) {
+                for peer in peers["peers"].as_array().into_iter().flatten() {
+                    let state = json!({
+                        "name": peer["peer"],
+                        "id": peer["id"],
+                        "connected": peer["connected"],
+                        "at_ms": crate::node::now_ms(),
+                    });
+                    let _ = self.session.publish("mesh.peer", state);
+                }
             }
         } else if configured.is_some() {
             self.begin()?;
@@ -513,9 +631,6 @@ impl Extension {
         }
         self.share = share;
         let audit = Audit::open(crate::node::audit_path().as_deref())?;
-        let flag = audit.stored();
-        flag.store(self.stored, std::sync::atomic::Ordering::Relaxed);
-        self.audit_stored = Some(flag);
         let here = Here {
             session: self.session.name.clone(),
             imux: Some(self.imux.clone()),
@@ -595,14 +710,7 @@ impl Extension {
             _ => return Err("mesh.configure takes {config} (as JSON) or {toml}".to_owned()),
         };
         Config::from_value(&value)?;
-        if !self.stored {
-            return Err(format!(
-                "no store runs: {} is the configuration (edit it, then mesh.reload)",
-                self.path.display()
-            ));
-        }
-        self.session
-            .call("store.mesh.configure", json!({ "config": value }))?;
+        self.keep(&value)?;
         self.reload()
     }
 
@@ -613,7 +721,8 @@ impl Extension {
     fn join(&mut self, params: &Value) -> Result<Value, String> {
         let join = crate::join::Join::from_params(params)?;
         let dir = config::state_dir().ok_or("no state folder for the network's secrets")?;
-        let joined = crate::join::join(self.configured()?, &join, &dir)?;
+        let before = self.configured()?;
+        let joined = crate::join::join(before.clone(), &join, &dir)?;
         let kept = Config::from_value(&joined.config).and_then(|_| self.keep(&joined.config));
         if let Err(why) = kept {
             for path in &joined.written {
@@ -621,8 +730,9 @@ impl Extension {
             }
             return Err(why);
         }
-        // The secrets this join's replaced, no longer named.
-        for path in crate::join::unnamed(&joined.config, &dir) {
+        // The secrets this join replaced: its configuration's, no longer
+        // named (never another session's).
+        for path in crate::join::replaced(before.as_ref(), &joined.config, &dir) {
             let _ = std::fs::remove_file(path);
         }
         let taken = self.restart()?;
@@ -693,15 +803,35 @@ impl Extension {
         }
     }
 
-    /// Keeps configuration `value`: in the store while one runs, else as
-    /// mesh.toml.
+    /// Keeps configuration `value`: in the store when one answers (asked
+    /// each time: one come up since is used), its copy in the state folder
+    /// first and put back when the store does not take it
+    /// ([`stored::keep_stored`]); else as mesh.toml.
     fn keep(&mut self, value: &Value) -> Result<(), String> {
-        if self.stored {
-            return self
-                .session
+        let Some(dir) = config::state_dir() else {
+            return self.keep_file(value);
+        };
+        let (session, path) = (&mut self.session, &self.path);
+        let kept = stored::keep_stored(value, path, &dir, |value| {
+            session
                 .call("store.mesh.configure", json!({ "config": value }))
-                .map(drop);
+                .map(drop)
+        });
+        match kept {
+            Ok(()) => {
+                self.stored = true;
+                Ok(())
+            }
+            Err(err) if stored::absent(&err) => {
+                self.stored = false;
+                self.keep_file(value)
+            }
+            Err(err) => Err(err),
         }
+    }
+
+    /// Configuration `value` written as mesh.toml.
+    fn keep_file(&self, value: &Value) -> Result<(), String> {
         let text = Config::toml_of(value)?;
         if let Some(parent) = self.path.parent() {
             imux_kernel::dirs::own_dir(parent)
@@ -747,6 +877,8 @@ impl Extension {
             config: Box::new(config),
             reply,
         })?;
+        // The revocations read again too: another session's, kept since.
+        self.retrust()?;
         // The reload is made: a busy node here is said, not a failed reload
         // (the next reload starts the channels left).
         if let Err(err) = self.keep_channels() {
@@ -825,6 +957,7 @@ impl Extension {
             "mesh.reload" => self.reload(),
             "mesh.config" => self.config(),
             "mesh.configure" => self.configure(params),
+            "mesh.peer" => self.peer(params),
             "mesh.join" => self.join(params),
             "mesh.leave" => self.leave(params),
             "mesh.revocations" => need(
@@ -980,6 +1113,39 @@ impl Extension {
         }
     }
 
+    /// Ending, asked to (SIGTERM; its session gives it 2 seconds): its
+    /// door taken away, what the node told kept (the revocations, the
+    /// audit entries), the node stopped (its peers' connections closed,
+    /// what it still held told), and that kept too. Within a second and
+    /// a half however the node does.
+    fn end(&mut self, local: &mut mpsc::Receiver<Local>) {
+        self.tell_door(false);
+        #[cfg(unix)]
+        {
+            self.door = None;
+        }
+        for (_, kept) in self.kept.drain() {
+            kept.abort();
+        }
+        while let Ok(asked) = local.try_recv() {
+            let _ = self.local(asked);
+        }
+        if let Some(node) = self.node.take() {
+            let (reply, stopped) = oneshot::channel();
+            let _ = self.runtime.block_on(async {
+                tokio::time::timeout(Duration::from_millis(1200), async {
+                    if node.send(Ask::Stop { reply }).await.is_ok() {
+                        let _ = stopped.await;
+                    }
+                })
+                .await
+            });
+        }
+        while let Ok(asked) = local.try_recv() {
+            let _ = self.local(asked);
+        }
+    }
+
     fn serve(&mut self, mut local: mpsc::Receiver<Local>) -> Result<(), String> {
         self.session.send(&ToKernel::Provide {
             methods: METHODS.iter().map(|(name, _)| (*name).to_owned()).collect(),
@@ -993,11 +1159,16 @@ impl Extension {
             json!({ "name": "mesh", "help": "the mesh as a tree: its nodes, their panes" }),
         )?;
         loop {
+            if self.asked_to_end.load(std::sync::atomic::Ordering::Relaxed) {
+                self.end(&mut local);
+                return Ok(());
+            }
             // Peers' calls, made of the session with their roles.
             while let Ok(asked) = local.try_recv() {
                 self.local(asked)?;
             }
             self.expire();
+            self.watch_trust();
             while let Ok((id, result)) = self.answers.1.try_recv() {
                 self.session.send(&ToKernel::Reply { id, result })?;
             }
@@ -1026,6 +1197,11 @@ impl Extension {
                 Some(FromKernel::Event { topic, .. }) if topic == "store.ready" => {
                     if let Err(err) = self.store_ready() {
                         eprintln!("imux mesh: moving its records to the store: {err}");
+                    }
+                }
+                Some(FromKernel::Event { topic, data }) if topic == "store.mesh.changed" => {
+                    if let Err(err) = self.store_changed(&data) {
+                        eprintln!("imux mesh: the store's change taken: {err}");
                     }
                 }
                 Some(FromKernel::Event { topic, data }) if topic == "pane.closed" => {
@@ -1197,7 +1373,12 @@ fn extension(
         &imux,
         target.as_deref(),
         "mesh",
-        &["pane.closed", "pane.key", "store.ready"],
+        &[
+            "pane.closed",
+            "pane.key",
+            "store.ready",
+            "store.mesh.changed",
+        ],
     )?;
     let (to_session, local) = mpsc::channel(256);
     let mut extension = Extension {
@@ -1219,11 +1400,21 @@ fn extension(
         key,
         to_session,
         stored: false,
-        audit_stored: None,
         configured: None,
+        trust_seen: None,
+        trust_looked: Instant::now(),
         #[cfg(unix)]
         door: None,
+        asked_to_end: std::sync::Arc::default(),
     };
+    // Asked to end, it ends at its next turn (20 ms at most), its peers
+    // left and what it holds kept, rather than at once with it lost.
+    #[cfg(unix)]
+    signal_hook::flag::register(
+        signal_hook::consts::SIGTERM,
+        std::sync::Arc::clone(&extension.asked_to_end),
+    )
+    .map_err(|err| format!("SIGTERM: {err}"))?;
     extension.begin()?;
     extension.serve(local)
 }

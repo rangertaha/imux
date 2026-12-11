@@ -1,14 +1,21 @@
 //! End to end: a session with both its mesh node and imux-store. The
-//! mesh's records go to the store, not to files: mesh.toml taken in once,
-//! then the store's configuration changed by `imux-mesh peer` and taken
-//! at once; a revocation kept there, not in the state folder; the audit
-//! trail there, not in audit.log; the node's door known there.
+//! mesh's records go to the store, and to the files all the same, never
+//! older than the store: mesh.toml taken in once, then the store's
+//! configuration changed by `imux-mesh peer` and taken at once, and
+//! copied into the state folder; a revocation kept there and in the state
+//! folder; the audit trail there and in audit.log; the node's door known
+//! there. The store stopped, the node takes the files: no peer the store
+//! took away is let back in.
 #![allow(
     clippy::disallowed_methods,
     reason = "tests and examples write as they like"
 )]
 #![cfg(unix)]
-#![expect(clippy::unwrap_used, reason = "tests: one scenario, start to end")]
+#![expect(
+    clippy::unwrap_used,
+    clippy::too_many_lines,
+    reason = "tests: one scenario, start to end"
+)]
 
 use std::path::PathBuf;
 use std::process::Command;
@@ -80,6 +87,15 @@ fn the_mesh_keeps_its_records_in_the_store() {
     let _ = std::fs::remove_dir_all(&dir);
     let extensions = dir.join("config/imux/extensions");
     std::fs::create_dir_all(&extensions).unwrap();
+    // The person's folder, as imux makes it: mesh.toml is written there
+    // while no store runs.
+    for folder in ["config", "config/imux"] {
+        std::fs::set_permissions(
+            dir.join(folder),
+            std::os::unix::fs::PermissionsExt::from_mode(0o700),
+        )
+        .unwrap();
+    }
     for name in ["mesh", "store"] {
         std::fs::write(
             extensions.join(format!("{name}.toml")),
@@ -97,7 +113,7 @@ fn the_mesh_keeps_its_records_in_the_store() {
             .to_peer_id()
             .to_string()
     };
-    let (dash, laptop) = (peer(1), peer(2));
+    let (dash, laptop, eve, direct) = (peer(1), peer(2), peer(3), peer(4));
     std::fs::write(
         dir.join("config/imux/mesh.toml"),
         format!("[peer.dash]\nid = \"{dash}\"\n"),
@@ -131,6 +147,12 @@ fn the_mesh_keeps_its_records_in_the_store() {
     assert_eq!(config["config"]["peer"]["laptop"]["role"], "operator");
     let peers = session.call("mesh.peers", "{}").unwrap();
     assert!(peers.to_string().contains(&laptop), "{peers}");
+    let copy = dir.join("state/imux/mesh/config.json");
+    let file = std::fs::read_to_string(&copy).unwrap();
+    assert!(
+        file.contains(&laptop),
+        "copied for when no store runs: {file}"
+    );
     // Shown as mesh.toml's text.
     let shown = session.run("imux-mesh", &["-t", SESSION, "config", "show"]);
     let shown = String::from_utf8_lossy(&shown.stdout);
@@ -138,6 +160,66 @@ fn the_mesh_keeps_its_records_in_the_store() {
         shown.contains("# kept in: store") && shown.contains("[peer.laptop]"),
         "{shown}"
     );
+    // Peers added at once, each by a command of its own: none lost (the
+    // node makes each change on the configuration as it is then).
+    let names: Vec<String> = (0..6).map(|n| format!("p{n}")).collect();
+    let ids: Vec<String> = (10..16).map(peer).collect();
+    let added: Vec<_> = names
+        .iter()
+        .zip(&ids)
+        .map(|(name, id)| {
+            let mut command = Command::new(bin("imux-mesh"));
+            command.args(["-t", SESSION, "peer", "add", name, "--id", id]);
+            session.env(&mut command);
+            command.spawn().unwrap()
+        })
+        .collect();
+    for mut one in added {
+        assert!(one.wait().unwrap().success());
+    }
+    let config = session.call("store.mesh.config", "{}").unwrap();
+    for name in &names {
+        assert!(
+            config["config"]["peer"].get(name).is_some(),
+            "{name}: {config}"
+        );
+    }
+    let taken: Vec<_> = names
+        .iter()
+        .map(|name| {
+            let mut command = Command::new(bin("imux-mesh"));
+            command.args(["-t", SESSION, "peer", "rm", name]);
+            session.env(&mut command);
+            command.spawn().unwrap()
+        })
+        .collect();
+    for mut one in taken {
+        assert!(one.wait().unwrap().success());
+    }
+    let config = session.call("store.mesh.config", "{}").unwrap();
+    for name in &names {
+        assert!(
+            config["config"]["peer"].get(name).is_none(),
+            "{name}: {config}"
+        );
+    }
+
+    // A change made straight to the store, by an admin: the node takes
+    // it at once, and its copy follows.
+    let mut changed = config["config"].clone();
+    changed["peer"]["direct"] = serde_json::json!({ "id": direct });
+    session
+        .call(
+            "store.mesh.configure",
+            &serde_json::json!({ "config": changed }).to_string(),
+        )
+        .unwrap();
+    session.until("mesh.peers", "{}", |peers| {
+        peers.to_string().contains(&direct)
+    });
+    let file = std::fs::read_to_string(&copy).unwrap();
+    assert!(file.contains(&direct), "{file}");
+
     // What the mesh would refuse is not kept.
     let refused = session.run(
         "imux-mesh",
@@ -150,7 +232,7 @@ fn the_mesh_keeps_its_records_in_the_store() {
             .is_none()
     );
 
-    // A revocation kept in the store, not in the state folder.
+    // A revocation kept in the store, and in the state folder.
     session
         .call("mesh.revoke", r#"{"peer": "laptop", "why": "test"}"#)
         .unwrap();
@@ -158,14 +240,40 @@ fn the_mesh_keeps_its_records_in_the_store() {
         trust["revoked"] == serde_json::json!([laptop])
     });
     let state = dir.join("state/imux/mesh");
-    assert!(!state.join("revoked").exists(), "kept in a file too");
+    let revoked = std::fs::read_to_string(state.join("revoked")).unwrap_or_default();
+    assert!(revoked.contains(&laptop), "kept in a file too: {revoked}");
 
-    // The audit trail in the store; audit.log not written.
+    // Another session's revocation, written to the state folder: this
+    // node takes it while it runs.
+    let added = session.run(
+        "imux-mesh",
+        &["-t", SESSION, "peer", "add", "eve", "--id", &eve],
+    );
+    assert!(added.status.success(), "{added:?}");
+    let revoked_file = state.join("revoked");
+    let revoked = std::fs::read_to_string(&revoked_file).unwrap_or_default() + &eve + "\n";
+    std::fs::write(&revoked_file, revoked).unwrap();
+    session.until("store.mesh.trust", "{}", |trust| {
+        trust["revoked"].to_string().contains(&eve)
+    });
+    let log = (0..100)
+        .map(|_| {
+            std::thread::sleep(Duration::from_millis(100));
+            std::fs::read_to_string(state.join("audit.log")).unwrap_or_default()
+        })
+        .find(|log| {
+            log.lines()
+                .any(|line| line.contains(&eve) && line.contains("revoke"))
+        })
+        .unwrap_or_default();
+    assert!(log.contains(&eve), "taken by the running node: {log}");
+
+    // The audit trail in the store, and in audit.log.
     session.until("store.events", r#"{"topic": "mesh.audit"}"#, |events| {
         events.to_string().contains("revoked here: test")
     });
     let log = std::fs::read_to_string(state.join("audit.log")).unwrap_or_default();
-    assert!(log.is_empty(), "{log}");
+    assert!(log.contains("revoked here: test"), "{log}");
 
     // The node's door known in the store.
     let doors = session.until("store.mesh.doors", "{}", |doors| {
@@ -187,4 +295,45 @@ fn the_mesh_keeps_its_records_in_the_store() {
             .get("laptop")
             .is_none()
     );
+    let file = std::fs::read_to_string(&copy).unwrap();
+    assert!(!file.contains(&laptop), "gone from the copy too: {file}");
+
+    // The store stopped: the node, reloaded, takes the files, which know
+    // all the store knew: laptop neither a peer nor let back in.
+    let stopped = session.run("imux", &["store", "stop", "-t", SESSION]);
+    assert!(stopped.status.success(), "{stopped:?}");
+    let reloaded = session.until("mesh.reload", "{}", |_| true);
+    assert!(reloaded.is_object(), "{reloaded}");
+    let config = session.until("mesh.config", "{}", |answer| answer["kept"] != "store");
+    assert!(config["config"]["peer"].get("laptop").is_none(), "{config}");
+    assert!(config["config"]["peer"].get("dash").is_some(), "{config}");
+    let peers = session.call("mesh.peers", "{}").unwrap();
+    assert!(!peers.to_string().contains(&laptop), "{peers}");
+    // Revoked still: a revocation now goes to the files alone.
+    session
+        .call("mesh.revoke", r#"{"peer": "dash", "why": "no store"}"#)
+        .unwrap();
+    let revoked = (0..100)
+        .map(|_| {
+            std::thread::sleep(Duration::from_millis(100));
+            std::fs::read_to_string(state.join("revoked")).unwrap_or_default()
+        })
+        .find(|revoked| revoked.contains(&dash))
+        .unwrap_or_default();
+    assert!(
+        revoked.contains(&laptop) && revoked.contains(&dash),
+        "{revoked}"
+    );
+
+    // A peer taken away while no store answers: the store, come back
+    // with its older configuration, does not bring it back.
+    let gone = session.run("imux-mesh", &["-t", SESSION, "peer", "rm", "dash"]);
+    assert!(gone.status.success(), "{gone:?}");
+    let started = session.run("imux", &["store", "start", "-t", SESSION]);
+    assert!(started.status.success(), "{started:?}");
+    let config = session.until("mesh.config", "{}", |answer| answer["kept"] == "store");
+    assert!(config["config"]["peer"].get("dash").is_none(), "{config}");
+    let kept = session.call("store.mesh.config", "{}").unwrap();
+    assert!(kept["config"]["peer"].get("dash").is_none(), "{kept}");
+    assert!(kept["config"]["peer"].get("direct").is_some(), "{kept}");
 }

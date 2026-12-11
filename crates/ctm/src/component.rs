@@ -841,6 +841,17 @@ pub trait Component<A: App = NoApp> {
         None
     }
 
+    /// The text of its rows `from` up to (not with) `to`, each counted
+    /// from the first row it ever showed (a terminal's lines as they
+    /// scroll on), and how many of them it no longer keeps (scrolled out
+    /// of its scrollback): for a program reading one command's output.
+    /// With `last_cols`, only as many columns of the last row. None by
+    /// default.
+    fn text_rows(&self, from: u64, to: u64, last_cols: Option<u16>) -> Option<(String, u64)> {
+        let _ = (from, to, last_cols);
+        None
+    }
+
     /// A key of its [`Self::text`]: while it is the same, the text is,
     /// so what was made from it (a finder's lines) is kept instead of
     /// read again. It must change with anything the text reads. None,

@@ -1,6 +1,7 @@
 //! `:services`: the session's extensions in a list (imux's own first),
-//! and the services the Rune plugins declared, each a row of its own: a chip of its state (running green, starting
-//! amber, stopped red), its name as the title, and a status bar of what
+//! and the services the Rune plugins declared, each a row of its own: a
+//! chip of its state (running green, starting amber, failing and stopped
+//! red), its name as the title, and a status bar of what
 //! it is (role, every session or not, how long it has run). Enter starts
 //! the one picked in this session, or stops it. Beside the list: its
 //! process's stats (pid, uptime, restarts, CPU, memory, threads), what
@@ -9,7 +10,7 @@
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use imux_kernel::supervisor::Stats;
+use imux_kernel::supervisor::{Stats, Waiting};
 
 /// The host command the list's picks come back as: `services toggle NAME`.
 pub(crate) const TOGGLE: &str = "toggle";
@@ -50,6 +51,11 @@ pub(crate) struct Service {
     pub(crate) started: bool,
     /// Its process, while it runs.
     pub(crate) stats: Option<Stats>,
+    /// While it waits to start (again): ends in a row, the next start,
+    /// how it last ended.
+    pub(crate) waiting: Option<Waiting>,
+    /// Ended again and again, not running steadily since.
+    pub(crate) failing: bool,
     /// What the kernel measured of it, while it is joined.
     pub(crate) meter: Option<imux_kernel::Meter>,
     /// Where its output is written.
@@ -58,30 +64,27 @@ pub(crate) struct Service {
 
 impl Service {
     /// Whether it runs: a plugin's once joined, an extension's while its
-    /// process is up.
+    /// process is up and it has joined the kernel (one up that never
+    /// joins is starting still, never seen running).
     const fn running(&self) -> bool {
         match self.kind {
             Kind::Plugin => self.started,
-            Kind::Own | Kind::Extension => self.stats.is_some(),
+            Kind::Own | Kind::Extension => self.stats.is_some() && self.meter.is_some(),
         }
     }
 
-    /// Its state, in a word: running, starting (started, its process not
-    /// up yet or waiting to start again), or stopped.
+    /// Its state, in a word: see [`state`].
     const fn state(&self) -> &'static str {
-        match (self.started, self.running()) {
-            (_, true) => "running",
-            (true, false) => "starting",
-            (false, false) => "stopped",
-        }
+        state(self.started, self.running(), self.failing)
     }
 
-    /// Its state's colour: running green, starting amber, stopped red.
-    const fn tone(&self) -> ctm::Tone {
-        match (self.started, self.running()) {
-            (_, true) => ctm::Tone::Ok,
-            (true, false) => ctm::Tone::Warning,
-            (false, false) => ctm::Tone::Danger,
+    /// Its state's colour: running green, starting amber, failing and
+    /// stopped red.
+    fn tone(&self) -> ctm::Tone {
+        match self.state() {
+            "running" => ctm::Tone::Ok,
+            "starting" => ctm::Tone::Warning,
+            _ => ctm::Tone::Danger,
         }
     }
 
@@ -95,11 +98,42 @@ impl Service {
         if let Some(stats) = self.stats {
             said.push(format!("up {}", short(stats.up)));
         }
+        if let Some(waiting) = self.waiting.as_ref().filter(|_| self.started) {
+            said.extend(waiting_words(waiting));
+        }
         if let Some(meter) = &self.meter {
             said.push(format!("{}/min", meter.per_minute));
         }
         said.join(" · ")
     }
+}
+
+/// A service's state in a word, one way for the list, `imux NAME status`
+/// and `imux ext list`: stopped (not started here), failing (ended
+/// [`imux_kernel::supervisor::FAILING`] times in a row or more, not
+/// running steadily since), running, or starting (its process not up
+/// yet, or waiting to start again).
+pub(crate) const fn state(started: bool, running: bool, failing: bool) -> &'static str {
+    match (started, failing, running) {
+        (false, ..) => "stopped",
+        (true, true, _) => "failing",
+        (true, false, true) => "running",
+        (true, false, false) => "starting",
+    }
+}
+
+/// What a wait to start again says: ends in a row, the next start, how
+/// it last ended.
+fn waiting_words(waiting: &Waiting) -> Vec<String> {
+    let mut said = Vec::new();
+    if waiting.ends > 0 {
+        said.push(format!("ended {}× in a row", waiting.ends));
+        said.push(format!("next start in {}", short(waiting.next)));
+    }
+    if let Some(last) = &waiting.last {
+        said.push(format!("last {last}"));
+    }
+    said
 }
 
 /// Where the session puts the services as they are now, while the list
@@ -226,7 +260,15 @@ impl ctm::ChooserSource for Services {
 /// What the preview says of its process: its stats while it runs.
 fn stats_lines(service: &Service) -> Vec<String> {
     let Some(stats) = service.stats else {
-        return vec![format!("process   none ({})", service.state())];
+        let mut lines = vec![format!("process   none ({})", service.state())];
+        if let Some(waiting) = service.waiting.as_ref().filter(|_| service.started) {
+            lines.extend(
+                waiting_words(waiting)
+                    .into_iter()
+                    .map(|said| format!("          {said}")),
+            );
+        }
+        return lines;
     };
     let mut lines = vec![
         format!("pid       {}", stats.pid),
@@ -390,12 +432,13 @@ fn log_tail(path: &Path) -> Vec<String> {
         return vec!["  (nothing written yet)".to_owned()];
     };
     let size = file.metadata().map_or(0, |meta| meta.len());
-    let from = size.saturating_sub(LOG_BYTES);
+    // One byte more before its end: whether the read starts a line.
+    let from = size.saturating_sub(LOG_BYTES + 1);
     if file.seek(SeekFrom::Start(from)).is_err() {
         return vec!["  (its log could not be read)".to_owned()];
     }
     let mut bytes = Vec::new();
-    let most = usize::try_from(LOG_BYTES).unwrap_or(usize::MAX);
+    let most = usize::try_from(LOG_BYTES + 1).unwrap_or(usize::MAX);
     let read = imux_kernel::read::each_chunk(&mut file, 8192, |chunk| {
         bytes.extend_from_slice(chunk);
         bytes.len() < most
@@ -403,10 +446,18 @@ fn log_tail(path: &Path) -> Vec<String> {
     if read.is_err() {
         return vec!["  (its log could not be read)".to_owned()];
     }
-    let text = String::from_utf8_lossy(&bytes);
+    // Read from the start, or from right after a line's end: whole
+    // lines. Else the first is cut: not shown when there are more, its
+    // end shown when it is the only one (one line longer than the read).
+    let cut = from > 0 && bytes.first() != Some(&b'\n');
+    let whole = if from > 0 {
+        bytes.get(1..).unwrap_or_default()
+    } else {
+        &bytes[..]
+    };
+    let text = String::from_utf8_lossy(whole);
     let mut lines: Vec<&str> = text.lines().collect();
-    // A line cut where the read began is not shown.
-    if from > 0 && !lines.is_empty() {
+    if cut && lines.len() > 1 {
         lines.remove(0);
     }
     lines[lines.len().saturating_sub(LOG_LINES)..]
@@ -435,6 +486,12 @@ mod tests {
                 up: Duration::from_secs(125),
                 ends: 0,
             }),
+            waiting: (!running).then_some(Waiting {
+                ends: 0,
+                next: Duration::ZERO,
+                last: None,
+            }),
+            failing: false,
             log: PathBuf::from("/nonexistent/log"),
             meter: running.then(|| imux_kernel::Meter {
                 received: 4,
@@ -475,6 +532,33 @@ mod tests {
     }
 
     #[test]
+    fn one_ending_again_and_again_is_failing_red_with_its_ends_and_next_start() {
+        let mut broken = service("broken", false, true, false);
+        broken.failing = true;
+        broken.waiting = Some(Waiting {
+            ends: 3,
+            next: Duration::from_secs(4),
+            last: Some("exit status: 1".to_owned()),
+        });
+        let mut list = Services::new(vec![broken], Fresh::default());
+        let rows = list.rows("");
+        assert_eq!(rows[0].chip, "failing");
+        assert_eq!(rows[0].tone, ctm::Tone::Danger);
+        assert_eq!(
+            rows[0].note,
+            "operator · disabled · ended 3× in a row · next start in 4s · last exit status: 1"
+        );
+        let preview = list.preview("broken");
+        assert!(
+            preview.iter().any(|line| line.contains("next start in 4s")),
+            "{preview:?}"
+        );
+        assert_eq!(state(false, false, true), "stopped");
+        assert_eq!(state(true, false, true), "failing");
+        assert_eq!(state(true, true, true), "failing", "up, but not steadily");
+    }
+
+    #[test]
     fn a_pick_toggles_it_here_and_the_preview_has_its_stats() {
         let mut list = Services::new(vec![service("mesh", true, true, true)], Fresh::default());
         assert!(matches!(
@@ -496,6 +580,49 @@ mod tests {
             has("latency   avg 1.5ms · max 2.0ms · last 1.0ms"),
             "{preview:?}"
         );
+    }
+
+    #[test]
+    fn an_extension_up_but_never_joined_is_starting() {
+        let mut unjoined = service("quiet", false, true, true);
+        unjoined.meter = None;
+        let mut list = Services::new(vec![unjoined], Fresh::default());
+        assert_eq!(list.rows("")[0].chip, "starting");
+    }
+
+    #[test]
+    fn a_log_tail_shows_whole_lines_and_one_too_long_its_end() {
+        let log = std::env::temp_dir().join(format!("imux-tail-{}.log", std::process::id()));
+        let read = usize::try_from(LOG_BYTES).unwrap_or(usize::MAX);
+        // One line longer than what is read: its end shown.
+        let mut oversized = vec![b'a'; read * 2];
+        oversized.extend_from_slice(b"end\n");
+        let _ = std::fs::write(&log, &oversized);
+        let tail = log_tail(&log);
+        // Lines that start right where the read begins: all of them.
+        let mut exact = vec![b'b'; 100];
+        exact.push(b'\n');
+        let line = format!("{}\n", "c".repeat(read / 2 - 1));
+        exact.extend_from_slice(line.as_bytes());
+        exact.extend_from_slice(line.as_bytes());
+        let _ = std::fs::write(&log, &exact);
+        let whole = log_tail(&log);
+        // A line cut and lines after it: the cut one not shown.
+        let mut cut = vec![b'd'; read];
+        cut.extend_from_slice(b"\nlast\n");
+        let _ = std::fs::write(&log, &cut);
+        let after = log_tail(&log);
+        let _ = std::fs::remove_file(&log);
+        assert_eq!(
+            tail.len(),
+            1,
+            "{:?}",
+            tail.iter().map(String::len).collect::<Vec<_>>()
+        );
+        assert!(tail[0].ends_with("aend"));
+        assert_eq!(whole.len(), 2);
+        assert!(whole.iter().all(|line| line.trim_start().starts_with('c')));
+        assert_eq!(after, ["  last"]);
     }
 
     #[test]

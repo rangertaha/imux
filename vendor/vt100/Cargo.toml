@@ -43,7 +43,10 @@ repository = "https://github.com/doy/vt100-rust"
 
 [features]
 default = ["std"]
-std = ["vte/std"]
+# imux's patch: vte without its `std`, which keeps an OSC string in a
+# Vec without limit (an OSC never ended grows without end); without it,
+# 1024 bytes at most.
+std = []
 
 [lib]
 name = "vt100"

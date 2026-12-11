@@ -965,13 +965,11 @@ impl<A: App> Manager<A> {
         }
         let inner = block.inner(placed.area);
         block.render(placed.area, buf);
-        // The mode's letter in the top left corner (`mode_chip`), then the
+        // The mode's letter in the top left corner (`mode_chip`) of a pane
+        // with a top line (titled, or under tabs or a stack), then the
         // name: the focused pane's a chip, the others' in their lines'
         // colour.
-        let letter = if !(self.config().mode_chip
-            && sides.contains(Borders::TOP)
-            && placed.frame == crate::layout::Frame::Titled)
-        {
+        let letter = if !(self.config().mode_chip && sides.contains(Borders::TOP)) {
             Letter::None
         } else if focused {
             Letter::Chip
@@ -1005,8 +1003,10 @@ impl<A: App> Manager<A> {
         }
         let focused = self.tree().focused();
         for placed in placement.panes.iter().filter(|placed| !placed.floating) {
+            // One with a top line (titled, under tabs, exploded) has it in
+            // its corner ([`Self::draw_frame`]).
             let topped = self.sides(placed).contains(Borders::TOP)
-                && placed.frame == crate::layout::Frame::Titled;
+                && placed.frame != crate::layout::Frame::Bare;
             if topped || placed.frame == crate::layout::Frame::Compact || placed.area.is_empty() {
                 continue;
             }

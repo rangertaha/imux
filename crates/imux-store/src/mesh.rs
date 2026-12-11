@@ -7,7 +7,8 @@
 //!   taken. Only ever added to: a revocation is never lost to a write
 //!   that did not know of it;
 //! * `mesh_peer`: each node's peers as it last saw them (connected,
-//!   where, until when admitted), by session and peer ID;
+//!   where, until when admitted), by session and peer ID: a session's
+//!   forgotten as its store starts and as it ends;
 //! * `mesh_door`: where each session's node takes the machine's shell
 //!   commands (`NAME.mesh`).
 //!
@@ -41,6 +42,21 @@ pub(crate) const METHODS: [(&str, imux_kernel::Role); 7] = {
 
 /// The topic a node tells its peers' state on.
 pub(crate) const PEER_TOPIC: &str = "mesh.peer";
+
+/// The topic a change of what grants access is told on (`{what:
+/// "config" | "trust"}`), whoever made it: the session's mesh node takes
+/// it at once (reloaded, its copy in the state folder refreshed), an
+/// admin's call made straight to the store as much as its own.
+pub(crate) const CHANGED_TOPIC: &str = "store.mesh.changed";
+
+/// What call `method`, answered, changed: told on [`CHANGED_TOPIC`].
+pub(crate) fn changes(method: &str) -> Option<&'static str> {
+    match method {
+        "store.mesh.configure" => Some("config"),
+        "store.mesh.trusted" => Some("trust"),
+        _ => None,
+    }
+}
 
 /// The first row of the first statement's answer, if any.
 fn first_row(results: Vec<Value>) -> Value {
@@ -179,6 +195,16 @@ pub(crate) fn keep_peer(db: &Database, session: &str, data: &Value) {
     );
 }
 
+/// Session `session`'s nodes' word on their peers forgotten: kept while
+/// it runs, never past it (its node's last word, a run before, no longer
+/// true). Done as its store starts and as its session ends.
+pub(crate) fn forget_peers(db: &Database, session: &str) {
+    db.write(
+        "DELETE mesh_peer WHERE session = $sess",
+        json!({ "sess": session }),
+    );
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -186,9 +212,8 @@ mod tests {
     #[test]
     #[expect(clippy::expect_used, reason = "tests")]
     fn the_mesh_s_records_kept_and_never_fewer_revocations() -> Result<(), String> {
-        let folder = std::env::temp_dir().join(format!("imux-store-mesh-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&folder);
-        let db = Database::open(&folder.join("db"))?;
+        let folder = crate::scratch::Scratch::new("mesh");
+        let db = Database::open(&folder.path().join("db"))?;
         let ask = |method: &str, params: Value| {
             call(&db, "main", method, &params).expect("a store.mesh method")
         };
@@ -199,6 +224,10 @@ mod tests {
         ask("store.mesh.configure", json!({ "config": config }))?;
         assert_eq!(ask("store.mesh.config", json!({}))?["config"], config);
         assert!(ask("store.mesh.configure", json!({ "config": "text" })).is_err());
+        // Changes of what grants access are told; reads are not.
+        assert_eq!(changes("store.mesh.configure"), Some("config"));
+        assert_eq!(changes("store.mesh.trusted"), Some("trust"));
+        assert_eq!(changes("store.mesh.config"), None);
 
         // Revocations added to, never replaced.
         ask(
@@ -235,8 +264,13 @@ mod tests {
             );
         }
         let peers = ask("store.mesh.peers", json!({}))?;
+        // Its session ended: forgotten, another's kept.
+        keep_peer(&db, "other", &json!({ "id": "12D3KooWx", "name": "x" }));
+        forget_peers(&db, "main");
+        let left = ask("store.mesh.peers", json!({}))?;
         drop(db);
-        let _ = std::fs::remove_dir_all(&folder);
+        assert_eq!(left.as_array().map(Vec::len), Some(1), "{left}");
+        assert_eq!(left[0]["session"], "other");
         assert_eq!(peers.as_array().map(Vec::len), Some(1), "{peers}");
         assert_eq!(peers[0]["connected"], false);
         assert_eq!(peers[0]["session"], "main");

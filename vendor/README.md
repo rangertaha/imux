@@ -27,24 +27,72 @@ marked "imux's patch" in the code, and all are in `vt100.patch`:
 - **The cursor is reported as xterm reports it** (`Screen::cursor_reported`):
   for a cursor position report, counted from the scroll region's top in
   origin mode, and at the last column (not past it) after a write there.
-- **Lines moved are counted** (`Screen::scrolled`): every row pushed into
-  the scrollback, so copy mode follows its lines even where a full
-  scrollback lets its oldest go and keeps the view's offset.
+- **Lines moved are counted** (`Screen::scrolled`): every row scrolled
+  off the main screen's top, kept in the scrollback or not (a small one,
+  or none), so copy mode follows its lines even where a full scrollback
+  lets its oldest go and keeps the view's offset. A reset (`ESC c`)
+  keeps the count.
+- **The main screen is read whatever is shown** (`Screen::main_rows`,
+  `Screen::main_scrollback_len`, `Screen::main_cursor_position`): a
+  command's output, counted in the main screen's rows, is read from it
+  while an editor shows the alternate screen.
 - **Numberings are counted** (`Screen::epoch`): the scrollback cleared
   (`CSI 3 J`, `clear`) or the terminal reset (`ESC c`) numbers the lines
   anew, so copy mode drops places kept in the old numbering.
-- **REP repeats no more than the screen holds** (`Screen::rep`): more
-  only scrolls the same character by, and 64 KB of `CSI 65535 b` held the
-  parser for seconds (7 s at 80×24; 0.47 s now).
-- **A blanked cell takes the attributes in use** (`Grid::set_blank`, set
-  wherever the screen changes its grid): scrolling (a line feed at the
-  bottom, `CSI S`, `CSI T`, `ESC M`), inserting and deleting lines and
-  characters fill with the background in use, as an erase already did:
-  the background-colour erase `xterm-256color` says the terminal does.
+- **REP repeats no further than the line's end** (`Screen::rep`), as
+  tmux repeats: a program repeats a run within a line, and each `CSI b`
+  then costs at most a row. 0.18.1 repeated all 65535 (64 KB of `CSI
+  65535 b`: 7 s at 80×24); capped at a screen (round one), a 4 KB slice
+  still took up to 1.5 s; now 40–60 µs at 200×1000.
+- **A blanked cell takes the background in use** (`Grid::set_blank`,
+  set wherever the screen changes its grid; `Attrs::erased`): scrolling
+  (a line feed at the bottom, `CSI S`, `CSI T`, `ESC M`), inserting and
+  deleting lines and characters, and the erases (`CSI J`, `CSI K`, `CSI
+  X`) fill with the background colour alone, not its underline, inverse
+  or other modes (0.18.1's erases took them all): the background-colour
+  erase `xterm-256color` says the terminal does, as xterm and tmux do it.
 - **Tab stops can be set and cleared** (`Screen::hts`, `Screen::tbc`):
   `ESC H` sets one where the cursor is, `CSI g` clears it and `CSI 3 g`
   clears every one; a tab goes to the next (every eighth column until a
-  program sets its own).
+  program sets its own). The first set or cleared fills in every eighth
+  as far as any width, so a screen widened later still has them; with a
+  wrap pending, the last column is the cursor's. The stops are a bitset
+  (8 KB), so the first set or clear costs a fill, not 8191 inserts.
+- **CHT and CBT** (`CSI n I`, `CSI n Z`: `Screen::cht`, `Screen::cbt`)
+  move forward and back by tab stops; 0.18.1 ignored them. A tab with a
+  wrap pending leaves the cursor, so what follows goes on the next row
+  (as xterm and tmux), not over the last column.
+- **RI above the scroll region moves up and scrolls nothing**
+  (`Grid::row_dec_scroll`): only at the region's top does `ESC M`
+  scroll it.
+- **DECSTBM homes to the screen's top** (`Grid::set_scroll_region`), to
+  the region's only in origin mode.
+- **A character widened on the bottom row is kept** (`Screen::text`):
+  U+FE0F after a character in the last column of the bottom row
+  scrolls the screen, and the character is moved from the row it
+  scrolled up to (`Grid::col_wrap` says how far), not lost.
+- **Modes 1047 and 1048**: 1047 is the alternate screen as 47, cleared
+  on leaving (as xterm); 1048 saves and restores the cursor (DECSC,
+  DECRC).
+- **vte without `std`** (`Cargo.toml`): vt100's `std` no longer turns
+  on vte's, which keeps an OSC string in a `Vec` without limit (`ESC ]
+  0 ;` never ended grew the process by all that followed); without it
+  vte keeps 1024 bytes at most.
+- **Each screen saves its own attributes with the cursor**
+  (`Grid::save_cursor`): `ESC 7` on the alternate screen no longer
+  overwrites what entering it (`CSI ? 1049 h`) saved for the main one.
+- **A screen is at least two columns wide** (`Size::least`, in
+  `Grid::new` and `Grid::set_size`, so `Parser::new` and every resize):
+  at one column a character widened by U+FE0F left the cursor past a
+  cell that is not there, and a combining character after it panicked;
+  a combining character with no cell before the cursor is now left out
+  rather than unwrapped.
+- **VPA honours origin mode** (`Grid::row_set`): `CSI n d` counts from
+  the scroll region's top and stays in it, as `CSI H` does.
+- **Edits with a wrap pending act on the last column**
+  (`Grid::edit_pos`): `CSI K`, `CSI X`, `CSI P` and `CSI @` right after a
+  write to the last column change that column, as xterm; 0.18.1 did
+  nothing (the cursor is kept one past it).
 
 Measured on 30 MB at 120×40, scrollback 2000 (scrollback 0 in brackets),
 in ns a byte, 0.18.1 → patched: line feeds alone 405 → 61 (161 → 47);
@@ -95,3 +143,44 @@ taken (it fails on 0.5.0-alpha); `make test` runs the crate's tests.
 
 To update: copy the new release over `libp2p-stream/`, then apply
 `libp2p-stream.patch`. Drop the patch when a release buffers them.
+
+## rune 0.14.2
+
+[rune](https://crates.io/crates/rune) (MIT OR Apache-2.0, `rune/LICENSE-MIT`),
+the scripting language of `init.rn` and the plugins, patched in the same
+way. Each change is marked "imux's patch", all in `rune.patch`:
+
+- **One budget, however a script is called back** (`runtime::budget`):
+  `budget::acquire` moved the thread's budget into the running virtual
+  machine's guard and left `usize::MAX` meanwhile, so a closure a native
+  function called back (`v.sort_by(|a, b| loop {})`, `iter().map`) ran in
+  a machine of its own without limit and held the session for ever. The
+  guard now takes from the thread's budget itself: every instruction,
+  nested or not, counts.
+- **Native loops take from the budget too** (`budget::step`): each item
+  a native function takes from an iterator (`Caller::call`, which
+  `count`, `nth`, `fold`, `find` and the rest go through, and
+  `Value::protocol_next`, `_next_back`, `_nth_back`, which the adapters
+  and `collect` go through) and each node compared, ordered or hashed
+  (`Deeper::vm`) takes a step, failing as the virtual machine does when
+  it is spent. They took none, so `(0..).iter().count()`, or a list
+  holding the same list twice at each of 60 levels compared with itself
+  (2^60 nodes, nothing allocated, 60 deep), ran on for hours whatever the
+  budget. `src/tests/imux_budget.rs` runs each under a budget.
+- **Values are followed 256 levels deep at most** (`runtime::value`'s
+  `Deeper`): comparing (`==`, `<`, `cmp`), hashing, formatting (`{:?}`,
+  `{}`) and serializing recursed as deep as a value went, so a list
+  holding itself (`let v = []; v.push(v); v == v`) went until the stack
+  was gone and took the process with it. Past 256 they fail.
+- **A block ending in its own variable keeps its value**
+  (`compile::v1::assemble::block`): as a closure's body or a function's
+  last expression, `{ let v = [1, 2]; v }` handed back the variable's
+  place, which the block's end cleared: an empty value (`cannot serialize
+  empty values`). Its value now has a place outside the block.
+
+`tests/` and the crate's `[[test]]`s are as published, with
+`src/tests/imux_budget.rs` added; `benches/` is left out. `make test`
+runs the crate's `imux_budget` tests. To update: copy the new release
+over `rune/` (without `benches/`), then apply `rune.patch` (regenerate it
+with `diff -ruN -x LICENSE-MIT -x benches -x target -x Cargo.lock`
+against the registry copy). Drop each change a release makes.

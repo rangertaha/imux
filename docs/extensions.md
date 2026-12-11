@@ -46,9 +46,44 @@ $ imux mesh enable          # with every session from now, and this one at once
 $ imux mesh disable         # with none, stopped here
 $ imux mesh start           # in this session only, until it ends (-t SESSION: that one)
 $ imux mesh stop
-$ imux mesh status          # enabled or not, running here or not
+$ imux mesh status          # enabled or not; running, starting, failing or stopped here
 $ imux mesh logs            # what it wrote
 ```
+
+With no `-t`, `enable`, `disable`, `start`, `stop`, `status` and `logs`
+(and `imux ext`'s) act in the session they run in, else the only
+session running; with several running and none named they say which,
+and take none (`imux ext list` then lists the manifests, no session's
+state).
+
+A session runs its extensions with the very `imux` binary it runs
+(`/proc/self/exe` on Linux): one started after `imux` is upgraded under
+a running session is still the session's own build. One stopped (`stop`,
+`disable`, its manifest changed, the session renamed or ending) is asked
+to end first (`SIGTERM`, to its whole process group) and given two
+seconds, then stopped whole (two seconds for all of the group, not its
+first program alone: a wrapper script that ends at once leaves what it
+started its grace): the store writes what panes wrote and it
+still held, the mesh says goodbye. The session never waits on it; one
+of the same name starts again only once it is gone. A manifest's
+`description` changed restarts nothing.
+
+Each one's output goes to `SESSION+NAME.log` beside the session's
+socket; past 4 MiB, when it starts or while it runs, that log is moved
+to `SESSION+NAME.log.1` (one there before goes; while it runs, copied
+there and emptied, the extension writing on into it). `logs` prints both, as
+written. They move with the session when it is renamed, and go when it
+is ended on purpose (killed without `--keep`, quit, its last pane
+closed) or started afresh.
+
+A Rune plugin's service and an extension never share a name: at a
+session's start a plugin's service named as an extension is left out,
+and so is one providing a method in an extension's namespace (`mesh.`,
+`store.`, another plugin's service's) or the session's (`pane.`); a
+manifest written later with a plugin's service's name is left out when
+the config is read again; all said. A plugin's service is an operator:
+it publishes none of the session's topics (`mesh.event.*` included) and
+replaces none of its methods ([scripting](scripting.md)).
 
 Any other words are its own (`imux mesh run b -- uptime`, `imux dag
 plan.toml`; `imux mesh --help`). `enable` writes
@@ -58,8 +93,12 @@ and without them it is imux's own. `imux ext list` shows them with the rest.
 
 In a session, `:services` (or SESSION → Services in the menu) lists them,
 imux's own first: each row a chip of its state (running green, starting
-amber, stopped red), its name, and a status bar (its role, enabled or
-not, how long it has run, its messages a minute). Enter starts the one
+amber, failing and stopped red), its name, and a status bar (its role,
+enabled or not, how long it has run, its messages a minute; while it
+waits to start again, how many times it ended in a row, when it starts
+next and how it last ended). One that has ended twice in a row or more,
+and not run steadily (30 s) since, is failing; `imux NAME status` and
+`imux ext list` say so too. Enter starts the one
 picked in this session, or stops it. Beside the list, its preview:
 
 - its process: pid, uptime, restarts, CPU time, memory, threads, log size;
@@ -70,7 +109,8 @@ picked in this session, or stops it. Beside the list, its preview:
 - its role, command, and the end of its log.
 
 The list stays as the services are: one starting is seen running once
-it joins.
+its process is up and it has joined the kernel; one up that never
+joins stays starting.
 
 <div class="cast" data-src="casts/services.cast"></div>
 

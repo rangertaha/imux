@@ -99,4 +99,277 @@ mod imux_tests {
         parser.screen_mut().set_scrollback(2);
         assert_eq!(parser.screen().contents(), "6\n7\n8");
     }
+
+    fn screen(rows: u16, cols: u16) -> crate::Parser {
+        crate::Parser::new(
+            NonZeroU16::new(rows).unwrap(),
+            NonZeroU16::new(cols).unwrap(),
+            10,
+        )
+    }
+
+    /// Where `X` is on the screen.
+    fn find_x(parser: &crate::Parser) -> (u16, u16) {
+        let (rows, cols) = parser.screen().size();
+        for row in 0..rows.get() {
+            for col in 0..cols.get() {
+                if parser.screen().cell(row, col).unwrap().contents() == "X" {
+                    return (row, col);
+                }
+            }
+        }
+        panic!("no X on the screen");
+    }
+
+    /// A row scrolled in takes the background in use, not its underline
+    /// or inverse (as xterm and tmux); an erase likewise.
+    #[test]
+    fn a_blank_takes_the_background_alone() {
+        let mut parser = screen(2, 6);
+        parser.process(b"a\r\nb\x1b[4;7;44mX\r\n\x1b[m");
+        let cell = parser.screen().cell(1, 3).unwrap();
+        assert_eq!(cell.bgcolor(), crate::Color::Idx(4));
+        assert!(!cell.underline() && !cell.inverse());
+        parser.process(b"\x1b[1;31;4;7;42m\x1b[K\x1b[2X\x1b[J");
+        let cell = parser.screen().cell(1, 0).unwrap();
+        assert_eq!(cell.bgcolor(), crate::Color::Idx(2));
+        assert_eq!(cell.fgcolor(), crate::Color::Default);
+        assert!(!cell.underline() && !cell.inverse() && !cell.bold());
+    }
+
+    /// `ESC 7` on the alternate screen keeps its attributes there: leaving
+    /// it restores those saved on entering.
+    #[test]
+    fn the_alternate_screen_saves_attributes_of_its_own() {
+        let mut parser = screen(5, 5);
+        parser.process(b"\x1b[?1049h\x1b[44m\x1b7\x1b[m\x1b[?1049l\r\n\r\n\r\nX");
+        assert_eq!(parser.screen().bgcolor(), crate::Color::Default);
+        assert_eq!(
+            parser.screen().cell(3, 0).unwrap().bgcolor(),
+            crate::Color::Default
+        );
+    }
+
+    /// A screen asked for one column has two, and a character widened
+    /// then combined at its edge is no panic.
+    #[test]
+    fn one_column_is_two_and_no_panic() {
+        let mut parser = screen(3, 1);
+        assert_eq!(parser.screen().size().1.get(), 2);
+        parser.process("\u{2764}\u{fe0f}\u{301}".as_bytes());
+        parser.set_size(NonZeroU16::new(3).unwrap(), NonZeroU16::new(1).unwrap());
+        assert_eq!(parser.screen().size().1.get(), 2);
+        parser.process("\u{2764}\u{fe0f}\u{301}\u{2764}\u{fe0f}\u{301}".as_bytes());
+    }
+
+    /// REP repeats no further than the line's end, as tmux.
+    #[test]
+    fn rep_stops_at_the_end_of_the_line() {
+        let mut parser = screen(3, 10);
+        parser.process(b"abc\x1b[65535b");
+        assert_eq!(parser.screen().contents(), "abcccccccc");
+        assert_eq!(parser.screen().cursor_position(), (0, 10));
+        parser.process(b"\x1b[65535b");
+        assert_eq!(parser.screen().contents(), "abcccccccc");
+    }
+
+    /// Stops set by a program reach past the screen's width: widened, the
+    /// screen still has every eighth; HTS with a wrap pending sets the
+    /// last column.
+    #[test]
+    fn tab_stops_reach_past_a_resize() {
+        let mut parser = screen(2, 20);
+        parser.process(b"\x1b[5G\x1bH\r");
+        parser.set_size(NonZeroU16::new(2).unwrap(), NonZeroU16::new(40).unwrap());
+        parser.process(b"\t1\t2\t3\t4");
+        let row: alloc::string::String = (0..40)
+            .map(|col| parser.screen().cell(0, col).unwrap().contents())
+            .map(|c| if c.is_empty() { " " } else { c })
+            .collect();
+        assert_eq!(row.trim_end(), "    1   2       3       4");
+
+        let mut parser = screen(2, 10);
+        parser.process(b"\x1b[3g0123456789\x1bH\r\tX");
+        assert_eq!(find_x(&parser), (0, 9));
+    }
+
+    /// CHT (`CSI n I`) and CBT (`CSI n Z`) move by tab stops.
+    #[test]
+    fn cht_and_cbt_move_by_tab_stops() {
+        let mut parser = screen(3, 80);
+        parser.process(b"abcdefghijklmnop\x1b[ZX");
+        assert_eq!(find_x(&parser), (0, 8));
+        let mut parser = screen(3, 80);
+        parser.process(b"\x1b[2IX");
+        assert_eq!(find_x(&parser), (0, 16));
+        let mut parser = screen(3, 80);
+        parser.process(b"\x1b[20G\x1b[9ZX");
+        assert_eq!(find_x(&parser), (0, 0));
+    }
+
+    /// VPA (`CSI d`) counts from the scroll region's top in origin mode.
+    #[test]
+    fn vpa_in_origin_mode() {
+        let mut parser = screen(5, 5);
+        parser.process(b"\x1b[2;4r\x1b[?6h\x1b[1dX");
+        assert_eq!(find_x(&parser), (1, 0));
+        parser.process(b"\x1b[9dY");
+        assert_eq!(parser.screen().cell(3, 1).unwrap().contents(), "Y");
+    }
+
+    /// EL, ECH, DCH and ICH with a wrap pending act on the last column.
+    #[test]
+    fn edits_with_a_wrap_pending_act_on_the_last_column() {
+        for edit in ["\x1b[K", "\x1b[X", "\x1b[P", "\x1b[@"] {
+            let mut parser = screen(2, 10);
+            parser.process(alloc::format!("abcdefghij{edit}").as_bytes());
+            assert_eq!(parser.screen().contents(), "abcdefghi", "{edit:?}");
+        }
+    }
+
+    /// An OSC string is kept to 1024 bytes, `std` or not: one never
+    /// ended (`ESC ] 0 ;` then output for ever) cannot grow the parser.
+    #[test]
+    fn an_osc_string_is_kept_to_1024_bytes() {
+        struct Title(usize);
+        impl crate::Callbacks for Title {
+            fn set_window_title(&mut self, _: &mut crate::Screen, title: &[u8]) {
+                self.0 = title.len();
+            }
+        }
+        let mut parser = crate::Parser::new_with_callbacks(
+            NonZeroU16::new(2).unwrap(),
+            NonZeroU16::new(10).unwrap(),
+            0,
+            Title(0),
+        );
+        parser.process(b"\x1b]0;");
+        for _ in 0..64 {
+            parser.process(&[b'y'; 1024]);
+        }
+        parser.process(b"\x07");
+        assert!(parser.callbacks().0 <= 1024, "{}", parser.callbacks().0);
+    }
+
+    /// RI above the scroll region moves up, and scrolls nothing.
+    #[test]
+    fn ri_above_the_scroll_region_scrolls_nothing() {
+        let mut parser = screen(5, 4);
+        parser.process(b"1111\r\n2222\r\n3333\r\n4444\r\n5555");
+        let before = parser.screen().contents();
+        parser.process(b"\x1b[3;4r\x1b[1;1H\x1bM");
+        assert_eq!(parser.screen().contents(), before);
+        parser.process(b"\x1b[2;1H\x1bMX");
+        assert_eq!(find_x(&parser), (0, 0));
+    }
+
+    /// A character widened by U+FE0F in the last column of the bottom
+    /// row goes to the next row, the screen scrolled: it is not lost.
+    #[test]
+    fn a_character_widened_on_the_bottom_row_is_kept() {
+        let mut parser = screen(2, 4);
+        parser.process("ab\r\nxyz\u{2764}\u{fe0f}Q".as_bytes());
+        let screen = parser.screen();
+        assert_eq!(screen.cell(1, 0).unwrap().contents(), "\u{2764}\u{fe0f}");
+        assert_eq!(screen.cell(1, 2).unwrap().contents(), "Q");
+        assert_eq!(screen.cell(0, 3).unwrap().contents(), "");
+    }
+
+    /// A tab with a wrap pending leaves the cursor: what follows goes on
+    /// the next row, not over the last column (as xterm and tmux).
+    #[test]
+    fn a_tab_with_a_wrap_pending_leaves_the_last_column() {
+        let mut parser = screen(3, 4);
+        parser.process(b"abcd\tX");
+        assert_eq!(parser.screen().contents(), "abcdX");
+        assert_eq!(find_x(&parser), (1, 0));
+    }
+
+    /// DECSTBM homes the cursor to the screen's top, to the region's
+    /// only in origin mode.
+    #[test]
+    fn decstbm_homes_to_the_top() {
+        let mut parser = screen(5, 5);
+        parser.process(b"\x1b[3;5H\x1b[2;4rX");
+        assert_eq!(find_x(&parser), (0, 0));
+        let mut parser = screen(5, 5);
+        parser.process(b"\x1b[?6h\x1b[3;5H\x1b[2;4rX");
+        assert_eq!(find_x(&parser), (1, 0));
+    }
+
+    /// Rows scrolled off are counted though the scrollback keeps none,
+    /// or not all.
+    #[test]
+    fn scrolled_counts_rows_not_kept() {
+        let rows = NonZeroU16::new(3).unwrap();
+        let cols = NonZeroU16::new(10).unwrap();
+        let mut parser = crate::Parser::new(rows, cols, 0);
+        parser.process(b"1\r\n2\r\n3\r\n4\r\n");
+        assert_eq!(parser.screen().scrolled(), 2);
+        let mut parser = crate::Parser::new(rows, cols, 1);
+        parser.process(b"1\r\n2\r\n3\r\n4\r\n5\r\n");
+        assert_eq!(parser.screen().scrolled(), 3);
+    }
+
+    /// `ESC c` makes the screen anew, the count of rows scrolled going
+    /// on from the old one's.
+    #[test]
+    fn a_reset_keeps_the_count_scrolled() {
+        let mut parser = screen(3, 10);
+        parser.process(b"1\r\n2\r\n3\r\n4\r\n5\r\n");
+        assert_eq!(parser.screen().scrolled(), 3);
+        let epoch = parser.screen().epoch();
+        parser.process(b"\x1bc");
+        assert_eq!(parser.screen().scrolled(), 3);
+        assert_ne!(parser.screen().epoch(), epoch);
+    }
+
+    /// Tab stops: a set and a clear after a reset, cheap; every eighth
+    /// as before, the one set, the one cleared.
+    #[test]
+    fn tab_stops_set_and_cleared() {
+        let mut parser = screen(2, 40);
+        parser.process(b"\x1b[3G\x1bH\x1b[17G\x1b[g\r\t1\t2\t3\t4");
+        let row: alloc::string::String = (0..40)
+            .map(|col| parser.screen().cell(0, col).unwrap().contents())
+            .map(|c| if c.is_empty() { " " } else { c })
+            .collect();
+        assert_eq!(row.trim_end(), "  1     2               3       4");
+        parser.process(b"\x1b[3ZX");
+        assert_eq!(find_x(&parser), (0, 8));
+    }
+
+    /// 1047 is the alternate screen, cleared on leaving; 1048 saves and
+    /// restores the cursor (as xterm).
+    #[test]
+    fn modes_1047_and_1048() {
+        let mut parser = screen(3, 10);
+        parser.process(b"main\x1b[?1047hALT");
+        assert!(parser.screen().alternate_screen());
+        assert_eq!(parser.screen().contents(), "ALT");
+        parser.process(b"\x1b[?1047l");
+        assert!(!parser.screen().alternate_screen());
+        assert_eq!(parser.screen().contents(), "main");
+        parser.process(b"\x1b[?47h");
+        assert_eq!(parser.screen().contents(), "");
+        parser.process(b"\x1b[?47l");
+
+        let mut parser = screen(3, 10);
+        parser.process(b"\x1b[2;3H\x1b[?1048h\x1b[HX\x1b[?1048lY");
+        assert_eq!(parser.screen().cell(1, 2).unwrap().contents(), "Y");
+    }
+
+    /// The main screen's rows are read whatever screen is shown.
+    #[test]
+    fn the_main_rows_whatever_screen_is_shown() {
+        let mut parser = screen(3, 10);
+        parser.process(b"1\r\n2\r\n3\r\n4\r\n5\r\n6\x1b[?1049hEDITOR");
+        let screen = parser.screen();
+        assert_eq!(screen.main_scrollback_len(), 3);
+        assert_eq!(screen.scrolled(), 3);
+        let rows: alloc::vec::Vec<_> =
+            screen.main_rows(0, 10).map(|(text, _)| text).collect();
+        assert_eq!(rows, ["1", "2", "3", "4", "5", "6"]);
+        assert_eq!(screen.main_cursor_position(), (2, 1));
+    }
 }

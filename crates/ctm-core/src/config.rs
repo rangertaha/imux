@@ -426,6 +426,10 @@ pub struct Config {
     pub glyphs: Option<Glyphs>,
     /// The system a client that does not say its own is on (`os win`).
     pub os: Os,
+    /// Whether, on a Mac, a character Option types (`˙`, `∆`) is read
+    /// as the Alt key it was pressed as when that key is bound
+    /// (`option_as_alt on`); off, the default, it is typed.
+    pub option_as_alt: bool,
     /// Whether terminals show line numbers (`numbers on`).
     pub numbers: bool,
     /// Whether a pane's title, a tab and a container's corner show the
@@ -466,13 +470,18 @@ pub struct Config {
     /// winning: `line 12: $mod+h in COMMAND, bound on line 4 too`. Said
     /// when a config is read, and by `keys --conflicts`.
     pub doubled: Vec<String>,
-    /// The `os NAME { ... }` blocks read, each with its lines (as read,
-    /// variables put in) and the line it opened on: those of [`Self::os`]
-    /// read after all the rest, so their keys win over the others'.
-    pub os_blocks: Vec<(Os, String, usize)>,
-    /// This config as it was before its system's blocks were read over
-    /// it: what another text, or another `os`, is read over, so a block of
-    /// a system no longer this one leaves nothing behind.
+    /// The `os NAME { ... }` blocks read: those of [`Self::os`] read
+    /// after all the rest, so their keys win over the others'.
+    pub os_blocks: Vec<OsBlock>,
+    /// The texts read with [`Self::extend_lines`] (keys bound by a call
+    /// or `:bind`, a script's lines), the host's own lines taken out:
+    /// read after the os blocks, so theirs win over a block's, and again
+    /// each time the blocks are.
+    pub added: Vec<String>,
+    /// This config as it was before its system's blocks and the lines
+    /// added were read over it: what another text, or another `os`, is
+    /// read over, so a block of a system no longer this one leaves
+    /// nothing behind.
     #[doc(hidden)]
     pub before_os: Option<Box<Config>>,
     /// Where the text being read is: empty once it is read.
@@ -797,6 +806,7 @@ impl Config {
                 self.glyphs().name().to_owned(),
                 &["unicode", "basic", "ascii"],
             ),
+            setting("option_as_alt", on(self.option_as_alt), ON_OFF),
             setting(
                 "focus_wrapping",
                 if self.focus_wrapping { "yes" } else { "no" }.to_owned(),
@@ -975,6 +985,69 @@ impl Default for Config {
     }
 }
 
+/// An `os NAME { ... }` block read.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OsBlock {
+    /// The system it is for.
+    pub os: Os,
+    /// The line it opened on.
+    pub opened: usize,
+    /// Its lines, each with its number in the text read (the comment
+    /// off, variables put in): what is read over the config, the host's
+    /// own lines left out.
+    pub lines: Vec<(usize, String)>,
+    /// The host's own lines among them ([`Config::host_lines`]), each
+    /// with its number: taken once, when the block is read with the
+    /// host's words, not each time the block is read over again.
+    pub host: Vec<(usize, Vec<String>)>,
+}
+
+impl OsBlock {
+    /// Its lines as a text, each on its own line counted from the one it
+    /// opened on: an error in it, plus [`Self::opened`], is the line in
+    /// the text read.
+    fn text(&self) -> String {
+        let mut rows: Vec<&str> = Vec::new();
+        for (at, line) in &self.lines {
+            while rows.len() + 1 < at.saturating_sub(self.opened) {
+                rows.push("");
+            }
+            rows.push(line);
+        }
+        rows.join("\n")
+    }
+}
+
+/// Whether `words` open a block of the config's own (`mode "x" {`, `bar
+/// {`, `timer {`, `pane NAME {`): a `{` ending another line (`bindsym
+/// $mod+b exec echo {`) opens none.
+fn opens_block(words: &[&str]) -> bool {
+    matches!(
+        words,
+        ["mode", _, .., "{"] | ["bar" | "timer", "{"] | ["pane", _, "{"]
+    )
+}
+
+/// `text` without the host's own lines (those starting with one of
+/// `host_words`), each left a blank line: what is read again of it,
+/// the host's taken once already.
+fn without_host(text: &str, host_words: &[String], comment_off: fn(&str) -> &str) -> String {
+    text.lines()
+        .map(|raw| {
+            let words = crate::command::words(comment_off(raw.trim()));
+            if words
+                .first()
+                .is_some_and(|first| host_words.iter().any(|word| word == first))
+            {
+                ""
+            } else {
+                raw
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
 /// Which block a line is in.
 enum Block {
     Top,
@@ -1015,6 +1088,7 @@ impl Config {
             statusbars: Bars::Off,
             glyphs: None,
             os: Os::Nix,
+            option_as_alt: false,
             numbers: false,
             node_numbers: false,
             focus_wrapping: false,
@@ -1027,6 +1101,7 @@ impl Config {
             passthrough: Vec::new(),
             doubled: Vec::new(),
             os_blocks: Vec::new(),
+            added: Vec::new(),
             before_os: None,
             reading: Reading::default(),
         }
@@ -1051,64 +1126,139 @@ impl Config {
     ///
     /// The first line that does not read.
     pub fn extend(&mut self, text: &str) -> Result<(), ConfigError> {
-        self.extend_with(text, uncommented)
+        // Read over the config without its system's blocks and the lines
+        // added, then they over it again: the system may be another now.
+        let base = self.base();
+        let fresh = base.os_blocks.len();
+        *self = base.read(text, uncommented)?.with_os(fresh)?;
+        Ok(())
     }
 
     /// As [`Self::extend`], each line read as it is: no comment after it
     /// taken off. For lines made of a command (a key bound by a call, a
     /// script's line), whose `#` is the command's (`notify build # 3`).
+    /// Read after the os blocks, and kept to be read after them again
+    /// ([`Self::added`]): a key bound at run time wins over a block's.
     ///
     /// # Errors
     ///
     /// The first line that does not read.
     pub fn extend_lines(&mut self, text: &str) -> Result<(), ConfigError> {
-        self.extend_with(text, |line| line)
+        let mut next = self.read(text, |line| line)?;
+        let mut base = self.base();
+        base.added
+            .push(without_host(text, &self.host_words, |line| line));
+        // An os block among them is read here, not kept: the lines are
+        // read again, and would add it again.
+        next.os_blocks.clone_from(&base.os_blocks);
+        next.added.clone_from(&base.added);
+        next.before_os = Some(Box::new(base));
+        *self = next;
+        Ok(())
     }
 
-    fn extend_with(
-        &mut self,
-        text: &str,
-        comment_off: fn(&str) -> &str,
-    ) -> Result<(), ConfigError> {
-        // Read over the config without its system's blocks, then they
-        // over it again: the system may be another now.
+    /// This config as it is under its system's blocks and the lines
+    /// added, with what the host sets on it to read with: its own words,
+    /// the lines of them read so far.
+    fn base(&self) -> Self {
         let mut base = self
             .before_os
             .as_deref()
             .cloned()
             .unwrap_or_else(|| self.clone());
-        // What the host sets on the config to read with: its own words,
-        // the lines of them read so far.
         base.host_words.clone_from(&self.host_words);
         base.host_lines.clone_from(&self.host_lines);
-        *self = base.read(text, comment_off)?.with_os()?;
-        Ok(())
+        base
     }
 
-    /// This config with its system's `os` blocks read over it, last, each
-    /// in the order read; it as it was kept to read over again.
-    fn with_os(self) -> Result<Self, ConfigError> {
-        let blocks: Vec<(Os, String, usize)> = self
-            .os_blocks
-            .iter()
-            .filter(|(os, _, _)| *os == self.os)
-            .cloned()
-            .collect();
-        if blocks.is_empty() {
+    /// This config with its system's `os` blocks read over it, each in
+    /// the order read, then the lines added ([`Self::added`]); it as it
+    /// was kept to read over again. The host's lines of a block from
+    /// `fresh` on (read with this text) are taken, once: those of one
+    /// read before were taken then.
+    fn with_os(self, fresh: usize) -> Result<Self, ConfigError> {
+        if self.added.is_empty() && !self.os_blocks.iter().any(|block| block.os == self.os) {
             return Ok(self);
         }
         let mut applied = self.clone();
-        for (os, text, opened) in blocks {
+        // A block's lines are read without the host's words: its own are
+        // kept apart ([`OsBlock::host`]).
+        let host_words = std::mem::take(&mut applied.host_words);
+        for (at, block) in self.os_blocks.iter().enumerate() {
+            if block.os != self.os {
+                continue;
+            }
             applied = applied
-                .read(&text, |line| line)
+                .read(&block.text(), |line| line)
                 .map_err(|err| ConfigError {
-                    line: opened + err.line,
-                    why: format!("os {}: {}", os.name(), err.why),
+                    line: block.opened + err.line,
+                    why: format!("os {}: {}", block.os.name(), err.why),
                 })?;
+            if at >= fresh {
+                applied.host_lines.extend(block.host.iter().cloned());
+            }
         }
+        for text in &self.added {
+            // One that no longer reads over what changed under it is
+            // left out, not the change refused.
+            if let Ok(next) = applied.read(text, |line| line) {
+                applied = next;
+            }
+        }
+        applied.os_blocks.clone_from(&self.os_blocks);
+        applied.host_words = host_words;
         applied.doubled.clone_from(&self.doubled);
         applied.before_os = Some(Box::new(self));
         Ok(applied)
+    }
+
+    /// Reads line `at` (`line`, its `words`) of os block `os`, `depth`
+    /// blocks deep in it: kept in it, the host's own apart; whether it
+    /// closed the block, its lines read to say one that does not read.
+    fn os_line(
+        &self,
+        os: &mut OsBlock,
+        depth: &mut usize,
+        at: usize,
+        line: &str,
+        words: &[&str],
+    ) -> Result<bool, ConfigError> {
+        if words == ["}"] && *depth == 0 {
+            self.read(&os.text(), |line| line)
+                .map_err(|err| ConfigError {
+                    line: os.opened + err.line,
+                    why: format!("os {}: {}", os.os.name(), err.why),
+                })?;
+            return Ok(true);
+        }
+        if words.first() == Some(&"os") && words.last() == Some(&"{") {
+            return Err(ConfigError {
+                line: at,
+                why: "an os block is not read inside another".to_owned(),
+            });
+        }
+        // Only a block the config has opens one (`mode "x" {`, not
+        // `bindsym $mod+b exec echo {`); none opens inside one.
+        if *depth == 0 && opens_block(words) {
+            *depth += 1;
+        } else if *depth > 0 && words == ["}"] {
+            *depth -= 1;
+        }
+        // The host's own line, at its top level: kept apart, taken once
+        // (a variable of the host's both: a variable still).
+        let ours = |word: &str| self.host_words.iter().any(|own| own == word);
+        let host = *depth == 0 && words.first().is_some_and(|first| ours(first));
+        let host_var = *depth == 0 && matches!(words, ["set", name, _, ..] if ours(name));
+        if host || host_var {
+            let unquoted = words
+                .iter()
+                .map(|word| crate::command::unquoted(word).to_owned());
+            os.host.push((at, unquoted.collect()));
+        }
+        if !host {
+            os.lines.push((at, line.to_owned()));
+        }
+        Ok(false)
     }
 
     /// `text` read over this config: a new one, its system's blocks not
@@ -1121,9 +1271,9 @@ impl Config {
         let mut block = Block::Top;
         let mut vars: BTreeMap<String, String> = BTreeMap::new();
         let mut opened = 0;
-        // An `os NAME {` block being read: its system, lines, the line it
-        // opened on, and how deep in blocks of its own it is.
-        let mut os_block: Option<(Os, Vec<String>, usize, usize)> = None;
+        // An `os NAME {` block being read, and how deep in blocks of its
+        // own it is.
+        let mut os_block: Option<(OsBlock, usize)> = None;
         for (index, raw) in text.lines().enumerate() {
             let line = comment_off(raw.trim());
             if line.is_empty() || line.starts_with('#') {
@@ -1135,27 +1285,12 @@ impl Config {
             };
             let line = substitute(line, &vars);
             let words = crate::command::words(&line);
-            if let Some((os, lines, at, depth)) = &mut os_block {
-                if words.as_slice() == ["}"] && *depth == 0 {
-                    let text = lines.join("\n");
-                    // Read now to say a line that does not read, where it is.
-                    next.read(&text, |line| line).map_err(|err| ConfigError {
-                        line: *at + err.line,
-                        why: format!("os {}: {}", os.name(), err.why),
-                    })?;
-                    next.os_blocks.push((*os, text, *at));
-                    os_block = None;
-                    continue;
+            if let Some((os, depth)) = &mut os_block {
+                if next.os_line(os, depth, index + 1, &line, &words)?
+                    && let Some((os, _)) = os_block.take()
+                {
+                    next.os_blocks.push(os);
                 }
-                if words.first() == Some(&"os") && words.last() == Some(&"{") {
-                    return Err(fail("an os block is not read inside another".to_owned()));
-                }
-                if words.last() == Some(&"{") {
-                    *depth += 1;
-                } else if words.as_slice() == ["}"] {
-                    *depth -= 1;
-                }
-                lines.push(line.clone());
                 continue;
             }
             if let ["os", name, "{"] = words.as_slice() {
@@ -1164,7 +1299,15 @@ impl Config {
                 }
                 let os = Os::named(name)
                     .ok_or_else(|| fail(format!("os is nix, win or mac, not {name}")))?;
-                os_block = Some((os, Vec::new(), index + 1, 0));
+                os_block = Some((
+                    OsBlock {
+                        os,
+                        opened: index + 1,
+                        lines: Vec::new(),
+                        host: Vec::new(),
+                    },
+                    0,
+                ));
                 continue;
             }
             // The host's own line: kept for it, at the top level only.
@@ -1201,9 +1344,9 @@ impl Config {
                 opened = index + 1;
             }
         }
-        if let Some((_, _, at, _)) = os_block {
+        if let Some((os, _)) = os_block {
             return Err(ConfigError {
-                line: at,
+                line: os.opened,
                 why: "this block is not closed with }".to_owned(),
             });
         }
@@ -1383,6 +1526,10 @@ impl Config {
             (Block::Top, ["os", which]) => {
                 self.os = Os::named(which)
                     .ok_or_else(|| format!("os is nix, win or mac, not {which}"))?;
+                Ok(Block::Top)
+            }
+            (Block::Top, ["option_as_alt", on @ ("on" | "off")]) => {
+                self.option_as_alt = *on == "on";
                 Ok(Block::Top)
             }
             (Block::Top, ["numbers", on @ ("on" | "off")]) => {
@@ -2324,6 +2471,109 @@ mod tests {
         assert!(Config::parse("os dos {\n}\n").is_err());
         assert!(Config::parse("os win {\n    os mac {\n    }\n}\n").is_err());
         assert!(Config::parse("os win {\n").is_err());
+    }
+
+    #[test]
+    fn an_os_blocks_host_lines_are_taken_once_and_never_read_as_its_keys() {
+        let mut config = Config {
+            host_words: vec!["service".to_owned(), "$scrollback".to_owned()],
+            ..Config::default()
+        };
+        let text = "os nix {\n\n    # a service\n    service clock run --fast\n    set $scrollback 500\n    bindsym $mod+t kill\n}\n";
+        assert_eq!(config.extend(text), Ok(()));
+        let taken = |config: &Config| {
+            config
+                .host_lines
+                .iter()
+                .map(|(at, words)| (*at, words.join(" ")))
+                .collect::<Vec<_>>()
+        };
+        // At their lines in the text, blank and comment lines counted.
+        assert_eq!(
+            taken(&config),
+            [
+                (4, "service clock run --fast".to_owned()),
+                (5, "set $scrollback 500".to_owned())
+            ]
+        );
+        // The session's config, the host's words gone: read over again,
+        // the block's own line no error, and nothing taken again.
+        config.host_words.clear();
+        config.host_lines.clear();
+        assert_eq!(config.extend("hints on\n"), Ok(()));
+        let Ok(set) = config.with_setting("statusbars", "all") else {
+            panic!("a setting sets")
+        };
+        assert_eq!(set.host_lines, []);
+        // A line added with the host's words: its own taken, the block's not.
+        config.host_words = vec!["service".to_owned()];
+        assert_eq!(config.extend_lines("bindsym $mod+u kill"), Ok(()));
+        assert!(config.host_lines.is_empty(), "{:?}", config.host_lines);
+        assert_eq!(config.extend_lines("service other go"), Ok(()));
+        assert_eq!(taken(&config), [(1, "service other go".to_owned())]);
+        config.host_lines.clear();
+        assert_eq!(config.extend_lines("bindsym $mod+y kill"), Ok(()));
+        assert!(config.host_lines.is_empty(), "{:?}", config.host_lines);
+        assert_eq!(
+            config
+                .mode_binding(DEFAULT_MODE, &chord("$mod+t"))
+                .map(ToString::to_string)
+                .as_deref(),
+            Some("kill")
+        );
+    }
+
+    #[test]
+    fn an_os_blocks_errors_are_at_their_lines_and_only_blocks_nest() {
+        let Err(err) =
+            Config::parse("hints on\nos win {\n\n    # keys\n    bindsym $mod+t nosuchthing\n}\n")
+        else {
+            panic!("a bad line is refused")
+        };
+        assert_eq!(err.line, 5, "{err:?}");
+        // A line ending in `{` opens no block: the block ends at its `}`.
+        let Ok(config) = Config::parse(
+            "os nix {\n    bindsym $mod+b exec echo {\n}\nbindsym $mod+y kill\nos nix\n",
+        ) else {
+            panic!("it reads")
+        };
+        let bound = |key: &str| {
+            config
+                .mode_binding(DEFAULT_MODE, &chord(key))
+                .map(ToString::to_string)
+        };
+        assert_eq!(bound("$mod+y").as_deref(), Some("kill"));
+        assert_eq!(bound("$mod+b").as_deref(), Some("host exec echo {"));
+        // A mode in a block still nests.
+        let Err(err) =
+            Config::parse("os nix {\n    mode \"x\" {\n        bindsym $mod+q nosuch\n    }\n}\n")
+        else {
+            panic!("a bad line in a block's mode is refused")
+        };
+        assert_eq!(err.line, 3, "{err:?}");
+    }
+
+    #[test]
+    fn a_key_bound_at_run_time_wins_over_an_os_blocks() {
+        let Ok(mut config) = Config::parse("os win {\n    bindsym $mod+t open\n}\nos win\n") else {
+            panic!("it reads")
+        };
+        let bound = |config: &Config| {
+            config
+                .mode_binding(DEFAULT_MODE, &chord("$mod+t"))
+                .map(ToString::to_string)
+        };
+        assert_eq!(bound(&config).as_deref(), Some("open"));
+        assert_eq!(config.extend_lines("bindsym $mod+t kill"), Ok(()));
+        assert_eq!(bound(&config).as_deref(), Some("kill"));
+        // Still, the blocks read over again under it.
+        for (name, value) in [("hints", "on"), ("os", "nix"), ("os", "win")] {
+            let Ok(set) = config.with_setting(name, value) else {
+                panic!("{name} {value} sets")
+            };
+            assert_eq!(bound(&set).as_deref(), Some("kill"), "{name} {value}");
+            config = set;
+        }
     }
 
     #[test]

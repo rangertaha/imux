@@ -72,6 +72,12 @@ pub(crate) enum TermEvent {
 /// The longest unended line kept for the next read to finish.
 const PARTIAL_MOST: usize = 4096;
 
+/// The most lines holding one pattern that wait for the loop at once:
+/// one script call each, a turn. A program writing such lines faster
+/// (`yes error`) has the rest counted and skipped, so it neither grows
+/// the queue without bound nor holds the session in its scripts.
+pub(crate) const WATCHED_MOST: usize = 64;
+
 /// The session's side of its terminals.
 #[derive(Default)]
 pub(crate) struct Shell {
@@ -101,6 +107,9 @@ pub(crate) struct Shell {
     pub(crate) patterns: RwLock<Vec<String>>,
     /// What happened, for the loop to take.
     events: Mutex<Vec<TermEvent>>,
+    /// The lines holding each pattern left out, past [`WATCHED_MOST`]
+    /// waiting at once ([`Shell::take_skipped`]).
+    skipped: Mutex<HashMap<String, u64>>,
     /// The last pane number given.
     next: AtomicU64,
     /// How many times a program has retitled its pane: the session
@@ -361,6 +370,34 @@ impl Shell {
         }
     }
 
+    /// Watches output for nothing: the scripts run again (`:reload`)
+    /// and watch what they watch now. The lines waiting go too.
+    pub(crate) fn unwatch(&self) {
+        self.patterns
+            .write()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clear();
+        self.events
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .retain(|event| !matches!(event, TermEvent::Output { .. }));
+        self.skipped
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clear();
+    }
+
+    /// The lines holding each pattern skipped since last asked, past
+    /// [`WATCHED_MOST`] waiting at once: by pattern.
+    pub(crate) fn take_skipped(&self) -> Vec<(String, u64)> {
+        let mut skipped: Vec<(String, u64)> =
+            std::mem::take(&mut *self.skipped.lock().unwrap_or_else(PoisonError::into_inner))
+                .into_iter()
+                .collect();
+        skipped.sort();
+        skipped
+    }
+
     /// Tells the scripts of the lines in `bytes`, pane `id`'s output,
     /// that hold a watched pattern. `text` is the pane's own reader of
     /// its output as text (its reader thread keeps it: no session-wide
@@ -399,10 +436,35 @@ impl Shell {
         if found.is_empty() {
             return;
         }
-        self.events
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .extend(found);
+        let mut events = self.events.lock().unwrap_or_else(PoisonError::into_inner);
+        // How many lines of each pattern wait already: past the most,
+        // counted, not queued.
+        let mut waiting: HashMap<String, usize> = HashMap::new();
+        for event in events.iter() {
+            if let TermEvent::Output { pattern, .. } = event {
+                *waiting.entry(pattern.clone()).or_default() += 1;
+            }
+        }
+        let mut skipped: HashMap<String, u64> = HashMap::new();
+        for event in found {
+            let TermEvent::Output { pattern, .. } = &event else {
+                continue;
+            };
+            let count = waiting.entry(pattern.clone()).or_default();
+            if *count < WATCHED_MOST {
+                *count += 1;
+                events.push(event);
+            } else {
+                *skipped.entry(pattern.clone()).or_default() += 1;
+            }
+        }
+        drop(events);
+        if !skipped.is_empty() {
+            let mut told = self.skipped.lock().unwrap_or_else(PoisonError::into_inner);
+            for (pattern, n) in skipped {
+                *told.entry(pattern).or_default() += n;
+            }
+        }
     }
 }
 
@@ -606,6 +668,32 @@ mod tests {
             ]
         );
         assert_eq!((one.ended(), one.unended()), ("", 0));
+    }
+
+    #[test]
+    fn a_flood_of_watched_lines_waits_no_more_than_the_most_and_counts_the_rest() {
+        let shell = Shell::default();
+        let mut partial = Plain::default();
+        shell.watch("FLOODX".to_owned());
+        shell.watch("other".to_owned());
+        let flood = "FLOODX\n".repeat(WATCHED_MOST * 10);
+        shell.scan(1, "yes", &mut partial, flood.as_bytes());
+        shell.scan(1, "yes", &mut partial, flood.as_bytes());
+        shell.scan(1, "sh", &mut partial, b"other\n");
+        let events = shell.take_events();
+        assert_eq!(events.len(), WATCHED_MOST + 1);
+        let skipped = u64::try_from(WATCHED_MOST * 20 - WATCHED_MOST).unwrap_or(u64::MAX);
+        assert_eq!(shell.take_skipped(), [("FLOODX".to_owned(), skipped)]);
+        assert_eq!(shell.take_skipped(), []);
+        // Taken, the next turn's lines wait again.
+        shell.scan(1, "yes", &mut partial, b"FLOODX\n");
+        assert_eq!(shell.take_events().len(), 1);
+        // Unwatched (a reload): nothing waits, nothing is matched.
+        shell.scan(1, "yes", &mut partial, b"FLOODX\n");
+        shell.unwatch();
+        assert_eq!(shell.take_events(), Vec::new());
+        shell.scan(1, "yes", &mut partial, b"FLOODX\n");
+        assert_eq!(shell.take_events(), Vec::new());
     }
 
     #[test]

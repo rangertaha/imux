@@ -129,8 +129,9 @@ pub(crate) fn own(name: &str) -> Option<BuiltIn> {
 }
 
 impl BuiltIn {
-    /// The command a session runs it with: this imux program, its name,
-    /// its arguments.
+    /// The command a session runs it with, as it is shown: this imux
+    /// program, its name, its arguments ([`runnable`] makes it the very
+    /// binary running).
     pub(crate) fn command(&self) -> Vec<String> {
         let imux = imux_kernel::process::program_path()
             .map_or_else(|_| "imux".to_owned(), |path| path.display().to_string());
@@ -151,6 +152,24 @@ impl BuiltIn {
             line: false,
         }
     }
+}
+
+/// `command` as a session starts it: one that runs this imux program (its
+/// path as found at startup) runs the very binary the session runs
+/// (`/proc/self/exe` on Linux), never the file installed there since:
+/// an extension started after an upgrade speaks the session's protocol,
+/// not the new build's.
+pub(crate) fn runnable(mut command: Vec<String>) -> Vec<String> {
+    let path = imux_kernel::process::program_path().ok();
+    if let (Some(first), Some(path), Ok(this)) = (
+        command.first_mut(),
+        path,
+        imux_kernel::process::this_program(),
+    ) && Path::new(first.as_str()) == path
+    {
+        *first = this.display().to_string();
+    }
+    command
 }
 
 /// `manifests` (those written), and imux's own extensions none of them
@@ -178,7 +197,10 @@ pub(crate) fn write_own(folder: &Path, name: &str) -> Result<(), String> {
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
         Err(err) => return Err(format!("{}: {err}", path.display())),
     }
-    imux_kernel::dirs::own_dir(folder).map_err(|err| format!("{}: {err}", folder.display()))?;
+    // The folder is the person's, as their config's is: made 0700 when
+    // missing (by the write), else taken as it is, as reading the
+    // manifests in it ([`load`]) and switching one ([`set_autostart`])
+    // take it: one rule for the folder, never one for writing alone.
     let text = format!(
         "# imux's own: `imux {name} enable` starts it with every session\nautostart = false\n"
     );
@@ -207,10 +229,12 @@ pub(crate) struct Manifest {
 
 impl Manifest {
     /// Whether `other` is the same program run the same way: whether it
-    /// starts with a session aside, which changes nothing in one running.
+    /// starts with a session and what it says it does aside, which
+    /// change nothing in one running (never started again for them).
     pub(crate) fn runs_as(&self, other: &Self) -> bool {
         Self {
             autostart: other.autostart,
+            description: other.description.clone(),
             ..self.clone()
         } == *other
     }
@@ -387,6 +411,34 @@ pub(crate) fn set_autostart(folder: &Path, name: &str, on: bool) -> Result<(), S
         })
 }
 
+/// The logs of session `session`'s extensions in sockets' folder `dir`
+/// (`SESSION+NAME.log`, and `.log.1` rotated beside it), whatever
+/// extension wrote them: a session's name holds no `+`, so none is
+/// another session's.
+pub(crate) fn logs_of(dir: &Path, session: &str) -> Vec<PathBuf> {
+    let prefix = format!("{session}+");
+    let mut logs: Vec<PathBuf> = std::fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .filter_map(Result::ok)
+        .map(|entry| entry.path())
+        .filter(|path| {
+            path.file_name()
+                .and_then(|name| name.to_str())
+                .is_some_and(|name| {
+                    name.strip_prefix(&prefix)
+                        .and_then(|rest| {
+                            rest.strip_suffix(".log")
+                                .or_else(|| rest.strip_suffix(".log.1"))
+                        })
+                        .is_some_and(|extension| !extension.is_empty())
+                })
+        })
+        .collect();
+    logs.sort();
+    logs
+}
+
 /// A secret for extension `name` to join with: never guessed.
 pub(crate) fn token(name: &str) -> String {
     use std::fmt::Write as _;
@@ -410,6 +462,31 @@ pub(crate) fn token(name: &str) -> String {
 mod tests {
     use super::*;
 
+    #[cfg(unix)]
+    #[test]
+    fn an_own_manifest_is_written_where_manifests_are_read() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let base = std::env::temp_dir().join(format!("imux-ext-own-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        // Missing: made, its owner's alone.
+        let fresh = base.join("made");
+        assert_eq!(write_own(&fresh, "dag"), Ok(()));
+        let mode = std::fs::metadata(&fresh).map_or(0, |meta| meta.permissions().mode() & 0o777);
+        // One the person made, open to their group: read, so written.
+        let open = base.join("open");
+        let _ = std::fs::create_dir_all(&open);
+        let _ = std::fs::set_permissions(&open, std::fs::Permissions::from_mode(0o775));
+        let _ = std::fs::write(open.join("watcher.toml"), "command = \"x\"\n");
+        let read = load(&open).0.len();
+        let written = write_own(&open, "dag");
+        let found = load(&open).0.len();
+        let _ = std::fs::remove_dir_all(&base);
+        assert_eq!(mode, 0o700);
+        assert_eq!(read, 1);
+        assert_eq!(written, Ok(()));
+        assert_eq!(found, 2);
+    }
+
     #[test]
     fn a_manifest_is_found_only_by_its_own_name() {
         let folder = std::env::temp_dir().join(format!("imux-ext-of-{}", std::process::id()));
@@ -423,6 +500,51 @@ mod tests {
         let out = manifest_of(&inside, "../outside").err().unwrap_or_default();
         assert!(out.starts_with("no extension ../outside"), "{out}");
         let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    #[test]
+    fn a_built_in_runs_this_very_binary_and_a_description_restarts_nothing() {
+        let command = runnable(own("dag").map(|dag| dag.command()).unwrap_or_default());
+        if cfg!(target_os = "linux") {
+            assert_eq!(command[0], "/proc/self/exe");
+        }
+        assert_eq!(command[1..], ["dag", "--serve"]);
+        // Another program's is as written.
+        assert_eq!(runnable(vec!["x".to_owned()]), ["x"]);
+        let was = Manifest::from_line("x", vec!["x".to_owned()]);
+        let reworded = Manifest {
+            description: "other words".to_owned(),
+            autostart: false,
+            ..was.clone()
+        };
+        assert!(was.runs_as(&reworded));
+        let moved = Manifest {
+            command: vec!["y".to_owned()],
+            ..was.clone()
+        };
+        assert!(!was.runs_as(&moved));
+    }
+
+    #[test]
+    fn a_session_s_logs_are_its_own_extensions_only() {
+        let dir = std::env::temp_dir().join(format!("imux-ext-logs-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        for name in [
+            "a+dag.log",
+            "a+dag.log.1",
+            "a.log",
+            "ab+dag.log",
+            "a+.log",
+            "b+x.log",
+        ] {
+            let _ = std::fs::write(dir.join(name), b"");
+        }
+        let names: Vec<String> = logs_of(&dir, "a")
+            .iter()
+            .filter_map(|path| path.file_name()?.to_str().map(str::to_owned))
+            .collect();
+        assert_eq!(names, ["a+dag.log", "a+dag.log.1"]);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

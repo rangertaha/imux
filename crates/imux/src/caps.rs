@@ -94,20 +94,48 @@ impl Os {
         }
     }
 
-    /// The system this client runs on, if it can tell: not over SSH,
-    /// where the person types on another.
-    fn here(over_ssh: bool) -> Option<Self> {
-        if cfg!(windows) {
+    /// The system this runs on, if it can tell: none over SSH (into a
+    /// Mac, a Windows OpenSSH server, a Linux box alike), where the
+    /// person types on another. WSL is Windows: its terminal is
+    /// Windows' (`set` says whether a variable is, not empty).
+    fn here(over_ssh: bool, set: impl Fn(&str) -> bool) -> Option<Self> {
+        if over_ssh {
+            None
+        } else if cfg!(windows) || wsl(&set) {
             Some(Self::Win)
         } else if cfg!(target_os = "macos") {
             Some(Self::Mac)
-        } else if over_ssh {
-            None
         } else {
             Some(Self::Nix)
         }
     }
+
+    /// The system the server runs on: the config's `os` when the config
+    /// does not say (WSL's Windows).
+    pub(crate) fn server() -> ctm::config::Os {
+        Self::here(false, env_set).map_or(ctm::config::Os::Nix, Self::config)
+    }
 }
+
+/// Whether variable `name` is set, and not empty.
+fn env_set(name: &str) -> bool {
+    std::env::var_os(name).is_some_and(|value| !value.is_empty())
+}
+
+/// Whether this is Linux under WSL, typed on from Windows: its
+/// distribution named (`WSL_DISTRO_NAME`), or Windows Terminal's
+/// session (`WT_SESSION`) on Linux.
+fn wsl(set: impl Fn(&str) -> bool) -> bool {
+    cfg!(target_os = "linux") && (set("WSL_DISTRO_NAME") || set("WT_SESSION"))
+}
+
+/// The terminals that say they are not Windows' own console.
+const NOT_THE_CONSOLE: [&str; 4] = [
+    "WT_SESSION",
+    "TERM_PROGRAM",
+    "WEZTERM_PANE",
+    "ALACRITTY_WINDOW_ID",
+];
 
 /// What a client's terminal can show.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -136,24 +164,25 @@ impl Caps {
             &var("IMUX_COLORS"),
             &var("IMUX_ASCII"),
         )
-        .with_glyphs(&var("IMUX_GLYPHS"), Self::console_host())
+        .with_glyphs(&var("IMUX_GLYPHS"), Self::console_host(env_set))
         .with_os(
             &var("IMUX_OS"),
             ["SSH_CONNECTION", "SSH_TTY", "SSH_CLIENT"]
                 .iter()
                 .any(|name| std::env::var_os(name).is_some()),
+            env_set,
         )
     }
 
     /// These caps with the system `os` names (`IMUX_OS`), else the one
-    /// this runs on, unless `over_ssh`. On Windows, a terminal not its
-    /// console (Windows Terminal) shows every symbol: said so, over the
-    /// system's `basic`.
-    pub(crate) fn with_os(mut self, os: &str, over_ssh: bool) -> Self {
-        self.os = ctm::config::Os::named(os)
-            .map(Os::of)
-            .or_else(|| Os::here(over_ssh));
-        if cfg!(windows) && self.glyphs.is_none() && os.is_empty() {
+    /// this runs on, unless `over_ssh` (`set` says whether a variable is,
+    /// not empty). On Windows (WSL's too), a terminal not its console
+    /// (Windows Terminal) shows every symbol: said so, over the system's
+    /// `basic`.
+    pub(crate) fn with_os(mut self, os: &str, over_ssh: bool, set: impl Fn(&str) -> bool) -> Self {
+        let here = Os::here(over_ssh, set);
+        self.os = ctm::config::Os::named(os).map(Os::of).or(here);
+        if here == Some(Os::Win) && self.glyphs.is_none() && os.is_empty() {
             self.glyphs = Some(Glyphs::Unicode);
         }
         self
@@ -175,18 +204,15 @@ impl Caps {
     }
 
     /// Whether this runs in Windows' own console (`cmd`, PowerShell in
-    /// conhost), whose fonts lack most symbols: Windows, and no terminal
-    /// that says it is another (Windows Terminal, VS Code, `WezTerm`).
-    fn console_host() -> bool {
-        cfg!(windows)
-            && [
-                "WT_SESSION",
-                "TERM_PROGRAM",
-                "WEZTERM_PANE",
-                "ALACRITTY_WINDOW_ID",
-            ]
-            .iter()
-            .all(|name| std::env::var_os(name).is_none())
+    /// conhost), whose fonts lack most symbols: Windows, no `TERM` (an
+    /// SSH session, MSYS, Cygwin say one), and no terminal that says it
+    /// is another (Windows Terminal, VS Code, `WezTerm`); or a WSL shell
+    /// in that console (WSL's `TERM` is its own, whatever shows it).
+    fn console_host(set: impl Fn(&str) -> bool) -> bool {
+        let other = NOT_THE_CONSOLE.iter().any(|name| set(name));
+        !other
+            && ((cfg!(windows) && !set("TERM"))
+                || (cfg!(target_os = "linux") && set("WSL_DISTRO_NAME")))
     }
 
     /// These caps with the symbols `glyphs` says (`IMUX_GLYPHS`), else
@@ -431,9 +457,12 @@ fn to_16(r: u8, g: u8, b: u8) -> Color {
     NAMES[nearest]
 }
 
-/// `symbol`'s one character, when it is one and not ASCII.
+/// `symbol`'s one character, when it is one and not ASCII: a variation
+/// selector after it (`✔` and U+FE0F, its emoji) not counted.
 fn lone(symbol: &str) -> Option<char> {
-    let mut chars = symbol.chars();
+    let mut chars = symbol
+        .chars()
+        .filter(|c| !matches!(c, '\u{fe0e}' | '\u{fe0f}'));
     let c = chars.next()?;
     (chars.next().is_none() && !c.is_ascii()).then_some(c)
 }
@@ -495,28 +524,32 @@ fn basic(symbol: &str) -> Option<&'static str> {
 }
 
 /// A line or mark drawn in ASCII, if `symbol` is one that needs it: the
-/// basic set's stand-in (or itself) brought down to ASCII.
+/// basic set's stand-in (or itself) brought down to ASCII. Latin-1
+/// (U+00A0 to U+00FF: `°`, `×`, `«`), which the Linux console shows, is
+/// kept.
 fn ascii(symbol: &str) -> Option<&'static str> {
     let basic = basic(symbol);
     if let Some(plain) = basic.filter(|plain| plain.is_ascii()) {
         return Some(plain);
     }
     let c = lone(basic.unwrap_or(symbol))?;
+    if ('\u{a0}'..='\u{ff}').contains(&c) {
+        return basic;
+    }
     Some(match c {
         '─' | '═' => "-",
         '│' | '║' | '↕' => "|",
         '┌'..='┼' | '╒'..='╬' => "+",
-        '›' | '»' | '►' | '→' => ">",
-        '‹' | '«' | '◄' | '←' => "<",
-        '…' | '·' => ".",
+        '›' | '►' | '→' => ">",
+        '‹' | '◄' | '←' => "<",
+        '…' => ".",
         '●' | '•' | '♦' | '■' | '▪' | '◘' | '◙' => "*",
-        '○' | '◊' | '□' | '▫' | '◦' | '°' => "o",
+        '○' | '◊' | '□' | '▫' | '◦' => "o",
         '█' | '▓' | '▒' | '░' | '▀' | '▄' | '▌' | '▐' => "#",
         '↑' | '▲' => "^",
         '↓' | '▼' | '√' => "v",
         '↔' => "=",
         '⌂' => "~",
-        '×' => "x",
         _ => return None,
     })
 }
@@ -580,7 +613,7 @@ mod tests {
         let config = |text: &str| ctm::config::Config::parse(text).unwrap_or_default();
         let plain = Caps::of("xterm-256color", "", "", "", "");
         // Over SSH, unsaid: the config's system, and its symbols.
-        let ssh = plain.with_os("", true);
+        let ssh = plain.with_os("", true, |_: &str| false);
         assert_eq!(ssh.os(&config("os win\n")), Os::Win);
         assert_eq!(ssh.default_glyphs(&config("os win\n")), Glyphs::Basic);
         assert_eq!(ssh.default_glyphs(&config("os mac\n")), Glyphs::Unicode);
@@ -590,13 +623,49 @@ mod tests {
             Glyphs::Unicode
         );
         // Said: over the config's.
-        let mac = plain.with_os("mac", true);
+        let mac = plain.with_os("mac", true, |_: &str| false);
         assert_eq!(mac.os(&config("os win\n")), Os::Mac);
         assert_eq!(mac.default_glyphs(&config("os win\n")), Glyphs::Unicode);
         // Here, not over SSH: this system's own.
+        let none = |_: &str| false;
         if cfg!(target_os = "linux") {
-            assert_eq!(plain.with_os("", false).os(&config("os win\n")), Os::Nix);
+            assert_eq!(
+                plain.with_os("", false, none).os(&config("os win\n")),
+                Os::Nix
+            );
         }
+    }
+
+    #[test]
+    fn over_ssh_no_system_is_here_and_wsl_is_windows() {
+        let none = |_: &str| false;
+        // Over SSH, on every system: none of its own.
+        assert_eq!(Os::here(true, none), None);
+        let wsl = |name: &str| name == "WSL_DISTRO_NAME";
+        assert_eq!(Os::here(true, wsl), None);
+        if cfg!(target_os = "linux") {
+            assert_eq!(Os::here(false, none), Some(Os::Nix));
+            assert_eq!(Os::here(false, wsl), Some(Os::Win));
+            assert_eq!(
+                Os::here(false, |name: &str| name == "WT_SESSION"),
+                Some(Os::Win)
+            );
+            // WSL in Windows Terminal: every symbol; in conhost: basic.
+            let plain = Caps::of("xterm-256color", "", "", "", "");
+            let in_wt = |name: &str| matches!(name, "WSL_DISTRO_NAME" | "WT_SESSION");
+            let shown = plain
+                .with_glyphs("", Caps::console_host(in_wt))
+                .with_os("", false, in_wt);
+            assert_eq!(shown.glyphs(Glyphs::Basic), Glyphs::Unicode);
+            let in_conhost = plain
+                .with_glyphs("", Caps::console_host(wsl))
+                .with_os("", false, wsl);
+            assert_eq!(in_conhost.glyphs(Glyphs::Unicode), Glyphs::Basic);
+            // Plain Linux is no console host.
+            assert!(!Caps::console_host(none));
+        }
+        // A `TERM` says it is not Windows' console (an SSH session).
+        assert!(!Caps::console_host(|name: &str| name == "TERM"));
     }
 
     #[test]
@@ -629,11 +698,59 @@ mod tests {
             ("…", "…", "."),
             ("é", "é", "é"),
             ("日", "日", "日"),
+            // Latin-1, the Linux console's: kept.
+            ("°", "°", "°"),
+            ("×", "×", "×"),
+            ("·", "·", "·"),
+            ("«", "«", "«"),
+            ("»", "»", "»"),
+            ("⏱", "°", "°"),
+            ("✎", "»", "»"),
+            // An emoji's variation selector: as the symbol alone.
+            ("✔\u{fe0f}", "√", "v"),
+            ("✓\u{fe0e}", "√", "v"),
         ] {
             assert_eq!(fitted(Glyphs::Basic, symbol), basic, "{symbol} basic");
             assert_eq!(fitted(Glyphs::Ascii, symbol), ascii, "{symbol} ascii");
             assert_eq!(fitted(Glyphs::Unicode, symbol), symbol, "{symbol} as it is");
         }
+    }
+
+    #[test]
+    fn an_emojis_stand_in_keeps_the_row_in_line() {
+        let area = ratatui::layout::Rect::new(0, 0, 4, 1);
+        let mut buf = Buffer::empty(area);
+        buf.set_string(0, 0, "✔\u{fe0f}xy", ratatui::style::Style::default());
+        let before: String = buf
+            .content
+            .iter()
+            .map(ratatui::buffer::Cell::symbol)
+            .collect();
+        Caps {
+            glyphs: Some(Glyphs::Basic),
+            ..Caps::default()
+        }
+        .fit(&mut buf, Glyphs::Unicode);
+        let symbols: Vec<&str> = buf
+            .content
+            .iter()
+            .map(ratatui::buffer::Cell::symbol)
+            .collect();
+        // The emoji took two cells: its stand-in one, a space the other,
+        // so `x` stays where it was.
+        assert_eq!(symbols, ["√", " ", "x", "y"], "from {before:?}");
+        // Over a row that held other text: the space drawn too.
+        let mut was = Buffer::empty(area);
+        was.set_string(0, 0, "abcd", ratatui::style::Style::default());
+        let drawn: Vec<(u16, String)> = was
+            .diff(&buf)
+            .into_iter()
+            .map(|(x, _, cell)| (x, cell.symbol().to_owned()))
+            .collect();
+        assert!(
+            drawn.contains(&(2, "x".to_owned())) && drawn.contains(&(1, " ".to_owned())),
+            "{drawn:?}"
+        );
     }
 
     #[test]

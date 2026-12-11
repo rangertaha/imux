@@ -267,8 +267,8 @@ mod tests {
 
     #[test]
     fn spans_kept_answer_the_graph_the_hottest_and_a_comparison() {
-        let dir = std::env::temp_dir().join(format!("imux-store-perf-{}", std::process::id()));
-        let db = Database::open(&dir).unwrap_or_else(|err| panic!("open: {err}"));
+        let scratch = crate::scratch::Scratch::new("perf");
+        let db = Database::open(scratch.path()).unwrap_or_else(|err| panic!("open: {err}"));
         let now = now_us();
         let span = |sid: u64, node: &str, parent: Option<&str>, took: u64, ago: u64| {
             json!({ "sid": sid, "node": node, "parent_node": parent, "path": node,
@@ -324,7 +324,6 @@ mod tests {
         );
         assert!(Perf::call(&db, "store.events", &json!({}), 10).is_none());
         drop(db);
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

@@ -6,6 +6,11 @@
 //! the service). The kernel measures it as it measures every service, and
 //! `:services` lists it beside the extensions, started and stopped alike.
 //!
+//! It is an operator ([`imux_kernel::Service::role`]): the kernel refuses
+//! it the host's topics and methods as it refuses any program's. What its
+//! functions ask of the session (`imux::command`) is held to the role the
+//! kernel welcomed it with, and a call's to the caller's if that is less.
+//!
 //! ```rune
 //! pub fn main() {
 //!     imux::service(#{
@@ -19,7 +24,7 @@
 
 use std::rc::Rc;
 
-use imux_kernel::{FromKernel, ToKernel};
+use imux_kernel::{FromKernel, Role, ToKernel};
 use rune::runtime::{Function, Value};
 
 use crate::script;
@@ -40,11 +45,16 @@ pub(crate) struct ServiceDef {
 /// A script's service, joined to the kernel.
 pub(crate) struct ScriptService {
     def: ServiceDef,
+    /// The role the kernel welcomed it with: a viewer's until then.
+    role: Role,
 }
 
 impl ScriptService {
     pub(crate) const fn new(def: ServiceDef) -> Self {
-        Self { def }
+        Self {
+            def,
+            role: Role::Viewer,
+        }
     }
 
     /// Runs `f` as the service: what it publishes meanwhile is the
@@ -80,6 +90,10 @@ impl imux_kernel::Service for ScriptService {
         &self.def.name
     }
 
+    fn role(&self) -> Role {
+        Role::Operator
+    }
+
     fn start(&mut self) -> Vec<ToKernel> {
         let mut told = vec![ToKernel::Hello {
             name: self.def.name.clone(),
@@ -107,20 +121,29 @@ impl imux_kernel::Service for ScriptService {
 
     fn receive(&mut self, message: FromKernel) -> Vec<ToKernel> {
         match message {
+            FromKernel::Welcome { role, .. } => {
+                self.role = role;
+                Vec::new()
+            }
             FromKernel::Event { topic, data } => {
                 let Some(f) = self.def.event.clone() else {
                     return Vec::new();
                 };
                 let what = format!("service {} event {topic}", self.def.name);
                 Self::serving(|| {
-                    if let Err(why) = script::try_call(&what, &f, (topic, rune_of(data))) {
-                        script::fail(why);
-                    }
+                    script::acting(Some(self.role), || {
+                        if let Err(why) = script::try_call(&what, &f, (topic, rune_of(data))) {
+                            script::fail(why);
+                        }
+                    });
                     Vec::new()
                 })
             }
             FromKernel::Call {
-                id, method, params, ..
+                id,
+                method,
+                params,
+                role,
             } => {
                 let found = self
                     .def
@@ -140,7 +163,10 @@ impl imux_kernel::Service for ScriptService {
                             } else {
                                 params
                             };
-                            script::try_call(&what, &f, (rune_of(params),))
+                            // As the caller, never more than the service.
+                            script::acting(Some(role.min(self.role)), || {
+                                script::try_call(&what, &f, (rune_of(params),))
+                            })
                         })
                         .and_then(|value| {
                             script::json_of(&value).map_err(|err| format!("{what}: {err}"))

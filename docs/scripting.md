@@ -11,10 +11,58 @@ session: what went wrong shows on the command line, and in full in the
 session's log (`$XDG_RUNTIME_DIR/imux/NAME.log`). Nor does one that
 never returns: scripts run on the session's own thread, so `main` is
 stopped after 100 million instructions and a callback (a segment, hook,
-command or key) after 10 million, and said so. One limit Rune 0.14 does
-not keep: a closure its own functions call back (`iter().map(|x| ...)`)
-runs unbudgeted, so an endless loop in one still holds the session. See
-`examples/rune/`.
+command, key, or a service's call or event) after 10 million, and said
+so. Every instruction counts, a closure's that Rune's own functions call
+back (`v.sort_by(|a, b| ...)`, `iter().map(|x| ...)`) too, and so does
+each step Rune's own functions take for a script: each item an iterator
+gives `count`, `nth`, `fold` or `collect` (`(0..).iter().count()`), each
+value compared or hashed inside another (a list holding the same list
+twice at each of 60 levels is 2^60 of them). A command (`:name`, `imux
+run name`) that fails says so each time, and `imux run` fails with it.
+See `examples/rune/`.
+
+`:reload` runs the scripts again, as at start but with
+`imux::restored()` true (the session has its panes): their commands,
+keys, segments, hooks, watches and services are what they define now,
+and what they held before is let go. A script pane open stays open,
+drawn by the pane of its name the scripts define now, or saying none
+does. A plugin's service stopped (`imux NAME stop`) stays stopped.
+
+What else is bounded, each failing the script that went past it, said,
+never the session:
+
+- **Memory**: the scripts hold 256 MiB at most, all of them together,
+  for the session's life: what a call takes while it runs and what the
+  scripts keep between calls (a list a closure captured, grown at each
+  call) alike. What they let go is given back; `:reload` lets go of all
+  the scripts held and makes the 256 MiB whole again (a list holding
+  itself is never freed otherwise).
+- **Output watched**: at most 64 lines holding one `on_output` text wait
+  for the scripts at once, one call each; a program writing more (`yes
+  FAILED`) has the rest skipped, counted, and said every few seconds
+  (`on_output "FAILED": 12345 lines skipped`).
+- **Depth**: comparing (`==`, `<`), hashing, formatting (`{:?}`) and
+  writing as JSON follow a value no deeper than 256 levels; a list holding
+  itself (`let v = []; v.push(v);`) fails there.
+- **JSON**: what crosses to the kernel (a service's answer, what
+  `imux::publish` sends) is at most 100,000 values and 16 MiB. A list
+  held in several places is written, and counted, in each: `n.push(v);
+  n.push(v); v = n;` twenty times over is a million values.
+
+Rune 0.14.2 is patched for these (`vendor/rune`, see `vendor/README.md`),
+and for one more: a closure whose block ends in one of its own variables
+(`|p| { let v = [1, 2]; v }`) gave back an empty value (`cannot serialize
+empty values` as a service's answer); it gives back `v`.
+
+What a script asks of the session (`imux::command`, `open`, `send`,
+`notice`, `publish`) is done after it returns, held to the role it ran
+as: the session's own in `main`, a hook, a segment, a pane and a bound
+key; the caller's when a command line ran it (`imux cmd`, a program's
+`command.run`, an agent's tool), and in a service's functions the
+service's, an operator's, or its caller's if that is less. A viewer's
+call does no more than say something (`imux::notify`); an operator's
+runs no admin's command (`host kill-session`, `host reload`), whenever
+it is done, a script calling itself included.
 
 | function                              | does                                              |
 |---------------------------------------|---------------------------------------------------|
@@ -32,8 +80,8 @@ runs unbudgeted, so an endless loop in one still holds the session. See
 | `imux::on(event, \|arg\| ...)`          | `attach`, `detach` (clients left), `focus` (title), `pane-open`, `pane-exit` (program), `rename` (the session's new name; `imux::session()` says it from then on) |
 | `imux::on_output(text, \|line, program\| ...)` | a line of any terminal's output holding `text` |
 | `imux::pane(#{ name, title, render, key, every })` | a pane of its own: `:open name` (not `terminal`, `chat` or `feed`, imux's own) |
-| `imux::service(#{ name, subscribe, provide, event })` | a service of the session's kernel (while starting): it hears the topics `subscribe` names (`event(topic, data)`), answers the methods `provide` maps to functions (`params` in, the answer out; none of the session's own), and is listed in `:services` |
-| `imux::publish(topic, data)`          | an event for the topic's subscribers: in a service's functions as that service, elsewhere as the session (never under one of its own topics, `pane.*` and the like) |
+| `imux::service(#{ name, subscribe, provide, event })` | a service of the session's kernel (while starting), an operator: it hears the topics `subscribe` names (`event(topic, data)`), answers the methods `provide` maps to functions (`params` in, the answer out; none of the session's own, nor in its namespaces, an extension's or another plugin's, whichever loads first: `pane.`, `mesh.`, `store.`), and is listed in `:services`; an extension named like a plugin's service or one of its methods' namespaces is left out |
+| `imux::publish(topic, data)`          | an event for the topic's subscribers: in a service's functions as that service, elsewhere as the session; never under one of the session's own topics (`pane.*`, `mesh.*` and the like) |
 
 Panes a script's `main` opens replace the default shell, so `init.rn`
 can lay a session out (guarded by `if !imux::restored()`, so a restored

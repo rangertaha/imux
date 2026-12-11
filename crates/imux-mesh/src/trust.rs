@@ -1,13 +1,16 @@
 //! What a node holds beyond its configuration: the peers revoked here
 //! (`mesh.revoke`), and the revocation lists taken (each the list and the
-//! CA's certificate, two lines). Kept in imux store's database while it
-//! runs (`store.mesh.trust`); in the state folder's files (`revoked`, a
-//! peer ID a line; `revocations`) only when no store answers.
+//! CA's certificate, two lines). Kept in the state folder's files
+//! (`revoked`, a peer ID a line; `revocations`) always, and in imux
+//! store's database too while it runs (`store.mesh.trust`): the files are
+//! never older than the store, so a node that finds no store (stopped,
+//! not up yet, another session's) never lets a revoked peer back in.
 //!
 //! Only ever added to: what is read is joined to what is known, never
 //! put in its place, so no write that did not know of a revocation
-//! loses it, and a record that cannot be read refuses the node's start
-//! rather than being taken for fewer revocations.
+//! loses it (the files' under a lock, [`Trust::keep_in`], as the store
+//! joins its own), and a record that cannot be read refuses the node's
+//! start rather than being taken for fewer revocations.
 
 use std::collections::BTreeSet;
 use std::path::Path;
@@ -59,9 +62,29 @@ impl Trust {
         })
     }
 
+    /// Joined to what the state folder `dir` keeps, and kept there: read,
+    /// joined and written under the folder's lock (`trust.lock`), so two
+    /// sessions writing at once each add, neither replaces. What it holds
+    /// now, all of it.
+    pub fn keep_in(&self, dir: &Path) -> Result<Self, String> {
+        imux_kernel::dirs::private_dir(dir).map_err(|err| format!("{}: {err}", dir.display()))?;
+        let path = dir.join("trust.lock");
+        let lock = imux_kernel::dirs::private_file(&path, imux_kernel::dirs::Private::Append)
+            .map_err(|err| format!("{}: {err}", path.display()))?;
+        lock.lock()
+            .map_err(|err| format!("{}: {err}", path.display()))?;
+        let mut kept = Self::read(Some(dir))?;
+        let had = kept.clone();
+        kept.join(self.clone());
+        if kept != had {
+            kept.write(dir)?;
+        }
+        Ok(kept)
+    }
+
     /// Kept in the state folder `dir`, each file written whole: a write
-    /// cut short leaves it as it was.
-    pub fn write(&self, dir: &Path) -> Result<(), String> {
+    /// cut short leaves it as it was. Only under its lock ([`Trust::keep_in`]).
+    fn write(&self, dir: &Path) -> Result<(), String> {
         let revoked: Vec<String> = self.revoked.iter().map(ToString::to_string).collect();
         let mut text = revoked.join("\n");
         if !text.is_empty() {
@@ -147,14 +170,46 @@ mod tests {
             revoked: BTreeSet::from([id(), id()]),
             revocations: vec!["list\ncert\n".to_owned()],
         };
-        trust.write(&dir).unwrap();
+        assert_eq!(trust.keep_in(&dir).unwrap(), trust);
         assert_eq!(Trust::read(Some(&dir)).unwrap(), trust);
+        // Kept by another that knew less: joined, never fewer.
+        let other = Trust {
+            revoked: BTreeSet::from([id()]),
+            revocations: Vec::new(),
+        };
+        let both = other.keep_in(&dir).unwrap();
+        assert_eq!(both.revoked.len(), 3);
+        assert_eq!(Trust::read(Some(&dir)).unwrap(), both);
+        assert_eq!(both.revocations, trust.revocations);
         assert_eq!(Trust::from_value(&trust.to_value()).unwrap(), trust);
         // A line no peer ID refuses it, never taken for fewer.
         std::fs::write(dir.join("revoked"), "nope\n").unwrap();
         assert!(Trust::read(Some(&dir)).is_err());
         assert!(Trust::from_value(&json!({ "revoked": ["nope"] })).is_err());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    #[expect(clippy::unwrap_used, reason = "tests")]
+    fn sessions_keeping_at_once_lose_no_revocation() {
+        let dir = std::env::temp_dir().join(format!("imux-trust-race-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let ids: Vec<PeerId> = (0..16).map(|_| id()).collect();
+        std::thread::scope(|scope| {
+            for one in &ids {
+                let dir = &dir;
+                scope.spawn(move || {
+                    let mine = Trust {
+                        revoked: BTreeSet::from([*one]),
+                        revocations: Vec::new(),
+                    };
+                    mine.keep_in(dir).unwrap();
+                });
+            }
+        });
+        let kept = Trust::read(Some(&dir)).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(kept.revoked, ids.into_iter().collect::<BTreeSet<_>>());
     }
 
     #[test]

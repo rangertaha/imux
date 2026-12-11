@@ -23,7 +23,9 @@
 //!   publish events (`imux::publish(topic, data)`).
 //!
 //! Every script runs on the server's thread. A script's calls are queued
-//! and done after it returns, so a script never runs inside ctm.
+//! and done after it returns, so a script never runs inside ctm; each is
+//! queued with the role in effect as the script ran ([`acting`]: the
+//! caller's, when a call or a command line ran it), and done held to it.
 
 use std::borrow::Cow;
 use std::cell::RefCell;
@@ -33,6 +35,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use ctm::{Chord, Component, Outcome, PaneCtx, PaneView};
+use imux_kernel::Role;
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 use ratatui::style::Style;
@@ -57,6 +60,20 @@ pub(crate) enum Action {
     /// An event published outside a service's functions (a hook's, a
     /// key's): from the session, under a topic none of its own.
     Publish(String, serde_json::Value),
+}
+
+impl Action {
+    /// What asked for it, as a script wrote it.
+    pub(crate) fn what(&self) -> String {
+        match self {
+            Self::Command(line) => format!("imux::command({line:?})"),
+            Self::Open(_) => "imux::open".to_owned(),
+            Self::Send(_) => "imux::send".to_owned(),
+            Self::Say(_) => "imux::notify".to_owned(),
+            Self::Notice(..) => "imux::notice".to_owned(),
+            Self::Publish(topic, _) => format!("imux::publish({topic:?})"),
+        }
+    }
 }
 
 /// A pane a script defined: drawn by its `render`, its keys to `key`.
@@ -92,12 +109,22 @@ struct Registry {
     serving: bool,
     /// What a service's function published, for it to send.
     published: Vec<(String, serde_json::Value)>,
-    actions: Vec<Action>,
+    /// What the scripts asked for, each with the role in effect as it was
+    /// asked: done held to it, however late.
+    actions: Vec<(Action, Option<Role>)>,
+    /// The role the script running now acts with: none for the session's
+    /// own (its `main`, a hook, a key), else its caller's ([`acting`]).
+    role: Option<Role>,
     /// What went wrong, to say.
     errors: Vec<String>,
     /// When each error was last said: the same one (a segment failing at
     /// every draw) is said again only a minute later.
     told: std::collections::HashMap<String, Instant>,
+    /// The output lines skipped for each pattern since last said: more
+    /// came at once than are watched ([`crate::shell::WATCHED_MOST`]).
+    skipped: std::collections::BTreeMap<String, u64>,
+    /// When skipped lines were last said.
+    skipped_told: Option<Instant>,
 }
 
 impl Registry {
@@ -105,6 +132,11 @@ impl Registry {
     /// registered before: the later one is kept (two plugins naming the
     /// same, or one loaded twice). Changed later by a callback, it is the
     /// script's own doing, not said.
+    /// Queues `action`, held to the role in effect.
+    fn queue(&mut self, action: Action) {
+        self.actions.push((action, self.role));
+    }
+
     fn duplicate(&mut self, what: &str, name: &str) {
         if self.starting {
             self.errors.push(format!(
@@ -116,6 +148,9 @@ impl Registry {
 
 /// How long the same error is not said again.
 const TOLD_AGAIN: Duration = Duration::from_secs(60);
+
+/// How often lines skipped are said, while a program floods.
+const SKIPPED_AGAIN: Duration = Duration::from_secs(5);
 
 thread_local! {
     /// The session's scripts: all of them run on the server's thread.
@@ -142,26 +177,23 @@ pub(crate) const EVENTS: &[&str] = &[
 // The `imux` module's functions.
 
 fn command(line: &str) {
-    with(|r| r.actions.push(Action::Command(line.to_owned())));
+    with(|r| r.queue(Action::Command(line.to_owned())));
 }
 
 fn open(command: Vec<String>) {
-    with(|r| r.actions.push(Action::Open(command)));
+    with(|r| r.queue(Action::Open(command)));
 }
 
 fn send(text: &str) {
-    with(|r| r.actions.push(Action::Send(text.to_owned())));
+    with(|r| r.queue(Action::Send(text.to_owned())));
 }
 
 fn notify(text: &str) {
-    with(|r| r.actions.push(Action::Say(text.to_owned())));
+    with(|r| r.queue(Action::Say(text.to_owned())));
 }
 
 fn notice(level: &str, text: &str) {
-    with(|r| {
-        r.actions
-            .push(Action::Notice(level.to_owned(), text.to_owned()));
-    });
+    with(|r| r.queue(Action::Notice(level.to_owned(), text.to_owned())));
 }
 
 fn session() -> String {
@@ -346,45 +378,129 @@ fn service(def: &Object) {
 
 /// How deep a value crossing to JSON may nest (and how deep a script's
 /// source may): deeper, or a value holding itself, is refused, never
-/// followed until the stack is gone.
+/// followed until the stack is gone. Rune's own operations that follow a
+/// value (`==`, `<`, hashing, `{:?}`) stop at the same depth (its patch,
+/// `vendor/README.md`).
 const MOST_NESTING: usize = 256;
 
-/// `value` as JSON: refused when it nests deeper than [`MOST_NESTING`]
-/// (a list holding itself nests for ever).
+/// How many values a value crossing to JSON may hold, counted as they
+/// are written: a list shared at every level (`n = [v, v]; v = n`) is
+/// written whole each time it is met, 2^depth values for a few dozen
+/// held, so the count, not the depth, is what bounds it.
+const MOST_VALUES: usize = 100_000;
+
+/// How much text a value crossing to JSON may write (strings and keys,
+/// and a few bytes a value): what one kernel message may carry
+/// ([`imux_kernel::read::MOST_LINE`]).
+const MOST_BYTES: usize = imux_kernel::read::MOST_LINE;
+
+/// `value` as JSON, written as Rune's own serialization writes it (unit
+/// and `None` null, a character a string, a tuple a list, bytes a list of
+/// numbers): refused when it nests deeper than [`MOST_NESTING`] (a list
+/// holding itself nests for ever), holds more than [`MOST_VALUES`] values
+/// or writes more than [`MOST_BYTES`].
 pub(crate) fn json_of(value: &Value) -> Result<serde_json::Value, String> {
-    if !shallow(value, 0) {
-        return Err(format!(
-            "nested more than {MOST_NESTING} deep, or holds itself"
-        ));
-    }
-    serde_json::to_value(value).map_err(|err| err.to_string())
+    Written::default().json(value, 0)
 }
 
-/// Whether `value`, at `depth`, nests no deeper than [`MOST_NESTING`].
-fn shallow(value: &Value, depth: usize) -> bool {
-    use rune::TypeHash as _;
-    if depth > MOST_NESTING {
-        return false;
+/// What a value written as JSON has written so far.
+#[derive(Default)]
+struct Written {
+    values: usize,
+    bytes: usize,
+}
+
+impl Written {
+    /// `n` more bytes written: refused past [`MOST_BYTES`].
+    fn bytes(&mut self, n: usize) -> Result<(), String> {
+        self.bytes = self.bytes.saturating_add(n);
+        if self.bytes > MOST_BYTES {
+            return Err(format!(
+                "more than {} MiB as JSON: refused",
+                MOST_BYTES >> 20
+            ));
+        }
+        Ok(())
     }
-    let hash = value.type_hash();
-    if hash == rune::runtime::Vec::HASH {
-        value
-            .borrow_ref::<rune::runtime::Vec>()
-            .is_ok_and(|items| items.iter().all(|item| shallow(item, depth + 1)))
-    } else if hash == rune::runtime::OwnedTuple::HASH {
-        value
-            .borrow_ref::<rune::runtime::OwnedTuple>()
-            .is_ok_and(|items| items.iter().all(|item| shallow(item, depth + 1)))
-    } else if hash == rune::runtime::Object::HASH {
-        value
-            .borrow_ref::<rune::runtime::Object>()
-            .is_ok_and(|object| object.values().all(|item| shallow(item, depth + 1)))
-    } else if hash == Option::<Value>::HASH {
-        value
-            .borrow_ref::<Option<Value>>()
-            .is_ok_and(|inner| inner.iter().all(|item| shallow(item, depth + 1)))
-    } else {
-        true
+
+    /// `value`, at `depth`, as JSON.
+    fn json(&mut self, value: &Value, depth: usize) -> Result<serde_json::Value, String> {
+        use rune::TypeHash as _;
+        use serde_json::Value as Json;
+        if depth > MOST_NESTING {
+            return Err(format!(
+                "nested more than {MOST_NESTING} deep, or holds itself"
+            ));
+        }
+        self.values += 1;
+        if self.values > MOST_VALUES {
+            return Err(format!(
+                "more than {MOST_VALUES} values (a list held in many places is counted in each)"
+            ));
+        }
+        // A value's punctuation, at least.
+        self.bytes(8)?;
+        let hash = value.type_hash();
+        let gone = |err: rune::runtime::RuntimeError| err.to_string();
+        let items = |items: &[Value], written: &mut Self| {
+            items
+                .iter()
+                .map(|item| written.json(item, depth + 1))
+                .collect::<Result<Vec<_>, _>>()
+                .map(Json::Array)
+        };
+        if hash == rune::runtime::Vec::HASH {
+            let vec = value.borrow_ref::<rune::runtime::Vec>().map_err(gone)?;
+            items(&vec, self)
+        } else if hash == rune::runtime::OwnedTuple::HASH {
+            let tuple = value.borrow_tuple_ref().map_err(gone)?;
+            // `()` is the empty tuple: unit, null as elsewhere.
+            if tuple.is_empty() {
+                Ok(Json::Null)
+            } else {
+                items(&tuple, self)
+            }
+        } else if hash == Object::HASH {
+            let object = value.borrow_ref::<Object>().map_err(gone)?;
+            let mut map = serde_json::Map::new();
+            for (key, item) in object.iter() {
+                self.bytes(key.len())?;
+                map.insert(key.as_str().to_owned(), self.json(item, depth + 1)?);
+            }
+            Ok(Json::Object(map))
+        } else if hash == Option::<Value>::HASH {
+            let option = value.borrow_ref::<Option<Value>>().map_err(gone)?;
+            match &*option {
+                Some(inner) => self.json(inner, depth + 1),
+                None => Ok(Json::Null),
+            }
+        } else if hash == rune::alloc::String::HASH {
+            let text = value.borrow_string_ref().map_err(gone)?;
+            self.bytes(text.len())?;
+            Ok(Json::String((*text).to_owned()))
+        } else if hash == rune::runtime::Bytes::HASH {
+            let bytes = value.borrow_ref::<rune::runtime::Bytes>().map_err(gone)?;
+            self.bytes(bytes.len().saturating_mul(4))?;
+            Ok(Json::Array(
+                bytes.as_slice().iter().map(|b| Json::from(*b)).collect(),
+            ))
+        } else if let Ok(b) = value.as_bool() {
+            Ok(Json::Bool(b))
+        } else if let Ok(n) = value.as_signed() {
+            Ok(Json::from(n))
+        } else if let Ok(n) = value.as_unsigned() {
+            Ok(Json::from(n))
+        } else if let Ok(x) = value.as_float() {
+            // As serde_json writes a float it cannot: NaN and the
+            // infinities are null.
+            Ok(Json::from(x))
+        } else if let Ok(c) = value.as_char() {
+            Ok(Json::String(c.to_string()))
+        } else if value.into_unit().is_ok() {
+            Ok(Json::Null)
+        } else {
+            Err(format!("a {} is not told as JSON", value.type_info()))
+        }
     }
 }
 
@@ -421,7 +537,7 @@ fn publish(topic: &str, data: Value) {
         } else if r.serving {
             r.published.push((topic.to_owned(), data));
         } else {
-            r.actions.push(Action::Publish(topic.to_owned(), data));
+            r.queue(Action::Publish(topic.to_owned(), data));
         }
     });
 }
@@ -492,6 +608,8 @@ pub(crate) fn scripts(dir: &Path) -> Vec<PathBuf> {
 /// saved layout when `restored`): each one's `main`. The config lines
 /// they gave come back; what went wrong is kept to say ([`take_errors`]).
 pub(crate) fn start(session: &str, files: &[PathBuf], restored: bool) -> Vec<String> {
+    // What the scripts registered before (`:reload`) is let go first,
+    // and the allowance made whole again.
     with(|r| {
         *r = Registry {
             starting: true,
@@ -500,6 +618,7 @@ pub(crate) fn start(session: &str, files: &[PathBuf], restored: bool) -> Vec<Str
             ..Registry::default()
         };
     });
+    renew_allowance();
     match prepare() {
         Ok((context, runtime)) => {
             for file in files {
@@ -576,22 +695,104 @@ const MAIN_BUDGET: usize = 100_000_000;
 /// frame, a hook, a bound key's), for the same reason.
 const CALL_BUDGET: usize = 10_000_000;
 
-/// The most memory a script's run may hold at once (`main`, or one
-/// callback): one that would take more fails, not the machine.
+/// The most memory the scripts may hold, all of them, all the time: what
+/// a run allocates and what it keeps (a closure's list grown at every
+/// call) alike. One that would take more fails, not the machine.
 const MEMORY: usize = 256 << 20;
 
-/// `f` run within `budget` instructions and [`MEMORY`] bytes.
+thread_local! {
+    /// Whether this thread runs within the scripts' one allowance
+    /// ([`within_allowance`]): its calls are then not given one each.
+    static ALLOWANCE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Runs `f`, the session's whole life on its thread, within one allowance
+/// of [`MEMORY`] bytes for its scripts. Rune counts every allocation it
+/// makes on the thread against the allowance and every one freed back,
+/// whenever either happens: what a script keeps between calls (a list a
+/// closure holds, grown at each) stays counted until it is let go, which
+/// one allowance a call, given afresh, never saw.
+pub(crate) fn within_allowance<T>(f: impl FnOnce() -> T) -> T {
+    ALLOWANCE.with(|on| on.set(true));
+    let out = rune::alloc::limit::with(MEMORY, f).call();
+    ALLOWANCE.with(|on| on.set(false));
+    out
+}
+
+/// The scripts' allowance whole again, [`MEMORY`] bytes, once what they
+/// held is let go ([`start`] run again, `:reload`): what is still counted
+/// then was never given back (a list holding itself is never freed), and
+/// would leave the scripts short for the session's life. Rune's limit
+/// has no setter; what it counts back is what is freed within it, so
+/// what is short is taken outside any limit and freed within this one.
+fn renew_allowance() {
+    if !ALLOWANCE.with(std::cell::Cell::get) {
+        return;
+    }
+    let short = MEMORY.saturating_sub(rune::alloc::limit::get());
+    if short == 0 {
+        return;
+    }
+    // Taken, never written: no page of it is touched.
+    let credit = rune::alloc::limit::with(usize::MAX, || {
+        rune::alloc::Vec::<u8>::try_with_capacity(short)
+    })
+    .call();
+    drop(credit);
+}
+
+/// `f` run within `budget` instructions: every instruction run, in the
+/// call and in what a native function calls back (a closure given to
+/// `sort_by` or `map`), takes from the one budget (rune's patch,
+/// `vendor/README.md`). Its memory is the thread's allowance
+/// ([`within_allowance`]); on a thread without one (a test's), [`MEMORY`]
+/// bytes for this run alone.
 fn bounded<T>(budget: usize, f: impl FnOnce() -> T) -> T {
-    rune::alloc::limit::with(MEMORY, || rune::runtime::budget::with(budget, f).call()).call()
+    if ALLOWANCE.with(std::cell::Cell::get) {
+        rune::runtime::budget::with(budget, f).call()
+    } else {
+        rune::alloc::limit::with(MEMORY, || rune::runtime::budget::with(budget, f).call()).call()
+    }
 }
 
 /// Rune's word for a spent budget, as a person reads it.
 fn spent(err: &str) -> String {
     if err.contains("reason `limited`") || err.contains("Limited") {
         "stopped: it ran too long (an endless loop?)".to_owned()
+    } else if err.contains("Failed to allocate") {
+        format!(
+            "{err} (the scripts hold {} MiB at most, all of them, what they keep included)",
+            MEMORY >> 20
+        )
     } else {
         err.to_owned()
     }
+}
+
+/// The role in effect while `f` runs: `role`, or the one in effect
+/// already if that is less (a script called by a viewer that runs another
+/// still acts as a viewer). None is the session's own. What the scripts
+/// ask for meanwhile is queued held to it.
+pub(crate) fn acting<T>(role: Option<Role>, f: impl FnOnce() -> T) -> T {
+    /// The role before, put back however `f` ends.
+    struct Back(Option<Role>);
+    impl Drop for Back {
+        fn drop(&mut self) {
+            let before = self.0;
+            with(|r| r.role = before);
+        }
+    }
+    let before = with(|r| {
+        let before = r.role;
+        r.role = match (before, role) {
+            (Some(before), Some(role)) => Some(before.min(role)),
+            (before, None) => before,
+            (None, role) => role,
+        };
+        before
+    });
+    let _back = Back(before);
+    f()
 }
 
 /// Calls `f` with `args`: what it returned, or why it failed.
@@ -655,9 +856,15 @@ pub(crate) fn panes() -> Vec<(String, String)> {
 }
 
 /// Runs the host line `line` if it is the scripts': a bound key or a
-/// defined command. None when it is not theirs; a bound key that is no
-/// longer there (a reload took it) fails, never done in silence.
-pub(crate) fn host(line: &str) -> Option<Result<(), String>> {
+/// defined command, acting as `role` (the line's caller's; none, the
+/// session's own). None when it is not theirs; one that failed, or a
+/// bound key that is no longer there (a reload took it), is an error,
+/// never done in silence.
+pub(crate) fn host(line: &str, role: Option<Role>) -> Option<Result<(), String>> {
+    acting(role, || host_as(line))
+}
+
+fn host_as(line: &str) -> Option<Result<(), String>> {
     let (word, rest) = line.trim().split_once(' ').unwrap_or((line.trim(), ""));
     if word == BIND {
         let f = rest
@@ -666,10 +873,7 @@ pub(crate) fn host(line: &str) -> Option<Result<(), String>> {
             .ok()
             .and_then(|n| with(|r| r.binds.get(n).cloned()));
         return Some(match f {
-            Some(f) => {
-                let _: Option<Value> = call("a bound key", &f, ());
-                Ok(())
-            }
+            Some(f) => try_call("a bound key", &f, ()).map(drop),
             None => Err(format!("{BIND} {}: no key a script bound", rest.trim())),
         });
     }
@@ -679,8 +883,9 @@ pub(crate) fn host(line: &str) -> Option<Result<(), String>> {
             .find(|(name, _)| name == word)
             .map(|(_, f)| Rc::clone(f))
     })?;
-    let _: Option<Value> = call(&format!(":{word}"), &f, (rest.trim().to_owned(),));
-    Some(Ok(()))
+    // Its failure is the line's, said each time (and `imux run`'s exit
+    // status), never kept to say once a minute as a segment's is.
+    Some(try_call(&format!(":{word}"), &f, (rest.trim().to_owned(),)).map(drop))
 }
 
 /// The text of the status-line segment `name` a script registered, for
@@ -758,9 +963,25 @@ pub(crate) fn output(pattern: &str, line: &str, program: &str) {
     }
 }
 
-/// Takes what the scripts asked for.
-pub(crate) fn take_actions() -> Vec<Action> {
+/// Takes what the scripts asked for, each with the role to hold it to.
+pub(crate) fn take_queued() -> Vec<(Action, Option<Role>)> {
     with(|r| std::mem::take(&mut r.actions))
+}
+
+/// Takes what the scripts asked for, without the roles.
+#[cfg(test)]
+pub(crate) fn take_actions() -> Vec<Action> {
+    take_queued()
+        .into_iter()
+        .map(|(action, _)| action)
+        .collect()
+}
+
+/// `n` lines holding `pattern` were not told its watchers: more came at
+/// once than are watched. Counted, and said ([`take_errors`]) at most
+/// every few seconds with the count since.
+pub(crate) fn skipped(pattern: &str, n: u64) {
+    with(|r| *r.skipped.entry(pattern.to_owned()).or_default() += n);
 }
 
 /// Takes what went wrong.
@@ -776,14 +997,30 @@ pub(crate) fn take_errors() -> Vec<String> {
                 said.push(error);
             }
         }
+        if !r.skipped.is_empty()
+            && r.skipped_told
+                .is_none_or(|at| now.duration_since(at) >= SKIPPED_AGAIN)
+        {
+            r.skipped_told = Some(now);
+            for (pattern, n) in std::mem::take(&mut r.skipped) {
+                said.push(format!(
+                    "on_output {pattern:?}: {n} lines skipped (more than {} at once)",
+                    crate::shell::WATCHED_MOST
+                ));
+            }
+        }
         said
     })
 }
 
 /// A pane drawn by a script's `render(width, height)`, its keys handed to
-/// its `key(key)`.
+/// its `key(key)`. It holds the pane's name, not the script's functions:
+/// they are looked up at each use, so the scripts run again (`:reload`)
+/// draw it with what they define now, and what they held before is let
+/// go; one no script defines any more says so.
 pub(crate) struct ScriptPane {
-    def: PaneDef,
+    name: String,
+    title: String,
     lines: Vec<String>,
     /// When it last drew, and how large.
     drawn: Option<(Instant, u16, u16)>,
@@ -794,14 +1031,25 @@ pub(crate) struct ScriptPane {
 impl ScriptPane {
     /// The pane `name` a script defined.
     pub(crate) fn new(name: &str) -> Option<Self> {
-        let def = with(|r| r.panes.iter().find(|def| def.name == name).cloned())?;
+        let def = def_of(name)?;
         Some(Self {
-            def,
+            name: def.name,
+            title: def.title,
             lines: Vec::new(),
             drawn: None,
             changed: true,
         })
     }
+
+    /// What the scripts define it as now.
+    fn def(&self) -> Option<PaneDef> {
+        def_of(&self.name)
+    }
+}
+
+/// The pane `name` as the scripts define it now.
+fn def_of(name: &str) -> Option<PaneDef> {
+    with(|r| r.panes.iter().find(|def| def.name == name).cloned())
 }
 
 impl Component for ScriptPane {
@@ -810,29 +1058,40 @@ impl Component for ScriptPane {
     }
 
     fn title(&self) -> Cow<'_, str> {
-        Cow::Borrowed(&self.def.title)
+        Cow::Borrowed(&self.title)
     }
 
     fn render(&mut self, area: Rect, buf: &mut Buffer, _: &PaneView<'_>) {
+        let def = self.def();
+        let every = def.as_ref().and_then(|def| def.every);
         let due = match self.drawn {
             None => true,
             Some((at, width, height)) => {
                 self.changed
                     || (width, height) != (area.width, area.height)
-                    || self.def.every.is_some_and(|every| at.elapsed() >= every)
+                    || every.is_some_and(|every| at.elapsed() >= every)
             }
         };
         if due {
             self.changed = false;
             self.drawn = Some((Instant::now(), area.width, area.height));
-            let what = format!("pane {}", self.def.name);
-            let text: Option<String> = call(
-                &what,
-                &self.def.render,
-                (i64::from(area.width), i64::from(area.height)),
-            );
+            let text: Option<String> = match &def {
+                Some(def) => {
+                    let what = format!("pane {}", def.name);
+                    call(
+                        &what,
+                        &def.render,
+                        (i64::from(area.width), i64::from(area.height)),
+                    )
+                    .or_else(|| Some("(its render failed: see the command line)".to_owned()))
+                }
+                None => Some(format!(
+                    "(no script defines pane {:?} now: the scripts ran again without it)",
+                    self.name
+                )),
+            };
             self.lines = text
-                .unwrap_or_else(|| "(its render failed: see the command line)".to_owned())
+                .unwrap_or_default()
                 .lines()
                 .map(str::to_owned)
                 .collect();
@@ -843,22 +1102,22 @@ impl Component for ScriptPane {
     }
 
     fn raw_keys(&self) -> bool {
-        self.def.key.is_some()
+        self.def().is_some_and(|def| def.key.is_some())
     }
 
     fn key(&mut self, chord: Chord, _: &mut PaneCtx<'_>) -> Outcome {
-        let Some(key) = &self.def.key else {
+        let Some(key) = self.def().and_then(|def| def.key) else {
             return Outcome::Ignored;
         };
-        let what = format!("pane {} key", self.def.name);
-        let _: Option<Value> = call(&what, key, (chord.to_string(),));
+        let what = format!("pane {} key", self.name);
+        let _: Option<Value> = call(&what, &key, (chord.to_string(),));
         self.changed = true;
         Outcome::Handled
     }
 
     fn stale(&self) -> bool {
         self.changed
-            || match (self.drawn, self.def.every) {
+            || match (self.drawn, self.def().and_then(|def| def.every)) {
                 (Some((at, ..)), Some(every)) => at.elapsed() >= every,
                 (None, _) => true,
                 (Some(_), None) => false,
@@ -924,7 +1183,7 @@ mod tests {
                 Action::Notice("warn".to_owned(), "disk\n90%".to_owned()),
             ]
         );
-        assert_eq!(host("rune-bind 0"), Some(Ok(())));
+        assert_eq!(host_as("rune-bind 0"), Some(Ok(())));
         assert_eq!(
             take_actions(),
             [Action::Command("layout tabbed".to_owned())]
@@ -939,11 +1198,9 @@ mod tests {
             }
         "#);
         assert_eq!(take_errors(), Vec::<String>::new());
-        assert_eq!(host("spin"), Some(Ok(())));
-        let errors = take_errors();
         assert!(
-            errors.len() == 1 && errors[0].contains("ran too long"),
-            "{errors:?}"
+            matches!(host_as("spin"), Some(Err(why)) if why.contains("ran too long")),
+            "the command fails"
         );
         run("pub fn main() { loop {} }");
         let errors = take_errors();
@@ -972,7 +1229,7 @@ mod tests {
         );
         assert_eq!(commands(), Vec::<String>::new());
         // A bound key no longer there fails, never done in silence.
-        assert!(matches!(host("rune-bind 99"), Some(Err(_))));
+        assert!(matches!(host_as("rune-bind 99"), Some(Err(_))));
     }
 
     #[test]
@@ -987,8 +1244,8 @@ mod tests {
         assert_eq!(take_errors(), Vec::<String>::new());
         assert_eq!(commands(), ["greet"]);
         assert_eq!(patterns(), ["error"]);
-        assert_eq!(host("greet you all"), Some(Ok(())));
-        assert_eq!(host("nothing"), None);
+        assert_eq!(host_as("greet you all"), Some(Ok(())));
+        assert_eq!(host_as("nothing"), None);
         emit("focus", "vim");
         output("error", "error: disk full", "make");
         assert_eq!(
@@ -1065,7 +1322,7 @@ mod tests {
         assert_eq!(pane.lines, ["count 0 in 30x3"]);
         assert!(pane.raw_keys());
         // A key without a pane's context: called as ctm would.
-        let f = pane.def.key.clone();
+        let f = pane.def().and_then(|def| def.key);
         if let Some(f) = f {
             let _: Option<Value> = call("key", &f, ("j".to_owned(),));
         }
@@ -1085,7 +1342,7 @@ mod tests {
         assert_eq!(commands(), ["run", "htop"]);
         assert_eq!(panes(), [("clock".to_owned(), "Clock".to_owned())]);
         assert_eq!(patterns(), ["FAILED"]);
-        assert_eq!(host("rune-bind 0"), Some(Ok(())));
+        assert_eq!(host_as("rune-bind 0"), Some(Ok(())));
         let actions = take_actions();
         assert_eq!(
             actions.last(),
@@ -1094,7 +1351,10 @@ mod tests {
         let Some(clock) = ScriptPane::new("clock") else {
             panic!("the clock is defined");
         };
-        let text: Option<String> = call("clock", &clock.def.render, (40_i64, 4_i64));
+        let Some(def) = clock.def() else {
+            panic!("the clock is defined");
+        };
+        let text: Option<String> = call("clock", &def.render, (40_i64, 4_i64));
         assert_eq!(take_errors(), Vec::<String>::new());
         assert_eq!(
             text.as_deref(),
@@ -1219,5 +1479,398 @@ mod tests {
         let _ = take_actions();
         rename("next");
         assert_eq!(take_actions(), [Action::Say("now next next".to_owned())]);
+    }
+
+    /// The service `name` the scripts declared, joined as the kernel
+    /// would join it: welcomed as an operator.
+    fn joined(name: &str) -> crate::script_service::ScriptService {
+        let Some(def) = services().into_iter().find(|def| def.name == name) else {
+            panic!("{name} is declared");
+        };
+        let mut service = crate::script_service::ScriptService::new(def);
+        assert_eq!(imux_kernel::Service::role(&service), Role::Operator);
+        let _ = imux_kernel::Service::start(&mut service);
+        let _ = imux_kernel::Service::receive(
+            &mut service,
+            imux_kernel::FromKernel::Welcome {
+                service: 2,
+                session: "test".to_owned(),
+                protocol: imux_kernel::PROTOCOL,
+                role: Role::Operator,
+            },
+        );
+        service
+    }
+
+    /// What `method` of `service` answers, called by `role`.
+    fn ask(
+        service: &mut crate::script_service::ScriptService,
+        method: &str,
+        params: serde_json::Value,
+        role: Role,
+    ) -> Result<serde_json::Value, String> {
+        let told = imux_kernel::Service::receive(
+            service,
+            imux_kernel::FromKernel::Call {
+                id: 1,
+                method: method.to_owned(),
+                params,
+                role,
+            },
+        );
+        match told.into_iter().next() {
+            Some(imux_kernel::ToKernel::Reply { result, .. }) => result,
+            other => panic!("a reply, not {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_closure_called_back_by_rune_takes_from_the_same_budget() {
+        run(r#"
+            pub fn main() {
+                imux::define("sorts", |args| { let v = [2, 1]; v.sort_by(|a, b| { loop {} }); });
+                imux::define("maps", |args| { [1].iter().map(|x| { loop {} }).collect::<Vec>(); });
+            }
+        "#);
+        assert_eq!(take_errors(), Vec::<String>::new());
+        for name in ["sorts", "maps"] {
+            let said = host_as(name);
+            assert!(
+                matches!(&said, Some(Err(why)) if why.contains("ran too long")),
+                "{name}: {said:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_list_holding_itself_fails_to_compare_or_print_never_the_stack() {
+        run(r#"
+            pub fn main() {
+                imux::define("eq", |args| { let v = []; v.push(v); v == v });
+                imux::define("cmp", |args| { let v = []; v.push(v); v < v });
+                imux::define("fmt", |args| { let v = []; v.push(v); format!("{:?}", v) });
+                imux::service(#{ name: "selfish", provide: #{
+                    "selfish.me": |p| { let v = []; v.push(v); v },
+                } });
+            }
+        "#);
+        assert_eq!(take_errors(), Vec::<String>::new());
+        for name in ["eq", "cmp", "fmt"] {
+            let said = host_as(name);
+            assert!(
+                matches!(&said, Some(Err(why)) if why.contains("nested more than 256 deep")),
+                "{name}: {said:?}"
+            );
+        }
+        let mut service = joined("selfish");
+        let answer = ask(
+            &mut service,
+            "selfish.me",
+            serde_json::Value::Null,
+            Role::Admin,
+        );
+        assert!(
+            answer
+                .as_ref()
+                .is_err_and(|why| why.contains("holds itself")),
+            "{answer:?}"
+        );
+    }
+
+    #[test]
+    fn json_of_counts_what_it_writes_not_only_how_deep() {
+        run(r#"
+            pub fn main() {
+                imux::service(#{ name: "shapes", provide: #{
+                    "shapes.dag": |p| {
+                        let v = ["x"];
+                        for i in 0..p.n { let n = []; n.push(v); n.push(v); v = n; }
+                        v
+                    },
+                    "shapes.big": |p| {
+                        let s = "x";
+                        while s.len() < 32 * 1048576 { s = s + s; }
+                        s
+                    },
+                    "shapes.local": |p| { let v = [1, 2]; v },
+                    "shapes.mixed": |p| #{ a: (1, 'c', 2.5, true, None, Some("x"), ()) },
+                } });
+            }
+        "#);
+        assert_eq!(take_errors(), Vec::<String>::new());
+        let mut service = joined("shapes");
+        let started = Instant::now();
+        let answer = ask(
+            &mut service,
+            "shapes.dag",
+            serde_json::json!({ "n": 24 }),
+            Role::Admin,
+        );
+        assert!(
+            answer
+                .as_ref()
+                .is_err_and(|why| why.contains("more than 100000 values")),
+            "{answer:?}"
+        );
+        assert!(started.elapsed() < Duration::from_secs(10), "stopped early");
+        let answer = ask(
+            &mut service,
+            "shapes.dag",
+            serde_json::json!({ "n": 3 }),
+            Role::Admin,
+        );
+        assert_eq!(
+            answer.map(|tree| tree.to_string().matches('x').count()),
+            Ok(8)
+        );
+        let answer = ask(
+            &mut service,
+            "shapes.big",
+            serde_json::Value::Null,
+            Role::Admin,
+        );
+        assert!(
+            answer
+                .as_ref()
+                .is_err_and(|why| why.contains("as JSON: refused")),
+            "{:?}",
+            answer.map(|_| ())
+        );
+        // A closure's block ending in a local: its value, not an empty
+        // one (rune's patch).
+        assert_eq!(
+            ask(
+                &mut service,
+                "shapes.local",
+                serde_json::Value::Null,
+                Role::Admin
+            ),
+            Ok(serde_json::json!([1, 2]))
+        );
+        assert_eq!(
+            ask(
+                &mut service,
+                "shapes.mixed",
+                serde_json::Value::Null,
+                Role::Admin
+            ),
+            Ok(serde_json::json!({ "a": [1, "c", 2.5, true, null, "x", null] }))
+        );
+    }
+
+    #[test]
+    fn what_a_script_asks_for_is_held_to_its_callers_role() {
+        run(r#"
+            pub fn main() {
+                imux::define("again", |args| imux::command("host again"));
+                imux::service(#{ name: "asker", provide: #{
+                    "asker.kill": |p| { imux::command("host kill-session"); () },
+                }, subscribe: ["build.*"], event: |topic, data| imux::command("split v") });
+            }
+        "#);
+        assert_eq!(take_errors(), Vec::<String>::new());
+        // A command line's caller: queued as it, however late.
+        assert_eq!(host("again", Some(Role::Viewer)), Some(Ok(())));
+        assert_eq!(
+            take_queued(),
+            [(Action::Command("host again".to_owned()), Some(Role::Viewer))]
+        );
+        // The session's own: none.
+        assert_eq!(host("again", None), Some(Ok(())));
+        assert_eq!(take_queued()[0].1, None);
+        // A service's call: the caller's role, never more than the
+        // service's own; its events, the service's.
+        let mut service = joined("asker");
+        let _ = ask(
+            &mut service,
+            "asker.kill",
+            serde_json::Value::Null,
+            Role::Admin,
+        );
+        assert_eq!(
+            take_queued(),
+            [(
+                Action::Command("host kill-session".to_owned()),
+                Some(Role::Operator)
+            )]
+        );
+        let _ = ask(
+            &mut service,
+            "asker.kill",
+            serde_json::Value::Null,
+            Role::Viewer,
+        );
+        assert_eq!(take_queued()[0].1, Some(Role::Viewer));
+        let _ = imux_kernel::Service::receive(
+            &mut service,
+            imux_kernel::FromKernel::Event {
+                topic: "build.done".to_owned(),
+                data: serde_json::Value::Null,
+            },
+        );
+        assert_eq!(
+            take_queued(),
+            [(Action::Command("split v".to_owned()), Some(Role::Operator))]
+        );
+        // Narrowed, never widened, and put back after.
+        acting(Some(Role::Viewer), || {
+            acting(Some(Role::Admin), || command("x"));
+            acting(None, || command("y"));
+        });
+        command("z");
+        let roles: Vec<Option<Role>> = take_queued().into_iter().map(|(_, role)| role).collect();
+        assert_eq!(roles, [Some(Role::Viewer), Some(Role::Viewer), None]);
+    }
+
+    #[test]
+    fn what_scripts_keep_between_calls_is_counted_against_one_allowance() {
+        within_allowance(|| {
+            run(r#"
+                pub fn main() {
+                    let kept = [];
+                    imux::define("keep", |args| {
+                        let s = "x";
+                        while s.len() < 16 * 1048576 { s = s + s; }
+                        kept.push(s);
+                    });
+                }
+            "#);
+            assert_eq!(take_errors(), Vec::<String>::new());
+            let mut failed = None;
+            for call in 0..32 {
+                if let Some(Err(error)) = host_as("keep") {
+                    failed = Some((call, error));
+                    break;
+                }
+            }
+            // 16 MiB kept a call (and as much again while it is made):
+            // stopped well before 32 calls' 512 MiB.
+            let Some((call, error)) = failed else {
+                panic!("never stopped");
+            };
+            assert!((8..17).contains(&call), "{call}: {error}");
+            assert!(error.contains("256 MiB at most"), "{error}");
+            // Let go (the scripts loaded again), it is given back.
+            run(
+                "pub fn main() { imux::define(\"small\", |args| { let s = \"x\"; while s.len() < 16 * 1048576 { s = s + s; } }); }",
+            );
+            assert_eq!(host_as("small"), Some(Ok(())));
+            assert_eq!(take_errors(), Vec::<String>::new());
+        });
+    }
+
+    #[test]
+    fn native_loops_and_shared_values_take_from_the_budget() {
+        run(r#"
+            pub fn main() {
+                imux::define("rcount", |a| (0..9223372036854775807).iter().count());
+                imux::define("count", |a| (0..).iter().count());
+                imux::define("nth", |a| (0..).iter().nth(9223372036854775807));
+                imux::define("dageq", |a| { let v = [1]; for i in 0..60 { let n = []; n.push(v); n.push(v); v = n; } v == v });
+                imux::define("daglt", |a| { let v = [1]; for i in 0..60 { let n = []; n.push(v); n.push(v); v = n; } v < v });
+                imux::define("daghash", |a| { let v = [1]; for i in 0..60 { let n = []; n.push(v); n.push(v); v = n; } let s = std::collections::HashSet::new(); s.insert(v); });
+            }
+        "#);
+        assert_eq!(take_errors(), Vec::<String>::new());
+        for name in ["rcount", "count", "nth", "dageq", "daglt", "daghash"] {
+            let at = Instant::now();
+            let Some(Err(why)) = host_as(name) else {
+                panic!("{name}: not stopped");
+            };
+            assert!(why.contains("ran too long"), "{name}: {why}");
+            assert!(
+                at.elapsed() < Duration::from_secs(20),
+                "{name}: {:?}",
+                at.elapsed()
+            );
+        }
+    }
+
+    #[test]
+    fn a_failing_command_fails_each_time_it_runs() {
+        run(r#"pub fn main() { imux::define("bad", |a| { let x = 1 + "no"; }); }"#);
+        assert_eq!(take_errors(), Vec::<String>::new());
+        for _ in 0..2 {
+            assert!(
+                matches!(host_as("bad"), Some(Err(why)) if why.starts_with(":bad")),
+                "said each time"
+            );
+        }
+        // Not kept to say again later: the line said it.
+        assert_eq!(take_errors(), Vec::<String>::new());
+    }
+
+    #[test]
+    fn skipped_lines_are_said_with_their_count_not_each() {
+        run("pub fn main() {}");
+        skipped("FLOODX", 100);
+        skipped("FLOODX", 23);
+        let said = take_errors();
+        assert_eq!(said.len(), 1, "{said:?}");
+        assert!(
+            said[0].contains("\"FLOODX\": 123 lines skipped"),
+            "{said:?}"
+        );
+        // More soon after: counted, said a few seconds later.
+        skipped("FLOODX", 5);
+        assert_eq!(take_errors(), Vec::<String>::new());
+    }
+
+    #[test]
+    fn the_scripts_run_again_let_go_of_what_they_held_and_their_allowance_is_whole() {
+        within_allowance(|| {
+            // A list holding itself is never freed: 32 MiB held by it.
+            run(r#"
+                pub fn main() {
+                    let v = [];
+                    v.push(v);
+                    let s = "x";
+                    while s.len() < 32 * 1048576 { s = s + s; }
+                    v.push(s);
+                    imux::define("old", |a| 1);
+                    imux::pane(#{ name: "p", title: "P", render: |w, h| "old" });
+                }
+            "#);
+            assert_eq!(take_errors(), Vec::<String>::new());
+            assert!(rune::alloc::limit::get() < MEMORY - (32 << 20));
+            let Some(mut pane) = ScriptPane::new("p") else {
+                panic!("the pane is defined");
+            };
+            run("pub fn main() { imux::define(\"fresh\", |a| 1); }");
+            assert_eq!(take_errors(), Vec::<String>::new());
+            // The 32 MiB the list kept are back: only the new scripts'
+            // own (their compiled code) are counted.
+            assert!(rune::alloc::limit::get() > MEMORY - (8 << 20));
+            assert_eq!(commands(), ["fresh"]);
+            assert_eq!(host_as("old"), None);
+            // The pane open, no longer defined: says so.
+            let area = Rect::new(0, 0, 80, 1);
+            let mut buf = Buffer::empty(area);
+            let model = ctm::Table::default();
+            let book = ctm::metrics::Book::default();
+            let view = PaneView {
+                id: ctm::Tree::new().new_pane(),
+                name: "p",
+                focused: true,
+                model: &model,
+                stats: &[],
+                metrics: &book,
+                sizes: true,
+                numbers: false,
+            };
+            pane.render(area, &mut buf, &view);
+            assert!(
+                pane.lines[0].contains("no script defines pane"),
+                "{:?}",
+                pane.lines
+            );
+            // Defined again: drawn by the new one.
+            run(
+                r#"pub fn main() { imux::pane(#{ name: "p", title: "P", render: |w, h| "new" }); }"#,
+            );
+            pane.changed = true;
+            pane.render(area, &mut buf, &view);
+            assert_eq!(pane.lines, ["new"]);
+        });
     }
 }

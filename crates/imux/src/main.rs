@@ -956,6 +956,12 @@ fn config(named: Option<&PathBuf>) -> Result<Settings, String> {
         .config
         .extend(DEFAULTS)
         .map_err(|err| format!("imux's defaults: {err}"))?;
+    // The system the server runs on (WSL's Windows), its `os` blocks
+    // read, unless the file says another.
+    settings
+        .config
+        .extend(&format!("os {}\n", caps::Os::server().name()))
+        .map_err(|err| format!("imux's defaults: {err}"))?;
     // The theme files, the first time: themes/NAME beside the config,
     // listed in it commented out (a config made for them if none was).
     if named.is_none()
@@ -1340,9 +1346,18 @@ fn ext_command(dir: &Path, name: Option<String>, action: ExtAction) -> Result<()
     let folder = config_dir()
         .map(|config| ext::folder(&config))
         .ok_or("no config folder (neither XDG_CONFIG_HOME nor HOME is set)")?;
-    let name = target(name)?;
+    // The session picked as `imux NAME start|stop|status|logs` pick it.
+    // A list asked with several running and none named lists the
+    // manifests alone, no session's state.
+    let name = match own_target(dir, name) {
+        Ok(name) => name,
+        Err(_) if matches!(action, ExtAction::List) => String::new(),
+        Err(why) => return Err(why),
+    };
     let socket = paths::socket(dir, &name);
-    let running = client::control(&socket, proto::Control::Services).ok();
+    let running = (!name.is_empty())
+        .then(|| client::control(&socket, proto::Control::Services).ok())
+        .flatten();
     match action {
         ExtAction::List => {
             let (manifests, errors) = ext::load(&folder);
@@ -1361,13 +1376,8 @@ fn ext_command(dir: &Path, name: Option<String>, action: ExtAction) -> Result<()
                 println!("no extensions in {}", folder.display());
             }
             for manifest in manifests.iter().chain(&from_config) {
-                let state = session_extension(running.as_ref(), &manifest.name).map(|found| {
-                    if found["running"] == true {
-                        " (running)"
-                    } else {
-                        " (stopped)"
-                    }
-                });
+                let state = session_extension(running.as_ref(), &manifest.name)
+                    .map(|found| format!(" ({})", extension_state(found)));
                 println!(
                     "{}: {} [{}{}]{}\n    {}",
                     manifest.name,
@@ -1382,7 +1392,7 @@ fn ext_command(dir: &Path, name: Option<String>, action: ExtAction) -> Result<()
                     } else {
                         ""
                     },
-                    state.unwrap_or_default(),
+                    state.as_deref().unwrap_or_default(),
                     manifest.command.join(" ")
                 );
             }
@@ -1418,23 +1428,95 @@ fn ext_command(dir: &Path, name: Option<String>, action: ExtAction) -> Result<()
                 return Err(format!("no extension {extension}: not a name"));
             }
             let log = paths::extension_log(dir, &name, &extension);
-            let text = std::fs::read_to_string(&log).map_err(|err| {
-                let known = ext::manifest_of(&folder, &extension).is_ok()
-                    || session_extension(running.as_ref(), &extension).is_some();
-                if running.is_none() {
-                    client::no_session(&name)
-                } else if !known {
-                    format!("no extension {extension}")
-                } else {
-                    format!(
-                        "{extension} has written nothing in {name} ({}: {err})",
-                        log.display()
-                    )
+            // The rotated one first, then the one written now: its bytes
+            // as they are (an extension may write any), nothing read
+            // into memory whole.
+            let older = imux_kernel::supervisor::older_log(&log);
+            let _ = print_file(&older);
+            match print_file(&log) {
+                Ok(()) => Ok(()),
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                    let known = ext::manifest_of(&folder, &extension).is_ok()
+                        || session_extension(running.as_ref(), &extension).is_some();
+                    Err(if running.is_none() {
+                        client::no_session(&name)
+                    } else if !known {
+                        format!("no extension {extension}")
+                    } else {
+                        format!(
+                            "{extension} has written nothing in {name} ({}: {err})",
+                            log.display()
+                        )
+                    })
                 }
-            })?;
-            print!("{text}");
-            Ok(())
+                Err(err) => Err(format!("{}: {err}", log.display())),
+            }
         }
+    }
+}
+
+/// The file at `path` copied to stdout as it is, a chunk at a time.
+fn print_file(path: &Path) -> std::io::Result<()> {
+    use std::io::Write as _;
+    let mut file = std::fs::File::open(path)?;
+    let stdout = std::io::stdout();
+    let mut out = stdout.lock();
+    let mut wrote = Ok(());
+    imux_kernel::read::each_chunk(&mut file, 64 * 1024, |chunk| {
+        wrote = out.write_all(chunk);
+        wrote.is_ok()
+    })?;
+    wrote?;
+    out.flush()
+}
+
+/// Extension `found`'s state in a session (its `services` answer): a
+/// word as `:services` chips it, and for one failing or waiting to
+/// start again how many times it ended, when it starts next, how it
+/// last ended.
+fn extension_state(found: &serde_json::Value) -> String {
+    use std::fmt::Write as _;
+    let word = found["state"]
+        .as_str()
+        .unwrap_or(if found["running"] == true {
+            "running"
+        } else {
+            "stopped"
+        });
+    let mut said = word.to_owned();
+    if matches!(word, "failing" | "starting")
+        && let Some(ends) = found["ends"].as_u64().filter(|ends| *ends > 0)
+    {
+        let _ = write!(said, ": ended {ends}× in a row");
+        if let Some(ms) = found["next_start_ms"].as_u64() {
+            let _ = write!(said, ", next start in {}s", ms.div_ceil(1000));
+        }
+        if let Some(last) = found["last_exit"].as_str() {
+            let _ = write!(said, ", last {last}");
+        }
+    }
+    said
+}
+
+/// The session `imux NAME start|stop|status|logs` acts in: the one
+/// named, else the one this runs in, else the only one running (none
+/// running: the default's name); several running and none named, which
+/// they are, said, never one picked for the person.
+fn own_target(dir: &Path, name: Option<String>) -> Result<String, String> {
+    if name.is_some() || std::env::var_os("IMUX_SESSION").is_some() {
+        return target(name);
+    }
+    let live: Vec<String> = paths::sessions(dir)
+        .into_iter()
+        .filter(|session| running(&paths::socket(dir, session)))
+        .collect();
+    match live.as_slice() {
+        [one] => Ok(one.clone()),
+        [] => target(None),
+        many => Err(format!(
+            "sessions {} are running: name one with -t SESSION",
+            many.join(", ")
+        )),
     }
 }
 
@@ -2191,7 +2273,9 @@ fn switch_own(dir: &Path, name: &str, verb: &str, session: Option<String>) -> Re
     let folder = config_dir()
         .map(|config| ext::folder(&config))
         .ok_or("no config folder (neither XDG_CONFIG_HOME nor HOME is set)")?;
-    let session = target(session)?;
+    // Picked as every `imux NAME` verb picks it: switched on here starts
+    // it in the session one is in, else the only one running.
+    let session = own_target(dir, session)?;
     let socket = paths::socket(dir, &session);
     let run = |on: Option<bool>| {
         client::control(
@@ -2253,14 +2337,7 @@ fn switch_own(dir: &Path, name: &str, verb: &str, session: Option<String>) -> Re
             let services = client::control(&socket, proto::Control::Services).ok();
             let state = session_extension(services.as_ref(), name).map_or_else(
                 || format!("no session {session}"),
-                |found| {
-                    let running = if found["running"] == true {
-                        "running"
-                    } else {
-                        "not running"
-                    };
-                    format!("{running} in {session}")
-                },
+                |found| format!("{} in {session}", extension_state(found)),
             );
             println!(
                 "{name}: {}, {state}",
@@ -2562,6 +2639,30 @@ mod tests {
         assert_eq!(refused.len(), 1, "{refused:?}");
         assert!(refused[0].1.contains("built-ins"), "{refused:?}");
         assert!(config.host_lines.is_empty() && config.host_words.is_empty());
+    }
+
+    #[test]
+    fn imux_s_lines_in_an_os_block_are_taken_once() {
+        let mut config = Config {
+            host_words: OWN_WORDS.map(str::to_owned).to_vec(),
+            ..Config::default()
+        };
+        let text = "os nix {\n    exec-service clock run\n    set $scrollback 700\n}\nos nix\n";
+        config.extend(text).unwrap_or_else(|err| panic!("{err}"));
+        let mut own = own_lines(&config.host_lines).unwrap_or_else(|err| panic!("{err}"));
+        assert_eq!(own.services.len(), 1);
+        assert_eq!(own.scrollback, 700);
+        // As the session keeps it: the host's words gone.
+        config.host_words.clear();
+        config.host_lines.clear();
+        // A setting set, a key bound by a call: no error, nothing again.
+        let Ok(set) = config.with_setting("hints", "on") else {
+            panic!("a setting sets over the block's imux lines")
+        };
+        assert_eq!(set.host_lines, []);
+        let refused = extend_with(&mut config, &["bindsym $mod+F7 kill".to_owned()], &mut own);
+        assert!(refused.is_empty(), "{refused:?}");
+        assert_eq!(own.services.len(), 1, "the block's service not added again");
     }
 
     #[test]

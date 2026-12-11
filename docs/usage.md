@@ -311,7 +311,7 @@ focus moves (`focus_border lines`, the default, draws only the lines
 that part panes). Every line of the focus is its colour. A pane's name
 sits at its left edge on its top line: the focused pane's a chip in its
 lines' colour (the focus's in COMMAND, INPUT's in INPUT), every other
-pane's plain; `name_chip off` (`:set name_chip off`) shows no name. Left of the name, in the top left corner, each pane shows the mode's letter (`C`, `I`, `V`, `R`), the focused pane's a chip in the mode's colour as on the bar. A pane with no top line (the default lines draw only those between panes) has it on the top of the line left of it, or, the leftmost, on its own first cell. `mode_chip off` shows none. The selected row of a menu, a list or a finder is
+pane's plain; `name_chip off` (`:set name_chip off`) shows no name. Left of the name, in the top left corner, each pane shows the mode's letter (`C`, `I`, `V`, `R`), the focused pane's a chip in the mode's colour as on the bar. A pane with a top line has it in its corner, a titled one's and one's under tabs or a stack alike; a pane with no top line (the default lines draw only those between panes) has it on the top of the line left of it, or, the leftmost, on its own first cell. `mode_chip off` shows none. The selected row of a menu, a list or a finder is
 `client.selected`'s colour, `client.focused`'s unless the config sets it.
 
 **Compact panes.** A pane too small to use (under 16 columns or 4 rows,
@@ -465,7 +465,16 @@ you can see it from any workspace and follow it down to the pane.
   kitty, WezTerm and VS Code do. It goes in through the environment
   alone (zsh's `ZDOTDIR`, bash's `PROMPT_COMMAND`, fish's
   `XDG_DATA_DIRS`), each put back as the shell starts; your files are
-  read as ever and never written. `service shell-integration off` in the
+  read as ever and never written. bash's hook puts itself back first in
+  `PROMPT_COMMAND` at each prompt (what your files put before it is
+  kept, after it), so it reads the command's status, not another's. A
+  bash started from the hooked one (`exec bash`) has no secret to sign
+  with: it says once that its prompt is its own, and the pane stops
+  waiting on the old shell (not where `PROMPT_COMMAND` is an array, as
+  `PROMPT_COMMAND+=(…)` makes one: bash never hands an array on). zsh's mark for a line left unended
+  (`PROMPT_SP`, `PROMPT_EOL_MARK`) is drawn by the hook after it says the
+  command ended, so it is never taken for output; where your files turn
+  `prompt_sp` off, none is drawn. `service shell-integration off` in the
   config leaves shells as they are. A prompt that already writes OSC
   133;D (yours, or another tool's) is read the same way.
 - **The weights.** A pane weighs its failures since it was last
@@ -830,18 +839,25 @@ focus_border lines        # box: the focused pane closed on all four sides
 name_chip on              # off: no pane's name on its top line
 mode_chip on              # off: no mode letter in a pane's top left corner
 os nix                    # win, mac: the system you type on, for a client
-                          # that cannot tell (over SSH; IMUX_OS says it)
+                          # that cannot tell (over SSH; IMUX_OS says it);
+                          # none written, the system imux runs on (WSL: win)
 glyphs unicode            # basic: the symbols of Windows' console fonts;
                           # ascii; for a terminal that does not say its own
                           # (IMUX_GLYPHS); none written, os win's is basic
+option_as_alt off         # on: on a Mac, Option's characters (˙) read as the
+                          # Alt keys pressed, when that key is bound
 ```
 
 ### Each system's keys
 
-`:set os nix|win|mac` (Tab lists them) says which system you type on.
+`:set os nix|win|mac` (Tab lists them) says which system you type on;
+none written, it is the system imux runs on (WSL counts as Windows).
 Keys of a system's own go in an `os` block, read after the rest of the
 config: for the same key, the block's binding wins over the others, and
-setting another system takes them away again.
+setting another system takes them away again. A key bound while imux
+runs (`imux call keys.bind`, a script's line) wins over a block's.
+imux's own lines (`exec-service`, `service`, `set $scrollback`) work in
+a block too, read when the config is.
 
 ```
 os win {
@@ -856,12 +872,17 @@ os mac {
 ```
 
 The default config has one: `os win` binds `$mod+t` to open a pane. On
-`mac`, the characters Option types (`˙` for Option+h, `¡` for Option+1,
-the US layout's) are read as the Alt keys pressed, so `$mod` keys work
-in Terminal.app and iTerm2 without Option as Meta. Option+e, i, n and u
-type an accent that waits for the next key: `$mod+i` is Option+i then
-Space there. A client on Windows or macOS knows its system; over SSH it
-takes the config's `os`, unless `IMUX_OS=mac` says it.
+`mac`, with `option_as_alt on` (off by default), the characters Option
+types (`˙` for Option+h, `¡` for Option+1, the US layout's) are read as
+the Alt keys pressed, so `$mod` keys work in Terminal.app and iTerm2
+without Option as Meta; only a key bound in the mode you are in, though:
+a character whose key is not bound is typed, so `ß`, `ø`, `ç` or `•`
+reach the program still. Off, every one is typed: set the terminal to
+send Option as Meta instead. Option+e, i, n, u and the backtick type an
+accent that waits for the next key: the letters they make (`Ó`, `Á`) are
+typed, never keys, and the key then Space is read as Option and that key,
+so Option+i then Space leaves INPUT (as does `$mod+Esc`). A client on Windows or macOS knows its system;
+over SSH it takes the config's `os`, unless `IMUX_OS=mac` says it.
 
 With `rounded` or `middle`, where the tiled panes' lines meet they are
 joined (`├`, `┤`, `┬`, `┴`, `┼`); a program's own box drawing beside them
@@ -1062,7 +1083,7 @@ end. `:set NAME` says its value now and what it takes; `:set` alone
 opens the command line on `set `, whose completions list every setting
 with its value now (`set hints   off · on|off`), and once a name is
 typed, each value it takes (`now` beside the one it has). The settings:
-`theme`, `statusbars`, `lines`, `focus_wrapping`, `focus_border`, `name_chip`, `mode_chip`, `os`, `glyphs`,
+`theme`, `statusbars`, `lines`, `focus_wrapping`, `focus_border`, `name_chip`, `mode_chip`, `os`, `glyphs`, `option_as_alt`,
 `compact`, `numbers`, `node_numbers`, `hints`, `operator`, `speculate`, `desktop-notices`,
 `input-history`, `timeoutlen` and `editor`. A value the config would
 refuse is refused, and nothing is written.

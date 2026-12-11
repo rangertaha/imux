@@ -130,8 +130,12 @@ handlers it configured (no event runs an arbitrary command by itself).
 
 **T9. Nobody can tell what happened.** Answer: every request a node
 answers is written to its audit log (who, what method, what pane, the
-answer's status; never the text typed or the output read), and the
-store keeps it when `imux store` runs. Typing into a pane from the mesh
+answer's status; never the text typed or the output read), always, and
+the store keeps a copy when `imux store` runs. Past 16 MiB, `audit.log`
+is moved to `audit.log.1` (the one before taken away) and begun again; a
+stranger refused for presenting no certificate is a line a minute, and
+at most 30 strangers' a minute, each line saying how many refusals
+before it were not written. Typing into a pane from the mesh
 shows on the bar's `mesh` segment (who types where), so a person
 watching sees it.
 
@@ -191,7 +195,8 @@ with each peer's role that way, so the session's own check (T4) is the
 one that refuses a viewer's typing, for host methods and extensions'
 alike. Otherwise `imux mesh` is an extension. It provides
 `mesh.*` (`mesh.peers`, `mesh.call` with a `node`, `mesh.publish`,
-`mesh.say`, `mesh.revoke`, `mesh.revocations`, `mesh.reload`, and `mesh.join` and `mesh.leave` ([joining a network](#joining-a-network-and-leaving-it)); a pane's
+`mesh.say`, `mesh.revoke`, `mesh.revocations`, `mesh.reload`,
+`mesh.config`, `mesh.configure`, `mesh.peer`, and `mesh.join` and `mesh.leave` ([joining a network](#joining-a-network-and-leaving-it)); a pane's
 stream is `imux mesh stream`), and the fleet's selectors reach mesh nodes as they reach
 SSH ones (a node written `mesh = "PEER"`), so `imux dag` tasks and agents run on
 them unchanged. The reserved `fleet.*` namespace stays the fleet's.
@@ -256,8 +261,8 @@ them unchanged. The reserved `fleet.*` namespace stays the fleet's.
    session as `mesh.event.TOPIC` with who sent them; `message` shows in
    the bar (`mesh.say`). `share` sends a session's events out.
    `mesh.revoke` revokes a peer here (closed at once, kept across
-   restarts, in imux store's database or else the state folder's
-   `revoked`, over whatever the configuration says) and gossips `revoke`,
+   restarts, in the state folder's `revoked` and in imux store's
+   database too, over whatever the configuration says) and gossips `revoke`,
    which every node that lets the revoker publish it applies too.
    `mesh.reload` takes the configuration again: peers gone are
    disconnected (T5).
@@ -266,35 +271,91 @@ them unchanged. The reserved `fleet.*` namespace stays the fleet's.
    their first tag, a node's panes asked of it only when it is opened,
    a pane opened watched here (`imux mesh stream`). And a node with `mesh = "PEER"` is reached by
    `imux mesh run PEER -- CMD`: one stream, `/imux/mesh/run/1`, its
-   header the command (`{"command", "cwd"?, "size"?, "tty"?}`), checked
-   by the guard as the `pane.open` it makes. The node there does every
-   step with its own session: opens a gated, held pane, reads its
-   `output` and `events`, opens its `gate` once both are read, and sends
-   back frames (a tag byte, a length, the bytes) of its output and at
-   last its exit code; the command prints the output and exits with the
-   code (`--tty`: stdin sent as frames typed into the pane, at the
-   peer's typing rate, the terminal raw). The pane is closed at its exit,
-   or at once when the command goes. A node too old to take the
-   protocol is run a step at a time, as before: `pane.open`, `output`
-   and `events` streams, `pane.streams` until both are read, `gate`.
+   header the command (`{"command", "cwd"?, "size"?, "tty"?, "start"?}`),
+   checked by the guard as the `pane.open` it makes. The node there does
+   every step with its own session: opens a gated, held pane, reads its
+   `output` (all of it: `output:wait`, the program held back while the
+   command here reads slowly, as a pipe holds back its writer, never a
+   byte lost) and `events`, answers, and opens its `gate` once the
+   command says go (`"start": "go"`, a frame of its own after the
+   answer): a run opened again for want of an answer, or a command gone
+   before it had one (Ctrl+C), never starts its program, so none runs
+   twice. It sends back frames (a tag byte, a length, the bytes) of its
+   output, an empty one as it starts and every 5 seconds while there is
+   no output, and at last its exit code (a program killed: 128 and the
+   signal, as a shell says it); the command prints the output and exits
+   with the code. A node that has sent the empty frame and then says
+   nothing for 15 seconds (stopped, or its link lost with nothing to say
+   so, as TCP and relays can) is taken for gone: the command fails, `no
+   word from the node in 15 s`. `--tty`: stdin sent as frames typed into
+   the pane, at the peer's typing rate, the terminal raw; its size sent
+   only when known, within what a pane takes. Without `--tty` the pane
+   still is a terminal, but its output comes out as the program wrote
+   it: nothing is echoed there, and the terminal's `\n` → `\r\n` is
+   undone here; what the terminal answers a program's queries (`ESC [
+   c`) still reaches the program's stdin, and a program that changes the
+   terminal's settings itself (`stty -onlcr`, a full-screen program) is
+   better run with `--tty`. A `--cwd` that is not a folder there is
+   refused (`no such folder: …`), as `pane.open`'s and `imux open
+   --cwd`'s are, never run in the home folder instead. The pane is
+   closed at its exit, or as soon as the command goes: its side closed,
+   or any frame to it failing (the empty ones find it gone however
+   quiet the program is). It is the node's own (`pane.open`'s `owned`):
+   if the node ends first (killed, or stopped), its session closes it,
+   so no program run for a peer outlives the run. Interrupted (Ctrl+C, a
+   hangup, a kill but `-9`), the command closes its side and exits with
+   128 and the signal. A node too old to take the protocol is run a
+   step at a time, as before: `pane.open`, `output` and `events` streams,
+   `pane.streams` until both are read, `gate`; the command closes that
+   held pane itself, interrupted too, even one whose `pane.open` was
+   still under way.
 
 ## Where its records are kept
 
 While `imux store` runs, in its database (`store.mesh.*`): the
 configuration (`mesh_config`: mesh.toml's own fields as JSON, taken from
 the file the first time the store has none, then changed with
-`imux mesh peer add|rm`, `imux mesh config import` or `mesh.configure`,
-each checked as the file is and taken at once); the revocations
+`imux mesh peer add|rm` (`mesh.peer`: made by the node, on the
+configuration as it is then, so two at once each count), `imux mesh
+config import` or `mesh.configure`, each checked as the file is and
+taken at once); the revocations
 (`mesh_trust`: the peers revoked here and the CA's lists taken, only
 ever added to, joined with what the files hold); the audit trail (the
 `mesh.audit` events); each peer's last state (`mesh_peer`: connected,
 where, admitted until when); and each session's door (`mesh_door`,
 which shell commands try first, a path outside the sockets' folder
 never taken). Reading what grants access needs an operator, changing it
-an admin. Without a store, mesh.toml, the state folder's `revoked` and
-`revocations`, `audit.log` and the sockets' folder are used as before;
-a store that comes up later (`store.ready`) takes them over, and one
-that stops answering hands them back. Keys are never kept there.
+an admin. The files are kept all the same, never older than the store:
+the configuration the store holds is copied into the state folder
+(`config.json`, taken in place of mesh.toml while mesh.toml says what
+it said when copied; a mesh.toml changed since is the person's word), the
+revocations to the state folder's `revoked` and `revocations` (joined
+to what they hold, under a lock, so two sessions writing at once each
+add), and every audit entry to `audit.log`. A node that finds no store
+(it stopped, is not up yet, or is another session's, waiting on the
+database) takes the files, and lets no peer back in that the store took
+away or revoked. A store that comes up later (`store.ready`, each time
+it comes, a store killed with `-9` too) takes them over: when mesh.toml
+was changed while no store answered (a peer taken away, a role lowered)
+and the store's configuration is still the one copied, mesh.toml's is
+kept in the store in place of it, never lost to the older one; when
+both changed, neither is taken (either could let back in a peer the
+other took away): the node keeps what it runs, or stays off, and says
+so, until `imux mesh config import FILE` keeps the one to keep. A
+change made straight to the store (`store.mesh.configure`,
+`store.mesh.trusted`, by an admin) is told (`store.mesh.changed`), and
+the node takes it at once, its copy refreshed. A node takes another
+session's revocations too: it reads the state folder's again when they
+change (looked at every second) and at each reload. A shell command's
+own node (`imux mesh run` with no session's node to use) holds the same
+revocations, the files' and the store's, and refuses to start when
+they cannot be read. Each session's peers' states are forgotten as its
+store starts and as it ends. Keys are never kept there.
+
+Asked to end (SIGTERM, as its session stops it), the node takes its
+door away, keeps what it was told to (revocations, audit entries),
+closes its peers' connections and exits, within the 2 seconds a
+session gives it.
 
 ## Joining a network, and leaving it
 
@@ -311,7 +372,9 @@ listens on port 4001: TCP with a private key (QUIC cannot carry one),
 QUIC without.
 
 `imux mesh leave` takes the network out again: its addresses, key and
-CA, and with `--forget-peers` its peers. It deletes the secrets' files.
+CA, and with `--forget-peers` its peers. It deletes the secrets' files
+its configuration names, never another session's; a join that fails
+deletes those it wrote.
 Both restart the node, since where it listens, its key and its CA are
 taken only at a start. The node's own key and where it listens stay.
 Both need an admin, as `mesh.configure` does.

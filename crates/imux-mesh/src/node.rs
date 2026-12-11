@@ -222,49 +222,136 @@ pub enum Local {
 }
 
 /// The audit log: a JSON line for each request answered (who, what
-/// method, what pane, how it went; never what was typed or read). Every
-/// entry is told to the session too (`mesh.audit`), which imux store
-/// keeps: the file is written only while no store does ([`Audit::stored`]).
+/// method, what pane, how it went; never what was typed or read). Always
+/// written; every entry is told to the session too (`mesh.audit`), which
+/// imux store keeps as a copy: the trail never hangs on whether a store
+/// runs, nor on finding out that it stopped. Past [`AUDIT_MOST`] it is
+/// moved to `audit.log.1` (the one before taken away) and begun again.
 #[derive(Debug)]
 pub struct Audit {
-    file: Option<File>,
-    stored: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    /// The log, and where it is.
+    file: Option<(File, PathBuf)>,
+    /// How large it grows before it is moved aside.
+    most: u64,
+    /// How large it is, as this node knows.
+    size: u64,
+    /// Strangers refused, by peer: when one was last written, and how
+    /// many of its refusals were not written since ([`Audit::refusal`]).
+    refused: HashMap<PeerId, (Instant, u64)>,
+    /// This while's refusals written, since when, and those of any peer
+    /// not written.
+    hushed: (Instant, u32, u64),
 }
+
+/// How large the audit log grows before it is moved aside.
+const AUDIT_MOST: u64 = 16 << 20;
+/// How long a stranger's refusals are one line: and in that while, how
+/// many strangers' refusals are written at most.
+const REFUSALS: (Duration, u32) = (Duration::from_mins(1), 30);
 
 impl Audit {
     /// The log at `path`, appended to (made only its owner may read);
     /// none, nothing is written.
     pub fn open(path: Option<&Path>) -> Result<Self, String> {
-        let stored = std::sync::Arc::default();
-        let Some(path) = path else {
-            return Ok(Self { file: None, stored });
-        };
-        let file = imux_kernel::dirs::private_file(path, imux_kernel::dirs::Private::Append)
-            .map_err(|err| format!("{}: {err}", path.display()))?;
-        Ok(Self {
-            file: Some(file),
-            stored,
-        })
+        Self::open_most(path, AUDIT_MOST)
     }
 
-    /// Whether a store keeps the entries told (`mesh.audit`): set true,
-    /// the file is no longer written; false again, it is.
-    #[must_use]
-    pub fn stored(&self) -> std::sync::Arc<std::sync::atomic::AtomicBool> {
-        std::sync::Arc::clone(&self.stored)
+    fn open_most(path: Option<&Path>, most: u64) -> Result<Self, String> {
+        let mut audit = Self {
+            file: None,
+            most,
+            size: 0,
+            refused: HashMap::new(),
+            hushed: (Instant::now(), 0, 0),
+        };
+        if let Some(path) = path {
+            audit.reopen(path)?;
+        }
+        Ok(audit)
+    }
+
+    /// The log at `path` opened (again), its size taken.
+    fn reopen(&mut self, path: &Path) -> Result<(), String> {
+        let file = imux_kernel::dirs::private_file(path, imux_kernel::dirs::Private::Append)
+            .map_err(|err| format!("{}: {err}", path.display()))?;
+        self.size = file.metadata().map_or(0, |meta| meta.len());
+        self.file = Some((file, path.to_owned()));
+        Ok(())
     }
 
     fn write(&mut self, entry: &Value) {
-        if self.stored.load(std::sync::atomic::Ordering::Relaxed) {
+        let Some((file, _)) = &mut self.file else {
+            return;
+        };
+        let line = format!("{entry}\n");
+        // One write a line, never torn into pieces. The log is not
+        // worth stopping for: a full disk shows here.
+        if let Err(err) = file.write_all(line.as_bytes()) {
+            eprintln!("imux mesh: the audit log: {err}");
             return;
         }
-        if let Some(file) = &mut self.file {
-            // One write a line, never torn into pieces. The log is not
-            // worth stopping for: a full disk shows here.
-            if let Err(err) = file.write_all(format!("{entry}\n").as_bytes()) {
-                eprintln!("imux mesh: the audit log: {err}");
-            }
+        self.size += line.len() as u64;
+        if self.size > self.most
+            && let Err(err) = self.rotate()
+        {
+            eprintln!("imux mesh: the audit log moved aside: {err}");
         }
+    }
+
+    /// The log, grown past its most, moved to `audit.log.1` and begun
+    /// again: under `audit.log.lock`, and only when the file there is
+    /// still the large one (the machine's other nodes write to it too:
+    /// one of them may have moved it already, when it is only opened
+    /// again).
+    fn rotate(&mut self) -> Result<(), String> {
+        let Some((_, path)) = &self.file else {
+            return Ok(());
+        };
+        let path = path.clone();
+        let with = |end: &str| {
+            let mut name = path.as_os_str().to_owned();
+            name.push(end);
+            PathBuf::from(name)
+        };
+        let lock =
+            imux_kernel::dirs::private_file(&with(".lock"), imux_kernel::dirs::Private::Append)
+                .map_err(|err| format!("{}: {err}", with(".lock").display()))?;
+        lock.lock().map_err(|err| err.to_string())?;
+        if std::fs::metadata(&path).is_ok_and(|meta| meta.len() > self.most) {
+            std::fs::rename(&path, with(".1"))
+                .map_err(|err| format!("{}: {err}", path.display()))?;
+        }
+        self.reopen(&path)
+    }
+
+    /// Whether a stranger's refusal is written: once a while
+    /// ([`REFUSALS`]) for each peer, and only so many peers a while (a
+    /// stranger's new key each time is still few lines). When it is, how
+    /// many refusals were not written since.
+    fn refusal(&mut self, peer: PeerId) -> Option<u64> {
+        let (most_while, most) = REFUSALS;
+        if self.hushed.0.elapsed() >= most_while {
+            self.hushed = (Instant::now(), 0, self.hushed.2);
+        }
+        let hushed = &mut self.hushed;
+        self.refused.retain(|_, (at, skipped)| {
+            let keep = at.elapsed() < most_while;
+            if !keep {
+                hushed.2 += *skipped;
+            }
+            keep
+        });
+        if let Some((_, skipped)) = self.refused.get_mut(&peer) {
+            *skipped += 1;
+            return None;
+        }
+        if self.hushed.1 >= most {
+            self.hushed.2 += 1;
+            return None;
+        }
+        self.hushed.1 += 1;
+        self.refused.insert(peer, (Instant::now(), 0));
+        Some(std::mem::take(&mut self.hushed.2))
     }
 }
 
@@ -645,6 +732,9 @@ pub struct Node {
     unproven: HashMap<PeerId, Instant>,
     /// The session sides of channels peers opened here.
     channels: Channels,
+    /// Records for the session its full queue had no room for, in order:
+    /// sent as room comes, never dropped ([`Node::keep`]).
+    unsent: std::collections::VecDeque<Local>,
     /// Messages for the session its full queue dropped, since last said.
     dropped: u64,
     /// When the drops were last said.
@@ -732,6 +822,7 @@ impl Node {
             unproven: HashMap::new(),
             listeners,
             channels: Channels::default(),
+            unsent: std::collections::VecDeque::new(),
             dropped: 0,
             dropped_said: None,
             crl: crate::cert::Revocations::default(),
@@ -776,6 +867,7 @@ impl Node {
         loop {
             tokio::select! {
                 _ = tick.tick() => {
+                    self.told_kept();
                     self.drop_unproven();
                     self.expire();
                     self.left();
@@ -797,6 +889,14 @@ impl Node {
                 event = self.swarm.select_next_some() => self.event(event),
                 ask = asked.recv() => match ask {
                     Some(Ask::Stop { reply }) => {
+                        // The records still waiting: room given them a
+                        // while (the extension's loop takes them), then
+                        // the node ends.
+                        let deadline = Instant::now() + Duration::from_millis(500);
+                        while !self.unsent.is_empty() && Instant::now() < deadline {
+                            self.told_kept();
+                            tokio::time::sleep(Duration::from_millis(10)).await;
+                        }
                         let peers: Vec<PeerId> = self.swarm.connected_peers().copied().collect();
                         for peer in peers {
                             let _ = self.swarm.disconnect_peer_id(peer);
@@ -886,23 +986,66 @@ impl Node {
     }
 
     /// The revocations held told, all of them, for the extension to keep
-    /// (the store, else the state folder): never dropped unsaid.
+    /// (the state folder, and the store): never dropped ([`Node::keep`]).
     fn keep_trust(&mut self) {
         let trust = self.here.trust.clone();
-        self.tell(Local::Trust(trust));
+        self.keep(Local::Trust(trust));
     }
 
     fn audited(&mut self, entry: Value) {
         self.audit.write(&entry);
-        self.tell(Local::Audited(entry));
+        self.keep(Local::Audited(entry));
+    }
+
+    /// Tells the session `message`, a record to keep (the revocations, an
+    /// audit entry), never waiting and never dropping it: what a full
+    /// queue has no room for waits here, in order, and goes as room comes
+    /// ([`Node::told_kept`], each tick and before each told after). Only
+    /// the newest revocations wait: each is all of them.
+    fn keep(&mut self, message: Local) {
+        self.told_kept();
+        if self.unsent.is_empty() {
+            match self.local.try_send(message) {
+                Ok(()) | Err(mpsc::error::TrySendError::Closed(_)) => return,
+                Err(mpsc::error::TrySendError::Full(message)) => {
+                    self.unsent.push_back(message);
+                    return;
+                }
+            }
+        }
+        if matches!(message, Local::Trust(_)) {
+            self.unsent
+                .retain(|unsent| !matches!(unsent, Local::Trust(_)));
+        }
+        self.unsent.push_back(message);
+    }
+
+    /// The records waiting for room ([`Node::keep`]) sent, as many as
+    /// there is room for.
+    fn told_kept(&mut self) {
+        while let Some(message) = self.unsent.pop_front() {
+            match self.local.try_send(message) {
+                Ok(()) => {}
+                Err(mpsc::error::TrySendError::Closed(_)) => {
+                    self.unsent.clear();
+                    return;
+                }
+                Err(mpsc::error::TrySendError::Full(message)) => {
+                    self.unsent.push_front(message);
+                    return;
+                }
+            }
+        }
     }
 
     /// Tells the session `message`, never waiting (the swarm's loop runs
-    /// on): whether it was taken. The one way the node tells it: what a
-    /// full queue drops is counted and said, at most every ten seconds,
-    /// never dropped unsaid.
+    /// on): whether it was taken. What may be lost (a peer's state, who
+    /// typed, an event): what a full queue drops is counted and said, at
+    /// most every ten seconds, never dropped unsaid. A record to keep
+    /// goes by [`Node::keep`].
     fn tell(&mut self, message: Local) -> bool {
-        if self.local.try_send(message).is_ok() {
+        self.told_kept();
+        if self.unsent.is_empty() && self.local.try_send(message).is_ok() {
             return true;
         }
         self.dropped += 1;
@@ -1049,7 +1192,10 @@ impl Node {
                         // A stream the peer dropped before its header was
                         // read (more came at once than its backlog holds:
                         // [`accept_streams`]) did nothing there: opened
-                        // again.
+                        // again. Nor did one whose answer never came: a
+                        // run's program starts only once its answer is
+                        // read here ([`wire::GO`]), and a stream of a
+                        // pane's starts nothing.
                         let mut tries = 0;
                         let (stream, answer) = loop {
                             tries += 1;
@@ -1306,13 +1452,24 @@ impl Node {
         for peer in late {
             self.unproven.remove(&peer);
             let _ = self.swarm.disconnect_peer_id(peer);
+            // A stranger coming back and back is a line a while, not one
+            // each time.
+            let Some(unwritten) = self.audit.refusal(peer) else {
+                continue;
+            };
+            let status = match unwritten {
+                0 => "refused: no certificate in time".to_owned(),
+                more => {
+                    format!("refused: no certificate in time ({more} refusals before not written)")
+                }
+            };
             self.audited(json!({
                 "at_ms": now_ms(),
                 "peer": "?",
                 "id": peer.to_string(),
                 "method": "admit",
                 "pane": null,
-                "status": "refused: no certificate in time",
+                "status": status,
             }));
         }
     }
@@ -2027,13 +2184,15 @@ impl Node {
     fn run_asked(&mut self, peer: PeerId, request: &Request, stream: libp2p::Stream) {
         let params: Value = serde_json::from_str(&request.params).unwrap_or(Value::Null);
         let tty = params.get("tty").and_then(Value::as_bool).unwrap_or(false);
+        let go = params.get("start").and_then(Value::as_str) == Some("go");
         // Gated: it starts once its output is read here; held: its exit
         // read before the pane goes.
         let mut open = json!({ "command": params.get("command"), "gate": true, "hold": true });
-        for name in ["cwd", "size"] {
-            if let Some(value) = params.get(name).filter(|value| !value.is_null()) {
-                open[name] = value.clone();
-            }
+        if let Some(cwd) = params.get("cwd").filter(|cwd| !cwd.is_null()) {
+            open["cwd"] = cwd.clone();
+        }
+        if let Some(size) = run_size(params.get("size")) {
+            open["size"] = size;
         }
         let mut entry = json!({
             "at_ms": now_ms(),
@@ -2077,6 +2236,15 @@ impl Node {
                 entry["status"] = "ok".into();
                 entry["role"] = lets.role.name().into();
                 self.audited(entry);
+                // This node's, not the peer's to give (so not checked as
+                // the peer's): owned by this extension's connection to its
+                // session, which closes the pane if that ends first (this
+                // node killed, or ended), so no program a peer ran outlives
+                // what was to read it; and, with no tty, nothing typed into
+                // it, what its terminal would echo (its answers to the
+                // program's queries) not echoed into its output.
+                open["owned"] = true.into();
+                open["no_echo"] = (!tty).into();
                 let ran = Ran {
                     local: self.local.clone(),
                     told: self.ran.0.clone(),
@@ -2086,6 +2254,7 @@ impl Node {
                     session: self.here.session.clone(),
                     typing: self.guard.typing(&peer),
                     tty,
+                    go,
                 };
                 tokio::spawn(async move {
                     if let Err(err) = ran.run(open, stream).await {
@@ -2508,6 +2677,34 @@ fn refuse(mut stream: libp2p::Stream, why: String) {
 /// before its program is started: past it, not started.
 const ATTACH_WAIT: Duration = Duration::from_secs(5);
 
+/// How long a run waits for its peer's [`wire::GO`] once answered: past
+/// it, or the peer gone, its program is never started.
+const GO_WAIT: Duration = Duration::from_secs(10);
+
+/// How often a run's peer is sent an empty frame while nothing else goes
+/// to it (the first as its program starts): a peer gone is found within
+/// it, whatever the program does, and the peer finds a node that stopped
+/// answering ([`crate::remote`]'s wait, three of these).
+pub(crate) const RUN_KEEPALIVE: Duration = Duration::from_secs(5);
+
+/// The size a run asks for, `[rows, cols]`, as a pane takes it (rows
+/// 1 to 1000, columns 2 to 1000): none when it says none (a terminal
+/// whose size is not known says 0).
+fn run_size(size: Option<&Value>) -> Option<Value> {
+    let size = size?.as_array()?;
+    let (rows, cols) = (size.first()?.as_u64()?, size.get(1)?.as_u64()?);
+    (rows > 0 && cols > 0).then(|| json!([rows.clamp(1, 1000), cols.clamp(2, 1000)]))
+}
+
+/// A task aborted when this is dropped: what a run spawned ends with it.
+struct Aborting(tokio::task::JoinHandle<()>);
+
+impl Drop for Aborting {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
+
 /// A peer's run ([`wire::RUN`]), done here: its pane opened, read, started,
 /// its output and exit sent back as frames, what it types typed, and the
 /// pane closed at the end, however it ends.
@@ -2523,6 +2720,8 @@ struct Ran {
     /// The peer's typing allowance, what `--tty` input is charged to.
     typing: Option<crate::guard::Typing>,
     tty: bool,
+    /// Whether its program waits for the peer's [`wire::GO`].
+    go: bool,
 }
 
 impl Ran {
@@ -2544,7 +2743,7 @@ impl Ran {
     }
 
     /// `imux stream` of the pane's stream `name`: read, or written to
-    /// when `send`.
+    /// when `send`. Its `output` is read whole ([`OUTPUT_WHOLE`]).
     fn stream(&self, pane: u64, name: &str, send: bool) -> Result<tokio::process::Child, String> {
         let mut command = tokio::process::Command::new(&self.imux);
         command.args(["stream", "-t", &self.session, "-p", &pane.to_string()]);
@@ -2576,23 +2775,61 @@ impl Ran {
             }
         };
         let _ = self.told.send((self.peer, pane)).await;
-        let ran = match self.start(pane).await {
-            Ok(started) => self.pipe(pane, stream, started).await,
-            Err(why) => {
-                refuse(stream, why);
-                Ok(())
-            }
-        };
+        let ran = self.ran(pane, stream).await;
         let _ = self.call("pane.close", json!({ "pane": pane })).await;
         ran
     }
 
-    /// Pane `pane`'s program started: its output and events read first
-    /// (asked of the session here, so no peer waits a call a look), then
-    /// its gate opened; and its input, for a tty.
-    async fn start(&self, pane: u64) -> Result<RunStarted, String> {
-        use tokio::io::AsyncWriteExt as _;
-        let output = self.stream(pane, "output", false)?;
+    /// Pane `pane`'s output and events read, the peer answered, then
+    /// (once it says [`wire::GO`], when it is to) its program started
+    /// and run over `stream`. The answer goes before the program starts:
+    /// a peer that never has it never runs it.
+    async fn ran(&self, pane: u64, mut stream: libp2p::Stream) -> Result<(), String> {
+        let mut started = match self.attach(pane).await {
+            Ok(started) => started,
+            Err(why) => {
+                refuse(stream, why);
+                return Ok(());
+            }
+        };
+        wire::send(
+            &mut stream,
+            &Response {
+                ok: true,
+                result: json!({ "pane": pane }).to_string(),
+            },
+        )
+        .await
+        .map_err(|err| {
+            format!("pane {pane}: the peer went before its answer: not started ({err})")
+        })?;
+        if self.go {
+            let said = within(GO_WAIT, "a run's go", wire::frame(&mut stream)).await;
+            if !matches!(said, Ok(Ok(Some((wire::GO, _))))) {
+                return Err(format!(
+                    "pane {pane}: the peer went before it said go: not started"
+                ));
+            }
+        }
+        let mut gate = self.stream(pane, "gate", true)?;
+        if let Some(mut opening) = gate.stdin.take() {
+            use tokio::io::AsyncWriteExt as _;
+            opening
+                .write_all(b"go\n")
+                .await
+                .map_err(|err| err.to_string())?;
+        }
+        let _ = gate.wait().await;
+        if self.tty {
+            started.input = Some(self.stream(pane, "input", true)?);
+        }
+        self.pipe(pane, stream, started).await
+    }
+
+    /// Pane `pane`'s output and events read (asked of the session here,
+    /// so no peer waits a call a look), its program not started yet.
+    async fn attach(&self, pane: u64) -> Result<RunStarted, String> {
+        let output = self.stream(pane, OUTPUT_WHOLE, false)?;
         let events = self.stream(pane, "events", false)?;
         let since = Instant::now();
         loop {
@@ -2614,23 +2851,10 @@ impl Ran {
             }
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
-        let mut gate = self.stream(pane, "gate", true)?;
-        if let Some(mut opening) = gate.stdin.take() {
-            opening
-                .write_all(b"go\n")
-                .await
-                .map_err(|err| err.to_string())?;
-        }
-        let _ = gate.wait().await;
-        let input = if self.tty {
-            Some(self.stream(pane, "input", true)?)
-        } else {
-            None
-        };
         Ok(RunStarted {
             output,
             events,
-            input,
+            input: None,
         })
     }
 
@@ -2663,16 +2887,18 @@ impl Ran {
     }
 
     /// The peer's side, `back`: what it types into `input`, at its typing
-    /// rate. Told when it ends (closed or reset): the peer gone.
+    /// rate. Told when it ends (closed or reset): the peer gone. The task
+    /// is the caller's: it ends with the run, however long a typing
+    /// charge it waits out, the stream's half with it.
     fn hear(
         &self,
         mut back: futures::io::ReadHalf<libp2p::Stream>,
         mut input: Option<tokio::process::ChildStdin>,
-    ) -> oneshot::Receiver<()> {
+    ) -> (oneshot::Receiver<()>, Aborting) {
         use tokio::io::AsyncWriteExt as _;
         let (gone, went) = oneshot::channel();
         let typing = self.typing.clone();
-        tokio::spawn(async move {
+        let task = tokio::spawn(async move {
             while let Ok(Some((tag, bytes))) = wire::frame(&mut back).await {
                 let (wire::INPUT, Some(to), Some(typing)) = (tag, input.as_mut(), typing.as_ref())
                 else {
@@ -2688,34 +2914,37 @@ impl Ran {
             }
             let _ = gone.send(());
         });
-        went
+        (went, Aborting(task))
+    }
+
+    /// The peer is gone: its pane closed now (its output then read to its
+    /// end, sent nowhere). The one way a run takes its peer gone.
+    async fn peer_gone(&self, pane: u64) -> bool {
+        let _ = self.call("pane.close", json!({ "pane": pane })).await;
+        true
     }
 
     /// Pane `pane`, started, and `stream`: its output sent as it comes,
-    /// then its exit; the pane closed at once if the peer goes.
+    /// then its exit; the pane closed at once if the peer goes (its side
+    /// ended, or a frame to it failing: an empty one every
+    /// [`RUN_KEEPALIVE`] finds it gone however quiet the program is).
     async fn pipe(
         &self,
         pane: u64,
-        mut stream: libp2p::Stream,
+        stream: libp2p::Stream,
         mut started: RunStarted,
     ) -> Result<(), String> {
         use futures::AsyncWriteExt as _;
         use tokio::io::AsyncReadExt as _;
-        wire::send(
-            &mut stream,
-            &Response {
-                ok: true,
-                result: json!({ "pane": pane }).to_string(),
-            },
-        )
-        .await
-        .map_err(|err| err.to_string())?;
         let (back, mut to) = futures::AsyncReadExt::split(stream);
         let code = self.exit_of(pane, started.events.stdout.take().ok_or("no events")?);
         let input = started.input.as_mut().and_then(|input| input.stdin.take());
-        let mut went = self.hear(back, input);
+        let (mut went, _hearing) = self.hear(back, input);
         let mut from = started.output.stdout.take().ok_or("no output")?;
         let mut buffer = vec![0; 16 * 1024];
+        // The first at once: the peer told it is kept alive, so it may
+        // give up on a node that says nothing for a while.
+        let mut keepalive = tokio::time::interval(RUN_KEEPALIVE);
         let mut gone = false;
         loop {
             tokio::select! {
@@ -2724,13 +2953,16 @@ impl Ran {
                     if read == 0 {
                         break;
                     }
-                    gone = gone
-                        || wire::send_frame(&mut to, wire::OUTPUT, &buffer[..read]).await.is_err();
+                    if !gone && wire::send_frame(&mut to, wire::OUTPUT, &buffer[..read]).await.is_err() {
+                        gone = self.peer_gone(pane).await;
+                    }
+                    keepalive.reset();
                 }
-                _ = &mut went, if !gone => {
-                    // Gone: its pane closed, its output read to its end.
-                    gone = true;
-                    let _ = self.call("pane.close", json!({ "pane": pane })).await;
+                _ = &mut went, if !gone => gone = self.peer_gone(pane).await,
+                _ = keepalive.tick(), if !gone => {
+                    if wire::send_frame(&mut to, wire::OUTPUT, &[]).await.is_err() {
+                        gone = self.peer_gone(pane).await;
+                    }
                 }
             }
         }
@@ -2742,6 +2974,10 @@ impl Ran {
         Ok(())
     }
 }
+
+/// How a run reads its pane's output: all of it, the program held back
+/// while the peer is behind, never a chunk missed (imux's `:wait`).
+const OUTPUT_WHOLE: &str = "output:wait";
 
 /// A run's pane started: its readers, and its input for a tty.
 struct RunStarted {
@@ -2949,6 +3185,53 @@ pub fn audit_path() -> Option<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_audit_log_is_moved_aside_past_its_most() -> Result<(), String> {
+        let dir = std::env::temp_dir().join(format!("imux-audit-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let path = dir.join("audit.log");
+        let mut audit = Audit::open_most(Some(&path), 300)?;
+        for n in 0..20 {
+            audit.write(&json!({ "n": n, "status": "ok: a line of some length" }));
+        }
+        let size = |name: &str| std::fs::metadata(dir.join(name)).map_or(0, |meta| meta.len());
+        let (now, before) = (size("audit.log"), size("audit.log.1"));
+        let last = std::fs::read_to_string(&path).unwrap_or_default();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(now <= 300 && before > 300, "{now} {before}");
+        assert!(last.contains("\"n\":19"), "{last}");
+        Ok(())
+    }
+
+    #[test]
+    fn a_stranger_refused_again_and_again_is_a_line_a_while() -> Result<(), String> {
+        let mut audit = Audit::open(None)?;
+        let stranger = Keypair::generate_ed25519().public().to_peer_id();
+        assert_eq!(audit.refusal(stranger), Some(0));
+        for _ in 0..100 {
+            assert_eq!(audit.refusal(stranger), None);
+        }
+        // New keys each time: only so many a while.
+        let written = (0..100)
+            .filter(|_| {
+                audit
+                    .refusal(Keypair::generate_ed25519().public().to_peer_id())
+                    .is_some()
+            })
+            .count();
+        assert_eq!(written, usize::try_from(REFUSALS.1).unwrap_or(0) - 1);
+        Ok(())
+    }
+
+    #[test]
+    fn a_run_s_size_is_one_a_pane_takes_or_none() {
+        assert_eq!(run_size(Some(&json!([0, 0]))), None);
+        assert_eq!(run_size(Some(&json!("big"))), None);
+        assert_eq!(run_size(None), None);
+        assert_eq!(run_size(Some(&json!([24, 80]))), Some(json!([24, 80])));
+        assert_eq!(run_size(Some(&json!([3000, 1]))), Some(json!([1000, 2])));
+    }
 
     fn granted(peer: PeerId, role: Option<Role>, open: Option<Vec<String>>) -> crate::config::Peer {
         crate::config::Peer {

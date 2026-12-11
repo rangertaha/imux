@@ -43,10 +43,12 @@ for word editing, and some editors and tools use it everywhere.
 | `$mod+arrows` | focus | Windows Terminal: focus among its own panes |
 | `$mod+Shift+arrows`, `$mod+Shift+-`, `$mod+Shift+=` | move; splits | Windows Terminal: resize and split its own panes |
 | `$mod+Return`, `$mod+Space`, `$mod+F4` | | Windows' console (`cmd`): fullscreen, the window menu, close |
+| `$mod+Esc` | leave INPUT | Windows: switch windows (`$mod+i` leaves INPUT too) |
+| `Ctrl+v`, `$mod+Shift+d` (programs' keys; imux's none) | | Windows Terminal: paste, duplicate the pane (its defaults: unbind them in its settings) |
 | `Ctrl+v`, `Ctrl+a`, `Ctrl+f`, `Ctrl+m` (programs' keys) | | Windows' console with its Ctrl shortcuts on (Properties › Options): paste, select all, find, mark |
 | the Windows key | | Windows itself: it never reaches a terminal, so `$mod` cannot be it there |
 | everything on `$mod` | | i3 or sway with `$mod` set to Alt |
-| everything on `$mod` | | macOS, unless the terminal sends Option as Meta |
+| everything on `$mod` | | macOS, unless the terminal sends Option as Meta (or `option_as_alt on`: Option's characters read as the bound `$mod` keys) |
 
 **Taken from the programs inside:**
 

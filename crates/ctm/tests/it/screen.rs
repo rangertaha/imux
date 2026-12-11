@@ -1001,3 +1001,28 @@ fn a_pane_put_again_shows_in_both_places_the_smaller_cropped() {
     // bigger, which sizes the pane.
     assert!(m.state().places.contains_key(&place));
 }
+
+#[test]
+fn a_pane_under_tabs_shows_the_mode_s_letter_in_its_own_corner() {
+    // h[1 t[2 3*]]: 3 under its tabs, right of 1.
+    let mut m = manager_with("mode_chip on\n");
+    press(&mut m, "$mod+Return $mod+Return");
+    ok(m.command("split h"), "split h");
+    press(&mut m, "$mod+Return");
+    ok(m.command("layout tabbed"), "layout tabbed");
+    let _ = m.command("nop");
+    let shown = screen(&mut m, 80, 24);
+    assert_eq!(crate::shape::now(m.tree()), "h[1 t[2 3*]]");
+    // Its top line, under the tabs: the letter in its own corner, the
+    // line left of it kept whole.
+    let row: Vec<char> = shown.lines().nth(2).unwrap_or_default().chars().collect();
+    let Some(corner) = row.iter().position(|c| *c == 'C') else {
+        panic!("the letter on the top line: {shown}");
+    };
+    assert!(corner > 0, "{shown}");
+    assert_eq!(row.get(corner + 1), Some(&'─'), "in its corner: {shown}");
+    assert!(
+        matches!(row[corner - 1], '│' | '├' | '┤' | '┼'),
+        "the line left of it kept: {shown}"
+    );
+}

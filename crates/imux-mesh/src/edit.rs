@@ -113,27 +113,6 @@ pub(crate) enum PeerWhat {
     },
 }
 
-/// The configuration the node takes, as the store keeps it (none: an
-/// empty one).
-fn current(imux: &Path, session: Option<&str>) -> Result<Value, String> {
-    let answer = stored::call(imux, session, "mesh.config", &json!({}))?;
-    Ok(match &answer["config"] {
-        config @ Value::Object(_) => config.clone(),
-        _ => json!({}),
-    })
-}
-
-/// `config` kept and taken: said as the node says it.
-fn configure(imux: &Path, session: Option<&str>, config: &Value) -> Result<String, String> {
-    let taken = stored::call(
-        imux,
-        session,
-        "mesh.configure",
-        &json!({ "config": config }),
-    )?;
-    Ok(taken.to_string())
-}
-
 /// `imux mesh config …`.
 pub(crate) fn config(
     imux: &Path,
@@ -160,45 +139,112 @@ pub(crate) fn config(
     }
 }
 
-/// `imux mesh peer …`.
+/// `imux mesh peer …`: the change asked of the session's node
+/// (`mesh.peer`), which makes it on the configuration as kept then: two
+/// at once each made, neither lost.
 pub(crate) fn peer(imux: &Path, session: Option<&str>, what: &PeerWhat) -> Result<String, String> {
-    let mut config = current(imux, session)?;
-    match what {
+    let params = match what {
         PeerWhat::Add {
             name,
             id,
             role,
             addr,
             tag,
-        } => {
-            let peer = &mut config["peer"][name.as_str()];
-            if !peer.is_object() {
-                *peer = json!({});
-            }
-            match (id, peer.get("id")) {
-                (Some(id), _) => peer["id"] = id.as_str().into(),
-                (None, Some(_)) => {}
-                (None, None) => return Err(format!("peer {name}: a new peer needs --id")),
-            }
-            if let Some(role) = role {
-                peer["role"] = role.as_str().into();
-            }
-            if !addr.is_empty() {
-                peer["addr"] = json!(addr);
-            }
-            if !tag.is_empty() {
-                peer["tags"] = json!(tag);
-            }
+        } => json!({ "name": name, "id": id, "role": role, "addr": addr, "tags": tag }),
+        PeerWhat::Rm { name } => json!({ "name": name, "rm": true }),
+    };
+    stored::call(imux, session, "mesh.peer", &params).map(|taken| taken.to_string())
+}
+
+/// Peer change `params` (`mesh.peer`) made to configuration `config`:
+/// `{name, rm: true}` takes the peer away; else it is added, or changed:
+/// what is given (`id`, `role`, `addr`, `tags`) replaces what it had, the
+/// rest kept.
+pub(crate) fn change_peer(config: &mut Value, params: &Value) -> Result<(), String> {
+    let text = |key: &str| imux_kernel::params::text(params, key);
+    let name = text("name")?
+        .ok_or("mesh.peer takes {name, id?, role?, addr?, tags?} or {name, rm: true}")?;
+    let texts = |key: &str| -> Result<Vec<String>, String> {
+        match params.get(key) {
+            None | Some(Value::Null) => Ok(Vec::new()),
+            Some(Value::Array(items)) => items
+                .iter()
+                .map(|item| {
+                    item.as_str()
+                        .map(str::to_owned)
+                        .ok_or_else(|| format!("{key}: a list of text"))
+                })
+                .collect(),
+            Some(_) => Err(format!("{key}: a list of text")),
         }
-        PeerWhat::Rm { name } => {
-            let gone = config
-                .get_mut("peer")
-                .and_then(Value::as_object_mut)
-                .and_then(|peers| peers.remove(name));
-            if gone.is_none() {
-                return Err(format!("{name}: no such peer"));
-            }
-        }
+    };
+    if imux_kernel::params::flag(params, "rm")? {
+        let gone = config
+            .get_mut("peer")
+            .and_then(Value::as_object_mut)
+            .and_then(|peers| peers.remove(&name));
+        return match gone {
+            Some(_) => Ok(()),
+            None => Err(format!("{name}: no such peer")),
+        };
     }
-    configure(imux, session, &config)
+    let (id, role, addr, tags) = (text("id")?, text("role")?, texts("addr")?, texts("tags")?);
+    if !config.is_object() {
+        *config = json!({});
+    }
+    if !config["peer"].is_object() {
+        config["peer"] = json!({});
+    }
+    let peer = &mut config["peer"][name.as_str()];
+    if !peer.is_object() {
+        *peer = json!({});
+    }
+    match (id, peer.get("id")) {
+        (Some(id), _) => peer["id"] = id.into(),
+        (None, Some(_)) => {}
+        (None, None) => return Err(format!("peer {name}: a new peer needs --id")),
+    }
+    if let Some(role) = role {
+        peer["role"] = role.into();
+    }
+    if !addr.is_empty() {
+        peer["addr"] = json!(addr);
+    }
+    if !tags.is_empty() {
+        peer["tags"] = json!(tags);
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_peer_added_changed_and_taken_away() {
+        let mut config = json!({ "listen": ["/ip4/0.0.0.0/tcp/4001"] });
+        assert!(
+            change_peer(&mut config, &json!({ "name": "bob" })).is_err(),
+            "no id"
+        );
+        let added =
+            json!({ "name": "bob", "id": "b", "role": "operator", "addr": ["/ip4/1.2.3.4/tcp/1"] });
+        assert_eq!(change_peer(&mut config, &added), Ok(()));
+        // What is given replaces; the rest kept.
+        assert_eq!(
+            change_peer(&mut config, &json!({ "name": "bob", "role": "viewer" })),
+            Ok(())
+        );
+        assert_eq!(
+            config["peer"]["bob"],
+            json!({ "id": "b", "role": "viewer", "addr": ["/ip4/1.2.3.4/tcp/1"] })
+        );
+        assert_eq!(
+            change_peer(&mut config, &json!({ "name": "bob", "rm": true })),
+            Ok(())
+        );
+        assert_eq!(config["peer"], json!({}));
+        assert!(change_peer(&mut config, &json!({ "name": "bob", "rm": true })).is_err());
+        assert_eq!(config["listen"][0], "/ip4/0.0.0.0/tcp/4001");
+    }
 }
