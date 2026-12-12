@@ -300,11 +300,16 @@ impl Plumbing {
             .map(|(end, sink)| (end, Arc::new(sink)))
             .collect();
         self.give(&given, &targets, kept);
+        // The pipes kept for so far: a second block the same as one
+        // before it carries as the first does, kept once (given again by
+        // each, as each carried it).
+        let mut keeping = std::collections::HashSet::new();
         for (source, stream, pipe) in plumbed {
             // A run afresh: what it carries kept anew, for a task tried
             // again (a pipe printed or into a file is given to none).
             let key = pipe.clone();
-            if matches!(pipe.to, End::Task { .. }) {
+            let keeps = matches!(pipe.to, End::Task { .. }) && keeping.insert(key.clone());
+            if keeps {
                 kept.lock()
                     .unwrap_or_else(PoisonError::into_inner)
                     .insert(key.clone(), Carried(Some(Vec::new())));
@@ -324,6 +329,9 @@ impl Plumbing {
             let filter = pipe.filter.clone();
             self.copies.push(std::thread::spawn(move || {
                 copy(out, &sink, filter.as_deref(), |bytes| {
+                    if !keeps {
+                        return;
+                    }
                     if let Some(carried) = kept
                         .lock()
                         .unwrap_or_else(PoisonError::into_inner)

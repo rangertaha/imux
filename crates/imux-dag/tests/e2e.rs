@@ -310,6 +310,70 @@ fn a_reader_tried_again_after_its_source_ended_is_given_its_input_again() {
 }
 
 #[test]
+fn a_reader_tried_again_is_given_more_than_the_pipes_hold_and_its_end() {
+    let session = Session::start("dag-retry-much");
+    let marker = session.dir.join("read");
+    let out = session.plan(&format!(
+        r#"
+        [task.produce]
+        run = "seq 200000"
+        [task.consume]
+        run = "if [ -e {marker} ]; then echo got-$(wc -l); else touch {marker}; cat >/dev/null; exit 1; fi"
+        retry = 1
+        timeout = "60s"
+        [[pipe]]
+        from = "produce.stdout"
+        to = "consume.input"
+        eof = true
+        [[pipe]]
+        from = "consume.output"
+        to = "-"
+        match = "got-"
+        "#,
+        marker = marker.display()
+    ));
+    let said = String::from_utf8_lossy(&out.stdout);
+    assert!(out.status.success(), "{said}");
+    let piped: Vec<String> = said
+        .lines()
+        .filter(|line| line.starts_with("got-"))
+        .map(|line| line.split_whitespace().collect::<String>())
+        .collect();
+    assert_eq!(piped, ["got-200000"], "{said}");
+}
+
+#[test]
+fn a_reader_tried_again_through_a_pipe_written_twice_is_given_it_twice_as_it_ran() {
+    let session = Session::start("dag-retry-twice");
+    let marker = session.dir.join("read");
+    let pipe = "[[pipe]]\nfrom = \"produce.stdout\"\nto = \"consume.input\"\neof = true\n";
+    let out = session.plan(&format!(
+        r#"
+        [task.produce]
+        run = "seq 2"
+        [task.consume]
+        run = "if [ -e {marker} ]; then sed s/^/got-/; else touch {marker}; cat >/dev/null; exit 1; fi"
+        retry = 1
+        timeout = "20s"
+{pipe}{pipe}
+        [[pipe]]
+        from = "consume.output"
+        to = "-"
+        match = "got-"
+        "#,
+        marker = marker.display()
+    ));
+    let said = String::from_utf8_lossy(&out.stdout);
+    assert!(out.status.success(), "{said}");
+    let mut piped: Vec<&str> = said
+        .lines()
+        .filter(|line| line.starts_with("got-"))
+        .collect();
+    piped.sort_unstable();
+    assert_eq!(piped, ["got-1", "got-1", "got-2", "got-2"], "{said}");
+}
+
+#[test]
 fn a_reader_tried_again_through_two_filtered_pipes_is_given_each_line_once() {
     let session = Session::start("dag-retry-two");
     let marker = session.dir.join("read");
