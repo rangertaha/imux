@@ -277,6 +277,48 @@ fn a_source_tried_again_keeps_its_readers_input_open() {
 }
 
 #[test]
+fn a_reader_fed_by_two_keeps_its_input_open_while_one_is_tried_again() {
+    let session = Session::start("dag-retry-pair");
+    let marker = session.dir.join("tried");
+    let out = session.plan(&format!(
+        r#"
+        [task.a]
+        run = "if [ -e {marker} ]; then echo a-again; else touch {marker}; echo a-first; exit 1; fi"
+        retry = 1
+        [task.b]
+        run = "sleep 3; echo b-late"
+        [task.consume]
+        run = "sed s/^/got-/"
+        timeout = "30s"
+        [[pipe]]
+        from = "a.stdout"
+        to = "consume.input"
+        eof = true
+        [[pipe]]
+        from = "b.stdout"
+        to = "consume.input"
+        eof = true
+        [[pipe]]
+        from = "consume.output"
+        to = "-"
+        match = "got-"
+        "#,
+        marker = marker.display()
+    ));
+    let said = String::from_utf8_lossy(&out.stdout);
+    let told = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "{said}\n{told}");
+    // a's second run over, b still running: the reader's input stays
+    // open, so what b writes after reaches it, and b's end ends it.
+    let got: Vec<&str> = said
+        .lines()
+        .filter(|line| line.starts_with("got-"))
+        .collect();
+    assert!(got.contains(&"got-b-late"), "{said}");
+    assert!(got.contains(&"got-a-again"), "{said}");
+}
+
+#[test]
 fn a_reader_tried_again_after_its_source_ended_is_given_its_input_again() {
     let session = Session::start("dag-retry-reader");
     let marker = session.dir.join("read");

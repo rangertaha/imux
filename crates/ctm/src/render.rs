@@ -500,9 +500,7 @@ impl<A: App> Manager<A> {
             self.metrics.time("frame.layout", began.elapsed(), began);
         }
         if placement.too_small {
-            self.message.get_or_insert_with(|| {
-                "the terminal is too small: the focused pane alone".to_owned()
-            });
+            self.say_unless_said("the terminal is too small: the focused pane alone");
         }
         // Set afresh each frame, before anything returns: an empty
         // workspace has no pane's line, never the last frame's (a row
@@ -511,6 +509,7 @@ impl<A: App> Manager<A> {
         self.bar_progress.borrow_mut().clear();
         // Nothing open: an empty screen; the picker or `?` says what to do.
         if placement.panes.is_empty() {
+            self.cursors.clear();
             return;
         }
         self.draw_tab_lines(&placement, theme, buf);
@@ -522,6 +521,8 @@ impl<A: App> Manager<A> {
         let mut took = Vec::new();
         let mut outlined = false;
         let biggest = self.biggest_places(&placement);
+        // Drawn this frame: only theirs is a cursor (compact: none).
+        let mut drawn = std::collections::HashSet::new();
         for placed in &placement.panes {
             // The tiled panes drawn: the selected node's outline over
             // their faint lines, under the floating panes.
@@ -557,6 +558,7 @@ impl<A: App> Manager<A> {
             let Some(pane) = self.panes.get_mut(&placed.pane) else {
                 continue;
             };
+            drawn.insert(placed.pane);
             let view = PaneView {
                 id: placed.pane,
                 name: &name,
@@ -604,7 +606,12 @@ impl<A: App> Manager<A> {
             self.draw_lines(&placement, area, theme, buf);
         }
         self.draw_edge_flash(&placement, theme, buf);
-        self.tiling_drawn(&placement, recording.then_some((took, began)));
+        self.tiling_drawn(&placement, &drawn, recording.then_some((took, began)));
+    }
+
+    /// `message` said, unless another is already.
+    fn say_unless_said(&mut self, message: &str) {
+        self.message.get_or_insert_with(|| message.to_owned());
     }
 
     /// After the tiling is drawn: a pane not drawn this frame keeps
@@ -612,14 +619,16 @@ impl<A: App> Manager<A> {
     fn tiling_drawn(
         &mut self,
         placement: &crate::layout::Placement,
+        drawn: &std::collections::HashSet<PaneId>,
         recorded: Option<(Vec<Took>, std::time::Instant)>,
     ) {
         self.kept
             .retain(|id, _| placement.panes.iter().any(|placed| placed.pane == *id));
         self.pans
             .retain(|id, _| placement.panes.iter().any(|placed| placed.pane == *id));
-        self.cursors
-            .retain(|id, _| placement.panes.iter().any(|placed| placed.pane == *id));
+        // A cursor only of a pane drawn: one compact, or of no inside,
+        // has none, never the one of a bigger screen before.
+        self.cursors.retain(|id, _| drawn.contains(id));
         // A pane's hints go with it.
         let panes = &self.panes;
         self.hints.retain(|id, _| panes.contains_key(id));
