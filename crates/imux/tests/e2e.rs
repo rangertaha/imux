@@ -3326,7 +3326,10 @@ fn a_layout_restored_under_another_id_keeps_no_pane_at_its_gate() {
         .append(true)
         .open(&lock)
         .unwrap();
-    held.try_lock().unwrap();
+    // The server killed may hold it a moment longer, as it exits.
+    wait_for("the id let go by the server killed", || {
+        held.try_lock().is_ok()
+    });
     let out = session.imux(&["new", "-s", "gid", "-d"]);
     assert!(out.status.success(), "{out:?}");
     wait_for("the pane runs its program", || mark.exists());
@@ -3583,6 +3586,49 @@ fn an_iterm_runs_a_line_from_its_box_and_shows_the_output_in_a_block() {
     });
     client.shows("the shell's own prompt and lines back", |shown| {
         shown.contains("echo imux-$((6*7))") && !shown.contains("❯ echo imux")
+    });
+}
+
+#[test]
+fn an_iterm_on_a_shell_without_marks_shows_each_line_sent_and_not_its_prompt() {
+    // dash says no command marks: no blocks, but each line the box sent
+    // drawn `❯ ` and the line, the shell's prompt left out; a line typed
+    // to a program reading shown as it is.
+    let dir = std::env::temp_dir().join(format!("imux-e2e-{}-unmarked", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("config/imux")).unwrap();
+    std::fs::write(dir.join("config/imux/config"), "default_pane iterm\n").unwrap();
+    let session = Session {
+        name: "unmarked".to_owned(),
+        dir,
+    };
+    let out = session
+        .command(&["new", "-s", "unmarked", "-d"])
+        .env("SHELL", "/bin/dash")
+        .env("PS1", "dash$ ")
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "the session starts: {out:?}");
+    let mut client = Attached::to(&session, 20, 80);
+    client.shows("blocks off", |shown| shown.contains("no command marks"));
+    client.type_in("i");
+    for line in [
+        "true",
+        "echo one-$((1+1))",
+        "read x",
+        "typed-to-read",
+        "echo got-$x",
+    ] {
+        client.type_in(&format!("{line}\r"));
+        std::thread::sleep(std::time::Duration::from_millis(300));
+    }
+    client.shows("each line sent, the output under it", |shown| {
+        let lines: Vec<&str> = shown.lines().map(str::trim_end).collect();
+        lines.contains(&"❯ echo one-$((1+1))")
+            && lines.contains(&"one-2")
+            && lines.contains(&"typed-to-read")
+            && lines.contains(&"got-typed-to-read")
+            && !shown.contains("dash$")
     });
 }
 

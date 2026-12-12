@@ -239,7 +239,18 @@ pub(super) struct ItermPane {
     /// The box is the shell's own line editor: every key goes to it, and
     /// the box shows its line ([`Terminal::shell_line`]).
     shell_editor: bool,
+    /// A shell without command marks: the rows the box's lines were sent
+    /// at, each drawn as `❯ ` and the line, not the shell's prompt and
+    /// its echo, in the numbering they were counted in.
+    sent: Vec<(u64, String, (u64, u64))>,
+    /// That shell's prompt as it stood when a line was last sent: the
+    /// cursor's row while it says only that is the shell waiting, not
+    /// output, and is not shown.
+    bare_prompt: Option<String>,
 }
+
+/// The rows sent at kept for a shell without marks, the oldest dropped.
+const SENT_KEPT: usize = 2000;
 
 /// A line of the output, in the order shown: a screen row (counted as
 /// [`row_of`] counts) after the header of a block whose line began
@@ -423,7 +434,8 @@ impl Terminal {
         let hooked = self.shared.hooked();
         let mut parser = self.shared.parser();
         let cursor = row_of(parser.screen());
-        let prompt = prompt_from(&parser, &self.shared, hooked, running);
+        let prompt = prompt_from(&parser, &self.shared, hooked, running)
+            .or_else(|| (!hooked && waits_bare(pane, &parser)).then_some(cursor));
         let (out_end, box_rows) = box_size(pane, cursor, prompt, echo, area.height);
         let out_rows = area.height - box_rows - 1;
         pane.out_rows = out_rows;
@@ -452,13 +464,11 @@ impl Terminal {
             pane.rows.push(key);
             match *line {
                 Line::Row(row) => {
-                    draw_row(
-                        &mut parser,
-                        top,
-                        row,
-                        Rect::new(area.x, y, area.width, 1),
-                        buf,
-                    );
+                    let at = Rect::new(area.x, y, area.width, 1);
+                    match sent_at(pane, &parser, hooked, row) {
+                        Some(line) => draw_sent(line, at, buf),
+                        None => draw_row(&mut parser, top, row, at, buf),
+                    }
                 }
                 Line::Header(n) => {
                     let said = &blocks[n];
@@ -687,6 +697,9 @@ impl Terminal {
     /// lines pasted whole where the shell takes pastes, then Enter.
     fn run_line(&mut self, pane: &mut ItermPane, text: &str) {
         pane.edit.ran(text);
+        if !self.shared.hooked() {
+            note_sent(pane, &self.shared.parser(), text);
+        }
         if !text.trim().is_empty() {
             *lock(&self.shared.box_sent) = Some(text.to_owned());
         }
@@ -1230,6 +1243,79 @@ enum ShellKey {
     Kept(Outcome),
     /// The terminal sends it to the shell.
     ToShell,
+}
+
+/// `text` sent from the box to a shell without marks: its row (where the
+/// cursor stands, after the prompt) kept, and the prompt before it, when
+/// the row shows a prompt (the one seen before, or one ending as prompts
+/// do); not a line typed to a program reading.
+fn note_sent(pane: &mut ItermPane, parser: &vt100::Parser<Events>, text: &str) {
+    let screen = parser.screen();
+    let row = row_of(screen);
+    let col = screen.main_cursor_position().1;
+    let numbering = (parser.callbacks().resets, screen.epoch());
+    let (prompt, _) = super::rows_of(screen, row, row + 1, Some(col));
+    // A line for a program reading (no prompt before it) is not a command.
+    let said = prompt.trim_end();
+    let prompted = pane.bare_prompt.as_deref().map(str::trim_end) == Some(said)
+        || said.ends_with(['$', '#', '%', '>', '❯']);
+    if said.is_empty() || !prompted {
+        return;
+    }
+    pane.bare_prompt = Some(prompt);
+    let first = text.lines().next().unwrap_or_default().to_owned();
+    pane.sent
+        .retain(|(at, _, counted)| *at != row || *counted != numbering);
+    pane.sent.push((row, first, numbering));
+    if pane.sent.len() > SENT_KEPT {
+        pane.sent.drain(..pane.sent.len() - SENT_KEPT);
+    }
+}
+
+/// The line sent at `row`, for a shell without marks, if one was.
+fn sent_at<'a>(
+    pane: &'a ItermPane,
+    parser: &vt100::Parser<Events>,
+    hooked: bool,
+    row: u64,
+) -> Option<&'a str> {
+    if hooked {
+        return None;
+    }
+    let numbering = (parser.callbacks().resets, parser.screen().epoch());
+    pane.sent
+        .iter()
+        .rev()
+        .find(|(at, _, counted)| *at == row && *counted == numbering)
+        .map(|(_, line, _)| line.as_str())
+}
+
+/// Whether a shell without marks waits at its prompt: the cursor's row
+/// says what it did when the last line was sent, nothing after it.
+fn waits_bare(pane: &ItermPane, parser: &vt100::Parser<Events>) -> bool {
+    let Some(prompt) = pane.bare_prompt.as_deref() else {
+        return false;
+    };
+    let screen = parser.screen();
+    let row = row_of(screen);
+    let (whole, _) = super::rows_of(screen, row, row + 1, None);
+    !prompt.trim().is_empty() && whole.trim_end() == prompt.trim_end()
+}
+
+/// A line sent to a shell without marks, as a header would say it.
+fn draw_sent(line: &str, at: Rect, buf: &mut Buffer) {
+    ctm::text::clear(buf, at);
+    let mark = Style::default()
+        .fg(Color::Cyan)
+        .add_modifier(Modifier::BOLD);
+    buf.set_stringn(at.x, at.y, "❯ ", 2, mark);
+    buf.set_stringn(
+        at.x + 2,
+        at.y,
+        line,
+        usize::from(at.width.saturating_sub(2)),
+        Style::default().add_modifier(Modifier::BOLD),
+    );
 }
 
 /// Screen row `row` (counted as [`row_of`] counts) drawn in `at`: from the
