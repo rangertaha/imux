@@ -184,6 +184,12 @@ impl Document {
 pub struct Reader {
     document: Document,
     top: usize,
+    /// The rows of the top line above the view: a line wrapped to more
+    /// rows than the view's is read a row at a time.
+    row: usize,
+    /// The width it was last drawn at, which wraps its lines into rows
+    /// (none yet: it scrolls a line at a time).
+    width: std::cell::Cell<usize>,
     search: Option<String>,
 }
 
@@ -194,6 +200,8 @@ impl Reader {
         Self {
             document,
             top: 0,
+            row: 0,
+            width: std::cell::Cell::new(0),
             search: None,
         }
     }
@@ -220,18 +228,37 @@ impl Reader {
     pub fn set_document(&mut self, document: Document) {
         self.document = document;
         self.top = self.top.min(self.document.lines.len().saturating_sub(1));
+        self.row = 0;
     }
 
-    /// Scrolls `by` lines, held at the ends.
+    /// Scrolls `by` rows as last drawn (lines, before it is drawn), held
+    /// at the ends.
     pub fn scroll(&mut self, by: isize) {
-        self.top = self
-            .top
+        let width = self.width.get();
+        if width == 0 {
+            self.top = self
+                .top
+                .saturating_add_signed(by)
+                .min(self.document.lines.len().saturating_sub(1));
+            self.row = 0;
+            return;
+        }
+        let rows = self.document.wrapped(width);
+        let Some(first) = rows.iter().position(|(line, _)| *line >= self.top) else {
+            return;
+        };
+        let at = (first + self.row)
             .saturating_add_signed(by)
-            .min(self.document.lines.len().saturating_sub(1));
+            .min(rows.len().saturating_sub(1));
+        if let Some((line, _)) = rows.get(at) {
+            self.top = *line;
+            self.row = at - rows.iter().position(|(of, _)| of == line).unwrap_or(at);
+        }
     }
 
     /// The first line at the top, or the last.
     pub const fn to_end(&mut self, first: bool) {
+        self.row = 0;
         self.top = if first {
             0
         } else {
@@ -266,6 +293,7 @@ impl Reader {
         {
             Some(at) => {
                 self.top = *at;
+                self.row = 0;
                 true
             }
             None => false,
@@ -289,6 +317,7 @@ impl Reader {
         };
         found.is_some_and(|at| {
             self.top = *at;
+            self.row = 0;
             true
         })
     }
@@ -314,11 +343,14 @@ impl Widget for ReaderView<'_> {
         if area.is_empty() {
             return;
         }
+        self.reader.width.set(usize::from(area.width));
         let rows = self.reader.document.wrapped(usize::from(area.width));
         let first = rows
             .iter()
             .position(|(line, _)| *line >= self.reader.top)
-            .unwrap_or(0);
+            .map_or(0, |first| {
+                (first + self.reader.row).min(rows.len().saturating_sub(1))
+            });
         let wanted = self.reader.search.as_deref();
         for (y, (_, row)) in (area.y..area.bottom()).zip(rows.iter().skip(first)) {
             let mut x = area.x;
@@ -751,6 +783,33 @@ mod markdown {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_line_wrapped_past_the_view_is_read_a_row_at_a_time() {
+        let theme = Theme::default();
+        let mut reader = Reader::new(Document::plain("aa bb cc dd ee ff\nlast"));
+        let draw = |reader: &Reader| -> Vec<String> {
+            let mut buf = Buffer::empty(Rect::new(0, 0, 6, 2));
+            ReaderView::new(reader, &theme).render(buf.area, &mut buf);
+            (0..2)
+                .map(|y| {
+                    (0..6)
+                        .map(|x| buf[(x, y)].symbol())
+                        .collect::<String>()
+                        .trim_end()
+                        .to_owned()
+                })
+                .collect()
+        };
+        assert_eq!(draw(&reader)[0].trim(), "aa bb");
+        reader.scroll(1);
+        assert_eq!(reader.top(), 0, "still its first line");
+        assert_eq!(draw(&reader)[0].trim(), "cc dd");
+        reader.scroll(1);
+        assert_eq!(draw(&reader), ["ee ff", "last"]);
+        reader.scroll(-2);
+        assert_eq!(draw(&reader)[0].trim(), "aa bb");
+    }
 
     #[test]
     fn a_search_marks_only_what_it_found_by_smart_case() {

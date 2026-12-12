@@ -236,11 +236,15 @@ impl ListModel {
 }
 
 /// Two cells compared: as numbers when both read as one, else as text,
-/// case folded.
+/// case folded; a number before any text. One order for every pair (a
+/// sort given one that is not panics): `9`, `10` and `1a` can make no
+/// ring, and NaN has its place.
 fn compare(a: &str, b: &str) -> Ordering {
     match (a.trim().parse::<f64>(), b.trim().parse::<f64>()) {
-        (Ok(a), Ok(b)) => a.partial_cmp(&b).unwrap_or(Ordering::Equal),
-        _ => a.to_lowercase().cmp(&b.to_lowercase()),
+        (Ok(a), Ok(b)) => a.total_cmp(&b),
+        (Ok(_), Err(_)) => Ordering::Less,
+        (Err(_), Ok(_)) => Ordering::Greater,
+        (Err(_), Err(_)) => a.to_lowercase().cmp(&b.to_lowercase()),
     }
 }
 
@@ -454,6 +458,35 @@ impl<A: ctm::App> ctm::widget::Widget<A> for List<A> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_column_of_numbers_and_text_sorts_numbers_first_in_one_order() {
+        // Numbers, text and both mixed: once a sort panicked on them.
+        let mut cells: Vec<String> = Vec::new();
+        for n in 0..400 {
+            cells.push(match n % 4 {
+                0 => format!("{}", (n * 37) % 101),
+                1 => format!("{} MB", n % 13),
+                2 => "NaN".to_owned(),
+                _ => format!("{}a", n % 7),
+            });
+        }
+        let mut sorted = cells.clone();
+        sorted.sort_by(|a, b| compare(a, b));
+        let first_text = sorted
+            .iter()
+            .position(|cell| cell.trim().parse::<f64>().is_err())
+            .unwrap_or(sorted.len());
+        assert!(
+            sorted[first_text..]
+                .iter()
+                .all(|cell| cell.trim().parse::<f64>().is_err()),
+            "{sorted:?}"
+        );
+        assert_eq!(compare("9", "10"), Ordering::Less);
+        assert_eq!(compare("10", "1a"), Ordering::Less);
+        assert_eq!(compare("1a", "9"), Ordering::Greater);
+    }
 
     fn people() -> ListModel {
         let mut list = ListModel::new(vec!["name".to_owned(), "born".to_owned()]);

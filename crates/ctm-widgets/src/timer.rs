@@ -207,6 +207,7 @@ impl Timer {
     /// signals zero again when it gets there.
     pub fn add(&mut self, more: Duration, now: Instant) {
         if let Way::Down(from) = self.way {
+            self.hold_at(from, now);
             self.way = Way::Down(from + more);
             if !self.shown(now).is_zero() {
                 self.zero_at = None;
@@ -218,8 +219,22 @@ impl Timer {
     /// Takes `less` off a countdown's time, as of `now` (not below zero).
     pub fn take(&mut self, less: Duration, now: Instant) {
         if let Way::Down(from) = self.way {
-            let counted = self.counted(now);
-            self.way = Way::Down(from.saturating_sub(less).max(counted));
+            let from = from.saturating_sub(less);
+            self.hold_at(from, now);
+            self.way = Way::Down(from);
+        }
+    }
+
+    /// What it counted by `now` held to `most`: a countdown past its zero
+    /// (or with time taken off past it) is at zero, not some time beyond
+    /// it, so time added counts from zero and its length stays its own
+    /// (what a restart counts down from).
+    fn hold_at(&mut self, most: Duration, now: Instant) {
+        if self.counted(now) > most {
+            self.counted = most;
+            if self.since.is_some() {
+                self.since = Some(now);
+            }
         }
     }
 
@@ -761,6 +776,22 @@ mod tests {
         timer.restart(start + secs(50));
         assert_eq!(timer.shown(start + secs(50)), timer.shown(start + secs(50)));
         assert!(timer.running());
+    }
+
+    #[test]
+    fn time_added_or_taken_past_zero_counts_from_zero_and_keeps_its_length() {
+        let start = Instant::now();
+        // Seventy seconds past zero, a minute added: a minute left.
+        let mut timer = Timer::countdown(secs(60), start);
+        timer.add(secs(60), start + secs(130));
+        assert_eq!(timer.shown(start + secs(130)), secs(60));
+        assert_eq!(timer.shown(start + secs(150)), secs(40));
+        // Past zero, ten seconds taken: a restart counts down from fifty.
+        let mut timer = Timer::countdown(secs(60), start);
+        timer.take(secs(10), start + secs(100));
+        assert_eq!(timer.shown(start + secs(100)), Duration::ZERO);
+        timer.restart(start + secs(100));
+        assert_eq!(timer.shown(start + secs(100)), secs(50));
     }
 
     #[test]

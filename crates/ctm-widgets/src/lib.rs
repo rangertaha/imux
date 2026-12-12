@@ -86,3 +86,40 @@ pub mod timeline;
 pub mod timer;
 pub mod toast;
 pub mod tree;
+
+/// A one-line field's text in `room` cells, its cursor after `cursor`
+/// characters in sight: the text from the first character shown, and
+/// the cursor's column in it. Counted in cells, a wide glyph two, and
+/// whole characters skipped, so the cursor sits where its text is drawn.
+pub(crate) fn in_sight(text: &str, cursor: usize, room: usize) -> (String, usize) {
+    use unicode_width::UnicodeWidthChar;
+    let width = |c: char| c.width().unwrap_or(0);
+    let before: usize = text.chars().take(cursor).map(width).sum();
+    let need = before.saturating_sub(room.saturating_sub(1));
+    let mut skipped = 0;
+    let mut chars = text.chars().peekable();
+    while skipped < need
+        && let Some(c) = chars.next()
+    {
+        skipped += width(c);
+    }
+    (chars.collect(), before - skipped)
+}
+
+#[cfg(test)]
+mod in_sight_tests {
+    use super::in_sight;
+
+    #[test]
+    fn a_wide_text_scrolled_keeps_its_cursor_on_its_end() {
+        // Six glyphs of two cells in ten: the first two skipped (four
+        // cells, the three needed and the rest of a glyph), eight shown,
+        // the cursor right after them.
+        let (shown, x) = in_sight("日本語の文字", 6, 10);
+        assert_eq!((shown.as_str(), x), ("語の文字", 8));
+        assert_eq!(in_sight("abc", 3, 10), ("abc".to_owned(), 3));
+        assert_eq!(in_sight("abcdef", 6, 4), ("def".to_owned(), 3));
+        // The cursor in the middle: what is after it stays.
+        assert_eq!(in_sight("abcdef", 2, 4), ("abcdef".to_owned(), 2));
+    }
+}

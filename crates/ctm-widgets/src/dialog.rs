@@ -272,9 +272,8 @@ impl<'a> DialogView<'a> {
             return None;
         }
         let (at, lines) = self.placed(area);
-        let before: String = self.dialog.text[..self.dialog.cursor].iter().collect();
         let room = usize::from(at.width.saturating_sub(4));
-        let x = before.width().min(room.saturating_sub(1));
+        let (_, x) = crate::in_sight(&self.dialog.text(), self.dialog.cursor, room);
         Some(Position::new(
             at.x + 2 + u16::try_from(x).unwrap_or(0),
             at.y + 1 + u16::try_from(lines.len()).unwrap_or(0),
@@ -319,9 +318,7 @@ impl Widget for DialogView<'_> {
         }
         if self.dialog.kind == Kind::Prompt && y < at.bottom() - 1 {
             // The text, its end in sight.
-            let text = self.dialog.text();
-            let skip = text.width().saturating_sub(room.saturating_sub(1));
-            let shown: String = text.chars().skip(skip).collect();
+            let (shown, _) = crate::in_sight(&self.dialog.text(), self.dialog.cursor, room);
             let field = Theme::coloured(theme.text).add_modifier(Modifier::UNDERLINED);
             buf.set_stringn(at.x + 2, y, " ".repeat(room), room, field);
             buf.set_stringn(at.x + 2, y, shown, room, field);

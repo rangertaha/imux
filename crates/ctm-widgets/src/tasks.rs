@@ -233,7 +233,10 @@ impl Widget for TasksView<'_> {
             return;
         }
         let ascii = self.theme.glyphs.cursor.is_ascii();
-        for (y, (at, task)) in (area.y..area.bottom()).zip(self.tasks.iter().enumerate()) {
+        // From the first task that keeps the cursor's in sight.
+        let top = (self.cursor + 1).saturating_sub(usize::from(area.height));
+        let shown = self.tasks.iter().enumerate().skip(top);
+        for (y, (at, task)) in (area.y..area.bottom()).zip(shown) {
             let (mark, colour) = match (&task.state, ascii) {
                 (State::Running, false) => ("⟳", self.theme.focused),
                 (State::Running, true) => ("~", self.theme.focused),
@@ -410,6 +413,11 @@ mod tests {
             row(0)
         );
         assert!(row(1).starts_with("⊘ Old: cancelled"), "{:?}", row(1));
+        // The cursor on the second of two in one row: that row shows it.
+        let mut buf = Buffer::empty(Rect::new(0, 0, 40, 1));
+        TasksView::new(&list, 1, &theme, start).render(buf.area, &mut buf);
+        let row: String = (0..40).map(|x| buf[(x, 0)].symbol()).collect();
+        assert!(row.starts_with("⊘ Old: cancelled"), "{row:?}");
     }
 
     #[test]

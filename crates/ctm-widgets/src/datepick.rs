@@ -100,6 +100,10 @@ pub fn parse_day(text: &str) -> Result<i64, String> {
     ) else {
         return Err(format!("{text} is no date: 2026-12-01"));
     };
+    // Years of four digits: one further counts its seconds past an i64.
+    if !(0..=9999).contains(&year) {
+        return Err(format!("{text}: years 0 to 9999"));
+    }
     if !(1..=12).contains(&month) || day == 0 || day > days_in(year, month) {
         return Err(format!("{text}: no such day"));
     }
@@ -854,6 +858,16 @@ impl<A: ctm::App> ctm::widget::Widget<A> for RangePickerWidget<A> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_year_past_four_digits_is_no_day() {
+        assert!(parse_day("1000000000000-01-01").is_err());
+        assert!(parse_day("10000-01-01").is_err());
+        assert_eq!(
+            day_text(parse_day("9999-12-31").unwrap_or_default()),
+            "9999-12-31"
+        );
+    }
 
     #[test]
     fn months_have_their_days_and_a_month_on_keeps_the_day_it_can() {
