@@ -147,9 +147,10 @@ answers is written to its audit log (who, what method, what pane, the
 answer's status; never the text typed or the output read), always, and
 the store keeps a copy when `imux store` runs. Past 16 MiB, `audit.log`
 is moved to `audit.log.1` (the one before taken away) and begun again; a
-stranger refused for presenting no certificate is a line a minute, and
-at most 30 strangers' a minute, each line saying how many refusals
-before it were not written. Typing into a pane from the mesh
+stranger (a key no peer entry nor certificate lets in) refused for
+presenting no certificate is a line a minute, its refused calls and
+streams another line a minute, and at most 30 such lines a minute,
+each saying how many refusals before it were not written. Typing into a pane from the mesh
 shows on the bar's `mesh` segment (who types where), so a person
 watching sees it.
 
