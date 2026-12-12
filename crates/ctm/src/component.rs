@@ -720,6 +720,14 @@ pub trait Component<A: App = NoApp> {
         Outcome::Ignored
     }
 
+    /// The button let go after a press in its pane that ctm kept for
+    /// picking (a drag's end, or a click's): where a component that copies
+    /// what was dragged over copies it. Ignored by default.
+    fn released(&mut self, pane: &mut PaneCtx<'_>) -> Outcome<A> {
+        let _ = pane;
+        Outcome::Ignored
+    }
+
     /// Takes the mouse's wheel, turned over the pane: `down` is away
     /// from the person, `lines` how far. The pane need not be focused,
     /// and is not focused by it. Ignored unless the component scrolls.

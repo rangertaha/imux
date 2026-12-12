@@ -2078,6 +2078,10 @@ impl<A: App> Manager<A> {
                 self.drag(pane, at);
                 return;
             }
+            (MouseEventKind::Up(MouseButton::Left), Some(Gesture::Pick(pane))) => {
+                self.released(pane);
+                return;
+            }
             // The rest of a press ctm took: its own.
             (MouseEventKind::Drag(_) | MouseEventKind::Up(_), Some(_)) => return,
             _ => {}
@@ -3417,6 +3421,25 @@ impl<A: App> Manager<A> {
             at.y.clamp(inside.y, inside.bottom().saturating_sub(1)),
         );
         self.pick(id, kept, Pick::Drag);
+        self.after();
+    }
+
+    /// Tells pane `id` the button that pressed in it for picking is up.
+    fn released(&mut self, id: PaneId) {
+        let name = self.pane_name(id);
+        let Some(pane) = self.panes.get_mut(&id) else {
+            return;
+        };
+        let mut ctx = PaneCtx {
+            id,
+            name: &name,
+            model: &mut pane.model,
+            message: &mut self.message,
+            mode: &mut pane.mode,
+            failed: None,
+        };
+        let outcome = pane.instance.released(&mut ctx);
+        self.follow(id, outcome);
         self.after();
     }
 

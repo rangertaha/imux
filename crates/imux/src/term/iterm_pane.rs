@@ -15,7 +15,7 @@
 //! lines (`read`, a REPL, a password) is typed to from the box.
 
 use std::cell::RefCell;
-use std::collections::{HashSet, VecDeque};
+use std::collections::{BTreeMap, HashSet, VecDeque};
 use std::path::PathBuf;
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
@@ -219,6 +219,80 @@ pub(super) struct ItermPane {
     handoff: Option<Handoff>,
     /// Something to say on the border until the next key.
     note: Option<String>,
+    /// What each row of the output area shows, as last drawn: where the
+    /// mouse is in what it shows.
+    rows: Vec<LineKey>,
+    /// Where the button went down in the output, while it may drag.
+    press: Option<Spot>,
+    /// What the mouse dragged over, from where it went down to where it
+    /// is: highlighted, copied as the button is let go.
+    chosen: Option<(Spot, Spot)>,
+    /// The cells of each line drawn while the button is down or something
+    /// is chosen: the text copied, rows scrolled past in the drag kept.
+    seen: BTreeMap<LineKey, Vec<String>>,
+    /// The block whose header the button went down on: folded or
+    /// unfolded as it is let go, unless it dragged.
+    folding: Option<BlockKey>,
+}
+
+/// A line of the output, in the order shown: a screen row (counted as
+/// [`row_of`] counts) after the header of a block whose line began
+/// there or before.
+type LineKey = (u64, u8);
+
+/// A place in the output: its line and column.
+type Spot = (LineKey, u16);
+
+/// Row `row` of `buf` drawn as line `key`: its cells kept while the
+/// button is down or something is chosen, what is chosen of it
+/// highlighted.
+fn keep_chosen(pane: &mut ItermPane, key: LineKey, row: Rect, buf: &mut Buffer) {
+    if pane.chosen.is_none() && pane.press.is_none() {
+        return;
+    }
+    let cells = (row.x..row.right())
+        .map(|x| buf[(x, row.y)].symbol().to_owned())
+        .collect();
+    pane.seen.insert(key, cells);
+    for (col, x) in (0u16..).zip(row.x..row.right()) {
+        if covers(pane.chosen, (key, col)) {
+            let cell = &mut buf[(x, row.y)];
+            cell.set_style(cell.style().add_modifier(Modifier::REVERSED));
+        }
+    }
+}
+
+/// Whether `spot` is inside `chosen`, its ends in either order.
+fn covers(chosen: Option<(Spot, Spot)>, spot: Spot) -> bool {
+    chosen.is_some_and(|(a, b)| {
+        let (from, to) = if a <= b { (a, b) } else { (b, a) };
+        from <= spot && spot <= to
+    })
+}
+
+/// The text of the cells of `seen` from `a` to `b` (in either order),
+/// its lines' trailing blanks dropped: what a drag copies.
+fn chosen_text(seen: &BTreeMap<LineKey, Vec<String>>, a: Spot, b: Spot) -> String {
+    let (from, to) = if a <= b { (a, b) } else { (b, a) };
+    let mut lines = Vec::new();
+    for (key, cells) in seen.range(from.0..=to.0) {
+        let first = if *key == from.0 { from.1 } else { 0 };
+        let last = if *key == to.0 { to.1 } else { u16::MAX };
+        let mut line = String::new();
+        let mut skip = false;
+        for (col, cell) in (0u16..).zip(cells) {
+            // A wide character's second cell: part of the first.
+            if std::mem::take(&mut skip) {
+                continue;
+            }
+            skip = ctm::text::width(cell) > 1;
+            if (first..=last).contains(&col) {
+                line.push_str(if cell.is_empty() { " " } else { cell });
+            }
+        }
+        lines.push(line.trim_end().to_owned());
+    }
+    lines.join("\n")
 }
 
 impl Terminal {
@@ -366,7 +440,13 @@ impl Terminal {
         let top = screen.scrolled();
         let was = screen.scrollback();
         pane.headers.clear();
+        pane.rows.clear();
         for (y, line) in (area.y..).zip(&lines[start..end]) {
+            let key = match *line {
+                Line::Row(row) => (row, 1),
+                Line::Header(n) => (blocks[n].line.0, 0),
+            };
+            pane.rows.push(key);
             match *line {
                 Line::Row(row) => {
                     // Its row, wherever in the scrollback: a view back so
@@ -393,6 +473,7 @@ impl Terminal {
                     pane.headers.push((y - area.y, said.key()));
                 }
             }
+            keep_chosen(pane, key, Rect::new(area.x, y, area.width, 1), buf);
         }
         parser.screen_mut().set_scrollback(was);
         drop(parser);
@@ -485,7 +566,14 @@ impl Terminal {
         }
         let mut pane = self.iterm.take()?;
         pane.note = None;
-        let outcome = self.iterm_key_in(&mut pane, chord, ctx);
+        // A key drops what the mouse chose; Escape does only that.
+        let dropped = pane.chosen.take().is_some();
+        pane.seen.clear();
+        let outcome = if dropped && chord == Chord::plain(Key::Esc) {
+            Outcome::Handled
+        } else {
+            self.iterm_key_in(&mut pane, chord, ctx)
+        };
         self.iterm = Some(pane);
         self.shared.dirty.store(true, Ordering::Release);
         Some(outcome)
@@ -809,8 +897,10 @@ impl Terminal {
         true
     }
 
-    /// A click in the iterm: a block's header folds or unfolds it. False
-    /// when it is not one.
+    /// A press in the iterm: what was chosen dropped; in the output, where
+    /// a drag chooses from, and a header folds or unfolds its block when
+    /// let go undragged ([`Self::iterm_released`]). False when it is not
+    /// in the output.
     pub(super) fn iterm_click(&mut self, at: Position) -> bool {
         if self.scrolling || self.iterm_full() {
             return false;
@@ -818,14 +908,83 @@ impl Terminal {
         let Some(pane) = self.iterm.as_mut() else {
             return false;
         };
-        let Some(&(_, key)) = pane.headers.iter().find(|(row, _)| *row == at.y) else {
-            return false;
-        };
-        if !pane.folded.remove(&key) {
-            pane.folded.insert(key);
+        // A press anywhere drops what was chosen; in the output, a drag
+        // may choose from it.
+        pane.chosen = None;
+        pane.seen.clear();
+        // Drawn again, its rows' text kept for a drag from here.
+        self.shared.dirty.store(true, Ordering::Release);
+        pane.press = pane.rows.get(usize::from(at.y)).map(|key| (*key, at.x));
+        // A header folds as the button is let go, unless it was dragged.
+        pane.folding = pane
+            .headers
+            .iter()
+            .find(|(row, _)| *row == at.y)
+            .map(|(_, key)| *key);
+        pane.press.is_some()
+    }
+
+    /// A drag in the iterm (or a Shift+click, to move the chosen end):
+    /// what it went over chosen, kept to the output. None when it is not
+    /// the iterm's (none shown, a full-screen program, reading back).
+    pub(super) fn iterm_select(&mut self, at: Position, how: ctm::Pick) -> Option<Outcome> {
+        if self.scrolling || self.iterm_full() {
+            return None;
+        }
+        let pane = self.iterm.as_mut()?;
+        let last = *pane.rows.last()?;
+        // Past the output (onto the border or the box): its last line's end.
+        let spot = pane
+            .rows
+            .get(usize::from(at.y))
+            .map_or((last, u16::MAX), |key| (*key, at.x));
+        match how {
+            ctm::Pick::Drag => {
+                let from = pane.press.unwrap_or(spot);
+                pane.chosen = Some((from, spot));
+            }
+            ctm::Pick::Extend => {
+                let Some((from, _)) = pane.chosen else {
+                    return Some(Outcome::Handled);
+                };
+                pane.chosen = Some((from, spot));
+            }
+            ctm::Pick::Toggle => return Some(Outcome::Ignored),
         }
         self.shared.dirty.store(true, Ordering::Release);
-        true
+        Some(Outcome::Handled)
+    }
+
+    /// The button let go: what a drag chose copied, still shown chosen
+    /// until a key or a press. None when it is not the iterm's.
+    pub(super) fn iterm_released(&mut self) -> Option<Outcome> {
+        if self.scrolling || self.iterm_full() {
+            return None;
+        }
+        let pane = self.iterm.as_mut()?;
+        pane.press = None;
+        let folding = pane.folding.take();
+        let Some((a, b)) = pane.chosen.filter(|(a, b)| a != b) else {
+            // A click: a header's block folded or unfolded.
+            pane.chosen = None;
+            let key = folding?;
+            if !pane.folded.remove(&key) {
+                pane.folded.insert(key);
+            }
+            self.shared.dirty.store(true, Ordering::Release);
+            return Some(Outcome::Handled);
+        };
+        let text = chosen_text(&pane.seen, a, b);
+        if text.is_empty() {
+            return Some(Outcome::Handled);
+        }
+        let lines = text.lines().count();
+        pane.note = Some(if lines > 1 {
+            format!("copied {lines} lines")
+        } else {
+            "copied".to_owned()
+        });
+        Some(Outcome::Copy(text))
     }
 
     /// `pane iterm [on|off]`: the pane shown as an iterm, or as a
@@ -1143,6 +1302,34 @@ fn draw_menu(completing: &iterm::Completing, area: Rect, buf: &mut Buffer) {
 
 #[cfg(test)]
 mod tests {
+
+    fn cells(text: &str) -> Vec<String> {
+        // A wide character's second cell is blank, as a buffer has it.
+        text.chars()
+            .flat_map(|c| {
+                let wide = ctm::text::width(&c.to_string()) > 1;
+                std::iter::once(c.to_string()).chain(wide.then(String::new))
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_drag_copies_from_its_first_cell_to_its_last_either_way_blanks_dropped() {
+        let mut seen = BTreeMap::new();
+        seen.insert((5, 0), cells("❯ ls      "));
+        seen.insert((7, 1), cells("a 漢字 b  "));
+        seen.insert((8, 1), cells("last line "));
+        let from = ((5, 0), 2);
+        let to = ((8, 1), 3);
+        assert_eq!(chosen_text(&seen, from, to), "ls\na 漢字 b\nlast");
+        assert_eq!(chosen_text(&seen, to, from), "ls\na 漢字 b\nlast");
+        // Within a line, past a wide character.
+        assert_eq!(chosen_text(&seen, ((7, 1), 2), ((7, 1), 5)), "漢字");
+        assert!(covers(Some((to, from)), ((7, 1), 0)));
+        assert!(!covers(Some((from, to)), ((8, 1), 4)));
+        assert!(!covers(None, from));
+    }
+
     use super::*;
 
     fn said(from: u64, to: u64) -> Said {

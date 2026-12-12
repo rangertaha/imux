@@ -635,6 +635,7 @@ mod gestures {
         made: usize,
         clicks: Vec<(usize, bool)>,
         picks: Vec<usize>,
+        released: Vec<usize>,
         no_mouse: bool,
         margin: u16,
     }
@@ -676,6 +677,10 @@ mod gestures {
             _pane: &mut ctm::PaneCtx<'_>,
         ) -> ctm::Outcome {
             self.0.borrow_mut().picks.push(self.1);
+            ctm::Outcome::Handled
+        }
+        fn released(&mut self, _pane: &mut ctm::PaneCtx<'_>) -> ctm::Outcome {
+            self.0.borrow_mut().released.push(self.1);
             ctm::Outcome::Handled
         }
         fn hidden(&self) -> bool {
@@ -782,6 +787,25 @@ mod gestures {
         mouse(&mut m, MouseEventKind::ScrollDown, 75, 1);
         let _ = terminal(&mut m, 80, 24);
         assert_eq!(now(m.tree()), "h[t[1 2* 3]]", "the last shown stays");
+    }
+
+    #[test]
+    fn a_drag_ctm_picks_with_ends_with_the_release_told_to_its_pane() {
+        let (mut m, seen) = prog_manager();
+        press(&mut m, "Return Return");
+        seen.borrow_mut().no_mouse = true;
+        // Pane 2's program does not take the mouse: the drag is ctm's,
+        // and its release pane 2's, even let go over pane 1.
+        mouse(&mut m, MouseEventKind::Down(MouseButton::Left), 60, 10);
+        mouse(&mut m, MouseEventKind::Drag(MouseButton::Left), 62, 10);
+        assert!(seen.borrow().released.is_empty(), "not before the release");
+        mouse(&mut m, MouseEventKind::Up(MouseButton::Left), 10, 10);
+        assert_eq!(seen.borrow().released, vec![2], "told once, to pane 2");
+        // A program taking the mouse has its release as a mouse event.
+        seen.borrow_mut().no_mouse = false;
+        mouse(&mut m, MouseEventKind::Down(MouseButton::Left), 60, 10);
+        mouse(&mut m, MouseEventKind::Up(MouseButton::Left), 60, 10);
+        assert_eq!(seen.borrow().released, vec![2], "not a pick's");
     }
 
     #[test]

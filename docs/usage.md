@@ -571,8 +571,15 @@ ended and how long it took (`✓`, `✗ 2`, `… running 3s`). Click a header
 to fold its block. `Ctrl+Up` in the box (or `Space b`) walks the
 blocks from the last: `j` and `k` (`]` and `[`) move, `Enter` folds,
 `y` copies the block's output, `Y` its command, `r` runs it again, `o`
-opens its output in a pager pane, `Esc` goes back to the box. VISUAL's
-scrollback (`Space y`) reads the terminal as it is, prompts and all.
+opens its output in a pager pane, `Esc` goes back to the box.
+
+**Copying.** Drag over the output, headers and all, to choose it as the
+iterm shows it: it is highlighted, and copied as you let go (`copied 3
+lines` on the border). Dragging past the top or the foot reads the
+output back as it goes; `Shift+click` moves the end of what is chosen;
+a key, or a click, drops it (`Esc` only that). A program that takes the
+mouse has it, as in a terminal. VISUAL's scrollback (`Space y`) reads
+the terminal as it is, prompts and all.
 
 Blocks need the marks a hooked shell writes (zsh, bash and fish are
 hooked as they start: `service shell-integration`). A shell that writes
