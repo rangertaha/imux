@@ -98,6 +98,10 @@ struct NoticesWaiting {
     dropped: u64,
 }
 
+/// How long the store's commands, read for an iterm's Up, are kept
+/// before they are read again.
+const RECALL_EVERY: std::time::Duration = std::time::Duration::from_secs(60);
+
 /// The session's side of its terminals.
 #[derive(Default)]
 pub(crate) struct Shell {
@@ -108,6 +112,10 @@ pub(crate) struct Shell {
     typed: std::sync::Mutex<crate::typed::History>,
     /// The config's `editor`, when it names one.
     editor: RwLock<Option<String>>,
+    /// The commands every session ran, as the store keeps them, the
+    /// newest first, and when they were asked for: where an iterm's Up
+    /// goes past this session's. None until an iterm first wants them.
+    recalled: std::sync::Mutex<Option<(std::time::Instant, Vec<String>)>>,
     /// The chat ([`crate::chat`]).
     chat: std::sync::Mutex<crate::chat::Chat>,
     /// What speculation saved and wasted ([`crate::speculate`]).
@@ -235,6 +243,49 @@ impl Shell {
             scrollback: std::sync::atomic::AtomicUsize::new(scrollback),
             ..Self::default()
         }
+    }
+
+    /// The commands every session ran that the store keeps, the newest
+    /// first, as last read; none before they were.
+    pub(crate) fn recalled(&self) -> Vec<String> {
+        self.recalled
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .as_ref()
+            .map_or_else(Vec::new, |(_, commands)| commands.clone())
+    }
+
+    /// Whether the store's commands are to be read again (never read, or
+    /// read [`RECALL_EVERY`] ago): true once, marked asked as it says so.
+    pub(crate) fn recall_due(&self) -> bool {
+        let mut recalled = self
+            .recalled
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let now = std::time::Instant::now();
+        match recalled.as_mut() {
+            Some((asked, _)) if now.duration_since(*asked) < RECALL_EVERY => false,
+            Some((asked, _)) => {
+                *asked = now;
+                true
+            }
+            None => {
+                *recalled = Some((now, Vec::new()));
+                true
+            }
+        }
+    }
+
+    /// The store's commands, read: `commands`, the newest first.
+    pub(crate) fn set_recalled(&self, commands: Vec<String>) {
+        let mut recalled = self
+            .recalled
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let asked = recalled
+            .as_ref()
+            .map_or_else(std::time::Instant::now, |(asked, _)| *asked);
+        *recalled = Some((asked, commands));
     }
 
     /// The config's `editor`, kept for the panes that open one.
@@ -642,6 +693,31 @@ pub(crate) fn escape(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_stores_commands_are_asked_for_once_until_they_are_due_again() {
+        let shell = Shell::default();
+        assert!(
+            shell.recalled().is_empty(),
+            "none before an iterm wants them"
+        );
+        assert!(shell.recall_due(), "the first Up asks");
+        assert!(!shell.recall_due(), "asked: not again meanwhile");
+        shell.set_recalled(vec!["cargo test".to_owned(), "ls".to_owned()]);
+        assert_eq!(shell.recalled(), ["cargo test", "ls"]);
+        assert!(!shell.recall_due(), "read: kept a while");
+        // A while later, asked again; what was read kept meanwhile.
+        if let Some((asked, _)) = shell
+            .recalled
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .as_mut()
+        {
+            *asked -= RECALL_EVERY;
+        }
+        assert!(shell.recall_due());
+        assert_eq!(shell.recalled(), ["cargo test", "ls"]);
+    }
 
     #[test]
     fn a_copy_search_is_kept_last_once() {

@@ -135,13 +135,14 @@ impl Iterm {
 
     /// A key, typed into the box. `running`: a command runs and reads its
     /// input a line at a time, so `:` and the history are not the box's
-    /// and Enter always sends. `history`: what Up steps through, asked
-    /// for only when Up is pressed.
+    /// and Enter always sends. `others`: the commands run outside this
+    /// box, the oldest first, asked for only when Up or Down needs them;
+    /// the box's own come after them.
     pub(crate) fn key(
         &mut self,
         chord: Chord,
         running: bool,
-        history: impl FnOnce() -> Vec<String>,
+        others: impl FnOnce() -> Vec<String>,
     ) -> Did {
         if self.colon {
             return self.after_colon(chord);
@@ -198,7 +199,7 @@ impl Iterm {
                 if running {
                     return Did::Nothing;
                 }
-                let history = history();
+                let history = self.history(&others());
                 self.recall.step(&mut self.line, up, &history);
                 self.completing = None;
                 Did::Edited

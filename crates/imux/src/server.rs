@@ -794,6 +794,9 @@ enum Pending {
     /// A script's call (`imux::call`, a program's `call`), by the number
     /// its answer is waited for by ([`script::answer`]).
     Script(u64),
+    /// The store's commands, read for an iterm's Up
+    /// ([`Session::recall_commands`]).
+    Recall,
 }
 
 /// A script's program's name in `:services`: its own and its number
@@ -2711,6 +2714,12 @@ impl Session {
                     .collect();
                 let finder = crate::typed_finder::Finder::new(found, crate::term::now_ms());
                 self.manager.choose(Box::new(finder));
+                Ok(String::new())
+            }
+            // An iterm's Up past this session's commands: every session's,
+            // as the store keeps them, read for the next Up.
+            ["recall"] => {
+                self.recall_commands();
                 Ok(String::new())
             }
             ["paste", n] => {
@@ -4891,6 +4900,7 @@ impl Session {
                     let _ = replies.try_send(Reply::Control(answer));
                 }
                 Some(Pending::Script(id)) => script::answer(id, answer),
+                Some(Pending::Recall) => self.recalled(answer),
                 Some(Pending::Command(name)) => match answer {
                     Ok(serde_json::Value::Null) => {}
                     Ok(serde_json::Value::String(said)) => self.manager.say(said),
@@ -5599,6 +5609,36 @@ impl Session {
     /// ([`crate::term::Causes::of`]).
     fn terminal_cause(&self, id: u64) -> Option<script::Chain> {
         self.shell.causes.of(id)
+    }
+
+    /// Asks the store for the commands every session ran, for an iterm's
+    /// Up ([`crate::shell::Shell::recalled`]): none while the input
+    /// history is off or the store is not running.
+    fn recall_commands(&mut self) {
+        if !self.manager.config().input_history {
+            return;
+        }
+        self.next_call += 1;
+        let call = self.next_call;
+        let params = serde_json::json!({ "kind": "command", "limit": RECALLED });
+        if self.kernel.call(call, "store.typed", params) {
+            self.calls.insert(call, Pending::Recall);
+        }
+    }
+
+    /// The store's answer to [`Self::recall_commands`]: its commands, the
+    /// newest first, kept for the iterms' Up.
+    fn recalled(&self, answer: Result<serde_json::Value, String>) {
+        let Ok(serde_json::Value::Array(rows)) = answer else {
+            return;
+        };
+        let commands = rows
+            .iter()
+            .filter_map(|row| row.get("text").and_then(serde_json::Value::as_str))
+            .filter(|text| !text.trim().is_empty())
+            .map(str::to_owned)
+            .collect();
+        self.shell.set_recalled(commands);
     }
 
     /// The scripts' `focus` hooks told when the focus moved since they
@@ -7677,6 +7717,10 @@ fn run_within(options: Options, listener: Listener) -> io::Result<()> {
 /// How long a server ended on purpose waits for the runs still running
 /// to let go of their records ([`forget_records_once_ended`]).
 const RUNS_END: Duration = Duration::from_secs(3);
+
+/// The most commands read from the store for an iterm's Up: the most
+/// `store.typed` gives at once.
+const RECALLED: usize = 1000;
 
 /// `session` and its `shell` let go of (its programs, extensions and
 /// panes, told to end) once its clients' writers have sent the last
