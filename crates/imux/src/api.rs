@@ -290,7 +290,7 @@ pub(crate) const METHODS: &[Method] = &[
         "session.metrics",
         Viewer,
         "{}",
-        r#"{"uptime_s", "frames", "fps", "draw_us", "input_to_frame_us", "bytes_in", "bytes_out", "messages", "clients", "rss_kb", "cpu_ms", "panes": [{"pane", "bytes_in", "parse_us"}], "session_id", "session"}"#,
+        r#"{"uptime_s", "frames", "fps", "draw_us", "input_to_frame_us", "bytes_in", "bytes_out", "messages", "clients", "rss_kb", "cpu_ms", "panes": [{"pane", "bytes_in", "parse_us", "epoch"}], "session_id", "session"}"#,
         "what the session costs: frames and their draw times, input-to-frame latency (p50, p95, max in µs), bytes, memory, CPU, each pane's counters; `session_id`, the session's random id, kept through renames and restores; `session`, its name now",
     ),
     method(

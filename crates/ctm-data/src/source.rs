@@ -173,8 +173,13 @@ async fn run(source: Arc<dyn Source>, held: Arc<Mutex<Held>>, pace: Arc<Pace>, e
                 Err(Failure(said)) => held.status = Status::Failed(said),
             }
         }
-        if !failed && let Some(mut changes) = source.follow().await {
-            follow(&mut *changes, &held, &pace).await;
+        // Woken while following, it reads again now; its changes over
+        // (a stream closed or never opened), it waits at the pace, as a
+        // read that follows nothing does.
+        if !failed
+            && let Some(mut changes) = source.follow().await
+            && follow(&mut *changes, &held, &pace).await
+        {
             continue;
         }
         let wait = match pace.take() {
@@ -192,9 +197,9 @@ async fn run(source: Arc<dyn Source>, held: Arc<Mutex<Held>>, pace: Arc<Pace>, e
     }
 }
 
-/// Applies `changes` as they come, until they are over or a wake asks to
-/// read again.
-async fn follow(changes: &mut dyn Changes, held: &Mutex<Held>, pace: &Pace) {
+/// Applies `changes` as they come, until they are over (false) or a wake
+/// asks to read again (true). A change after a failure is live again.
+async fn follow(changes: &mut dyn Changes, held: &Mutex<Held>, pace: &Pace) -> bool {
     loop {
         tokio::select! {
             change = changes.next() => match change {
@@ -202,11 +207,12 @@ async fn follow(changes: &mut dyn Changes, held: &Mutex<Held>, pace: &Pace) {
                     let mut held = lock(held);
                     let applied = held.rows.apply(change);
                     held.applied.push(applied);
+                    held.status = Status::Live;
                 }
                 Some(Err(Failure(said))) => lock(held).status = Status::Failed(said),
-                None => return,
+                None => return false,
             },
-            () = pace.woken() => return,
+            () = pace.woken() => return true,
         }
     }
 }
@@ -352,5 +358,84 @@ mod tests {
             feed.take_applied(),
             [Applied::Reset, Applied::Inserted(1), Applied::Deleted(0)]
         );
+    }
+
+    /// A source whose changes end at once (a stream that closed), and
+    /// that counts its reads.
+    struct Closing(std::sync::atomic::AtomicUsize);
+
+    struct Ended;
+
+    #[async_trait]
+    impl Changes for Ended {
+        async fn next(&mut self) -> Option<Result<Change, Failure>> {
+            None
+        }
+    }
+
+    #[async_trait]
+    impl Source for Closing {
+        async fn read(&self) -> Result<Vec<Record>, Failure> {
+            self.0.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            Ok(vec![row("a", "A")])
+        }
+        async fn follow(&self) -> Option<Box<dyn Changes>> {
+            Some(Box::new(Ended))
+        }
+    }
+
+    #[test]
+    fn changes_that_end_wait_at_the_pace_before_it_reads_again() {
+        let runtime = runtime();
+        let source = Arc::new(Closing(std::sync::atomic::AtomicUsize::new(0)));
+        // Never seen: read once, then parked until seen.
+        let feed = Feed::start(source.clone(), runtime.handle(), Every::default());
+        until(&feed, |feed| feed.rows().len() == 1);
+        std::thread::sleep(Duration::from_millis(100));
+        assert_eq!(source.0.load(std::sync::atomic::Ordering::Relaxed), 1);
+    }
+
+    /// A source that follows with what a test pushes, failures too.
+    struct Failing(Mutex<Option<tokio::sync::mpsc::UnboundedReceiver<Result<Change, Failure>>>>);
+
+    struct Told(tokio::sync::mpsc::UnboundedReceiver<Result<Change, Failure>>);
+
+    #[async_trait]
+    impl Changes for Told {
+        async fn next(&mut self) -> Option<Result<Change, Failure>> {
+            self.0.recv().await
+        }
+    }
+
+    #[async_trait]
+    impl Source for Failing {
+        async fn read(&self) -> Result<Vec<Record>, Failure> {
+            Ok(vec![row("a", "A")])
+        }
+        async fn follow(&self) -> Option<Box<dyn Changes>> {
+            let receiver = self
+                .0
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .take()?;
+            Some(Box::new(Told(receiver)))
+        }
+    }
+
+    #[test]
+    fn a_change_after_a_failure_while_following_is_live_again() {
+        let runtime = runtime();
+        let (sender, receiver) = tokio::sync::mpsc::unbounded_channel();
+        let feed = Feed::start(
+            Arc::new(Failing(Mutex::new(Some(receiver)))),
+            runtime.handle(),
+            Every::default(),
+        );
+        until(&feed, |feed| feed.rows().len() == 1);
+        let _ = sender.send(Err(Failure("a passing hiccup".to_owned())));
+        until(&feed, |feed| matches!(feed.status(), Status::Failed(_)));
+        let _ = sender.send(Ok(Change::Upsert(row("b", "B"))));
+        until(&feed, |feed| feed.rows().len() == 2);
+        assert_eq!(feed.status(), Status::Live);
     }
 }
