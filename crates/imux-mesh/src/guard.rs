@@ -324,7 +324,7 @@ impl Guard {
         {
             role = narrowed(method, params, open, &allowed.opened)?;
         }
-        if role < Role::Admin && personal(method) {
+        if role < Role::Admin && personal(method, params) {
             return Err(format!(
                 "{method}: the person's own records (what they typed, their notes): an admin's from a peer"
             ));
@@ -376,9 +376,11 @@ const NODES_OWN: [&str; 2] = ["mesh.", "store.mesh."];
 /// (passwords at a prompt too), how, their notes, what they did. A
 /// viewer's or an operator's locally (their own agents); from a peer,
 /// an admin's alone, so a peer let in to watch never reads them.
-const PERSONAL: [&str; 7] = [
+const PERSONAL: [&str; 8] = [
     "input.history",
     "input.read",
+    // Puts an entry back, and answers with its text.
+    "input.replay",
     "store.typed",
     "note.list",
     "note.read",
@@ -386,8 +388,20 @@ const PERSONAL: [&str; 7] = [
     "operator.read",
 ];
 
-/// Whether `method` reads the person's own records ([`PERSONAL`]).
-fn personal(method: &str) -> bool {
+/// The topics the session tells the person's own records on, kept by
+/// the store as events: what they did, what they typed, their notes.
+const PERSONAL_TOPICS: [&str; 3] = ["operator.", "input.", "note."];
+
+/// Whether `method` reads the person's own records ([`PERSONAL`]): one
+/// of them, or the store's events of a topic that can be one of theirs
+/// (none named: every topic).
+fn personal(method: &str, params: &Value) -> bool {
+    if method == "store.events" {
+        let topic = params["topic"].as_str().unwrap_or_default();
+        return PERSONAL_TOPICS
+            .iter()
+            .any(|own| topic.starts_with(own) || own.starts_with(topic));
+    }
     PERSONAL.contains(&method)
 }
 
@@ -666,6 +680,32 @@ mod tests {
             ask(&mut guard, &viewer, "pane.list").is_ok(),
             "the rest as before"
         );
+        assert!(
+            ask(&mut guard, &operator, "input.replay").is_err(),
+            "a replay answers with what was typed"
+        );
+        // The store's events of the person's topics, or of every topic.
+        let mut m = 100;
+        let mut events = |guard: &mut Guard, peer: &PeerId, topic: Option<&str>| {
+            m += 1;
+            let mut asked = request(m, NOW);
+            asked.method = "store.events".into();
+            let params = topic.map_or_else(|| json!({}), |topic| json!({ "topic": topic }));
+            guard.check(peer, &asked, &params, NOW)
+        };
+        for topic in [
+            None,
+            Some("operator.events"),
+            Some("op"),
+            Some("input."),
+            Some("note"),
+        ] {
+            assert!(events(&mut guard, &viewer, topic).is_err(), "{topic:?}");
+            assert!(events(&mut guard, &admin, topic).is_ok(), "{topic:?}");
+        }
+        let read = events(&mut guard, &viewer, Some("mesh.event"));
+        assert!(read.is_ok(), "{read:?}");
+        assert!(events(&mut guard, &viewer, Some("agent.")).is_ok());
         // The store's record of the grants is the node's, as mesh.* is.
         for method in [
             "store.mesh.configure",

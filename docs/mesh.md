@@ -88,11 +88,13 @@ per peer, and no transitive trust.
   peers), and the store's record of its grants (`store.mesh.*`), are
   never called from a peer: they are the node's person's.
 - What the person keeps of their own (what they typed, passwords at a
-  prompt too: `input.history`, `input.read`, `store.typed`; their notes:
-  `note.list`, `note.read`, `store.notes`; `operator.read`) is read from
-  a peer by an admin alone: a peer let in to watch, or to run things,
-  never reads it. Locally these stay a viewer's (the person's own
-  agents).
+  prompt too: `input.history`, `input.read`, `input.replay`,
+  `store.typed`; their notes: `note.list`, `note.read`, `store.notes`;
+  `operator.read`; and the store's events of their topics, `operator.`,
+  `input.` and `note.`, or of every topic, `store.events` naming none) is
+  read from a peer by an admin alone: a peer let in to watch, or to run
+  things, never reads it. Locally these stay a viewer's (the person's
+  own agents).
 - Operator rights can be narrowed: to sessions (`sessions = ["build"]`),
   to commands a pane may be opened with (`open = ["kubectl get *",
   "make test"]`: the words as written, more arguments only after a
@@ -281,6 +283,8 @@ them unchanged. The reserved `fleet.*` namespace stays the fleet's.
    bootstrap node or a relay; out of the routing table, never handed to
    a lookup) and gossips `revoke`,
    which every node that lets the revoker publish it applies too.
+   `mesh.publish` never tells `revoke` nor `revocations`: the node's
+   own, told by `mesh.revoke` and `mesh.revocations` (an admin's).
    `mesh.reload` takes the configuration again: peers gone are
    disconnected (T5).
 5. A tree view of hundreds of nodes; the fleet's `mesh = "PEER"` nodes.
