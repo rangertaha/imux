@@ -686,8 +686,13 @@ impl<A: ctm::App> TextAreaWidget<A> {
         let (row, col) = self.text.cursor();
         let search = self.text.search().map(str::to_owned);
         self.text = TextArea::new(text);
-        self.text.motion(Motion::Down, row);
-        self.text.motion(Motion::Right, col);
+        // A motion moves once at least: none asked for none.
+        if row > 0 {
+            self.text.motion(Motion::Down, row);
+        }
+        if col > 0 {
+            self.text.motion(Motion::Right, col);
+        }
         if let Some(search) = search {
             self.text.search = Some(search);
         }
@@ -955,6 +960,14 @@ impl<A: ctm::App> ctm::widget::Widget<A> for TextAreaWidget<A> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn text_set_keeps_a_cursor_at_its_start_there() {
+        let mut widget =
+            TextAreaWidget::<ctm::NoApp>::new(TextArea::new("ab\ncd"), Theme::default());
+        widget.set_text("xy\nzw");
+        assert_eq!(widget.text().cursor(), (0, 0));
+    }
 
     #[test]
     fn words_are_runs_of_letters_or_of_marks_across_lines() {

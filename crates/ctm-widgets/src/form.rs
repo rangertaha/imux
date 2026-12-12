@@ -423,15 +423,14 @@ impl<'a> FormView<'a> {
                 buf.set_stringn(value_x, y, " ".repeat(room), room, value_style);
             }
             // A long text shows its end, the cursor in sight.
-            let shown = field.shown(ascii);
-            let before: String = field.text[..field.cursor.min(field.text.len())]
-                .iter()
-                .collect();
-            let skip = before.width().saturating_sub(room.saturating_sub(1));
-            let visible: String = shown.chars().skip(skip).collect();
+            let at = if field.typed() {
+                field.cursor.min(field.text.len())
+            } else {
+                0
+            };
+            let (visible, x) = crate::in_sight(&field.shown(ascii), at, room);
             buf.set_stringn(value_x, y, &visible, room, value_style);
             if here && field.typed() {
-                let x = before.width() - skip;
                 cursor = Some(Position::new(value_x + u16::try_from(x).unwrap_or(0), y));
             }
             y += 1;

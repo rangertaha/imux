@@ -456,8 +456,9 @@ impl<'a> LoginView<'a> {
         let login = self.login;
         let theme = self.theme;
         let edge = Theme::coloured(theme.focused);
-        // Username, a blank, Password, a line for what went wrong.
-        let inside = framed(area, 6, &login.title, edge, theme, buf);
+        // A blank, Username, a blank, Password, a line for what went
+        // wrong, inside its edges.
+        let inside = framed(area, 7, &login.title, edge, theme, buf);
         let label_width = 10;
         let room = usize::from(inside.width.saturating_sub(label_width + 2));
         let mut y = inside.y + 1;
@@ -472,14 +473,10 @@ impl<'a> LoginView<'a> {
             };
             let at = x + label_width;
             buf.set_stringn(at, y, " ".repeat(room), room, style);
-            let skip = text.width().saturating_sub(room.saturating_sub(1));
-            let shown: String = text.chars().skip(skip).collect();
+            let (shown, x) = crate::in_sight(&text, text.chars().count(), room);
             buf.set_stringn(at, y, &shown, room, style);
             if here {
-                cursor = Some(Position::new(
-                    at + u16::try_from(shown.width()).unwrap_or(0),
-                    y,
-                ));
+                cursor = Some(Position::new(at + u16::try_from(x).unwrap_or(0), y));
             }
         };
         field(buf, y, "Username", login.user(), login.focus == Focus::User);
@@ -670,7 +667,9 @@ impl Widget for LogoutView<'_> {
         let logout = self.logout;
         let theme = self.theme;
         let edge = Theme::coloured(theme.focused);
-        let lines = crate::dialog::wrapped(&logout.message, usize::from(WIDE - 4));
+        // Wrapped to the box as wide as the area lets it be, its edges
+        // and a cell each side left.
+        let lines = crate::dialog::wrapped(&logout.message, usize::from(WIDE.min(area.width) - 4));
         let message = if logout.message.is_empty() {
             0
         } else {
@@ -1141,6 +1140,37 @@ mod tests {
         assert!(all.contains(" Locked out "), "{all}");
         assert!(all.contains("Try again in 0:30"), "{all}");
         assert!(all.contains("the next lasts 1:00"), "{all}");
+    }
+
+    #[test]
+    fn a_wrong_try_is_said_inside_the_box_and_a_narrow_logout_keeps_its_words() {
+        let theme = Theme::default();
+        let now = Instant::now();
+        let mut login = Login::new("Sign in").with_user("ada");
+        login.type_str("x");
+        let _ = login.submit(now, right);
+        let (_, said) = login.message().unwrap_or_default();
+        // Its start: a long one is cut at the box's edge.
+        let said: String = said.chars().take(12).collect();
+        let shown = screen(50, 12, |buf| {
+            let _ = LoginView::new(&login, &theme, now).draw(buf.area, buf);
+        });
+        let row = shown.iter().position(|row| row.contains(&said));
+        let edge = shown.iter().rposition(|row| row.contains('└'));
+        assert!(
+            row.is_some_and(|row| edge.is_some_and(|edge| row < edge)),
+            "{}",
+            shown.join("\n")
+        );
+        let logout = Logout::new("ada")
+            .with_message("Your programs keep running after you log out of this one.");
+        let all = screen(24, 14, |buf| {
+            LogoutView::new(&logout, &theme, now).render(buf.area, buf);
+        })
+        .join(" ");
+        for word in ["programs", "running", "after", "log", "this", "one."] {
+            assert!(all.contains(word), "{word}: {all}");
+        }
     }
 
     #[test]

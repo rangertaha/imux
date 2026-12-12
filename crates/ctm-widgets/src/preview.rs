@@ -182,13 +182,19 @@ pub fn of_file(path: &Path) -> Document {
             size_text(meta.len())
         ));
     }
+    // Archives listed from their headers read where they are: never the
+    // whole file, which may be gigabytes, read a frame.
     if named(&name, ".zip")
-        && let Some(listing) = listing_of_zip(&fs::read(path).unwrap_or_default())
+        && let Some(listing) = fs::File::open(path)
+            .ok()
+            .and_then(|mut file| zip_listing_of(&mut file, meta.len()))
     {
         return listing;
     }
     if named(&name, ".tar")
-        && let Some(listing) = listing_of_tar(&bytes)
+        && let Some(listing) = fs::File::open(path)
+            .ok()
+            .and_then(|mut file| tar_listing_of(&mut file))
     {
         return listing;
     }
@@ -266,12 +272,34 @@ fn number<const N: usize>(bytes: &[u8], at: usize) -> Option<u64> {
 /// A zip's members, from its central directory: each its size and name.
 #[must_use]
 pub fn listing_of_zip(bytes: &[u8]) -> Option<Document> {
+    zip_listing_of(&mut std::io::Cursor::new(bytes), bytes.len() as u64)
+}
+
+/// The most of a zip's end read for its end record (the record and the
+/// longest comment), and of its central directory.
+const ZIP_TAIL: u64 = 22 + 65_535;
+const ZIP_DIRECTORY: u64 = 16 << 20;
+
+/// A zip of `len` bytes in `file`, listed from its end record and its
+/// central directory, the rest never read.
+fn zip_listing_of(file: &mut (impl std::io::Read + std::io::Seek), len: u64) -> Option<Document> {
+    use std::io::{Read as _, SeekFrom};
+    let tail_from = len.saturating_sub(ZIP_TAIL);
+    file.seek(SeekFrom::Start(tail_from)).ok()?;
+    let mut tail = Vec::new();
+    file.take(ZIP_TAIL).read_to_end(&mut tail).ok()?;
     // The end of central directory record: its signature, from the end.
-    let end = (0..bytes.len().saturating_sub(21))
+    let end = (0..tail.len().saturating_sub(21))
         .rev()
-        .find(|at| bytes[*at..].starts_with(&[0x50, 0x4b, 0x05, 0x06]))?;
-    let count = usize::try_from(number::<2>(bytes, end + 10)?).ok()?;
-    let mut at = usize::try_from(number::<4>(bytes, end + 16)?).ok()?;
+        .find(|at| tail[*at..].starts_with(&[0x50, 0x4b, 0x05, 0x06]))?;
+    let count = usize::try_from(number::<2>(&tail, end + 10)?).ok()?;
+    let size = number::<4>(&tail, end + 12)?.min(ZIP_DIRECTORY);
+    let from = number::<4>(&tail, end + 16)?;
+    file.seek(SeekFrom::Start(from)).ok()?;
+    let mut bytes = Vec::new();
+    file.take(size).read_to_end(&mut bytes).ok()?;
+    let bytes = bytes.as_slice();
+    let mut at = 0;
     let mut lines = vec![line(&format!("zip, {count} members"), Role::Muted)];
     for _ in 0..count {
         if !bytes.get(at..)?.starts_with(&[0x50, 0x4b, 0x01, 0x02]) {
@@ -297,8 +325,25 @@ pub fn listing_of_zip(bytes: &[u8]) -> Option<Document> {
 /// each its size and name.
 #[must_use]
 pub fn listing_of_tar(bytes: &[u8]) -> Option<Document> {
+    tar_listing_of(&mut std::io::Cursor::new(bytes))
+}
+
+/// The most members of a tar listed.
+const TAR_MEMBERS: usize = 10_000;
+
+/// A tar in `file`, listed from its headers, each read where it is (the
+/// members between never read), the first [`TAR_MEMBERS`] of them.
+fn tar_listing_of(file: &mut (impl std::io::Read + std::io::Seek)) -> Option<Document> {
+    use std::io::SeekFrom;
+    let mut header_at = |at: u64| -> Option<[u8; 512]> {
+        let mut header = [0; 512];
+        file.seek(SeekFrom::Start(at)).ok()?;
+        file.read_exact(&mut header).ok()?;
+        Some(header)
+    };
+    let first = header_at(0)?;
     // The `ustar` mark of the first header.
-    if bytes.get(257..262) != Some(b"ustar") {
+    if first.get(257..262) != Some(b"ustar") {
         return None;
     }
     let field = |header: &[u8], from: usize, to: usize| -> String {
@@ -307,26 +352,32 @@ pub fn listing_of_tar(bytes: &[u8]) -> Option<Document> {
         String::from_utf8_lossy(&raw[..end]).trim().to_owned()
     };
     let mut lines = Vec::new();
-    let mut at = 0;
-    while let Some(header) = bytes.get(at..at + 512) {
-        let name = field(header, 0, 100);
+    let mut at = 0u64;
+    let mut more = false;
+    while let Some(header) = header_at(at) {
+        let name = field(&header, 0, 100);
         if name.is_empty() {
             break;
         }
-        let size = u64::from_str_radix(&field(header, 124, 136), 8).unwrap_or(0);
+        if lines.len() == TAR_MEMBERS {
+            more = true;
+            break;
+        }
+        let size = u64::from_str_radix(&field(&header, 124, 136), 8).unwrap_or(0);
         lines.push(Line {
             spans: vec![
                 (format!("{:>10}  ", size_text(size)), Role::Muted),
                 (name, Role::Plain),
             ],
         });
-        let blocks = usize::try_from(size.div_ceil(512)).unwrap_or(0);
-        at += 512 * (1 + blocks);
+        at = at.saturating_add(512 * (1 + size.div_ceil(512)));
     }
-    lines.insert(
-        0,
-        line(&format!("tar, {} members", lines.len()), Role::Muted),
-    );
+    let said = if more {
+        format!("tar, its first {TAR_MEMBERS} members")
+    } else {
+        format!("tar, {} members", lines.len())
+    };
+    lines.insert(0, line(&said, Role::Muted));
     Some(Document { lines })
 }
 
@@ -427,16 +478,33 @@ mod tests {
         write("story.json", br#"{"title":"Port deal","sources":6}"#);
         write("blob.bin", &[0, 1, 2, 3]);
         write("notes.txt", b"one\ntwo");
+        // Archives past the head read for text: listed whole.
+        let big = vec![b'x'; 100_000];
+        write(
+            "big.tar",
+            &tar(&[("first", &big), ("second", b"2"), ("third", b"")]),
+        );
+        write("big.zip", &zip(&[("first", &big), ("second", b"2")]));
         let _ = fs::create_dir(folder.path().join("sub"));
         let preview = |name: &str| texts(&of_file(&folder.path().join(name)));
         assert_eq!(preview("story.json")[1].trim(), "\"title\": \"Port deal\",");
         assert_eq!(preview("blob.bin"), ["binary, 4 B"]);
         assert_eq!(preview("notes.txt"), ["one", "two"]);
+        assert_eq!(preview("big.tar")[0], "tar, 3 members");
+        assert_eq!(preview("big.zip")[0], "zip, 2 members");
+        assert!(preview("big.zip")[2].ends_with("second"));
         let listed = Files::new(folder.path()).children(&[]);
         let keys: Vec<&str> = listed.iter().map(|node| node.key.as_str()).collect();
         assert_eq!(
             keys,
-            ["sub", "blob.bin", "notes.txt", "story.json"],
+            [
+                "sub",
+                "big.tar",
+                "big.zip",
+                "blob.bin",
+                "notes.txt",
+                "story.json"
+            ],
             "folders first"
         );
     }

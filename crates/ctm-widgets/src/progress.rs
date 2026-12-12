@@ -168,7 +168,8 @@ impl Progress {
         let left = self.total?.saturating_sub(self.done);
         let rate = self.rate.filter(|rate| *rate > 0.0)?;
         #[allow(clippy::cast_precision_loss)]
-        Some(Duration::from_secs_f64(left as f64 / rate))
+        // A rate near nothing leaves more than a Duration holds: none.
+        Duration::try_from_secs_f64(left as f64 / rate).ok()
     }
 
     /// The text after the bar, most needed first: the percent (or the
@@ -511,6 +512,20 @@ mod tests {
         let mut buf = Buffer::empty(Rect::new(0, 0, width, 1));
         ProgressBar::new(progress, &theme, now).render(buf.area, &mut buf);
         (0..width).map(|x| buf[(x, 0)].symbol()).collect::<String>()
+    }
+
+    #[test]
+    fn a_stalled_rate_leaves_no_time_left_and_no_panic() {
+        let now = Instant::now();
+        let mut work = Progress::new("a", Some(u64::MAX), now);
+        work.set(1, now + SAMPLE);
+        // Stalled: the smoothed rate falls toward nothing.
+        for step in 2..4000u32 {
+            work.set(1, now + SAMPLE * step);
+        }
+        let _ = work.remaining();
+        work.rate = Some(f64::MIN_POSITIVE);
+        assert_eq!(work.remaining(), None);
     }
 
     #[test]
