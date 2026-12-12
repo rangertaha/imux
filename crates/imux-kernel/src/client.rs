@@ -117,6 +117,8 @@ impl Session {
                 session.role = role;
                 session.name = name;
             }
+            // Not let in (its name switched off): why, in the session's words.
+            Ok(FromKernel::Refused { message, .. }) => return Err(message),
             Ok(other) => return Err(format!("the session said {other:?} first")),
             Err(_) => return Err("the session did not answer: is it running? (imux ls)".to_owned()),
         }

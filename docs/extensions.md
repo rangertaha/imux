@@ -269,6 +269,16 @@ this for any extension that asks, `pane.open`'s `"room": "tabs"`);
 failing that, the oldest finished task's
 kept pane is closed, and the next, until the new one opens.
 
+dag is **switched off by default**: it runs a plan's commands, so a
+session runs none until its config says so. Put `service dag on` in
+`~/.config/imux/config` (then `imux reload`, or `$mod+Shift+c`). While it
+is off, the session refuses every program joining as dag, so `imux dag
+PLAN`, `:dag`, the `dag.*` methods and runs left by a crash all run
+nothing and say how to switch it on. `imux dag start` is refused too, and
+`imux dag enable` says the config still keeps it off. Nothing of dag runs
+or is checked while it is off: the session checks only when a program
+joins.
+
 ```sh
 imux dag enable      # with every session from now (imux dag start: this one)
 ```

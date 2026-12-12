@@ -128,6 +128,10 @@ enum Command {
         /// Start afresh, forgetting a layout saved under its name
         #[arg(long)]
         fresh: bool,
+        /// End the session, its layout forgotten, when process PID ends
+        /// (a test's, a script's: its sessions go with it)
+        #[arg(long, value_name = "PID", env = DIE_WITH_ENV)]
+        die_with: Option<u32>,
         /// The program its first pane runs; the shell when none
         #[arg(trailing_var_arg = true, value_name = "COMMAND")]
         command: Vec<String>,
@@ -482,6 +486,9 @@ enum Command {
         /// Start afresh, forgetting a layout saved under its name
         #[arg(long)]
         fresh: bool,
+        /// End the session, its layout forgotten, when process PID ends
+        #[arg(long, value_name = "PID")]
+        die_with: Option<u32>,
         /// The program its first pane runs; the shell when none
         #[arg(trailing_var_arg = true, value_name = "COMMAND")]
         command: Vec<String>,
@@ -828,13 +835,15 @@ fn own_lines_over(lines: &[(usize, Vec<String>)], own: &mut Own) -> Result<(), c
                 }
                 own.services.push((name.to_owned(), command));
             }
-            // `service finder off`: a built-in switched off (or on).
+            // `service finder off`: a built-in switched off (or on), or
+            // imux's own extension (`service dag on`).
             Some("service") => {
                 let (name, state) = (words.next().unwrap_or_default(), words.next());
-                if !ext::BUILT_INS.contains(&name) {
+                if !ext::BUILT_INS.contains(&name) && ext::own(name).is_none() {
                     return Err(refused(format!(
-                        "service {name}: the built-ins are {}",
-                        ext::BUILT_INS.join(", ")
+                        "service {name}: the built-ins are {}; imux's own extensions {}",
+                        ext::BUILT_INS.join(", "),
+                        ext::OWN.map(|own| own.name).join(", ")
                     )));
                 }
                 let off = match (state, words.next()) {
@@ -935,7 +944,8 @@ pub(crate) fn one_a_name(
 pub(crate) struct Own {
     /// `exec-service NAME CMD…`.
     pub(crate) services: Vec<(String, Vec<String>)>,
-    /// `service NAME off`: built-ins switched off.
+    /// `service NAME off`: built-ins and imux's own extensions switched
+    /// off ([`OFF_BY_DEFAULT`] unless `service NAME on`).
     pub(crate) off: Vec<String>,
     /// `set $scrollback N`.
     pub(crate) scrollback: usize,
@@ -953,11 +963,15 @@ impl Own {
     }
 }
 
+/// Switched off until the config says `service NAME on`: dag runs a
+/// plan's commands, so a session runs none unless its owner asks.
+pub(crate) const OFF_BY_DEFAULT: [&str; 1] = ["dag"];
+
 impl Default for Own {
     fn default() -> Self {
         Self {
             services: Vec::new(),
-            off: Vec::new(),
+            off: OFF_BY_DEFAULT.map(str::to_owned).to_vec(),
             scrollback: term::SCROLLBACK,
             unshown_ttl: Some(std::time::Duration::from_hours(24)),
         }
@@ -972,7 +986,7 @@ fn config(named: Option<&PathBuf>) -> Result<Settings, String> {
         config: Config::default(),
         scrollback: own.scrollback,
         extensions: Vec::new(),
-        off: Vec::new(),
+        off: own.off.clone(),
         unshown_ttl: own.unshown_ttl,
         warnings: Vec::new(),
     };
@@ -1151,8 +1165,22 @@ fn start(
     config: Option<&PathBuf>,
     fresh: bool,
     cwd: Option<&Path>,
+    die_with: Option<u32>,
 ) -> Result<Option<String>, String> {
     let socket = paths::socket(dir, name);
+    if let Some(pid) = die_with {
+        // Said here: a server told to watch what it cannot, or what has
+        // ended, would end at once or never.
+        match imux_kernel::process::runs(pid) {
+            Some(true) => {}
+            Some(false) => return Err(format!("--die-with {pid}: there is no such process")),
+            None => {
+                return Err(format!(
+                    "--die-with {pid}: not a process this system can watch"
+                ));
+            }
+        }
+    }
     // Said here, before a server is started to fail at it.
     paths::socket_fits(&socket, name)?;
     if running(&socket) {
@@ -1175,6 +1203,9 @@ fn start(
     if fresh {
         server.arg("--fresh");
     }
+    if let Some(pid) = die_with {
+        server.arg("--die-with").arg(pid.to_string());
+    }
     server.arg("--").args(command);
     if let Some(cwd) = cwd {
         server.current_dir(cwd);
@@ -1185,6 +1216,8 @@ fn start(
     for key in ext::OWN_ENV {
         server.env_remove(key);
     }
+    // The starter's alone: a session its panes start is not tied to it.
+    server.env_remove(DIE_WITH_ENV);
     // A process group of its own: the terminal's signals are not its.
     imux_kernel::process::own_group(&mut server);
     // No console of its own, and not in the terminal's group (Ctrl+C).
@@ -2077,32 +2110,40 @@ fn config_read_here(cli: &Cli) -> Result<(), String> {
     Ok(())
 }
 
+/// `imux new`: the session started, and attached to unless detached.
+fn new_session(dir: &Path, config: Option<&PathBuf>, new: Command) -> Result<(), String> {
+    let Command::New {
+        name,
+        detached,
+        fresh,
+        die_with,
+        command,
+    } = new
+    else {
+        unreachable!("only imux new comes here");
+    };
+    let name = match name {
+        Some(name) => session_name(&name)?.to_owned(),
+        None => paths::free_name(dir),
+    };
+    if !detached {
+        not_nested()?;
+    }
+    if let Some(note) = start(dir, &name, &command, config, fresh, None, die_with)? {
+        eprintln!("imux: {note}");
+    }
+    if detached {
+        return Ok(());
+    }
+    attach(&paths::socket(dir, &name), &name, false, None)
+}
+
 fn run(cli: Cli) -> Result<(), String> {
     config_read_here(&cli)?;
     let dir = paths::socket_dir().map_err(|err| format!("the sockets' folder: {err}"))?;
     match cli.command {
         None => attach_first(&dir, cli.config.as_ref()),
-        Some(Command::New {
-            name,
-            detached,
-            fresh,
-            command,
-        }) => {
-            let name = match name {
-                Some(name) => session_name(&name)?.to_owned(),
-                None => paths::free_name(&dir),
-            };
-            if !detached {
-                not_nested()?;
-            }
-            if let Some(note) = start(&dir, &name, &command, cli.config.as_ref(), fresh, None)? {
-                eprintln!("imux: {note}");
-            }
-            if detached {
-                return Ok(());
-            }
-            attach(&paths::socket(&dir, &name), &name, false, None)
-        }
+        Some(new @ Command::New { .. }) => new_session(&dir, cli.config.as_ref(), new),
         Some(Command::Attach {
             name,
             read_only,
@@ -2154,7 +2195,15 @@ fn run(cli: Cli) -> Result<(), String> {
         Some(Command::Mcp) => {
             let config = cli.config.clone();
             let starter = |name: &str, command: &[String], cwd: Option<&Path>, fresh: bool| {
-                start(&dir, name, command, config.as_ref(), fresh, cwd)
+                start(
+                    &dir,
+                    name,
+                    command,
+                    config.as_ref(),
+                    fresh,
+                    cwd,
+                    die_with_env(),
+                )
             };
             mcp::serve(&dir, &starter).map_err(|err| err.to_string())
         }
@@ -2170,8 +2219,9 @@ fn run(cli: Cli) -> Result<(), String> {
         Some(Command::Server {
             name,
             fresh,
+            die_with,
             command,
-        }) => serve(&dir, cli.config.as_ref(), &name, fresh, command),
+        }) => serve(&dir, cli.config.as_ref(), &name, fresh, die_with, command),
     }
 }
 
@@ -2197,7 +2247,7 @@ fn attach_first(dir: &Path, config: Option<&PathBuf>) -> Result<(), String> {
         }
     } else {
         not_nested()?;
-        if let Some(note) = start(dir, name, &[], config, false, None)? {
+        if let Some(note) = start(dir, name, &[], config, false, None, die_with_env())? {
             eprintln!("imux: {note}");
         }
     }
@@ -2210,6 +2260,7 @@ fn serve(
     named: Option<&PathBuf>,
     name: &str,
     fresh: bool,
+    die_with: Option<u32>,
     command: Vec<String>,
 ) -> Result<(), String> {
     let name = session_name(name)?.to_owned();
@@ -2224,6 +2275,9 @@ fn serve(
         // session neither saving over it nor forgetting it when it ends.
         .filter(|path| fresh || command.is_empty() || !path.exists());
     let listener = server::bind(&socket).map_err(|err| format!("{}: {err}", socket.display()))?;
+    if let Some(pid) = die_with {
+        die_with_process(pid, socket.clone())?;
+    }
     let options = server::Options {
         name,
         socket,
@@ -2277,6 +2331,41 @@ fn serve(
         .join()
         .map_err(|_| "the session's thread panicked".to_owned())?
         .map_err(|err| err.to_string())
+}
+
+/// The environment variable `imux new --die-with` is read from, and
+/// whatever else starts a session (`imux mcp`, bare `imux`): a test sets
+/// it once, every session it starts ending with it.
+const DIE_WITH_ENV: &str = "IMUX_DIE_WITH";
+
+/// The process `IMUX_DIE_WITH` names, for a session started other than
+/// by `imux new`: one not a number is not a process, and ignored.
+fn die_with_env() -> Option<u32> {
+    std::env::var(DIE_WITH_ENV).ok()?.trim().parse().ok()
+}
+
+/// How often a session started `--die-with` looks for its process.
+const DIE_WITH_EVERY: Duration = Duration::from_millis(250);
+
+/// Watches process `pid` on a thread of its own: once it has ended, the
+/// session at `socket` is ended as `imux kill` ends one, its layout
+/// forgotten (a test's sessions leave nothing behind). Asked again while
+/// it runs on (a session busy, or not yet answering).
+fn die_with_process(pid: u32, socket: PathBuf) -> Result<(), String> {
+    std::thread::Builder::new()
+        .name("imux-die-with".to_owned())
+        .spawn(move || {
+            while imux_kernel::process::runs(pid) != Some(false) {
+                std::thread::sleep(DIE_WITH_EVERY);
+            }
+            eprintln!("imux: process {pid} ended: the session ends with it");
+            loop {
+                let _ = client::kill(&socket, server::KillLayout::Forget);
+                std::thread::sleep(Duration::from_secs(1));
+            }
+        })
+        .map(drop)
+        .map_err(|err| format!("the --die-with thread: {err}"))
 }
 
 /// The session's thread's stack (1 GiB of address space; only what a
@@ -2439,7 +2528,11 @@ fn switch_own(dir: &Path, name: &str, verb: &str, session: Option<String>) -> Re
             // As its manifest says from now, whatever was started or
             // stopped here before.
             if running(&socket) {
-                run(None)?;
+                let answer = run(None)?;
+                // Enabled, yet the config switches it off: said, not hidden.
+                if let Some(why) = answer["off"].as_str().filter(|_| on) {
+                    eprintln!("imux {name}: but {why}");
+                }
             }
             Ok(())
         }
@@ -2722,7 +2815,10 @@ mod tests {
             ],
             "variables put in, a quoted word one word"
         );
-        assert_eq!(own.off, ["finder"]);
+        assert_eq!(own.off, ["dag", "finder"], "dag off by default");
+        // imux's own extensions switched as the built-ins are.
+        let own = own_of("service dag on\nservice store off\n").unwrap_or_default();
+        assert_eq!(own.off, ["store"]);
         let refused = |text: &str| own_of(text).err().map(|err| err.to_string());
         for (text, said) in [
             (
@@ -2731,7 +2827,7 @@ mod tests {
             ),
             (
                 "service nosuch off\n",
-                "config line 1: service nosuch: the built-ins are finder, panes, sessions, shell-integration",
+                "config line 1: service nosuch: the built-ins are finder, panes, sessions, shell-integration; imux's own extensions mesh, store, fleet, dag, agents, search",
             ),
             (
                 "exec-service\n",
@@ -2787,7 +2883,7 @@ mod tests {
             "bindsym $mod+F7 kill".to_owned(),
         ];
         let refused = extend_with(&mut config, &lines, &mut own);
-        assert_eq!(own.off, ["finder"]);
+        assert_eq!(own.off, ["dag", "finder"], "dag off by default");
         assert_eq!(own.scrollback, 99, "over the file's");
         assert_eq!(refused.len(), 1, "{refused:?}");
         assert!(refused[0].1.contains("built-ins"), "{refused:?}");

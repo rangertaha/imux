@@ -137,6 +137,35 @@ pub fn group_runs(leader: u32) -> bool {
     }
 }
 
+/// Whether process `pid` runs: one that ended and waits to be reaped (a
+/// zombie, on Linux) has ended. `None` where this cannot be told (not
+/// Unix), and for a `pid` no process can have (0, or past `i32`).
+#[must_use]
+pub fn runs(pid: u32) -> Option<bool> {
+    #[cfg(unix)]
+    {
+        let pid = rustix::process::Pid::from_raw(i32::try_from(pid).ok()?)?;
+        if rustix::process::test_kill_process(pid) == Err(rustix::io::Errno::SRCH) {
+            return Some(false);
+        }
+        // Its state, the field after the name in parentheses (which may
+        // hold anything, spaces and parentheses too: read after the last).
+        #[cfg(target_os = "linux")]
+        if let Ok(stat) = std::fs::read_to_string(format!("/proc/{}/stat", pid.as_raw_nonzero()))
+            && let Some((_, after)) = stat.rsplit_once(')')
+            && matches!(after.trim_start().chars().next(), Some('Z' | 'X'))
+        {
+            return Some(false);
+        }
+        Some(true)
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = pid;
+        None
+    }
+}
+
 /// Ends process group `leader` whose leader was waited for already (no
 /// [`Child`] left to end), as [`end_group`] does: asked to end
 /// (`SIGTERM`), given `grace`, then what is left stopped (`SIGKILL`).
@@ -211,6 +240,27 @@ pub fn no_core_dump() -> bool {
 mod tests {
     use super::*;
     use std::os::unix::ffi::OsStrExt as _;
+
+    #[test]
+    fn a_process_runs_until_it_ends_unreaped_or_not() {
+        assert_eq!(runs(std::process::id()), Some(true));
+        assert_eq!(runs(0), None, "no process has 0");
+        assert_eq!(runs(u32::MAX), None);
+        let Ok(mut child) = Command::new("true").spawn() else {
+            return;
+        };
+        let pid = child.id();
+        // Ended, not yet waited for: a zombie, ended all the same.
+        let since = std::time::Instant::now();
+        while runs(pid) == Some(true) && since.elapsed() < std::time::Duration::from_secs(5) {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        if cfg!(target_os = "linux") {
+            assert_eq!(runs(pid), Some(false), "a zombie has ended");
+        }
+        let _ = child.wait();
+        assert_eq!(runs(pid), Some(false));
+    }
 
     #[test]
     fn a_group_asked_to_end_ends_within_its_grace_or_is_stopped() {

@@ -57,6 +57,7 @@ impl Fixture {
             .args(args)
             .env("PATH", &self.path)
             .env("IMUX_DIR", self.dir.join("run"))
+            .env("IMUX_DIE_WITH", std::process::id().to_string())
             .env("XDG_STATE_HOME", self.dir.join("state"))
             .env("XDG_CONFIG_HOME", self.dir.join("config"))
             .env_remove("IMUX")

@@ -983,7 +983,8 @@ enum Msg {
         link: mpsc::SyncSender<Arc<imux_kernel::FromKernel>>,
         /// The bytes its connection carries, counted as they pass.
         traffic: Arc<crate::host::Traffic>,
-        id: mpsc::SyncSender<imux_kernel::ServiceId>,
+        /// Its number, or why it was refused.
+        id: mpsc::SyncSender<Result<imux_kernel::ServiceId, String>>,
     },
     /// Service `id` says `message`.
     Says {
@@ -3041,12 +3042,15 @@ impl Session {
         self.runs.known.clone_from(&extensions);
         let wanted: Vec<crate::ext::Manifest> = extensions
             .into_iter()
+            // One switched off never starts: no process, nothing spent.
             .filter(|manifest| {
-                self.runs
-                    .run
-                    .get(&manifest.name)
-                    .copied()
-                    .unwrap_or(manifest.autostart)
+                self.extension_off(&manifest.name).is_none()
+                    && self
+                        .runs
+                        .run
+                        .get(&manifest.name)
+                        .copied()
+                        .unwrap_or(manifest.autostart)
             })
             .collect();
         let kept = std::mem::take(&mut self.runs.kept);
@@ -3079,6 +3083,36 @@ impl Session {
             );
             self.runs.kept.push((manifest, token));
         }
+    }
+
+    /// Extension `name` started (`on`), stopped, or run as its manifest
+    /// says (none), as `imux NAME start|stop` asks; a start refused while
+    /// the config switches it off, which is said either way.
+    fn run_extension(&mut self, name: &str, on: Option<bool>) -> Result<serde_json::Value, String> {
+        if !self.runs.known.iter().any(|manifest| manifest.name == name) {
+            return Err(self.no_service(name));
+        }
+        let off = self.extension_off(name);
+        if let (Some(why), Some(true)) = (&off, on) {
+            return Err(why.clone());
+        }
+        match on {
+            Some(on) => self.runs.run.insert(name.to_owned(), on),
+            None => self.runs.run.remove(name),
+        };
+        self.extensions(self.runs.known.clone());
+        let started = self.runs.kept.iter().any(|(kept, _)| kept.name == name);
+        Ok(serde_json::json!({ "extension": name, "started": started, "off": off }))
+    }
+
+    /// Why imux's own extension `name` may not run, when the config
+    /// switched it off (`service dag off`, dag's default): every program
+    /// joining under its name is refused, its own runs (`imux dag PLAN`)
+    /// too. Asked as one joins or starts, never on a hot path.
+    fn extension_off(&self, name: &str) -> Option<String> {
+        (crate::ext::own(name).is_some() && self.off.iter().any(|off| off == name)).then(|| {
+            format!("{name} is switched off: `service {name} on` in the config turns it on")
+        })
     }
 
     /// The name and role a program joining with `token` gets: its
@@ -3227,6 +3261,9 @@ impl Session {
                 return Err(format!("{name}: not running: ended, or ending already"));
             }
             return Ok(format!("{name} stopped"));
+        }
+        if let Some(why) = self.extension_off(name).filter(|_| verb != "stop") {
+            return Err(why);
         }
         let plugin = self
             .runs
@@ -4293,18 +4330,7 @@ impl Session {
             Control::Run { name, on } if self.runs.plugins.iter().any(|def| def.name == name) => {
                 self.run_plugin(&name, on)
             }
-            Control::Run { name, on } => {
-                if !self.runs.known.iter().any(|manifest| manifest.name == name) {
-                    return Err(self.no_service(&name));
-                }
-                match on {
-                    Some(on) => self.runs.run.insert(name.clone(), on),
-                    None => self.runs.run.remove(&name),
-                };
-                self.extensions(self.runs.known.clone());
-                let started = self.runs.kept.iter().any(|(kept, _)| kept.name == name);
-                Ok(json!({ "extension": name, "started": started }))
-            }
+            Control::Run { name, on } => self.run_extension(&name, on),
             Control::Rename(to) => {
                 self.rename(&to)?;
                 // Said as the command line says it.
@@ -4612,14 +4638,20 @@ impl Session {
                 traffic,
                 id,
             } => {
-                let (name, role) = self.joining(name, token.as_deref());
-                let remote = crate::host::Remote(link, traffic);
-                let joined = self.kernel.add_remote(&name, Box::new(remote), role);
-                // Joined only if it hears so: one gone since is let go,
-                // never left in the kernel with no link.
-                if id.try_send(joined).is_err() {
-                    self.kernel.remove(joined);
-                    self.forget(joined);
+                // Switched off: refused here, the one door every program
+                // of its name comes in by, told why.
+                if let Some(why) = self.extension_off(&name) {
+                    let _ = id.try_send(Err(why));
+                } else {
+                    let (name, role) = self.joining(name, token.as_deref());
+                    let remote = crate::host::Remote(link, traffic);
+                    let joined = self.kernel.add_remote(&name, Box::new(remote), role);
+                    // Joined only if it hears so: one gone since is let go,
+                    // never left in the kernel with no link.
+                    if id.try_send(Ok(joined)).is_err() {
+                        self.kernel.remove(joined);
+                        self.forget(joined);
+                    }
                 }
             }
             Msg::Says { id, message } => self.kernel.take(id, message),
@@ -6386,9 +6418,18 @@ fn connect_service(
         return;
     }
     // Waited for as long as the loop takes: it answers every join it
-    // takes, or ends (and this with it).
-    let Ok(id) = joined.recv() else {
-        return;
+    // takes, or ends (and this with it). Refused: told why, then let go.
+    let id = match joined.recv() {
+        Ok(Ok(id)) => id,
+        Ok(Err(why)) => {
+            let refused = imux_kernel::FromKernel::Refused {
+                message: why,
+                topic: None,
+            };
+            let _ = imux_kernel::wire::write(&mut { writer }, &refused);
+            return;
+        }
+        Err(_) => return,
     };
     let counted = |inner, from| crate::host::Counted {
         inner,

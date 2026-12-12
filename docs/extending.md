@@ -372,6 +372,10 @@ takes their place: `service finder off`, `service panes off`, `service
 sessions off`, `service shell-integration off` (shells not hooked to say
 how each command ended); `imux services` and `kernel.services` list them,
 on or off.
+imux's own extensions are switched the same way (`service store off`),
+and dag starts switched off (`service dag on` switches it on). A switched
+off extension is never started, and the session refuses any program that
+joins under its name, telling it why.
 
 ## Reserved interfaces
 

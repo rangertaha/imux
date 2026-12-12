@@ -37,6 +37,7 @@ impl Session {
         command
             .args(args)
             .env("IMUX_DIR", self.dir.join("run"))
+            .env("IMUX_DIE_WITH", std::process::id().to_string())
             .env("XDG_STATE_HOME", self.dir.join("state"))
             .env("XDG_CONFIG_HOME", self.dir.join("config"))
             .env_remove("IMUX")
@@ -970,6 +971,7 @@ fn a_server_whose_binary_was_replaced_still_opens_wrapped_panes() {
         let tried = Command::new(&copy)
             .args(["new", "-s", "replaced", "-d"])
             .env("IMUX_DIR", session.dir.join("run"))
+            .env("IMUX_DIE_WITH", std::process::id().to_string())
             .env("XDG_STATE_HOME", session.dir.join("state"))
             .env("XDG_CONFIG_HOME", session.dir.join("config"))
             .env_remove("IMUX")
@@ -1074,6 +1076,45 @@ fn kill_returns_once_the_session_has_ended_so_new_starts_it_again_with_its_layou
     let out = session.imux(&["new", "-s", "again", "-d"]);
     assert!(out.status.success(), "{out:?}");
     wait_for("a fresh start", || panes() == 1);
+}
+
+#[test]
+fn a_session_started_die_with_ends_with_its_process_its_layout_forgotten() {
+    let session = Session::start("watcher");
+    let listed = || String::from_utf8_lossy(&session.imux(&["ls"]).stdout).into_owned();
+    // A process that has ended is refused, the session never started.
+    let mut gone = Command::new("true").spawn().unwrap();
+    let pid = gone.id().to_string();
+    gone.wait().unwrap();
+    let out = session.imux(&["new", "-s", "orphan", "-d", "--die-with", &pid]);
+    assert!(!out.status.success(), "{out:?}");
+    assert!(
+        String::from_utf8_lossy(&out.stderr).contains("no such process"),
+        "{out:?}"
+    );
+    assert!(!listed().contains("orphan"), "{}", listed());
+    // One that runs: the session runs as long as it does.
+    let mut parent = Command::new("sleep").arg("60").spawn().unwrap();
+    let pid = parent.id().to_string();
+    let out = session.imux(&["new", "-s", "child", "-d", "--die-with", &pid]);
+    assert!(out.status.success(), "{out:?}");
+    // Its panes are not tied to the process: the variable is not theirs.
+    session.imux(&[
+        "send-keys",
+        "-t",
+        "child",
+        "echo \"[${IMUX_DIE_WITH-unset}]\"",
+        "Enter",
+    ]);
+    wait_for("the pane's environment", || {
+        String::from_utf8_lossy(&session.imux(&["capture", "-t", "child"]).stdout)
+            .contains("[unset]")
+    });
+    std::thread::sleep(Duration::from_millis(600));
+    assert!(listed().contains("child"), "{}", listed());
+    parent.kill().unwrap();
+    parent.wait().unwrap();
+    wait_for("the session to end with it", || !listed().contains("child"));
 }
 
 #[test]
@@ -1608,6 +1649,7 @@ fn mcp_wait_for_without_a_pane_reads_the_one_focused_as_it_began() {
         let _ = Command::new(env!("CARGO_BIN_EXE_imux"))
             .args(["call", "-t", "s34wait", "pane.focus", r#"{"pane":1}"#])
             .env("IMUX_DIR", dir.join("run"))
+            .env("IMUX_DIE_WITH", std::process::id().to_string())
             .env("XDG_STATE_HOME", dir.join("state"))
             .env("XDG_CONFIG_HOME", dir.join("config"))
             .env_remove("IMUX")
@@ -2095,6 +2137,7 @@ fn mcp_run_shell_command_answers_with_its_own_end_not_the_one_typed_after() {
                 &format!(r#"{{"pane":{pane},"text":"echo typed-ahead\n"}}"#),
             ])
             .env("IMUX_DIR", dir.join("run"))
+            .env("IMUX_DIE_WITH", std::process::id().to_string())
             .env("XDG_STATE_HOME", dir.join("state"))
             .env("XDG_CONFIG_HOME", dir.join("config"))
             .env_remove("IMUX")

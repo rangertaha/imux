@@ -21,6 +21,15 @@ $ imux kill --keep -t work      # end one, its layout kept for imux new -s work 
 $ imux forget work play         # delete saved sessions' layouts (a running one is refused)
 ```
 
+A session started for a test or a script can be tied to a process:
+`imux new -d --die-with PID` ends it, as `imux kill` does (its layout
+forgotten), once process PID has ended, however it ended (a crash, a
+timeout, `kill -9`). `IMUX_DIE_WITH=PID` in the environment does the
+same for every session `imux new`, `imux mcp` or bare `imux` starts, so
+a test harness sets it once to its own PID. A process that has already
+ended is refused. The session's panes do not inherit the variable.
+Unix only.
+
 A shell script drives a session as tmux's commands do (`-t` names it:
 by default the one it runs in, else 0; `-p` a pane, else the focused):
 

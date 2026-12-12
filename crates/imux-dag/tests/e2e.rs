@@ -22,11 +22,30 @@ struct Session {
     dir: PathBuf,
 }
 
+/// Writes a config into session folder `dir` that switches dag on: it
+/// is off by default.
+fn dag_on(dir: &std::path::Path) {
+    std::fs::create_dir_all(dir.join("config/imux")).unwrap();
+    std::fs::write(dir.join("config/imux/config"), "service dag on\n").unwrap();
+}
+
 impl Session {
     fn start(name: &str) -> Self {
+        Self::started(name, true)
+    }
+
+    /// A session as a config without `service dag on` leaves it: dag off.
+    fn start_off(name: &str) -> Self {
+        Self::started(name, false)
+    }
+
+    fn started(name: &str, on: bool) -> Self {
         let dir = std::env::temp_dir().join(format!("imux-dag-e2e-{}-{name}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
+        if on {
+            dag_on(&dir);
+        }
         let session = Self {
             name: name.to_owned(),
             dir,
@@ -40,6 +59,7 @@ impl Session {
         Command::new(program)
             .args(args)
             .env("IMUX_DIR", self.dir.join("run"))
+            .env("IMUX_DIE_WITH", std::process::id().to_string())
             .env("XDG_STATE_HOME", self.dir.join("state"))
             .env("XDG_CONFIG_HOME", self.dir.join("config"))
             .env("IMUX_BIN", imux_bin())
@@ -118,6 +138,34 @@ fn a_plan_runs_by_dependency_and_succeeds() {
     assert_eq!(order.first(), Some(&"a"));
     assert_eq!(order.last(), Some(&"d"));
     assert_eq!(said.matches("done  ").count(), 4, "{said}");
+}
+
+#[test]
+fn dag_switched_off_by_default_runs_nothing_and_says_how_to_switch_it_on() {
+    let session = Session::start_off("dag-off");
+    let mark = session.dir.join("ran");
+    let out = session.plan(&format!("[task.a]\nrun = \"touch '{}'\"\n", mark.display()));
+    let said = String::from_utf8_lossy(&out.stderr);
+    assert!(!out.status.success(), "{out:?}");
+    assert!(said.contains("service dag on"), "{said}");
+    assert!(!mark.exists(), "no task ran");
+    // Started from the command line, or enabled: refused, or said.
+    let out = session.run(&imux_bin(), &["dag", "start", "-t", "dag-off"]);
+    assert!(!out.status.success(), "{out:?}");
+    assert!(
+        String::from_utf8_lossy(&out.stderr).contains("service dag on"),
+        "{out:?}"
+    );
+    // Switched on in the config, read again: it runs.
+    dag_on(&session.dir);
+    let out = session.run(&imux_bin(), &["reload", "-t", "dag-off"]);
+    assert!(out.status.success(), "{out:?}");
+    let out = session.plan(&format!(
+        "[settings]\nkeep = false\n[task.a]\nrun = \"touch '{}'\"\n",
+        mark.display()
+    ));
+    assert!(out.status.success(), "{out:?}");
+    assert!(mark.exists(), "the task ran");
 }
 
 #[test]
@@ -313,6 +361,7 @@ fn an_approval_gate_waits_for_a_person() {
     let child = Command::new(&dag)
         .args(["-t", &session.name, file.to_str().unwrap()])
         .env("IMUX_DIR", session.dir.join("run"))
+        .env("IMUX_DIE_WITH", std::process::id().to_string())
         .env("XDG_STATE_HOME", session.dir.join("state"))
         .env("XDG_CONFIG_HOME", session.dir.join("config"))
         .env("IMUX_BIN", imux_bin())
@@ -373,6 +422,7 @@ fn every_run_s_end_reaches_a_subscriber() {
             "dag.run",
         ])
         .env("IMUX_DIR", session.dir.join("run"))
+        .env("IMUX_DIE_WITH", std::process::id().to_string())
         .env("XDG_STATE_HOME", session.dir.join("state"))
         .env("XDG_CONFIG_HOME", session.dir.join("config"))
         .env_remove("IMUX")
@@ -462,6 +512,7 @@ impl Session {
             .args(["--serve", "-t", &self.name])
             .env("IMUX_DAG_TEST_DIE_AT", point)
             .env("IMUX_DIR", self.dir.join("run"))
+            .env("IMUX_DIE_WITH", std::process::id().to_string())
             .env("XDG_STATE_HOME", self.dir.join("state"))
             .env("XDG_CONFIG_HOME", self.dir.join("config"))
             .env("IMUX_BIN", imux_bin())
@@ -588,6 +639,7 @@ fn a_run_its_extension_left_is_ended_by_the_next() {
             "dag.run",
         ])
         .env("IMUX_DIR", session.dir.join("run"))
+        .env("IMUX_DIE_WITH", std::process::id().to_string())
         .env("XDG_STATE_HOME", session.dir.join("state"))
         .env("XDG_CONFIG_HOME", session.dir.join("config"))
         .env_remove("IMUX")
@@ -788,6 +840,7 @@ impl Session {
         let dir = std::env::temp_dir().join(format!("imux-dag-e2e-{}-{name}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(dir.join("config/imux/extensions")).unwrap();
+        dag_on(&dir);
         std::fs::write(
             dir.join("config/imux/extensions/dag.toml"),
             format!(
