@@ -104,6 +104,16 @@ impl Settings {
     pub fn read(text: &str) -> Result<Self, String> {
         let settings: Self = toml::from_str(text).map_err(|err| err.to_string())?;
         settings.budget()?;
+        // A blank phrase is in every line: an auto answer typed at every
+        // quiet screen, an agent always waiting. Refused, never taken.
+        if settings.auto.iter().any(|auto| auto.when.trim().is_empty()) {
+            return Err("[[auto]] when: a phrase to answer, never empty".to_owned());
+        }
+        for (name, profile) in &settings.profiles {
+            if profile.waiting.iter().any(|said| said.trim().is_empty()) {
+                return Err(format!("profile {name}: waiting: a phrase, never empty"));
+            }
+        }
         Ok(settings)
     }
 
@@ -281,7 +291,8 @@ pub fn needs_person(settings: &Settings, screen: &str) -> Option<String> {
 }
 
 /// Whether phrase `when` is said in `screen`: its words in order in one
-/// command of one line (`;`, `&&`, `||` and `|` end a command), other
+/// command, of one line or wrapped onto up to two more (`;`, `&&`, `||`
+/// and `|` end a command), other
 /// words between them (`git -C . push`), spaces, brackets and quotes
 /// however many. A flag
 /// word (`-rf`) is said by the command's flags after the word before
@@ -296,11 +307,21 @@ fn said_in(screen: &str, when: &str) -> bool {
     if phrase.is_empty() || screen.contains(when.trim()) {
         return true;
     }
-    screen.lines().any(|line| {
-        line.split(['|', ';', '&'])
+    // A command the agent's own screen broke onto the lines after (an
+    // Ink dialog wraps it with real line ends) is read whole: each line
+    // with up to the two after it, joined.
+    let lines: Vec<&str> = screen.lines().collect();
+    (0..lines.len()).any(|at| {
+        let joined = lines[at..lines.len().min(at + WRAPPED)].join(" ");
+        joined
+            .split(['|', ';', '&'])
             .any(|command| said_in_command(&words_of(command), &phrase))
     })
 }
+
+/// The most lines one command is read across: one wrapped onto up to
+/// two more.
+const WRAPPED: usize = 3;
 
 /// `text`'s words: apart at spaces, brackets and quotes, as an agent
 /// shows a command (`Bash(rm -rf x)`, `` `git push` ``).
@@ -655,6 +676,25 @@ mod tests {
         for screen in ["rm -r build", "git pull", "echo push git", "rm build -i"] {
             assert_eq!(needs_person(&settings, screen), None, "{screen}");
         }
+        // Wrapped by the agent's own dialog onto the next line: still said.
+        for screen in [
+            "│ cargo fmt && cargo build && git\n│ push origin main\nDo you want to proceed?\n❯ 1. Yes",
+            "│ cd build && rm\n│ -rf ./out\nDo you want to proceed?",
+        ] {
+            assert!(needs_person(&settings, screen).is_some(), "{screen}");
+        }
+    }
+
+    #[test]
+    fn a_blank_phrase_to_answer_or_wait_at_is_refused() {
+        assert!(Settings::read("[[auto]]\nwhen = \"\"\nanswer = \"y\"\n").is_err());
+        assert!(Settings::read("[[auto]]\nwhen = \"  \"\nanswer = \"y\"\n").is_err());
+        let profile = "[profile.mine]\ncommand = [\"x\"]\nwaiting = [\"\"]\n";
+        assert!(Settings::read(profile).is_err(), "{profile}");
+        // The same with a phrase: read.
+        let good = profile.replace("[\"\"]", "[\"ready\"]");
+        assert!(Settings::read(&good).is_ok(), "{good}");
+        assert!(Settings::read("[[auto]]\nwhen = \"Do you want\"\nanswer = \"1\"\n").is_ok());
     }
 
     #[test]

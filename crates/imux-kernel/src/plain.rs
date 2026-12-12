@@ -77,7 +77,9 @@ impl Plain {
         while !ended.is_char_boundary(cut) {
             cut += 1;
         }
-        if let Some(at) = ended[cut..].find('\n') {
+        // Already a line's start: kept whole, never the line after it.
+        let at_start = cut == 0 || ended.as_bytes()[cut - 1] == b'\n';
+        if !at_start && let Some(at) = ended[cut..].find('\n') {
             cut += at + 1;
         }
         self.text.ended.drain(..cut);
@@ -207,6 +209,36 @@ impl Line {
         }
     }
 
+    /// `CSI P`: `n` characters from the cursor deleted, the rest moved
+    /// left.
+    fn delete(&mut self, n: usize) {
+        if self.cursor < self.cells.len() {
+            let end = self.cursor.saturating_add(n).min(self.cells.len());
+            self.cells.drain(self.cursor..end);
+        }
+    }
+
+    /// `CSI @`: `n` blanks put in at the cursor, the rest moved right;
+    /// what goes past the line's width (as wide as a screen, or as it
+    /// was) is let go, as a terminal lets it go.
+    fn insert(&mut self, n: usize) {
+        if self.cursor < self.cells.len() {
+            let width = self.cells.len().max(LINE_MOST);
+            let n = n.min(width - self.cursor);
+            self.cells
+                .splice(self.cursor..self.cursor, std::iter::repeat_n(None, n));
+            self.cells.truncate(width);
+        }
+    }
+
+    /// `CSI X`: `n` characters from the cursor blanked, none moved.
+    fn blank(&mut self, n: usize) {
+        if self.cursor < self.cells.len() {
+            let end = self.cursor.saturating_add(n).min(self.cells.len());
+            self.cells[self.cursor..end].fill(None);
+        }
+    }
+
     /// Its characters as they look (a blank a space, those at its end
     /// dropped).
     fn shown(&self) -> impl Iterator<Item = char> + '_ {
@@ -271,6 +303,11 @@ impl vte::Perform for Text {
             'C' => line.to(line.cursor.saturating_add(count)),
             'D' => line.to(line.cursor.saturating_sub(count)),
             'G' => line.to(count - 1),
+            // Deleted, put in, blanked: a shell's line edited in its
+            // middle reads as the line shows it.
+            'P' => line.delete(count),
+            '@' => line.insert(count),
+            'X' => line.blank(count),
             _ => {}
         }
     }
@@ -392,6 +429,17 @@ mod tests {
         assert_eq!(text(b"abc\x1b[2Kx\n"), "   x\n");
         // VT and FF end a line, as LF does.
         assert_eq!(text(b"a\x0bb\x0cc"), "a\nb\nc");
+        // Edited in its middle: deleted, put in, blanked.
+        assert_eq!(text(b"abcdef\x1b[3D\x1b[P\n"), "abcef\n");
+        assert_eq!(text(b"abcdef\x1b[3D\x1b[1@X\n"), "abcXdef\n");
+        assert_eq!(text(b"abcdef\x1b[3D\x1b[2X\n"), "abc  f\n");
+        // As bash echoes a letter put in, then the first deleted.
+        assert_eq!(
+            text(b"$ echo helo world\x1b[7D\x1b[1@l\r\x1b[2C\x1b[1P\n"),
+            "$ cho hello world\n"
+        );
+        // Huge counts: no further than the line.
+        assert_eq!(text(b"ab\x08\x1b[65535@\x1b[65535P\n"), "a\n");
     }
 
     #[test]
@@ -412,5 +460,10 @@ mod tests {
         plain.take(3);
         assert_eq!(plain.ended(), "ée\n");
         assert_eq!(plain.unended(), 4);
+        // The cut on a line's start: that line kept whole.
+        let mut plain = Plain::default();
+        plain.feed(b"aaaa\nbbbb\ncccc\n");
+        plain.keep_last(10);
+        assert_eq!(plain.ended(), "bbbb\ncccc\n");
     }
 }
