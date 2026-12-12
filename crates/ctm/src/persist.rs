@@ -78,14 +78,21 @@ fn aside(path: &Path) -> PathBuf {
     if !first.exists() {
         return first;
     }
+    let numbered = |n: u128| {
+        let mut numbered = name.clone();
+        numbered.push(format!(".{n}"));
+        path.with_file_name(numbered)
+    };
     (1..=999)
-        .map(|n| {
-            let mut numbered = name.clone();
-            numbered.push(format!(".{n}"));
-            path.with_file_name(numbered)
-        })
+        .map(numbered)
         .find(|candidate| !candidate.exists())
-        .unwrap_or(first)
+        // Every number taken: the time's, never one set aside before.
+        .unwrap_or_else(|| {
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |since| since.as_nanos());
+            numbered(now)
+        })
 }
 
 /// Writes `state` to the state file at `path`, making its folder: to a

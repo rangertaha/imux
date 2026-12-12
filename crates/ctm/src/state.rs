@@ -203,18 +203,20 @@ impl State {
         for tree in state.views.values_mut() {
             tree.upgrade();
         }
-        // What was deleted is kept only where it is still unshown: a
-        // pane some view shows again is that view's.
-        let unshown = state.unshown.clone();
-        state.deleted = keeping_shapes(std::mem::take(&mut state.deleted), &mut |pane| {
-            unshown.contains(&pane)
-        });
-        // A place nothing reaches (no view shows it, nor was it deleted),
-        // as an older build could leave one, is left out.
         let placed: BTreeSet<PaneId> = std::iter::once(&state.tree)
             .chain(state.views.values())
             .flat_map(Tree::panes)
             .collect();
+        // What was deleted is kept only where no view shows it again (one
+        // that does has it as its own), and only what there is: a pane
+        // stored, or a place of one. A pane a place still shows, and a
+        // place deleted, are kept, as a restore from memory keeps them.
+        let (stored, pointers) = (&state.panes, &state.places);
+        state.deleted = keeping_shapes(std::mem::take(&mut state.deleted), &mut |pane| {
+            !placed.contains(&pane) && (stored.contains_key(&pane) || pointers.contains_key(&pane))
+        });
+        // A place nothing reaches (no view shows it, nor was it deleted),
+        // as an older build could leave one, is left out.
         let reached: BTreeSet<PaneId> = state
             .places
             .keys()
