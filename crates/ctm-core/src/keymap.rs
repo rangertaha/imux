@@ -488,6 +488,10 @@ pub enum Step {
     Act(Act),
     /// Nothing is bound to the keys pressed: as written.
     Unbound(String),
+    /// In a mode taking text, keys that began a sequence going no
+    /// further, typed: the first, then each after it that begins none
+    /// (one that does is pending again), as vim types a mapping's start.
+    Typed(String),
     /// What was pending was cancelled (Esc).
     Cancelled,
 }
@@ -517,6 +521,35 @@ fn digit(chord: &Chord) -> Option<usize> {
 }
 
 /// The character a printable key types, if it types one.
+impl Reader {
+    /// In a mode taking text, the keys pending (more than one, each
+    /// printable) that go no further typed: the first, then the rest read
+    /// again, each typed unless it begins a sequence (pending again then,
+    /// with what follows it). None where that is not so.
+    fn broken_typed(&mut self, mode: &ModeMap) -> Option<Step> {
+        if !mode.text || self.pending.len() < 2 || self.count.is_some() || self.operator.is_some() {
+            return None;
+        }
+        let chars: Vec<char> = self.pending.iter().map(typed).collect::<Option<_>>()?;
+        let keys = std::mem::take(&mut self.pending);
+        let mut text = String::new();
+        text.push(chars[0]);
+        for at in 1..keys.len() {
+            let rest = &keys[at..];
+            if mode
+                .binds
+                .iter()
+                .any(|bind| bind.keys.len() > rest.len() && bind.keys.starts_with(rest))
+            {
+                self.pending = rest.to_vec();
+                break;
+            }
+            text.push(chars[at]);
+        }
+        Some(Step::Typed(text))
+    }
+}
+
 fn typed(chord: &Chord) -> Option<char> {
     match chord.key {
         Key::Char(c) if !chord.ctrl && !chord.alt && !chord.modifier => Some(if chord.shift {
@@ -619,6 +652,9 @@ impl Reader {
         }
         if longer {
             return Step::Pending;
+        }
+        if let Some(typed) = self.broken_typed(mode) {
+            return typed;
         }
         // No sequence: a printable key typed, in a mode taking text and
         // with nothing else pending.
@@ -970,6 +1006,33 @@ mod tests {
             panic!("Esc is bound");
         };
         assert_eq!(act.action, "normal");
+    }
+
+    #[test]
+    fn a_text_mode_types_a_sequence_s_start_that_goes_no_further() {
+        let mode = ModeMap::new("input", "INPUT").text().binds([
+            Bind::act("jk", "normal", "back to NORMAL"),
+            Bind::act("gt", "tab-next", "the next tab"),
+        ]);
+        let mut reader = Reader::default();
+        // Everything typed, in order: what began a sequence too.
+        let mut text = String::new();
+        for step in feed(&mut reader, &mode, "g r e g Space j o j j k") {
+            match step {
+                Step::Act(act) if act.action == "type" => text.extend(act.text),
+                Step::Typed(typed) => text.push_str(&typed),
+                Step::Act(act) => {
+                    text.push('<');
+                    text.push_str(&act.action);
+                    text.push('>');
+                }
+                Step::Pending => {}
+                other => panic!("{other:?}"),
+            }
+        }
+        // j j k: the first j typed, the second with k the mapping.
+        assert_eq!(text, "greg joj<normal>");
+        assert!(reader.is_idle());
     }
 
     #[test]

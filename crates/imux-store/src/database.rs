@@ -207,11 +207,18 @@ fn one_statement(query: &str) -> bool {
             '/' if chars.peek() == Some(&'*') => {
                 chars.next();
                 let mut star = false;
+                let mut closed = false;
                 for c in chars.by_ref() {
                     if star && c == '/' {
+                        closed = true;
                         break;
                     }
                     star = c == '*';
+                }
+                // Never closed, it would hide what is put after the
+                // query (its row limit): refused.
+                if !closed {
+                    return false;
                 }
                 None
             }
@@ -442,7 +449,9 @@ impl Database {
         if !one_statement(query) {
             return Err("store.query: one SELECT, no ; between statements".to_owned());
         }
-        let query = format!("SELECT * FROM ({query}) LIMIT {QUERY_ROWS}");
+        // On lines of their own: a `--` comment ending the query ends
+        // with its line, never hiding the limit.
+        let query = format!("SELECT * FROM (\n{query}\n) LIMIT {QUERY_ROWS}");
         let params = params.to_vec();
         self.ask(move |conn| async move {
             conn.db.execute_unprepared("PRAGMA query_only = ON").await?;
@@ -795,24 +804,40 @@ impl Database {
         if let Some(session) = session {
             filter = filter.add(typed::Column::Session.eq(session));
         }
-        // Fetched past the limit: the same text kept once comes out after,
-        // and the limit is of the texts left.
-        let most = limit.saturating_mul(20).min(20_000) as u64;
+        // Read a page at a time, newest first, until `limit` texts are
+        // found or none are left: the same text kept once, however often
+        // it was typed (a command run thousands of times never hides the
+        // ones before it). Bounded by what is kept (its days).
         let found = self.ask(move |conn| async move {
-            typed::Entity::find()
-                .filter(filter)
-                .order_by_desc(typed::Column::At)
-                // Of one millisecond, the one kept last first.
-                .order_by_desc(typed::Column::Entry)
-                .limit(most)
-                .all(&conn.db)
-                .await
+            const PAGE: u64 = 2_000;
+            let mut seen = std::collections::HashSet::new();
+            let mut found = Vec::new();
+            let mut from = 0;
+            while found.len() < limit {
+                let page = typed::Entity::find()
+                    .filter(filter.clone())
+                    .order_by_desc(typed::Column::At)
+                    // Of one millisecond, the one kept last first.
+                    .order_by_desc(typed::Column::Entry)
+                    .offset(from)
+                    .limit(PAGE)
+                    .all(&conn.db)
+                    .await?;
+                let last = (page.len() as u64) < PAGE;
+                from += PAGE;
+                for row in page {
+                    if found.len() < limit && seen.insert(row.text.clone()) {
+                        found.push(row);
+                    }
+                }
+                if last {
+                    break;
+                }
+            }
+            Ok(found)
         })?;
-        let mut seen = std::collections::HashSet::new();
         Ok(found
             .into_iter()
-            .filter(|row| seen.insert(row.text.clone()))
-            .take(limit)
             .map(|row| {
                 json!({
                     "session": row.session, "id": row.entry, "kind": row.kind, "text": row.text,
@@ -2076,6 +2101,43 @@ mod tests {
                 database.chat("", 5).map(|all| all.as_array().map(Vec::len)),
                 Ok(Some(2))
             );
+        });
+    }
+
+    #[test]
+    fn an_admin_s_query_never_comments_its_row_limit_away() {
+        with_database("query-limit", |dir| {
+            let database = open(dir);
+            let counted = "WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM n \
+                           WHERE x < 20000) SELECT x FROM n";
+            for ending in [" --", " -- all of it"] {
+                let found = database.query(&format!("{counted}{ending}"), &[]);
+                assert_eq!(found.map(|rows| rows.len()), Ok(QUERY_ROWS), "{ending}");
+            }
+            // A comment never closed would hide it: refused.
+            assert!(database.query(&format!("{counted} /*"), &[]).is_err());
+        });
+    }
+
+    #[test]
+    fn a_text_typed_thousands_of_times_never_hides_the_ones_before() {
+        with_database("typed-many", |dir| {
+            let database = open(dir);
+            let entry = |id: u64, text: &str| json!({ "id": id, "kind": "command", "text": text, "pane": 1, "status": null, "took_ms": null, "at_ms": id });
+            database.keep_typed(&json!("s"), &entry(1, "make"));
+            for n in 2..2_100 {
+                database.keep_typed(&json!("s"), &entry(n, "ls"));
+            }
+            let found = database
+                .typed("", Some("command"), None, 2)
+                .unwrap_or_default();
+            let texts: Vec<&Value> = found
+                .as_array()
+                .into_iter()
+                .flatten()
+                .map(|row| &row["text"])
+                .collect();
+            assert_eq!(texts, [&json!("ls"), &json!("make")]);
         });
     }
 
