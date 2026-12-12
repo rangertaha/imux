@@ -119,8 +119,20 @@ pub fn run<T: Application>(app: &mut T) -> Result<(), RunError> {
     if !io::stdin().is_terminal() || !io::stdout().is_terminal() {
         return Err(RunError::NotATerminal);
     }
+    // The hook as it was, put back when the run ends: a panic on any
+    // thread after it is reported again, as before it.
+    let before: std::sync::Arc<PanicHook> = std::sync::Arc::from(std::panic::take_hook());
+    let put_back = {
+        let before = std::sync::Arc::clone(&before);
+        move || {
+            let before = std::sync::Arc::clone(&before);
+            std::panic::set_hook(Box::new(move |info| before(info)));
+        }
+    };
+    put_back();
     let mut terminal = ratatui::try_init().map_err(|_| {
         ratatui::restore();
+        put_back();
         RunError::Terminal
     })?;
     restore_only_from_main();
@@ -133,9 +145,13 @@ pub fn run<T: Application>(app: &mut T) -> Result<(), RunError> {
     // is not yet written is written.
     app.save();
     ratatui::restore();
+    put_back();
     let outcome = outcome.unwrap_or_else(|panic| std::panic::resume_unwind(panic));
     outcome.map_err(|_| RunError::Terminal)
 }
+
+/// A panic hook, as `std::panic::take_hook` gives it.
+type PanicHook = dyn Fn(&std::panic::PanicHookInfo<'_>) + Sync + Send + 'static;
 
 /// Keeps ratatui's panic hook (put the terminal back, then report) to
 /// the main thread: a task that panics on a background thread is caught

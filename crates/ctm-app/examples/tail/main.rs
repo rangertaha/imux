@@ -47,7 +47,9 @@ thread_local! {
 fn follow(path: PathBuf, inbox: Inbox) {
     std::thread::spawn(move || {
         let mut offset = 0_u64;
-        let mut partial = String::new();
+        // The unended line's bytes: a character cut across two reads is
+        // read whole, never as two halves replaced.
+        let mut partial: Vec<u8> = Vec::new();
         let mut first = true;
         loop {
             if let Ok(mut file) = std::fs::File::open(&path) {
@@ -60,10 +62,14 @@ fn follow(path: PathBuf, inbox: Inbox) {
                     let mut bytes = Vec::new();
                     if file.take(size - offset).read_to_end(&mut bytes).is_ok() {
                         offset = size;
-                        partial.push_str(&String::from_utf8_lossy(&bytes));
-                        let mut lines: Vec<String> =
-                            partial.split('\n').map(str::to_owned).collect();
-                        partial = lines.pop().unwrap_or_default();
+                        partial.extend_from_slice(&bytes);
+                        let mut lines: Vec<String> = partial
+                            .split(|byte| *byte == b'\n')
+                            .map(|line| String::from_utf8_lossy(line).into_owned())
+                            .collect();
+                        lines.pop();
+                        let ended = partial.iter().rposition(|byte| *byte == b'\n');
+                        partial.drain(..ended.map_or(0, |at| at + 1));
                         if first {
                             let skip = lines.len().saturating_sub(LAST);
                             lines.drain(..skip);
@@ -74,8 +80,10 @@ fn follow(path: PathBuf, inbox: Inbox) {
                             .extend(lines);
                     }
                 }
+                // Its last lines taken once it is there: a file made
+                // later starts at its last lines too.
+                first = false;
             }
-            first = false;
             std::thread::sleep(POLL);
         }
     });

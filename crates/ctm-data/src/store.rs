@@ -17,7 +17,18 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use crate::cell::{Change, Record};
+use crate::cell::{Cell, Change, Record};
+
+/// Whether two rows' cells are the same: a number by its bits, so a NaN
+/// read again is the same NaN, never a change each read.
+fn same_cells(held: &[Cell], read: &[Cell]) -> bool {
+    held.len() == read.len()
+        && held.iter().zip(read).all(|pair| match pair {
+            (Cell::Number(a), Cell::Number(b)) => a.to_bits() == b.to_bits(),
+            (Cell::List(a), Cell::List(b)) => same_cells(a, b),
+            (a, b) => a == b,
+        })
+}
 
 /// What a change did to the rows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -106,7 +117,7 @@ impl Rows {
         for record in records {
             let same = self
                 .get(&record.id)
-                .is_some_and(|held| held.cells == record.cells);
+                .is_some_and(|held| same_cells(&held.cells, &record.cells));
             if !same {
                 applied.push(self.apply(Change::Upsert(record)));
             }
@@ -199,6 +210,14 @@ mod tests {
         assert_eq!(rows.records().len(), 2);
         rows.merge(vec![row("b", "B")]);
         assert_eq!(rows.records().len(), 1, "a gone whole");
+    }
+
+    #[test]
+    fn a_row_holding_a_nan_read_again_is_no_change() {
+        let mut rows = Rows::default();
+        let nan = || Record::new("a", vec![Cell::Number(f64::NAN)]);
+        rows.merge(vec![nan()]);
+        assert_eq!(rows.merge(vec![nan()]), Vec::<Applied>::new());
     }
 
     #[test]

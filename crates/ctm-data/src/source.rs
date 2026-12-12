@@ -160,6 +160,10 @@ fn lock(held: &Mutex<Held>) -> MutexGuard<'_, Held> {
 /// The feed's task: read, then follow, or read again at the pace.
 async fn run(source: Arc<dyn Source>, held: Arc<Mutex<Held>>, pace: Arc<Pace>, every: Every) {
     loop {
+        // Followed before it is read: a change made while it is read
+        // comes after the read, never lost between the two (one the read
+        // already holds, applied again, changes nothing).
+        let changes = source.follow().await;
         let read = source.read().await;
         let failed = read.is_err();
         {
@@ -177,7 +181,7 @@ async fn run(source: Arc<dyn Source>, held: Arc<Mutex<Held>>, pace: Arc<Pace>, e
         // (a stream closed or never opened), it waits at the pace, as a
         // read that follows nothing does.
         if !failed
-            && let Some(mut changes) = source.follow().await
+            && let Some(mut changes) = changes
             && follow(&mut *changes, &held, &pace).await
         {
             continue;
@@ -360,6 +364,45 @@ mod tests {
             feed.take_applied(),
             [Applied::Reset, Applied::Inserted(1), Applied::Deleted(0)]
         );
+    }
+
+    /// A source told of its changes as a service tells its subscribers:
+    /// only those subscribed when the change is made hear it. One is
+    /// made while it is read.
+    struct Broadcasting(tokio::sync::broadcast::Sender<Change>);
+
+    struct Heard(tokio::sync::broadcast::Receiver<Change>);
+
+    #[async_trait]
+    impl Changes for Heard {
+        async fn next(&mut self) -> Option<Result<Change, Failure>> {
+            self.0.recv().await.ok().map(Ok)
+        }
+    }
+
+    #[async_trait]
+    impl Source for Broadcasting {
+        async fn read(&self) -> Result<Vec<Record>, Failure> {
+            // Made after the read's snapshot, before it answers.
+            let _ = self.0.send(Change::Upsert(row("b", "B")));
+            Ok(vec![row("a", "A")])
+        }
+        async fn follow(&self) -> Option<Box<dyn Changes>> {
+            Some(Box::new(Heard(self.0.subscribe())))
+        }
+    }
+
+    #[test]
+    fn a_change_made_while_it_is_read_is_never_lost() {
+        let runtime = runtime();
+        let (sender, _) = tokio::sync::broadcast::channel(16);
+        let feed = Feed::start(
+            Arc::new(Broadcasting(sender)),
+            runtime.handle(),
+            Every::default(),
+        );
+        until(&feed, |feed| feed.rows().get("b").is_some());
+        assert!(feed.rows().get("a").is_some());
     }
 
     /// A source whose changes end at once (a stream that closed), and
