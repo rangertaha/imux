@@ -274,6 +274,7 @@ async fn certificates_admit_their_peers_and_nothing_else() {
 
     // No chain at all: its calls refused, and it is closed in time.
     let stranger = Keypair::generate_ed25519();
+    let stranger_id = stranger.public().to_peer_id().to_string();
     let (f_node, _) = node(&to_home(None), stranger).await;
     assert!(
         call(&f_node, "pane.list", json!({}))
@@ -281,6 +282,18 @@ async fn certificates_admit_their_peers_and_nothing_else() {
             .unwrap_err()
             .contains("not allowed")
     );
+    // Its calls in a loop: refused each, but a line a while in the
+    // audit, never one each (a stranger never pushes it off the disk).
+    for _ in 0..50 {
+        assert!(call(&f_node, "pane.list", json!({})).await.is_err());
+    }
+    let written = heard
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|entry| entry["id"] == stranger_id.as_str() && entry["method"] == "pane.list")
+        .count();
+    assert_eq!(written, 1, "one line for 51 refusals");
     tokio::time::sleep(Duration::from_millis(2500)).await;
 
     // The CA revokes alice (her person's certificate): her session goes

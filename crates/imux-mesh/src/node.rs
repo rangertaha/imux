@@ -238,7 +238,7 @@ pub struct Audit {
     size: u64,
     /// Strangers refused, by peer: when one was last written, and how
     /// many of its refusals were not written since ([`Audit::refusal`]).
-    refused: HashMap<PeerId, (Instant, u64)>,
+    refused: HashMap<(PeerId, &'static str), (Instant, u64)>,
     /// This while's refusals written, since when, and those of any peer
     /// not written.
     hushed: (Instant, u32, u64),
@@ -341,10 +341,10 @@ impl Audit {
     }
 
     /// Whether a stranger's refusal is written: once a while
-    /// ([`REFUSALS`]) for each peer, and only so many peers a while (a
-    /// stranger's new key each time is still few lines). When it is, how
-    /// many refusals were not written since.
-    fn refusal(&mut self, peer: PeerId) -> Option<u64> {
+    /// ([`REFUSALS`]) for each peer and kind (`admit`, `call`), and only
+    /// so many a while (a stranger's new key each time is still few
+    /// lines). When it is, how many refusals were not written since.
+    fn refusal(&mut self, peer: PeerId, what: &'static str) -> Option<u64> {
         let (most_while, most) = REFUSALS;
         if self.hushed.0.elapsed() >= most_while {
             self.hushed = (Instant::now(), 0, self.hushed.2);
@@ -357,7 +357,7 @@ impl Audit {
             }
             keep
         });
-        if let Some((_, skipped)) = self.refused.get_mut(&peer) {
+        if let Some((_, skipped)) = self.refused.get_mut(&(peer, what)) {
             *skipped += 1;
             return None;
         }
@@ -366,7 +366,7 @@ impl Audit {
             return None;
         }
         self.hushed.1 += 1;
-        self.refused.insert(peer, (Instant::now(), 0));
+        self.refused.insert((peer, what), (Instant::now(), 0));
         Some(std::mem::take(&mut self.hushed.2))
     }
 }
@@ -1139,6 +1139,29 @@ impl Node {
         self.keep(Local::Audited(entry));
     }
 
+    /// `peer` refused, `entry` saying why: written each time for a peer
+    /// let in, but a stranger's (none the guard knows, as any key may
+    /// be on a node of `[ca]`) a line a while, as its refused
+    /// certificate is, so calls sent in a loop never push the audit
+    /// that counts off the disk.
+    fn audited_refusal(&mut self, peer: PeerId, mut entry: Value) {
+        if self.guard.name(&peer).is_some() {
+            self.audited(entry);
+            return;
+        }
+        // Its calls a line a while of their own: never hushing the
+        // line that says it was let in or not.
+        let Some(unwritten) = self.audit.refusal(peer, "call") else {
+            return;
+        };
+        if unwritten > 0
+            && let Some(status) = entry.get("status").and_then(Value::as_str)
+        {
+            entry["status"] = format!("{status} ({unwritten} refusals before not written)").into();
+        }
+        self.audited(entry);
+    }
+
     /// Tells the session `message`, a record to keep (the revocations, an
     /// audit entry), never waiting and never dropping it: what a full
     /// queue has no room for waits here, in order, and goes as room comes
@@ -1645,7 +1668,7 @@ impl Node {
             let _ = self.swarm.disconnect_peer_id(peer);
             // A stranger coming back and back is a line a while, not one
             // each time.
-            let Some(unwritten) = self.audit.refusal(peer) else {
+            let Some(unwritten) = self.audit.refusal(peer, "admit") else {
                 continue;
             };
             let status = match unwritten {
@@ -2327,7 +2350,7 @@ impl Node {
             Err(why) => {
                 // Strangers may come with a new key each time: a line a
                 // while, as for one with no certificate, not one each.
-                if let Some(unwritten) = self.audit.refusal(peer) {
+                if let Some(unwritten) = self.audit.refusal(peer, "admit") {
                     let status = match unwritten {
                         0 => format!("refused: {why}"),
                         more => format!("refused: {why} ({more} refusals before not written)"),
@@ -2411,7 +2434,7 @@ impl Node {
         match checked {
             Err(why) => {
                 entry["status"] = format!("refused: {why}").into();
-                self.audited(entry);
+                self.audited_refusal(peer, entry);
                 refuse(stream, why);
             }
             Ok((lets, imux, open)) => {
@@ -2498,7 +2521,7 @@ impl Node {
         match checked {
             Err(why) => {
                 entry["status"] = format!("refused: {why}").into();
-                self.audited(entry);
+                self.audited_refusal(peer, entry);
                 refuse(stream, why);
             }
             Ok((lets, imux, going)) => {
@@ -2591,7 +2614,7 @@ impl Node {
         match checked {
             Err(why) => {
                 entry["status"] = format!("refused: {why}").into();
-                self.audited(entry);
+                self.audited_refusal(peer, entry);
                 refuse(stream, why);
             }
             Ok((lets, imux, (side, link, stop))) => {
@@ -2667,7 +2690,7 @@ impl Node {
             Ok(lets) => lets,
             Err(why) => {
                 entry["status"] = format!("refused: {why}").into();
-                self.audited(entry);
+                self.audited_refusal(peer, entry);
                 let _ = self.swarm.behaviour_mut().calls.send_response(
                     channel,
                     Response {
@@ -3631,15 +3654,15 @@ mod tests {
     fn a_stranger_refused_again_and_again_is_a_line_a_while() -> Result<(), String> {
         let mut audit = Audit::open(None)?;
         let stranger = Keypair::generate_ed25519().public().to_peer_id();
-        assert_eq!(audit.refusal(stranger), Some(0));
+        assert_eq!(audit.refusal(stranger, "admit"), Some(0));
         for _ in 0..100 {
-            assert_eq!(audit.refusal(stranger), None);
+            assert_eq!(audit.refusal(stranger, "admit"), None);
         }
         // New keys each time: only so many a while.
         let written = (0..100)
             .filter(|_| {
                 audit
-                    .refusal(Keypair::generate_ed25519().public().to_peer_id())
+                    .refusal(Keypair::generate_ed25519().public().to_peer_id(), "admit")
                     .is_some()
             })
             .count();
