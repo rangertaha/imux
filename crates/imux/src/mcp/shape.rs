@@ -312,6 +312,13 @@ pub(super) fn plain(text: &str) -> String {
                         }
                     }
                 }
+                // Intermediates (`(`, `)`, `#`…), then the final byte: a
+                // character set chosen (`ESC ( B`, as `tput sgr0` writes),
+                // all of it dropped, never its last byte left as text.
+                Some(' '..='/') => {
+                    while chars.next_if(|c| (' '..='/').contains(c)).is_some() {}
+                    chars.next();
+                }
                 _ => {}
             },
             '\r' => {}
@@ -378,6 +385,8 @@ mod tests {
             plain("\x1b[1;31mred\x1b[0m\r\n\x1b]0;title\x07ok"),
             "red\nok"
         );
+        // A character set chosen, as `tput sgr0` writes it: all of it.
+        assert_eq!(plain("\x1b(B\x1b[mhello\x1b)0x\x1b#8!"), "hellox!");
         // Too long in its texts: they are cut, the JSON stays whole.
         let long = json!({ "pane": 2, "done": true, "output": "y".repeat(3 * MOST_TEXT) });
         let answer = result(long.to_string(), false);

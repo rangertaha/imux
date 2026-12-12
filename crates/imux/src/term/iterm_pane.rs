@@ -327,7 +327,11 @@ fn chosen_text(seen: &BTreeMap<LineKey, Vec<String>>, a: Spot, b: Spot) -> Strin
                 continue;
             }
             skip = ctm::text::width(cell) > 1;
-            if (first..=last).contains(&col) {
+            // Chosen by either half: a drag from its right half keeps it,
+            // as one ending there does.
+            let chosen = (first..=last).contains(&col)
+                || (skip && (first..=last).contains(&col.saturating_add(1)));
+            if chosen {
                 line.push_str(if cell.is_empty() { " " } else { cell });
             }
         }
@@ -1790,6 +1794,10 @@ mod tests {
         assert_eq!(chosen_text(&seen, to, from), "ls\na 漢字 b\nlast");
         // Within a line, past a wide character.
         assert_eq!(chosen_text(&seen, ((7, 1), 2), ((7, 1), 5)), "漢字");
+        // From a wide character's right half: that character kept, as
+        // ending on it keeps it.
+        assert_eq!(chosen_text(&seen, ((7, 1), 3), ((7, 1), 4)), "漢字");
+        assert_eq!(chosen_text(&seen, ((7, 1), 5), ((7, 1), 7)), "字 b");
         assert!(covers(Some((to, from)), ((7, 1), 0)));
         assert!(!covers(Some((from, to)), ((8, 1), 4)));
         assert!(!covers(None, from));

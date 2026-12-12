@@ -305,18 +305,30 @@ pub(crate) fn continues(text: &str) -> bool {
     let mut quote: Option<char> = None;
     let mut depth: i32 = 0;
     let mut escaped = false;
+    let mut comment = false;
+    let mut before: Option<char> = None;
     for c in text.chars() {
+        let prev = before.replace(c);
+        if comment {
+            // A comment runs to its line's end, nothing in it counted.
+            comment = c != '\n';
+            continue;
+        }
         if escaped {
             escaped = false;
             continue;
         }
         match (quote, c) {
-            (Some('\''), '\'') => quote = None,
+            // `'` ends single quotes, and `$'…'` (in which a `\` escapes).
+            (Some('\'' | '$'), '\'') => quote = None,
             // Inside single quotes nothing is special, a `\` too.
             (Some('\''), _) => {}
             (_, '\\') => escaped = true,
             (Some(open), c) if c == open => quote = None,
+            (None, '\'') if prev == Some('$') => quote = Some('$'),
             (None, '\'' | '"' | '`') => quote = Some(c),
+            // `#` beginning a word: a comment, as the shell reads it.
+            (None, '#') if prev.is_none_or(char::is_whitespace) => comment = true,
             (None, '(' | '{' | '[') => depth += 1,
             (None, ')' | '}' | ']') => depth -= 1,
             _ => {}
@@ -482,7 +494,7 @@ fn paths(word: &str, cwd: Option<&Path>) -> Vec<String> {
     };
     // As typed again: a folder's spaces escaped, as an entry's are, or the
     // line would read it as two words.
-    let typed_folder = folder.replace(' ', "\\ ");
+    let typed_folder = shell_escaped(folder);
     entries
         .flatten()
         .filter_map(|entry| {
@@ -491,9 +503,23 @@ fn paths(word: &str, cwd: Option<&Path>) -> Vec<String> {
                 return None;
             }
             let slash = if entry.path().is_dir() { "/" } else { "" };
-            Some(format!("{typed_folder}{}{slash}", name.replace(' ', "\\ ")))
+            Some(format!("{typed_folder}{}{slash}", shell_escaped(&name)))
         })
         .collect()
+}
+
+/// `name` as the shell reads it back as one word: each character it
+/// would take apart or act on (a space, a quote, `( ) & ; $ *` and the
+/// rest) escaped with a `\`.
+fn shell_escaped(name: &str) -> String {
+    let mut typed = String::with_capacity(name.len());
+    for c in name.chars() {
+        if c.is_whitespace() || " '\"\\$`!*?[](){}<>|&;#~=".contains(c) {
+            typed.push('\\');
+        }
+        typed.push(c);
+    }
+    typed
 }
 
 /// What every one of `words` begins with.
@@ -625,6 +651,14 @@ mod tests {
         assert!(!continues("ls"));
         assert!(continues("echo a \\\n b \\"));
         assert!(!continues("echo a \\\n b"));
+        // A comment's quotes and brackets are no one's; a `#` inside a
+        // word is no comment.
+        assert!(!continues("echo hi # it's"));
+        assert!(!continues("ls # (later"));
+        assert!(continues("echo a#'b"));
+        assert!(continues("# done\necho 'it"));
+        // `$'…'`: its `\'` escaped.
+        assert!(!continues("echo $'it\\'s'"));
     }
 
     #[test]
@@ -821,6 +855,16 @@ mod tests {
         assert!(std::fs::create_dir_all(dir.join("my dir")).is_ok());
         assert!(std::fs::write(dir.join("my dir/one"), "").is_ok());
         assert_eq!(completions("ls my\\ dir/", Some(&dir)).1, ["my\\ dir/one"]);
+        // Every character the shell would act on: escaped, one word.
+        assert!(std::fs::write(dir.join("it's (1) & $x.txt"), "").is_ok());
+        assert_eq!(
+            completions("cat it", Some(&dir)).1,
+            ["it\\'s\\ \\(1\\)\\ \\&\\ \\$x.txt"]
+        );
+        assert!(!continues(&format!(
+            "cat {}",
+            completions("cat it", Some(&dir)).1[0]
+        )));
         let _ = std::fs::remove_dir_all(&dir);
     }
 
