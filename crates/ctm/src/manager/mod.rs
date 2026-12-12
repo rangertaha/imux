@@ -2051,6 +2051,14 @@ impl<A: App> Manager<A> {
             self.send_mouse(id, mouse, at, was);
             return;
         }
+        // A pick's release, over an overlay opened since the press: told
+        // to its pane all the same, which would wait for it till the next.
+        if let (MouseEventKind::Up(MouseButton::Left), Some(Gesture::Pick(pane))) =
+            (mouse.kind, gesture)
+        {
+            self.released(pane);
+            return;
+        }
         // An overlay takes the click: a row of a list, or outside it.
         // The wheel moves its rows as the arrows do.
         if let Some(mut overlay) = self.overlay.take() {
@@ -2076,10 +2084,6 @@ impl<A: App> Manager<A> {
             }
             (MouseEventKind::Drag(MouseButton::Left), Some(Gesture::Pick(pane))) => {
                 self.drag(pane, at);
-                return;
-            }
-            (MouseEventKind::Up(MouseButton::Left), Some(Gesture::Pick(pane))) => {
-                self.released(pane);
                 return;
             }
             // The rest of a press ctm took: its own.
@@ -2113,24 +2117,11 @@ impl<A: App> Manager<A> {
         if down.is_none() && self.grab_float(target, at) {
             return;
         }
-        // Shift or Ctrl and a click in a pane: a pick, not a click.
         if down.is_none()
             && let Some(Target::Pane(pane)) = target
+            && self.pressed_in(pane, at, mouse.modifiers)
         {
-            let how = if mouse.modifiers.contains(KeyModifiers::SHIFT) {
-                Some(Pick::Extend)
-            } else if mouse.modifiers.contains(KeyModifiers::CONTROL) {
-                Some(Pick::Toggle)
-            } else {
-                None
-            };
-            if let Some(how) = how {
-                self.tree.set_focus(pane);
-                self.pick(pane, at, how);
-                self.after();
-                return;
-            }
-            self.mouse_held = Some(Gesture::Pick(pane));
+            return;
         }
         if let Some(down) = down {
             match target {
@@ -3406,20 +3397,53 @@ impl<A: App> Manager<A> {
 
     /// A drag in pane `id` to `at`: past its top or its foot, it scrolls
     /// a line that way first, the pick kept to its edge.
+    /// The left button down over pane `pane`: with Shift or Ctrl a pick
+    /// (true: done), not a click; else, inside it (not on its border,
+    /// title or status line, where its component has no place to pick
+    /// from), the press held for a drag to pick from.
+    fn pressed_in(&mut self, pane: PaneId, at: Position, keys: KeyModifiers) -> bool {
+        let how = if keys.contains(KeyModifiers::SHIFT) {
+            Some(Pick::Extend)
+        } else if keys.contains(KeyModifiers::CONTROL) {
+            Some(Pick::Toggle)
+        } else {
+            None
+        };
+        if let Some(how) = how {
+            self.tree.set_focus(pane);
+            self.pick(pane, at, how);
+            self.after();
+            return true;
+        }
+        if self.hits.cell_of(pane, at).is_some() {
+            self.mouse_held = Some(Gesture::Pick(pane));
+        }
+        false
+    }
+
     fn drag(&mut self, id: PaneId, at: Position) {
         // No room inside (a terminal two rows high): nothing to pick.
         let Some(inside) = self.hits.inside_of(id).filter(|inside| !inside.is_empty()) else {
             return;
         };
-        if at.y < inside.y {
-            self.scroll(id, false);
-        } else if at.y >= inside.bottom() {
-            self.scroll(id, true);
-        }
         let kept = Position::new(
             at.x.clamp(inside.x, inside.right().saturating_sub(1)),
             at.y.clamp(inside.y, inside.bottom().saturating_sub(1)),
         );
+        // Past its top or foot: picked to the edge first, where the view
+        // is now (a first pick anchoring where the press was, before the
+        // view moves), then scrolled and picked again.
+        let past = if at.y < inside.y {
+            Some(false)
+        } else if at.y >= inside.bottom() {
+            Some(true)
+        } else {
+            None
+        };
+        if let Some(down) = past {
+            self.pick(id, kept, Pick::Drag);
+            self.scroll(id, down);
+        }
         self.pick(id, kept, Pick::Drag);
         self.after();
     }
