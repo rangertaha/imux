@@ -248,14 +248,19 @@ impl<A: App> Component<A> for Stats {
                     crate::text::put(buf, bar_x, y, &track, bar_room, theme.dim());
                     crate::text::put(buf, bar_x, y, &bar, bar_room, Theme::coloured(hue(*colour)));
                     let value_x = bar_x + cells(bar_room + 1 + values.saturating_sub(width(value)));
-                    crate::text::put(
-                        buf,
-                        value_x,
-                        y,
-                        value,
-                        values,
-                        theme.plain().add_modifier(Modifier::BOLD),
-                    );
+                    // Never past its own edge, onto the pane beside it:
+                    // too narrow for the value, its start shown, or none.
+                    let left = usize::from(area.right().saturating_sub(value_x));
+                    if left > 0 {
+                        crate::text::put(
+                            buf,
+                            value_x,
+                            y,
+                            fit(value, values.min(left)),
+                            values.min(left),
+                            theme.plain().add_modifier(Modifier::BOLD),
+                        );
+                    }
                 }
             }
         }

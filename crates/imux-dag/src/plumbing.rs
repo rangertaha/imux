@@ -4,8 +4,10 @@
 //! this program's stdout, or a file. Several pipes into one target share
 //! its writer. When the last of them ends, the target waits for the
 //! scheduler (see [`Plumbing::settle`]): a source tried again lets it go
-//! unended, its next run's pipes ending it; sources whose runs are over
-//! end it (Ctrl+D, for a task's input given `eof`) and close it. Whether
+//! unended, its next run's pipes ending it (joining the target while
+//! another source still feeds it, so neither ends it alone); sources
+//! whose runs are over end it (Ctrl+D, for a task's input given `eof`)
+//! and close it. Whether
 //! a source runs again is the scheduler's to say, never a reader's. A
 //! target tried again after its sources' runs are over is given what
 //! each pipe carried in them (kept up to 16 MiB a pipe), then ended.
@@ -28,11 +30,20 @@ struct Target {
     /// `eof`.
     input: bool,
     eof: std::sync::atomic::AtomicBool,
-    /// The runs feeding it: each source task and the pane of its run.
-    sources: Vec<(String, u32)>,
+    /// The runs feeding it: each source task and the pane of its run
+    /// (a source tried again adds its next run, joining it).
+    sources: Mutex<Vec<(String, u32)>>,
 }
 
 impl Target {
+    /// Whether it is still written to (not closed).
+    fn is_open(&self) -> bool {
+        self.writer
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .is_some()
+    }
+
     fn write(&self, bytes: &[u8]) -> bool {
         let mut writer = self.writer.lock().unwrap_or_else(PoisonError::into_inner);
         match writer.as_mut() {
@@ -61,7 +72,8 @@ impl Target {
     /// will feed and end it); `Some(true)` when all are over.
     fn verdict(&self, states: &BTreeMap<String, State>) -> Option<bool> {
         let mut end = true;
-        for (task, pane) in &self.sources {
+        let sources = self.sources.lock().unwrap_or_else(PoisonError::into_inner);
+        for (task, pane) in sources.iter() {
             match states.get(task) {
                 Some(State::Running { pane: now, .. }) if now == pane => return None,
                 Some(state) if !state.run_over() => end = false,
@@ -97,9 +109,21 @@ impl Carried {
     }
 }
 
-/// Every pipe's [`Carried`], by the pipe (two pipes between the same
-/// ends, filtered apart, kept apart), for every group's plumbing.
-pub(crate) type Kept = Arc<Mutex<HashMap<Pipe, Carried>>>;
+/// What every group's plumbing shares: each pipe's [`Carried`], by the
+/// pipe (two pipes between the same ends, filtered apart, kept apart),
+/// and the targets open, by their end and their task's pane.
+#[derive(Default, Clone)]
+pub(crate) struct Kept {
+    carried: Arc<Mutex<HashMap<Pipe, Carried>>>,
+    /// A target still open, joined by a source's run tried again: one
+    /// target however many runs feed it, ended when every source's run
+    /// is over, never by the run tried again while another still feeds
+    /// it.
+    open: Arc<Mutex<Open>>,
+}
+
+/// The targets open, by their end and their task's pane.
+type Open = HashMap<(End, Option<u32>), std::sync::Weak<Target>>;
 
 /// The programs and threads carrying a group's pipes.
 #[derive(Default)]
@@ -127,6 +151,10 @@ impl Plumbing {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .retain(|target| match target.verdict(states) {
+                // Fed again since it drained (a run tried again joined
+                // it): never closed under its pipes; the last of them to
+                // end drains it again.
+                _ if target.feeding.load(Ordering::Acquire) > 0 => false,
                 Some(end) => {
                     target.close(end);
                     false
@@ -206,8 +234,33 @@ impl Plumbing {
             feeding: AtomicUsize::new(0),
             input,
             eof: std::sync::atomic::AtomicBool::new(false),
-            sources: Vec::new(),
+            sources: Mutex::new(Vec::new()),
         })
+    }
+
+    /// Target `to` (its task's pane and stream in `end`) as open still,
+    /// another source feeding it (joined), or opened anew.
+    fn joined(
+        &mut self,
+        imux: &Path,
+        target: Option<&str>,
+        to: &End,
+        end: Option<&(u32, String)>,
+        kept: &Kept,
+    ) -> Result<Arc<Target>, String> {
+        let key = (to.clone(), end.map(|(pane, _)| *pane));
+        let mut open = kept.open.lock().unwrap_or_else(PoisonError::into_inner);
+        open.retain(|_, sink| sink.strong_count() > 0);
+        if let Some(sink) = open
+            .get(&key)
+            .and_then(std::sync::Weak::upgrade)
+            .filter(|sink| sink.is_open())
+        {
+            return Ok(sink);
+        }
+        let sink = Arc::new(self.open(imux, target, to, end)?);
+        open.insert(key, Arc::downgrade(&sink));
+        Ok(sink)
     }
 
     /// Gives each pipe of `given`, its source's run over, what it carried
@@ -219,6 +272,7 @@ impl Plumbing {
                 continue;
             };
             match kept
+                .carried
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
                 .get(pipe)
@@ -256,7 +310,7 @@ impl Plumbing {
         states: &BTreeMap<String, State>,
         kept: &Kept,
     ) -> Result<(), String> {
-        let mut targets: HashMap<End, Target> = HashMap::new();
+        let mut targets: HashMap<End, Arc<Target>> = HashMap::new();
         let mut plumbed = Vec::new();
         let mut given = Vec::new();
         for pipe in pipes {
@@ -278,27 +332,26 @@ impl Plumbing {
                 _ => None,
             };
             if !targets.contains_key(&pipe.to) {
-                let opened = self.open(imux, target, &pipe.to, target_end.as_ref())?;
-                targets.insert(pipe.to.clone(), opened);
+                let sink = self.joined(imux, target, &pipe.to, target_end.as_ref(), kept)?;
+                targets.insert(pipe.to.clone(), sink);
             }
-            if let Some(sink) = targets.get_mut(&pipe.to) {
+            if let Some(sink) = targets.get(&pipe.to) {
                 if pipe.eof {
                     sink.eof.store(true, Ordering::Release);
                 }
                 match source {
                     Some(source) => {
                         sink.feeding.fetch_add(1, Ordering::AcqRel);
-                        sink.sources.push((task.clone(), source));
+                        sink.sources
+                            .lock()
+                            .unwrap_or_else(PoisonError::into_inner)
+                            .push((task.clone(), source));
                         plumbed.push((source, stream.clone(), pipe.clone()));
                     }
                     None => given.push(pipe.clone()),
                 }
             }
         }
-        let targets: HashMap<End, Arc<Target>> = targets
-            .into_iter()
-            .map(|(end, sink)| (end, Arc::new(sink)))
-            .collect();
         self.give(&given, &targets, kept);
         // The pipes kept for so far: a second block the same as one
         // before it carries as the first does, kept once (given again by
@@ -310,11 +363,12 @@ impl Plumbing {
             let key = pipe.clone();
             let keeps = matches!(pipe.to, End::Task { .. }) && keeping.insert(key.clone());
             if keeps {
-                kept.lock()
+                kept.carried
+                    .lock()
                     .unwrap_or_else(PoisonError::into_inner)
                     .insert(key.clone(), Carried(Some(Vec::new())));
             }
-            let kept = Arc::clone(kept);
+            let kept = Arc::clone(&kept.carried);
             let Some(sink) = targets.get(&pipe.to).map(Arc::clone) else {
                 continue;
             };

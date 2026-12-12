@@ -1026,3 +1026,59 @@ fn a_pane_under_tabs_shows_the_mode_s_letter_in_its_own_corner() {
         "the line left of it kept: {shown}"
     );
 }
+
+#[test]
+fn a_screen_made_too_short_for_the_focused_pane_s_inside_gives_no_cursor() {
+    // Drawn whole first: its cursor where it types.
+    let mut m = manager_with("focus_border box\n");
+    press(&mut m, "$mod+Return");
+    let draw = |m: &mut ctm::Manager, width: u16, height: u16| {
+        let area = Rect::new(0, 0, width, height);
+        let mut buf = ratatui::buffer::Buffer::empty(area);
+        m.render(area, &mut buf)
+    };
+    assert!(draw(&mut m, 80, 24).is_some(), "a cursor where it types");
+    // Too short for an inside: none, never the one of the bigger screen.
+    for height in [3, 2] {
+        let cursor = draw(&mut m, 80, height);
+        assert!(
+            cursor.is_none_or(|at| at.y < height),
+            "{cursor:?} at {height} rows"
+        );
+        assert_eq!(cursor, None, "no inside at {height} rows");
+    }
+}
+
+#[test]
+fn a_stats_pane_narrower_than_its_values_never_writes_past_its_edge() {
+    let mut m = manager_with("compact off\n");
+    for _ in 0..5 {
+        press(&mut m, "$mod+Return");
+    }
+    ok(m.command("stats"), "stats");
+    press(&mut m, "$mod+Shift+space");
+    // In the middle: a pane beside it on its right.
+    press(&mut m, "$mod+Shift+h $mod+Shift+h $mod+Shift+h");
+    for width in [50, 60, 70] {
+        let _ = screen(&mut m, width, 24);
+        let at = m
+            .shown(Rect::new(0, 0, width, 24))
+            .into_iter()
+            .find(|(id, _)| Some(*id) == m.tree().focused())
+            .map(|(_, at)| at);
+        let Some(at) = at else {
+            panic!("the stats pane shown at {width}");
+        };
+        // The pane beside it (to its right), a table drawn empty: none
+        // of the stats pane's values written on it.
+        let area = Rect::new(0, 0, width, 24);
+        let mut buf = ratatui::buffer::Buffer::empty(area);
+        let _ = m.render(area, &mut buf);
+        for y in at.y..at.bottom() {
+            let past: String = (at.right()..width.min(at.right() + 6))
+                .map(|x| buf[(x, y)].symbol().to_owned())
+                .collect();
+            assert!(!past.contains('%'), "row {y} at {width}: {past:?}");
+        }
+    }
+}

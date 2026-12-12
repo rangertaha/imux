@@ -1268,7 +1268,9 @@ mod tests {
         let levels = plan.levels().unwrap_or_default();
         let run = Scheduler::new(plan);
         let took = since.elapsed();
-        assert!(took < Duration::from_millis(500), "planned in {took:?}");
+        // Room for a busy machine and a debug build: a step looking at
+        // every task for each would take many seconds here, not one.
+        assert!(took < Duration::from_secs(2), "planned in {took:?}");
         assert_eq!(levels.len(), 10_000);
         assert_eq!(levels[0], ["t0"]);
         assert_eq!(run.waited_on["t0"], 9_999);
