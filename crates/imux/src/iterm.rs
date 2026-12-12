@@ -480,6 +480,9 @@ fn paths(word: &str, cwd: Option<&Path>) -> Vec<String> {
     let Ok(entries) = std::fs::read_dir(&look) else {
         return Vec::new();
     };
+    // As typed again: a folder's spaces escaped, as an entry's are, or the
+    // line would read it as two words.
+    let typed_folder = folder.replace(' ', "\\ ");
     entries
         .flatten()
         .filter_map(|entry| {
@@ -488,7 +491,7 @@ fn paths(word: &str, cwd: Option<&Path>) -> Vec<String> {
                 return None;
             }
             let slash = if entry.path().is_dir() { "/" } else { "" };
-            Some(format!("{folder}{}{slash}", name.replace(' ', "\\ ")))
+            Some(format!("{typed_folder}{}{slash}", name.replace(' ', "\\ ")))
         })
         .collect()
 }
@@ -511,33 +514,10 @@ pub(crate) fn common_prefix(words: &[String]) -> String {
     first[..end].to_owned()
 }
 
-/// The git branch of the repository holding `folder`, read from its
-/// `HEAD` (a short commit when detached), for the box's border: the
-/// folders above looked in for `.git`, nothing run.
+/// The git branch of the repository holding `folder`, for the box's
+/// border: as a pane's status line has it ([`ctm::branch_of`]).
 pub(crate) fn branch(folder: &Path) -> Option<String> {
-    let mut at = Some(folder);
-    while let Some(dir) = at {
-        let git = dir.join(".git");
-        let head = if git.is_dir() {
-            std::fs::read_to_string(git.join("HEAD")).ok()
-        } else if git.is_file() {
-            // A worktree's or a submodule's: `gitdir: PATH`.
-            let link = std::fs::read_to_string(&git).ok()?;
-            let gitdir = link.strip_prefix("gitdir:")?.trim();
-            std::fs::read_to_string(dir.join(gitdir).join("HEAD")).ok()
-        } else {
-            None
-        };
-        if let Some(head) = head {
-            let head = head.trim();
-            return Some(match head.strip_prefix("ref: refs/heads/") {
-                Some(branch) => branch.to_owned(),
-                None => head.chars().take(8).collect(),
-            });
-        }
-        at = dir.parent();
-    }
-    None
+    ctm::branch_of(folder)
 }
 
 /// A duration in milliseconds as the border says it: `850ms`, `4.2s`,
@@ -837,6 +817,10 @@ mod tests {
         );
         assert_eq!(completions("cat .s", Some(&dir)).1, [".secret"]);
         assert_eq!(completions("cat m", Some(&dir)).1, ["my\\ file"]);
+        // Inside a folder of a space: the folder as typed, escaped too.
+        assert!(std::fs::create_dir_all(dir.join("my dir")).is_ok());
+        assert!(std::fs::write(dir.join("my dir/one"), "").is_ok());
+        assert_eq!(completions("ls my\\ dir/", Some(&dir)).1, ["my\\ dir/one"]);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

@@ -165,6 +165,19 @@ pub(crate) fn of(dir: &Path) -> Option<Git> {
     })
 }
 
+/// The branch of the repository `dir` is in (its commit, short, when
+/// none is checked out), as a pane's status line shows it: read from its
+/// `HEAD`, nothing run; a reftable repository's as git last named it.
+#[must_use]
+pub fn branch_of(dir: &Path) -> Option<String> {
+    let (_, git_dir) = repository(dir)?;
+    let branch = branch(&git_dir)?;
+    if branch == STUB {
+        return of(dir).map(|git| git.branch);
+    }
+    Some(branch)
+}
+
 /// `path`, home as `~`.
 pub(crate) fn short_path(path: &Path) -> String {
     match std::env::var_os("HOME").map(PathBuf::from) {

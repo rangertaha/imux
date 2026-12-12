@@ -251,6 +251,10 @@ pub(super) struct ItermPane {
     /// cursor's row while it says only that is the shell waiting, not
     /// output, and is not shown.
     bare_prompt: Option<String>,
+    /// Last drawn as a terminal, the pane too small for the box: what
+    /// comes in (keys, pastes, the mouse) is the terminal's, as what it
+    /// shows is, never the box's drawn nowhere.
+    too_small: bool,
 }
 
 /// The rows sent at kept for a shell without marks, the oldest dropped.
@@ -394,6 +398,13 @@ impl Terminal {
     /// Whether the terminal has the whole pane, as any terminal's, the
     /// box hidden: a program on the alternate screen, or a command
     /// running that reads keys one by one.
+    /// Whether what comes in is the terminal's, the box not shown: no
+    /// iterm, reading back, a full-screen program, or a pane too small
+    /// for it as last drawn. The one test every way in asks.
+    fn iterm_hidden(&self) -> bool {
+        self.iterm.as_ref().is_none_or(|pane| pane.too_small) || self.scrolling || self.iterm_full()
+    }
+
     pub(super) fn iterm_full(&self) -> bool {
         self.shared.parser().screen().alternate_screen()
             || (self.command_runs() && self.tty_modes().raw)
@@ -418,7 +429,11 @@ impl Terminal {
         buf: &mut Buffer,
         view: &PaneView<'_>,
     ) -> bool {
-        if self.iterm.is_none() || self.scrolling || area.height < 3 || area.width < 8 {
+        let small = area.height < 3 || area.width < 8;
+        if let Some(pane) = self.iterm.as_mut() {
+            pane.too_small = small;
+        }
+        if self.iterm.is_none() || self.scrolling || small {
             return false;
         }
         if self.iterm_full() {
@@ -604,7 +619,7 @@ impl Terminal {
     /// A key, typed into the iterm: none when it is the terminal's (no
     /// iterm, a full-screen program, one reading keys one by one).
     pub(super) fn iterm_key(&mut self, chord: Chord, ctx: &mut PaneCtx<'_>) -> Option<Outcome> {
-        if self.iterm.is_none() || self.iterm_full() {
+        if self.iterm.as_ref().is_none_or(|pane| pane.too_small) || self.iterm_full() {
             return None;
         }
         match self.shell_editor_key(chord, ctx) {
@@ -967,7 +982,7 @@ impl Terminal {
     /// Text put in the box (a paste, a pick from the input history): never
     /// run by itself. False when the terminal takes it.
     pub(super) fn iterm_paste(&mut self, text: &str) -> bool {
-        if self.iterm.is_none() || self.scrolling || self.iterm_full() {
+        if self.iterm_hidden() {
             return false;
         }
         let Some(mut pane) = self.iterm.take() else {
@@ -995,7 +1010,7 @@ impl Terminal {
     /// The wheel over the iterm: its output read back or on, the box
     /// keeping the typing. False when the terminal takes it.
     pub(super) fn iterm_scroll(&mut self, down: bool, lines: usize) -> bool {
-        if self.scrolling || self.iterm_full() {
+        if self.iterm_hidden() {
             return false;
         }
         let Some(pane) = self.iterm.as_mut() else {
@@ -1015,7 +1030,7 @@ impl Terminal {
     /// let go undragged ([`Self::iterm_released`]). False when it is not
     /// in the output.
     pub(super) fn iterm_click(&mut self, at: Position) -> bool {
-        if self.scrolling || self.iterm_full() {
+        if self.iterm_hidden() {
             return false;
         }
         let Some(pane) = self.iterm.as_mut() else {
@@ -1041,7 +1056,7 @@ impl Terminal {
     /// what it went over chosen, kept to the output. None when it is not
     /// the iterm's (none shown, a full-screen program, reading back).
     pub(super) fn iterm_select(&mut self, at: Position, how: ctm::Pick) -> Option<Outcome> {
-        if self.scrolling || self.iterm_full() {
+        if self.iterm_hidden() {
             return None;
         }
         let pane = self.iterm.as_mut()?;
@@ -1071,7 +1086,7 @@ impl Terminal {
     /// The button let go: what a drag chose copied, still shown chosen
     /// until a key or a press. None when it is not the iterm's.
     pub(super) fn iterm_released(&mut self) -> Option<Outcome> {
-        if self.scrolling || self.iterm_full() {
+        if self.iterm_hidden() {
             return None;
         }
         let pane = self.iterm.as_mut()?;
@@ -1697,6 +1712,52 @@ fn draw_menu(completing: &iterm::Completing, area: Rect, buf: &mut Buffer) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_pane_too_small_for_the_box_leaves_what_comes_in_to_the_terminal() {
+        use std::sync::Arc;
+        let shell = Arc::new(crate::shell::Shell::new(
+            ctm_data::waker::Waker::default(),
+            Vec::new(),
+            100,
+        ));
+        let spawn = super::super::Spawn {
+            command: vec!["sleep".to_owned(), "30".to_owned()],
+            ..super::super::Spawn::default()
+        };
+        let Ok(mut pane) = super::Terminal::spawn(spawn, &shell) else {
+            return;
+        };
+        pane.set_iterm(true);
+        let Ok(id) = serde_json::from_str::<ctm::PaneId>("1") else {
+            panic!("a pane id");
+        };
+        let (table, book) = (ctm::Table::default(), ctm::metrics::Book::default());
+        let view = ctm::PaneView {
+            id,
+            name: "t",
+            focused: true,
+            model: &table,
+            stats: &[],
+            metrics: &book,
+            sizes: true,
+            numbers: false,
+        };
+        let draw = |pane: &mut super::Terminal, width: u16, height: u16| {
+            let area = ratatui::layout::Rect::new(0, 0, width, height);
+            let mut buf = ratatui::buffer::Buffer::empty(area);
+            pane.render_iterm(area, &mut buf, &view)
+        };
+        assert!(draw(&mut pane, 40, 10), "the box, with room");
+        // Two rows: drawn as a terminal, and what comes in is its.
+        assert!(!draw(&mut pane, 40, 2));
+        assert!(!pane.iterm_paste("echo hidden"), "the paste the terminal's");
+        assert!(!pane.iterm_scroll(true, 3), "the wheel the terminal's");
+        let typed = pane.iterm.as_ref().map(|it| it.edit.line.text().to_owned());
+        assert_eq!(typed, Some(String::new()));
+        // Room again: the box's again.
+        assert!(draw(&mut pane, 40, 10));
+        assert!(pane.iterm_paste("echo seen"));
+    }
 
     fn cells(text: &str) -> Vec<String> {
         // A wide character's second cell is blank, as a buffer has it.
