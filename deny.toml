@@ -5,16 +5,13 @@ all-features = true
 
 [advisories]
 ignore = [
-  { id = "RUSTSEC-2023-0071", reason = "rsa, through SurrealDB's jsonwebtoken (imux-store): no fixed 0.9; the store signs no RSA tokens, it is embedded and never served" },
-  { id = "RUSTSEC-2026-0387", reason = "crypto-bigint 0.5, through SurrealDB's jsonwebtoken (p256, p384) in imux-store: no ECDSA tokens are made or checked there" },
-  { id = "RUSTSEC-2026-0620", reason = "curve25519-dalek 4.1's AVX-512 backend is used only by nightly builds; imux is built on stable (the mesh's keys, SurrealDB's jsonwebtoken)" },
+  { id = "RUSTSEC-2026-0387", reason = "crypto-bigint 0.5, through p256 in imux-mesh: no fixed 0.5; its use there is not the affected one" },
   { id = "RUSTSEC-2026-0543", reason = "chrono is unmaintained, not vulnerable; ctm and imux only format local timestamps with it. Move to jiff when convenient" },
 ]
 
 [licenses]
 # The workspace is MIT; its dependencies must be permissive and
 # compatible with it, so the core binary can be shipped under MIT.
-# (A SurrealDB store would be a program of its own, with its own terms.)
 allow = [
   "MIT",
   "Apache-2.0",
@@ -33,36 +30,6 @@ allow = [
   "Unlicense",
 ]
 confidence-threshold = 0.8
-# SurrealDB (Business Source License 1.1) is linked only by imux-store,
-# which imux links with its `store` feature (the default): a build with
-# it carries SurrealDB's terms, one without (--no-default-features) none.
-exceptions = [
-  { crate = "surrealdb", allow = ["BUSL-1.1"] },
-  { crate = "surrealdb-catalog", allow = ["BUSL-1.1"] },
-  { crate = "surrealdb-cnf", allow = ["BUSL-1.1"] },
-  { crate = "surrealdb-collections", allow = ["BUSL-1.1"] },
-  { crate = "surrealdb-common", allow = ["BUSL-1.1"] },
-  { crate = "surrealdb-core", allow = ["BUSL-1.1"] },
-  { crate = "surrealdb-datastore", allow = ["BUSL-1.1"] },
-  { crate = "surrealdb-engine-api", allow = ["BUSL-1.1"] },
-  { crate = "surrealdb-engine-local", allow = ["BUSL-1.1"] },
-  { crate = "surrealdb-expr", allow = ["BUSL-1.1"] },
-  { crate = "surrealdb-iam", allow = ["BUSL-1.1"] },
-  { crate = "surrealdb-idx", allow = ["BUSL-1.1"] },
-  { crate = "surrealdb-keyspace-macro", allow = ["BUSL-1.1"] },
-  { crate = "surrealdb-kvs", allow = ["BUSL-1.1"] },
-  { crate = "surrealdb-kvs-any", allow = ["BUSL-1.1"] },
-  { crate = "surrealdb-kvs-surrealkv", allow = ["BUSL-1.1"] },
-  { crate = "surrealdb-observe", allow = ["BUSL-1.1"] },
-  { crate = "surrealdb-parse-common", allow = ["BUSL-1.1"] },
-  { crate = "surrealdb-parser-next", allow = ["BUSL-1.1"] },
-  { crate = "surrealdb-rpc", allow = ["BUSL-1.1"] },
-  { crate = "surrealdb-runtime", allow = ["BUSL-1.1"] },
-  { crate = "surrealdb-stored-derive", allow = ["BUSL-1.1"] },
-  { crate = "surrealdb-strand", allow = ["BUSL-1.1"] },
-  { crate = "surrealdb-types", allow = ["BUSL-1.1"] },
-  { crate = "surrealdb-types-derive", allow = ["BUSL-1.1"] },
-]
 
 [bans]
 multiple-versions = "warn"

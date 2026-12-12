@@ -20,6 +20,7 @@ mod feed;
 mod find;
 mod hooks;
 mod host;
+mod iterm;
 mod keys;
 mod mcp;
 mod metrics;
@@ -75,6 +76,14 @@ leader f b pane buffers
 # panes here.
 leader t minus host hide
 leader t b host panes bring
+# An iterm: a shell typed into from a box below, its output above in
+# blocks (docs/usage.md). $mod+Shift+i shows the pane one way or the
+# other; Space t i opens an iterm, Space t t a terminal, whichever
+# default_pane says; Space b walks an iterm's blocks.
+bindsym $mod+Shift+i pane iterm
+leader t i open iterm
+leader t t open terminal
+leader b pane blocks
 # The sessions: choose one to switch to, or name a new one; detach.
 leader s S host sessions
 leader s d host detach

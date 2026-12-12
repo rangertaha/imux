@@ -11,6 +11,10 @@
 //! menu lists it. Tab and Shift+Tab, and Down and Up once something is
 //! typed, put the next completion (the one before) in the line; on an
 //! empty line Up and Down step through the lines run before.
+//!
+//! A pane with an input box of its own (an iterm) has it on its last
+//! row instead ([`CmdLine::in_pane`]): the same line, drawn where the
+//! typing is.
 
 use ratatui::buffer::Buffer;
 use ratatui::layout::{Position, Rect};
@@ -36,6 +40,9 @@ pub(crate) struct CmdLine {
     wild: Option<(Vec<String>, usize)>,
     /// Up and Down through the history.
     recall: ctm_core::line::Recall,
+    /// The pane whose last row it is on, when a pane asked for it there
+    /// ([`crate::Outcome::CommandLine`]); else the status line.
+    pane: Option<crate::tree::PaneId>,
 }
 
 impl CmdLine {
@@ -52,6 +59,16 @@ impl CmdLine {
         // One space after it, to go on typing: never a second.
         Self {
             text: super::Input::of(&format!("{} ", typed.trim_end())),
+            ..Self::default()
+        }
+    }
+
+    /// The line on pane `pane`'s last row, `typed` typed already, as it
+    /// is (no space added): a pane's input box handing its `:` over.
+    pub(crate) fn in_pane(pane: crate::tree::PaneId, typed: &str) -> Self {
+        Self {
+            text: super::Input::of(typed),
+            pane: Some(pane),
             ..Self::default()
         }
     }
@@ -309,6 +326,10 @@ impl<A: App> Overlay<A> for CmdLine {
         Flow::Stay
     }
 
+    fn pane(&self) -> Option<crate::tree::PaneId> {
+        self.pane
+    }
+
     fn key(&mut self, chord: Chord, manager: &mut Manager<A>) -> Flow {
         let matches = self.matches(manager);
         let cancel = chord.key == Key::Esc
@@ -409,11 +430,20 @@ impl<A: App> Overlay<A> for CmdLine {
                 }
             })
             .collect();
-        let height = cells(rows.len()).min(screen.line.y.saturating_sub(screen.tiling.y));
+        // Its row: the pane's last, when a pane asked for it there (and
+        // is shown), else the focused pane's status line.
+        let line = self
+            .pane
+            .and_then(|pane| manager.pane_inside(pane, screen.tiling))
+            .filter(|area| !area.is_empty())
+            .map_or(screen.line, |area| {
+                Rect::new(area.x, area.y + area.height - 1, area.width, 1)
+            });
+        let height = cells(rows.len()).min(line.y.saturating_sub(screen.tiling.y));
         // Above the input, the focused pane's status line (else the
         // tiling's last row), from where the typing starts, as nvim's: as
         // wide as its rows need, never the whole line.
-        let y = screen.line.y - height;
+        let y = line.y - height;
         let tiling = screen.tiling;
         // As wide as the widest label and the widest note beside it.
         let widest = |part: fn(&Row) -> &str| {
@@ -424,15 +454,15 @@ impl<A: App> Overlay<A> for CmdLine {
         };
         let needs = widest(|row| &row.label) + 2 + widest(|row| &row.note) + 2;
         let wide = cells(needs).max(Self::NARROWEST).min(tiling.width);
-        let x = (screen.line.x + 1)
+        let x = (line.x + 1)
             .min((tiling.x + tiling.width).saturating_sub(wide))
             .max(tiling.x);
         let menu = Rect::new(x, y, wide, height);
         crate::text::clear(buf, menu);
         buf.set_style(menu, theme.on_bar());
         list::draw_columns(&rows, Some(self.on), menu, theme, buf);
-        crate::text::clear(buf, screen.line);
-        buf.set_style(screen.line, theme.plain());
-        Some(list::input(":", &self.text, "", screen.line, theme, buf))
+        crate::text::clear(buf, line);
+        buf.set_style(line, theme.plain());
+        Some(list::input(":", &self.text, "", line, theme, buf))
     }
 }

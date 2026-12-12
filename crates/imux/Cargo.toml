@@ -13,8 +13,8 @@ categories = ["command-line-utilities"]
 
 [features]
 default = ["store", "mesh"]
-# `imux store`: imux-store links SurrealDB (BSL-1.1), whose terms a build
-# with it carries; `--no-default-features` builds imux without it.
+# `imux store`: imux-store, the session's history in SQLite (bundled);
+# `--no-default-features` builds imux without it.
 store = ["dep:imux-store"]
 # `imux mesh`: libp2p over QUIC, its crypto aws-lc (C), which the BSDs'
 # cross builds lack; they build with `--no-default-features`.

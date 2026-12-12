@@ -1,0 +1,1216 @@
+//! A terminal shown as an iterm ([`crate::iterm`]): its input box at the
+//! pane's foot, what its shell wrote above it, a block a command.
+//!
+//! The output is the terminal's own screen and scrollback, read row by
+//! row: the rows of each command's prompt and line (OSC 133's, as the
+//! shell's hooks say them) are not drawn, a header in their place says
+//! the command, how it ended, how long it took and where it ran; the
+//! prompt being shown is not drawn either, the box is in its place. A
+//! shell whose hooks say nothing has its output as it is, prompts and
+//! all: blocks need the marks.
+//!
+//! A program on the alternate screen (an editor, a pager), or one that
+//! reads keys one by one while it runs (ssh, fzf), has the whole pane as
+//! any terminal's: the box comes back when it is done. One that reads
+//! lines (`read`, a REPL, a password) is typed to from the box.
+
+use std::cell::RefCell;
+use std::collections::{HashSet, VecDeque};
+use std::path::PathBuf;
+use std::sync::atomic::Ordering;
+use std::time::{Duration, Instant};
+
+use ctm::{Chord, Component, Key, Outcome, PaneCtx, PaneView};
+use ratatui::buffer::Buffer;
+use ratatui::layout::{Position, Rect};
+use ratatui::style::{Color, Modifier, Style};
+
+use super::{
+    Events, KEPT_LINES, OutputRows, Shared, Terminal, draw_cells, lock, now_ms, pasted, row_of,
+    rows_of, tty_of,
+};
+use crate::iterm::{self, Did, Iterm};
+
+/// How long a look at the terminal's modes (reading keys one by one,
+/// echoing) holds: a running command's are looked at no more often.
+const MODES_EVERY: Duration = Duration::from_millis(150);
+
+/// How long the shell is given to complete a line handed to it (Tab with
+/// nothing of the box's own to offer), before what it made is read back.
+const HANDOFF_WAIT: Duration = Duration::from_millis(150);
+
+/// How long the folder's git branch, as the border shows it, holds.
+const BRANCH_EVERY: Duration = Duration::from_secs(2);
+
+/// A command its shell said started (133;C), as an iterm shows it: a
+/// block, its output under its command.
+#[derive(Clone, Debug)]
+pub(super) struct Said {
+    /// Its prompt's and line's rows, from up to (not with): where its
+    /// header goes.
+    line: (u64, u64),
+    /// The numbering its rows are counted in ([`super::MarkedAt`]).
+    numbering: (u64, u64),
+    /// The command line, as the shell said it (signed): none from a
+    /// shell that does not say it.
+    command: Option<String>,
+    /// The folder it ran in, as the shell last said it (OSC 7).
+    cwd: Option<PathBuf>,
+    /// When it started, in milliseconds since 1970.
+    started_ms: u64,
+    /// How it ended, once it has: its exit code (none when unsaid) and
+    /// how long it took; and where its output was.
+    ended: Option<(Option<u32>, Option<u64>)>,
+    output: OutputRows,
+}
+
+/// The command started at `line` (in `numbering`), `command` as the shell
+/// said it, in `cwd`: kept among the last [`KEPT_LINES`].
+pub(super) fn said_started(
+    said: &mut VecDeque<Said>,
+    line: (u64, u64),
+    numbering: (u64, u64),
+    command: Option<&str>,
+    cwd: Option<PathBuf>,
+) {
+    said.push_back(Said {
+        line,
+        numbering,
+        command: command.map(str::to_owned),
+        cwd,
+        started_ms: now_ms(),
+        ended: None,
+        output: (None, None),
+    });
+    while said.len() > KEPT_LINES {
+        said.pop_front();
+    }
+}
+
+/// The command last started (in `numbering`) ended: `code` after `took`
+/// ms, its output at `output`.
+pub(super) fn said_ended(
+    said: &mut VecDeque<Said>,
+    code: Option<u32>,
+    took: Option<u64>,
+    output: OutputRows,
+    numbering: (u64, u64),
+) {
+    if let Some(last) = said.back_mut()
+        && last.ended.is_none()
+        && last.numbering == numbering
+    {
+        last.ended = Some((code, took));
+        last.output = output;
+    }
+}
+
+/// The command last started (in `numbering`) named `command`, as its
+/// shell said it ending, when nothing named it as it started.
+pub(super) fn said_named(said: &mut VecDeque<Said>, command: Option<&str>, numbering: (u64, u64)) {
+    if let Some(command) = command.filter(|command| !command.trim().is_empty())
+        && let Some(last) = said.back_mut()
+        && last.numbering == numbering
+        && last.command.is_none()
+    {
+        last.command = Some(command.to_owned());
+    }
+}
+
+/// A block's key: its numbering and the row its line began on, which no
+/// other block of the pane shares.
+type BlockKey = (u64, u64, u64);
+
+impl Said {
+    fn key(&self) -> BlockKey {
+        (self.numbering.0, self.numbering.1, self.line.0)
+    }
+
+    /// Its command on one line, as its header shows it.
+    fn shown_command(&self) -> String {
+        self.command.as_deref().map_or_else(
+            || "(a command)".to_owned(),
+            |line| line.trim().replace('\n', " ⏎ "),
+        )
+    }
+}
+
+/// What the terminal's modes are, as last looked at.
+#[derive(Debug, Clone, Copy)]
+struct TtyModes {
+    /// A program reads keys one by one (not canonical).
+    raw: bool,
+    /// What is typed is echoed (not a password being read).
+    echo: bool,
+}
+
+/// Terminal `tty`'s modes, read once: whether a program reads it key by
+/// key (not canonical) and whether it echoes. Opened only to look, never
+/// made anyone's controlling terminal. None where it cannot be told.
+fn modes_of(tty: &std::path::Path) -> Option<TtyModes> {
+    #[cfg(unix)]
+    {
+        use rustix::fs::{Mode, OFlags};
+        use rustix::termios::LocalModes;
+        let flags = OFlags::RDONLY | OFlags::NOCTTY | OFlags::NONBLOCK | OFlags::CLOEXEC;
+        let modes = rustix::fs::open(tty, flags, Mode::empty())
+            .and_then(|fd| rustix::termios::tcgetattr(&fd))
+            .ok()?;
+        Some(TtyModes {
+            raw: !modes.local_modes.contains(LocalModes::ICANON),
+            echo: modes.local_modes.contains(LocalModes::ECHO),
+        })
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = tty;
+        None
+    }
+}
+
+/// The shell asked to complete the line: where its line began, what was
+/// handed to it, and when.
+#[derive(Debug)]
+struct Handoff {
+    since: Instant,
+    at: (u64, u16),
+    typed: String,
+}
+
+/// What a row of the output area shows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Line {
+    /// A row of the screen, counted as [`row_of`] counts.
+    Row(u64),
+    /// The header of block `n` (of the blocks read with the rows).
+    Header(usize),
+}
+
+/// The output's rows in pieces: runs of rows, and blocks' headers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Piece {
+    Rows(u64, u64),
+    Header(usize),
+}
+
+/// The folder the shell was in and its git branch, as last looked at,
+/// and when.
+type Branch = (Instant, Option<PathBuf>, Option<String>);
+
+/// An iterm's state beside its terminal's: the box, and how its output
+/// is shown.
+#[derive(Default)]
+pub(super) struct ItermPane {
+    /// The input box.
+    pub(super) edit: Iterm,
+    /// The blocks folded, their output hidden.
+    folded: HashSet<BlockKey>,
+    /// Where the output was cleared (Ctrl+L): rows before it not shown.
+    cleared: Option<((u64, u64), u64)>,
+    /// The headers drawn, by their row in the pane: what a click folds.
+    headers: Vec<(u16, BlockKey)>,
+    /// How many rows the output area had, as last drawn: a page.
+    out_rows: u16,
+    /// The terminal's modes, as last looked at, and when.
+    modes: RefCell<Option<(Instant, TtyModes)>>,
+    /// The folder and its git branch, as last looked at, and when.
+    branch: RefCell<Option<Branch>>,
+    /// The shell completing the line, while it does.
+    handoff: Option<Handoff>,
+    /// Something to say on the border until the next key.
+    note: Option<String>,
+}
+
+impl Terminal {
+    /// This pane shown as an iterm (`on`) or as a terminal: its shell,
+    /// screen and scrollback kept either way.
+    pub(crate) fn set_iterm(&mut self, on: bool) {
+        if on == self.iterm.is_some() {
+            return;
+        }
+        self.iterm = on.then(Box::default);
+        self.spawn.iterm = on;
+        self.shared.dirty.store(true, Ordering::Release);
+    }
+
+    /// Whether it is shown as an iterm.
+    pub(super) const fn is_iterm(&self) -> bool {
+        self.iterm.is_some()
+    }
+
+    /// Whether a command its shell said started runs now.
+    fn command_runs(&self) -> bool {
+        self.shared.hooked() && lock(&self.shared.running_since).is_some()
+    }
+
+    /// The terminal's modes, looked at no more often than
+    /// [`MODES_EVERY`]; taken to be a shell's line when it cannot be told.
+    fn tty_modes(&self) -> TtyModes {
+        let Some(pane) = self.iterm.as_ref() else {
+            return TtyModes {
+                raw: false,
+                echo: true,
+            };
+        };
+        if let Some((at, modes)) = *pane.modes.borrow()
+            && at.elapsed() < MODES_EVERY
+        {
+            return modes;
+        }
+        let modes = tty_of(self.master.as_ref())
+            .and_then(|tty| modes_of(&tty))
+            .unwrap_or(TtyModes {
+                raw: false,
+                echo: true,
+            });
+        *pane.modes.borrow_mut() = Some((Instant::now(), modes));
+        modes
+    }
+
+    /// Whether the terminal has the whole pane, as any terminal's, the
+    /// box hidden: a program on the alternate screen, or a command
+    /// running that reads keys one by one.
+    pub(super) fn iterm_full(&self) -> bool {
+        self.shared.parser().screen().alternate_screen()
+            || (self.command_runs() && self.tty_modes().raw)
+    }
+
+    /// Whether the iterm should be drawn again though its screen did not
+    /// change: the shell has had its time to complete a line.
+    pub(super) fn iterm_stale(&self) -> bool {
+        self.iterm.as_ref().is_some_and(|pane| {
+            pane.handoff
+                .as_ref()
+                .is_some_and(|handoff| handoff.since.elapsed() >= HANDOFF_WAIT)
+        })
+    }
+
+    /// Draws the pane as an iterm into `area`; false when it is drawn as
+    /// a terminal instead (no iterm, reading back, a full-screen program,
+    /// no room for the box).
+    pub(super) fn render_iterm(
+        &mut self,
+        area: Rect,
+        buf: &mut Buffer,
+        view: &PaneView<'_>,
+    ) -> bool {
+        if self.iterm.is_none() || self.scrolling || area.height < 3 || area.width < 8 {
+            return false;
+        }
+        if self.iterm_full() {
+            return false;
+        }
+        let Some(mut pane) = self.iterm.take() else {
+            return false;
+        };
+        self.draw_iterm(&mut pane, area, buf, view);
+        self.iterm = Some(pane);
+        true
+    }
+
+    fn draw_iterm(
+        &mut self,
+        pane: &mut ItermPane,
+        area: Rect,
+        buf: &mut Buffer,
+        view: &PaneView<'_>,
+    ) {
+        self.gutter = 0;
+        // The shell's screen as high as the pane less the box's least
+        // (one row and its border): a box grown taller covers the output,
+        // never resizes the shell as it grows.
+        if view.sizes {
+            self.resize(area.height - 2, area.width);
+        }
+        self.shared.dirty.store(false, Ordering::Release);
+        if view.focused {
+            self.shared.bell.store(false, Ordering::Release);
+        }
+        self.finish_handoff(pane);
+        let running = self.command_runs();
+        let echo = !running || self.tty_modes().echo;
+        let text = if echo { pane.edit.line.text() } else { "" };
+        let box_rows = iterm::box_rows(text, area.height);
+        let out_rows = area.height - box_rows - 1;
+        pane.out_rows = out_rows;
+        let hooked = self.shared.hooked();
+        // The output.
+        let mut parser = self.shared.parser();
+        let (pieces, blocks) = pieces(&parser, &self.shared, pane, hooked, running);
+        let selected = pane
+            .edit
+            .block
+            .and_then(|from_last| blocks.len().checked_sub(from_last + 1));
+        let want = usize::from(out_rows) + pane.edit.back;
+        // Walking the blocks: all of it, so the one picked is shown.
+        let lines = last_lines(&pieces, if selected.is_some() { usize::MAX } else { want });
+        if let Some(selected) = selected
+            && let Some(at) = lines
+                .iter()
+                .position(|line| *line == Line::Header(selected))
+        {
+            let after = lines.len() - at;
+            let rows = usize::from(out_rows);
+            if after > rows + pane.edit.back || after <= pane.edit.back {
+                pane.edit.back = after.saturating_sub(rows / 2 + 1);
+            }
+        }
+        let back = pane
+            .edit
+            .back
+            .min(lines.len().saturating_sub(usize::from(out_rows)));
+        pane.edit.back = back;
+        let end = lines.len() - back;
+        let start = end.saturating_sub(usize::from(out_rows));
+        let screen = parser.screen();
+        let top = screen.scrolled();
+        let was = screen.scrollback();
+        pane.headers.clear();
+        for (y, line) in (area.y..).zip(&lines[start..end]) {
+            match *line {
+                Line::Row(row) => {
+                    // Its row, wherever in the scrollback: a view back so
+                    // far that it is the first shown, or the screen's own.
+                    let back = usize::try_from(top.saturating_sub(row)).unwrap_or(usize::MAX);
+                    parser.screen_mut().set_scrollback(back);
+                    let nth = usize::try_from(row.saturating_sub(top)).unwrap_or(usize::MAX);
+                    if let Some(cells) = parser.screen().visible_cells().nth(nth) {
+                        draw_cells(cells, area.x, y, area.width, buf);
+                    }
+                }
+                Line::Header(n) => {
+                    let said = &blocks[n];
+                    let folded = pane.folded.contains(&said.key());
+                    draw_header(
+                        said,
+                        folded,
+                        selected == Some(n),
+                        area.x,
+                        y,
+                        area.width,
+                        buf,
+                    );
+                    pane.headers.push((y - area.y, said.key()));
+                }
+            }
+        }
+        parser.screen_mut().set_scrollback(was);
+        drop(parser);
+        let border_y = area.y + out_rows;
+        // The completions, over the output's last rows.
+        if let Some(completing) = &pane.edit.completing {
+            draw_menu(
+                completing,
+                Rect::new(area.x, area.y, area.width, out_rows),
+                buf,
+            );
+        }
+        let border = self.border_text(pane, running, echo, hooked, blocks.last());
+        draw_border(&border, area.x, border_y, area.width, buf);
+        // The box.
+        let box_area = Rect::new(area.x, border_y + 1, area.width, box_rows);
+        self.cursor = Some(draw_box(pane, running, echo, box_area, buf));
+    }
+
+    /// What the border says: where the shell is, its branch, how the last
+    /// command went; what keys do while something is going on.
+    fn border_text(
+        &self,
+        pane: &ItermPane,
+        running: bool,
+        echo: bool,
+        hooked: bool,
+        last: Option<&Said>,
+    ) -> (String, String) {
+        let cwd = self.iterm_cwd(pane);
+        let mut left = String::new();
+        if let Some((cwd, branch)) = &cwd {
+            left.push_str(&iterm::shown_path(cwd));
+            if let Some(branch) = branch {
+                left.push_str("  ⎇ ");
+                left.push_str(branch);
+            }
+        }
+        match last.and_then(|said| said.ended) {
+            Some((Some(0), took)) => {
+                left.push_str("  ✓");
+                if let Some(took) = took {
+                    left.push(' ');
+                    left.push_str(&iterm::took(took));
+                }
+            }
+            Some((Some(code), _)) => {
+                left.push_str("  ✗ ");
+                left.push_str(&code.to_string());
+            }
+            _ => {}
+        }
+        let right = if let Some(note) = &pane.note {
+            note.clone()
+        } else if pane.edit.block.is_some() {
+            "blocks: j/k · Enter fold · y/Y copy · r run · o page · Esc".to_owned()
+        } else if pane.edit.colon {
+            ": an imux command (:: or ': ' for the shell)".to_owned()
+        } else if running {
+            let program = self.foreground().unwrap_or_else(|| "it".to_owned());
+            let hidden = if echo { "" } else { " · hidden as typed" };
+            format!("to {program}: Enter sends a line{hidden} · Ctrl+C stops")
+        } else if !hooked {
+            "no command marks: blocks off".to_owned()
+        } else {
+            String::new()
+        };
+        (left, right)
+    }
+
+    /// The folder the shell is in and its git branch, looked at no more
+    /// often than [`BRANCH_EVERY`].
+    fn iterm_cwd(&self, pane: &ItermPane) -> Option<(PathBuf, Option<String>)> {
+        if let Some((at, cwd, branch)) = &*pane.branch.borrow()
+            && at.elapsed() < BRANCH_EVERY
+        {
+            return cwd.clone().map(|cwd| (cwd, branch.clone()));
+        }
+        let cwd = self.cwd();
+        let branch = cwd.as_deref().and_then(iterm::branch);
+        *pane.branch.borrow_mut() = Some((Instant::now(), cwd.clone(), branch.clone()));
+        cwd.map(|cwd| (cwd, branch))
+    }
+
+    /// A key, typed into the iterm: none when it is the terminal's (no
+    /// iterm, a full-screen program, one reading keys one by one).
+    pub(super) fn iterm_key(&mut self, chord: Chord, ctx: &mut PaneCtx<'_>) -> Option<Outcome> {
+        if self.iterm.is_none() || self.iterm_full() {
+            return None;
+        }
+        let mut pane = self.iterm.take()?;
+        pane.note = None;
+        let outcome = self.iterm_key_in(&mut pane, chord, ctx);
+        self.iterm = Some(pane);
+        self.shared.dirty.store(true, Ordering::Release);
+        Some(outcome)
+    }
+
+    fn iterm_key_in(
+        &mut self,
+        pane: &mut ItermPane,
+        chord: Chord,
+        ctx: &mut PaneCtx<'_>,
+    ) -> Outcome {
+        if pane.edit.block.is_some() {
+            return self.block_key(pane, chord, ctx);
+        }
+        let running = self.command_runs();
+        let did = pane.edit.key(chord, running, || self.history());
+        match did {
+            Did::Nothing => Outcome::Ignored,
+            Did::Edited => Outcome::Handled,
+            Did::Submit(text) => {
+                if running {
+                    // A line for the program: as typed, kept as typed is.
+                    let mut bytes = text.replace('\n', "\r").into_bytes();
+                    bytes.push(b'\r');
+                    self.shell.typed().key(self.id, &bytes, now_ms());
+                    let _ = self.send(&bytes);
+                    pane.edit.line.clear();
+                } else {
+                    self.run_line(pane, &text);
+                }
+                Outcome::Handled
+            }
+            Did::CommandLine(typed) => Outcome::CommandLine(typed),
+            Did::ShellComplete => self.complete(pane, ctx),
+            Did::Finder => Outcome::Host("input".to_owned()),
+            Did::Bytes(bytes) => {
+                let _ = self.send(bytes);
+                Outcome::Handled
+            }
+            Did::Clear => {
+                let parser = self.shared.parser();
+                let screen = parser.screen();
+                let numbering = (parser.callbacks().resets, screen.epoch());
+                pane.cleared = Some((numbering, row_of(screen)));
+                pane.edit.back = 0;
+                Outcome::Handled
+            }
+            Did::Blocks => {
+                if lock(&self.shared.said).is_empty() {
+                    ctx.say("no blocks: no command has run here yet");
+                } else {
+                    pane.edit.block = Some(0);
+                }
+                Outcome::Handled
+            }
+            Did::Page(up) => {
+                let rows = usize::from(pane.out_rows.max(1));
+                pane.edit.back = if up {
+                    pane.edit.back.saturating_add(rows)
+                } else {
+                    pane.edit.back.saturating_sub(rows)
+                };
+                Outcome::Handled
+            }
+        }
+    }
+
+    /// Up's commands, the oldest first: the session's commands, then the
+    /// box's own.
+    fn history(&self) -> Vec<String> {
+        let typed = self.shell.typed();
+        let mut others: Vec<String> = typed
+            .search("", Some(crate::typed::Kind::Command), 500)
+            .into_iter()
+            .map(|entry| entry.text.clone())
+            .collect();
+        drop(typed);
+        others.reverse();
+        self.iterm
+            .as_ref()
+            .map_or_else(Vec::new, |pane| pane.edit.history(&others))
+    }
+
+    /// `text` run from the box: to the shell as typed, a text of several
+    /// lines pasted whole where the shell takes pastes, then Enter.
+    fn run_line(&mut self, pane: &mut ItermPane, text: &str) {
+        pane.edit.ran(text);
+        if !text.trim().is_empty() {
+            *lock(&self.shared.box_sent) = Some(text.to_owned());
+        }
+        let bytes = if text.contains('\n') {
+            let bracketed = self.shared.parser().screen().bracketed_paste();
+            self.shell.typed().paste(self.id, text, now_ms());
+            let mut bytes = if bracketed {
+                pasted(text, true)
+            } else {
+                text.replace('\n', "\r").into_bytes()
+            };
+            bytes.push(b'\r');
+            self.shell.typed().key(self.id, b"\r", now_ms());
+            bytes
+        } else {
+            let mut bytes = text.as_bytes().to_vec();
+            bytes.push(b'\r');
+            self.shell.typed().key(self.id, &bytes, now_ms());
+            bytes
+        };
+        let _ = self.send(&bytes);
+    }
+
+    /// Tab: the box's own completions of the word under the cursor (a
+    /// command's name, a path); none, the shell's.
+    fn complete(&mut self, pane: &mut ItermPane, ctx: &mut PaneCtx<'_>) -> Outcome {
+        let cwd = self.cwd();
+        let (from, list) = iterm::completions(pane.edit.line.split().0, cwd.as_deref());
+        if pane.edit.completed(from, list) == Did::ShellComplete {
+            self.hand_to_shell(pane, ctx);
+        }
+        Outcome::Handled
+    }
+
+    /// The line handed to the shell's own editor to complete (its Tab):
+    /// typed at its prompt, read back once it has had its time
+    /// ([`Self::finish_handoff`]), its line then emptied again.
+    fn hand_to_shell(&mut self, pane: &mut ItermPane, ctx: &mut PaneCtx<'_>) {
+        let text = pane.edit.line.text().to_owned();
+        if !self.shared.hooked() || text.contains('\n') || !pane.edit.line.split().1.is_empty() {
+            ctx.say("no completions");
+            return;
+        }
+        let at = {
+            let parser = self.shared.parser();
+            let screen = parser.screen();
+            (row_of(screen), screen.main_cursor_position().1)
+        };
+        let mut bytes = text.as_bytes().to_vec();
+        bytes.push(b'\t');
+        let _ = self.send(&bytes);
+        pane.handoff = Some(Handoff {
+            since: Instant::now(),
+            at,
+            typed: text,
+        });
+    }
+
+    /// The line the shell completed read back into the box, once it has
+    /// had its time, and the shell's line emptied (Ctrl+E, Ctrl+U).
+    fn finish_handoff(&mut self, pane: &mut ItermPane) {
+        let Some(handoff) = pane
+            .handoff
+            .take_if(|handoff| handoff.since.elapsed() >= HANDOFF_WAIT)
+        else {
+            return;
+        };
+        let completed = {
+            let parser = self.shared.parser();
+            let screen = parser.screen();
+            let (text, _) = rows_of(screen, handoff.at.0, row_of(screen) + 1, None);
+            let line = text.trim_end_matches('\n');
+            // From where its line began, past the prompt.
+            let skip = usize::from(handoff.at.1);
+            line.chars().skip(skip).collect::<String>()
+        };
+        let completed = completed.trim_end();
+        if completed.is_empty() || completed.contains('\n') || completed == handoff.typed.trim_end()
+        {
+            pane.note = Some("the shell completes nothing more".to_owned());
+        } else {
+            // A whole word completed, typing goes on after a space; a
+            // folder's, inside it.
+            let mut line = completed.to_owned();
+            if !line.ends_with('/') {
+                line.push(' ');
+            }
+            pane.edit.line.set(&line);
+        }
+        let _ = self.send(b"\x05\x15");
+    }
+
+    /// A key while the blocks are walked (Ctrl+Up): on the block picked.
+    fn block_key(&mut self, pane: &mut ItermPane, chord: Chord, ctx: &mut PaneCtx<'_>) -> Outcome {
+        let blocks = self.blocks_now();
+        let Some(from_last) = pane.edit.block else {
+            return Outcome::Ignored;
+        };
+        let Some(n) = blocks.len().checked_sub(from_last + 1) else {
+            pane.edit.block = None;
+            return Outcome::Handled;
+        };
+        let said = &blocks[n];
+        if chord.ctrl || chord.alt {
+            return Outcome::Handled;
+        }
+        match chord.key {
+            Key::Char('k' | '[') | Key::Up => {
+                pane.edit.block = Some((from_last + 1).min(blocks.len() - 1));
+            }
+            Key::Char('j' | ']') | Key::Down => pane.edit.block = Some(from_last.saturating_sub(1)),
+            Key::Enter | Key::Char(' ') => {
+                if !pane.folded.remove(&said.key()) {
+                    pane.folded.insert(said.key());
+                }
+            }
+            Key::Char('y') => {
+                ctx.say("copied the block's output");
+                return Outcome::Copy(self.block_output(said, blocks.get(n + 1)));
+            }
+            Key::Char('Y') => {
+                ctx.say("copied the block's command");
+                return Outcome::Copy(said.command.clone().unwrap_or_default());
+            }
+            Key::Char('r') => {
+                let Some(command) = said.command.clone() else {
+                    ctx.say("its command was not said: nothing to run again");
+                    return Outcome::Handled;
+                };
+                pane.edit.block = None;
+                self.run_line(pane, &command);
+            }
+            Key::Char('o') => {
+                let text = self.block_output(said, blocks.get(n + 1));
+                pane.edit.block = None;
+                return self.page(&text, &said.shown_command());
+            }
+            Key::Esc | Key::Char('q' | 'i') => {
+                pane.edit.block = None;
+                pane.edit.back = 0;
+            }
+            _ => {}
+        }
+        Outcome::Handled
+    }
+
+    /// The blocks of the screen's numbering now.
+    fn blocks_now(&self) -> Vec<Said> {
+        let numbering = {
+            let parser = self.shared.parser();
+            (parser.callbacks().resets, parser.screen().epoch())
+        };
+        lock(&self.shared.said)
+            .iter()
+            .filter(|said| said.numbering == numbering)
+            .cloned()
+            .collect()
+    }
+
+    /// The text of block `said`'s output: from its line's end up to where
+    /// it ended (the next block's line, or the cursor's row while it
+    /// runs).
+    fn block_output(&self, said: &Said, next: Option<&Said>) -> String {
+        let parser = self.shared.parser();
+        let screen = parser.screen();
+        let (from, to, cols) = match said.output {
+            (Some(from), Some((to, cols))) => (from, to, cols),
+            _ => (
+                said.line.1,
+                next.map_or_else(|| row_of(screen) + 1, |next| next.line.0),
+                None,
+            ),
+        };
+        rows_of(screen, from, to.max(from), cols).0
+    }
+
+    /// `text` opened in a pager (`$PAGER`, else `less`), a pane of its
+    /// own named `name`: the file is that pane's, removed when it goes.
+    fn page(&self, text: &str, name: &str) -> Outcome {
+        let path = std::env::temp_dir().join(format!(
+            "imux-{}-{}.txt",
+            std::process::id(),
+            self.shell.next_id()
+        ));
+        let Ok(mut file) = imux_kernel::dirs::private_file(&path, imux_kernel::dirs::Private::New)
+        else {
+            return Outcome::Handled;
+        };
+        let scratch = crate::shell::Scratch::made(path.clone());
+        if std::io::Write::write_all(&mut file, text.as_bytes()).is_err() {
+            return Outcome::Handled;
+        }
+        let owns = self.shell.hold_scratch(scratch);
+        let mut command = crate::shell::script("${PAGER:-less} \"$1\"");
+        command.extend(["sh".to_owned(), path.display().to_string()]);
+        Outcome::Open {
+            component: super::NAME.to_owned(),
+            saved: serde_json::json!({ "command": command, "owns": owns, "name": name }),
+            typed: true,
+        }
+    }
+
+    /// Text put in the box (a paste, a pick from the input history): never
+    /// run by itself. False when the terminal takes it.
+    pub(super) fn iterm_paste(&mut self, text: &str) -> bool {
+        if self.iterm.is_none() || self.scrolling || self.iterm_full() {
+            return false;
+        }
+        if let Some(pane) = self.iterm.as_mut() {
+            let text = text.replace("\r\n", "\n").replace('\r', "\n");
+            pane.edit.line.insert(&text);
+            pane.edit.colon = false;
+            pane.edit.completing = None;
+        }
+        self.shared.dirty.store(true, Ordering::Release);
+        true
+    }
+
+    /// The wheel over the iterm: its output read back or on, the box
+    /// keeping the typing. False when the terminal takes it.
+    pub(super) fn iterm_scroll(&mut self, down: bool, lines: usize) -> bool {
+        if self.scrolling || self.iterm_full() {
+            return false;
+        }
+        let Some(pane) = self.iterm.as_mut() else {
+            return false;
+        };
+        pane.edit.back = if down {
+            pane.edit.back.saturating_sub(lines)
+        } else {
+            pane.edit.back.saturating_add(lines)
+        };
+        self.shared.dirty.store(true, Ordering::Release);
+        true
+    }
+
+    /// A click in the iterm: a block's header folds or unfolds it. False
+    /// when it is not one.
+    pub(super) fn iterm_click(&mut self, at: Position) -> bool {
+        if self.scrolling || self.iterm_full() {
+            return false;
+        }
+        let Some(pane) = self.iterm.as_mut() else {
+            return false;
+        };
+        let Some(&(_, key)) = pane.headers.iter().find(|(row, _)| *row == at.y) else {
+            return false;
+        };
+        if !pane.folded.remove(&key) {
+            pane.folded.insert(key);
+        }
+        self.shared.dirty.store(true, Ordering::Release);
+        true
+    }
+
+    /// `pane iterm [on|off]`: the pane shown as an iterm, or as a
+    /// terminal; toggled with no word.
+    pub(super) fn iterm_command(&mut self, rest: &str, ctx: &mut PaneCtx<'_>) {
+        let on = match rest.trim() {
+            "" => !self.is_iterm(),
+            "on" => true,
+            "off" => false,
+            other => {
+                ctx.fail(format!("iterm {other}: on, off, or nothing to toggle"));
+                return;
+            }
+        };
+        self.set_iterm(on);
+        ctx.say(if on {
+            "an iterm: type below, output above (: for imux)"
+        } else {
+            "a terminal"
+        });
+    }
+
+    /// `pane blocks`: the iterm's blocks walked from the last.
+    pub(super) fn blocks_command(&mut self, ctx: &mut PaneCtx<'_>) -> Outcome {
+        let Some(pane) = self.iterm.as_mut() else {
+            ctx.fail("blocks: only an iterm has blocks (pane iterm)");
+            return Outcome::Handled;
+        };
+        if lock(&self.shared.said).is_empty() {
+            ctx.say("no blocks: no command has run here yet");
+            return Outcome::Handled;
+        }
+        pane.edit.block = Some(0);
+        self.shared.dirty.store(true, Ordering::Release);
+        // Its keys are typed: into INPUT, where the pane has them.
+        "mode input"
+            .parse::<ctm::Command>()
+            .map_or(Outcome::Handled, Outcome::Run)
+    }
+}
+
+/// The output's pieces: the rows kept, from the first not cleared up to
+/// the prompt shown (its rows not drawn, the box in their place) or the
+/// cursor's while a command runs; each block's prompt and line rows a
+/// header in their place, a folded block's output left out. And the
+/// blocks they name.
+fn pieces(
+    parser: &vt100::Parser<Events>,
+    shared: &Shared,
+    pane: &ItermPane,
+    hooked: bool,
+    running: bool,
+) -> (Vec<Piece>, Vec<Said>) {
+    let screen = parser.screen();
+    let numbering = (parser.callbacks().resets, screen.epoch());
+    let top = screen.scrolled();
+    let first = top.saturating_sub(screen.main_scrollback_len() as u64);
+    let cursor = row_of(screen);
+    let mut end = cursor + 1;
+    if hooked
+        && !running
+        && let Some((prompt, at)) = *lock(&shared.prompt_row)
+        && at == numbering
+        && (first..=cursor).contains(&prompt)
+    {
+        end = prompt;
+    }
+    let mut start = first;
+    if let Some((at, row)) = pane.cleared
+        && at == numbering
+    {
+        start = start.max(row.min(end));
+    }
+    let blocks: Vec<Said> = if hooked {
+        lock(&shared.said)
+            .iter()
+            .filter(|said| said.numbering == numbering && said.line.1 > start)
+            .cloned()
+            .collect()
+    } else {
+        Vec::new()
+    };
+    let mut out = Vec::new();
+    let mut row = start;
+    for (n, said) in blocks.iter().enumerate() {
+        let (from, to) = said.line;
+        if from >= end {
+            break;
+        }
+        if row < from {
+            out.push(Piece::Rows(row, from));
+        }
+        out.push(Piece::Header(n));
+        row = row.max(to);
+        if pane.folded.contains(&said.key()) {
+            let next = blocks.get(n + 1).map_or(end, |next| next.line.0);
+            row = row.max(next.min(end));
+        }
+    }
+    if row < end {
+        out.push(Piece::Rows(row, end));
+    }
+    (out, blocks)
+}
+
+/// The last `want` lines of `pieces`, in order.
+fn last_lines(pieces: &[Piece], want: usize) -> Vec<Line> {
+    let mut lines = Vec::new();
+    for piece in pieces.iter().rev() {
+        if lines.len() >= want {
+            break;
+        }
+        match *piece {
+            Piece::Header(n) => lines.push(Line::Header(n)),
+            Piece::Rows(from, to) => {
+                let mut row = to;
+                while row > from && lines.len() < want {
+                    row -= 1;
+                    lines.push(Line::Row(row));
+                }
+            }
+        }
+    }
+    lines.reverse();
+    lines
+}
+
+/// A block's header: its command, then where it ran, how it ended and
+/// how long it took, to the right. `picked`: walked to (reversed).
+fn draw_header(
+    said: &Said,
+    folded: bool,
+    picked: bool,
+    x: u16,
+    y: u16,
+    width: u16,
+    buf: &mut Buffer,
+) {
+    let base = if picked {
+        Style::default().add_modifier(Modifier::REVERSED)
+    } else {
+        Style::default()
+    };
+    let row = Rect::new(x, y, width, 1);
+    ctm::text::clear(buf, row);
+    buf.set_style(row, base);
+    let (mark, colour) = match said.ended {
+        None => ("…", Color::Yellow),
+        Some((Some(0), _)) => ("✓", Color::Green),
+        Some((Some(_), _)) => ("✗", Color::Red),
+        Some((None, _)) => ("·", Color::DarkGray),
+    };
+    let status = match said.ended {
+        None => format!(
+            "{mark} running {}",
+            iterm::took(now_ms().saturating_sub(said.started_ms))
+        ),
+        Some((code, took)) => {
+            let took = took.map(iterm::took).unwrap_or_default();
+            match code {
+                Some(0) | None => format!("{mark} {took}"),
+                Some(code) => format!("{mark} {code} · {took}"),
+            }
+        }
+    };
+    let place = said
+        .cwd
+        .as_deref()
+        .map(iterm::shown_path)
+        .unwrap_or_default();
+    let right = if place.is_empty() {
+        format!(" {status} ")
+    } else {
+        format!(" {place}  {status} ")
+    };
+    let right_wide = u16::try_from(ctm::text::width(&right)).unwrap_or(width);
+    let fold = if folded { "▸ " } else { "❯ " };
+    let room = usize::from(width.saturating_sub(right_wide).saturating_sub(2));
+    buf.set_stringn(
+        x,
+        y,
+        fold,
+        2,
+        base.fg(Color::Cyan).add_modifier(Modifier::BOLD),
+    );
+    buf.set_stringn(
+        x + 2,
+        y,
+        said.shown_command(),
+        room,
+        base.add_modifier(Modifier::BOLD),
+    );
+    if right_wide + 4 < width {
+        let at = x + width - right_wide;
+        buf.set_stringn(at, y, &right, usize::from(right_wide), base.fg(colour));
+    }
+}
+
+/// The border between the output and the box: `left` (where the shell
+/// is), `right` (what keys do now), a rule between.
+fn draw_border((left, right): &(String, String), x: u16, y: u16, width: u16, buf: &mut Buffer) {
+    let dim = Style::default().fg(Color::DarkGray);
+    let row = Rect::new(x, y, width, 1);
+    ctm::text::clear(buf, row);
+    for col in x..x + width {
+        buf[(col, y)].set_symbol("─").set_style(dim);
+    }
+    // What keys do now first: where the shell is gives way to it.
+    let mut room = usize::from(width.saturating_sub(2));
+    if !right.is_empty() {
+        let right = format!(" {right} ");
+        let wide = ctm::text::width(&right).min(room);
+        let at = x + width - 1 - u16::try_from(wide).unwrap_or(0);
+        buf.set_stringn(at, y, &right, wide, dim);
+        room = room.saturating_sub(wide + 1);
+    }
+    if !left.is_empty() && room > 4 {
+        let style = Style::default().fg(Color::Blue);
+        buf.set_stringn(x + 1, y, format!(" {left} "), room, style);
+    }
+}
+
+/// The box: what is typed after its prompt (`❯`, `↳` while a program
+/// reads), its later lines indented; hidden while the terminal does not
+/// echo. Where the cursor is.
+fn draw_box(pane: &ItermPane, running: bool, echo: bool, area: Rect, buf: &mut Buffer) -> Position {
+    ctm::text::clear(buf, area);
+    let prompt = if running { "↳ " } else { "❯ " };
+    let prompt_style = Style::default().fg(if running { Color::Yellow } else { Color::Cyan });
+    buf.set_stringn(
+        area.x,
+        area.y,
+        prompt,
+        2,
+        prompt_style.add_modifier(Modifier::BOLD),
+    );
+    let width = area.width.saturating_sub(2);
+    if pane.edit.colon {
+        buf.set_stringn(
+            area.x + 2,
+            area.y,
+            ":",
+            1,
+            Style::default().fg(Color::Yellow),
+        );
+        return Position::new(area.x + 3, area.y);
+    }
+    if !echo {
+        let hint = "(hidden: the program is not echoing)";
+        buf.set_stringn(
+            area.x + 2,
+            area.y,
+            hint,
+            usize::from(width),
+            Style::default().fg(Color::DarkGray),
+        );
+        return Position::new(area.x + 2, area.y);
+    }
+    let (lines, (row, col)) = iterm::box_lines(&pane.edit.line, area.height, width);
+    for (y, line) in (area.y..).zip(&lines) {
+        buf.set_stringn(area.x + 2, y, line, usize::from(width), Style::default());
+    }
+    Position::new(area.x + 2 + col, area.y + row)
+}
+
+/// The box's completions, over the bottom of the output area `area`: a
+/// window of them round the one in the line.
+fn draw_menu(completing: &iterm::Completing, area: Rect, buf: &mut Buffer) {
+    let rows = completing
+        .list
+        .len()
+        .min(iterm::MENU_ROWS)
+        .min(usize::from(area.height));
+    if rows == 0 {
+        return;
+    }
+    let first = completing
+        .at
+        .saturating_sub(rows - 1)
+        .min(completing.list.len() - rows);
+    let widest = completing.list[first..first + rows]
+        .iter()
+        .map(|word| ctm::text::width(word))
+        .max()
+        .unwrap_or(0);
+    let wide = u16::try_from(widest + 2)
+        .unwrap_or(area.width)
+        .min(area.width);
+    let height = u16::try_from(rows).unwrap_or(0);
+    let menu = Rect::new(
+        area.x + 2.min(area.width - wide),
+        area.y + area.height - height,
+        wide,
+        height,
+    );
+    ctm::text::clear(buf, menu);
+    for (y, (n, word)) in (menu.y..).zip(completing.list.iter().enumerate().skip(first).take(rows))
+    {
+        let style = if n == completing.at {
+            Style::default().add_modifier(Modifier::REVERSED)
+        } else {
+            Style::default().bg(Color::DarkGray)
+        };
+        let row = Rect::new(menu.x, y, menu.width, 1);
+        buf.set_style(row, style);
+        buf.set_stringn(
+            menu.x + 1,
+            y,
+            word,
+            usize::from(wide.saturating_sub(2)),
+            style,
+        );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn said(from: u64, to: u64) -> Said {
+        Said {
+            line: (from, to),
+            numbering: (0, 0),
+            command: Some(format!("cmd{from}")),
+            cwd: None,
+            started_ms: 0,
+            ended: Some((Some(0), Some(5))),
+            output: (None, None),
+        }
+    }
+
+    #[test]
+    fn the_last_lines_are_read_from_the_end_of_the_pieces() {
+        let pieces = [Piece::Rows(0, 3), Piece::Header(0), Piece::Rows(5, 8)];
+        assert_eq!(
+            last_lines(&pieces, 5),
+            [
+                Line::Row(2),
+                Line::Header(0),
+                Line::Row(5),
+                Line::Row(6),
+                Line::Row(7)
+            ]
+        );
+        assert_eq!(last_lines(&pieces, usize::MAX).len(), 7);
+    }
+
+    #[test]
+    fn a_block_ended_is_the_last_started_in_its_numbering() {
+        let mut list = VecDeque::new();
+        said_started(&mut list, (0, 2), (0, 0), Some("ls"), None);
+        said_ended(
+            &mut list,
+            Some(2),
+            Some(40),
+            (Some(2), Some((5, None))),
+            (1, 0),
+        );
+        assert!(
+            list[0].ended.is_none(),
+            "another numbering's end is not its"
+        );
+        said_ended(
+            &mut list,
+            Some(2),
+            Some(40),
+            (Some(2), Some((5, None))),
+            (0, 0),
+        );
+        assert_eq!(list[0].ended, Some((Some(2), Some(40))));
+        // An end said twice is the first's.
+        said_ended(&mut list, Some(0), Some(1), (None, None), (0, 0));
+        assert_eq!(list[0].ended, Some((Some(2), Some(40))));
+        for n in 0..KEPT_LINES + 3 {
+            said_started(&mut list, (n as u64, n as u64 + 1), (0, 0), None, None);
+        }
+        assert_eq!(list.len(), KEPT_LINES);
+    }
+
+    #[test]
+    fn a_header_reads_its_command_on_one_line() {
+        let mut block = said(0, 1);
+        block.command = Some("for f in *\ndo echo $f\ndone".to_owned());
+        assert_eq!(block.shown_command(), "for f in * ⏎ do echo $f ⏎ done");
+        block.command = None;
+        assert_eq!(block.shown_command(), "(a command)");
+    }
+}

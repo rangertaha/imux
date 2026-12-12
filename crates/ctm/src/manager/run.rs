@@ -927,11 +927,19 @@ impl<A: App> Manager<A> {
         }
     }
 
-    /// Opens a new pane of component `name`, or of the default one, in
-    /// the tiling: inside the focused container when one is focused,
-    /// else after the focused pane.
+    /// Opens a new pane of component `name`, or of the default one (the
+    /// config's `default_pane`, else the components'), in the tiling:
+    /// inside the focused container when one is focused, else after the
+    /// focused pane. A name that is a way of opening a component
+    /// ([`crate::Components::variant`]: `open iterm`) opens that.
     pub fn open(&mut self, name: Option<&str>) -> Option<PaneId> {
-        let name = name.map_or_else(|| self.components.default_name(), str::to_owned);
+        let name = name
+            .map(str::to_owned)
+            .or_else(|| self.config().default_pane.clone())
+            .unwrap_or_else(|| self.components.default_name());
+        if let Some((component, saved)) = self.components.variant(&name) {
+            return self.open_variant(&component, &saved);
+        }
         // One a session: the one open, wherever it is, brought here.
         if let Some(id) = self.the_single(&name) {
             // A script's or an agent's: the one open is the answer, the
@@ -1139,6 +1147,22 @@ impl<A: App> Manager<A> {
         self.tree = before;
         self.fail(Self::NO_ROOM);
         false
+    }
+
+    /// `open` of a variant: a pane of `component` made from `saved`,
+    /// opened as `open` opens one, typed into as its component is.
+    fn open_variant(&mut self, component: &str, saved: &serde_json::Value) -> Option<PaneId> {
+        let into_container = self.tree.scoped_container().is_some();
+        let id = self.made(component, Some(saved))?;
+        if !self.insert_or_refuse(id) {
+            self.panes.remove(&id);
+            return None;
+        }
+        self.say_opened(id, into_container);
+        if self.person() && self.components.typed_in(component) {
+            let _ = self.type_into(id);
+        }
+        Some(id)
     }
 
     /// Makes a pane of component `name`, not yet in the tree.

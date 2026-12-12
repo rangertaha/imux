@@ -29,7 +29,7 @@ flowchart LR
     dag[imux dag]
     agents[imux agents]
     fleet[imux fleet]
-    store[imux store: SurrealDB]
+    store[imux store: SQLite]
     search[imux search]
     mesh[imux mesh: libp2p]
   end

@@ -75,6 +75,11 @@ pub enum Outcome<A: App = NoApp> {
         /// What it is of: a row's key.
         key: String,
     },
+    /// It asks for the command line, `text` typed in it already, on its
+    /// pane's last row rather than the status line: the same command line
+    /// (`:`), its completions, history and way of running a line, drawn
+    /// where the pane takes its typing (an input box of its own).
+    CommandLine(String),
 }
 
 impl<A: App> std::fmt::Debug for Outcome<A> {
@@ -97,6 +102,7 @@ impl<A: App> std::fmt::Debug for Outcome<A> {
                 .field("key", key)
                 .finish_non_exhaustive(),
             Self::CloseBeside { key } => f.debug_struct("CloseBeside").field("key", key).finish(),
+            Self::CommandLine(text) => f.debug_tuple("CommandLine").field(text).finish(),
         }
     }
 }
@@ -958,6 +964,15 @@ pub trait Components<A: App = NoApp> {
 
     /// The component a new pane holds when none is named.
     fn default_name(&self) -> String;
+
+    /// What `open NAME` opens when `NAME` is another way of opening a
+    /// component, not a component's own name: the component, and what it
+    /// is made from (`open iterm`: a terminal, `{"kind": "iterm"}`). The
+    /// pane is the component's, as any other of it. None by default.
+    fn variant(&self, name: &str) -> Option<(String, serde_json::Value)> {
+        let _ = name;
+        None
+    }
 
     /// The first words of the host's own commands (`set`, `layout save`):
     /// the command line hands a line starting with one, word for word, to

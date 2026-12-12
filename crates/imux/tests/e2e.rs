@@ -3351,3 +3351,200 @@ fn forgetting_a_copy_of_a_layout_keeps_the_records_the_first_needs() {
     assert!(out.status.success(), "{out:?}");
     assert!(!record.exists(), "named by no layout: forgotten");
 }
+
+/// A client attached to `session` in a terminal `rows` by `cols`, what
+/// it draws read as a terminal would show it.
+struct Attached {
+    child: Box<dyn portable_pty::Child + Send + Sync>,
+    writer: Box<dyn std::io::Write + Send>,
+    screen: std::sync::Arc<std::sync::Mutex<vt100::Parser>>,
+}
+
+impl Attached {
+    fn to(session: &Session, rows: u16, cols: u16) -> Self {
+        use portable_pty::{CommandBuilder, PtySize, native_pty_system};
+        use std::io::Read as _;
+        let pair = native_pty_system()
+            .openpty(PtySize {
+                rows,
+                cols,
+                pixel_width: 0,
+                pixel_height: 0,
+            })
+            .unwrap();
+        let mut command = CommandBuilder::new(env!("CARGO_BIN_EXE_imux"));
+        command.args(["attach", "-t", &session.name]);
+        command.env("IMUX_DIR", session.dir.join("run"));
+        command.env("XDG_STATE_HOME", session.dir.join("state"));
+        command.env("XDG_CONFIG_HOME", session.dir.join("config"));
+        command.env("TERM", "xterm-256color");
+        command.env_remove("IMUX");
+        command.env_remove("IMUX_SESSION");
+        let child = pair.slave.spawn_command(command).unwrap();
+        drop(pair.slave);
+        let mut reader = pair.master.try_clone_reader().unwrap();
+        let writer = pair.master.take_writer().unwrap();
+        let size = |n: u16| std::num::NonZeroU16::new(n).unwrap();
+        let screen = std::sync::Arc::new(std::sync::Mutex::new(vt100::Parser::new(
+            size(rows),
+            size(cols),
+            0,
+        )));
+        let drawn = std::sync::Arc::clone(&screen);
+        std::thread::spawn(move || {
+            // The pty kept open while the client reads it.
+            let _master = pair.master;
+            let mut buffer = [0; 8192];
+            while let Ok(read) = reader.read(&mut buffer) {
+                if read == 0 {
+                    break;
+                }
+                drawn.lock().unwrap().process(&buffer[..read]);
+            }
+        });
+        Self {
+            child,
+            writer,
+            screen,
+        }
+    }
+
+    /// What the client shows.
+    fn shown(&self) -> String {
+        self.screen.lock().unwrap().screen().contents()
+    }
+
+    /// `text` typed into the client, as a person types it.
+    fn type_in(&mut self, text: &str) {
+        use std::io::Write as _;
+        self.writer.write_all(text.as_bytes()).unwrap();
+        self.writer.flush().unwrap();
+    }
+
+    /// Waits for the client to show `what` (`said` in a failure).
+    fn shows(&self, said: &str, what: impl Fn(&str) -> bool) {
+        let since = Instant::now();
+        loop {
+            let shown = self.shown();
+            if what(&shown) {
+                return;
+            }
+            assert!(
+                since.elapsed() < Duration::from_secs(15),
+                "{said}; the client shows:\n{shown}"
+            );
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+}
+
+impl Drop for Attached {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+#[test]
+fn an_iterm_runs_a_line_from_its_box_and_shows_the_output_in_a_block() {
+    // The config's default pane an iterm: the session's first shell is one.
+    let dir = std::env::temp_dir().join(format!("imux-e2e-{}-iterm", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("config/imux")).unwrap();
+    std::fs::write(dir.join("config/imux/config"), "default_pane iterm\n").unwrap();
+    let session = Session {
+        name: "iterm".to_owned(),
+        dir,
+    };
+    let out = session
+        .command(&["new", "-s", "iterm", "-d"])
+        .env("SHELL", "/bin/bash")
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "the session starts: {out:?}");
+    let panes = session.call("pane.list", "{}");
+    let first = &panes[0];
+    assert_eq!(
+        first["status"]["iterm"], true,
+        "an iterm by default: {first}"
+    );
+    let mut client = Attached::to(&session, 30, 100);
+    client.shows("the box, under its border", |shown| {
+        shown.lines().any(|line| line.starts_with("❯ ")) && shown.contains("──")
+    });
+    wait_for("the shell hooked", || {
+        session.call("pane.list", "{}")[0]["status"]["shell"]["hooked"] == true
+    });
+    // Typed into the box (INPUT: i), run with Enter.
+    client.type_in("i");
+    client.type_in("echo imux-$((6*7))\r");
+    client.shows("the command's block: its header and output", |shown| {
+        shown
+            .lines()
+            .any(|line| line.contains(" echo imux-$((6*7))") && line.contains("✓"))
+            && shown.contains("\nimux-42")
+    });
+    // The prompt the shell draws is not shown: the box is its place.
+    assert!(
+        !client.shown().lines().any(|line| line.contains("$ echo")),
+        "{}",
+        client.shown()
+    );
+    // A line ending in `\` goes on in the box; Enter on the whole runs it.
+    client.type_in("echo one \\\r");
+    client.shows("the box grown a line", |shown| {
+        shown.contains("❯ echo one \\")
+    });
+    client.type_in("two\r");
+    client.shows("the line run whole", |shown| shown.contains("one two"));
+    // A failure's header says its code.
+    client.type_in("(exit 3)\r");
+    client.shows("the failure's code", |shown| shown.contains("✗ 3"));
+    // A command reading a line is typed to from the box.
+    client.type_in("read -p 'name? ' n; echo hi-$n\r");
+    client.shows("the box sending to the program", |shown| {
+        shown.lines().any(|line| line.starts_with("↳ ")) && shown.contains("Enter sends a line")
+    });
+    client.type_in("bob\r");
+    client.shows("the line it read", |shown| shown.contains("hi-bob"));
+    // Its block folded, walking the blocks (Ctrl+Up, Enter), its output
+    // hidden; Escape back to the box.
+    client.type_in("\x1b[1;5A");
+    client.shows("the blocks walked", |shown| shown.contains("blocks: j/k"));
+    client.type_in("\r");
+    client.shows("the block folded", |shown| !shown.contains("hi-bob"));
+    client.type_in("\x1b");
+    client.shows("back to the box", |shown| !shown.contains("blocks: j/k"));
+    // Tab completes a command's name from PATH; Ctrl+C drops the line.
+    client.type_in("printen\t");
+    client.shows("the name completed", |shown| shown.contains("❯ printenv"));
+    client.type_in("\x03");
+    client.shows("the box empty again", |shown| {
+        shown
+            .lines()
+            .last()
+            .is_some_and(|line| line.trim_end() == "❯")
+    });
+    // A program on the alternate screen has the whole pane; the box comes
+    // back when it leaves.
+    client.type_in("printf '\\033[?1049hFULL-SCREEN'; sleep 2; printf '\\033[?1049l'\r");
+    // (Its first cell under the mode's letter.)
+    client.shows("the program's screen, no box", |shown| {
+        shown.contains("ULL-SCREEN") && !shown.contains("──")
+    });
+    client.shows("the box back, the command's block ended", |shown| {
+        shown.contains("──")
+            && shown
+                .lines()
+                .any(|line| line.contains("❯ printf") && line.contains("✓"))
+    });
+    // `:` on an empty box is imux's command line, on the pane's last row.
+    client.type_in(":");
+    client.type_in("pane iterm\r");
+    wait_for("the pane a terminal again", || {
+        session.call("pane.list", "{}")[0]["status"]["iterm"] == false
+    });
+    client.shows("the shell's own prompt and lines back", |shown| {
+        shown.contains("echo imux-$((6*7))") && !shown.contains("❯ echo imux")
+    });
+}

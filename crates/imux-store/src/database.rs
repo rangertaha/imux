@@ -1,37 +1,109 @@
-//! The store's database, the one way to it: every query and write goes
-//! through here, so that no failure is dropped unseen (a write that
-//! fails is told on stderr, and its caller told too), and the archive's
-//! rows are added and dropped by tested calls.
+//! The store's database, the one way to it: SQLite, its tables `SeaORM`
+//! entities (`entity.rs`). Every query and write goes through here, so
+//! that no failure is dropped unseen (a write that fails is told on
+//! stderr, and its caller told too), and the archive's rows are added and
+//! dropped by tested calls.
+//!
+//! One connection, one task: a write is queued and nobody waits for it
+//! (an event kept costs the store's thread no round trip), and a query
+//! waits only for what was queued before it, so it reads every write made
+//! before it was asked.
 
+use std::future::Future;
 use std::path::Path;
+use std::pin::Pin;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Duration;
 
+use chrono::{DateTime, SecondsFormat, Utc};
+use sea_orm::sea_query::{Expr, Index, OnConflict};
+use sea_orm::{
+    ActiveValue::{NotSet, Set},
+    ColumnTrait, Condition, ConnectionTrait, DatabaseConnection, DbBackend, DbErr, EntityTrait,
+    QueryFilter, QueryOrder, QuerySelect, Schema, TransactionTrait,
+};
 use serde_json::{Value, json};
-use surrealdb::Surreal;
-use surrealdb::engine::local::{Db, SurrealKv};
 
-/// SurrealDB embedded, on SurrealKV, and the runtime it runs on.
+use crate::entity::{
+    archive, chat, dag_need, dag_pipe, dag_run, dag_task, event, mesh_config, mesh_door, mesh_peer,
+    mesh_trust, metric, note, perf_call, perf_node, span, typed,
+};
+
+/// The database's file, in the folder it is given.
+const FILE: &str = "store.sqlite3";
+
+/// The file held while a store has the database open: one store opens it
+/// at a time (another session's waits, `open_waiting`).
+const LOCK: &str = "store.lock";
+
+/// How long a query a caller asks for may run: one asked of a database
+/// grown large (a day of spans) fails, rather than holding the store,
+/// and every other call, for minutes.
+pub(crate) const ASKED_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// The most writes queued: a store that falls this far behind waits
+/// for the database, never holds more.
+const MOST_QUEUED: usize = 4096;
+
+/// The least time between two compactions (`PRAGMA incremental_vacuum`):
+/// rows are taken away often (the archive's oldest at each write past its
+/// cap), and a compaction moves the database's pages.
+const COMPACT_EVERY: Duration = Duration::from_secs(3600);
+
+/// The fields of a metrics sample `store.metrics` answers with.
+const METRIC_FIELDS: [&str; 10] = [
+    "fps",
+    "frames",
+    "draw_us",
+    "input_to_frame_us",
+    "bytes_in",
+    "bytes_out",
+    "messages",
+    "clients",
+    "rss_kb",
+    "cpu_ms",
+];
+
+/// The most rows one `INSERT` carries: SQLite's bound values are capped
+/// (32766), and a span has eleven.
+const ROWS_A_STATEMENT: usize = 1000;
+
+/// The most words a search tests: past them, the rest of a text is not
+/// searched for (as `imux search` reads its queries).
+pub(crate) const MOST_WORDS: usize = 64;
+
+/// A job of the database's task: it runs on the connection, in turn.
+type Job = Box<dyn FnOnce(Conn) -> Pin<Box<dyn Future<Output = ()> + Send>> + Send>;
+
+/// The connection, and the deadline the query running on it is held to
+/// (milliseconds since 1970; 0 for none), read by SQLite's progress
+/// handler, which interrupts it once past.
+#[derive(Clone)]
+pub(crate) struct Conn {
+    pub(crate) db: DatabaseConnection,
+    deadline: Arc<AtomicU64>,
+}
+
+/// SQLite, its one connection, and the runtime it runs on.
 pub(crate) struct Database {
     /// Held for the database's task, which runs on it, and stopped
     /// with the store.
     _runtime: tokio::runtime::Runtime,
-    /// Every query and write, done in the order given by one task on
-    /// the runtime: a write is queued and nobody waits for it (an
-    /// event kept costs the store's thread no round trip), and a query
-    /// waits only for what was queued before it, so it reads every
-    /// write made before it was asked.
     jobs: tokio::sync::mpsc::Sender<Job>,
     /// The next archive row's place: rows are ordered by it, never by
     /// the clock (rows of one batch share a time; "the oldest" by time
     /// would be any of them).
-    next_seq: std::sync::atomic::AtomicU64,
+    next_seq: AtomicU64,
     /// When the database is next compacted: see [`Database::compact_due`].
     compaction: std::sync::Mutex<Compaction>,
+    /// Held locked while it is open: see [`LOCK`].
+    _lock: std::fs::File,
 }
 
-/// SurrealKV keeps a deleted row's bytes on disk (in its log and its
-/// tables) until it is compacted: rows taken away (the archive's oldest,
-/// what is kept for a while) and nothing compacted, the folder grows
-/// without end, through restarts, whatever the caps.
+/// SQLite keeps a deleted row's pages in its file, free for its next
+/// rows, until it is compacted: rows taken away and nothing compacted,
+/// the file never shrinks, whatever the caps.
 #[derive(Debug)]
 struct Compaction {
     /// Rows taken away since the last compaction (or this run began: what
@@ -40,61 +112,1401 @@ struct Compaction {
     /// When it was last compacted, this run.
     last: Option<std::time::Instant>,
     /// The least time between two compactions.
-    every: std::time::Duration,
+    every: Duration,
 }
 
-/// The least time between two compactions: rows are taken away often (the
-/// archive's oldest at each write past its cap), and a compaction rewrites
-/// the database's tables.
-const COMPACT_EVERY: std::time::Duration = std::time::Duration::from_secs(3600);
-
-/// The largest row kept in SurrealKV's tables rather than its value log:
-/// more than any the store writes (an archive row is 8 KiB).
-const KEPT_IN_TABLES: usize = 1024 * 1024;
-
-/// How long a query a caller asks for may run (`TIMEOUT`, as SurrealQL
-/// says it): one asked of a database grown large (a day of spans) fails,
-/// rather than holding the store, and every other call, for minutes.
-pub(crate) const ASKED_WITHIN: &str = "10s";
-const ASKED_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
-
-/// The write that keeps an input history `entry` of `session`: a row by
-/// session, time and number, so that a command's end fills in its row.
-/// Its time with its number: numbers start again with each run of a
-/// session of the same name, and a run never takes an earlier one's rows.
-pub(crate) fn typed_row(session: &Value, entry: &Value) -> (&'static str, Value) {
-    (
-        "UPSERT type::record('typed', [$sess, $at_ms, $id]) CONTENT { session: $sess, entry: $id, kind: $kind, text: $text, pane: $pane, status: $status, took_ms: $took_ms, at: time::from_millis($at_ms) } RETURN NONE",
-        json!({
-            "sess": session, "id": entry["id"], "kind": entry["kind"],
-            "text": entry["text"], "pane": entry["pane"], "status": entry["status"],
-            "took_ms": entry["took_ms"], "at_ms": entry["at_ms"],
-        }),
-    )
+/// Milliseconds since 1970, by this clock.
+fn now_ms() -> u64 {
+    u64::try_from(Utc::now().timestamp_millis()).unwrap_or(0)
 }
 
-/// The write that keeps a note (`saved`) or takes it away.
-pub(crate) fn note_row(saved: bool, note: &Value) -> (&'static str, Value) {
-    let params = json!({
-        "nid": note["id"], "title": note["title"], "text": note["text"], "at_ms": note["at_ms"],
-    });
-    if saved {
-        (
-            "UPSERT type::record('note', $nid) CONTENT { title: $title, text: $text, at: time::from_millis($at_ms) } RETURN NONE",
-            params,
-        )
-    } else {
-        ("DELETE type::record('note', $nid) RETURN NONE", params)
+/// A time as the store says it: RFC 3339, in UTC.
+pub(crate) fn said(at: DateTime<Utc>) -> Value {
+    Value::from(at.to_rfc3339_opts(SecondsFormat::AutoSi, true))
+}
+
+/// `value`, unless it is null.
+fn given(value: &Value) -> Option<Value> {
+    (!value.is_null()).then(|| value.clone())
+}
+
+/// A number given as JSON, as SQLite keeps it.
+fn whole(value: &Value) -> i64 {
+    value
+        .as_i64()
+        .or_else(|| value.as_u64().map(|n| i64::try_from(n).unwrap_or(i64::MAX)))
+        .unwrap_or(0)
+}
+
+/// `at_ms` (milliseconds since 1970) as a time; now when it is none.
+fn at_ms(value: &Value) -> DateTime<Utc> {
+    value
+        .as_i64()
+        .and_then(DateTime::from_timestamp_millis)
+        .unwrap_or_else(Utc::now)
+}
+
+/// The words of `text` searched for: lowercased, each once, the first
+/// [`MOST_WORDS`] of them.
+pub(crate) fn words(text: &str) -> Vec<String> {
+    let mut seen = std::collections::HashSet::new();
+    text.to_lowercase()
+        .split_whitespace()
+        .filter(|word| seen.insert(*word))
+        .take(MOST_WORDS)
+        .map(str::to_owned)
+        .collect()
+}
+
+/// The condition that column `lower` (a text lowercased as Rust does it)
+/// holds every one of `words`: each its own bound value, never written
+/// into the query.
+pub(crate) fn holds_every_word(lower: impl ColumnTrait, words: &[String]) -> Condition {
+    words.iter().fold(Condition::all(), |all, word| {
+        all.add(Expr::cust_with_values(
+            format!("instr(\"{}\", ?) > 0", lower.as_str()),
+            [word.clone()],
+        ))
+    })
+}
+
+/// `text` (`90s`, `10m`, `2h`, `1d`; a number alone is seconds) as a
+/// duration.
+pub(crate) fn duration(text: &str) -> Result<Duration, String> {
+    let text = text.trim();
+    let (number, unit) = text
+        .find(|c: char| !c.is_ascii_digit())
+        .map_or((text, "s"), |at| text.split_at(at));
+    let number: u64 = number
+        .parse()
+        .map_err(|_| format!("{text:?} is no duration: 90s, 10m, 2h, 1d"))?;
+    let seconds = match unit {
+        "s" => 1,
+        "m" => 60,
+        "h" => 3600,
+        "d" => 86_400,
+        _ => return Err(format!("{text:?} is no duration: 90s, 10m, 2h, 1d")),
+    };
+    Ok(Duration::from_secs(number.saturating_mul(seconds)))
+}
+
+/// The rows `query` (SQL, its `?` bound to `values` in order) answers,
+/// as JSON objects: each value as SQLite holds it (an integer, a real,
+/// text, null; bytes as hex), computed columns too.
+pub(crate) async fn rows(
+    db: &DatabaseConnection,
+    query: &str,
+    values: &[Value],
+) -> Result<Vec<Value>, DbErr> {
+    use sqlx::{Column as _, Row as _, TypeInfo as _, ValueRef as _};
+    // The query is the caller's: a store method's own, or an admin's (`store.query`).
+    let mut statement = sqlx::query(sqlx::AssertSqlSafe(query.to_owned()));
+    for value in values {
+        statement = match value {
+            Value::Null => statement.bind(None::<String>),
+            Value::Bool(yes) => statement.bind(*yes),
+            Value::Number(n) => match n.as_i64() {
+                Some(n) => statement.bind(n),
+                None => statement.bind(n.as_f64()),
+            },
+            Value::String(text) => statement.bind(text.clone()),
+            other => statement.bind(other.to_string()),
+        };
+    }
+    let found = statement
+        .fetch_all(db.get_sqlite_connection_pool())
+        .await
+        .map_err(|err| DbErr::Custom(err.to_string()))?;
+    let value = |row: &sqlx::sqlite::SqliteRow, at: usize| -> Value {
+        let Ok(raw) = row.try_get_raw(at) else {
+            return Value::Null;
+        };
+        if raw.is_null() {
+            return Value::Null;
+        }
+        match raw.type_info().name() {
+            "INTEGER" => row.try_get::<i64, _>(at).map_or(Value::Null, Value::from),
+            "REAL" => row.try_get::<f64, _>(at).map_or(Value::Null, Value::from),
+            "BLOB" => row.try_get::<Vec<u8>, _>(at).map_or(Value::Null, |bytes| {
+                Value::from(bytes.iter().fold(String::new(), |mut hex, byte| {
+                    use std::fmt::Write as _;
+                    let _ = write!(hex, "{byte:02x}");
+                    hex
+                }))
+            }),
+            _ => row
+                .try_get::<String, _>(at)
+                .map_or(Value::Null, Value::from),
+        }
+    };
+    Ok(found
+        .iter()
+        .map(|row| {
+            Value::Object(
+                row.columns()
+                    .iter()
+                    .enumerate()
+                    .map(|(at, column)| (column.name().to_owned(), value(row, at)))
+                    .collect(),
+            )
+        })
+        .collect())
+}
+
+/// A table whose rows are kept for a while, and the clock they are timed
+/// by: taken away by [`Database::prune`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Kept {
+    Event,
+    Metric,
+    Typed,
+    Chat,
+    /// Timed in microseconds since 1970, as ctm times spans.
+    Span,
+}
+
+/// The job's error said: an interrupted query as having run past its time.
+fn told(err: &DbErr, within: Option<Duration>) -> String {
+    let said = err.to_string();
+    match within {
+        Some(within) if said.contains("interrupt") => {
+            format!("the query ran over {}s: stopped", within.as_secs())
+        }
+        _ => said,
     }
 }
 
-/// The write that takes away every note but those `all` names (its
-/// `ids`): one taken away while no store was running.
-pub(crate) fn notes_only(all: &Value) -> (&'static str, Value) {
-    (
-        "DELETE note WHERE record::id(id) NOTINSIDE $ids RETURN NONE",
-        json!({ "ids": all["ids"] }),
-    )
+impl Database {
+    /// The database in folder `path`, its tables made when missing.
+    /// Refused, saying it is locked, while another store has it open.
+    pub(crate) fn open(path: &Path) -> Result<Self, String> {
+        imux_kernel::dirs::private_dir(path).map_err(|err| format!("{}: {err}", path.display()))?;
+        // Made when missing, never emptied: only its lock is of use.
+        let lock =
+            imux_kernel::dirs::private_file(&path.join(LOCK), imux_kernel::dirs::Private::Append)
+                .map_err(|err| format!("{}: {err}", path.join(LOCK).display()))?;
+        match lock.try_lock() {
+            Ok(()) => {}
+            Err(std::fs::TryLockError::WouldBlock) => {
+                return Err(format!("{}: locked", path.display()));
+            }
+            Err(std::fs::TryLockError::Error(err)) => {
+                return Err(format!("{}: {err}", path.join(LOCK).display()));
+            }
+        }
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .build()
+            .map_err(|err| err.to_string())?;
+        let deadline = Arc::new(AtomicU64::new(0));
+        let file = path.join(FILE);
+        let conn = runtime.block_on(connect(&file, Arc::clone(&deadline)))?;
+        let (jobs, mut queued) = tokio::sync::mpsc::channel::<Job>(MOST_QUEUED);
+        let worker = Conn { db: conn, deadline };
+        runtime.spawn(async move {
+            while let Some(job) = queued.recv().await {
+                job(worker.clone()).await;
+            }
+        });
+        let database = Self {
+            _runtime: runtime,
+            jobs,
+            next_seq: AtomicU64::new(0),
+            compaction: std::sync::Mutex::new(Compaction {
+                due: true,
+                last: None,
+                every: COMPACT_EVERY,
+            }),
+            _lock: lock,
+        };
+        database.run(None, |conn| async move { define(&conn.db).await })?;
+        let last = database.last_seq()?;
+        database
+            .next_seq
+            .store(last.map_or(0, |last| last + 1), Ordering::Relaxed);
+        Ok(database)
+    }
+
+    /// `work` run on the connection once what was queued before it is
+    /// done: its answer. Held to `within`, if given: SQLite interrupts it
+    /// past then, and it is an error.
+    pub(crate) fn run<T, F, Fut>(&self, within: Option<Duration>, work: F) -> Result<T, String>
+    where
+        T: Send + 'static,
+        F: FnOnce(Conn) -> Fut + Send + 'static,
+        Fut: Future<Output = Result<T, DbErr>> + Send + 'static,
+    {
+        let (answer, answered) = tokio::sync::oneshot::channel();
+        let job: Job = Box::new(move |conn: Conn| {
+            Box::pin(async move {
+                let deadline = Arc::clone(&conn.deadline);
+                if let Some(within) = within {
+                    let ms = u64::try_from(within.as_millis()).unwrap_or(u64::MAX);
+                    deadline.store(now_ms().saturating_add(ms), Ordering::Relaxed);
+                }
+                let done = work(conn).await;
+                deadline.store(0, Ordering::Relaxed);
+                let _ = answer.send(done.map_err(|err| told(&err, within)));
+            })
+        });
+        self.jobs
+            .blocking_send(job)
+            .map_err(|_| "the database stopped".to_owned())?;
+        answered
+            .blocking_recv()
+            .map_err(|_| "the database stopped".to_owned())?
+    }
+
+    /// [`Database::run`] for a caller (a `store.*` or `perf.*` call,
+    /// whatever its role): stopped, and an error, past ten seconds, so
+    /// that no call holds the store from every other.
+    pub(crate) fn ask<T, F, Fut>(&self, work: F) -> Result<T, String>
+    where
+        T: Send + 'static,
+        F: FnOnce(Conn) -> Fut + Send + 'static,
+        Fut: Future<Output = Result<T, DbErr>> + Send + 'static,
+    {
+        self.run(Some(ASKED_TIMEOUT), work)
+    }
+
+    /// A write whose result nothing waits on (an event kept, a run's
+    /// state): queued, done in its turn, its failure told on stderr as
+    /// `what`.
+    pub(crate) fn write<F, Fut>(&self, what: &'static str, work: F)
+    where
+        F: FnOnce(Conn) -> Fut + Send + 'static,
+        Fut: Future<Output = Result<(), DbErr>> + Send + 'static,
+    {
+        let job: Job = Box::new(move |conn: Conn| {
+            Box::pin(async move {
+                if let Err(err) = work(conn).await {
+                    eprintln!("imux store: {what}: {err}");
+                }
+            })
+        });
+        if self.jobs.blocking_send(job).is_err() {
+            eprintln!("imux store: the database stopped: a write lost");
+        }
+    }
+
+    /// `query` (SQL, its `?` bound to `params` in order) answered as JSON
+    /// rows: read only, whoever asks (`store.query`, for an admin), held
+    /// to the time any call is.
+    pub(crate) fn query(&self, query: &str, params: &[Value]) -> Result<Vec<Value>, String> {
+        let (query, params) = (query.to_owned(), params.to_vec());
+        self.ask(move |conn| async move {
+            conn.db.execute_unprepared("PRAGMA query_only = ON").await?;
+            let found = rows(&conn.db, &query, &params).await;
+            conn.db
+                .execute_unprepared("PRAGMA query_only = OFF")
+                .await?;
+            found
+        })
+    }
+
+    /// Every write queued before this, done.
+    pub(crate) fn settled(&self) -> Result<(), String> {
+        self.run(None, |_| async { Ok(()) })
+    }
+
+    /// Event `topic` of `session` kept.
+    pub(crate) fn keep_event(&self, session: &str, topic: &str, data: &Value) {
+        let row = event::ActiveModel {
+            id: NotSet,
+            session: Set(session.to_owned()),
+            topic: Set(topic.to_owned()),
+            data: Set(data.clone()),
+            at: Set(Utc::now()),
+        };
+        self.write("event", |conn| async move {
+            event::Entity::insert(row)
+                .exec_without_returning(&conn.db)
+                .await
+                .map(drop)
+        });
+    }
+
+    /// A metrics sample of `session` kept.
+    pub(crate) fn keep_metric(&self, session: &str, sample: &Value) {
+        let row = metric::ActiveModel {
+            id: NotSet,
+            session: Set(session.to_owned()),
+            sample: Set(sample.clone()),
+            at: Set(Utc::now()),
+        };
+        self.write("metric", |conn| async move {
+            metric::Entity::insert(row)
+                .exec_without_returning(&conn.db)
+                .await
+                .map(drop)
+        });
+    }
+
+    /// An input history `entry` of `session` kept: a row by session, time
+    /// and number, so that a command's end fills in its row. Its time
+    /// with its number: numbers start again with each run of a session of
+    /// the same name, and a run never takes an earlier one's rows.
+    pub(crate) fn keep_typed(&self, session: &Value, entry: &Value) {
+        let text = entry["text"].as_str().unwrap_or_default().to_owned();
+        let row = typed::ActiveModel {
+            session: Set(session.as_str().unwrap_or_default().to_owned()),
+            at_ms: Set(whole(&entry["at_ms"])),
+            entry: Set(whole(&entry["id"])),
+            kind: Set(entry["kind"].as_str().map(str::to_owned)),
+            lower: Set(text.to_lowercase()),
+            text: Set(text),
+            pane: Set(given(&entry["pane"])),
+            status: Set(given(&entry["status"])),
+            took_ms: Set(given(&entry["took_ms"])),
+            at: Set(at_ms(&entry["at_ms"])),
+        };
+        self.write("typed", |conn| async move {
+            typed::Entity::insert(row)
+                .on_conflict(
+                    OnConflict::columns([
+                        typed::Column::Session,
+                        typed::Column::AtMs,
+                        typed::Column::Entry,
+                    ])
+                    .update_columns([
+                        typed::Column::Kind,
+                        typed::Column::Text,
+                        typed::Column::Lower,
+                        typed::Column::Pane,
+                        typed::Column::Status,
+                        typed::Column::TookMs,
+                        typed::Column::At,
+                    ])
+                    .to_owned(),
+                )
+                .exec_without_returning(&conn.db)
+                .await
+                .map(drop)
+        });
+    }
+
+    /// A note kept (`saved`), or taken away.
+    pub(crate) fn keep_note(&self, saved: bool, note: &Value) {
+        let id = note["id"]
+            .as_str()
+            .map_or_else(|| note["id"].to_string(), str::to_owned);
+        if !saved {
+            self.write("note", |conn| async move {
+                note::Entity::delete_by_id(id)
+                    .exec(&conn.db)
+                    .await
+                    .map(drop)
+            });
+            return;
+        }
+        let text = note["text"].as_str().unwrap_or_default().to_owned();
+        let title = given(&note["title"]);
+        let lower = format!(
+            "{}\n{}",
+            title.as_ref().and_then(Value::as_str).unwrap_or_default(),
+            text
+        )
+        .to_lowercase();
+        let row = note::ActiveModel {
+            id: Set(id),
+            title: Set(title),
+            text: Set(text),
+            lower: Set(lower),
+            at: Set(at_ms(&note["at_ms"])),
+        };
+        self.write("note", |conn| async move {
+            note::Entity::insert(row)
+                .on_conflict(
+                    OnConflict::column(note::Column::Id)
+                        .update_columns([
+                            note::Column::Title,
+                            note::Column::Text,
+                            note::Column::Lower,
+                            note::Column::At,
+                        ])
+                        .to_owned(),
+                )
+                .exec_without_returning(&conn.db)
+                .await
+                .map(drop)
+        });
+    }
+
+    /// Every note but those `ids` names taken away: one taken away while
+    /// no store was running.
+    pub(crate) fn notes_only(&self, ids: Vec<String>) {
+        self.write("notes", |conn| async move {
+            note::Entity::delete_many()
+                .filter(note::Column::Id.is_not_in(ids))
+                .exec(&conn.db)
+                .await
+                .map(drop)
+        });
+    }
+
+    /// A chat message kept, by its id (heard twice, kept once; one from
+    /// the mesh under its peer, by [`chat_message`]).
+    pub(crate) fn keep_chat(&self, message: &Value) {
+        let text = message["text"].as_str().unwrap_or_default().to_owned();
+        let row = chat::ActiveModel {
+            id: Set(message["id"]
+                .as_str()
+                .map_or_else(|| message["id"].to_string(), str::to_owned)),
+            from: Set(given(&message["from"])),
+            name: Set(given(&message["name"])),
+            lower: Set(text.to_lowercase()),
+            text: Set(text),
+            me: Set(message["me"].as_bool().unwrap_or(false)),
+            to: Set(given(&message["to"])),
+            agent: Set(message["agent"].as_bool().unwrap_or(false)),
+            at: Set(at_ms(&message["at_ms"])),
+        };
+        self.write("chat", |conn| async move {
+            chat::Entity::insert(row)
+                .on_conflict(
+                    OnConflict::column(chat::Column::Id)
+                        .update_columns([
+                            chat::Column::From,
+                            chat::Column::Name,
+                            chat::Column::Text,
+                            chat::Column::Lower,
+                            chat::Column::Me,
+                            chat::Column::To,
+                            chat::Column::Agent,
+                            chat::Column::At,
+                        ])
+                        .to_owned(),
+                )
+                .exec_without_returning(&conn.db)
+                .await
+                .map(drop)
+        });
+    }
+
+    /// Run `run`'s state, as `dag.run` says it as it ends: kept even when
+    /// its start was never heard.
+    pub(crate) fn run_state(&self, run: &Value, state: &Value) {
+        let row = dag_run::ActiveModel {
+            run: Set(run.as_str().map_or_else(|| run.to_string(), str::to_owned)),
+            plan: NotSet,
+            state: Set(given(state)),
+            began: NotSet,
+            ended: Set(Some(Utc::now())),
+        };
+        self.write("dag run", |conn| async move {
+            dag_run::Entity::insert(row)
+                .on_conflict(
+                    OnConflict::column(dag_run::Column::Run)
+                        .update_columns([dag_run::Column::State, dag_run::Column::Ended])
+                        .to_owned(),
+                )
+                .exec_without_returning(&conn.db)
+                .await
+                .map(drop)
+        });
+    }
+
+    /// Task `task` of run `run`'s state, as `dag.task` says it.
+    pub(crate) fn task_state(&self, data: &Value) {
+        let text = |value: &Value| {
+            value
+                .as_str()
+                .map_or_else(|| value.to_string(), str::to_owned)
+        };
+        let row = dag_task::ActiveModel {
+            run: Set(text(&data["run"])),
+            task: Set(text(&data["task"])),
+            command: NotSet,
+            node: NotSet,
+            state: Set(given(&data["state"])),
+            pane: Set(given(&data["pane"])),
+            code: Set(given(&data["code"])),
+            at: Set(Some(Utc::now())),
+        };
+        self.write("dag task", |conn| async move {
+            dag_task::Entity::insert(row)
+                .on_conflict(
+                    OnConflict::columns([dag_task::Column::Run, dag_task::Column::Task])
+                        .update_columns([
+                            dag_task::Column::State,
+                            dag_task::Column::Pane,
+                            dag_task::Column::Code,
+                            dag_task::Column::At,
+                        ])
+                        .to_owned(),
+                )
+                .exec_without_returning(&conn.db)
+                .await
+                .map(drop)
+        });
+    }
+
+    /// Takes away the rows of `table` older than `kept`.
+    pub(crate) fn prune(&self, table: Kept, kept: Duration) {
+        let cut = Utc::now() - chrono::Duration::from_std(kept).unwrap_or(chrono::Duration::MAX);
+        self.write("prune", move |conn| async move {
+            let db = &conn.db;
+            match table {
+                Kept::Event => event::Entity::delete_many()
+                    .filter(event::Column::At.lt(cut))
+                    .exec(db)
+                    .await
+                    .map(drop),
+                Kept::Metric => metric::Entity::delete_many()
+                    .filter(metric::Column::At.lt(cut))
+                    .exec(db)
+                    .await
+                    .map(drop),
+                Kept::Typed => typed::Entity::delete_many()
+                    .filter(typed::Column::At.lt(cut))
+                    .exec(db)
+                    .await
+                    .map(drop),
+                Kept::Chat => chat::Entity::delete_many()
+                    .filter(chat::Column::At.lt(cut))
+                    .exec(db)
+                    .await
+                    .map(drop),
+                Kept::Span => span::Entity::delete_many()
+                    .filter(span::Column::AtUs.lt(cut.timestamp_micros()))
+                    .exec(db)
+                    .await
+                    .map(drop),
+            }
+        });
+        // Their pages freed on disk in time, as the archive's are.
+        self.deleted();
+    }
+
+    /// The notes holding every word of `text` (case ignored, in the
+    /// title or anywhere in the text), the newest saved first: at most
+    /// `limit`.
+    pub(crate) fn notes(&self, text: &str, limit: usize) -> Result<Value, String> {
+        let words = words(text);
+        let found = self.ask(move |conn| async move {
+            note::Entity::find()
+                .filter(holds_every_word(note::Column::Lower, &words))
+                .order_by_desc(note::Column::At)
+                .limit(limit as u64)
+                .all(&conn.db)
+                .await
+        })?;
+        Ok(found
+            .into_iter()
+            .map(|note| json!({ "id": note.id, "title": note.title, "text": note.text, "at": said(note.at) }))
+            .collect())
+    }
+
+    /// The chat's messages holding every word of `text` (case ignored),
+    /// the newest first: at most `limit`.
+    pub(crate) fn chat(&self, text: &str, limit: usize) -> Result<Value, String> {
+        let words = words(text);
+        let found = self.ask(move |conn| async move {
+            chat::Entity::find()
+                .filter(holds_every_word(chat::Column::Lower, &words))
+                .order_by_desc(chat::Column::At)
+                .limit(limit as u64)
+                .all(&conn.db)
+                .await
+        })?;
+        Ok(found
+            .into_iter()
+            .map(|message| {
+                json!({
+                    "id": message.id, "from": message.from, "name": message.name,
+                    "text": message.text, "me": message.me, "to": message.to,
+                    "agent": message.agent, "at": said(message.at),
+                })
+            })
+            .collect())
+    }
+
+    /// The input history kept, the newest first: the entries holding
+    /// every word of `text` (case ignored), of `kind` and `session` when
+    /// given, each text once; at most `limit`.
+    pub(crate) fn typed(
+        &self,
+        text: &str,
+        kind: Option<&str>,
+        session: Option<&str>,
+        limit: usize,
+    ) -> Result<Value, String> {
+        let mut filter = holds_every_word(typed::Column::Lower, &words(text));
+        if let Some(kind) = kind {
+            filter = filter.add(typed::Column::Kind.eq(kind));
+        }
+        if let Some(session) = session {
+            filter = filter.add(typed::Column::Session.eq(session));
+        }
+        // Fetched past the limit: the same text kept once comes out after,
+        // and the limit is of the texts left.
+        let most = limit.saturating_mul(20).min(20_000) as u64;
+        let found = self.ask(move |conn| async move {
+            typed::Entity::find()
+                .filter(filter)
+                .order_by_desc(typed::Column::At)
+                .limit(most)
+                .all(&conn.db)
+                .await
+        })?;
+        let mut seen = std::collections::HashSet::new();
+        Ok(found
+            .into_iter()
+            .filter(|row| seen.insert(row.text.clone()))
+            .take(limit)
+            .map(|row| {
+                json!({
+                    "session": row.session, "id": row.entry, "kind": row.kind, "text": row.text,
+                    "pane": row.pane, "status": row.status, "took_ms": row.took_ms, "at": said(row.at),
+                })
+            })
+            .collect())
+    }
+
+    /// The newest chunks of `session`'s archive holding every one of
+    /// `words`: at most `limit`, each `{pane, title, at, text, seq}`.
+    pub(crate) fn search(
+        &self,
+        words: Vec<String>,
+        session: &str,
+        limit: usize,
+    ) -> Result<Vec<Value>, String> {
+        let session = session.to_owned();
+        let found = self.ask(move |conn| async move {
+            archive::Entity::find()
+                .filter(holds_every_word(archive::Column::Lower, &words))
+                .filter(archive::Column::Session.eq(session))
+                .order_by_desc(archive::Column::Seq)
+                .limit(limit as u64)
+                .all(&conn.db)
+                .await
+        })?;
+        Ok(found
+            .into_iter()
+            .map(|row| json!({ "pane": row.pane, "title": row.title, "at": said(row.at), "text": row.text, "seq": row.seq }))
+            .collect())
+    }
+
+    /// `session`'s events whose topic begins with `topic`, the newest
+    /// first: at most `limit`.
+    pub(crate) fn events(&self, session: &str, topic: &str, limit: usize) -> Result<Value, String> {
+        let (session, topic) = (session.to_owned(), topic.to_owned());
+        let found = self.ask(move |conn| async move {
+            event::Entity::find()
+                .filter(event::Column::Session.eq(session))
+                .filter(Expr::cust_with_values(
+                    "substr(\"topic\", 1, length(?)) = ?",
+                    [topic.clone(), topic],
+                ))
+                .order_by_desc(event::Column::At)
+                .limit(limit as u64)
+                .all(&conn.db)
+                .await
+        })?;
+        Ok(found
+            .into_iter()
+            .map(|row| json!({ "topic": row.topic, "data": row.data, "at": said(row.at) }))
+            .collect())
+    }
+
+    /// `session`'s metrics samples of the last `since`, the newest first:
+    /// at most `limit`.
+    pub(crate) fn metrics(
+        &self,
+        session: &str,
+        since: Duration,
+        limit: usize,
+    ) -> Result<Value, String> {
+        let session = session.to_owned();
+        let from = Utc::now() - chrono::Duration::from_std(since).unwrap_or(chrono::Duration::MAX);
+        let found = self.ask(move |conn| async move {
+            metric::Entity::find()
+                .filter(metric::Column::Session.eq(session))
+                .filter(metric::Column::At.gt(from))
+                .order_by_desc(metric::Column::At)
+                .limit(limit as u64)
+                .all(&conn.db)
+                .await
+        })?;
+        Ok(found
+            .into_iter()
+            .map(|row| {
+                let mut sample: serde_json::Map<String, Value> = METRIC_FIELDS
+                    .iter()
+                    .map(|field| ((*field).to_owned(), row.sample[*field].clone()))
+                    .collect();
+                sample.insert("at".to_owned(), said(row.at));
+                Value::Object(sample)
+            })
+            .collect())
+    }
+
+    /// The plans' runs, the newest begun first: at most `limit`.
+    pub(crate) fn runs(&self, limit: usize) -> Result<Value, String> {
+        let found = self.ask(move |conn| async move {
+            dag_run::Entity::find()
+                .order_by_desc(dag_run::Column::Began)
+                .limit(limit as u64)
+                .all(&conn.db)
+                .await
+        })?;
+        Ok(found
+            .into_iter()
+            .map(|run| {
+                json!({
+                    "run": run.run, "plan": run.plan, "state": run.state,
+                    "began": run.began.map(said), "ended": run.ended.map(said),
+                })
+            })
+            .collect())
+    }
+
+    /// Run `run`'s tasks, by name, each with the tasks it needs and those
+    /// it pipes to.
+    pub(crate) fn run_tasks(&self, run: &str) -> Result<Value, String> {
+        let run = run.to_owned();
+        let (tasks, needs, pipes) = self.ask(move |conn| async move {
+            let tasks = dag_task::Entity::find()
+                .filter(dag_task::Column::Run.eq(run.clone()))
+                .order_by_asc(dag_task::Column::Task)
+                .all(&conn.db)
+                .await?;
+            let needs = dag_need::Entity::find()
+                .filter(dag_need::Column::Run.eq(run.clone()))
+                .all(&conn.db)
+                .await?;
+            let pipes = dag_pipe::Entity::find()
+                .filter(dag_pipe::Column::Run.eq(run))
+                .all(&conn.db)
+                .await?;
+            Ok((tasks, needs, pipes))
+        })?;
+        Ok(tasks
+            .into_iter()
+            .map(|task| {
+                let needs: Vec<&str> = needs
+                    .iter()
+                    .filter(|need| need.task == task.task)
+                    .map(|need| need.need.as_str())
+                    .collect();
+                let pipes_to: Vec<&str> = pipes
+                    .iter()
+                    .filter(|pipe| pipe.from_task == task.task)
+                    .map(|pipe| pipe.to_task.as_str())
+                    .collect();
+                json!({
+                    "task": task.task, "command": task.command, "node": task.node,
+                    "state": task.state, "code": task.code, "needs": needs, "pipes_to": pipes_to,
+                })
+            })
+            .collect())
+    }
+
+    /// The last archive row's place, if any.
+    fn last_seq(&self) -> Result<Option<u64>, String> {
+        let last = self.run(None, |conn| async move {
+            archive::Entity::find()
+                .order_by_desc(archive::Column::Seq)
+                .one(&conn.db)
+                .await
+        })?;
+        Ok(last.and_then(|row| u64::try_from(row.seq).ok()))
+    }
+
+    /// How many rows the archive holds.
+    pub(crate) fn archive_rows(&self) -> Result<usize, String> {
+        use sea_orm::PaginatorTrait as _;
+        let count = self.run(None, |conn| async move {
+            archive::Entity::find().count(&conn.db).await
+        })?;
+        usize::try_from(count).map_err(|err| err.to_string())
+    }
+
+    /// Rows of what pane `pane` wrote, `texts` in order: all written in
+    /// one transaction, one round trip, or none.
+    /// Each row says its session: a pane's number is the session's own.
+    pub(crate) fn add_rows(
+        &self,
+        session: &str,
+        pane: u32,
+        title: &str,
+        texts: &[&str],
+    ) -> Result<(), String> {
+        if texts.is_empty() {
+            return Ok(());
+        }
+        let first = self.next_seq.load(Ordering::Relaxed);
+        let at = Utc::now();
+        let rows: Vec<archive::ActiveModel> = (first..)
+            .zip(texts)
+            .map(|(seq, text)| archive::ActiveModel {
+                seq: Set(i64::try_from(seq).unwrap_or(i64::MAX)),
+                session: Set(session.to_owned()),
+                pane: Set(i64::from(pane)),
+                title: Set(title.to_owned()),
+                text: Set((*text).to_owned()),
+                lower: Set(text.to_lowercase()),
+                at: Set(at),
+            })
+            .collect();
+        self.run(None, |conn| async move {
+            let txn = conn.db.begin().await?;
+            for rows in rows.chunks(ROWS_A_STATEMENT) {
+                archive::Entity::insert_many(rows.to_vec())
+                    .exec_without_returning(&txn)
+                    .await?;
+            }
+            txn.commit().await
+        })?;
+        // Taken only once written: a failed batch leaves no gap.
+        self.next_seq
+            .store(first + texts.len() as u64, Ordering::Relaxed);
+        Ok(())
+    }
+
+    /// A plan's run as a graph, in one transaction (never half of one):
+    /// the run, its `tasks` (`{task, command, node, needs}`), the tasks
+    /// each needs and `pipes` (`{from, to, from_end, to_end}`) between
+    /// them.
+    pub(crate) fn add_run(
+        &self,
+        run: &Value,
+        plan: &Value,
+        tasks: &[Value],
+        pipes: &[Value],
+    ) -> Result<(), String> {
+        let text = |value: &Value| {
+            value
+                .as_str()
+                .map_or_else(|| value.to_string(), str::to_owned)
+        };
+        let id = text(run);
+        let run = dag_run::ActiveModel {
+            run: Set(id.clone()),
+            plan: Set(given(plan)),
+            state: Set(Some(json!("running"))),
+            began: Set(Some(Utc::now())),
+            ended: Set(None),
+        };
+        let mut rows = Vec::new();
+        let mut needs = Vec::new();
+        for task in tasks {
+            let name = text(&task["task"]);
+            for need in task["needs"].as_array().into_iter().flatten() {
+                needs.push(dag_need::ActiveModel {
+                    run: Set(id.clone()),
+                    task: Set(name.clone()),
+                    need: Set(text(need)),
+                });
+            }
+            rows.push(dag_task::ActiveModel {
+                run: Set(id.clone()),
+                task: Set(name),
+                command: Set(given(&task["command"])),
+                node: Set(given(&task["node"])),
+                state: Set(Some(json!("waiting"))),
+                pane: Set(None),
+                code: Set(None),
+                at: Set(None),
+            });
+        }
+        let pipes: Vec<dag_pipe::ActiveModel> = pipes
+            .iter()
+            .map(|pipe| dag_pipe::ActiveModel {
+                run: Set(id.clone()),
+                from_task: Set(text(&pipe["from"])),
+                to_task: Set(text(&pipe["to"])),
+                from_end: Set(given(&pipe["from_end"])),
+                to_end: Set(given(&pipe["to_end"])),
+            })
+            .collect();
+        self.run(None, |conn| async move {
+            let txn = conn.db.begin().await?;
+            dag_run::Entity::insert(run)
+                .exec_without_returning(&txn)
+                .await?;
+            for rows in rows.chunks(ROWS_A_STATEMENT) {
+                dag_task::Entity::insert_many(rows.to_vec())
+                    .exec_without_returning(&txn)
+                    .await?;
+            }
+            // A need named twice is one edge.
+            for needs in needs.chunks(ROWS_A_STATEMENT) {
+                dag_need::Entity::insert_many(needs.to_vec())
+                    .on_conflict(
+                        OnConflict::columns([
+                            dag_need::Column::Run,
+                            dag_need::Column::Task,
+                            dag_need::Column::Need,
+                        ])
+                        .do_nothing()
+                        .to_owned(),
+                    )
+                    .exec_without_returning(&txn)
+                    .await?;
+            }
+            for pipes in pipes.chunks(ROWS_A_STATEMENT) {
+                dag_pipe::Entity::insert_many(pipes.to_vec())
+                    .on_conflict(
+                        OnConflict::columns([
+                            dag_pipe::Column::Run,
+                            dag_pipe::Column::FromTask,
+                            dag_pipe::Column::ToTask,
+                        ])
+                        .do_nothing()
+                        .to_owned(),
+                    )
+                    .exec_without_returning(&txn)
+                    .await?;
+            }
+            txn.commit().await
+        })
+    }
+
+    /// A session's `spans` kept (each with its parent, node and path), and
+    /// the architecture's graph grown by them: each node a `perf_node`,
+    /// each parent's node to its child's a `perf_call` counting the calls
+    /// and their time (`edges`: `{ from, to, count, took_us }`).
+    /// Their old are taken away by the clock, as every kept table's.
+    pub(crate) fn add_spans(
+        &self,
+        session: &str,
+        spans: &[Value],
+        edges: &[Value],
+    ) -> Result<(), String> {
+        let now = Utc::now();
+        let nodes: std::collections::BTreeSet<String> = spans
+            .iter()
+            .filter_map(|span| span["node"].as_str().map(str::to_owned))
+            .collect();
+        let spans: Vec<span::ActiveModel> = spans
+            .iter()
+            .filter_map(|span| {
+                Some(span::ActiveModel {
+                    id: NotSet,
+                    session: Set(session.to_owned()),
+                    sid: Set(given(&span["sid"])),
+                    parent: Set(given(&span["parent"])),
+                    node: Set(span["node"].as_str()?.to_owned()),
+                    parent_node: Set(span["parent_node"].as_str().map(str::to_owned)),
+                    path: Set(given(&span["path"])),
+                    detail: Set(given(&span["detail"])),
+                    at_us: Set(whole(&span["at_us"])),
+                    took_us: Set(whole(&span["took_us"])),
+                    thread: Set(given(&span["thread"])),
+                })
+            })
+            .collect();
+        let nodes: Vec<perf_node::ActiveModel> = nodes
+            .into_iter()
+            .map(|name| perf_node::ActiveModel {
+                name: Set(name),
+                seen: Set(now),
+            })
+            .collect();
+        let edges: Vec<perf_call::ActiveModel> = edges
+            .iter()
+            .filter_map(|edge| {
+                Some(perf_call::ActiveModel {
+                    from: Set(edge["from"].as_str()?.to_owned()),
+                    to: Set(edge["to"].as_str()?.to_owned()),
+                    count: Set(whole(&edge["count"])),
+                    took_us: Set(whole(&edge["took_us"])),
+                    seen: Set(now),
+                })
+            })
+            .collect();
+        self.run(None, |conn| async move {
+            let txn = conn.db.begin().await?;
+            for spans in spans.chunks(ROWS_A_STATEMENT) {
+                span::Entity::insert_many(spans.to_vec())
+                    .exec_without_returning(&txn)
+                    .await?;
+            }
+            for nodes in nodes.chunks(ROWS_A_STATEMENT) {
+                perf_node::Entity::insert_many(nodes.to_vec())
+                    .on_conflict(
+                        OnConflict::column(perf_node::Column::Name)
+                            .update_column(perf_node::Column::Seen)
+                            .to_owned(),
+                    )
+                    .exec_without_returning(&txn)
+                    .await?;
+            }
+            // Counted on: the same edge seen again adds its calls.
+            for edges in edges.chunks(ROWS_A_STATEMENT) {
+                perf_call::Entity::insert_many(edges.to_vec())
+                    .on_conflict(
+                        OnConflict::columns([perf_call::Column::From, perf_call::Column::To])
+                            .value(
+                                perf_call::Column::Count,
+                                Expr::cust("\"count\" + excluded.\"count\""),
+                            )
+                            .value(
+                                perf_call::Column::TookUs,
+                                Expr::cust("\"took_us\" + excluded.\"took_us\""),
+                            )
+                            .update_column(perf_call::Column::Seen)
+                            .to_owned(),
+                    )
+                    .exec_without_returning(&txn)
+                    .await?;
+            }
+            txn.commit().await
+        })
+    }
+
+    /// The archive's `over` oldest rows, dropped (their pages freed at the
+    /// next compaction).
+    pub(crate) fn drop_oldest(&self, over: usize) -> Result<(), String> {
+        self.run(None, move |conn| async move {
+            let last = archive::Entity::find()
+                .order_by_asc(archive::Column::Seq)
+                .offset(over.saturating_sub(1) as u64)
+                .one(&conn.db)
+                .await?;
+            if let (Some(last), true) = (last, over > 0) {
+                archive::Entity::delete_many()
+                    .filter(archive::Column::Seq.lte(last.seq))
+                    .exec(&conn.db)
+                    .await?;
+            }
+            Ok(())
+        })?;
+        self.deleted();
+        Ok(())
+    }
+
+    /// Told that rows were taken away: their pages are freed on disk at
+    /// the next compaction ([`Database::compact_due`]).
+    pub(crate) fn deleted(&self) {
+        if let Ok(mut compaction) = self.compaction.lock() {
+            compaction.due = true;
+        }
+    }
+
+    /// The database compacted, if rows were taken away since it last was
+    /// (or this run began) and it was not compacted for an hour: the pages
+    /// what was taken away held given back, so the file holds about what
+    /// is kept. Queued as a write is: done in its turn, nobody waiting.
+    pub(crate) fn compact_due(&self) {
+        let Ok(mut compaction) = self.compaction.lock() else {
+            return;
+        };
+        if compaction.due
+            && compaction
+                .last
+                .is_none_or(|last| last.elapsed() >= compaction.every)
+        {
+            compaction.due = false;
+            compaction.last = Some(std::time::Instant::now());
+            drop(compaction);
+            self.write("compaction", |conn| async move {
+                conn.db
+                    .execute_unprepared("PRAGMA incremental_vacuum")
+                    .await?;
+                conn.db
+                    .execute_unprepared("PRAGMA wal_checkpoint(TRUNCATE)")
+                    .await
+                    .map(drop)
+            });
+        }
+    }
+
+    /// The mesh's machine-wide configuration, and when it was kept.
+    pub(crate) fn mesh_config(&self) -> Result<Option<mesh_config::Model>, String> {
+        self.run(None, |conn| async move {
+            mesh_config::Entity::find_by_id("machine".to_owned())
+                .one(&conn.db)
+                .await
+        })
+    }
+
+    /// The mesh's machine-wide configuration kept, over what was.
+    pub(crate) fn configure_mesh(&self, config: &Value) -> Result<(), String> {
+        let row = mesh_config::ActiveModel {
+            id: Set("machine".to_owned()),
+            config: Set(config.clone()),
+            at: Set(Utc::now()),
+        };
+        self.run(None, |conn| async move {
+            mesh_config::Entity::insert(row)
+                .on_conflict(
+                    OnConflict::column(mesh_config::Column::Id)
+                        .update_columns([mesh_config::Column::Config, mesh_config::Column::At])
+                        .to_owned(),
+                )
+                .exec_without_returning(&conn.db)
+                .await
+                .map(drop)
+        })
+    }
+
+    /// The peers revoked here and the revocation lists taken.
+    pub(crate) fn mesh_trust(&self) -> Result<Option<mesh_trust::Model>, String> {
+        self.run(None, |conn| async move {
+            mesh_trust::Entity::find_by_id("machine".to_owned())
+                .one(&conn.db)
+                .await
+        })
+    }
+
+    /// `revoked` and `revocations` added to what is kept, never in place
+    /// of it: what another write knew stays. Read and written in one
+    /// transaction.
+    pub(crate) fn add_trust(
+        &self,
+        revoked: Vec<String>,
+        revocations: Vec<String>,
+    ) -> Result<(), String> {
+        self.run(None, |conn| async move {
+            let txn = conn.db.begin().await?;
+            let kept = mesh_trust::Entity::find_by_id("machine".to_owned())
+                .one(&txn)
+                .await?;
+            let union = |was: Option<&Value>, added: Vec<String>| {
+                let mut all: Vec<Value> =
+                    was.and_then(Value::as_array).cloned().unwrap_or_default();
+                for item in added {
+                    let item = Value::from(item);
+                    if !all.contains(&item) {
+                        all.push(item);
+                    }
+                }
+                Value::Array(all)
+            };
+            let row = mesh_trust::ActiveModel {
+                id: Set("machine".to_owned()),
+                revoked: Set(union(kept.as_ref().map(|kept| &kept.revoked), revoked)),
+                revocations: Set(union(
+                    kept.as_ref().map(|kept| &kept.revocations),
+                    revocations,
+                )),
+                at: Set(Utc::now()),
+            };
+            mesh_trust::Entity::insert(row)
+                .on_conflict(
+                    OnConflict::column(mesh_trust::Column::Id)
+                        .update_columns([
+                            mesh_trust::Column::Revoked,
+                            mesh_trust::Column::Revocations,
+                            mesh_trust::Column::At,
+                        ])
+                        .to_owned(),
+                )
+                .exec_without_returning(&txn)
+                .await?;
+            txn.commit().await
+        })
+    }
+
+    /// The nodes' word on their peers, of session `of` if given.
+    pub(crate) fn mesh_peers(&self, of: Option<String>) -> Result<Vec<mesh_peer::Model>, String> {
+        self.ask(move |conn| async move {
+            let mut find = mesh_peer::Entity::find();
+            if let Some(of) = of {
+                find = find.filter(mesh_peer::Column::Session.eq(of));
+            }
+            find.order_by_asc(mesh_peer::Column::Session)
+                .order_by_asc(mesh_peer::Column::Name)
+                .all(&conn.db)
+                .await
+        })
+    }
+
+    /// A node's word on peer `row` kept, over its last.
+    pub(crate) fn keep_peer(&self, row: mesh_peer::ActiveModel) {
+        self.write("mesh peer", |conn| async move {
+            mesh_peer::Entity::insert(row)
+                .on_conflict(
+                    OnConflict::columns([mesh_peer::Column::Session, mesh_peer::Column::Peer])
+                        .update_columns([
+                            mesh_peer::Column::Name,
+                            mesh_peer::Column::Connected,
+                            mesh_peer::Column::Addr,
+                            mesh_peer::Column::Until,
+                            mesh_peer::Column::AtMs,
+                        ])
+                        .to_owned(),
+                )
+                .exec_without_returning(&conn.db)
+                .await
+                .map(drop)
+        });
+    }
+
+    /// Session `session`'s nodes' word on their peers forgotten.
+    pub(crate) fn forget_peers(&self, session: &str) {
+        let session = session.to_owned();
+        self.write("mesh peers", |conn| async move {
+            mesh_peer::Entity::delete_many()
+                .filter(mesh_peer::Column::Session.eq(session))
+                .exec(&conn.db)
+                .await
+                .map(drop)
+        });
+    }
+
+    /// The doors, of peer `id` if given.
+    pub(crate) fn mesh_doors(&self, id: Option<String>) -> Result<Vec<mesh_door::Model>, String> {
+        self.ask(move |conn| async move {
+            let mut find = mesh_door::Entity::find();
+            if let Some(id) = id {
+                find = find.filter(mesh_door::Column::Peer.eq(id));
+            }
+            find.order_by_asc(mesh_door::Column::Session)
+                .all(&conn.db)
+                .await
+        })
+    }
+
+    /// Session `session`'s door at `path` kept as peer `id`'s (`open`),
+    /// or taken away.
+    pub(crate) fn mesh_door(
+        &self,
+        session: String,
+        path: String,
+        id: String,
+        open: bool,
+    ) -> Result<(), String> {
+        self.run(None, move |conn| async move {
+            if !open {
+                return mesh_door::Entity::delete_many()
+                    .filter(mesh_door::Column::Session.eq(session))
+                    .filter(mesh_door::Column::Path.eq(path))
+                    .exec(&conn.db)
+                    .await
+                    .map(drop);
+            }
+            let row = mesh_door::ActiveModel {
+                session: Set(session),
+                path: Set(path),
+                peer: Set(id),
+                at: Set(Utc::now()),
+            };
+            mesh_door::Entity::insert(row)
+                .on_conflict(
+                    OnConflict::column(mesh_door::Column::Session)
+                        .update_columns([
+                            mesh_door::Column::Path,
+                            mesh_door::Column::Peer,
+                            mesh_door::Column::At,
+                        ])
+                        .to_owned(),
+                )
+                .exec_without_returning(&conn.db)
+                .await
+                .map(drop)
+        })
+    }
+}
+
+/// The one connection to the database file at `file`, made when missing:
+/// written ahead (WAL), its free pages given back on asking (incremental
+/// vacuum), and interrupted past `deadline`.
+async fn connect(file: &Path, deadline: Arc<AtomicU64>) -> Result<DatabaseConnection, String> {
+    use sqlx::sqlite::{
+        SqliteAutoVacuum, SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions,
+        SqliteSynchronous,
+    };
+    let options = SqliteConnectOptions::new()
+        .filename(file)
+        .create_if_missing(true)
+        .journal_mode(SqliteJournalMode::Wal)
+        .synchronous(SqliteSynchronous::Normal)
+        .auto_vacuum(SqliteAutoVacuum::Incremental)
+        .busy_timeout(Duration::from_secs(5));
+    let pool = SqlitePoolOptions::new()
+        // One: every job in turn, on one connection kept for good (its
+        // progress handler with it).
+        .min_connections(1)
+        .max_connections(1)
+        .idle_timeout(None)
+        .max_lifetime(None)
+        .after_connect(move |conn, _| {
+            let deadline = Arc::clone(&deadline);
+            Box::pin(async move {
+                conn.lock_handle()
+                    .await?
+                    .set_progress_handler(10_000, move || {
+                        let at = deadline.load(Ordering::Relaxed);
+                        at == 0 || now_ms() < at
+                    });
+                Ok(())
+            })
+        })
+        .connect_with(options)
+        .await
+        .map_err(|err| format!("{}: {err}", file.display()))?;
+    Ok(sea_orm::SqlxSqliteConnector::from_sqlx_sqlite_pool(pool))
+}
+
+/// The tables and their indexes, made when missing.
+async fn define(db: &DatabaseConnection) -> Result<(), DbErr> {
+    let schema = Schema::new(DbBackend::Sqlite);
+    macro_rules! table {
+        ($($entity:path),* $(,)?) => {$(
+            db.execute(&schema.create_table_from_entity($entity).if_not_exists().to_owned()).await?;
+            for mut index in schema.create_index_from_entity($entity) {
+                db.execute(&index.if_not_exists().to_owned()).await?;
+            }
+        )*};
+    }
+    table!(
+        event::Entity,
+        archive::Entity,
+        dag_run::Entity,
+        dag_task::Entity,
+        dag_need::Entity,
+        dag_pipe::Entity,
+        note::Entity,
+        typed::Entity,
+        chat::Entity,
+        metric::Entity,
+        span::Entity,
+        perf_node::Entity,
+        perf_call::Entity,
+        mesh_config::Entity,
+        mesh_trust::Entity,
+        mesh_peer::Entity,
+        mesh_door::Entity,
+    );
+    // What is asked by more than one column: a session's events and
+    // archive, newest first; a session's spans in a window.
+    for index in [
+        Index::create()
+            .if_not_exists()
+            .name("event_session_at")
+            .table(event::Entity)
+            .col(event::Column::Session)
+            .col(event::Column::At)
+            .to_owned(),
+        Index::create()
+            .if_not_exists()
+            .name("archive_session_seq")
+            .table(archive::Entity)
+            .col(archive::Column::Session)
+            .col(archive::Column::Seq)
+            .to_owned(),
+        Index::create()
+            .if_not_exists()
+            .name("metric_session_at")
+            .table(metric::Entity)
+            .col(metric::Column::Session)
+            .col(metric::Column::At)
+            .to_owned(),
+        Index::create()
+            .if_not_exists()
+            .name("span_session_at")
+            .table(span::Entity)
+            .col(span::Column::Session)
+            .col(span::Column::AtUs)
+            .to_owned(),
+    ] {
+        db.execute(&index).await?;
+    }
+    Ok(())
 }
 
 /// A chat message as it is kept: one heard over the mesh from `peer`
@@ -118,510 +1530,11 @@ pub(crate) fn chat_message(message: &Value, peer: Option<&str>, now_ms: u64) -> 
     message
 }
 
-/// The write that keeps a chat message, by its id (heard twice, kept
-/// once; one from the mesh under its peer, by [`chat_message`]).
-pub(crate) fn chat_row(message: &Value) -> (&'static str, Value) {
-    (
-        "UPSERT type::record('chat', $mid) CONTENT { from: $from, name: $name, text: $text, me: $me, to: $to, agent: $agent, at: time::from_millis($at_ms) } RETURN NONE",
-        json!({
-            "mid": message["id"], "from": message["from"], "name": message["name"],
-            "text": message["text"], "me": message["me"].as_bool().unwrap_or(false),
-            "to": message["to"], "agent": message["agent"].as_bool().unwrap_or(false),
-            "at_ms": message["at_ms"],
-        }),
-    )
-}
-
-/// The most words a search tests: past them, the rest of a text is not
-/// searched for (as `imux search` reads its queries).
-pub(crate) const MOST_WORDS: usize = 64;
-
-/// The words of `text` searched for: lowercased, each once, the first
-/// [`MOST_WORDS`] of them.
-pub(crate) fn words(text: &str) -> Vec<String> {
-    let mut seen = std::collections::HashSet::new();
-    text.to_lowercase()
-        .split_whitespace()
-        .filter(|word| seen.insert(*word))
-        .take(MOST_WORDS)
-        .map(str::to_owned)
-        .collect()
-}
-
-/// The condition that a row's `text` holds every word of `text` (case
-/// ignored), its words bound as one list `$words`: one test however many
-/// words (never one `AND` a word, which runs past SurrealDB's depth of
-/// expressions). None when `text` has no words.
-pub(crate) fn every_word(text: &str, bound: &mut serde_json::Map<String, Value>) -> Vec<String> {
-    let words = words(text);
-    if words.is_empty() {
-        return Vec::new();
-    }
-    bound.insert("words".to_owned(), Value::from(words));
-    vec![HOLDS_EVERY_WORD.to_owned()]
-}
-
-/// A row's `text` holds every one of `$words`, case ignored.
-pub(crate) const HOLDS_EVERY_WORD: &str = "string::lowercase(text) CONTAINSALL $words";
-
-/// What the database's task is given to do.
-enum Job {
-    /// Written; its failure told on stderr.
-    Write { query: String, params: Value },
-    /// Run, its results given back; stopped past `within`, if given.
-    Query {
-        query: String,
-        params: Value,
-        within: Option<std::time::Duration>,
-        answer: tokio::sync::oneshot::Sender<Result<Vec<Value>, String>>,
-    },
-}
-
-/// The most writes queued: a store that falls this far behind waits
-/// for the database, never holds more.
-const MOST_QUEUED: usize = 4096;
-
-/// Runs SurrealQL `query` with `params` bound: its results, as JSON, a
-/// list a statement.
-async fn run(db: &Surreal<Db>, query: &str, params: Value) -> Result<Vec<Value>, String> {
-    let mut request = db.query(query);
-    if let Value::Object(params) = params {
-        for (key, value) in params {
-            request = request.bind((key, value));
-        }
-    }
-    let mut response = request.await.map_err(|err| err.to_string())?;
-    let mut results = Vec::new();
-    for at in 0..response.num_statements() {
-        let found: surrealdb::types::Value = response.take(at).map_err(|err| err.to_string())?;
-        results.push(found.into_json_value());
-    }
-    Ok(results)
-}
-
-/// The database's task: each job in turn, until the store lets go.
-async fn work(db: Surreal<Db>, mut jobs: tokio::sync::mpsc::Receiver<Job>) {
-    while let Some(job) = jobs.recv().await {
-        match job {
-            Job::Write { query, params } => {
-                if let Err(err) = run(&db, &query, params).await {
-                    let what: Vec<&str> = query.split_whitespace().take(2).collect();
-                    eprintln!("imux store: {}: {err}", what.join(" "));
-                }
-            }
-            Job::Query {
-                query,
-                params,
-                within: None,
-                answer,
-            } => {
-                let _ = answer.send(run(&db, &query, params).await);
-            }
-            Job::Query {
-                query,
-                params,
-                within: Some(within),
-                answer,
-            } => {
-                // Dropped, the query stops where it is (it runs on this
-                // task): the next job is not held behind it.
-                let ran = tokio::time::timeout(within, run(&db, &query, params))
-                    .await
-                    .unwrap_or_else(|_| {
-                        Err(format!("the query ran over {}s: stopped", within.as_secs()))
-                    });
-                let _ = answer.send(ran);
-            }
-        }
-    }
-}
-
-impl Database {
-    /// The database in folder `path`, its tables defined.
-    pub(crate) fn open(path: &Path) -> Result<Self, String> {
-        let runtime = tokio::runtime::Builder::new_multi_thread()
-            .worker_threads(2)
-            .enable_all()
-            .build()
-            .map_err(|err| err.to_string())?;
-        let db = runtime.block_on(async {
-            // Every row kept in the tables a compaction rewrites, none in
-            // the value log (which frees a file only once nothing older is
-            // kept in any, so that one note, or a month of events, kept
-            // every archive row written after them on disk).
-            let config = surrealdb::opt::Config::new()
-                .datastore_option("surrealkv_vlog_threshold", KEPT_IN_TABLES);
-            let db = Surreal::new::<SurrealKv>((path.display().to_string(), config))
-                .await
-                .map_err(|err| format!("{}: {err}", path.display()))?;
-            db.use_ns("imux")
-                .use_db("imux")
-                .await
-                .map_err(|err| err.to_string())?;
-            Ok::<_, String>(db)
-        })?;
-        let (jobs, queued) = tokio::sync::mpsc::channel(MOST_QUEUED);
-        runtime.spawn(work(db, queued));
-        let database = Self {
-            _runtime: runtime,
-            jobs,
-            next_seq: std::sync::atomic::AtomicU64::new(0),
-            compaction: std::sync::Mutex::new(Compaction {
-                due: true,
-                last: None,
-                every: COMPACT_EVERY,
-            }),
-        };
-        database.define()?;
-        let last = database.last_seq()?;
-        database.next_seq.store(
-            last.map_or(0, |last| last + 1),
-            std::sync::atomic::Ordering::Relaxed,
-        );
-        Ok(database)
-    }
-
-    /// Runs SurrealQL `query` with `params` bound, once what was queued
-    /// before it is done: its results, as JSON, a list a statement.
-    pub(crate) fn query(&self, query: &str, params: Value) -> Result<Vec<Value>, String> {
-        self.query_within(query, params, None)
-    }
-
-    /// [`Database::query`] for a caller (a `store.*` or `perf.*` call,
-    /// whatever its role): stopped, and an error, past ten seconds, so
-    /// that no call holds the store from every other.
-    pub(crate) fn ask(&self, query: &str, params: Value) -> Result<Vec<Value>, String> {
-        self.query_within(query, params, Some(ASKED_TIMEOUT))
-    }
-
-    fn query_within(
-        &self,
-        query: &str,
-        params: Value,
-        within: Option<std::time::Duration>,
-    ) -> Result<Vec<Value>, String> {
-        let (answer, answered) = tokio::sync::oneshot::channel();
-        self.jobs
-            .blocking_send(Job::Query {
-                query: query.to_owned(),
-                params,
-                within,
-                answer,
-            })
-            .map_err(|_| "the database stopped".to_owned())?;
-        answered
-            .blocking_recv()
-            .map_err(|_| "the database stopped".to_owned())?
-    }
-
-    /// A write whose result nothing waits on (an event kept, a run's
-    /// state): queued, done in its turn, its failure told on stderr.
-    /// The notes holding every word of `text` (case ignored, in the
-    /// title or anywhere in the text), the newest saved first: at most
-    /// `limit`.
-    pub(crate) fn notes(&self, text: &str, limit: usize) -> Result<Value, String> {
-        let mut bound = serde_json::Map::new();
-        let wheres = every_word(text, &mut bound);
-        bound.insert("limit".to_owned(), Value::from(limit));
-        let filter = if wheres.is_empty() {
-            String::new()
-        } else {
-            format!("WHERE {}", wheres.join(" AND "))
-        };
-        Ok(self
-            .ask(
-                &format!(
-                    "SELECT record::id(id) AS id, title, text, at FROM note {filter} ORDER BY at DESC LIMIT $limit TIMEOUT {ASKED_WITHIN}"
-                ),
-                Value::Object(bound),
-            )?
-            .into_iter()
-            .next()
-            .unwrap_or_default())
-    }
-
-    /// The chat's messages holding every word of `text` (case ignored),
-    /// the newest first: at most `limit`.
-    pub(crate) fn chat(&self, text: &str, limit: usize) -> Result<Value, String> {
-        let mut bound = serde_json::Map::new();
-        let wheres = every_word(text, &mut bound);
-        bound.insert("limit".to_owned(), Value::from(limit));
-        let filter = if wheres.is_empty() {
-            String::new()
-        } else {
-            format!("WHERE {}", wheres.join(" AND "))
-        };
-        Ok(self
-            .ask(
-                &format!(
-                    "SELECT record::id(id) AS id, from, name, text, me, to, agent, at FROM chat {filter} ORDER BY at DESC LIMIT $limit TIMEOUT {ASKED_WITHIN}"
-                ),
-                Value::Object(bound),
-            )?
-            .into_iter()
-            .next()
-            .unwrap_or_default())
-    }
-
-    /// The input history kept, the newest first: the entries holding
-    /// every word of `text` (case ignored), of `kind` and `session` when
-    /// given, each text once; at most `limit`.
-    pub(crate) fn typed(
-        &self,
-        text: &str,
-        kind: Option<&str>,
-        session: Option<&str>,
-        limit: usize,
-    ) -> Result<Value, String> {
-        let mut bound = serde_json::Map::new();
-        let mut wheres = every_word(text, &mut bound);
-        // `$session` is SurrealDB's own: bound as `$sess`.
-        for (field, key, value) in [("kind", "kind", kind), ("session", "sess", session)] {
-            if let Some(value) = value {
-                bound.insert(key.to_owned(), Value::from(value));
-                wheres.push(format!("{field} = ${key}"));
-            }
-        }
-        // Fetched past the limit: the same text kept once comes out after,
-        // and the limit is of the texts left.
-        bound.insert(
-            "most".to_owned(),
-            Value::from(limit.saturating_mul(20).min(20_000)),
-        );
-        let filter = if wheres.is_empty() {
-            String::new()
-        } else {
-            format!("WHERE {}", wheres.join(" AND "))
-        };
-        let found = self
-            .ask(
-                &format!(
-                    "SELECT session, entry AS id, kind, text, pane, status, took_ms, at FROM typed {filter} ORDER BY at DESC LIMIT $most TIMEOUT {ASKED_WITHIN}"
-                ),
-                Value::Object(bound),
-            )?
-            .into_iter()
-            .next()
-            .unwrap_or_default();
-        let mut seen = std::collections::HashSet::new();
-        Ok(Value::Array(
-            found
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter(|row| seen.insert(row["text"].as_str().unwrap_or_default().to_owned()))
-                .take(limit)
-                .cloned()
-                .collect(),
-        ))
-    }
-
-    pub(crate) fn write(&self, query: &str, params: Value) {
-        let job = Job::Write {
-            query: query.to_owned(),
-            params,
-        };
-        if self.jobs.blocking_send(job).is_err() {
-            eprintln!("imux store: the database stopped: a write lost");
-        }
-    }
-
-    /// The tables and indexes, defined when missing.
-    fn define(&self) -> Result<(), String> {
-        self.query(
-            "DEFINE TABLE IF NOT EXISTS event SCHEMALESS;
-             DEFINE INDEX IF NOT EXISTS event_at ON event FIELDS at;
-             DEFINE TABLE IF NOT EXISTS archive SCHEMALESS;
-             DEFINE INDEX IF NOT EXISTS archive_at ON archive FIELDS at;
-             DEFINE INDEX IF NOT EXISTS archive_seq ON archive FIELDS seq;
-             DEFINE TABLE IF NOT EXISTS dag_run SCHEMALESS;
-             DEFINE TABLE IF NOT EXISTS dag_task SCHEMALESS;
-             DEFINE TABLE IF NOT EXISTS note SCHEMALESS;
-             DEFINE TABLE IF NOT EXISTS typed SCHEMALESS;
-             DEFINE TABLE IF NOT EXISTS chat SCHEMALESS;
-             DEFINE INDEX IF NOT EXISTS chat_at ON chat FIELDS at;
-             DEFINE INDEX IF NOT EXISTS typed_at ON typed FIELDS at;
-             DEFINE TABLE IF NOT EXISTS metric SCHEMALESS;
-             DEFINE FIELD IF NOT EXISTS at ON metric DEFAULT time::now();
-             DEFINE INDEX IF NOT EXISTS metric_at ON metric FIELDS at;
-             DEFINE TABLE IF NOT EXISTS span SCHEMALESS;
-             DEFINE INDEX IF NOT EXISTS span_at ON span FIELDS at_us;
-             DEFINE INDEX IF NOT EXISTS span_node ON span FIELDS node, at_us;
-             DEFINE TABLE IF NOT EXISTS perf_node SCHEMALESS;
-             DEFINE TABLE IF NOT EXISTS perf_calls TYPE RELATION FROM perf_node TO perf_node;",
-            Value::Null,
-        )?;
-        self.query(crate::mesh::TABLES, Value::Null).map(drop)
-    }
-
-    /// The last archive row's place, if any (rows from before places,
-    /// with none, come first, as the oldest).
-    fn last_seq(&self) -> Result<Option<u64>, String> {
-        Ok(self
-            .query(
-                "RETURN math::max(SELECT VALUE seq FROM archive WHERE seq != NONE)",
-                Value::Null,
-            )?
-            .into_iter()
-            .next()
-            .and_then(|last| last.as_u64()))
-    }
-
-    /// How many rows the archive holds.
-    pub(crate) fn archive_rows(&self) -> Result<usize, String> {
-        self.query("RETURN count(SELECT id FROM archive)", Value::Null)?
-            .into_iter()
-            .next()
-            .and_then(|count| count.as_u64())
-            .and_then(|count| usize::try_from(count).ok())
-            .ok_or_else(|| "the archive's count: no number".to_owned())
-    }
-
-    /// Rows of what pane `pane` wrote, `texts` in order: all written in
-    /// one transaction, one round trip, or none.
-    /// Each row says its session: a pane's number is the session's own.
-    pub(crate) fn add_rows(
-        &self,
-        session: &str,
-        pane: u32,
-        title: &str,
-        texts: &[&str],
-    ) -> Result<(), String> {
-        if texts.is_empty() {
-            return Ok(());
-        }
-        let first = self.next_seq.load(std::sync::atomic::Ordering::Relaxed);
-        let rows: Vec<Value> = (first..)
-            .zip(texts)
-            .map(|(seq, text)| json!({ "seq": seq, "pane": pane, "title": title, "text": text }))
-            .collect();
-        self.query(
-            "BEGIN TRANSACTION;
-             FOR $row IN $rows {
-                 CREATE archive CONTENT { seq: $row.seq, session: $sess, pane: $row.pane, title: $row.title, text: $row.text, at: time::now() } RETURN NONE;
-             };
-             COMMIT TRANSACTION;",
-            json!({ "rows": rows, "sess": session }),
-        )?;
-        // Taken only once written: a failed batch leaves no gap.
-        self.next_seq.store(
-            first + texts.len() as u64,
-            std::sync::atomic::Ordering::Relaxed,
-        );
-        Ok(())
-    }
-
-    /// A plan's run as a graph, in one transaction (never half of one):
-    /// the run, its `tasks` (`{task, command, node, needs}`), `needs`
-    /// edges and `pipes` (`{from, to, from_end, to_end}`) edges.
-    pub(crate) fn add_run(
-        &self,
-        run: &Value,
-        plan: &Value,
-        tasks: &[Value],
-        pipes: &[Value],
-    ) -> Result<(), String> {
-        self.query(
-            "BEGIN TRANSACTION;
-             CREATE type::record('dag_run', $run) CONTENT { plan: $plan, state: 'running', began: time::now() } RETURN NONE;
-             FOR $task IN $tasks {
-                 CREATE type::record('dag_task', [$run, $task.task]) CONTENT { run: type::record('dag_run', $run), task: $task.task, command: $task.command, node: $task.node, state: 'waiting' } RETURN NONE;
-             };
-             FOR $task IN $tasks {
-                 FOR $need IN $task.needs {
-                     RELATE (type::record('dag_task', [$run, $task.task]))->needs->(type::record('dag_task', [$run, $need])) RETURN NONE;
-                 };
-             };
-             FOR $pipe IN $pipes {
-                 RELATE (type::record('dag_task', [$run, $pipe.from]))->pipe->(type::record('dag_task', [$run, $pipe.to])) CONTENT { from: $pipe.from_end, to: $pipe.to_end } RETURN NONE;
-             };
-             COMMIT TRANSACTION;",
-            json!({ "run": run, "plan": plan, "tasks": tasks, "pipes": pipes }),
-        )
-        .map(drop)
-    }
-
-    /// A session's `spans` kept (each with its parent, node and path), and
-    /// the architecture's graph grown by them: each node a `perf_node`,
-    /// each parent's node to its child's a `perf_calls` edge counting the
-    /// calls and their time (`edges`: `{ from, to, count, took_us }`).
-    /// Their old are taken away by the clock, as every kept table's.
-    pub(crate) fn add_spans(
-        &self,
-        session: &str,
-        spans: &[Value],
-        edges: &[Value],
-    ) -> Result<(), String> {
-        let nodes: std::collections::BTreeSet<&str> = spans
-            .iter()
-            .filter_map(|span| span["node"].as_str())
-            .collect();
-        self.query(
-            "BEGIN TRANSACTION;
-             INSERT INTO span (SELECT *, $of AS session FROM $spans) RETURN NONE;
-             FOR $node IN $nodes {
-                 UPSERT type::record('perf_node', $node) MERGE { name: $node, seen: time::now() } RETURN NONE;
-             };
-             FOR $edge IN $edges {
-                 LET $id = type::record('perf_calls', [$edge.from, $edge.to]);
-                 IF record::exists($id) {
-                     UPDATE $id SET count += $edge.count, took_us += $edge.took_us, seen = time::now() RETURN NONE;
-                 } ELSE {
-                     RELATE (type::record('perf_node', $edge.from))->perf_calls->(type::record('perf_node', $edge.to))
-                         CONTENT { id: $id, count: $edge.count, took_us: $edge.took_us, seen: time::now() } RETURN NONE;
-                 };
-             };
-             COMMIT TRANSACTION;",
-            json!({ "of": session, "spans": spans, "nodes": nodes, "edges": edges }),
-        )
-        .map(drop)
-    }
-
-    /// The archive's `over` oldest rows, dropped (their bytes freed at the
-    /// next compaction).
-    pub(crate) fn drop_oldest(&self, over: usize) -> Result<(), String> {
-        self.query(
-            "DELETE (SELECT id, seq FROM archive ORDER BY seq ASC LIMIT $over) RETURN NONE",
-            json!({ "over": over }),
-        )?;
-        self.deleted();
-        Ok(())
-    }
-
-    /// Told that rows were taken away: their bytes are freed on disk at
-    /// the next compaction ([`Database::compact_due`]).
-    pub(crate) fn deleted(&self) {
-        if let Ok(mut compaction) = self.compaction.lock() {
-            compaction.due = true;
-        }
-    }
-
-    /// The database compacted, if rows were taken away since it last was
-    /// (or this run began) and it was not compacted for an hour: what was
-    /// taken away freed on disk, so the folder holds about what is kept.
-    /// Queued as a write is: done in its turn, nobody waiting.
-    pub(crate) fn compact_due(&self) {
-        let Ok(mut compaction) = self.compaction.lock() else {
-            return;
-        };
-        if compaction.due
-            && compaction
-                .last
-                .is_none_or(|last| last.elapsed() >= compaction.every)
-        {
-            compaction.due = false;
-            compaction.last = Some(std::time::Instant::now());
-            drop(compaction);
-            self.write("ALTER SYSTEM COMPACT", Value::Null);
-        }
-    }
-}
-
 impl Drop for Database {
     /// What was queued written before the runtime stops: a store let
     /// go loses no event it was told.
     fn drop(&mut self) {
-        let _ = self.query("RETURN NONE", Value::Null);
+        let _ = self.settled();
     }
 }
 
@@ -636,46 +1549,59 @@ mod tests {
         test(dir.path());
     }
 
-    fn texts(database: &Database) -> Value {
+    fn open(dir: &Path) -> Database {
+        Database::open(dir).unwrap_or_else(|err| panic!("open: {err}"))
+    }
+
+    fn texts(database: &Database) -> Vec<Value> {
         database
-            .query(
-                "SELECT VALUE text FROM archive ORDER BY seq ASC",
-                Value::Null,
-            )
+            .query("SELECT text FROM archive ORDER BY seq ASC", &[])
             .unwrap_or_default()
             .into_iter()
-            .next()
-            .unwrap_or_default()
+            .map(|row| row["text"].clone())
+            .collect()
     }
 
     #[test]
     fn the_archive_drops_its_oldest_rows_by_place_not_by_clock() {
         with_database("drop", |dir| {
-            let database = Database::open(dir).unwrap_or_else(|err| panic!("open: {err}"));
+            let database = open(dir);
             assert_eq!(database.last_seq(), Ok(None));
-            // Written at once: one time, maybe, each its own place.
+            // Written at once: one time, each its own place.
             let rows: Vec<String> = (0..5).map(|n| format!("row {n}\n")).collect();
             let rows: Vec<&str> = rows.iter().map(String::as_str).collect();
             assert_eq!(database.add_rows("s", 1, "t", &rows[..2]), Ok(()));
             assert_eq!(database.add_rows("s", 1, "t", &rows[2..]), Ok(()));
             assert_eq!(database.archive_rows(), Ok(5));
             assert_eq!(database.drop_oldest(2), Ok(()));
+            assert_eq!(database.drop_oldest(0), Ok(()));
             assert_eq!(database.archive_rows(), Ok(3));
-            assert_eq!(texts(&database), json!(["row 2\n", "row 3\n", "row 4\n"]));
+            assert_eq!(
+                texts(&database),
+                [json!("row 2\n"), json!("row 3\n"), json!("row 4\n")]
+            );
             // What a database opened again goes on after.
             assert_eq!(database.last_seq(), Ok(Some(4)));
         });
     }
 
     #[test]
+    fn one_store_opens_a_database_at_a_time() {
+        with_database("lock", |dir| {
+            let first = open(dir);
+            let second = Database::open(dir).err().unwrap_or_default();
+            assert!(second.contains("locked"), "{second}");
+            drop(first);
+            assert!(Database::open(dir).is_ok(), "free once the first let go");
+        });
+    }
+
+    #[test]
     fn the_input_history_is_kept_by_entry_its_end_filled_in_and_searched() {
         with_database("typed", |dir| {
-            let database = Database::open(dir).unwrap_or_else(|err| panic!("open: {err}"));
+            let database = open(dir);
             let entry = |id: u64, kind: &str, text: &str, at: u64, status: Value| json!({ "id": id, "kind": kind, "text": text, "pane": 1, "status": status, "took_ms": null, "at_ms": at });
-            let keep = |session: &str, entry: &Value| {
-                let (query, params) = typed_row(&json!(session), entry);
-                database.write(query, params);
-            };
+            let keep = |session: &str, entry: &Value| database.keep_typed(&json!(session), entry);
             keep("s", &entry(1, "command", "make test", 1_000, Value::Null));
             keep("s", &entry(2, "paste", "cargo build", 2_000, Value::Null));
             keep("t", &entry(1, "command", "make test", 3_000, Value::Null));
@@ -718,38 +1644,27 @@ mod tests {
     #[test]
     fn notes_are_kept_written_over_found_and_taken_away() {
         with_database("notes", |dir| {
-            let database = Database::open(dir).unwrap_or_else(|err| panic!("open: {err}"));
-            let keep = |saved: bool, note: &Value| {
-                let (query, params) = note_row(saved, note);
-                database.write(query, params);
-            };
-            keep(
+            let database = open(dir);
+            database.keep_note(
                 true,
                 &json!({ "id": "1", "title": "Deploy", "text": "Deploy\nssh prod", "at_ms": 1000 }),
             );
-            keep(
-                true,
-                &json!({ "id": "2", "title": "Groceries", "text": "Groceries\nmilk", "at_ms": 2000 }),
-            );
-            keep(
-                true,
-                &json!({ "id": "1", "title": "Deploy", "text": "Deploy\nssh staging", "at_ms": 3000 }),
-            );
+            database.keep_note(true, &json!({ "id": "2", "title": "Groceries", "text": "Groceries\nmilk", "at_ms": 2000 }));
+            database.keep_note(true, &json!({ "id": "1", "title": "Deploy", "text": "Deploy\nssh staging", "at_ms": 3000 }));
             let found = database.notes("STAGING", 10).unwrap_or_default();
             assert_eq!(found.as_array().map(Vec::len), Some(1), "{found}");
             assert_eq!(found[0]["id"], "1");
             assert_eq!(database.notes("prod", 10).unwrap_or_default(), json!([]));
-            keep(false, &json!({ "id": "2" }));
+            database.keep_note(false, &json!({ "id": "2" }));
             let all = database.notes("", 10).unwrap_or_default();
             assert_eq!(all.as_array().map(Vec::len), Some(1), "{all}");
             // Taken away while no store ran: gone once every note there
             // is is told.
-            keep(
+            database.keep_note(
                 true,
                 &json!({ "id": "3", "title": "Plans", "text": "Plans", "at_ms": 4000 }),
             );
-            let (query, params) = notes_only(&json!({ "ids": ["3"] }));
-            database.write(query, params);
+            database.notes_only(vec!["3".to_owned()]);
             let all = database.notes("", 10).unwrap_or_default();
             assert_eq!(all.as_array().map(Vec::len), Some(1), "{all}");
             assert_eq!(all[0]["id"], "3");
@@ -771,13 +1686,12 @@ mod tests {
     #[test]
     fn chat_messages_are_kept_once_and_found() {
         with_database("chat", |dir| {
-            let database = Database::open(dir).unwrap_or_else(|err| panic!("open: {err}"));
+            let database = open(dir);
             let say = |id: &str, text: &str, at_ms: u64| {
-                let (query, params) = chat_row(&json!({
+                database.keep_chat(&json!({
                     "id": id, "from": "k1", "name": "ann", "text": text,
                     "me": false, "to": null, "agent": false, "at_ms": at_ms,
                 }));
-                database.write(query, params);
             };
             say("k1-1000-1", "deploying to staging", 1000);
             say("k1-2000-2", "@bob lunch?", 2000);
@@ -793,12 +1707,12 @@ mod tests {
     }
 
     #[test]
-    fn a_run_is_kept_as_a_graph_whole() {
+    fn a_run_is_kept_as_a_graph_whole_and_its_state_as_it_comes() {
         with_database("graph", |dir| {
-            let database = Database::open(dir).unwrap_or_else(|err| panic!("open: {err}"));
+            let database = open(dir);
             let tasks = [
                 json!({ "task": "a", "command": "make", "node": null, "needs": [] }),
-                json!({ "task": "b", "command": "test", "node": null, "needs": ["a"] }),
+                json!({ "task": "b", "command": "test", "node": null, "needs": ["a", "a"] }),
             ];
             let pipes =
                 [json!({ "from": "a", "to": "b", "from_end": "a.output", "to_end": "b.input" })];
@@ -806,52 +1720,73 @@ mod tests {
                 database.add_run(&json!("r1"), &json!("plan"), &tasks, &pipes),
                 Ok(())
             );
-            let found = database
-                .query(
-                    "SELECT VALUE ->needs->dag_task.task FROM type::record('dag_task', ['r1', 'b']);
-                     SELECT VALUE ->pipe->dag_task.task FROM type::record('dag_task', ['r1', 'a']);",
-                    Value::Null,
-                )
-                .unwrap_or_default();
-            assert_eq!(found, [json!([["a"]]), json!([["b"]])]);
+            database.task_state(
+                &json!({ "run": "r1", "task": "b", "state": "done", "pane": 4, "code": 0 }),
+            );
+            let found = database.run_tasks("r1").unwrap_or_default();
+            assert_eq!(found[0]["pipes_to"], json!(["b"]), "{found}");
+            assert_eq!(
+                found[1]["needs"],
+                json!(["a"]),
+                "a need named twice, one: {found}"
+            );
+            assert_eq!(found[1]["state"], "done");
+            assert_eq!(
+                found[1]["command"], "test",
+                "a state keeps what the run said"
+            );
+            // A run heard of only as it ended: kept as it comes.
+            database.run_state(&json!("r2"), &json!("done"));
+            let runs = database.runs(10).unwrap_or_default();
+            assert_eq!(runs.as_array().map(Vec::len), Some(2), "{runs}");
+            assert!(
+                runs.as_array()
+                    .into_iter()
+                    .flatten()
+                    .any(|run| run["run"] == "r2" && run["state"] == "done"),
+                "{runs}"
+            );
         });
     }
 
     #[test]
     fn spans_are_kept_and_grow_the_architecture_s_graph() {
         with_database("spans", |dir| {
-            let database = Database::open(dir).unwrap_or_else(|err| panic!("open: {err}"));
+            let database = open(dir);
             let span = |id: u64, node: &str, parent: Option<&str>, at: u64| json!({ "sid": id, "node": node, "parent_node": parent, "path": node, "at_us": at, "took_us": 10 });
             let edge =
-                json!([{ "from": "imux.draw", "to": "ctm.render", "count": 1, "took_us": 10 }]);
+                [json!({ "from": "imux.draw", "to": "ctm.render", "count": 1, "took_us": 10 })];
             let first = [
                 span(1, "imux.draw", None, 100),
                 span(2, "ctm.render", Some("imux.draw"), 101),
             ];
-            assert_eq!(
-                database.add_spans("s", &first, edge.as_array().map_or(&[][..], Vec::as_slice),),
-                Ok(())
-            );
+            assert_eq!(database.add_spans("s", &first, &edge), Ok(()));
             // Again: the same edge counts twice.
             let again = [span(3, "ctm.render", Some("imux.draw"), 200)];
+            assert_eq!(database.add_spans("s", &again, &edge), Ok(()));
+            let rows = |query: &str| {
+                database
+                    .query(query, &[])
+                    .unwrap_or_else(|err| panic!("{err}"))
+            };
+            assert_eq!(rows("SELECT sid FROM span").len(), 3);
             assert_eq!(
-                database.add_spans("s", &again, edge.as_array().map_or(&[][..], Vec::as_slice),),
-                Ok(())
+                rows("SELECT name FROM perf_node ORDER BY name"),
+                [
+                    json!({ "name": "ctm.render" }),
+                    json!({ "name": "imux.draw" })
+                ]
             );
-            let found = database
-                .query(
-                    "SELECT VALUE sid FROM span ORDER BY at_us;
-                     SELECT VALUE ->perf_calls->perf_node.name FROM type::record('perf_node', 'imux.draw');
-                     SELECT VALUE count FROM type::record('perf_calls', ['imux.draw', 'ctm.render']);
-                     SELECT VALUE session FROM span LIMIT 1;",
-                    Value::Null,
-                )
-                .unwrap_or_else(|err| panic!("{err}"));
-            assert_eq!(found.len(), 4, "{found:?}");
-            assert_eq!(found[0].as_array().map(Vec::len), Some(3), "{found:?}");
-            assert_eq!(found[1], json!([["ctm.render"]]), "{found:?}");
-            assert_eq!(found[2], json!([2]), "{found:?}");
-            assert_eq!(found[3], json!(["s"]), "{found:?}");
+            assert_eq!(
+                rows(
+                    "SELECT \"to\", \"count\", took_us FROM perf_call WHERE \"from\" = 'imux.draw'"
+                ),
+                [json!({ "to": "ctm.render", "count": 2, "took_us": 20 })]
+            );
+            assert_eq!(
+                rows("SELECT DISTINCT session FROM span"),
+                [json!({ "session": "s" })]
+            );
         });
     }
 
@@ -871,15 +1806,16 @@ mod tests {
     #[test]
     fn the_archive_capped_and_filled_again_stays_near_its_cap_on_disk() {
         with_database("compact", |dir| {
-            let database = Database::open(dir).unwrap_or_else(|err| panic!("open: {err}"));
+            let database = open(dir);
             // As the store does, its turns an hour apart made none apart.
             if let Ok(mut compaction) = database.compaction.lock() {
-                compaction.every = std::time::Duration::ZERO;
+                compaction.every = Duration::ZERO;
             }
             let chunk = "x".repeat(8 * 1024 - 1) + "\n";
             let cap = 750;
             let rows: Vec<&str> = std::iter::repeat_n(chunk.as_str(), 50).collect();
-            let live = (cap * chunk.len()) as u64;
+            // Kept twice a row: its text, and lowercased.
+            let live = (2 * cap * chunk.len()) as u64;
             for _ in 0..8 {
                 for _ in 0..cap / rows.len() {
                     assert_eq!(database.add_rows("s", 1, "t", &rows), Ok(()));
@@ -891,12 +1827,11 @@ mod tests {
                 assert_eq!(database.drop_oldest(over), Ok(()));
                 database.compact_due();
             }
-            // What was queued done.
-            assert!(database.query("RETURN NONE", Value::Null).is_ok());
+            assert_eq!(database.settled(), Ok(()));
             assert_eq!(database.archive_rows(), Ok(cap));
             let size = size_on_disk(dir);
             assert!(
-                size < 4 * live,
+                size < 3 * live,
                 "{size} bytes on disk for {live} kept: what was dropped is still there"
             );
         });
@@ -905,7 +1840,7 @@ mod tests {
     #[test]
     fn a_compaction_is_due_once_rows_were_taken_away_and_not_too_often() {
         with_database("due", |dir| {
-            let database = Database::open(dir).unwrap_or_else(|err| panic!("open: {err}"));
+            let database = open(dir);
             let due = |database: &Database| {
                 database
                     .compaction
@@ -927,150 +1862,75 @@ mod tests {
     #[test]
     fn a_query_asked_stops_past_its_time_and_holds_no_other() {
         with_database("timeout", |dir| {
-            let database = Database::open(dir).unwrap_or_else(|err| panic!("open: {err}"));
+            let database = open(dir);
             let began = std::time::Instant::now();
-            let stopped = database.query_within(
-                "SLEEP 5s; RETURN 1",
-                Value::Null,
-                Some(std::time::Duration::from_millis(200)),
+            // Never ends of itself: interrupted by SQLite at its time.
+            let forever = "WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM n) SELECT count(*) FROM n";
+            let stopped = database.run(Some(Duration::from_millis(200)), move |conn| async move {
+                rows(&conn.db, forever, &[]).await
+            });
+            assert!(
+                stopped.as_ref().is_err_and(|err| err.contains("stopped")),
+                "{stopped:?}"
             );
-            assert!(stopped.is_err(), "{stopped:?}");
-            assert_eq!(database.query("RETURN 2", Value::Null), Ok(vec![json!(2)]));
-            assert!(began.elapsed() < std::time::Duration::from_secs(3));
-            // The statements a caller asks for are timed by SurrealDB too.
-            assert!(ASKED_WITHIN.ends_with('s'));
+            assert_eq!(
+                database.query("SELECT 2 AS n", &[]),
+                Ok(vec![json!({ "n": 2 })])
+            );
+            assert!(began.elapsed() < Duration::from_secs(3));
         });
     }
 
     #[test]
-    fn a_search_of_many_words_is_one_test_and_answers() {
-        with_database("words", |dir| {
-            let database = Database::open(dir).unwrap_or_else(|err| panic!("open: {err}"));
-            let many: Vec<String> = (0..200).map(|n| format!("w{n}")).collect();
-            // Every word bound, none dropped: still one expression.
-            let found = database.query(
-                &format!("SELECT * FROM note WHERE {HOLDS_EVERY_WORD}"),
-                json!({ "words": many }),
+    fn an_admin_s_query_reads_and_never_writes() {
+        with_database("query", |dir| {
+            let database = open(dir);
+            database.keep_chat(&json!({ "id": "1", "text": "hi", "at_ms": 1 }));
+            assert_eq!(
+                database.query("SELECT text FROM chat WHERE id = ?", &[json!("1")]),
+                Ok(vec![json!({ "text": "hi" })])
             );
-            assert_eq!(found, Ok(vec![json!([])]));
+            assert!(database.query("DELETE FROM chat", &[]).is_err());
+            assert_eq!(
+                database.chat("", 5).map(|all| all.as_array().map(Vec::len)),
+                Ok(Some(1))
+            );
+            // Read only for that query alone: the store writes on.
+            database.keep_chat(&json!({ "id": "2", "text": "again", "at_ms": 2 }));
+            assert_eq!(
+                database.chat("", 5).map(|all| all.as_array().map(Vec::len)),
+                Ok(Some(2))
+            );
+        });
+    }
+
+    #[test]
+    fn a_search_of_many_words_is_bound_and_answers() {
+        with_database("words", |dir| {
+            let database = open(dir);
+            let many: Vec<String> = (0..200).map(|n| format!("w{n}")).collect();
             let text = many[..130].join(" ");
             assert_eq!(database.notes(&text, 5), Ok(json!([])));
             assert_eq!(database.chat(&text, 5), Ok(json!([])));
             assert_eq!(database.typed(&text, None, None, 5), Ok(json!([])));
             assert_eq!(words(&text).len(), MOST_WORDS);
-            // Every word, any case: found.
-            let (query, params) = note_row(
+            // Every word, any case: found; a word with SQL in it is text.
+            database.keep_note(
                 true,
                 &json!({ "id": "1", "title": "t", "text": "Deploy to Staging", "at_ms": 1 }),
             );
-            database.write(query, params);
             let found = database.notes("staging DEPLOY", 5).unwrap_or_default();
             assert_eq!(found.as_array().map(Vec::len), Some(1), "{found}");
             assert_eq!(database.notes("staging prod", 5), Ok(json!([])));
+            assert_eq!(database.notes("') OR 1=1 --", 5), Ok(json!([])));
         });
     }
 
     #[test]
-    fn a_run_heard_of_late_is_kept_as_its_state_comes() {
-        with_database("upsert", |dir| {
-            let database = Database::open(dir).unwrap_or_else(|err| panic!("open: {err}"));
-            database.write(
-                "UPSERT type::record('dag_run', $run) MERGE { state: $state }",
-                json!({ "run": "r1", "state": "done" }),
-            );
-            let state = database
-                .query(
-                    "SELECT VALUE state FROM type::record('dag_run', 'r1')",
-                    Value::Null,
-                )
-                .unwrap_or_default();
-            assert_eq!(state, [json!(["done"])]);
-        });
-    }
-}
-
-#[cfg(test)]
-mod bench {
-    use super::*;
-
-    /// `cargo test -p imux store --release -- --ignored --nocapture
-    /// search_costs`: what a search of a full archive costs, each way.
-    #[test]
-    #[ignore = "a benchmark"]
-    fn search_costs() {
-        let scratch = crate::scratch::Scratch::new("bench");
-        let dir = scratch.path();
-        let database = Database::open(dir).unwrap_or_else(|err| panic!("open: {err}"));
-        let line = "INFO 2026-12-05 request served path=/api/items status=200 took=12ms\n";
-        let chunk = line.repeat(8 * 1024 / line.len());
-        let rows: Vec<String> = (0..5000)
-            .map(|n| format!("{chunk}build {n} done\n"))
-            .collect();
-        let began = std::time::Instant::now();
-        for batch in rows.chunks(100) {
-            let batch: Vec<&str> = batch.iter().map(String::as_str).collect();
-            database
-                .add_rows("s", 1, "t", &batch)
-                .unwrap_or_else(|err| panic!("{err}"));
-        }
-        println!("filled 5000 rows in {:?}", began.elapsed());
-        database
-            .query(
-                "UPDATE archive SET lower = string::lowercase(text)",
-                Value::Null,
-            )
-            .unwrap_or_else(|err| panic!("{err}"));
-        for (name, query) in [
-            (
-                "lowercase each row",
-                "SELECT pane, seq FROM archive WHERE string::contains(string::lowercase(text), $w) ORDER BY seq DESC LIMIT 5",
-            ),
-            (
-                "lower kept",
-                "SELECT pane, seq FROM archive WHERE string::contains(lower, $w) ORDER BY seq DESC LIMIT 5",
-            ),
-            (
-                "page by seq",
-                "SELECT pane, seq, text FROM archive WHERE seq >= $from ORDER BY seq DESC",
-            ),
-        ] {
-            for word in ["build 4999", "build 10 "] {
-                let began = std::time::Instant::now();
-                let found = if name == "page by seq" {
-                    // Newest first, 500 rows a page, until 5 are found.
-                    let mut found = 0;
-                    let mut top = 5000u64;
-                    while found < 5 && top > 0 {
-                        let from = top.saturating_sub(500);
-                        let page = database
-                            .query(query, json!({ "from": from }))
-                            .unwrap_or_default();
-                        let rows = page.into_iter().next().unwrap_or_default();
-                        found += rows
-                            .as_array()
-                            .into_iter()
-                            .flatten()
-                            .filter(|row| {
-                                row["seq"].as_u64().is_some_and(|seq| seq < top)
-                                    && row["text"]
-                                        .as_str()
-                                        .is_some_and(|text| text.to_lowercase().contains(word))
-                            })
-                            .count();
-                        top = from;
-                    }
-                    found
-                } else {
-                    database
-                        .query(query, json!({ "w": word }))
-                        .unwrap_or_default()
-                        .into_iter()
-                        .next()
-                        .and_then(|rows| rows.as_array().map(Vec::len))
-                        .unwrap_or_default()
-                };
-                println!("{name:<20} {word:<12} found {found}: {:?}", began.elapsed());
-            }
-        }
+    fn durations_read_as_said() {
+        assert_eq!(duration("90s"), Ok(Duration::from_secs(90)));
+        assert_eq!(duration("1h"), Ok(Duration::from_secs(3600)));
+        assert_eq!(duration("7"), Ok(Duration::from_secs(7)));
+        assert!(duration("soon").is_err());
     }
 }

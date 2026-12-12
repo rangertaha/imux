@@ -15,7 +15,10 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde_json::{Value, json};
 
-use crate::database::{ASKED_WITHIN, Database};
+use sea_orm::{ColumnTrait as _, EntityTrait as _, QueryFilter as _};
+
+use crate::database::{Database, rows};
+use crate::entity::span;
 
 /// The fields of a span kept, as `perf.spans` carries them: nothing else
 /// a publisher sends is written (never a record's `id`).
@@ -76,14 +79,29 @@ fn duration(params: &Value, key: &str, default: &str) -> Result<u64, String> {
 /// whole into the store.
 const MOST_SPANS: usize = 100_000;
 
-/// The spans of a window a `perf.*` call reads: those between `$from` and
-/// `$to` (microseconds since the epoch), of session `$of` if given, the
-/// newest `$most` of them.
-const WINDOW: &str = "SELECT id, node, parent_node, took_us FROM span
-     WHERE at_us >= $from AND at_us < $to AND (!$of OR session = $of)
-     ORDER BY at_us DESC LIMIT $most";
+/// The spans of a window a `perf.*` call reads (`w`): those between the
+/// first two values bound and (microseconds since the epoch), of the
+/// session the next two name if any (null: every session's), the newest
+/// of them, as many as the fifth.
+const WINDOW: &str = "WITH w AS (
+         SELECT id, node, parent_node, took_us FROM span
+         WHERE at_us >= ? AND at_us < ? AND (? IS NULL OR session = ?)
+         ORDER BY at_us DESC LIMIT ?
+     )";
 
-/// A number SurrealDB answered with (an aggregate may be a float), whole.
+/// The values [`WINDOW`] binds, in its order.
+fn window(from: u64, to: u64, session: Option<&str>, most: usize) -> Vec<Value> {
+    let of = Value::from(session);
+    vec![
+        Value::from(from),
+        Value::from(to),
+        of.clone(),
+        of,
+        Value::from(most),
+    ]
+}
+
+/// A number SQLite answered with (an aggregate may be a float), whole.
 #[allow(
     clippy::cast_possible_truncation,
     clippy::cast_sign_loss,
@@ -96,15 +114,6 @@ fn whole(value: &Value) -> u64 {
         .unwrap_or(0)
 }
 
-/// The rows of a query's first statement.
-fn rows(found: Vec<Value>) -> Vec<Value> {
-    found
-        .into_iter()
-        .next()
-        .and_then(|rows| rows.as_array().cloned())
-        .unwrap_or_default()
-}
-
 /// Each node's calls and time between `from` and `to` (microseconds since
 /// the epoch), by node, of the newest `most` spans; and whether there
 /// were more (`true`: capped).
@@ -115,23 +124,27 @@ fn nodes(
     session: Option<&str>,
     most: usize,
 ) -> Result<(BTreeMap<String, Value>, bool), String> {
-    // Aggregated where the spans are: one row a node comes back.
-    // (A field grouped is each row's value, gathered: the percentiles are
-    // of those, a node's at a time.)
-    let found = db.ask(
-        &format!(
-            "SELECT node, calls, total_us, max_us,
-                 math::nearestrank(took, 50) AS p50_us, math::nearestrank(took, 95) AS p95_us
-             FROM (
-                 SELECT node, count() AS calls, math::sum(took_us) AS total_us,
-                     math::max(took_us) AS max_us, took_us AS took
-                 FROM ({WINDOW}) GROUP BY node
-             ) TIMEOUT {ASKED_WITHIN}"
+    // Aggregated where the spans are: one row a node comes back. Each
+    // percentile by nearest rank: the call at rank ceil(p% of the
+    // node's calls), its calls in order of their time.
+    let (query, values) = (
+        format!(
+            "{WINDOW}, ranked AS (
+                 SELECT node, took_us,
+                     ROW_NUMBER() OVER (PARTITION BY node ORDER BY took_us) AS rank,
+                     COUNT(*) OVER (PARTITION BY node) AS n
+                 FROM w
+             )
+             SELECT node, COUNT(*) AS calls, SUM(took_us) AS total_us, MAX(took_us) AS max_us,
+                 MIN(CASE WHEN rank >= (n * 50 + 99) / 100 THEN took_us END) AS p50_us,
+                 MIN(CASE WHEN rank >= (n * 95 + 99) / 100 THEN took_us END) AS p95_us
+             FROM ranked GROUP BY node ORDER BY node"
         ),
-        json!({ "from": from, "to": to, "of": session, "most": most }),
-    )?;
+        window(from, to, session, most),
+    );
+    let found = db.ask(move |conn| async move { rows(&conn.db, &query, &values).await })?;
     let mut read = 0;
-    let nodes = rows(found)
+    let nodes = found
         .into_iter()
         .filter_map(|row| {
             let node = row["node"].as_str()?.to_owned();
@@ -218,15 +231,17 @@ impl Perf {
             "perf.graph" => (|| {
                 let from = now.saturating_sub(duration(params, "since", "10m")?);
                 let (nodes, capped) = nodes(db, from, to, session, most)?;
-                let edges = db.ask(
-                    &format!(
-                        "SELECT parent_node, node, count() AS calls, math::sum(took_us) AS total_us
-                         FROM ({WINDOW}) WHERE parent_node
-                         GROUP BY parent_node, node TIMEOUT {ASKED_WITHIN}"
+                let (query, values) = (
+                    format!(
+                        "{WINDOW} SELECT parent_node, node, COUNT(*) AS calls, SUM(took_us) AS total_us
+                         FROM w WHERE parent_node IS NOT NULL
+                         GROUP BY parent_node, node ORDER BY parent_node, node"
                     ),
-                    json!({ "from": from, "to": to, "of": session, "most": most }),
-                )?;
-                let edges: Vec<Value> = rows(edges)
+                    window(from, to, session, most),
+                );
+                let edges =
+                    db.ask(move |conn| async move { rows(&conn.db, &query, &values).await })?;
+                let edges: Vec<Value> = edges
                     .into_iter()
                     .map(|edge| json!({ "from": edge["parent_node"], "to": edge["node"], "calls": whole(&edge["calls"]), "total_us": whole(&edge["total_us"]) }))
                     .collect();
@@ -236,16 +251,32 @@ impl Perf {
             "perf.hot" => (|| {
                 let from = now.saturating_sub(duration(params, "since", "10m")?);
                 // The window's slowest by their ids, then only those read whole.
-                let found = db.ask(
-                    &format!(
-                        "SELECT id.sid AS sid, id.parent AS parent, node, id.detail AS detail,
-                             id.path AS path, took_us, id.at_us AS at_us, id.thread AS thread,
-                             id.session AS session
-                         FROM ({WINDOW}) ORDER BY took_us DESC LIMIT $limit TIMEOUT {ASKED_WITHIN}"
-                    ),
-                    json!({ "from": from, "to": to, "of": session, "most": most, "limit": limit }),
-                )?;
-                Ok(found.into_iter().next().unwrap_or(Value::Null))
+                let mut values = window(from, to, session, most);
+                values.push(Value::from(limit));
+                let query = format!("{WINDOW} SELECT id FROM w ORDER BY took_us DESC LIMIT ?");
+                let spans = db.ask(move |conn| async move {
+                    let ids: Vec<i64> = rows(&conn.db, &query, &values)
+                        .await?
+                        .iter()
+                        .filter_map(|row| row["id"].as_i64())
+                        .collect();
+                    span::Entity::find()
+                        .filter(span::Column::Id.is_in(ids))
+                        .all(&conn.db)
+                        .await
+                })?;
+                let mut spans = spans;
+                spans.sort_by(|a, b| b.took_us.cmp(&a.took_us).then(b.at_us.cmp(&a.at_us)));
+                Ok(spans
+                    .into_iter()
+                    .map(|span| {
+                        json!({
+                            "sid": span.sid, "parent": span.parent, "node": span.node,
+                            "detail": span.detail, "path": span.path, "took_us": span.took_us,
+                            "at_us": span.at_us, "thread": span.thread, "session": span.session,
+                        })
+                    })
+                    .collect())
             })(),
             "perf.compare" => (|| {
                 let window = duration(params, "window", "10m")?;
@@ -349,14 +380,13 @@ mod tests {
             compare[0]["node"], "ctm.render",
             "the most changed first: {compare}"
         );
-        // What a publisher sent beyond a span's fields is not written.
+        // What a publisher sent beyond a span's fields is not written:
+        // a row's id is the table's own.
         let ids = db
-            .query("SELECT VALUE record::id(id) FROM span", Value::Null)
-            .unwrap_or_default();
+            .query("SELECT id FROM span", &[])
+            .unwrap_or_else(|err| panic!("{err}"));
         assert!(
-            !ids.iter()
-                .flat_map(|rows| rows.as_array().cloned().unwrap_or_default())
-                .any(|id| id == "taken"),
+            !ids.is_empty() && ids.iter().all(|row| row["id"].is_i64()),
             "{ids:?}"
         );
         assert!(Perf::call(&db, "store.events", &json!({}), 10).is_none());

@@ -1,6 +1,6 @@
-//! `imux store`: a session's history, kept in an embedded SurrealDB (on
-//! SurrealKV, at `$XDG_STATE_HOME/imux/db`), as an extension of its
-//! kernel.
+//! `imux store`: a session's history, kept in SQLite (at
+//! `$XDG_STATE_HOME/imux/store/store.sqlite3`, its tables `SeaORM`
+//! entities), as an extension of its kernel.
 //!
 //! It keeps:
 //!
@@ -8,7 +8,7 @@
 //!   fleet, the mesh's audit trail and fleet-wide events, panes,
 //!   clients): the session's history and audit log;
 //! * **runs**: each `imux dag` run as a graph: `dag_run`, its `dag_task`s,
-//!   `needs` edges between them, `pipe` edges, each task's state;
+//!   the `dag_need`s between them, `dag_pipe`s, each task's state;
 //! * **archive**: what panes write, as text, searchable: every plan task's
 //!   and agent's pane, and any pane asked for (`store.watch`), within a
 //!   size cap, the oldest dropped first.
@@ -18,13 +18,14 @@
 //!
 //! Methods: `store.mesh.*` (`mesh.rs`), `store.search`, `store.typed`, `store.notes`, `store.chat`,
 //! `store.events`, `store.runs`, `store.run`, `store.watch`,
-//! `store.metrics`, `store.query` (SurrealQL, for an admin), `command.output`
+//! `store.metrics`, `store.query` (SQL, read only, for an admin), `command.output`
 //! (`:output TEXT`); `perf.graph`, `perf.hot` and `perf.compare`.
 #![cfg_attr(
     test,
     allow(clippy::disallowed_methods, reason = "tests write as they like")
 )]
 
+use crate::database::Kept;
 use crate::{database, mesh, pane, perf};
 use std::path::PathBuf;
 use std::process::{Command, ExitCode, Stdio};
@@ -65,15 +66,14 @@ const TOPICS: [&str; 19] = [
     "client.*",
 ];
 
-/// imux's history, in an embedded SurrealDB: an extension serving the
-/// store.* methods.
+/// imux's history, in SQLite: an extension serving the store.* methods.
 #[derive(Debug, Parser)]
 #[command(version, about)]
 struct Cli {
     /// The session [default: the one this runs in, else 0]
     #[arg(short = 't', long = "target")]
     session: Option<String>,
-    /// The database's folder [default: `$XDG_STATE_HOME/imux/db`]
+    /// The database's folder [default: `$XDG_STATE_HOME/imux/store`]
     #[arg(long)]
     db: Option<PathBuf>,
     /// The archive's size cap, in megabytes
@@ -133,22 +133,7 @@ fn now_ms() -> u64 {
 
 /// The database's folder by default.
 fn default_db() -> Option<PathBuf> {
-    imux_kernel::dirs::state_home().map(|state| state.join("imux/db"))
-}
-
-/// The SurrealQL that finds the newest chunks holding each of `words`,
-/// and its parameters: the words bound as one list, never written into
-/// the query, and tested in one expression however many they are.
-fn search_query(words: &[String], session: &str, limit: usize) -> (String, Value) {
-    (
-        format!(
-            "SELECT pane, title, at, text, seq FROM archive WHERE {} AND session = $sess ORDER BY seq DESC LIMIT $limit TIMEOUT {}",
-            database::HOLDS_EVERY_WORD,
-            database::ASKED_WITHIN,
-        ),
-        // `$session` is SurrealDB's own: bound as `$sess`.
-        json!({ "words": words, "sess": session, "limit": limit }),
-    )
+    imux_kernel::dirs::state_home().map(|state| state.join("imux/store"))
 }
 
 /// The lines of `chunk` to show for a search: those with the whole text
@@ -182,12 +167,9 @@ const PRUNE_EVERY: u32 = 500;
 /// each. Every kept-for-a-while table goes through one.
 struct Retention {
     /// The table (`event`, `metric`).
-    table: &'static str,
-    /// How long its rows are kept, as SurrealQL takes it (`30d`).
-    kept: String,
-    /// The field its rows are timed by: `at`, a datetime; or `at_us`,
-    /// microseconds since 1970 (spans, as ctm times them).
-    clock: &'static str,
+    table: database::Kept,
+    /// How long its rows are kept.
+    kept: Duration,
     /// Rows written since the old ones were last taken away.
     since: u32,
     /// When the old were last taken away.
@@ -200,11 +182,10 @@ struct Retention {
 const PRUNE_AFTER: Duration = Duration::from_secs(3600);
 
 impl Retention {
-    fn new(table: &'static str, kept: String) -> Self {
+    fn new(table: database::Kept, kept: Duration) -> Self {
         Self {
             table,
             kept,
-            clock: "at",
             // The first write of a run takes the old away: a store that
             // runs for fewer than PRUNE_EVERY writes still keeps no more
             // than it says.
@@ -220,44 +201,11 @@ impl Retention {
         }
     }
 
-    /// A table timed in microseconds since 1970 (`at_us`).
-    fn in_micros(mut self) -> Self {
-        self.clock = "at_us";
-        self
-    }
-
     /// The rows older than kept taken away.
     fn prune(&mut self, db: &database::Database) {
         self.since = 0;
         self.pruned = Some(std::time::Instant::now());
-        let cut = if self.clock == "at" {
-            "time::now() - <duration>$kept"
-        } else {
-            "time::unix(time::now() - <duration>$kept) * 1000000"
-        };
-        db.write(
-            &format!("DELETE {} WHERE {} < {cut}", self.table, self.clock),
-            json!({ "kept": self.kept }),
-        );
-        // Their bytes freed on disk in time, as the archive's are.
-        db.deleted();
-    }
-
-    /// A row of `content` (a SurrealQL object, its values bound from
-    /// `params`) written, the old taken away when it is time.
-    fn write(&mut self, db: &database::Database, content: &str, params: Value) {
-        self.run(
-            db,
-            &format!("CREATE {} CONTENT {content} RETURN NONE", self.table),
-            params,
-        );
-    }
-
-    /// `query` (which writes a row of the table: an `UPSERT`) run, the
-    /// old taken away when it is time.
-    fn run(&mut self, db: &database::Database, query: &str, params: Value) {
-        db.write(query, params);
-        self.wrote(db);
+        db.prune(self.table, self.kept);
     }
 
     /// A write of its rows counted, the old taken away when it is time.
@@ -312,8 +260,7 @@ impl Store {
         }
         if topic == "note.saved" || topic == "note.deleted" {
             // The notes, kept for good (the person's to take away).
-            let (query, params) = database::note_row(topic == "note.saved", data);
-            self.db.write(query, params);
+            self.db.keep_note(topic == "note.saved", data);
             return;
         }
         if topic == "chat.say" || topic == "mesh.event.chat.say" {
@@ -325,16 +272,16 @@ impl Store {
                 peer,
                 now_ms(),
             );
-            let (query, params) = database::chat_row(&message);
-            self.chat.run(&self.db, query, params);
+            self.db.keep_chat(&message);
+            self.chat.wrote(&self.db);
             return;
         }
         if topic == "input.history" {
             // Each entry a row of its own, by session and number: a
             // command's end fills in its row.
             for entry in data["entries"].as_array().into_iter().flatten() {
-                let (query, params) = database::typed_row(&data["session"], entry);
-                self.typed.run(&self.db, query, params);
+                self.db.keep_typed(&data["session"], entry);
+                self.typed.wrote(&self.db);
             }
             return;
         }
@@ -346,35 +293,17 @@ impl Store {
         if topic == "metrics.sample" {
             // A series of its own, kept for a while: not an event.
             // Said with its session, as every row a session's is.
-            let mut data = data.clone();
-            if let Some(sample) = data.as_object_mut() {
-                sample.insert("session".to_owned(), Value::from(self.session.name.clone()));
-            }
-            self.metrics
-                .write(&self.db, "$data", json!({ "data": data }));
+            self.db.keep_metric(&self.session.name, data);
+            self.metrics.wrote(&self.db);
             return;
         }
-        self.events.write(
-            &self.db,
-            "{ session: $sess, topic: $topic, data: $data, at: time::now() }",
-            json!({ "sess": self.session.name, "topic": topic, "data": data }),
-        );
+        self.db.keep_event(&self.session.name, topic, data);
+        self.events.wrote(&self.db);
         match topic {
             "dag.run" if data["tasks"].is_array() => self.run_graph(data),
-            "dag.run" => {
-                self.db.write(
-                    "UPSERT type::record('dag_run', $run) MERGE { state: $state, ended: time::now() }",
-                    json!({ "run": data["run"], "state": data["state"] }),
-                );
-            }
+            "dag.run" => self.db.run_state(&data["run"], &data["state"]),
             "dag.task" => {
-                self.db.write(
-                    "UPSERT type::record('dag_task', [$run, $task]) MERGE { state: $state, pane: $pane, code: $code, at: time::now() }",
-                    json!({
-                        "run": data["run"], "task": data["task"], "state": data["state"],
-                        "pane": data["pane"], "code": data["code"],
-                    }),
-                );
+                self.db.task_state(data);
                 if data["state"] == "running"
                     && let Some(pane) = data["pane"]
                         .as_u64()
@@ -577,17 +506,9 @@ impl Store {
         if words.is_empty() {
             return Err("store.search: what text?".to_owned());
         }
-        let (query, bound) = search_query(&words, session, limit);
-        let found = self
-            .db
-            .ask(&query, bound)?
-            .into_iter()
-            .next()
-            .unwrap_or(Value::Null);
+        let found = self.db.search(words.clone(), session, limit)?;
         let hits: Vec<Value> = found
-            .as_array()
-            .into_iter()
-            .flatten()
+            .iter()
             .map(|chunk| {
                 let lines = matching_lines(chunk["text"].as_str().unwrap_or_default(), &text, &words);
                 json!({ "pane": chunk["pane"], "title": chunk["title"], "at": chunk["at"], "lines": lines })
@@ -600,7 +521,6 @@ impl Store {
     fn call(&mut self, method: &str, params: &Value, role: Role) -> Result<Value, String> {
         use imux_kernel::params::text as given;
         let limit = imux_kernel::params::limit(params, "limit", 50, MOST_ROWS)?;
-        let first = |results: Vec<Value>| results.into_iter().next().unwrap_or(Value::Null);
         if let Some(answer) = perf::Perf::call(&self.db, method, params, limit) {
             return answer;
         }
@@ -640,24 +560,19 @@ impl Store {
                 let session = given(params, "session")?;
                 self.db.typed(&text, kind, session.as_deref(), limit)
             }
-            "store.events" => Ok(first(self.db.ask(
-                "SELECT topic, data, at FROM event WHERE session = $sess AND string::starts_with(topic, $topic) ORDER BY at DESC LIMIT $limit TIMEOUT 10s",
-                json!({ "topic": given(params, "topic")?.unwrap_or_default(), "sess": session, "limit": limit }),
-            )?)),
-            "store.metrics" => Ok(first(self.db.ask(
-                "SELECT at, fps, frames, draw_us, input_to_frame_us, bytes_in, bytes_out, messages, clients, rss_kb, cpu_ms FROM metric WHERE session = $sess AND at > time::now() - <duration>$since ORDER BY at DESC LIMIT $limit TIMEOUT 10s",
-                json!({ "since": given(params, "since")?.unwrap_or_else(|| "1h".to_owned()), "sess": session, "limit": limit }),
-            )?)),
-            "store.runs" => Ok(first(self.db.ask(
-                "SELECT record::id(id) AS run, plan, state, began, ended FROM dag_run ORDER BY began DESC LIMIT $limit TIMEOUT 10s",
-                json!({ "limit": limit }),
-            )?)),
+            "store.events" => {
+                let topic = given(params, "topic")?.unwrap_or_default();
+                self.db.events(&session, &topic, limit)
+            }
+            "store.metrics" => {
+                let since = given(params, "since")?.unwrap_or_else(|| "1h".to_owned());
+                self.db
+                    .metrics(&session, database::duration(&since)?, limit)
+            }
+            "store.runs" => self.db.runs(limit),
             "store.run" => {
                 let run = given(params, "run")?.ok_or("store.run: which run?")?;
-                Ok(first(self.db.ask(
-                    "SELECT task, command, node, state, code, ->needs->dag_task.task AS needs, ->pipe->dag_task.task AS pipes_to FROM dag_task WHERE run = type::record('dag_run', $run) ORDER BY task TIMEOUT 10s",
-                    json!({ "run": run }),
-                )?))
+                self.db.run_tasks(&run)
             }
             "store.watch" => {
                 let pane = imux_kernel::params::pane(params.get("pane"))?
@@ -671,8 +586,18 @@ impl Store {
                     return Err("store.query needs the admin role".to_owned());
                 }
                 let query = given(params, "query")?.ok_or("store.query: what query?")?;
-                // An admin's, held to the time any call is.
-                Ok(Value::Array(self.db.ask(&query, params["params"].clone())?))
+                // Its `?` bound in order; read only, and held to the time
+                // any call is.
+                let bound = match &params["params"] {
+                    Value::Null => Vec::new(),
+                    Value::Array(values) => values.clone(),
+                    _ => {
+                        return Err(
+                            "store.query: params is a list, bound to its ? in order".to_owned()
+                        );
+                    }
+                };
+                Ok(Value::Array(self.db.query(&query, &bound)?))
             }
             "command.output" => {
                 let text = given(params, "args")?.unwrap_or_default();
@@ -688,7 +613,9 @@ impl Store {
                             .into_iter()
                             .flatten()
                             .take(1)
-                            .map(move |line| format!("{title}: {}", line.as_str().unwrap_or_default().trim()))
+                            .map(move |line| {
+                                format!("{title}: {}", line.as_str().unwrap_or_default().trim())
+                            })
                             .collect::<Vec<_>>()
                     })
                     .collect();
@@ -713,12 +640,17 @@ impl Store {
             return;
         };
         let notes = all["notes"].as_array().cloned().unwrap_or_default();
-        let ids: Vec<Value> = notes.iter().map(|note| note["id"].clone()).collect();
-        let (query, params) = database::notes_only(&json!({ "ids": ids }));
-        self.db.write(query, params);
+        let ids: Vec<String> = notes
+            .iter()
+            .map(|note| {
+                note["id"]
+                    .as_str()
+                    .map_or_else(|| note["id"].to_string(), str::to_owned)
+            })
+            .collect();
+        self.db.notes_only(ids);
         for note in &notes {
-            let (query, params) = database::note_row(true, note);
-            self.db.write(query, params);
+            self.db.keep_note(true, note);
         }
     }
 
@@ -819,6 +751,11 @@ impl Store {
     }
 }
 
+/// `days` days.
+fn days(days: u32) -> Duration {
+    Duration::from_hours(u64::from(days) * 24)
+}
+
 /// `imux store ARGS` (`args` its words, the first the program's name).
 pub fn main(args: impl IntoIterator<Item = std::ffi::OsString>) -> ExitCode {
     let cli = Cli::parse_from(args);
@@ -857,11 +794,11 @@ pub fn main(args: impl IntoIterator<Item = std::ffi::OsString>) -> ExitCode {
             target,
             cap: cli.archive_mb * 1024 * 1024 / CHUNK,
             archived: None,
-            metrics: Retention::new("metric", format!("{}d", cli.metrics_days)),
-            events: Retention::new("event", format!("{}d", cli.event_days)),
-            typed: Retention::new("typed", format!("{}d", cli.input_days)),
-            chat: Retention::new("chat", format!("{}d", cli.chat_days)),
-            spans: Retention::new("span", format!("{}h", cli.perf_hours)).in_micros(),
+            metrics: Retention::new(Kept::Metric, days(cli.metrics_days)),
+            events: Retention::new(Kept::Event, days(cli.event_days)),
+            typed: Retention::new(Kept::Typed, days(cli.input_days)),
+            chat: Retention::new(Kept::Chat, days(cli.chat_days)),
+            spans: Retention::new(Kept::Span, Duration::from_hours(u64::from(cli.perf_hours))),
         };
         store.serve()
     };
@@ -878,24 +815,34 @@ pub fn main(args: impl IntoIterator<Item = std::ffi::OsString>) -> ExitCode {
 mod tests {
     use super::*;
 
-    #[test]
-    fn old_spans_are_taken_away_by_the_clock_as_every_table_s_rows() -> Result<(), String> {
-        let folder = crate::scratch::Scratch::new("spans");
-        let db = database::Database::open(&folder.path().join("db"))?;
+    /// Now less `ago`, in microseconds since 1970.
+    fn micros_ago(ago: Duration) -> u64 {
         let now = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |since| {
                 u64::try_from(since.as_micros()).unwrap_or(u64::MAX)
             });
-        db.query(
-            "CREATE span CONTENT { at_us: $old, node: 'old' }; CREATE span CONTENT { at_us: $now, node: 'new' }",
-            json!({ "old": now - 7 * 3_600_000_000, "now": now }),
+        now - u64::try_from(ago.as_micros()).unwrap_or(0)
+    }
+
+    #[test]
+    fn old_spans_are_taken_away_by_the_clock_as_every_table_s_rows() -> Result<(), String> {
+        let folder = crate::scratch::Scratch::new("spans");
+        let db = database::Database::open(&folder.path().join("db"))?;
+        let span = |node: &str, at: u64| json!({ "node": node, "at_us": at, "took_us": 1 });
+        db.add_spans(
+            "s",
+            &[
+                span("old", micros_ago(Duration::from_hours(7))),
+                span("new", micros_ago(Duration::ZERO)),
+            ],
+            &[],
         )?;
-        let mut spans = Retention::new("span", "6h".to_owned()).in_micros();
+        let mut spans = Retention::new(Kept::Span, Duration::from_hours(6));
         spans.prune_due(&db);
-        let left = db.query("SELECT VALUE node FROM span", json!({}))?;
+        let left = db.query("SELECT node FROM span", &[])?;
         drop(db);
-        assert_eq!(left, [json!(["new"])]);
+        assert_eq!(left, [json!({ "node": "new" })]);
         Ok(())
     }
 
@@ -903,59 +850,53 @@ mod tests {
     fn a_table_no_longer_written_still_loses_its_old_rows() -> Result<(), String> {
         let folder = crate::scratch::Scratch::new("prune");
         let db = database::Database::open(&folder.path().join("db"))?;
-        db.query(
-            "CREATE chat CONTENT { at: time::now() - 40d, text: 'old' }; CREATE chat CONTENT { at: time::now(), text: 'new' }",
-            json!({}),
-        )?;
-        let mut chat = Retention::new("chat", "30d".to_owned());
+        let ms = |ago: Duration| micros_ago(ago) / 1000;
+        for (id, text, at_ms) in [
+            ("1", "old", ms(Duration::from_hours(40 * 24))),
+            ("2", "new", ms(Duration::ZERO)),
+        ] {
+            db.keep_chat(&json!({ "id": id, "text": text, "at_ms": at_ms }));
+        }
+        let mut chat = Retention::new(Kept::Chat, days(30));
         // Nothing written by it: its turn comes by the clock.
         chat.prune_due(&db);
-        let left = db.query("SELECT VALUE text FROM chat", json!({}))?;
+        let left = db.query("SELECT text FROM chat", &[])?;
         drop(db);
-        assert_eq!(left, [json!(["new"])]);
+        assert_eq!(left, [json!({ "text": "new" })]);
         assert!(chat.pruned.is_some());
         Ok(())
     }
 
     #[test]
-    fn a_search_finds_every_word_in_any_order_each_bound() -> Result<(), String> {
+    fn a_search_finds_every_word_in_any_order_case_ignored() -> Result<(), String> {
         let words = database::words("Cargo ERROR cargo");
         assert_eq!(words, ["cargo", "error"], "lowercased, each once");
-        let (query, bound) = search_query(&words, "s", 5);
-        assert!(query.contains("CONTAINSALL $words"), "{query}");
-        assert!(
-            query.contains("session = $sess"),
-            "a pane's number is its session's"
-        );
-        assert_eq!(bound["words"], json!(["cargo", "error"]));
-        assert_eq!(bound["sess"], "s");
-        assert_eq!(bound["limit"], 5);
         let chunk = "compiling\nerror: cargo failed\nwarning: unused\ncargo build\nerror[E0308]";
         assert_eq!(
             matching_lines(chunk, "cargo error", &words),
             ["error: cargo failed", "cargo build", "error[E0308]"]
         );
-        // Run: every word, in any order, case ignored, this session's.
+        // Every word, in any order, case ignored (any script's), this
+        // session's: a pane's number is its session's.
         let folder = crate::scratch::Scratch::new("search");
         let db = database::Database::open(&folder.path().join("db"))?;
         db.add_rows(
             "s",
             1,
             "t",
-            &["cargo build\nERROR: it failed\n", "cargo test\n"],
+            &["cargo build\nERROR: it failed\n", "cargo test\n", "ÉCOLE\n"],
         )?;
         db.add_rows("other", 1, "t", &["error cargo\n"])?;
-        let (query, bound) = search_query(&words, "s", 5);
-        let found = db.ask(&query, bound)?;
-        assert_eq!(found[0].as_array().map(Vec::len), Some(1), "{found:?}");
-        assert_eq!(found[0][0]["text"], "cargo build\nERROR: it failed\n");
-        // A text of many words, past SurrealDB's depth of expressions
-        // were each its own test: searched, its first words only.
+        let found = db.search(words, "s", 5)?;
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert_eq!(found[0]["text"], "cargo build\nERROR: it failed\n");
+        assert_eq!(db.search(database::words("école"), "s", 5)?.len(), 1);
+        // A text of many words: searched, its first words only, each a
+        // bound value.
         let many: Vec<String> = (0..130).map(|n| format!("w{n}")).collect();
         let many = database::words(&many.join(" "));
         assert_eq!(many.len(), database::MOST_WORDS);
-        let (query, bound) = search_query(&many, "s", 5);
-        assert_eq!(db.ask(&query, bound)?, [json!([])]);
+        assert_eq!(db.search(many, "s", 5)?, Vec::<Value>::new());
         Ok(())
     }
 }

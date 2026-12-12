@@ -424,6 +424,10 @@ pub struct Config {
     /// commands their shells ran, the snippets they keep. Passwords
     /// typed at a prompt too: everything typed.
     pub input_history: bool,
+    /// What a new pane opens as when none is named (`default_pane`): a
+    /// component's name, or a way of opening one (`iterm`); none, the
+    /// application's own default.
+    pub default_pane: Option<String>,
     /// The editor notes and the scrollback (`E`) open in (`editor nvim`,
     /// `editor nano`): none, `$VISUAL`, `$EDITOR`, then the first of
     /// nvim, vim, vi and nano there is.
@@ -851,6 +855,13 @@ impl Config {
             setting("speculate", on(self.speculate), ON_OFF),
             setting("desktop-notices", on(self.desktop_notices), ON_OFF),
             setting("input-history", on(self.input_history), ON_OFF),
+            setting(
+                "default_pane",
+                self.default_pane
+                    .clone()
+                    .unwrap_or_else(|| "terminal".to_owned()),
+                &["terminal", "iterm"],
+            ),
             setting("timeoutlen", self.timeoutlen.to_string(), &[]),
             setting(
                 "editor",
@@ -1128,6 +1139,7 @@ impl Config {
             speculate: true,
             desktop_notices: true,
             input_history: true,
+            default_pane: None,
             editor: None,
             host_words: Vec::new(),
             host_lines: Vec::new(),
@@ -1564,6 +1576,10 @@ impl Config {
             }
             (Block::Top, ["input-history", on @ ("on" | "off")]) => {
                 self.input_history = *on == "on";
+                Ok(Block::Top)
+            }
+            (Block::Top, ["default_pane", kind]) => {
+                self.default_pane = Some((*kind).to_owned());
                 Ok(Block::Top)
             }
             (Block::Top, ["editor", command @ ..]) if !command.is_empty() => {

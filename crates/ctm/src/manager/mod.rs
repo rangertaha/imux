@@ -3607,6 +3607,11 @@ impl<A: App> Manager<A> {
             }
             Outcome::Beside { group, key } => self.show_beside(id, &group, &key),
             Outcome::CloseBeside { key } => self.close_beside(id, &key),
+            Outcome::CommandLine(text) => {
+                self.open_overlay(Box::new(crate::chrome::cmdline::CmdLine::in_pane(
+                    id, &text,
+                )));
+            }
             Outcome::Handled | Outcome::Ignored => {}
         }
     }

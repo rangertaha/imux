@@ -540,14 +540,30 @@ impl Components for Parts {
     fn names(&self) -> Vec<String> {
         // A feed shows what an extension draws: its to open, by
         // `pane.open`, never launched empty from the picker.
-        pane_kinds()
+        // An iterm is a terminal's way of showing: offered beside it.
+        let mut names: Vec<String> = pane_kinds()
             .into_iter()
             .filter(|kind| kind != crate::feed::NAME)
-            .collect()
+            .collect();
+        names.insert(1.min(names.len()), crate::iterm::KIND.to_owned());
+        names
     }
 
     fn default_name(&self) -> String {
         term::NAME.to_owned()
+    }
+
+    fn variant(&self, name: &str) -> Option<(String, serde_json::Value)> {
+        // An iterm is a terminal shown another way: its pane a terminal's,
+        // as every reader of one (streams, waits, layouts) takes it.
+        match name {
+            crate::iterm::KIND | "--iterm" => Some((
+                term::NAME.to_owned(),
+                serde_json::json!({ "kind": crate::iterm::KIND }),
+            )),
+            "--terminal" => Some((term::NAME.to_owned(), serde_json::json!({}))),
+            _ => None,
+        }
     }
 
     fn menu_name(&self) -> String {
@@ -582,6 +598,9 @@ impl Components for Parts {
     fn title(&self, name: &str) -> Option<String> {
         if name == term::NAME {
             return Some("term".to_owned());
+        }
+        if name == crate::iterm::KIND {
+            return Some("iterm".to_owned());
         }
         if name == crate::chat::NAME {
             return Some("chat".to_owned());
@@ -643,6 +662,8 @@ impl Components for Parts {
     fn describe(&self, name: &str) -> Option<String> {
         if name == term::NAME {
             Some("a new shell pane".to_owned())
+        } else if name == crate::iterm::KIND {
+            Some("a new shell pane, typed into from a box below".to_owned())
         } else if name == crate::chat::NAME {
             Some("the operators' chat".to_owned())
         } else {
@@ -668,7 +689,13 @@ impl Components for Parts {
             return Some(Box::new(pane));
         }
         let spawn = Spawn::from_saved(saved);
-        if let Some(pane) = self.warm.take(&spawn, &self.shell) {
+        // A warm shell is any plain one's: an iterm's too, shown so.
+        let plain = Spawn {
+            iterm: false,
+            ..spawn.clone()
+        };
+        if let Some(mut pane) = self.warm.take(&plain, &self.shell) {
+            pane.set_iterm(spawn.iterm);
             script::emit("pane-open", &spawn.program());
             return Some(Box::new(pane));
         }
@@ -1651,9 +1678,11 @@ impl Session {
         // other views' panes are a search away.
         if !known {
             self.enter(&view);
-            let _ = self
-                .manager
-                .open_saved(term::NAME, &Spawn::default().to_saved());
+            let first = Spawn {
+                iterm: self.iterm_by_default(),
+                ..Spawn::default()
+            };
+            let _ = self.manager.open_saved(term::NAME, &first.to_saved());
         }
         let sink = Sink::default();
         let (cols, rows) = usable((cols, rows));
@@ -2875,6 +2904,16 @@ impl Session {
             .unwrap_or_else(|| "the pane did not open".to_owned())
     }
 
+    /// Whether a new shell pane is an iterm: the config's `default_pane`
+    /// says so (`default_pane iterm`).
+    fn iterm_by_default(&self) -> bool {
+        self.manager
+            .config()
+            .default_pane
+            .as_deref()
+            .is_some_and(|kind| matches!(kind, crate::iterm::KIND | "--iterm"))
+    }
+
     /// `pane.open`'s pane of `component`, made from `saved`, opened
     /// beside `beside` (where `open` puts one, with none): with no room
     /// and `room_as_tabs`, room made as tabs ([`Self::room_as_tabs`])
@@ -3778,9 +3817,10 @@ impl Session {
                     // A file to own is the session's to give, never a
                     // caller's.
                     owns: None,
+                    iterm: kind.as_deref() == Some(crate::iterm::KIND),
                 };
                 let (component, saved) = match kind.as_deref() {
-                    None | Some("terminal") => (term::NAME, spawn.to_saved()),
+                    None | Some(term::NAME | crate::iterm::KIND) => (term::NAME, spawn.to_saved()),
                     Some(crate::feed::NAME) => (crate::feed::NAME, json!({ "name": spawn.name })),
                     Some(other) => match pane_kinds().into_iter().find(|kind| kind == other) {
                         Some(_) => (other, serde_json::Value::Null),
@@ -7467,6 +7507,12 @@ fn start(options: Options, waker: Waker) -> io::Result<(Session, Arc<Shell>)> {
 
 /// Opens the session's first terminal, running `first`.
 fn open_first(session: &mut Session, first: &Spawn) -> io::Result<()> {
+    // A shell, as the config's `default_pane` has new ones shown.
+    let shown = Spawn {
+        iterm: first.iterm || (first.command.is_empty() && session.iterm_by_default()),
+        ..first.clone()
+    };
+    let first = &shown;
     session
         .manager
         .open_saved(term::NAME, &first.to_saved())

@@ -7,6 +7,7 @@
 
 pub mod cli;
 mod database;
+mod entity;
 mod mesh;
 mod pane;
 mod perf;

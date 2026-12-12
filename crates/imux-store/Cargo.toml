@@ -1,6 +1,6 @@
 [package]
 name = "imux-store"
-description = "imux's history: runs, the output archive, metrics and the audit log, kept in an embedded SurrealDB"
+description = "imux's history: runs, the output archive, metrics and the audit log, kept in SQLite through SeaORM"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -16,9 +16,12 @@ path = "src/main.rs"
 serde_json.workspace = true
 clap.workspace = true
 imux-kernel.workspace = true
-# The store: SurrealDB embedded, on SurrealKV (pure Rust). BSL-1.1: an
-# imux built with its `store` feature (the default) carries its terms.
-surrealdb = { version = "4", default-features = false, features = ["kv-surrealkv"] }
+# The store: SQLite (bundled, through sqlx), its tables SeaORM entities.
+sea-orm = { version = "2.0.4", default-features = false, features = ["sqlx-sqlite", "runtime-tokio", "macros", "with-json", "with-chrono"] }
+# The one connection's handle: a query asked of it is interrupted past its
+# time (SQLite's progress handler), never left holding the store.
+sqlx = { version = "0.9", default-features = false, features = ["sqlite-bundled", "runtime-tokio"] }
+chrono = { workspace = true, features = ["serde"] }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time"] }
 # Asked to end (SIGTERM, its session stopping it) as a flag its loop
 # reads: what it holds is written before it goes.

@@ -654,11 +654,12 @@ Token budgets are the agent CLI's own (`spawn_agent`'s `args`:
 
 ## History: imux store
 
-`imux store` (`crates/imux-store`) keeps a session's history in an
-embedded SurrealDB (SurrealKV, at `$XDG_STATE_HOME/imux/db`): every event
+`imux store` (`crates/imux-store`) keeps a session's history in SQLite
+(one file, `$XDG_STATE_HOME/imux/store/store.sqlite3`, its tables SeaORM
+entities): every event
 of plans, agents, the fleet, panes and clients (the history and audit
-log, a month of it: `--event-days 30`), each `imux dag` run as a graph (its tasks, `needs` and `pipe`
-edges, each task's state and exit code), and an archive of what panes
+log, a month of it: `--event-days 30`), each `imux dag` run as a graph (its tasks, the
+tasks each needs and pipes to, each task's state and exit code), and an archive of what panes
 wrote, searchable: every plan task's and agent's pane, any pane asked for
 (`store.watch`), within a size cap (`--archive-mb 200`), the oldest
 dropped first; the session's metrics samples, a week of them
@@ -695,7 +696,7 @@ $ imux call store.typed '{"text":"cargo","kind":"command"}'  # commands run, eve
 $ imux call store.notes '{"text":"nginx"}'  # notes holding every word
 $ imux call store.chat '{"text":"deploy"}'  # chat messages holding every word
 $ imux call store.metrics '{"since":"6h"}'       # the session's metrics over time
-$ imux call store.query '{"query":"SELECT * FROM dag_task WHERE state = \"failed\""}'
+$ imux call store.query '{"query":"SELECT run, task FROM dag_task WHERE code != ?","params":[0]}'
 $ imux call store.mesh.config               # the mesh's configuration (store.mesh.*: the mesh's records)
 ```
 
@@ -710,19 +711,28 @@ time: a chunk ends at a line's end, and an escape sequence or a
 character cut between two reads is put back together.
 
 What is dropped (the archive past its cap, rows past their days) is
-freed on disk too: the database is compacted when the store starts and
-then at most once an hour after rows were taken away, so its folder
-holds about what is kept. A call (`store.*`, `perf.*`, `store.query`
-too) is stopped after ten seconds with an error, rather than holding
-the store, and every other call, while it runs; `perf.*` reads at most
+freed on disk too: the database gives its free pages back when the store
+starts and then at most once an hour after rows were taken away
+(SQLite's incremental vacuum), so its file holds about what is kept. An
+archive row is kept twice, as written and lowercased (what a search
+tests, case ignored in every script), so the archive takes about twice
+`--archive-mb` on disk. A call (`store.*`, `perf.*`, `store.query`
+too) is stopped after ten seconds with an error (SQLite interrupts it),
+rather than holding the store, and every other call, while it runs; `perf.*` reads at most
 the newest 100,000 spans of its window (`perf.graph` says `"capped":
 true` when there were more).
 
-`store.query` (SurrealQL) needs an admin. SurrealDB is licensed under the
-Business Source License 1.1: an imux built with the store (the default)
-carries its terms; `cargo build -p imux --no-default-features` builds one
-without it, where `imux store` says so and the mesh keeps its records in
-files.
+`store.query` (SQL, SQLite's, its `?` bound to `params` in order) needs
+an admin, and only reads: it runs with `PRAGMA query_only`, so it can
+change nothing. The tables are `event`, `archive`, `dag_run`,
+`dag_task`, `dag_need`, `dag_pipe`, `note`, `typed`, `chat`, `metric`,
+`span`, `perf_node`, `perf_call` and `mesh_*`; a value kept as JSON
+reads as its text. `cargo build -p imux --no-default-features` builds
+imux without the store, where `imux store` says so and the mesh keeps
+its records in files.
+
+The store began on SurrealDB (in `$XDG_STATE_HOME/imux/db`): that
+folder is no longer read, and can be deleted.
 
 ## Search by meaning: imux search
 

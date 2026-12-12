@@ -153,6 +153,10 @@ pub(crate) struct Spawn {
     /// ([`crate::shell::Shell::hold_scratch`]): the pane takes it and
     /// removes it when it goes. Never saved.
     pub(crate) owns: Option<u64>,
+    /// It is shown as an iterm ([`crate::iterm`]): typed into from an
+    /// input box at its foot, its output above in blocks. Saved as
+    /// `"kind": "iterm"`.
+    pub(crate) iterm: bool,
 }
 
 impl Spawn {
@@ -212,6 +216,8 @@ impl Spawn {
             no_echo: flag("no_echo"),
             size: saved.get("size").and_then(size_of),
             owns: saved.get("owns").and_then(serde_json::Value::as_u64),
+            iterm: saved.get("kind").and_then(serde_json::Value::as_str)
+                == Some(crate::iterm::KIND),
         }
     }
 
@@ -253,6 +259,9 @@ impl Spawn {
         if let Some(size) = self.size {
             let (rows, cols): (u16, u16) = size.into();
             saved.insert("size".to_owned(), serde_json::json!([rows, cols]));
+        }
+        if self.iterm {
+            saved.insert("kind".to_owned(), crate::iterm::KIND.into());
         }
         saved.into()
     }
@@ -470,6 +479,8 @@ type LineRows = ((u64, u64), (u64, u64));
 /// in its scrollback.
 const KEPT_LINES: usize = 256;
 
+mod iterm_pane;
+
 /// What the pane and its reader thread share.
 struct Shared {
     /// The screen the program draws.
@@ -592,6 +603,13 @@ struct Shared {
     /// The last [`KEPT_LINES`] commands' prompt and line rows, oldest
     /// first: what was typed, never what a wait looks for.
     typed_lines: Mutex<std::collections::VecDeque<LineRows>>,
+    /// The last [`KEPT_LINES`] commands its shell said started, oldest
+    /// first, as an iterm shows them: each a block of its output under
+    /// its command, how it ended, how long it took and where it ran.
+    said: Mutex<std::collections::VecDeque<iterm_pane::Said>>,
+    /// The line an iterm's box last sent the shell, until a command
+    /// starts: what that command is, when the shell does not say.
+    box_sent: Mutex<Option<String>>,
     /// Where the prompt shown began (a command's end, its shell's folder
     /// said or its prompt mark, whichever came last), and its numbering.
     prompt_row: Mutex<Option<(u64, (u64, u64))>>,
@@ -663,6 +681,8 @@ impl Shared {
             recent: Mutex::new(std::collections::VecDeque::new()),
             line_rows: Mutex::new(None),
             typed_lines: Mutex::new(std::collections::VecDeque::new()),
+            said: Mutex::new(std::collections::VecDeque::new()),
+            box_sent: Mutex::new(None),
             prompt_row: Mutex::new(None),
             progress: Mutex::new(None),
             osc_cwd: Mutex::new(None),
@@ -691,6 +711,7 @@ impl Shared {
             .filter(|(_, numbering)| *numbering == at.numbering)
             .map(|(line, _)| line);
         *lock(&self.prompt_row) = Some((at.row, at.numbering));
+        iterm_pane::said_ended(&mut lock(&self.said), code, took, output, at.numbering);
         keep_ended(
             &mut lock(&self.recent),
             Ended {
@@ -952,6 +973,8 @@ pub(crate) struct Terminal {
     host: std::cell::RefCell<Option<(std::time::Instant, Option<Remote>)>>,
     /// The session's side: its paste buffers.
     shell: Arc<Shell>,
+    /// Its input box and blocks, while it is shown as an iterm.
+    iterm: Option<Box<iterm_pane::ItermPane>>,
 }
 
 /// The last search: what it looks for, which way, and whether its
@@ -1074,8 +1097,12 @@ impl Terminal {
             },
             reader,
         );
+        let iterm = spawn
+            .iterm
+            .then(|| Box::new(iterm_pane::ItermPane::default()));
         Ok(Self {
             id,
+            iterm,
             spawn: Spawn { cwd, ..spawn },
             shared,
             writer,
@@ -2645,6 +2672,15 @@ fn told(reading: &Reader, osc: crate::osc::Osc, token: Option<&str>, at: MarkedA
             let line = line_started(prompt, at);
             *lock(&shared.line_rows) = Some((line, at.numbering));
             shared.keep_line(line, at.numbering);
+            // Named as the shell says it, else as the box sent it.
+            let sent = lock(&shared.box_sent).take();
+            iterm_pane::said_started(
+                &mut lock(&shared.said),
+                line,
+                at.numbering,
+                cmdline.as_deref().or(sent.as_deref()),
+                lock(&shared.osc_cwd).clone(),
+            );
             *lock(&shared.running_since) = Some(std::time::Instant::now());
             shared.marks.fetch_add(1, Ordering::AcqRel);
             shared.started.fetch_add(1, Ordering::AcqRel);
@@ -2700,6 +2736,9 @@ fn told(reading: &Reader, osc: crate::osc::Osc, token: Option<&str>, at: MarkedA
 /// recorded with no time.
 fn ended_said(reading: &Reader, code: Option<u32>, cmdline: Option<&str>, at: MarkedAt) {
     let shared = &reading.shared;
+    // A shell that says its command line as it ends (bash): its block
+    // named, when nothing named it as it started.
+    iterm_pane::said_named(&mut lock(&shared.said), cmdline, at.numbering);
     // The command's cause, read while it still runs: its entry is told
     // in it, not in what the terminal's is once it ended.
     let cause = shared.cause();
@@ -3208,22 +3247,27 @@ pub(crate) fn draw_screen(screen: &vt100::Screen, area: Rect, buf: &mut Buffer) 
     // Row by row, each found once (finding each cell by its place
     // walked the rows again for every cell: five times the cost).
     for (row, cells) in (0..area.height).zip(screen.visible_cells()) {
-        for (col, cell) in (0..area.width).zip(cells) {
-            if cell.is_wide_continuation() {
-                continue;
-            }
-            let at = &mut buf[(area.x + col, area.y + row)];
-            at.set_style(style(cell));
-            let contents = cell.contents();
-            // A wide character in the last column would spill over the
-            // pane's edge onto its neighbour: a space there instead.
-            let spills = cell.is_wide() && col + 1 == area.width;
-            at.set_symbol(if contents.is_empty() || spills {
-                " "
-            } else {
-                contents
-            });
+        draw_cells(cells, area.x, area.y + row, area.width, buf);
+    }
+}
+
+/// Draws a row's `cells` at `x`, `y` of `buf`, `width` cells of them.
+fn draw_cells(cells: &[vt100::Cell], x: u16, y: u16, width: u16, buf: &mut Buffer) {
+    for (col, cell) in (0..width).zip(cells) {
+        if cell.is_wide_continuation() {
+            continue;
         }
+        let at = &mut buf[(x + col, y)];
+        at.set_style(style(cell));
+        let contents = cell.contents();
+        // A wide character in the last column would spill over the
+        // pane's edge onto its neighbour: a space there instead.
+        let spills = cell.is_wide() && col + 1 == width;
+        at.set_symbol(if contents.is_empty() || spills {
+            " "
+        } else {
+            contents
+        });
     }
 }
 
@@ -3373,6 +3417,10 @@ impl Component for Terminal {
     }
 
     fn margin(&self, area: Rect, pane: &PaneView<'_>) -> u16 {
+        // An iterm numbers no lines: its rows are blocks.
+        if self.is_iterm() && !self.scrolling && !self.iterm_full() {
+            return 0;
+        }
         // Line numbers in a gutter on the left, while there is room for
         // the screen beside it.
         let gutter = if pane.numbers {
@@ -3384,6 +3432,11 @@ impl Component for Terminal {
     }
 
     fn render(&mut self, area: Rect, buf: &mut Buffer, pane: &PaneView<'_>) {
+        // An iterm: its box below, its blocks above, unless a program has
+        // the whole pane.
+        if self.render_iterm(area, buf, pane) {
+            return;
+        }
         // Line numbers in a gutter on the left, the screen beside it.
         let gutter = self.margin(area, pane);
         self.gutter = gutter;
@@ -3637,6 +3690,10 @@ impl Component for Terminal {
             self.type_search(&chord, pane);
             return Outcome::Handled;
         }
+        // An iterm's box takes it, unless a program has the whole pane.
+        if let Some(outcome) = self.iterm_key(chord, pane) {
+            return outcome;
+        }
         let modes = Modes {
             application_cursor: self.shared.parser().screen().application_cursor(),
         };
@@ -3671,6 +3728,10 @@ impl Component for Terminal {
     /// Text put in by a command, a script, an extension or a pick: typed
     /// into the program, never kept as the person's own.
     fn paste(&mut self, text: &str, pane: &mut PaneCtx<'_>) {
+        // An iterm's box takes it, to run when Enter says.
+        if self.iterm_paste(text) {
+            return;
+        }
         let bracketed = self.shared.parser().screen().bracketed_paste();
         // Typed as every byte for the program is: out of copy mode first.
         self.typed(&pasted(text, bracketed), pane);
@@ -3715,6 +3776,10 @@ impl Component for Terminal {
         _double: bool,
         _pane: &mut PaneCtx<'_>,
     ) -> Outcome {
+        // A block's header, clicked: folded or unfolded.
+        if self.iterm_click(at) {
+            return Outcome::Handled;
+        }
         self.press = Some(at);
         if !self.scrolling {
             return Outcome::Ignored;
@@ -3740,6 +3805,10 @@ impl Component for Terminal {
     }
 
     fn scroll(&mut self, down: bool, lines: usize, pane: &mut PaneCtx<'_>) -> Outcome {
+        // An iterm's output, the box keeping the typing.
+        if self.iterm_scroll(down, lines) {
+            return Outcome::Handled;
+        }
         let alternate = self.shared.parser().screen().alternate_screen();
         if alternate && !self.scrolling {
             // A full-screen program (a pager, an editor) has no lines
@@ -3803,6 +3872,14 @@ impl Component for Terminal {
                 "press keys (Ctrl+c, Up)".to_owned(),
             ),
             ("clear".to_owned(), "forget the scrollback".to_owned()),
+            (
+                "iterm [on|off]".to_owned(),
+                "input box below, output above in blocks".to_owned(),
+            ),
+            (
+                "blocks".to_owned(),
+                "walk an iterm's command blocks".to_owned(),
+            ),
         ]
     }
 
@@ -3814,6 +3891,8 @@ impl Component for Terminal {
         }
         let (word, rest) = line.trim().split_once(' ').unwrap_or((line.trim(), ""));
         match word {
+            "iterm" => self.iterm_command(rest, pane),
+            "blocks" => return self.blocks_command(pane),
             "scroll" => self.set_scrolling(true, pane),
             "nohl" | "nohlsearch" => {
                 if let Some(last) = &mut self.copy.search {
@@ -3956,7 +4035,7 @@ impl Component for Terminal {
     }
 
     fn stale(&self) -> bool {
-        self.shared.dirty.load(Ordering::Acquire)
+        self.shared.dirty.load(Ordering::Acquire) || self.iterm_stale()
     }
 
     /// Its program, what runs in the foreground (a command the shell
@@ -4020,6 +4099,7 @@ impl Component for Terminal {
             .collect();
         Some(serde_json::json!({
             "terminal": self.id,
+            "iterm": self.is_iterm(),
             "program": self.spawn.program(),
             "pid": pid,
             "running": foreground,

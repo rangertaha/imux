@@ -15,15 +15,11 @@
 //! Private keys are never kept here: they stay in their files, or on a
 //! hardware key.
 
+use sea_orm::ActiveValue::Set;
 use serde_json::{Value, json};
 
-use crate::database::Database;
-
-/// The tables, defined when missing.
-pub(crate) const TABLES: &str = "DEFINE TABLE IF NOT EXISTS mesh_config SCHEMALESS;
-     DEFINE TABLE IF NOT EXISTS mesh_trust SCHEMALESS;
-     DEFINE TABLE IF NOT EXISTS mesh_peer SCHEMALESS;
-     DEFINE TABLE IF NOT EXISTS mesh_door SCHEMALESS;";
+use crate::database::{Database, said};
+use crate::entity::mesh_peer;
 
 /// The methods, and the role each needs: reading what grants access an
 /// operator may, changing it only an admin (the mesh's node is one).
@@ -58,24 +54,6 @@ pub(crate) fn changes(method: &str) -> Option<&'static str> {
     }
 }
 
-/// The first row of the first statement's answer, if any.
-fn first_row(results: Vec<Value>) -> Value {
-    results
-        .into_iter()
-        .next()
-        .and_then(|rows| rows.as_array().and_then(|rows| rows.first().cloned()))
-        .unwrap_or(Value::Null)
-}
-
-/// The rows of the first statement's answer.
-fn rows(results: Vec<Value>) -> Value {
-    results
-        .into_iter()
-        .next()
-        .filter(Value::is_array)
-        .unwrap_or_else(|| json!([]))
-}
-
 /// A list of text at `key`, refused unless it is one.
 fn texts(params: &Value, key: &str) -> Result<Vec<String>, String> {
     match params.get(key) {
@@ -92,6 +70,16 @@ fn texts(params: &Value, key: &str) -> Result<Vec<String>, String> {
     }
 }
 
+/// `value`, unless it is null.
+fn given(value: &Value) -> Option<Value> {
+    (!value.is_null()).then(|| value.clone())
+}
+
+/// Text parameter `key`, when given.
+fn text_of(params: &Value, key: &str) -> Option<String> {
+    params.get(key).and_then(Value::as_str).map(str::to_owned)
+}
+
 /// Answers `store.mesh.*` call `method`; none when it is no such call.
 pub(crate) fn call(
     db: &Database,
@@ -101,70 +89,55 @@ pub(crate) fn call(
 ) -> Option<Result<Value, String>> {
     let text = |key: &str| imux_kernel::params::text(params, key);
     Some(match method {
-        "store.mesh.config" => db
-            .query("SELECT config, at FROM mesh_config:machine", Value::Null)
-            .map(|results| {
-                let row = first_row(results);
-                json!({ "config": row["config"], "at": row["at"] })
-            }),
+        "store.mesh.config" => db.mesh_config().map(|row| match row {
+            Some(row) => json!({ "config": row.config, "at": said(row.at) }),
+            None => json!({ "config": null, "at": null }),
+        }),
         "store.mesh.configure" => match params.get("config") {
-            Some(config) if config.is_object() => db
-                .query(
-                    "UPSERT mesh_config:machine CONTENT { config: $config, at: time::now() } RETURN NONE",
-                    json!({ "config": config }),
-                )
-                .map(|_| json!({})),
+            Some(config) if config.is_object() => db.configure_mesh(config).map(|()| json!({})),
             _ => Err("store.mesh.configure takes {config}: mesh.toml as JSON".to_owned()),
         },
-        "store.mesh.trust" => db
-            .query("SELECT revoked, revocations FROM mesh_trust:machine", Value::Null)
-            .map(|results| {
-                let row = first_row(results);
-                let list = |key: &str| row.get(key).filter(|v| v.is_array()).cloned().unwrap_or_else(|| json!([]));
-                json!({ "revoked": list("revoked"), "revocations": list("revocations") })
-            }),
+        "store.mesh.trust" => db.mesh_trust().map(|row| {
+            let list = |list: Option<&Value>| {
+                list.filter(|list| list.is_array())
+                    .cloned()
+                    .unwrap_or_else(|| json!([]))
+            };
+            json!({
+                "revoked": list(row.as_ref().map(|row| &row.revoked)),
+                "revocations": list(row.as_ref().map(|row| &row.revocations)),
+            })
+        }),
         "store.mesh.trusted" => (|| {
             let revoked = texts(params, "revoked")?;
             let revocations = texts(params, "revocations")?;
             // Added to, never replaced: what another write knew stays.
-            db.query(
-                "UPSERT mesh_trust:machine SET
-                    revoked = array::union(revoked ?? [], $revoked),
-                    revocations = array::union(revocations ?? [], $revocations),
-                    at = time::now()
-                 RETURN NONE",
-                json!({ "revoked": revoked, "revocations": revocations }),
-            )?;
+            db.add_trust(revoked, revocations)?;
             Ok(json!({}))
         })(),
-        "store.mesh.peers" => db
-            .ask(
-                // A record's `id` is its own: the peer's kept as `peer`.
-                "SELECT session, peer AS id, name, connected, addr, until, at_ms FROM mesh_peer WHERE !$of OR session = $of ORDER BY session, name",
-                json!({ "of": params.get("session").cloned().unwrap_or(Value::Null) }),
-            )
-            .map(rows),
-        "store.mesh.doors" => db
-            .ask(
-                "SELECT session, path, peer AS id FROM mesh_door WHERE !$id OR peer = $id ORDER BY session",
-                json!({ "id": params.get("id").cloned().unwrap_or(Value::Null) }),
-            )
-            .map(rows),
+        "store.mesh.peers" => db.mesh_peers(text_of(params, "session")).map(|peers| {
+            peers
+                .into_iter()
+                .map(|peer| {
+                    json!({
+                        "session": peer.session, "id": peer.peer, "name": peer.name,
+                        "connected": peer.connected, "addr": peer.addr,
+                        "until": peer.until, "at_ms": peer.at_ms,
+                    })
+                })
+                .collect()
+        }),
+        "store.mesh.doors" => db.mesh_doors(text_of(params, "id")).map(|doors| {
+            doors
+                .into_iter()
+                .map(|door| json!({ "session": door.session, "path": door.path, "id": door.peer }))
+                .collect()
+        }),
         "store.mesh.door" => (|| {
             let path = text("path")?.ok_or("store.mesh.door takes {path, id, open}")?;
             let id = text("id")?.ok_or("store.mesh.door takes {path, id, open}")?;
             let door = text("session")?.unwrap_or_else(|| session.to_owned());
-            if params["open"] == false {
-                db.query(
-                    "DELETE type::record('mesh_door', $sess) WHERE path = $path",
-                    json!({ "sess": door, "path": path }),
-                )?;
-            } else {
-                db.query(
-                    "UPSERT type::record('mesh_door', $sess) CONTENT { session: $sess, path: $path, peer: $id, at: time::now() } RETURN NONE",
-                    json!({ "sess": door, "path": path, "id": id }),
-                )?;
-            }
+            db.mesh_door(door, path, id, params["open"] != false)?;
             Ok(json!({}))
         })(),
         _ => return None,
@@ -177,32 +150,22 @@ pub(crate) fn keep_peer(db: &Database, session: &str, data: &Value) {
     let Some(id) = data["id"].as_str() else {
         return;
     };
-    db.write(
-        "UPSERT type::record('mesh_peer', [$sess, $id]) MERGE $data",
-        json!({
-            "sess": session,
-            "id": id,
-            "data": {
-                "session": session,
-                "peer": id,
-                "name": data["name"],
-                "connected": data["connected"],
-                "addr": data["addr"],
-                "until": data["until"],
-                "at_ms": data["at_ms"],
-            },
-        }),
-    );
+    db.keep_peer(mesh_peer::ActiveModel {
+        session: Set(session.to_owned()),
+        peer: Set(id.to_owned()),
+        name: Set(given(&data["name"])),
+        connected: Set(given(&data["connected"])),
+        addr: Set(given(&data["addr"])),
+        until: Set(given(&data["until"])),
+        at_ms: Set(given(&data["at_ms"])),
+    });
 }
 
 /// Session `session`'s nodes' word on their peers forgotten: kept while
 /// it runs, never past it (its node's last word, a run before, no longer
 /// true). Done as its store starts and as its session ends.
 pub(crate) fn forget_peers(db: &Database, session: &str) {
-    db.write(
-        "DELETE mesh_peer WHERE session = $sess",
-        json!({ "sess": session }),
-    );
+    db.forget_peers(session);
 }
 
 #[cfg(test)]

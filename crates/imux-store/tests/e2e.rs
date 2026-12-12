@@ -139,14 +139,30 @@ fn a_store_asked_to_end_forgets_its_session_s_peers() {
     let session = session("peers");
     assert!(session.imux(&["new", "-s", "store", "-d"]).status.success());
     session.until("store.events", "{}", serde_json::Value::is_array);
-    // What the session's mesh node said of a peer.
-    session
-        .call(
-            "store.query",
-            r#"{"query":"UPSERT type::record('mesh_peer', ['store', 'p1']) CONTENT { session: 'store', peer: 'p1', name: 'one', connected: true }"}"#,
-        )
-        .unwrap();
-    let peers = session.call("store.mesh.peers", "{}").unwrap();
+    // What the session's mesh node said of a peer (`mesh.peer`, a topic
+    // of the session's own): its row, as the store keeps it, written into
+    // the store's database beside it.
+    let file = session.dir.join("state/imux/store/store.sqlite3");
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap()
+        .block_on(async {
+            use sqlx::Connection as _;
+            let mut db = sqlx::SqliteConnection::connect(&format!("sqlite://{}", file.display()))
+                .await
+                .unwrap();
+            sqlx::query(
+                "INSERT INTO mesh_peer (session, peer, name, connected) \
+                 VALUES ('store', 'p1', '\"one\"', 'true')",
+            )
+            .execute(&mut db)
+            .await
+            .unwrap();
+        });
+    let peers = session.until("store.mesh.peers", "{}", |peers| {
+        peers.as_array().is_some_and(|peers| !peers.is_empty())
+    });
     assert_eq!(peers.as_array().map(Vec::len), Some(1), "{peers}");
     // Asked to end (SIGTERM), its session going on.
     let stopped = session.imux(&["store", "stop", "-t", "store"]);
@@ -213,14 +229,19 @@ fn events_and_output_are_kept_and_found() {
         .call("store.search", r#"{"text":"watch never"}"#)
         .unwrap();
     assert_eq!(none, serde_json::json!([]));
-    // How the store counts its archive, once.
+    // How the store counts its archive, in SQL, read only.
     let count = session
         .call(
             "store.query",
-            r#"{"query":"RETURN count(SELECT id FROM archive)"}"#,
+            r#"{"query":"SELECT count(*) AS n FROM archive WHERE pane = ?","params":[PANE]}"#
+                .replace("PANE", &pane.to_string())
+                .as_str(),
         )
         .unwrap();
-    assert!(count[0].as_u64().is_some_and(|n| n >= 1), "{count}");
+    assert!(count[0]["n"].as_u64().is_some_and(|n| n >= 1), "{count}");
+    // A write is refused: the store is read through it, never changed.
+    let refused = session.call("store.query", r#"{"query":"DELETE FROM archive"}"#);
+    assert!(refused.is_err(), "{refused:?}");
 
     // The session's metrics, sampled every ten seconds, are kept.
     let samples = session.until("store.metrics", r#"{"since":"1h"}"#, |samples| {

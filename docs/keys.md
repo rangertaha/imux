@@ -196,6 +196,7 @@ program's.
 | `$mod+r` | RESIZE | i3 |
 | `$mod+Esc` (or `$mod+i`) | back to COMMAND from INPUT; `$mod+i` into INPUT from the others | Esc out, as from every mode |
 | `$mod+g` | the map | |
+| `$mod+Shift+i` | the pane an iterm, or a terminal again ([the iterm](usage.md#the-iterm-a-box-below-the-output-above)) | |
 | `$mod+o` | the leader, from every mode: one key, then back | |
 | `$mod+Shift+Esc` | the next key to the program as typed, a `$mod` key too | vim's `Ctrl+v` |
 | `$mod+PageUp` | the scrollback (VISUAL) | tmux copy mode |
@@ -213,12 +214,13 @@ without leaving the program for long. `imux keys` lists the whole tree.
 | `Return` | a new pane, as `$mod+Return` (where the terminal takes Alt+Enter) |
 | `g`, `v` | the map; the next key to the program as typed |
 | `y`, `/` | the scrollback, a search in it |
+| `b` | an iterm's blocks, walked from the last |
 | `f` find | `f` launch, `o` open, `c` commands, `i` what was typed, `n` the notes, `p` find in the panes, `a` the panes, `b` a paste buffer |
 | `l` layout | `v`, `b` split below, beside; `e` toggle split; `s`, `w`, `t` stacked, tabbed, tabs left; `c` cards, `z` the carousel; `f`, `u` collapse, expand; `x` explode, implode |
 | `n` navigate | `h`, `l` the pane next less, more used here; `j`, `k` down, up the session's ranking; `o`, `O` focus back, forward; `p`, `P` focus, workspace predicted; `w`, `b` next, previous workspace; `]`, `[` the next, previous pane |
 | `e` errors | `n`, `p` the next, previous pane with errors (any workspace); `c` clear the focused pane's; `m`, `M` the next, previous with unseen matches of the watch (`:/ PATTERN`) |
 | `s` session | `s` stats, `m` the menu, `w` the workspaces, `,` settings of the focused node, `S` the sessions, `d` detach, `q` end the session |
-| `t` tools | `l` label the pane, `x` lock the node, `N` line numbers, `n` a new note, `c` the chat, `e` the explorer, `-` hide the pane from this view, `b` bring panes |
+| `t` tools | `l` label the pane, `x` lock the node, `N` line numbers, `n` a new note, `c` the chat, `e` the explorer, `-` hide the pane from this view, `b` bring panes, `i` a new iterm, `t` a new terminal |
 | `m` mode | `i`, `v`, `r`: INPUT, VISUAL, RESIZE |
 
 ### A program that wants `$mod`

@@ -21,7 +21,7 @@ and the extensions that join it ([architecture](architecture.md)).
 | `imux agents`  | AI agents in panes, in worktrees                                 |
 | `imux fleet`   | servers over SSH, commands across tagged nodes                   |
 | `imux mesh`    | sessions on many machines, over libp2p                           |
-| `imux store`   | history, metrics, spans and the audit log, in SurrealDB          |
+| `imux store`   | history, metrics, spans and the audit log, in SQLite             |
 | `imux search`  | panes' output searched by meaning                                |
 
 ## Tasks
