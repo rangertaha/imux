@@ -428,6 +428,9 @@ pub struct Config {
     /// component's name, or a way of opening one (`iterm`); none, the
     /// application's own default.
     pub default_pane: Option<String>,
+    /// Whose line editor an iterm's box is (`iterm_editor`): imux's own
+    /// (none, `imux`), or the shell's (`shell`), the keys going to it.
+    pub iterm_editor: Option<String>,
     /// The editor notes and the scrollback (`E`) open in (`editor nvim`,
     /// `editor nano`): none, `$VISUAL`, `$EDITOR`, then the first of
     /// nvim, vim, vi and nano there is.
@@ -862,6 +865,13 @@ impl Config {
                     .unwrap_or_else(|| "terminal".to_owned()),
                 &["terminal", "iterm"],
             ),
+            setting(
+                "iterm_editor",
+                self.iterm_editor
+                    .clone()
+                    .unwrap_or_else(|| "imux".to_owned()),
+                &["imux", "shell"],
+            ),
             setting("timeoutlen", self.timeoutlen.to_string(), &[]),
             setting(
                 "editor",
@@ -1140,6 +1150,7 @@ impl Config {
             desktop_notices: true,
             input_history: true,
             default_pane: None,
+            iterm_editor: None,
             editor: None,
             host_words: Vec::new(),
             host_lines: Vec::new(),
@@ -1580,6 +1591,10 @@ impl Config {
             }
             (Block::Top, ["default_pane", kind]) => {
                 self.default_pane = Some((*kind).to_owned());
+                Ok(Block::Top)
+            }
+            (Block::Top, ["iterm_editor", editor @ ("imux" | "shell")]) => {
+                self.iterm_editor = Some((*editor).to_owned());
                 Ok(Block::Top)
             }
             (Block::Top, ["editor", command @ ..]) if !command.is_empty() => {

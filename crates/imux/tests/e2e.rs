@@ -3586,6 +3586,78 @@ fn an_iterm_runs_a_line_from_its_box_and_shows_the_output_in_a_block() {
     });
 }
 
+#[test]
+fn an_iterm_with_the_shells_editor_sends_it_every_key_and_shows_its_line() {
+    // The config's iterms the shell's editor: keys to bash's readline,
+    // the box its line as it edits, blocks above as imux's.
+    let dir = std::env::temp_dir().join(format!("imux-e2e-{}-shell-editor", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("config/imux")).unwrap();
+    std::fs::write(
+        dir.join("config/imux/config"),
+        "default_pane iterm\niterm_editor shell\n",
+    )
+    .unwrap();
+    let session = Session {
+        name: "shelled".to_owned(),
+        dir,
+    };
+    let out = session
+        .command(&["new", "-s", "shelled", "-d"])
+        .env("SHELL", "/bin/bash")
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "the session starts: {out:?}");
+    let mut client = Attached::to(&session, 30, 100);
+    wait_for("the shell hooked", || {
+        session.call("pane.list", "{}")[0]["status"]["shell"]["hooked"] == true
+    });
+    client.shows("the border over the shell's prompt", |shown| {
+        shown.contains("──")
+    });
+    client.type_in("i");
+    // Readline's own keys: Ctrl+A to the line's start, a word put there.
+    client.type_in("shell-$((2*3))\x01echo ");
+    client.shows("the shell's line in the box", |shown| {
+        shown
+            .lines()
+            .last()
+            .is_some_and(|line| line.trim_end().ends_with("echo shell-$((2*3))"))
+    });
+    client.type_in("\r");
+    client.shows("its block: a header and the output", |shown| {
+        shown
+            .lines()
+            .any(|line| line.contains("echo shell-$((2*3))") && line.contains("✓"))
+            && shown.lines().any(|line| line.trim_end() == "shell-6")
+    });
+    // Bash's own Tab completion, and `:` the shell's too.
+    client.type_in("ech\t");
+    client.shows("bash completing", |shown| {
+        shown
+            .lines()
+            .last()
+            .is_some_and(|line| line.trim_end().ends_with("echo"))
+    });
+    client.type_in("\x15: shell-colon\r");
+    client.shows("the line ran", |shown| {
+        shown
+            .lines()
+            .any(|line| line.contains(": shell-colon") && line.contains("✓"))
+    });
+    // Back to imux's editor: its box, empty, its prompt.
+    let out = session.imux(&["run", "-t", "shelled", "pane iterm editor imux"]);
+    assert!(out.status.success(), "{out:?}");
+    client.shows("said so", |shown| shown.contains("imux's line editor"));
+    client.type_in("z");
+    client.shows("imux's box again", |shown| {
+        shown
+            .lines()
+            .last()
+            .is_some_and(|line| line.trim_end() == "❯ z")
+    });
+}
+
 /// In an iterm whose last command was a `printf`, after `echo
 /// imux-$((6*7))`: Up and Tab reach them.
 fn recalls(client: &mut Attached) {
