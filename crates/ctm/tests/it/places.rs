@@ -187,6 +187,39 @@ fn a_deleted_pane_runs_on_when_its_place_closes_after_a_restore() {
     assert_eq!(m.tree().panes(), [pane], "and is put");
 }
 
+/// The session saved as a file holds it, read back and restored.
+fn through_a_file(m: &mut Manager) {
+    let text = some(m.state().to_json(), "saved");
+    let read = ctm::State::from_json(&text);
+    let Ok(read) = read else {
+        panic!("read back: {read:?}");
+    };
+    assert!(m.restore(read).is_ok());
+}
+
+#[test]
+fn a_deleted_pane_runs_on_when_its_place_closes_after_a_restore_from_a_file() {
+    let mut m = plain_manager();
+    let (pane, _) = deleted_with_a_place(&mut m);
+    through_a_file(&mut m);
+    press(&mut m, "Shift+q");
+    assert!(m.all_panes().contains(&pane), "held deleted, it runs on");
+    press(&mut m, "$mod+g p Return");
+    assert_eq!(m.tree().panes(), [pane], "and is put");
+}
+
+#[test]
+fn a_deleted_place_is_put_after_a_restore_from_a_file() {
+    let mut m = plain_manager();
+    let (pane, place) = pane_and_place(&mut m);
+    press(&mut m, "$mod+g d Return");
+    assert_eq!(m.tree().panes(), [pane]);
+    through_a_file(&mut m);
+    assert_eq!(m.state().places.get(&place), Some(&pane), "kept to put");
+    press(&mut m, "$mod+g p Return");
+    assert_eq!(m.tree().panes().len(), 2, "{:?}", m.tree().panes());
+}
+
 #[test]
 fn a_deleted_pane_runs_on_when_its_place_closes_again_after_an_undo() {
     let mut m = plain_manager();

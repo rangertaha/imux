@@ -381,14 +381,25 @@ impl Theme {
     /// `client.<role>` colours over it.
     #[must_use]
     pub fn of(config: &Config) -> Self {
-        config
+        let mut theme = config
             .theme
             .as_deref()
             .and_then(Self::named)
-            .unwrap_or_default()
-            .with_colours(&config.colours)
-            .with_clear(&config.clear)
-            .with_lines(config.lines)
+            .unwrap_or_default();
+        // Colours, then clears, then whether the selected rows follow the
+        // focused colour, judged by every role the config set, coloured
+        // or cleared: `client.selected` given keeps its own whatever is
+        // done to `client.focused`.
+        let mut set: Vec<Role> = Vec::new();
+        for (role, Rgb(r, g, b)) in &config.colours {
+            *theme.slot(*role) = Color::Rgb(*r, *g, *b);
+            set.push(*role);
+        }
+        for role in &config.clear {
+            *theme.slot(*role) = Color::Reset;
+            set.push(*role);
+        }
+        theme.selected_follows(&set).with_lines(config.lines)
     }
 
     /// This theme with its single lines drawn as `line_style` says.
@@ -737,6 +748,15 @@ mod tests {
             (theme.focused, theme.selected),
             (Color::Rgb(0, 0xff, 0), Color::Rgb(0xff, 0, 0))
         );
+        // The focus's colour cleared: theirs kept, as when it is set.
+        let theme = parse("client.selected #ff0000\nclient.focused none\n");
+        assert_eq!(
+            (theme.focused, theme.selected),
+            (Color::Reset, Color::Rgb(0xff, 0, 0))
+        );
+        // Cleared alone: the selected rows follow it, as a colour.
+        let theme = parse("client.focused none\n");
+        assert_eq!(theme.selected, Color::Reset);
         // Each palette's selected rows are its focus's colour.
         for name in THEMES {
             let theme = Theme::named(name).unwrap_or_default();
