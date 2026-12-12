@@ -147,6 +147,11 @@ impl Iterm {
         if self.colon {
             return self.after_colon(chord);
         }
+        // The completions offered are for the line as Tab left it: any
+        // other key (but Escape, which closes them) leaves them behind.
+        if !matches!(chord.key, Key::Tab | Key::Esc) {
+            self.completing = None;
+        }
         let empty = self.line.is_empty();
         match (chord.key, chord.ctrl, chord.alt, chord.shift) {
             (Key::Char(':'), false, false, _) if empty && !running => {
@@ -265,7 +270,7 @@ impl Iterm {
             }
             _ => {
                 let shared = common_prefix(&list);
-                let typed = &self.line.split().0[from..];
+                let typed = self.line.split().0.get(from..).unwrap_or_default();
                 if shared.len() > typed.len() {
                     self.put_word(from, &shared);
                 }
@@ -283,7 +288,10 @@ impl Iterm {
     /// The word from `from` up to the cursor made `word`.
     fn put_word(&mut self, from: usize, word: &str) {
         let (before, after) = self.line.split();
-        let text = format!("{}{word}{after}", &before[..from]);
+        let Some(kept) = before.get(..from) else {
+            return;
+        };
+        let text = format!("{kept}{word}{after}");
         // The cursor after the word, where it was typed.
         self.line = cursor_at(&text, from + word.len());
     }
@@ -704,6 +712,31 @@ mod tests {
         box_.key(chord(Key::Char(':')), false, Vec::new);
         assert_eq!(box_.key(chord(Key::Esc), false, Vec::new), Did::Edited);
         assert!(!box_.colon && box_.line.is_empty());
+    }
+
+    #[test]
+    fn completions_offered_go_with_any_other_key_so_tab_never_puts_one_where_it_was() {
+        // Offered at the second line's word, then the cursor moved up a
+        // line: Tab must not put one at a place the first line lacks.
+        let mut box_ = Iterm::holding("echo a\nls s");
+        assert_eq!(
+            box_.completed(10, vec!["src/".to_owned(), "setup.sh".to_owned()]),
+            Did::Edited
+        );
+        box_.key(chord(Key::Up), false, Vec::new);
+        assert!(box_.completing.is_none(), "gone with the key");
+        assert_eq!(
+            box_.key(chord(Key::Tab), false, Vec::new),
+            Did::ShellComplete
+        );
+        assert_eq!(box_.line.text(), "echo a\nls s");
+        // Tab steps through them still, and Escape closes them.
+        let mut box_ = Iterm::holding("ls s");
+        box_.completed(3, vec!["src/".to_owned(), "setup.sh".to_owned()]);
+        box_.key(chord(Key::Tab), false, Vec::new);
+        assert_eq!(box_.line.text(), "ls src/");
+        box_.key(chord(Key::Esc), false, Vec::new);
+        assert!(box_.completing.is_none());
     }
 
     #[test]
