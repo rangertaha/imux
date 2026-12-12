@@ -124,10 +124,10 @@ pub fn run<T: Application>(app: &mut T) -> Result<(), RunError> {
         RunError::Terminal
     })?;
     restore_only_from_main();
-    let stop = ending_signals();
+    let ending = ending_signals();
     let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         let _mouse = MouseCapture::on();
-        turn(&mut terminal, app, &stop)
+        turn(&mut terminal, app, &ending.stop)
     }));
     // However the loop ended (a key, a signal, an error, a panic), what
     // is not yet written is written.
@@ -180,20 +180,45 @@ impl Drop for MouseCapture {
     }
 }
 
+/// The signals that ask a program to end, watched while [`run`] runs:
+/// the first sets the flag the loop ends on; a second, the loop not
+/// having ended (a hung draw, a hung `save`), ends the process, as the
+/// signal would have. Let go when dropped, the signals' own way back.
+struct Ending {
+    stop: Arc<AtomicBool>,
+    ids: Vec<signal_hook::SigId>,
+}
+
+impl Drop for Ending {
+    fn drop(&mut self) {
+        for id in self.ids.drain(..) {
+            signal_hook::low_level::unregister(id);
+        }
+    }
+}
+
 /// A flag the signals that ask a program to end set: SIGTERM, SIGINT
 /// (sent from outside: in the terminal Ctrl+C is a key), and SIGHUP where
 /// there is one. A signal that cannot be watched is only not watched.
-fn ending_signals() -> Arc<AtomicBool> {
+fn ending_signals() -> Ending {
     use signal_hook::consts::{SIGINT, SIGTERM};
     let stop = Arc::new(AtomicBool::new(false));
     #[cfg(unix)]
     let signals = [SIGTERM, SIGINT, signal_hook::consts::SIGHUP];
     #[cfg(not(unix))]
     let signals = [SIGTERM, SIGINT];
+    let mut ids = Vec::new();
     for signal in signals {
-        let _ = signal_hook::flag::register(signal, Arc::clone(&stop));
+        // The flag already set (a signal before this one): the process
+        // ends. Watched first, so the first signal only sets it.
+        ids.extend(signal_hook::flag::register_conditional_shutdown(
+            signal,
+            1,
+            Arc::clone(&stop),
+        ));
+        ids.extend(signal_hook::flag::register(signal, Arc::clone(&stop)));
     }
-    stop
+    Ending { stop, ids }
 }
 
 /// The loop: draw when something changed, then sleep until something
@@ -418,4 +443,20 @@ fn hand<T: Application>(app: &mut T, read: &event::Event) -> bool {
         app.exit();
     }
     true
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_first_signal_only_sets_the_flag_and_is_let_go_after() {
+        let ending = ending_signals();
+        assert!(!ending.ids.is_empty(), "watched");
+        assert!(signal_hook::low_level::raise(signal_hook::consts::SIGINT).is_ok());
+        assert!(ending.stop.load(Ordering::SeqCst), "the loop told to end");
+        // Still here: the first signal ended nothing. Dropped, every
+        // handler let go.
+        drop(ending);
+    }
 }
