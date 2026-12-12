@@ -3809,6 +3809,9 @@ impl Component for Terminal {
     }
 
     fn released(&mut self, _pane: &mut PaneCtx<'_>) -> Outcome {
+        // Where it went down is of this drag only: the next one starts
+        // from its own press.
+        self.press = None;
         self.iterm_released().unwrap_or(Outcome::Ignored)
     }
 

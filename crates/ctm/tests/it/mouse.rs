@@ -809,6 +809,39 @@ mod gestures {
     }
 
     #[test]
+    fn a_press_on_a_panes_border_picks_nothing_as_it_drags_inside() {
+        let (mut m, seen) = prog_manager();
+        press(&mut m, "Return Return");
+        seen.borrow_mut().no_mouse = true;
+        // Column 39 is the line between the two: no place of a
+        // component's to pick from.
+        mouse(&mut m, MouseEventKind::Down(MouseButton::Left), 39, 10);
+        mouse(&mut m, MouseEventKind::Drag(MouseButton::Left), 55, 10);
+        mouse(&mut m, MouseEventKind::Up(MouseButton::Left), 55, 10);
+        assert_eq!(seen.borrow().picks, [] as [usize; 0]);
+        assert_eq!(seen.borrow().released, [] as [usize; 0]);
+        // Inside a pane, a drag picks.
+        mouse(&mut m, MouseEventKind::Down(MouseButton::Left), 50, 10);
+        mouse(&mut m, MouseEventKind::Drag(MouseButton::Left), 55, 10);
+        assert_eq!(seen.borrow().picks, vec![2]);
+    }
+
+    /// A pick's press, an overlay opened before its release: its pane is
+    /// told of the release all the same.
+    #[test]
+    fn a_picks_release_is_told_when_an_overlay_opened_mid_press() {
+        let (mut m, seen) = prog_manager();
+        press(&mut m, "Return Return");
+        seen.borrow_mut().no_mouse = true;
+        mouse(&mut m, MouseEventKind::Down(MouseButton::Left), 60, 10);
+        mouse(&mut m, MouseEventKind::Drag(MouseButton::Left), 62, 10);
+        let _ = m.command("menu");
+        let _ = terminal(&mut m, 80, 24);
+        mouse(&mut m, MouseEventKind::Up(MouseButton::Left), 62, 10);
+        assert_eq!(seen.borrow().released, vec![2]);
+    }
+
+    #[test]
     fn a_double_click_is_two_clicks_on_one_pane() {
         let (mut m, seen) = prog_manager();
         press(&mut m, "Return Return");
