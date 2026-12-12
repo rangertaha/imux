@@ -723,8 +723,10 @@ the newest 100,000 spans of its window (`perf.graph` says `"capped":
 true` when there were more).
 
 `store.query` (SQL, SQLite's, its `?` bound to `params` in order) needs
-an admin, and only reads: it runs with `PRAGMA query_only`, so it can
-change nothing. The tables are `event`, `archive`, `dag_run`,
+an admin, and only reads: it takes one `SELECT` (or `WITH`), read as
+a table, under `PRAGMA query_only`, so it can change nothing, and
+answers with its first 10,000 rows. A table's columns are read the
+same way: `SELECT * FROM pragma_table_info('note')`. The tables are `event`, `archive`, `dag_run`,
 `dag_task`, `dag_need`, `dag_pipe`, `note`, `typed`, `chat`, `metric`,
 `span`, `perf_node`, `perf_call` and `mesh_*`; a value kept as JSON
 reads as its text. `cargo build -p imux --no-default-features` builds
