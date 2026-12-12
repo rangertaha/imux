@@ -140,7 +140,7 @@ impl Widget for SparksView<'_> {
             let total: f64 = values.iter().sum();
             let total = format!("{total:>total_width$.0}");
             let x = x + u16::try_from(spark_width).unwrap_or(0);
-            buf.set_stringn(x, y, total, total_width, style);
+            crate::put_in(buf, area, (x, y), &total, total_width, style);
         }
     }
 }

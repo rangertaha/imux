@@ -204,7 +204,7 @@ impl Widget for GaugeView<'_> {
                 width.saturating_sub(label_width + usize::from(label_width > 0) + reading_width);
             let x = from + u16::try_from(room + 1).unwrap_or(0);
             if x < area.right() {
-                buf.set_stringn(x, area.y, &reading, reading_width, fill);
+                crate::put_in(buf, area, (x, area.y), &reading, reading_width, fill);
             }
             (area.y, from, room)
         };

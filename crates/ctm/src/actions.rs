@@ -52,6 +52,9 @@ pub struct Actions<W, A: App = NoApp> {
     /// Each action's handler in the mode it was bound in, by the mode's
     /// name and the action's.
     in_mode: HashMap<(String, String), Handler<W, A>>,
+    /// The mode keys are bound in now: the one last started or gone back
+    /// to ([`Actions::mode`]).
+    current: usize,
 }
 
 impl<W, A: App> std::fmt::Debug for Actions<W, A> {
@@ -63,6 +66,7 @@ impl<W, A: App> std::fmt::Debug for Actions<W, A> {
             .field("modes", &self.modes.len())
             .field("actions", &names)
             .field("in_modes", &self.in_mode.len())
+            .field("current", &self.current)
             .finish()
     }
 }
@@ -76,14 +80,24 @@ impl<W, A: App> Actions<W, A> {
             modes: Vec::new(),
             handlers: HashMap::new(),
             in_mode: HashMap::new(),
+            current: 0,
         }
     }
 
     /// Starts mode `mode` (its binds added to it): the keys bound after
-    /// are its. The first mode is the default.
+    /// are its. The first mode is the default. A mode of a name started
+    /// before is gone back to, as it was started (its counts, its text),
+    /// the keys after added to it: never a second of that name, whose
+    /// keys the first, found by its name, would hide.
     #[must_use]
     pub fn mode(mut self, mode: ModeMap) -> Self {
-        self.modes.push(mode);
+        if let Some(at) = self.modes.iter().position(|had| had.name == mode.name) {
+            self.modes[at].binds.extend(mode.binds);
+            self.current = at;
+        } else {
+            self.modes.push(mode);
+            self.current = self.modes.len() - 1;
+        }
         self
     }
 
@@ -95,7 +109,7 @@ impl<W, A: App> Actions<W, A> {
         let action = bind.action.clone();
         self.handlers.insert(action.clone(), handler);
         self.add(bind);
-        if let Some(mode) = self.modes.last() {
+        if let Some(mode) = self.modes.get(self.current) {
             self.in_mode.insert((mode.name.clone(), action), handler);
         }
         self
@@ -127,8 +141,9 @@ impl<W, A: App> Actions<W, A> {
     fn add(&mut self, bind: Bind) {
         if self.modes.is_empty() {
             self.modes.push(ModeMap::new("normal", "NORMAL"));
+            self.current = 0;
         }
-        if let Some(mode) = self.modes.last_mut() {
+        if let Some(mode) = self.modes.get_mut(self.current) {
             mode.binds.push(bind);
         }
     }

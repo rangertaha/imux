@@ -774,9 +774,10 @@ impl<A: ctm::App> RangePickerWidget<A> {
             )
             .bind_all(
                 [
-                    Bind::act("1", "preset-1", "the last 24 hours"),
-                    Bind::act("7", "preset-7", "the last 7 days"),
-                    Bind::act("3", "preset-30", "the last 30 days"),
+                    // Letters, not digits: a digit is a count here.
+                    Bind::act("d", "preset-1", "the last 24 hours"),
+                    Bind::act("w", "preset-7", "the last 7 days"),
+                    Bind::act("m", "preset-30", "the last 30 days"),
                 ],
                 Self::picked,
             )
@@ -858,6 +859,41 @@ impl<A: ctm::App> ctm::widget::Widget<A> for RangePickerWidget<A> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// What `keys` come to in a widget's first mode named `normal`, as the
+    /// manager reads them: the last step's action, if it acts.
+    fn acted(keymaps: &ctm::Keymaps, keys: &str) -> Option<String> {
+        use ctm::keymap::{Reader, Step, keys_of};
+        let mode = keymaps.modes.iter().find(|mode| mode.name == "normal")?;
+        let mut reader = Reader::default();
+        let mut last = None;
+        for chord in keys_of(keys).ok()? {
+            last = Some(reader.feed(mode, chord));
+        }
+        match last {
+            Some(Step::Act(act)) => Some(act.action),
+            _ => None,
+        }
+    }
+
+    #[test]
+    fn every_key_of_the_pickers_is_read_in_their_one_normal_mode() {
+        let date = DatePickerWidget::<ctm::NoApp>::actions().keymaps();
+        assert_eq!(
+            date.modes
+                .iter()
+                .filter(|mode| mode.name == "normal")
+                .count(),
+            1
+        );
+        assert_eq!(acted(&date, "+").as_deref(), Some("later"));
+        assert_eq!(acted(&date, "-").as_deref(), Some("earlier"));
+        let range = RangePickerWidget::<ctm::NoApp>::actions().keymaps();
+        assert_eq!(acted(&range, "Space").as_deref(), Some("pick"));
+        assert_eq!(acted(&range, "w").as_deref(), Some("preset-7"));
+        // A digit still a count: 3 days after.
+        assert_eq!(acted(&range, "3l").as_deref(), Some("day-after"));
+    }
 
     #[test]
     fn a_year_past_four_digits_is_no_day() {

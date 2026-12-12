@@ -169,6 +169,11 @@ pub fn of_file(path: &Path) -> Document {
                 .collect(),
         };
     }
+    // A pipe, a socket, a device: nothing to show, and never opened (a
+    // named pipe's open waits for a writer, the browser with it).
+    if !meta.is_file() {
+        return Document::plain("not a file: nothing to show");
+    }
     let name = path
         .file_name()
         .map(|name| name.to_string_lossy().to_lowercase())
@@ -442,6 +447,22 @@ mod tests {
 
     fn texts(document: &Document) -> Vec<String> {
         document.lines.iter().map(Line::text).collect()
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn a_named_pipe_is_never_opened() {
+        let Ok(dir) = tempfile::tempdir() else {
+            return;
+        };
+        let fifo = dir.path().join("pipe");
+        let made = std::process::Command::new("mkfifo").arg(&fifo).status();
+        if !made.is_ok_and(|made| made.success()) {
+            return;
+        }
+        // Opened, it would wait here for a writer for ever.
+        let shown = of_file(&fifo);
+        assert_eq!(shown.lines.len(), 1);
     }
 
     #[test]
