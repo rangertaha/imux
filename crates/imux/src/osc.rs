@@ -158,11 +158,13 @@ pub(crate) fn parse(params: &[&[u8]]) -> Option<Osc> {
             })
         }
         [b"9", b"4", state, rest @ ..] => {
+            // Read whole, then held to 100: 300 is all done, never 0.
             let percent = rest
                 .first()
-                .and_then(|p| text(p).parse::<u8>().ok())
+                .and_then(|p| text(p).parse::<u64>().ok())
                 .unwrap_or(0)
                 .min(100);
+            let percent = u8::try_from(percent).unwrap_or(100);
             Some(Osc::Progress(match state.first() {
                 Some(b'1') => Some(ctm::Progress::Percent(percent)),
                 Some(b'2') => Some(ctm::Progress::Error(percent)),
@@ -312,6 +314,14 @@ mod tests {
             osc("9;4;2;80"),
             Some(Osc::Progress(Some(ctm::Progress::Error(80))))
         );
+        // Past 100, past a byte too: all done.
+        for past in ["9;4;1;150", "9;4;1;300"] {
+            assert_eq!(
+                osc(past),
+                Some(Osc::Progress(Some(ctm::Progress::Percent(100)))),
+                "{past}"
+            );
+        }
         assert_eq!(osc("9;4;3"), Some(Osc::Progress(Some(ctm::Progress::Busy))));
         assert_eq!(osc("9;4;0"), Some(Osc::Progress(None)));
         assert_eq!(osc("9;9;C:\\x"), None, "ConEmu's own");
