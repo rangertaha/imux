@@ -296,9 +296,12 @@ impl Explorer {
             0 => path
                 .file_stem()
                 .map(|stem| stem.to_string_lossy().into_owned()),
-            1 => path
-                .extension()
-                .map(|ext| ext.to_string_lossy().into_owned()),
+            // None (a Makefile's): none, never the path.
+            1 => Some(
+                path.extension()
+                    .map(|ext| ext.to_string_lossy().into_owned())
+                    .unwrap_or_default(),
+            ),
             2 => path
                 .file_name()
                 .map(|name| name.to_string_lossy().into_owned()),
@@ -741,6 +744,14 @@ mod tests {
         assert_eq!(quoted("my notes.txt", false), "'my notes.txt'");
         assert_eq!(quoted("it's", false), r"'it'\''s'");
         assert_eq!(quoted("~/my dir/a", true), "~/'my dir/a'");
+    }
+
+    #[test]
+    fn a_file_of_no_extension_has_none_never_its_path() {
+        let root = PathBuf::from("/work");
+        let explorer = Explorer::new(root.clone(), root.clone(), None);
+        assert_eq!(explorer.form(&root.join("Makefile"), 1), "");
+        assert_eq!(explorer.form(&root.join("main.rs"), 1), "rs");
     }
 
     #[test]

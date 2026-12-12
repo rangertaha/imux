@@ -4510,6 +4510,15 @@ impl<A: App> Manager<A> {
     /// counts the step, and the host is asked to save.
     pub(crate) fn after(&mut self) {
         self.tree.tidy();
+        // An overlay of a pane (its command box) goes with the pane, however
+        // it went (its program ended, a kill, the host's close): never left
+        // open, drawn nowhere, taking keys for a pane that is not there.
+        if let Some(pane) = self.overlay.as_ref().and_then(|open| open.pane())
+            && (!self.panes.contains_key(&pane) || !self.shows(pane))
+            && let Some(mut open) = self.overlay.take()
+        {
+            open.closed(self);
+        }
         // Recording is the metrics pane's: it stops when the pane goes,
         // however it went (kill, q), not only by `:metrics`.
         if self.metrics.on()

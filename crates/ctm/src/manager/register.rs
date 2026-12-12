@@ -249,7 +249,7 @@ impl<A: App> Manager<A> {
     }
 
     /// Whether pane `id` is in this view: tiled or floating.
-    fn shows(&self, id: PaneId) -> bool {
+    pub(crate) fn shows(&self, id: PaneId) -> bool {
         self.tree.leaf(id).is_some() || self.tree.float(id).is_some()
     }
 
