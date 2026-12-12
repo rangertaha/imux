@@ -385,8 +385,12 @@ fn min_inside(tree: &Tree, id: NodeId, mins: Mins<'_>) -> (u16, u16) {
                     tallest.saturating_add(u16::try_from(children.len()).unwrap_or(u16::MAX)),
                 ),
                 // The open card, three fifths of it at most: its cards
-                // behind at the sides.
-                Layout::Carousel => (widest.saturating_add(widest * 2 / 3), tallest),
+                // behind at the sides. Rounded up, so three fifths of it
+                // ([`carousel_front`]) is never a cell short of the card.
+                Layout::Carousel => (
+                    u16::try_from((u32::from(widest) * 5).div_ceil(3)).unwrap_or(u16::MAX),
+                    tallest,
+                ),
                 // The open card's own top line is its title.
                 Layout::Cards => (
                     widest,
@@ -997,6 +1001,21 @@ mod tests {
             tree.insert_pane(pane);
         }
         tree
+    }
+
+    #[test]
+    fn a_carousel_as_wide_as_its_least_gives_its_open_card_all_it_needs() {
+        let mut tree = opened(2);
+        tree.set_layout(crate::ops::LayoutArg::Set(Layout::Carousel));
+        let Some(root) = tree.workspace(tree.current()).map(|ws| ws.root) else {
+            panic!("a workspace")
+        };
+        for widest in 1..=2000u16 {
+            // Its inside a cell narrower: with its border, `widest`.
+            let least = move |_: PaneId| (widest - BORDER, 1);
+            let (need, _) = min_of(&tree, root, &least);
+            assert!(carousel_front(need) >= widest, "{widest}: {need}");
+        }
     }
 
     fn areas(placement: &Placement) -> Vec<(u32, Rect)> {
