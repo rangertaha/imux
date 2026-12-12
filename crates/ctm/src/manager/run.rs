@@ -1303,7 +1303,10 @@ impl<A: App> Manager<A> {
                 && self.panes.place(*place, *pane)
             {
                 made.push(*place);
-                if state.tree.leaf(*pane).is_none() && state.tree.float(*pane).is_none() {
+                if state.tree.leaf(*pane).is_none()
+                    && state.tree.float(*pane).is_none()
+                    && !self.held_deleted(*pane)
+                {
                     self.panes.set_placeless(*pane);
                 }
             }

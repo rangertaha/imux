@@ -25,6 +25,14 @@ pub(crate) enum Register {
 }
 
 impl<A: App> Manager<A> {
+    /// Whether pane `pane` is held deleted: out of the tree, never
+    /// placeless (a put shows it in its own place again), and run on
+    /// when its places close.
+    pub(crate) fn held_deleted(&self, pane: PaneId) -> bool {
+        matches!(&self.register, Some(Register::Deleted(shapes))
+            if shapes.iter().any(|shape| shape.panes().contains(&pane)))
+    }
+
     /// Node `focus` as a shape: a floating pane alone, or a tiled node
     /// with what is under it.
     fn shape_of_focus(&self, focus: Focus) -> Option<Shape> {

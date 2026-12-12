@@ -1,7 +1,7 @@
 //! Places: a pane the map's `y` then `p` shows again elsewhere, the same
 //! pane (a pointer), never a copy.
 
-use crate::support::{keys_of, ok, plain_manager, press, some};
+use crate::support::{keys_of, ok, plain_manager, press, screen, some};
 use ctm::{Manager, PaneId};
 
 /// One pane, shown again after itself: (the pane, its place), the place
@@ -164,6 +164,40 @@ fn an_undone_place_s_pane_still_ends_with_its_last_place() {
     );
 }
 
+/// One pane deleted in the map, its place left showing it: (the pane,
+/// the place), the place focused.
+fn deleted_with_a_place(m: &mut Manager) -> (PaneId, PaneId) {
+    let (pane, place) = pane_and_place(m);
+    assert!(m.focus_pane(pane), "focus the pane");
+    press(m, "$mod+g d Return");
+    assert_eq!(m.tree().panes(), [place]);
+    assert!(m.focus_pane(place), "focus the place");
+    (pane, place)
+}
+
+#[test]
+fn a_deleted_pane_runs_on_when_its_place_closes_after_a_restore() {
+    let mut m = plain_manager();
+    let (pane, _) = deleted_with_a_place(&mut m);
+    let state = m.state();
+    assert!(m.restore(state).is_ok());
+    press(&mut m, "Shift+q");
+    assert!(m.all_panes().contains(&pane), "held deleted, it runs on");
+    press(&mut m, "$mod+g p Return");
+    assert_eq!(m.tree().panes(), [pane], "and is put");
+}
+
+#[test]
+fn a_deleted_pane_runs_on_when_its_place_closes_again_after_an_undo() {
+    let mut m = plain_manager();
+    let (pane, place) = deleted_with_a_place(&mut m);
+    press(&mut m, "Shift+q");
+    ok(m.command("undo"), "undo");
+    assert!(m.focus_pane(place), "focus the place");
+    press(&mut m, "Shift+q");
+    assert!(m.all_panes().contains(&pane), "held deleted, it runs on");
+}
+
 #[test]
 fn a_workspace_deleted_in_the_map_keeps_its_floating_pane_to_put() {
     let mut m = plain_manager();
@@ -237,6 +271,25 @@ fn a_pane_without_places_another_view_shows_runs_on_when_killed_here() {
     assert!(m.all_panes().contains(&pane), "bob still shows it");
     m.swap_view(&mut bob);
     assert_eq!(m.tree().panes(), [pane], "still in bob's view");
+}
+
+#[test]
+fn a_notice_on_a_pane_shown_only_by_a_place_weighs_on_its_workspace() {
+    let mut m = plain_manager();
+    let (pane, place) = pane_and_place(&mut m);
+    // Its own spot closed: the place alone shows it.
+    assert!(m.focus_pane(pane), "focus the pane");
+    press(&mut m, "Shift+q");
+    let ws = some(m.tree().workspace_of(place), "the place's workspace");
+    // Told by the pane's own id, as a program's escape tells it.
+    m.notify(ctm::Level::Warn, None, "disk 90%", Some(pane), "test");
+    assert!(m.workspace_danger(ws) > 0, "it weighs there");
+    assert_eq!(m.panes_weighed(ctm::Signal::Errors), [place]);
+    // Looked at through the place, it is seen.
+    assert!(m.focus_pane(place), "focus the place");
+    let _ = screen(&mut m, 80, 24);
+    assert_eq!(m.pane_notices(place), 0, "seen through the place");
+    assert_eq!(m.unseen_notices().0, 0);
 }
 
 #[test]

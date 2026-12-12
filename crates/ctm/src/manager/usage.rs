@@ -91,14 +91,9 @@ impl<A: App> Manager<A> {
     #[must_use]
     pub fn ranked(&self, n: Option<u16>) -> Vec<PaneId> {
         let mut panes: Vec<(f64, usize, PaneId)> = self
-            .all_panes()
+            .shown_on(n)
             .into_iter()
             .enumerate()
-            .filter(|(_, id)| {
-                self.tree
-                    .workspace_of(*id)
-                    .is_some_and(|ws| n.is_none_or(|n| n == ws))
-            })
             .map(|(at, id)| (self.pane_usage(id), at, id))
             .collect();
         panes.sort_by(|a, b| b.0.total_cmp(&a.0).then(a.1.cmp(&b.1)));
