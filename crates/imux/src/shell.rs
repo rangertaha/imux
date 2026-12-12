@@ -131,6 +131,9 @@ pub(crate) struct Shell {
     /// Shells left as they are, not hooked to say how each command
     /// ended (`shell-integration off`).
     pub(crate) plain_shells: std::sync::atomic::AtomicBool,
+    /// An iterm's box is the shell's own line editor, not imux's, from
+    /// the config's `iterm_editor shell` (for the iterms opened since).
+    pub(crate) iterm_shell_editor: std::sync::atomic::AtomicBool,
     /// Substrings a line of output is watched for.
     pub(crate) patterns: RwLock<Vec<String>>,
     /// What happened, for the loop to take.

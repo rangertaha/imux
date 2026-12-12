@@ -599,6 +599,18 @@ the whole screen (an editor, a pager: the alternate screen) or reads
 keys one at a time (ssh, fzf) has the whole pane, as in a terminal, and
 the box comes back when it is done.
 
+**The shell's own editor.** `iterm_editor shell` in the config makes
+the box of every iterm opened from then on your shell's line editor
+instead of imux's (`pane iterm editor shell`, or `imux`, switches one
+pane; `pane iterm editor` the other way). Every key goes to the shell
+as in a terminal, so its own bindings, its completion and its `Ctrl+r`
+are yours, and the box shows its line as it edits it: the rows from
+where its prompt began to its cursor, its prompt and all. While a
+command runs the box shows the line the program reads on. The output
+above is the same blocks; `Ctrl+Up`, `Page Up` and `Page Down`, the
+wheel and a drag are the iterm's still. `:` is the shell's here: imux's
+command line is `$mod+Esc` then `:`, as from any terminal.
+
 ## Errors and watches: the tree weighed by signals
 
 A command that fails in a pane weighs on the tree until you clear it, so
@@ -1274,7 +1286,7 @@ with its value now (`set hints   off · on|off`), and once a name is
 typed, each value it takes (`now` beside the one it has). The settings:
 `theme`, `statusbars`, `lines`, `focus_wrapping`, `focus_border`, `name_chip`, `mode_chip`, `os`, `glyphs`, `option_as_alt`,
 `compact`, `numbers`, `node_numbers`, `hints`, `operator`, `speculate`, `desktop-notices`,
-`input-history`, `default_pane`, `timeoutlen` and `editor`. A value the config would
+`input-history`, `default_pane`, `iterm_editor`, `timeoutlen` and `editor`. A value the config would
 refuse is refused, and nothing is written; so is one holding a newline
 or another control character (a value is one line).
 

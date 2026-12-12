@@ -1099,7 +1099,7 @@ impl Terminal {
         );
         let iterm = spawn
             .iterm
-            .then(|| Box::new(iterm_pane::ItermPane::default()));
+            .then(|| Box::new(iterm_pane::ItermPane::new(shell)));
         Ok(Self {
             id,
             iterm,
@@ -3881,8 +3881,8 @@ impl Component for Terminal {
             ),
             ("clear".to_owned(), "forget the scrollback".to_owned()),
             (
-                "iterm [on|off]".to_owned(),
-                "input box below, output above in blocks".to_owned(),
+                "iterm [on|off|editor [imux|shell]]".to_owned(),
+                "input box below, output above in blocks; whose line editor the box is".to_owned(),
             ),
             (
                 "blocks".to_owned(),

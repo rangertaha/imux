@@ -236,6 +236,9 @@ pub(super) struct ItermPane {
     /// The block whose header the button went down on: folded or
     /// unfolded as it is let go, unless it dragged.
     folding: Option<BlockKey>,
+    /// The box is the shell's own line editor: every key goes to it, and
+    /// the box shows its line ([`Terminal::shell_line`]).
+    shell_editor: bool,
 }
 
 /// A line of the output, in the order shown: a screen row (counted as
@@ -298,6 +301,17 @@ fn chosen_text(seen: &BTreeMap<LineKey, Vec<String>>, a: Spot, b: Spot) -> Strin
     lines.join("\n")
 }
 
+impl ItermPane {
+    /// A new iterm's state: its box the line editor the config's
+    /// `iterm_editor` names, as `shell` keeps it.
+    pub(super) fn new(shell: &crate::shell::Shell) -> Self {
+        Self {
+            shell_editor: shell.iterm_shell_editor.load(Ordering::Relaxed),
+            ..Self::default()
+        }
+    }
+}
+
 impl Terminal {
     /// This pane shown as an iterm (`on`) or as a terminal: its shell,
     /// screen and scrollback kept either way.
@@ -305,7 +319,7 @@ impl Terminal {
         if on == self.iterm.is_some() {
             return;
         }
-        self.iterm = on.then(Box::default);
+        self.iterm = on.then(|| Box::new(ItermPane::new(&self.shell)));
         self.spawn.iterm = on;
         self.shared.dirty.store(true, Ordering::Release);
     }
@@ -406,14 +420,15 @@ impl Terminal {
         self.finish_handoff(pane);
         let running = self.command_runs();
         let echo = !running || self.tty_modes().echo;
-        let text = if echo { pane.edit.line.text() } else { "" };
-        let box_rows = iterm::box_rows(text, area.height);
+        let hooked = self.shared.hooked();
+        let mut parser = self.shared.parser();
+        let cursor = row_of(parser.screen());
+        let prompt = prompt_from(&parser, &self.shared, hooked, running);
+        let (out_end, box_rows) = box_size(pane, cursor, prompt, echo, area.height);
         let out_rows = area.height - box_rows - 1;
         pane.out_rows = out_rows;
-        let hooked = self.shared.hooked();
         // The output.
-        let mut parser = self.shared.parser();
-        let (pieces, blocks) = pieces(&parser, &self.shared, pane, hooked, running);
+        let (pieces, blocks) = pieces(&parser, &self.shared, pane, hooked, out_end);
         let selected = pane
             .edit
             .block
@@ -421,22 +436,7 @@ impl Terminal {
         let want = usize::from(out_rows) + pane.edit.back;
         // Walking the blocks: all of it, so the one picked is shown.
         let lines = last_lines(&pieces, if selected.is_some() { usize::MAX } else { want });
-        if let Some(selected) = selected
-            && let Some(at) = lines
-                .iter()
-                .position(|line| *line == Line::Header(selected))
-        {
-            let after = lines.len() - at;
-            let rows = usize::from(out_rows);
-            if after > rows + pane.edit.back || after <= pane.edit.back {
-                pane.edit.back = after.saturating_sub(rows / 2 + 1);
-            }
-        }
-        let back = pane
-            .edit
-            .back
-            .min(lines.len().saturating_sub(usize::from(out_rows)));
-        pane.edit.back = back;
+        let back = read_back(pane, &lines, selected, out_rows);
         let end = lines.len() - back;
         let start = end.saturating_sub(usize::from(out_rows));
         let screen = parser.screen();
@@ -452,14 +452,13 @@ impl Terminal {
             pane.rows.push(key);
             match *line {
                 Line::Row(row) => {
-                    // Its row, wherever in the scrollback: a view back so
-                    // far that it is the first shown, or the screen's own.
-                    let back = usize::try_from(top.saturating_sub(row)).unwrap_or(usize::MAX);
-                    parser.screen_mut().set_scrollback(back);
-                    let nth = usize::try_from(row.saturating_sub(top)).unwrap_or(usize::MAX);
-                    if let Some(cells) = parser.screen().visible_cells().nth(nth) {
-                        draw_cells(cells, area.x, y, area.width, buf);
-                    }
+                    draw_row(
+                        &mut parser,
+                        top,
+                        row,
+                        Rect::new(area.x, y, area.width, 1),
+                        buf,
+                    );
                 }
                 Line::Header(n) => {
                     let said = &blocks[n];
@@ -478,9 +477,15 @@ impl Terminal {
             }
             keep_chosen(pane, key, Rect::new(area.x, y, area.width, 1), buf);
         }
+        let border_y = area.y + out_rows;
+        // The shell's editor's box: its rows from where its line began to
+        // the cursor, the last of them if more than the box holds.
+        let box_area = Rect::new(area.x, border_y + 1, area.width, box_rows);
+        let shell_cursor = pane
+            .shell_editor
+            .then(|| draw_shell_line(&mut parser, top, out_end.min(cursor), box_area, buf));
         parser.screen_mut().set_scrollback(was);
         drop(parser);
-        let border_y = area.y + out_rows;
         // The completions, over the output's last rows.
         if let Some(completing) = &pane.edit.completing {
             draw_menu(
@@ -492,8 +497,10 @@ impl Terminal {
         let border = self.border_text(pane, running, echo, hooked, blocks.last());
         draw_border(&border, area.x, border_y, area.width, buf);
         // The box.
-        let box_area = Rect::new(area.x, border_y + 1, area.width, box_rows);
-        self.cursor = Some(draw_box(pane, running, echo, box_area, buf));
+        self.cursor = Some(match shell_cursor {
+            Some(at) => at,
+            None => draw_box(pane, running, echo, box_area, buf),
+        });
     }
 
     /// What the border says: where the shell is, its branch, how the last
@@ -566,6 +573,11 @@ impl Terminal {
     pub(super) fn iterm_key(&mut self, chord: Chord, ctx: &mut PaneCtx<'_>) -> Option<Outcome> {
         if self.iterm.is_none() || self.iterm_full() {
             return None;
+        }
+        match self.shell_editor_key(chord, ctx) {
+            ShellKey::Kept(outcome) => return Some(outcome),
+            ShellKey::ToShell => return None,
+            ShellKey::NotShell => {}
         }
         let mut pane = self.iterm.take()?;
         pane.note = None;
@@ -904,6 +916,10 @@ impl Terminal {
         if self.iterm.is_none() || self.scrolling || self.iterm_full() {
             return false;
         }
+        // The shell's editor takes it, as a terminal's paste.
+        if self.iterm.as_ref().is_some_and(|pane| pane.shell_editor) {
+            return false;
+        }
         if let Some(pane) = self.iterm.as_mut() {
             let text = text.replace("\r\n", "\n").replace('\r', "\n");
             pane.edit.line.insert(&text);
@@ -1025,6 +1041,10 @@ impl Terminal {
     /// `pane iterm [on|off]`: the pane shown as an iterm, or as a
     /// terminal; toggled with no word.
     pub(super) fn iterm_command(&mut self, rest: &str, ctx: &mut PaneCtx<'_>) {
+        if let Some(editor) = rest.trim().strip_prefix("editor") {
+            self.editor_command(editor.trim(), ctx);
+            return;
+        }
         let on = match rest.trim() {
             "" => !self.is_iterm(),
             "on" => true,
@@ -1040,6 +1060,73 @@ impl Terminal {
         } else {
             "a terminal"
         });
+    }
+
+    /// `pane iterm editor [imux|shell]`: whose line editor the box is;
+    /// the other with no word.
+    fn editor_command(&mut self, word: &str, ctx: &mut PaneCtx<'_>) {
+        let Some(pane) = self.iterm.as_mut() else {
+            ctx.fail("iterm editor: this pane is not an iterm (pane iterm)");
+            return;
+        };
+        pane.shell_editor = match word {
+            "" => !pane.shell_editor,
+            "imux" => false,
+            "shell" => true,
+            other => {
+                ctx.fail(format!(
+                    "iterm editor {other}: imux, shell, or nothing to switch"
+                ));
+                return;
+            }
+        };
+        pane.edit.completing = None;
+        pane.handoff = None;
+        self.shared.dirty.store(true, Ordering::Release);
+        ctx.say(if pane.shell_editor {
+            "the shell's line editor: every key goes to it"
+        } else {
+            "imux's line editor (: for imux)"
+        });
+    }
+
+    /// A key while the box is the shell's own editor: what the iterm keeps
+    /// (the blocks, its output paged, what the mouse chose dropped), else
+    /// sent on to the shell by the terminal, its output read back to the
+    /// end. Not the shell's when the box is imux's, or blocks are walked
+    /// (their keys the iterm's).
+    fn shell_editor_key(&mut self, chord: Chord, ctx: &mut PaneCtx<'_>) -> ShellKey {
+        let said_none = lock(&self.shared.said).is_empty();
+        let Some(pane) = self.iterm.as_mut() else {
+            return ShellKey::NotShell;
+        };
+        if !pane.shell_editor || pane.edit.block.is_some() {
+            return ShellKey::NotShell;
+        }
+        pane.note = None;
+        let dropped = pane.chosen.take().is_some();
+        pane.seen.clear();
+        self.shared.dirty.store(true, Ordering::Release);
+        if dropped && chord == Chord::plain(Key::Esc) {
+            return ShellKey::Kept(Outcome::Handled);
+        }
+        let rows = usize::from(pane.out_rows.max(1));
+        match (chord.key, chord.ctrl, chord.alt) {
+            (Key::Up, true, false) => {
+                if said_none {
+                    ctx.say("no blocks: no command has run here yet");
+                } else {
+                    pane.edit.block = Some(0);
+                }
+            }
+            (Key::PageUp, false, false) => pane.edit.back = pane.edit.back.saturating_add(rows),
+            (Key::PageDown, false, false) => pane.edit.back = pane.edit.back.saturating_sub(rows),
+            _ => {
+                pane.edit.back = 0;
+                return ShellKey::ToShell;
+            }
+        }
+        ShellKey::Kept(Outcome::Handled)
     }
 
     /// `pane blocks`: the iterm's blocks walked from the last.
@@ -1066,27 +1153,128 @@ impl Terminal {
 /// cursor's while a command runs; each block's prompt and line rows a
 /// header in their place, a folded block's output left out. And the
 /// blocks they name.
+/// The shell's own line in the box `area`: the terminal's rows from row
+/// `from`, where it began, to the cursor, the last of them if more than
+/// the box holds. Where the cursor is.
+fn draw_shell_line(
+    parser: &mut vt100::Parser<Events>,
+    top: u64,
+    from: u64,
+    area: Rect,
+    buf: &mut Buffer,
+) -> Position {
+    let cursor = row_of(parser.screen());
+    let col = parser.screen().cursor_position().1;
+    let from = cursor
+        .saturating_add(1)
+        .saturating_sub(u64::from(area.height))
+        .max(from);
+    for (y, row) in (area.y..).zip(from..=cursor) {
+        draw_row(parser, top, row, Rect::new(area.x, y, area.width, 1), buf);
+    }
+    let last = area.y + u16::try_from(cursor - from).unwrap_or(0);
+    Position::new(area.x + col.min(area.width.saturating_sub(1)), last)
+}
+
+/// How far back the output is read (`pane`'s, kept to `lines`), shown
+/// `rows` rows at a time: the block walked to (`selected`) shown, its
+/// header halfway up, when it would not be.
+fn read_back(pane: &mut ItermPane, lines: &[Line], selected: Option<usize>, rows: u16) -> usize {
+    let rows = usize::from(rows);
+    if let Some(selected) = selected
+        && let Some(at) = lines
+            .iter()
+            .position(|line| *line == Line::Header(selected))
+    {
+        let after = lines.len() - at;
+        if after > rows + pane.edit.back || after <= pane.edit.back {
+            pane.edit.back = after.saturating_sub(rows / 2 + 1);
+        }
+    }
+    pane.edit.back = pane.edit.back.min(lines.len().saturating_sub(rows));
+    pane.edit.back
+}
+
+/// Where the output ends and how many rows the box takes, in a pane
+/// `height` rows high, its terminal's cursor on row `cursor`. The output
+/// ends where the prompt being shown began (`prompt`); else, with the
+/// shell's editor, at the cursor's row (a program's line), else past it.
+/// The shell's editor's box shows the rows from there; imux's grows with
+/// what is typed (none shown while the terminal does not `echo`).
+fn box_size(
+    pane: &ItermPane,
+    cursor: u64,
+    prompt: Option<u64>,
+    echo: bool,
+    height: u16,
+) -> (u64, u16) {
+    let out_end = match (prompt, pane.shell_editor) {
+        (Some(prompt), _) => prompt,
+        (None, true) => cursor,
+        (None, false) => cursor + 1,
+    };
+    let rows = if pane.shell_editor {
+        let lines = usize::try_from(cursor.saturating_sub(out_end)).unwrap_or(0);
+        iterm::box_rows(&"\n".repeat(lines), height)
+    } else {
+        iterm::box_rows(if echo { pane.edit.line.text() } else { "" }, height)
+    };
+    (out_end, rows)
+}
+
+/// What a key is, while the box may be the shell's own editor.
+enum ShellKey {
+    /// The box is imux's: its key.
+    NotShell,
+    /// The iterm keeps it, with this outcome.
+    Kept(Outcome),
+    /// The terminal sends it to the shell.
+    ToShell,
+}
+
+/// Screen row `row` (counted as [`row_of`] counts) drawn in `at`: from the
+/// scrollback, a view set back so far that it is the first shown, or from
+/// the screen itself. `top` is the screen's first row, scrolled.
+fn draw_row(parser: &mut vt100::Parser<Events>, top: u64, row: u64, at: Rect, buf: &mut Buffer) {
+    let back = usize::try_from(top.saturating_sub(row)).unwrap_or(usize::MAX);
+    parser.screen_mut().set_scrollback(back);
+    let nth = usize::try_from(row.saturating_sub(top)).unwrap_or(usize::MAX);
+    if let Some(cells) = parser.screen().visible_cells().nth(nth) {
+        draw_cells(cells, at.x, at.y, at.width, buf);
+    }
+}
+
+/// The row the shell's prompt being shown began on, while a hooked
+/// shell waits at it (none while a command runs): where the output
+/// ends, the box in its place.
+fn prompt_from(
+    parser: &vt100::Parser<Events>,
+    shared: &Shared,
+    hooked: bool,
+    running: bool,
+) -> Option<u64> {
+    let screen = parser.screen();
+    let numbering = (parser.callbacks().resets, screen.epoch());
+    let first = screen
+        .scrolled()
+        .saturating_sub(screen.main_scrollback_len() as u64);
+    let cursor = row_of(screen);
+    let (prompt, at) = (*lock(&shared.prompt_row)).filter(|_| hooked && !running)?;
+    (at == numbering && (first..=cursor).contains(&prompt)).then_some(prompt)
+}
+
+/// The output's pieces up to (not with) row `end`, and the blocks read.
 fn pieces(
     parser: &vt100::Parser<Events>,
     shared: &Shared,
     pane: &ItermPane,
     hooked: bool,
-    running: bool,
+    end: u64,
 ) -> (Vec<Piece>, Vec<Said>) {
     let screen = parser.screen();
     let numbering = (parser.callbacks().resets, screen.epoch());
     let top = screen.scrolled();
     let first = top.saturating_sub(screen.main_scrollback_len() as u64);
-    let cursor = row_of(screen);
-    let mut end = cursor + 1;
-    if hooked
-        && !running
-        && let Some((prompt, at)) = *lock(&shared.prompt_row)
-        && at == numbering
-        && (first..=cursor).contains(&prompt)
-    {
-        end = prompt;
-    }
     let mut start = first;
     if let Some((at, row)) = pane.cleared
         && at == numbering

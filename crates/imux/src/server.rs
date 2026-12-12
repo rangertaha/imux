@@ -2304,7 +2304,7 @@ impl Session {
 
     /// The notes saved and taken away since the folder was last looked
     /// at (each second), published for the store; the config's editor
-    /// kept for the panes that open one.
+    /// and `iterm_editor` kept for the panes that open from now on.
     fn tell_notes(&mut self) {
         if self.notes_at.elapsed() < Duration::from_secs(1) {
             return;
@@ -2312,6 +2312,7 @@ impl Session {
         self.notes_at = Instant::now();
         self.shell
             .set_editor(self.manager.config().editor.as_deref());
+        share_iterm_editor(self.manager.config(), &self.shell);
         // The changes only: a store reads every note when it comes
         // (note.list whole), so no one else is told them all again.
         let (saved, gone) = self.notes.changes();
@@ -6810,7 +6811,18 @@ fn added_lines(
     shell
         .plain_shells
         .store(own.off.iter().any(|off| off == HOOKS), Ordering::Relaxed);
+    share_iterm_editor(config, shell);
     refused
+}
+
+/// The config's `iterm_editor`, put where the iterms opened from now on
+/// read it: as it is read (at the start, before the first pane, and at
+/// a reload), and each second after a `:set`.
+fn share_iterm_editor(config: &ctm::Config, shell: &Shell) {
+    shell.iterm_shell_editor.store(
+        config.iterm_editor.as_deref() == Some("shell"),
+        Ordering::Relaxed,
+    );
 }
 
 /// How a session starts: each way its saved layout can be found says
