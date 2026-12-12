@@ -770,6 +770,8 @@ impl Registry {
         }
         self.acted += 1;
         if self.actions.len() >= MOST_QUEUED {
+            // Dropped, never taken: its bytes given back now.
+            self.taken(action.bytes());
             self.dropped += 1;
             if let Action::Call { id, .. } = action {
                 self.dropped_calls.push(id);
@@ -805,6 +807,22 @@ impl Registry {
     /// minute, as each error is): a segment runs at every draw, outside
     /// any chain, so one that acts (types into a pane, whose output
     /// draws again) would loop for ever. A segment only gives its text.
+    /// Whether the role in effect may stop what runs (a program killed or
+    /// closed, a timer cancelled), said if not: a viewer's call does no
+    /// more than read and say, as it starts nothing ([`may_start`]).
+    fn may_stop(&mut self, what: &str) -> bool {
+        match self.role {
+            Some(role) if role < Role::Operator => {
+                self.errors.push(format!(
+                    "{what} needs the operator role; its caller is {}",
+                    role.name()
+                ));
+                false
+            }
+            _ => true,
+        }
+    }
+
     fn refused_in_segment(&mut self, what: &str) -> bool {
         let Some(segment) = &self.segment else {
             return false;
@@ -2137,6 +2155,9 @@ fn fired(
             Target::Program(program)
                 if !within_budget(Ran::Program(*program), RUNS, &what, true) => {}
             Target::Program(program) => {
+                // As a function's run is: the caller's role, narrowed to
+                // the one the listener was registered with.
+                let role = acting(role, || acting(listener.role, || with(|r| r.role)));
                 heard_by_program(*program, role, chain, &format!("action {name}"));
                 let line = serde_json::json!({ "action": name, "params": params });
                 write_to(*program, format!("{line}\n").into_bytes());
@@ -2271,6 +2292,7 @@ fn heard_by(topic: &str, data: &serde_json::Value, by: Option<Role>, listeners: 
             Target::Program(program)
                 if !within_budget(Ran::Program(*program), RUNS, &what, true) => {}
             Target::Program(program) => {
+                let by = acting(by, || acting(listener.role, || with(|r| r.role)));
                 heard_by_program(*program, by, chain(), &format!("topic {topic}"));
                 let line = serde_json::json!({ "event": topic, "data": data });
                 write_to(*program, format!("{line}\n").into_bytes());
@@ -2365,7 +2387,7 @@ fn looping(r: &mut Registry, what: &str) -> bool {
 
 fn cancel(id: i64) {
     with(|r| {
-        if !r.refused_in_segment("imux::cancel") {
+        if !r.refused_in_segment("imux::cancel") && r.may_stop("imux::cancel") {
             r.timers.retain(|timer| i64::try_from(timer.id) != Ok(id));
         }
     });
@@ -2673,7 +2695,7 @@ impl Program {
 
     fn close(&self) {
         with(|r| {
-            if r.refused_in_segment("a program's close") {
+            if r.refused_in_segment("a program's close") || !r.may_stop("a program's close") {
                 return;
             }
             if let Some(running) = r.programs.get_mut(&self.id) {
@@ -2683,7 +2705,7 @@ impl Program {
     }
 
     fn kill(&self) {
-        if !with(|r| r.refused_in_segment("a program's kill")) {
+        if !with(|r| r.refused_in_segment("a program's kill") || !r.may_stop("a program's kill")) {
             stop_program(self.id);
         }
     }
@@ -5134,6 +5156,79 @@ mod tests {
             );
         }
         assert_eq!(programs(), []);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_viewer_stops_no_program_nor_timer() {
+        run(r#"
+            pub fn main() {
+                let p = imux::spawn(#{ command: ["sleep", "30"] });
+                let t = imux::every(60000, || ());
+                imux::define("pkill", |a| p.kill());
+                imux::define("pclose", |a| p.close());
+                imux::define("pstop", |a| imux::cancel(t));
+            }
+        "#);
+        assert_eq!(take_errors(), Vec::<String>::new());
+        let timers = || with(|r| r.timers.len());
+        let before = timers();
+        for command in ["pkill", "pclose", "pstop"] {
+            assert_eq!(host(command, Some(Role::Viewer)), Some(Ok(())));
+            let errors = take_errors();
+            assert!(
+                errors.len() == 1 && errors[0].contains("needs the operator role"),
+                "{command}: {errors:?}"
+            );
+        }
+        assert_eq!(timers(), before, "still set");
+        // The session's own: stopped.
+        assert_eq!(host("pstop", None), Some(Ok(())));
+        assert_eq!(timers(), before - 1);
+        // Never ended by the viewer: ending it now is the first end.
+        let ids: Vec<u64> = programs().iter().map(|row| row.id).collect();
+        assert_eq!(ids.len(), 1);
+        assert!(stop_program(ids[0]), "still running");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_program_listening_is_held_to_the_role_it_was_registered_with() {
+        // Registered by a viewer's call: what it hears it hears as one,
+        // as a function listening does.
+        run(r#"
+            pub fn main() {
+                let p = imux::spawn(#{ command: ["cat"] });
+                imux::define("hear", |a| imux::listen("go", p));
+            }
+        "#);
+        assert_eq!(take_errors(), Vec::<String>::new());
+        assert_eq!(host("hear", Some(Role::Viewer)), Some(Ok(())));
+        assert_eq!(fire("go", &serde_json::Map::new(), None, Chain::NONE), 1);
+        let roles: Vec<_> = with(|r| r.programs.values().map(|p| p.role).collect());
+        assert_eq!(roles, [Some(Role::Viewer)]);
+        for id in with(|r| r.programs.keys().copied().collect::<Vec<_>>()) {
+            let _ = stop_program(id);
+        }
+    }
+
+    #[test]
+    fn what_is_dropped_past_the_most_queued_gives_its_bytes_back() {
+        run(r#"
+            pub fn main() {
+                imux::define("flood", |a| {
+                    let s = "xxxxxxxx";
+                    for i in 0..10 { s = s + s; }
+                    for i in 0..5000 { imux::notify(s); }
+                });
+            }
+        "#);
+        for _ in 0..3 {
+            assert_eq!(host("flood", None), Some(Ok(())));
+            while !take_some(MOST_QUEUED).is_empty() {}
+            assert_eq!(with(|r| r.handed), 0, "nothing waits, nothing held");
+        }
+        let _ = take_errors();
     }
 
     /// Hears the scripts' programs until `done`, ten seconds at most.
