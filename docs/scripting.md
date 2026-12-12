@@ -40,6 +40,11 @@ never the session:
   call) alike. What they let go is given back; `:reload` lets go of all
   the scripts held and makes the 256 MiB whole again (a list holding
   itself is never freed otherwise).
+- **What they register**: 1,024 hooks (`on`), output watches
+  (`on_output`), commands (`define`), segments, panes and actions at
+  most, all the scripts together; one more is refused and said (a hook
+  that adds a hook each time it runs stops there). At most 256 errors
+  are said at once, the rest counted.
 - **Output watched**: at most 64 lines holding one `on_output` text wait
   for the scripts at once, one call each; a program writing more (`yes
   FAILED`) has the rest skipped, counted, and said every few seconds
@@ -67,8 +72,11 @@ call does no more than say something (`imux::notify`) and call the
 methods a viewer may (`imux::call`); an operator's runs no admin's
 command (`host kill-session`, `host reload`), whenever it is done, a
 script calling itself included. What runs later (a call's answer, a
-listener, a timer, a program's lines) runs held to the role in effect
-when it was given: a viewer's command that set a timer sets a viewer's.
+listener, a timer, a program's lines, a hook, an output watch, a command
+defined, a segment, a pane's functions) runs held to the role in effect
+when it was given: a viewer's command that set a timer sets a viewer's,
+and an operator's that hooked `on_output` has its watch run as an
+operator's.
 
 | function                              | does                                              |
 |---------------------------------------|---------------------------------------------------|
