@@ -3358,6 +3358,8 @@ struct Attached {
     child: Box<dyn portable_pty::Child + Send + Sync>,
     writer: Box<dyn std::io::Write + Send>,
     screen: std::sync::Arc<std::sync::Mutex<vt100::Parser>>,
+    /// Everything it was sent: what is not drawn (a copy, OSC 52) too.
+    raw: std::sync::Arc<std::sync::Mutex<Vec<u8>>>,
 }
 
 impl Attached {
@@ -3391,6 +3393,8 @@ impl Attached {
             0,
         )));
         let drawn = std::sync::Arc::clone(&screen);
+        let raw = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let kept = std::sync::Arc::clone(&raw);
         std::thread::spawn(move || {
             // The pty kept open while the client reads it.
             let _master = pair.master;
@@ -3400,13 +3404,44 @@ impl Attached {
                     break;
                 }
                 drawn.lock().unwrap().process(&buffer[..read]);
+                kept.lock().unwrap().extend_from_slice(&buffer[..read]);
             }
         });
         Self {
             child,
             writer,
             screen,
+            raw,
         }
+    }
+
+    /// What was last put on its clipboard (OSC 52), decoded.
+    fn copied(&self) -> Option<String> {
+        use base64::Engine as _;
+        let raw = String::from_utf8_lossy(&self.raw.lock().unwrap()).into_owned();
+        let from = raw.rfind("\x1b]52;c;")? + "\x1b]52;c;".len();
+        let to = from + raw[from..].find('\x07')?;
+        let text = base64::engine::general_purpose::STANDARD
+            .decode(&raw[from..to])
+            .ok()?;
+        String::from_utf8(text).ok()
+    }
+
+    /// Whether the cell at `row`, `col` (from 0) is drawn reversed.
+    fn reversed(&self, row: u16, col: u16) -> bool {
+        self.screen
+            .lock()
+            .unwrap()
+            .screen()
+            .cell(row, col)
+            .is_some_and(vt100::Cell::inverse)
+    }
+
+    /// The row (from 0) of the first line shown that is `line`.
+    fn row_of(&self, line: &str) -> Option<u16> {
+        let shown = self.shown();
+        let row = shown.lines().position(|shown| shown.trim_end() == line)?;
+        u16::try_from(row).ok()
     }
 
     /// What the client shows.
@@ -3515,6 +3550,7 @@ fn an_iterm_runs_a_line_from_its_box_and_shows_the_output_in_a_block() {
     client.shows("the block folded", |shown| !shown.contains("hi-bob"));
     client.type_in("\x1b");
     client.shows("back to the box", |shown| !shown.contains("blocks: j/k"));
+    drags_copy(&mut client);
     // Tab completes a command's name from PATH; Ctrl+C drops the line.
     client.type_in("printen\t");
     client.shows("the name completed", |shown| shown.contains("❯ printenv"));
@@ -3547,4 +3583,62 @@ fn an_iterm_runs_a_line_from_its_box_and_shows_the_output_in_a_block() {
     client.shows("the shell's own prompt and lines back", |shown| {
         shown.contains("echo imux-$((6*7))") && !shown.contains("❯ echo imux")
     });
+}
+
+/// In an iterm showing `imux-42` under its command's header: a drag
+/// copies what it went over, a click on a header folds its block.
+fn drags_copy(client: &mut Attached) {
+    // A drag over the output chooses it, highlighted, and copies it as the
+    // button is let go (SGR mouse reports, a row and column from 1).
+    let Some(row) = client.row_of("imux-42") else {
+        panic!("the output not shown:\n{}", client.shown());
+    };
+    let row = row + 1;
+    client.type_in(&format!(
+        "\x1b[<0;1;{row}M\x1b[<32;4;{row}M\x1b[<32;7;{row}M"
+    ));
+    client.shows("the drag highlighted", |_| client.reversed(row - 1, 3));
+    client.type_in(&format!("\x1b[<0;7;{row}m"));
+    let since = Instant::now();
+    while client.copied().as_deref() != Some("imux-42") {
+        assert!(
+            since.elapsed() < Duration::from_secs(10),
+            "copied: {:?}",
+            client.copied()
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    // Over two lines, from a header (past the mode's chip on its row):
+    // its text and the output under it.
+    let header = row - 1;
+    for event in [
+        format!("\x1b[<0;8;{header}M"),
+        format!("\x1b[<32;9;{row}M"),
+        format!("\x1b[<0;9;{row}m"),
+    ] {
+        client.type_in(&event);
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    let since = Instant::now();
+    while !client
+        .copied()
+        .is_some_and(|text| text.starts_with("imux-$((6*7))") && text.ends_with("\nimux-42"))
+    {
+        assert!(
+            since.elapsed() < Duration::from_secs(10),
+            "copied: {:?}",
+            client.copied()
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    // A key drops the highlight.
+    client.type_in("\x1b");
+    client.shows("the highlight gone", |_| !client.reversed(row - 1, 3));
+    // A click on a header, undragged, folds its block; again, unfolds it.
+    client.type_in(&format!("\x1b[<0;8;{header}M\x1b[<0;8;{header}m"));
+    client.shows("the block folded by a click", |shown| {
+        !shown.contains("\nimux-42")
+    });
+    client.type_in(&format!("\x1b[<0;8;{header}M\x1b[<0;8;{header}m"));
+    client.shows("the block unfolded", |shown| shown.contains("\nimux-42"));
 }

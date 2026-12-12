@@ -3797,11 +3797,19 @@ impl Component for Terminal {
         how: Pick,
         pane: &mut PaneCtx<'_>,
     ) -> Outcome {
+        // An iterm's output, chosen as it shows it.
+        if let Some(outcome) = self.iterm_select(at, how) {
+            return outcome;
+        }
         if how == Pick::Toggle {
             return Outcome::Ignored;
         }
         self.mouse_select(at, how, pane);
         Outcome::Handled
+    }
+
+    fn released(&mut self, _pane: &mut PaneCtx<'_>) -> Outcome {
+        self.iterm_released().unwrap_or(Outcome::Ignored)
     }
 
     fn scroll(&mut self, down: bool, lines: usize, pane: &mut PaneCtx<'_>) -> Outcome {
