@@ -87,6 +87,24 @@ pub mod timer;
 pub mod toast;
 pub mod tree;
 
+/// `text` drawn at `x`, `y` in at most `most` cells, and never past
+/// `area`'s right edge nor outside its rows: a widget drawing in a pane
+/// narrower than it wants never writes on the pane beside it.
+pub(crate) fn put_in(
+    buf: &mut ratatui::buffer::Buffer,
+    area: ratatui::layout::Rect,
+    (x, y): (u16, u16),
+    text: &str,
+    most: usize,
+    style: ratatui::style::Style,
+) {
+    if x < area.x || x >= area.right() || y < area.y || y >= area.bottom() {
+        return;
+    }
+    let room = usize::from(area.right() - x).min(most);
+    buf.set_stringn(x, y, text, room, style);
+}
+
 /// A one-line field's text in `room` cells, its cursor after `cursor`
 /// characters in sight: the text from the first character shown, and
 /// the cursor's column in it. Counted in cells, a wide glyph two, and

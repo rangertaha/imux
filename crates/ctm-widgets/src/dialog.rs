@@ -215,8 +215,11 @@ pub fn wrapped(text: &str, width: usize) -> Vec<String> {
             if !line.is_empty() {
                 line.push(' ');
             }
+            // A wide glyph two cells: a line never wider than `width`
+            // (a glyph alone on its line, wider than it, the one way).
             for c in word.chars() {
-                if line.width() + 1 > width {
+                let cells = unicode_width::UnicodeWidthChar::width(c).unwrap_or(0);
+                if !line.is_empty() && line.width() + cells > width {
                     lines.push(std::mem::take(&mut line));
                 }
                 line.push(c);
@@ -342,7 +345,16 @@ impl Widget for DialogView<'_> {
             } else {
                 theme.plain()
             };
-            buf.set_stringn(x.max(at.x + 1), y, label, label.width(), style);
+            // Inside its lines: never on the box's edge nor past it.
+            let inside = at.inner(ratatui::layout::Margin::new(1, 0));
+            crate::put_in(
+                buf,
+                inside,
+                (x.max(inside.x), y),
+                label,
+                label.width(),
+                style,
+            );
             x += u16::try_from(label.width() + 1).unwrap_or(0);
         }
     }
@@ -357,6 +369,25 @@ mod tests {
         assert_eq!(wrapped("one two three", 7), ["one two", "three"]);
         assert_eq!(wrapped("abcdefghij", 4), ["abcd", "efgh", "ij"]);
         assert_eq!(wrapped("a\n\nb", 5), ["a", "", "b"]);
+        // Wide glyphs two cells each: no line wider than asked.
+        let lines = wrapped("日本語の文字です", 5);
+        assert_eq!(lines, ["日本", "語の", "文字", "です"]);
+    }
+
+    #[test]
+    fn its_buttons_never_leave_the_box_however_narrow() {
+        let theme = Theme::default();
+        let dialog = Dialog::confirm("Quit", "Leave?");
+        for width in 8..=20u16 {
+            let mut buf = Buffer::empty(Rect::new(0, 0, 30, 9));
+            let area = Rect::new(0, 0, width, 9);
+            DialogView::new(&dialog, &theme).render(area, &mut buf);
+            for y in 0..9 {
+                for x in width..30 {
+                    assert_eq!(buf[(x, y)].symbol(), " ", "drawn at {x},{y} in {width}");
+                }
+            }
+        }
     }
 
     #[test]

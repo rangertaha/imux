@@ -911,7 +911,11 @@ impl<A: ctm::App> ctm::widget::Widget<A> for TextAreaWidget<A> {
             .focused(view.focused)
             .draw(body, buf);
         if let (Some(y), Some(typed)) = (line, &self.typing) {
-            let shown = format!("/{typed}");
+            // Its end in sight, the cursor after it, counted in cells (a
+            // wide glyph two) and kept in the line as a form's is.
+            let typed = format!("/{typed}");
+            let room = usize::from(area.width).saturating_sub(1);
+            let (shown, x) = crate::in_sight(&typed, typed.chars().count(), room);
             buf.set_stringn(
                 area.x,
                 y,
@@ -919,10 +923,7 @@ impl<A: ctm::App> ctm::widget::Widget<A> for TextAreaWidget<A> {
                 usize::from(area.width),
                 self.theme.plain(),
             );
-            self.at = Some(Position::new(
-                area.x + u16::try_from(shown.chars().count()).unwrap_or(0),
-                y,
-            ));
+            self.at = Some(Position::new(area.x + u16::try_from(x).unwrap_or(0), y));
         }
     }
 

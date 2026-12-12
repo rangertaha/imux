@@ -647,6 +647,10 @@ mod markdown {
         fn text(&mut self, text: &str) {
             for (at, part) in text.split('\n').enumerate() {
                 if at > 0 {
+                    // A code block's empty line is one of its lines.
+                    if self.in_code && self.line.spans.is_empty() {
+                        self.lines.push(Line::default());
+                    }
                     self.end_line();
                 }
                 if !part.is_empty() {
@@ -895,6 +899,17 @@ mod tests {
                 .contains(&("two".to_owned(), Role::Code))
         );
         assert_eq!(document.lines[9].spans[0].1, Role::Code);
+    }
+
+    #[test]
+    fn a_code_block_keeps_its_empty_lines() {
+        let document = Document::markdown("```\nfirst\n\nthird\n```\n");
+        let texts: Vec<String> = document
+            .lines
+            .iter()
+            .map(|line| line.spans.iter().map(|(text, _)| text.as_str()).collect())
+            .collect();
+        assert_eq!(texts, ["first", "", "third"]);
     }
 
     #[test]

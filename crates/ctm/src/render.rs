@@ -110,8 +110,10 @@ fn draw_or_keep<A: App>(
 ) -> bool {
     // Its cursor as this place drew it: one restored keeps the cursor of
     // the draw it restored, never another place's since.
-    cursors.entry(pane).or_insert_with(|| instance.cursor());
     let area = at.area;
+    cursors
+        .entry(pane)
+        .or_insert_with(|| instance.cursor().filter(|at| area.contains(*at)));
     let drawn = if instance.animating() {
         None
     } else {
@@ -139,7 +141,9 @@ fn draw_or_keep<A: App>(
         return true;
     }
     instance.render(area, buf, view);
-    cursors.insert(pane, instance.cursor());
+    // A cursor outside the pane is none: never shown in another pane's
+    // cells, whatever the component said.
+    cursors.insert(pane, instance.cursor().filter(|at| area.contains(*at)));
     match key {
         Some(key) => {
             kept.insert(pane, Kept::take(key, buf));

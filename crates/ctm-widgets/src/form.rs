@@ -411,7 +411,7 @@ impl<'a> FormView<'a> {
             } else {
                 theme.dim()
             };
-            buf.set_stringn(area.x, y, label, labels, label_style);
+            crate::put_in(buf, area, (area.x, y), &label, labels, label_style);
             let value_style = if field.typed() {
                 theme.plain().add_modifier(Modifier::UNDERLINED)
             } else if here {
@@ -429,7 +429,7 @@ impl<'a> FormView<'a> {
                 0
             };
             let (visible, x) = crate::in_sight(&field.shown(ascii), at, room);
-            buf.set_stringn(value_x, y, &visible, room, value_style);
+            crate::put_in(buf, area, (value_x, y), &visible, room, value_style);
             if here && field.typed() {
                 cursor = Some(Position::new(value_x + u16::try_from(x).unwrap_or(0), y));
             }

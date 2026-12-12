@@ -51,6 +51,10 @@ use ratatui::style::{Modifier, Style};
 use ratatui::widgets::{Block, BorderType, Borders, Clear, Widget};
 use unicode_width::UnicodeWidthStr;
 
+/// The longest a wait is taken as (a hundred years): a host's policy of
+/// `Duration::MAX` waits that long, never past what time can say.
+const LONGEST: Duration = Duration::from_hours(100 * 365 * 24);
+
 /// How many wrong tries lock a login out, and for how long.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Policy {
@@ -312,7 +316,7 @@ impl Login {
         self.focus = Focus::Secret;
         let left = self.policy.tries.saturating_sub(self.failures);
         if left == 0 {
-            let until = now + self.next_wait();
+            let until = now + self.next_wait().min(LONGEST);
             self.until = Some(until);
             self.lockouts += 1;
             self.failures = 0;
@@ -410,7 +414,7 @@ fn buttons(
         } else {
             theme.plain()
         };
-        buf.set_stringn(x, y, label, label.width(), style);
+        crate::put_in(buf, inside, (x, y), label, label.width(), style);
         x += u16::try_from(label.width() + 1).unwrap_or(0);
     }
 }
@@ -599,7 +603,7 @@ impl Logout {
     /// Logging out by itself `after` from `now`, unless Stay is chosen.
     #[must_use]
     pub fn after(mut self, after: Duration, now: Instant) -> Self {
-        self.deadline = Some((now + after, after));
+        self.deadline = Some((now + after.min(LONGEST), after));
         self
     }
 
@@ -1083,6 +1087,23 @@ mod tests {
         login.type_str("pass");
         assert_eq!(login.submit(now, right), Attempt::Granted("ada".to_owned()));
         assert_eq!(login.failures(), 0);
+    }
+
+    #[test]
+    fn a_policy_of_waits_past_what_time_says_never_panics() {
+        let policy = Policy {
+            tries: 1,
+            wait: Duration::MAX,
+            most: Duration::MAX,
+        };
+        let now = Instant::now();
+        let mut login = Login::new("Sign in").with_user("ada").with_policy(policy);
+        login.type_str("nope");
+        assert!(matches!(
+            login.submit(now, right),
+            Attempt::LockedOut { .. }
+        ));
+        let _ = Logout::new("ada").after(Duration::MAX, now);
     }
 
     #[test]
