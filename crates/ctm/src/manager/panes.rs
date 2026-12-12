@@ -208,6 +208,10 @@ impl<A: App> Panes<A> {
     /// shows has a place of its own again, unshown (a pane deleted and
     /// never put), never ended with it.
     pub(crate) fn forget_place(&mut self, id: PaneId) {
+        // Another view shows it: it is somewhere, kept.
+        if self.elsewhere.contains(&id) {
+            return;
+        }
         if let Some(pane) = self.places.remove(&id)
             && self.places_of(pane).is_empty()
         {

@@ -251,6 +251,9 @@ impl<A: App> Manager<A> {
         if !self.insert_or_refuse(id) {
             return false;
         }
+        // Shown by its own id again: never placeless, so its last place
+        // closing leaves it running here.
+        self.panes.set_placed(id);
         if floating {
             self.tree.set_focus(id);
             self.run(&crate::command::Command::FloatingToggle);

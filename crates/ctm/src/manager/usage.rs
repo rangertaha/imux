@@ -108,10 +108,9 @@ impl<A: App> Manager<A> {
             return 0.0;
         };
         let most = self
-            .panes
-            .keys()
-            .filter(|other| self.tree.workspace_of(**other) == Some(n))
-            .map(|other| self.pane_usage(*other))
+            .shown_on(Some(n))
+            .into_iter()
+            .map(|other| self.pane_usage(other))
             .fold(0.0, f64::max);
         if most <= 0.0 {
             return 0.0;

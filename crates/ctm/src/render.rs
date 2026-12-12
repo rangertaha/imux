@@ -620,6 +620,9 @@ impl<A: App> Manager<A> {
             .retain(|id, _| placement.panes.iter().any(|placed| placed.pane == *id));
         self.cursors
             .retain(|id, _| placement.panes.iter().any(|placed| placed.pane == *id));
+        // A pane's hints go with it.
+        let panes = &self.panes;
+        self.hints.retain(|id, _| panes.contains_key(id));
         if let Some((took, began)) = recorded {
             self.record_tiling(took, began);
         }
