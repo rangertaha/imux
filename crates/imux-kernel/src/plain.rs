@@ -18,6 +18,14 @@ use std::time::Instant;
 /// make tens of thousands of spaces.
 pub const LINE_MOST: usize = 1000;
 
+/// The most cells the line being written holds: a program that never
+/// ends one (a full-screen agent redrawing with cursor moves, which
+/// leave the line as it is) has it ended there, as it looks, and goes on
+/// in a line of its own, so the line being written is never all it ever
+/// wrote. Far past any screen's width: a long line of text is cut only
+/// into long pieces.
+pub const UNENDED_MOST: usize = 64 * 1024;
+
 /// Bytes read as a terminal reads them, kept as text: the lines ended
 /// (each with its `\n`) until taken, and the line being written.
 #[derive(Default)]
@@ -139,6 +147,10 @@ impl Text {
             self.line_since = self.now;
         }
         self.line.put(c);
+        if self.line.cells.len() >= UNENDED_MOST {
+            self.line.end_into(&mut self.ended);
+            self.line_since = None;
+        }
     }
 
     /// The line ended (`\n`): kept as it looks.
@@ -288,6 +300,22 @@ mod tests {
             assert_eq!(parts.ended(), whole, "cut at {cut} of {bytes:?}");
         }
         whole
+    }
+
+    #[test]
+    fn a_screen_redrawn_by_cursor_moves_alone_keeps_what_it_holds_bounded() {
+        let mut plain = Plain::default();
+        let frame = b"\x1b[1;1Hworking...\x1b[2;1H> status line here\x1b[3;1Hspinner |";
+        for _ in 0..20_000 {
+            plain.feed(frame);
+            plain.keep_last(256 * 1024);
+        }
+        assert!(plain.unended() < UNENDED_MOST, "{}", plain.unended());
+        assert!(
+            plain.text().len() <= 256 * 1024 + 4 * UNENDED_MOST,
+            "{}",
+            plain.text().len()
+        );
     }
 
     #[test]
