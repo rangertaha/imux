@@ -98,6 +98,18 @@ pub(crate) enum Action {
 }
 
 impl Action {
+    /// About how many bytes it holds: its texts, its values'.
+    fn bytes(&self) -> usize {
+        match self {
+            Self::Command(text, _) | Self::Send(text, _) | Self::Say(text) => text.len(),
+            Self::Open(words, _) => words.iter().map(String::len).sum(),
+            Self::Notice(level, text, _) => level.len() + text.len(),
+            Self::Publish(topic, data, _) => topic.len() + json_bytes(data),
+            Self::Call { method, params, .. } => method.len() + json_bytes(params),
+            Self::Trigger(name, params, _) => name.len() + json_bytes(params),
+        }
+    }
+
     /// What asked for it, as a script wrote it.
     pub(crate) fn what(&self) -> String {
         match self {
@@ -518,6 +530,10 @@ struct Registry {
     /// What the scripts asked for and was dropped, more than
     /// [`MOST_QUEUED`] waiting: counted until said.
     dropped: u64,
+    /// The bytes handed to imux not yet taken (the actions waiting, the
+    /// config lines, what a service published): copies outside the
+    /// scripts' own allowance, held to [`MOST_HANDED`] ([`Registry::hand`]).
+    handed: usize,
     /// When dropped asks were last said.
     dropped_told: Option<Instant>,
     /// How many times a task was set: with how many there are, whether
@@ -746,6 +762,12 @@ impl Registry {
             }
             return;
         }
+        if !self.hand(&action.what(), action.bytes()) {
+            if let Action::Call { id, .. } = action {
+                self.waiting.remove(&id);
+            }
+            return;
+        }
         self.acted += 1;
         if self.actions.len() >= MOST_QUEUED {
             self.dropped += 1;
@@ -755,6 +777,27 @@ impl Registry {
         } else {
             self.actions.push((action, self.role));
         }
+    }
+
+    /// `bytes` handed to imux by `what`, or refused (and said) past
+    /// [`MOST_HANDED`] not yet taken: a script's string copied out of its
+    /// allowance again and again would hold the machine's memory, not the
+    /// scripts'. Given back as imux takes it ([`Registry::taken`]).
+    fn hand(&mut self, what: &str, bytes: usize) -> bool {
+        if self.handed.saturating_add(bytes) > MOST_HANDED {
+            self.errors.push(format!(
+                "{what}: refused: the scripts hand imux at most {} MiB not yet taken",
+                MOST_HANDED >> 20
+            ));
+            return false;
+        }
+        self.handed += bytes;
+        true
+    }
+
+    /// `bytes` handed before taken by imux: given back.
+    const fn taken(&mut self, bytes: usize) {
+        self.handed = self.handed.saturating_sub(bytes);
     }
 
     /// Whether `what` (`imux::send`, a timer, a program) is asked by a
@@ -869,7 +912,9 @@ fn config(line: &str) {
             return;
         }
         if r.starting {
-            r.config.push(line.to_owned());
+            if r.hand("imux::config", line.len()) {
+                r.config.push(line.to_owned());
+            }
         } else {
             r.errors.push(format!(
                 "imux::config({line:?}): only while the session starts"
@@ -1266,6 +1311,9 @@ fn publish(topic: &str, data: Value) {
             {
                 r.publishing_now(topic, &service);
             }
+            if !r.hand("imux::publish", json_bytes(&data)) {
+                return;
+            }
             r.acted += 1;
             r.published.push((topic.to_owned(), data));
         } else {
@@ -1332,7 +1380,11 @@ pub(crate) fn service_hears(service: &str, topic: &str) -> Option<Chain> {
 
 /// What a service's function published.
 pub(crate) fn take_published() -> Vec<(String, serde_json::Value)> {
-    with(|r| std::mem::take(&mut r.published))
+    with(|r| {
+        let published = std::mem::take(&mut r.published);
+        r.taken(published.iter().map(|(_, data)| json_bytes(data)).sum());
+        published
+    })
 }
 
 /// Keeps `why` to say: something a script did went wrong.
@@ -1356,6 +1408,26 @@ const MOST_TASK_TEXT: usize = 256;
 /// is dropped, counted and said, so a script asking without end (a
 /// listener triggering what it hears, twice) never takes the memory.
 pub(crate) const MOST_QUEUED: usize = 4096;
+
+/// The most bytes the scripts hand imux not yet taken ([`Registry::hand`]).
+const MOST_HANDED: usize = 64 << 20;
+
+/// About how many bytes `value` holds: its texts and keys, a few for
+/// each of the rest.
+fn json_bytes(value: &serde_json::Value) -> usize {
+    use serde_json::Value;
+    match value {
+        Value::String(text) => text.len(),
+        Value::Array(items) => items.iter().map(json_bytes).sum::<usize>() + 8,
+        Value::Object(map) => {
+            map.iter()
+                .map(|(key, value)| key.len() + json_bytes(value))
+                .sum::<usize>()
+                + 8
+        }
+        _ => 8,
+    }
+}
 
 /// The most the session does of what the scripts asked for a turn: the
 /// rest waits for the next, the loop woken for it.
@@ -2811,16 +2883,20 @@ fn program_said(
                     "{what}: trigger {name:?} refused {MOST_DEPTH} triggers deep (answering what it hears?)"
                 ));
             } else {
-                r.actions
-                    .push((Action::Trigger(name, params, r.chain), role));
+                let action = Action::Trigger(name, params, r.chain);
+                if r.hand(what, action.bytes()) {
+                    r.actions.push((action, role));
+                }
             }
         }),
         Said::Publish { topic, data } => with(|r| {
             if let Err(why) = imux_kernel::topic_allowed(&topic) {
                 r.errors.push(format!("{what}: {why}"));
             } else {
-                let chain = r.chain;
-                r.actions.push((Action::Publish(topic, data, chain), role));
+                let action = Action::Publish(topic, data, r.chain);
+                if r.hand(what, action.bytes()) {
+                    r.actions.push((action, role));
+                }
             }
         }),
         Said::Call {
@@ -3001,7 +3077,9 @@ pub(crate) fn start(session: &str, files: &[PathBuf], restored: bool) -> Vec<Str
     }
     with(|r| {
         r.starting = false;
-        std::mem::take(&mut r.config)
+        let config = std::mem::take(&mut r.config);
+        r.taken(config.iter().map(String::len).sum());
+        config
     })
 }
 
@@ -3074,6 +3152,14 @@ const MAIN_BUDGET: usize = 100_000_000;
 /// frame, a hook, a bound key's), for the same reason.
 const CALL_BUDGET: usize = 10_000_000;
 
+/// The longest a script's `main` runs, and a callback, besides their
+/// budgets: an instruction counts the same however long it takes, so a
+/// native call doing much (a big string searched) many times within the
+/// budget would hold the thread for minutes. Far past what the budget's
+/// instructions take (ten million in about half a second).
+const MAIN_TIME: std::time::Duration = std::time::Duration::from_secs(20);
+const CALL_TIME: std::time::Duration = std::time::Duration::from_secs(2);
+
 /// The most memory the scripts may hold, all of them, all the time: what
 /// a run allocates and what it keeps (a closure's list grown at every
 /// call) alike. One that would take more fails, not the machine.
@@ -3127,10 +3213,18 @@ fn renew_allowance() {
 /// ([`within_allowance`]); on a thread without one (a test's), [`MEMORY`]
 /// bytes for this run alone.
 fn bounded<T>(budget: usize, f: impl FnOnce() -> T) -> T {
-    if ALLOWANCE.with(std::cell::Cell::get) {
-        rune::runtime::budget::with(budget, f).call()
+    // Its time too: `main`'s budget its own, a callback's its own.
+    let time = if budget >= MAIN_BUDGET {
+        MAIN_TIME
     } else {
-        rune::alloc::limit::with(MEMORY, || rune::runtime::budget::with(budget, f).call()).call()
+        CALL_TIME
+    };
+    let deadline = std::time::Instant::now() + time;
+    let run = || rune::runtime::budget::with_deadline(deadline, f);
+    if ALLOWANCE.with(std::cell::Cell::get) {
+        rune::runtime::budget::with(budget, run).call()
+    } else {
+        rune::alloc::limit::with(MEMORY, || rune::runtime::budget::with(budget, run).call()).call()
     }
 }
 
@@ -3438,17 +3532,19 @@ pub(crate) fn take_some(most: usize) -> Vec<(Action, Option<Role>)> {
     let (taken, dropped) = with(|r| {
         if r.actions.len() > MOST_QUEUED {
             r.dropped += u64::try_from(r.actions.len() - MOST_QUEUED).unwrap_or(u64::MAX);
-            for (action, _) in r.actions.drain(MOST_QUEUED..) {
+            let dropped: Vec<_> = r.actions.drain(MOST_QUEUED..).collect();
+            for (action, _) in dropped {
+                r.taken(action.bytes());
                 if let Action::Call { id, .. } = action {
                     r.dropped_calls.push(id);
                 }
             }
         }
         let most = most.min(r.actions.len());
-        (
-            r.actions.drain(..most).collect(),
-            std::mem::take(&mut r.dropped_calls),
-        )
+        let taken: Vec<_> = r.actions.drain(..most).collect();
+        let bytes = taken.iter().map(|(action, _)| action.bytes()).sum();
+        r.taken(bytes);
+        (taken, std::mem::take(&mut r.dropped_calls))
     });
     // A call dropped is answered all the same: its function hears why,
     // and its place among the waiting is freed.
@@ -4580,6 +4676,50 @@ mod tests {
                 at.elapsed()
             );
         }
+    }
+
+    #[test]
+    fn a_callback_doing_much_in_few_instructions_is_stopped_in_time() {
+        // One instruction each, a big string searched: within the budget,
+        // past the time.
+        run(r#"
+            pub fn main() {
+                imux::define("big", |a| {
+                    let s = "xxxxxxxx";
+                    for i in 0..20 { s = s + s; }
+                    for i in 0..200000 { s.contains("y"); }
+                });
+            }
+        "#);
+        assert_eq!(take_errors(), Vec::<String>::new());
+        let at = Instant::now();
+        let Some(Err(why)) = host_as("big") else {
+            panic!("not stopped");
+        };
+        assert!(why.contains("ran too long"), "{why}");
+        assert!(at.elapsed() < Duration::from_secs(15), "{:?}", at.elapsed());
+    }
+
+    #[test]
+    fn what_a_script_hands_imux_is_held_to_its_most() {
+        // 8 MiB handed 64 times: 512 MiB copied outside the scripts'
+        // allowance, but for the most handed not yet taken.
+        let config = run(r#"
+            pub fn main() {
+                let s = "xxxxxxxx";
+                for i in 0..20 { s = s + s; }
+                for i in 0..64 { imux::config(s); }
+            }
+        "#);
+        let held: usize = config.iter().map(String::len).sum();
+        assert!(held <= MOST_HANDED, "{} MiB held", held >> 20);
+        assert!(
+            take_errors().iter().any(|why| why.contains("refused")),
+            "said"
+        );
+        // Taken, given back: the next start hands as much again.
+        let again = run(r#"pub fn main() { imux::config("set x 1"); }"#);
+        assert_eq!(again, ["set x 1"]);
     }
 
     #[test]

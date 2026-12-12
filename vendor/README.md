@@ -167,6 +167,14 @@ way. Each change is marked "imux's patch", all in `rune.patch`:
   holding the same list twice at each of 60 levels compared with itself
   (2^60 nodes, nothing allocated, 60 deep), ran on for hours whatever the
   budget. `src/tests/imux_budget.rs` runs each under a budget.
+- **A deadline besides the budget** (`budget::with_deadline`): an
+  instruction counts the same however long it takes, so a native call
+  doing much (`contains` over a 64 MiB string, 13 ms) 200,000 times
+  within ten million instructions held the thread for minutes. Past the
+  deadline the budget is spent, as when its instructions are; the clock
+  is looked at once in 64 instructions or steps, so it costs nothing and
+  overruns by under a second. imux gives a script's `main` 20 s and a
+  callback 2 s.
 - **Values are followed 256 levels deep at most** (`runtime::value`'s
   `Deeper`): comparing (`==`, `<`, `cmp`), hashing, formatting (`{:?}`,
   `{}`) and serializing recursed as deep as a value went, so a list
