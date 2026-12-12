@@ -242,6 +242,26 @@ fn events_and_output_are_kept_and_found() {
     // A write is refused: the store is read through it, never changed.
     let refused = session.call("store.query", r#"{"query":"DELETE FROM archive"}"#);
     assert!(refused.is_err(), "{refused:?}");
+    // Nor after a SELECT, the guard undone first, or a transaction left
+    // open: one SELECT is all it takes.
+    for query in [
+        "PRAGMA query_only = OFF; DELETE FROM archive",
+        "SELECT 1; DELETE FROM archive",
+        "BEGIN",
+    ] {
+        let refused = session.call(
+            "store.query",
+            &serde_json::json!({ "query": query }).to_string(),
+        );
+        assert!(refused.is_err(), "{query}: {refused:?}");
+    }
+    let again = session
+        .call(
+            "store.query",
+            r#"{"query":"SELECT count(*) AS n FROM archive;"}"#,
+        )
+        .unwrap();
+    assert_eq!(again[0]["n"], count[0]["n"], "nothing taken away");
 
     // The session's metrics, sampled every ten seconds, are kept.
     let samples = session.until("store.metrics", r#"{"since":"1h"}"#, |samples| {

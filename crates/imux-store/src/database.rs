@@ -391,10 +391,18 @@ impl Database {
     }
 
     /// `query` (SQL, its `?` bound to `params` in order) answered as JSON
-    /// rows: read only, whoever asks (`store.query`, for an admin), held
-    /// to the time any call is.
+    /// rows: one SELECT, read only, whoever asks (`store.query`, for an
+    /// admin), held to the time any call is, its first [`QUERY_ROWS`].
     pub(crate) fn query(&self, query: &str, params: &[Value]) -> Result<Vec<Value>, String> {
-        let (query, params) = (query.to_owned(), params.to_vec());
+        // One SELECT (a WITH's too), as a table read from: any other
+        // statement, or a second after it, is not SQL there, so a PRAGMA
+        // cannot undo the guard below nor a BEGIN leave the store's one
+        // connection in a transaction. At most QUERY_ROWS rows.
+        let query = format!(
+            "SELECT * FROM ({}) LIMIT {QUERY_ROWS}",
+            query.trim().trim_end_matches(';')
+        );
+        let params = params.to_vec();
         self.ask(move |conn| async move {
             conn.db.execute_unprepared("PRAGMA query_only = ON").await?;
             let found = rows(&conn.db, &query, &params).await;
@@ -537,8 +545,15 @@ impl Database {
     /// no store was running.
     pub(crate) fn notes_only(&self, ids: Vec<String>) {
         self.write("notes", |conn| async move {
+            // Bound as one JSON list, not a variable each: SQLite takes
+            // 32,766 at most, and a store of more notes than that is kept
+            // in step all the same.
+            let kept = Value::from(ids).to_string();
             note::Entity::delete_many()
-                .filter(note::Column::Id.is_not_in(ids))
+                .filter(sea_orm::sea_query::Expr::cust_with_values(
+                    "id NOT IN (SELECT value FROM json_each(?))",
+                    [kept],
+                ))
                 .exec(&conn.db)
                 .await
                 .map(drop)
@@ -644,7 +659,7 @@ impl Database {
 
     /// Takes away the rows of `table` older than `kept`.
     pub(crate) fn prune(&self, table: Kept, kept: Duration) {
-        let cut = Utc::now() - chrono::Duration::from_std(kept).unwrap_or(chrono::Duration::MAX);
+        let cut = ago(kept);
         self.write("prune", move |conn| async move {
             let db = &conn.db;
             match table {
@@ -746,6 +761,8 @@ impl Database {
             typed::Entity::find()
                 .filter(filter)
                 .order_by_desc(typed::Column::At)
+                // Of one millisecond, the one kept last first.
+                .order_by_desc(typed::Column::Entry)
                 .limit(most)
                 .all(&conn.db)
                 .await
@@ -800,6 +817,8 @@ impl Database {
                     [topic.clone(), topic],
                 ))
                 .order_by_desc(event::Column::At)
+                // Of one millisecond, the one kept last first.
+                .order_by_desc(event::Column::Id)
                 .limit(limit as u64)
                 .all(&conn.db)
                 .await
@@ -819,12 +838,14 @@ impl Database {
         limit: usize,
     ) -> Result<Value, String> {
         let session = session.to_owned();
-        let from = Utc::now() - chrono::Duration::from_std(since).unwrap_or(chrono::Duration::MAX);
+        let from = ago(since);
         let found = self.ask(move |conn| async move {
             metric::Entity::find()
                 .filter(metric::Column::Session.eq(session))
                 .filter(metric::Column::At.gt(from))
                 .order_by_desc(metric::Column::At)
+                // Of one millisecond, the one kept last first.
+                .order_by_desc(metric::Column::Id)
                 .limit(limit as u64)
                 .all(&conn.db)
                 .await
@@ -1442,12 +1463,52 @@ async fn connect(file: &Path, deadline: Arc<AtomicU64>) -> Result<DatabaseConnec
     Ok(sea_orm::SqlxSqliteConnector::from_sqlx_sqlite_pool(pool))
 }
 
+/// The columns entity `E` has that its table, made by a store before
+/// them, lacks: added, so a database file outlives a column added to its
+/// entities (`CREATE TABLE IF NOT EXISTS` leaves a table made as it is).
+/// Only ever added: a column a store no longer has is left be. One added
+/// must take NULL or have a default, as SQLite's `ADD COLUMN` needs.
+async fn add_missing_columns<E: EntityTrait + Default>(
+    db: &DatabaseConnection,
+    schema: &Schema,
+) -> Result<(), DbErr> {
+    use sea_orm::{IdenStatic as _, Iterable as _, Statement};
+    use std::collections::HashSet;
+    let table = E::default().table_name().to_owned();
+    let have: HashSet<String> = db
+        .query_all_raw(Statement::from_sql_and_values(
+            DbBackend::Sqlite,
+            "SELECT name FROM pragma_table_info(?)",
+            [table.clone().into()],
+        ))
+        .await?
+        .iter()
+        .filter_map(|row| row.try_get::<String>("", "name").ok())
+        .collect();
+    for column in E::Column::iter() {
+        if have.contains(column.as_str()) {
+            continue;
+        }
+        let mut def = schema.get_column_def::<E>(column);
+        db.execute(
+            &sea_orm::sea_query::Table::alter()
+                .table(E::default())
+                .add_column(&mut def)
+                .to_owned(),
+        )
+        .await
+        .map_err(|err| DbErr::Custom(format!("{table}: adding {}: {err}", column.as_str())))?;
+    }
+    Ok(())
+}
+
 /// The tables and their indexes, made when missing.
 async fn define(db: &DatabaseConnection) -> Result<(), DbErr> {
     let schema = Schema::new(DbBackend::Sqlite);
     macro_rules! table {
         ($($entity:path),* $(,)?) => {$(
             db.execute(&schema.create_table_from_entity($entity).if_not_exists().to_owned()).await?;
+            add_missing_columns::<$entity>(db, &schema).await?;
             for mut index in schema.create_index_from_entity($entity) {
                 db.execute(&index.if_not_exists().to_owned()).await?;
             }
@@ -1538,9 +1599,54 @@ impl Drop for Database {
     }
 }
 
+/// The rows `store.query` answers with at most: its first, as asked.
+pub(crate) const QUERY_ROWS: usize = 10_000;
+
+/// The time `back` before now: the earliest a time can be when that is
+/// further back than it (a window or a retention of years past count, as
+/// "all of it" or "keep them forever" is asked), never a panic.
+fn ago(back: Duration) -> chrono::DateTime<Utc> {
+    chrono::Duration::from_std(back)
+        .ok()
+        .and_then(|back| Utc::now().checked_sub_signed(back))
+        .unwrap_or(chrono::DateTime::<Utc>::MIN_UTC)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_column_its_table_was_made_without_is_added_as_the_file_opens() {
+        let scratch = crate::scratch::Scratch::new("columns");
+        let dir = scratch.path();
+        {
+            // A file a store made before notes had titles.
+            let database = open(dir);
+            let dropped = database.ask(|conn| async move {
+                conn.db
+                    .execute_unprepared("ALTER TABLE note DROP COLUMN title")
+                    .await
+            });
+            assert!(dropped.is_ok(), "{dropped:?}");
+        }
+        let database = open(dir);
+        database.keep_note(
+            true,
+            &json!({ "id": "1", "title": "Plans", "text": "Plans\nmore", "at_ms": 1000 }),
+        );
+        let found = database.notes("plans", 10).unwrap_or_default();
+        assert_eq!(found[0]["title"], "Plans", "{found}");
+    }
+
+    #[test]
+    fn a_window_further_back_than_time_goes_is_all_of_it_not_a_panic() {
+        let far = Duration::from_hours(2_400_000_000);
+        assert_eq!(ago(far), chrono::DateTime::<Utc>::MIN_UTC);
+        assert_eq!(ago(Duration::MAX), chrono::DateTime::<Utc>::MIN_UTC);
+        let hour = Utc::now() - ago(Duration::from_secs(3600));
+        assert!((3599..=3601).contains(&hour.num_seconds()), "{hour}");
+    }
 
     /// A database in a folder of its own, given to `test`, then taken
     /// away.
@@ -1668,6 +1774,16 @@ mod tests {
             let all = database.notes("", 10).unwrap_or_default();
             assert_eq!(all.as_array().map(Vec::len), Some(1), "{all}");
             assert_eq!(all[0]["id"], "3");
+            // More notes told than SQLite takes variables: kept all the same.
+            let mut many: Vec<String> = (0..40_000).map(|n| format!("x{n}")).collect();
+            many.push("3".to_owned());
+            database.notes_only(many);
+            assert!(database.settled().is_ok());
+            let all = database.notes("", 10).unwrap_or_default();
+            assert_eq!(all.as_array().map(Vec::len), Some(1), "{all}");
+            database.notes_only(vec!["x1".to_owned()]);
+            assert!(database.settled().is_ok());
+            assert_eq!(database.notes("", 10).unwrap_or_default(), json!([]));
         });
     }
 
