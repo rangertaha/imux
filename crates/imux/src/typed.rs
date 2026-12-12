@@ -212,6 +212,12 @@ impl History {
         self.next
     }
 
+    /// Terminal `terminal` closed: its line typed and the entry it runs
+    /// let go, so a session that opens and closes many keeps none.
+    pub(crate) fn forget(&mut self, terminal: u64) {
+        self.typing.remove(&terminal);
+    }
+
     /// The person's key, as the bytes it sent to terminal `terminal`: a
     /// line it ends is kept in the cause in effect now
     /// ([`crate::script::cause_now`]), what its key reaches the terminal
@@ -522,6 +528,19 @@ mod tests {
             now += 100;
         }
         now
+    }
+
+    #[test]
+    fn a_closed_terminal_is_forgotten_and_what_it_kept_stays() {
+        let mut h = History::default();
+        for terminal in 0..100 {
+            typed(&mut h, terminal, "half a li", 1000);
+            h.forget(terminal);
+        }
+        assert!(h.typing.is_empty(), "{}", h.typing.len());
+        typed(&mut h, 1, "kept\n", 1000);
+        h.forget(1);
+        assert_eq!(h.search("", None, 10).len(), 1);
     }
 
     #[test]
