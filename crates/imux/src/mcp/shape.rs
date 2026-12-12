@@ -206,8 +206,11 @@ fn fit(value: &mut Value, most: usize, newest_first: bool) {
     let (mut texts, mut lists) = (Vec::new(), Vec::new());
     parts(value, "", &mut texts, &mut lists);
     texts.sort_by_key(|(_, length)| std::cmp::Reverse(*length));
+    // Its length kept as each text is cut, by what the cut saved: the
+    // whole never written again for each (thousands of texts cut).
+    let mut total = length(value);
     for (at, size) in texts {
-        let over = length(value).saturating_sub(most);
+        let over = total.saturating_sub(most);
         if over == 0 || size < 200 {
             break;
         }
@@ -226,6 +229,8 @@ fn fit(value: &mut Value, most: usize, newest_first: bool) {
         }
         let kept: String = text.chars().skip(dropped).collect();
         *text = format!("[{dropped} earlier characters cut: ask for less]\n{kept}");
+        let now = text.chars().map(written).sum::<usize>() + 2;
+        total = total.saturating_sub(size).saturating_add(now);
     }
     // Lists, those of the most items first (where an answer's bulk is,
     // not the list of one that holds it): their oldest items dropped.
@@ -411,6 +416,23 @@ mod tests {
                 "{name}"
             );
         }
+    }
+
+    #[test]
+    fn many_long_texts_are_cut_at_once_and_fit() {
+        // Thousands of long texts: each cut counted, never the whole
+        // answer written again for each (minutes, once).
+        let items: Vec<Value> = (0..3000)
+            .map(|i| json!({"text": format!("{i:05}{}", "x\"".repeat(2000))}))
+            .collect();
+        let began = std::time::Instant::now();
+        let r = result(Value::Array(items).to_string(), false);
+        assert!(
+            began.elapsed() < std::time::Duration::from_secs(5),
+            "{:?}",
+            began.elapsed()
+        );
+        assert!(r["structuredContent"].to_string().chars().count() <= MOST_TEXT);
     }
 
     #[test]

@@ -640,7 +640,10 @@ fn forget_saved(dir: &Path, names: &[String]) -> Result<(), String> {
 /// running (its socket in `dir` answering; its layout would be saved
 /// again), not a session's name, or with nothing saved refuses them all.
 fn forget(dir: &Path, state: &Path, names: &[String]) -> Result<Vec<String>, String> {
-    for name in names {
+    // A name said twice is forgotten once, never deleted and then failed.
+    let mut once = std::collections::HashSet::new();
+    let names: Vec<&String> = names.iter().filter(|name| once.insert(*name)).collect();
+    for name in &names {
         if !paths::valid_name(name) {
             return Err(format!("{name:?} names no session"));
         }
@@ -1199,11 +1202,23 @@ fn start(
     // This attempt's own until its server is the session's: then moved
     // to the session's log (another start racing this one never writes
     // in it, nor empties it).
+    // A folder to start in that is none, said as itself, not as the
+    // server failing to start.
+    if let Some(cwd) = cwd
+        && !cwd.is_dir()
+    {
+        return Err(format!("{}: no such folder to start in", cwd.display()));
+    }
     let log = paths::starting_log(dir, name, std::process::id());
     // What a session says may be anything: its owner's alone.
     let stderr = imux_kernel::dirs::private_file(&log, imux_kernel::dirs::Private::Log)
         .map_err(|err| format!("{}: {err}", log.display()))?;
-    let exe = imux_kernel::process::this_program()?;
+    // Not started, its log is let go: never one left for each try.
+    let failed = |why: String| {
+        let _ = std::fs::remove_file(&log);
+        why
+    };
+    let exe = imux_kernel::process::this_program().map_err(failed)?;
     let mut server = std::process::Command::new(exe);
     if let Some(config) = config {
         server.arg("--config").arg(config);
@@ -1237,7 +1252,7 @@ fn start(
         .stdout(Stdio::null())
         .stderr(stderr)
         .spawn()
-        .map_err(|err| format!("the server did not start: {err}"))?;
+        .map_err(|err| failed(format!("the server did not start: {err}")))?;
     // Started with a command over a saved layout: said, as the server
     // leaves that layout as it is and keeps none of this one (`serve`).
     let left = !fresh
@@ -2663,6 +2678,25 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_start_in_no_folder_says_so_and_leaves_no_log() {
+        let dir = std::env::temp_dir().join(format!("imux-nofolder-{}", std::process::id()));
+        assert!(std::fs::create_dir_all(&dir).is_ok());
+        let said = start(&dir, "s", &[], None, true, Some(&dir.join("gone")), None);
+        assert!(
+            said.as_ref()
+                .is_err_and(|why| why.contains("no such folder to start in")),
+            "{said:?}"
+        );
+        let left: Vec<_> = std::fs::read_dir(&dir)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .collect();
+        assert_eq!(left.len(), 0, "{left:?}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn forget_deletes_saved_layouts_and_refuses_what_is_not_saved() {
         let root = std::env::temp_dir().join(format!("imux-forget-{}", std::process::id()));
         let (dir, state) = (root.join("run"), root.join("state"));
@@ -2685,8 +2719,9 @@ mod tests {
         );
         assert_eq!(paths::saved_sessions(&state), ["play", "work"]);
         assert!(forget(&dir, &state, &names(&["../play"])).is_err());
+        // Said twice, forgotten once.
         assert_eq!(
-            forget(&dir, &state, &names(&["work"])),
+            forget(&dir, &state, &names(&["work", "work"])),
             Ok(vec!["forgot work".to_owned()])
         );
         assert_eq!(paths::saved_sessions(&state), ["play"]);

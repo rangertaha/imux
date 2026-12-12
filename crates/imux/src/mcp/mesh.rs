@@ -6,7 +6,6 @@
 //! (`mesh_call`) and a command run there (`mesh_run`, as `imux mesh run`
 //! runs it: its output and exit code).
 
-use std::io::Read as _;
 use std::path::Path;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
@@ -97,14 +96,20 @@ pub(super) fn run(dir: &Path, args: &Value) -> Result<String, String> {
         .spawn()
         .map_err(|err| format!("imux mesh run: {err}"))?;
     // Read as it comes, so a long output never fills its pipe and stops
-    // the command.
+    // the command; its last [`TAIL`] bytes kept, never all of it (`yes`
+    // for minutes), what came before counted and said.
     let reader = |pipe: Option<Box<dyn std::io::Read + Send>>| {
         pipe.map(|mut pipe| {
             std::thread::spawn(move || {
+                let (bytes, dropped) = tail_of(&mut pipe, TAIL);
                 // Bytes: one not UTF-8 loses only itself, not the rest.
-                let mut bytes = Vec::new();
-                let _ = pipe.read_to_end(&mut bytes);
-                super::shape::plain(&String::from_utf8_lossy(&bytes))
+                let text = super::shape::plain(&String::from_utf8_lossy(&bytes));
+                if dropped == 0 {
+                    return text;
+                }
+                // Its first line, cut in the middle, left out.
+                let rest = text.split_once('\n').map_or("", |(_, rest)| rest);
+                format!("[{dropped} earlier bytes cut]\n{rest}")
             })
         })
     };
@@ -199,9 +204,49 @@ fn stop(child: &mut std::process::Child, signal: &str) {
     let _ = child.wait();
 }
 
+/// The most of a command's output (and of its errors) a run keeps while
+/// it reads: far more than an answer gives, its last lines.
+const TAIL: usize = 4 << 20;
+
+/// What `pipe` gives to its end, its last `most` bytes, and how many came
+/// before them.
+fn tail_of(pipe: &mut impl std::io::Read, most: usize) -> (Vec<u8>, u64) {
+    let mut kept = Vec::new();
+    let mut dropped = 0u64;
+    let mut cut = |kept: &mut Vec<u8>, over: usize| {
+        let cut = kept.len() - over;
+        kept.drain(..cut);
+        dropped += cut as u64;
+    };
+    let _ = imux_kernel::read::each_chunk(pipe, 64 * 1024, |chunk| {
+        kept.extend_from_slice(chunk);
+        // The front let go of in one move once twice the most is held.
+        if kept.len() > 2 * most {
+            cut(&mut kept, most);
+        }
+        true
+    });
+    if kept.len() > most {
+        cut(&mut kept, most);
+    }
+    (kept, dropped)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_long_output_keeps_its_end_and_counts_the_rest() {
+        let mut long = std::io::Cursor::new(b"0123456789".repeat(10_000));
+        let (kept, dropped) = tail_of(&mut long, 25);
+        assert_eq!(
+            (kept.as_slice(), dropped),
+            (&b"56789012345678901234567890123456789"[10..], 99_975)
+        );
+        let mut short = std::io::Cursor::new(b"ok\n".to_vec());
+        assert_eq!(tail_of(&mut short, 25), (b"ok\n".to_vec(), 0));
+    }
 
     #[test]
     fn a_run_stopped_is_signalled_first_and_ends_as_it_asks() {
