@@ -586,9 +586,11 @@ the terminal as it is, prompts and all.
 
 Blocks need the marks a hooked shell writes (zsh, bash and fish are
 hooked as they start: `service shell-integration`). A shell that writes
-none (`sh`, one over ssh) shows its output as it is, its prompts too,
-and the border says `no command marks: blocks off`; everything else
-works the same.
+none (`sh`, one over ssh) shows its output as it is, and the border says
+`no command marks: blocks off`. Each line the box sends it is shown
+`❯ ` and the line, in place of the shell's prompt and its echo, and the
+prompt it waits at is left out; a line typed to a program reading (no
+prompt before it) is shown as it is. Everything else works the same.
 
 **While a command runs**, the box is what you type to it a line at a
 time: `↳` before the line, the border naming the program, Enter sending
