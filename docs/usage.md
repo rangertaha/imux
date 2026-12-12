@@ -544,15 +544,18 @@ its text to ten rows, or a third of the pane, then scrolls inside. A
 paste goes in the box and never runs by itself: Enter runs it.
 
 - `Up` and `Down` move between the box's lines, then through the
-  commands run before: this pane's first, then the session's. What is
-  typed picks only the commands beginning with it, as fish's do.
+  commands run before: this pane's first, then the session's, then every
+  session's the store keeps (with `imux-store` running and the input
+  history on; read when `Up` first needs them, again a minute later). What
+  is typed picks only the commands beginning with it, as fish's do.
   `Ctrl+r` opens the input-history finder; what you pick goes in the box.
 - `Tab` completes the word under the cursor: a command's name from
   `PATH`, else a path (a folder's with its `/`); with several, what they
   share, then `Tab` and `Shift+Tab` step through them, shown above the
-  box. With none of its own, the box hands the line to the shell's own
-  completion (git's branches, your shell's completions) and takes back
-  what it made.
+  box. With none of its own, the commands run before that begin with the
+  line (the same ones `Up` reaches, the newest first); with none of those
+  either, the box hands the line to the shell's own completion (git's
+  branches, your shell's completions) and takes back what it made.
 - `:` on an empty box opens imux's command line on the box's row, its
   completions and history the same as `:` everywhere (`:split v`,
   `:set default_pane iterm`). `::` puts a `:` in the box for the shell,

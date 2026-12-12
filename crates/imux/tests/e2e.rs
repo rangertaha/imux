@@ -3574,6 +3574,7 @@ fn an_iterm_runs_a_line_from_its_box_and_shows_the_output_in_a_block() {
                 .lines()
                 .any(|line| line.contains("❯ printf") && line.contains("✓"))
     });
+    recalls(&mut client);
     // `:` on an empty box is imux's command line, on the pane's last row.
     client.type_in(":");
     client.type_in("pane iterm\r");
@@ -3583,6 +3584,28 @@ fn an_iterm_runs_a_line_from_its_box_and_shows_the_output_in_a_block() {
     client.shows("the shell's own prompt and lines back", |shown| {
         shown.contains("echo imux-$((6*7))") && !shown.contains("❯ echo imux")
     });
+}
+
+/// In an iterm whose last command was a `printf`, after `echo
+/// imux-$((6*7))`: Up and Tab reach them.
+fn recalls(client: &mut Attached) {
+    // Up recalls the last command run; Tab completes a line from the
+    // commands run before when nothing else completes it.
+    client.type_in("\x1b[A");
+    client.shows("the last command recalled", |shown| {
+        shown
+            .lines()
+            .last()
+            .is_some_and(|line| line.starts_with("❯ printf"))
+    });
+    client.type_in("\x03echo imux-\t");
+    client.shows("a command completed from the history", |shown| {
+        shown
+            .lines()
+            .last()
+            .is_some_and(|line| line.trim_end() == "❯ echo imux-$((6*7))")
+    });
+    client.type_in("\x03");
 }
 
 /// In an iterm showing `imux-42` under its command's header: a drag

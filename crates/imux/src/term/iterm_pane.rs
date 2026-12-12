@@ -39,6 +39,9 @@ const MODES_EVERY: Duration = Duration::from_millis(150);
 /// nothing of the box's own to offer), before what it made is read back.
 const HANDOFF_WAIT: Duration = Duration::from_millis(150);
 
+/// The most earlier commands Tab offers for what is typed.
+const EARLIER_OFFERED: usize = 20;
+
 /// How long the folder's git branch, as the border shows it, holds.
 const BRANCH_EVERY: Duration = Duration::from_secs(2);
 
@@ -569,11 +572,18 @@ impl Terminal {
         // A key drops what the mouse chose; Escape does only that.
         let dropped = pane.chosen.take().is_some();
         pane.seen.clear();
-        let outcome = if dropped && chord == Chord::plain(Key::Esc) {
+        let mut outcome = if dropped && chord == Chord::plain(Key::Esc) {
             Outcome::Handled
         } else {
             self.iterm_key_in(&mut pane, chord, ctx)
         };
+        // Up, Down and Tab reach the commands every session ran: the
+        // store's read again when they are due, for the next.
+        let recalls =
+            !chord.ctrl && !chord.alt && matches!(chord.key, Key::Up | Key::Down | Key::Tab);
+        if recalls && matches!(outcome, Outcome::Handled) && self.shell.recall_due() {
+            outcome = Outcome::Host("input recall".to_owned());
+        }
         self.iterm = Some(pane);
         self.shared.dirty.store(true, Ordering::Release);
         Some(outcome)
@@ -589,7 +599,7 @@ impl Terminal {
             return self.block_key(pane, chord, ctx);
         }
         let running = self.command_runs();
-        let did = pane.edit.key(chord, running, || self.history());
+        let did = pane.edit.key(chord, running, || self.other_commands());
         match did {
             Did::Nothing => Outcome::Ignored,
             Did::Edited => Outcome::Handled,
@@ -641,20 +651,24 @@ impl Terminal {
         }
     }
 
-    /// Up's commands, the oldest first: the session's commands, then the
-    /// box's own.
-    fn history(&self) -> Vec<String> {
+    /// The commands run outside the box, the oldest first, as Up reaches
+    /// them after the box's own: the store's from every session (as last
+    /// read), then this session's.
+    fn other_commands(&self) -> Vec<String> {
         let typed = self.shell.typed();
-        let mut others: Vec<String> = typed
+        let mut session: Vec<String> = typed
             .search("", Some(crate::typed::Kind::Command), 500)
             .into_iter()
             .map(|entry| entry.text.clone())
             .collect();
         drop(typed);
+        // Before this session's, every session's as the store keeps them
+        // (asked for after an Up, Down or Tab: [`Self::iterm_key`]).
+        let mut others = self.shell.recalled();
         others.reverse();
-        self.iterm
-            .as_ref()
-            .map_or_else(Vec::new, |pane| pane.edit.history(&others))
+        session.reverse();
+        others.extend(session);
+        others
     }
 
     /// `text` run from the box: to the shell as typed, a text of several
@@ -689,7 +703,28 @@ impl Terminal {
     fn complete(&mut self, pane: &mut ItermPane, ctx: &mut PaneCtx<'_>) -> Outcome {
         let cwd = self.cwd();
         let (from, list) = iterm::completions(pane.edit.line.split().0, cwd.as_deref());
-        if pane.edit.completed(from, list) == Did::ShellComplete {
+        if !list.is_empty() {
+            pane.edit.completed(from, list);
+            return Outcome::Handled;
+        }
+        // None of its own: the commands run before that begin with what is
+        // typed, the newest first, as whole lines; else the shell's.
+        let (before, after) = pane.edit.line.split();
+        let typed = before.to_owned();
+        let earlier: Vec<String> = if typed.trim().is_empty() || !after.is_empty() {
+            Vec::new()
+        } else {
+            let mut seen = HashSet::new();
+            pane.edit
+                .history(&self.other_commands())
+                .into_iter()
+                .rev()
+                .filter(|line| line.starts_with(&typed) && *line != typed)
+                .filter(|line| seen.insert(line.clone()))
+                .take(EARLIER_OFFERED)
+                .collect()
+        };
+        if pane.edit.completed(0, earlier) == Did::ShellComplete {
             self.hand_to_shell(pane, ctx);
         }
         Outcome::Handled
