@@ -150,3 +150,23 @@ fn a_save_that_fails_leaves_no_part_behind() {
         "the part is taken away"
     );
 }
+
+#[test]
+fn a_restored_session_names_its_new_workspaces_as_the_config_does() {
+    // A tree read back from a file holds no names of the config's.
+    let mut m = crate::support::manager_with("workspace 5 mail\n");
+    press(&mut m, "$mod+Return");
+    let Some(text) = m.state().to_json() else {
+        panic!("a session is JSON");
+    };
+    let Ok(read) = ctm::State::from_json(&text) else {
+        panic!("its JSON reads back");
+    };
+    let mut again = crate::support::manager_with("workspace 5 mail\n");
+    assert!(again.restore(read).is_ok());
+    press(&mut again, "$mod+5");
+    assert_eq!(
+        again.tree().workspace(5).map(|ws| ws.name.as_str()),
+        Some("mail")
+    );
+}

@@ -172,3 +172,18 @@ fn a_huge_notice_is_cut_and_a_flood_of_them_kept_bounded() {
     assert_eq!(posted.len(), 200);
     assert_eq!(posted.last().map(|notice| notice.id), Some(1000));
 }
+
+#[test]
+fn a_session_restored_keeps_none_of_the_replaced_session_s_notices() {
+    // Pane ids are given again: the old notice would weigh a new pane.
+    let (saved, _, _) = two();
+    let state = saved.state();
+    let (mut m, first, _) = two();
+    m.notify(Level::Warn, None, "disk 90%", Some(first), "test");
+    assert_eq!(m.pane_notices(first), 1);
+    assert!(m.restore(state).is_ok());
+    for pane in m.all_panes() {
+        assert_eq!(m.pane_notices(pane), 0, "{pane}");
+    }
+    assert_eq!(m.unseen_notices().0, 0);
+}

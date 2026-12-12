@@ -2040,6 +2040,17 @@ impl<A: App> Manager<A> {
     /// overlay, its pane gone from view; nothing of a press ctm or an
     /// overlay took).
     fn mouse(&mut self, mouse: MouseEvent) {
+        // A press or a scroll is another key: a sequence's first key
+        // waiting runs its own binding first, where the focus is now,
+        // never later from wherever the click put it (or under a menu).
+        if matches!(
+            mouse.kind,
+            MouseEventKind::Down(_) | MouseEventKind::ScrollUp | MouseEventKind::ScrollDown
+        ) && let Some((keys, _)) = self.sequence.take()
+        {
+            self.run_waited(&keys);
+            self.settle_mode(true);
+        }
         let at = Position::new(mouse.column, mouse.row);
         let gesture = match mouse.kind {
             MouseEventKind::Drag(_) | MouseEventKind::Up(_) => self.mouse_held,
@@ -4696,6 +4707,10 @@ impl<A: App> Manager<A> {
         // are numbered past every pane stored (one kept unshown too).
         self.fresh_view(state.tree);
         self.focus_since = None;
+        // The replaced session's notices are of its panes: their ids are
+        // the restored panes' now, never theirs to weigh on.
+        self.notices.clear();
+        self.posted.clear();
         // What was deleted and not put, its panes made again: a put
         // places them.
         let shown = self.tree.panes();
