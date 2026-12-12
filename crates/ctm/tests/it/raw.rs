@@ -10,7 +10,7 @@ use ctm::{Chord, Component, Components, Config, Event, Manager, Outcome, PaneCtx
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 
-use crate::support::{press, screen, some, type_in};
+use crate::support::{ok, press, screen, some, type_in};
 
 /// What the raw panes were handed, shared with the test.
 #[derive(Default)]
@@ -454,4 +454,18 @@ fn tab_completes_a_pane_command_that_takes_more_to_its_name_never_its_usage() {
     type_in(&mut m, "5");
     press(&mut m, "Return");
     assert_eq!(seen.borrow().lines, ["zap 5"], "{:?}", m.message());
+}
+
+#[test]
+fn a_pane_s_command_box_closes_with_its_pane() {
+    let (mut m, seen) = raw_manager();
+    press(&mut m, "Return");
+    ok(m.command("pane-cmdline"), "the pane's box");
+    assert!(m.overlay_open(), "open over the pane");
+    seen.borrow_mut().ended = true;
+    assert!(m.reap());
+    assert!(!m.overlay_open(), "gone with its pane");
+    // The next key is the session's again: a new pane.
+    press(&mut m, "Return");
+    assert_eq!(m.tree().panes().len(), 1);
 }
