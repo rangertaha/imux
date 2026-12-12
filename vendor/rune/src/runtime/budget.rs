@@ -122,7 +122,7 @@ pub(crate) fn step() -> crate::runtime::VmResult<()> {
     if left == usize::MAX {
         return crate::runtime::VmResult::Ok(());
     }
-    if left < STEP_COST {
+    if left < STEP_COST || past_deadline(left, STEP_COST) {
         let _ = self::no_std::rune_budget_replace(0);
         return crate::runtime::VmResult::err(crate::runtime::VmErrorKind::Halted {
             halt: crate::runtime::VmHaltInfo::Limited,
@@ -130,6 +130,51 @@ pub(crate) fn step() -> crate::runtime::VmResult<()> {
     }
     let _ = self::no_std::rune_budget_replace(left - STEP_COST);
     crate::runtime::VmResult::Ok(())
+}
+
+/// imux's patch: how often a run looks at the clock, in instructions or
+/// native steps taken: rarely enough to cost nothing, often enough that
+/// a native call doing much (a string's `contains` over 64 MiB, 13 ms)
+/// overruns its deadline by under a second.
+const DEADLINE_EVERY: usize = 64;
+
+#[cfg(feature = "std")]
+std::thread_local!(static DEADLINE: core::cell::Cell<Option<std::time::Instant>> =
+    const { core::cell::Cell::new(None) });
+
+/// imux's patch: `f` run with a deadline besides its budget: past `at`,
+/// the budget is spent, as when its instructions are. An instruction
+/// counts the same however long it takes, so a native call doing much
+/// (a big string searched) 200,000 times in ten million instructions
+/// held the thread for minutes. A deadline already set and sooner
+/// stands.
+#[cfg(feature = "std")]
+pub fn with_deadline<T>(at: std::time::Instant, f: impl FnOnce() -> T) -> T {
+    struct Put(Option<std::time::Instant>);
+    impl Drop for Put {
+        fn drop(&mut self) {
+            DEADLINE.with(|deadline| deadline.set(self.0));
+        }
+    }
+    let before = DEADLINE.with(|deadline| deadline.get());
+    let at = before.map_or(at, |before| before.min(at));
+    let _put = Put(DEADLINE.with(|deadline| deadline.replace(Some(at))));
+    f()
+}
+
+/// imux's patch: whether the run is past its deadline, looked at once
+/// in [`DEADLINE_EVERY`] of what it takes (`left` its budget left,
+/// `cost` what this takes).
+#[inline]
+fn past_deadline(left: usize, cost: usize) -> bool {
+    #[cfg(feature = "std")]
+    if left % DEADLINE_EVERY < cost {
+        return DEADLINE
+            .with(|deadline| deadline.get())
+            .is_some_and(|at| std::time::Instant::now() >= at);
+    }
+    let _ = (left, cost);
+    false
 }
 
 /// A locally acquired budget.
@@ -151,6 +196,12 @@ impl BudgetGuard {
         }
 
         if left == 0 {
+            return false;
+        }
+
+        // imux's patch: past its deadline, spent.
+        if past_deadline(left, 1) {
+            let _ = self::no_std::rune_budget_replace(0);
             return false;
         }
 

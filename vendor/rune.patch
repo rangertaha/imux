@@ -1,5 +1,5 @@
 diff -ruN -x Cargo.lock -x Cargo.toml.orig -x .cargo-ok -x .cargo_vcs_info.json -x target -x benches -x LICENSE-MIT a/rune/src/compile/v1/assemble.rs rune/src/compile/v1/assemble.rs
---- a/rune/src/compile/v1/assemble.rs	2026-12-10 22:24:02.709804603 -0500
+--- a/rune/src/compile/v1/assemble.rs	2026-12-12 18:10:28.084801737 -0500
 +++ rune/src/compile/v1/assemble.rs	2026-12-10 07:17:05.171615779 -0500
 @@ -921,6 +921,12 @@
          None
@@ -15,9 +15,9 @@ diff -ruN -x Cargo.lock -x Cargo.toml.orig -x .cargo-ok -x .cargo_vcs_info.json 
      let asm = block_without_scope(cx, hir, needs)?;
      cx.scopes.pop(hir, scope)?;
 diff -ruN -x Cargo.lock -x Cargo.toml.orig -x .cargo-ok -x .cargo_vcs_info.json -x target -x benches -x LICENSE-MIT a/rune/src/runtime/budget.rs rune/src/runtime/budget.rs
---- a/rune/src/runtime/budget.rs	2026-12-10 22:24:02.790311000 -0500
-+++ rune/src/runtime/budget.rs	2026-12-10 23:01:16.126262415 -0500
-@@ -93,7 +93,43 @@
+--- a/rune/src/runtime/budget.rs	2026-12-12 18:10:28.161456438 -0500
++++ rune/src/runtime/budget.rs	2026-12-12 18:06:14.505534108 -0500
+@@ -93,7 +93,88 @@
  /// Use [`BudgetGuard::take`] to take permites from the returned budget.
  #[inline(never)]
  pub fn acquire() -> BudgetGuard {
@@ -51,7 +51,7 @@ diff -ruN -x Cargo.lock -x Cargo.toml.orig -x .cargo-ok -x .cargo_vcs_info.json 
 +    if left == usize::MAX {
 +        return crate::runtime::VmResult::Ok(());
 +    }
-+    if left < STEP_COST {
++    if left < STEP_COST || past_deadline(left, STEP_COST) {
 +        let _ = self::no_std::rune_budget_replace(0);
 +        return crate::runtime::VmResult::err(crate::runtime::VmErrorKind::Halted {
 +            halt: crate::runtime::VmHaltInfo::Limited,
@@ -59,10 +59,55 @@ diff -ruN -x Cargo.lock -x Cargo.toml.orig -x .cargo-ok -x .cargo_vcs_info.json 
 +    }
 +    let _ = self::no_std::rune_budget_replace(left - STEP_COST);
 +    crate::runtime::VmResult::Ok(())
++}
++
++/// imux's patch: how often a run looks at the clock, in instructions or
++/// native steps taken: rarely enough to cost nothing, often enough that
++/// a native call doing much (a string's `contains` over 64 MiB, 13 ms)
++/// overruns its deadline by under a second.
++const DEADLINE_EVERY: usize = 64;
++
++#[cfg(feature = "std")]
++std::thread_local!(static DEADLINE: core::cell::Cell<Option<std::time::Instant>> =
++    const { core::cell::Cell::new(None) });
++
++/// imux's patch: `f` run with a deadline besides its budget: past `at`,
++/// the budget is spent, as when its instructions are. An instruction
++/// counts the same however long it takes, so a native call doing much
++/// (a big string searched) 200,000 times in ten million instructions
++/// held the thread for minutes. A deadline already set and sooner
++/// stands.
++#[cfg(feature = "std")]
++pub fn with_deadline<T>(at: std::time::Instant, f: impl FnOnce() -> T) -> T {
++    struct Put(Option<std::time::Instant>);
++    impl Drop for Put {
++        fn drop(&mut self) {
++            DEADLINE.with(|deadline| deadline.set(self.0));
++        }
++    }
++    let before = DEADLINE.with(|deadline| deadline.get());
++    let at = before.map_or(at, |before| before.min(at));
++    let _put = Put(DEADLINE.with(|deadline| deadline.replace(Some(at))));
++    f()
++}
++
++/// imux's patch: whether the run is past its deadline, looked at once
++/// in [`DEADLINE_EVERY`] of what it takes (`left` its budget left,
++/// `cost` what this takes).
++#[inline]
++fn past_deadline(left: usize, cost: usize) -> bool {
++    #[cfg(feature = "std")]
++    if left % DEADLINE_EVERY < cost {
++        return DEADLINE
++            .with(|deadline| deadline.get())
++            .is_some_and(|at| std::time::Instant::now() >= at);
++    }
++    let _ = (left, cost);
++    false
  }
  
  /// A locally acquired budget.
-@@ -102,27 +138,33 @@
+@@ -102,27 +183,39 @@
  ///
  /// [`take`]: BudgetGuard::take
  #[repr(transparent)]
@@ -86,6 +131,12 @@ diff -ruN -x Cargo.lock -x Cargo.toml.orig -x .cargo-ok -x .cargo_vcs_info.json 
          }
  
 -        self.0 -= 1;
++        // imux's patch: past its deadline, spent.
++        if past_deadline(left, 1) {
++            let _ = self::no_std::rune_budget_replace(0);
++            return false;
++        }
++
 +        let _ = self::no_std::rune_budget_replace(left - 1);
          true
      }
@@ -101,7 +152,7 @@ diff -ruN -x Cargo.lock -x Cargo.toml.orig -x .cargo-ok -x .cargo_vcs_info.json 
      }
  }
  
-@@ -144,7 +186,7 @@
+@@ -144,7 +237,7 @@
  
      #[inline]
      fn call(self) -> Self::Output {
@@ -110,7 +161,7 @@ diff -ruN -x Cargo.lock -x Cargo.toml.orig -x .cargo-ok -x .cargo_vcs_info.json 
          self.value.call()
      }
  }
-@@ -158,7 +200,7 @@
+@@ -158,7 +251,7 @@
      fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
          let this = self.project();
  
@@ -120,7 +171,7 @@ diff -ruN -x Cargo.lock -x Cargo.toml.orig -x .cargo-ok -x .cargo_vcs_info.json 
          *this.budget = self::no_std::rune_budget_get();
          poll
 diff -ruN -x Cargo.lock -x Cargo.toml.orig -x .cargo-ok -x .cargo_vcs_info.json -x target -x benches -x LICENSE-MIT a/rune/src/runtime/value/serde.rs rune/src/runtime/value/serde.rs
---- a/rune/src/runtime/value/serde.rs	2026-12-10 22:24:02.805027020 -0500
+--- a/rune/src/runtime/value/serde.rs	2026-12-12 18:10:28.171518036 -0500
 +++ rune/src/runtime/value/serde.rs	2026-12-10 07:07:33.309684802 -0500
 @@ -26,6 +26,8 @@
      where
@@ -132,7 +183,7 @@ diff -ruN -x Cargo.lock -x Cargo.toml.orig -x .cargo-ok -x .cargo_vcs_info.json 
              Repr::Inline(value) => match *value {
                  Inline::Empty => Err(ser::Error::custom("cannot serialize empty values")),
 diff -ruN -x Cargo.lock -x Cargo.toml.orig -x .cargo-ok -x .cargo_vcs_info.json -x target -x benches -x LICENSE-MIT a/rune/src/runtime/value.rs rune/src/runtime/value.rs
---- a/rune/src/runtime/value.rs	2026-12-10 22:24:02.805460068 -0500
+--- a/rune/src/runtime/value.rs	2026-12-12 18:10:28.171904417 -0500
 +++ rune/src/runtime/value.rs	2026-12-10 22:08:31.361358416 -0500
 @@ -73,6 +73,52 @@
      VmResult::err(error)
@@ -271,7 +322,7 @@ diff -ruN -x Cargo.lock -x Cargo.toml.orig -x .cargo-ok -x .cargo_vcs_info.json 
              &Protocol::NTH_BACK,
              self.clone(),
 diff -ruN -x Cargo.lock -x Cargo.toml.orig -x .cargo-ok -x .cargo_vcs_info.json -x target -x benches -x LICENSE-MIT a/rune/src/shared/caller.rs rune/src/shared/caller.rs
---- a/rune/src/shared/caller.rs	2026-12-10 22:24:02.813044006 -0500
+--- a/rune/src/shared/caller.rs	2026-12-12 18:10:28.174829864 -0500
 +++ rune/src/shared/caller.rs	2026-12-10 22:08:31.360870803 -0500
 @@ -45,6 +45,10 @@
              assert!(N > 0, "Must be used with non-zero arguments");
@@ -353,7 +404,7 @@ diff -ruN -x Cargo.lock -x Cargo.toml.orig -x .cargo-ok -x .cargo_vcs_info.json 
 +    assert_eq!(n, 1000);
 +}
 diff -ruN -x Cargo.lock -x Cargo.toml.orig -x .cargo-ok -x .cargo_vcs_info.json -x target -x benches -x LICENSE-MIT a/rune/src/tests.rs rune/src/tests.rs
---- a/rune/src/tests.rs	2026-12-10 22:24:02.833454715 -0500
+--- a/rune/src/tests.rs	2026-12-12 18:10:28.184002221 -0500
 +++ rune/src/tests.rs	2026-12-10 22:08:53.024519020 -0500
 @@ -486,6 +486,8 @@
  #[cfg(not(miri))]
