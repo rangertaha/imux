@@ -271,9 +271,12 @@ impl Guard {
             return Err("a request's id is 16 bytes".to_owned());
         }
         fresh(request.at_ms, now_ms)?;
-        // The node's own methods (`mesh.*`, and `command.mesh`, its
-        // pane) are its person's, never a peer's.
-        if request.method.starts_with("mesh.") || request.method == "command.mesh" {
+        // The node's own methods (`mesh.*`, `command.mesh`, its pane, and
+        // the store's copy of its grants, `store.mesh.*`) are its
+        // person's, never a peer's.
+        if NODES_OWN.iter().any(|own| request.method.starts_with(own))
+            || request.method == "command.mesh"
+        {
             return Err(format!(
                 "{}: a node does not act for another node",
                 request.method
@@ -321,6 +324,11 @@ impl Guard {
         {
             role = narrowed(method, params, open, &allowed.opened)?;
         }
+        if role < Role::Admin && personal(method) {
+            return Err(format!(
+                "{method}: the person's own records (what they typed, their notes): an admin's from a peer"
+            ));
+        }
         let typed = role >= Role::Operator && TYPING.contains(&method);
         if typed && !allowed.typing.take(typed_bytes(method, params)?, now_ms) {
             return Err("typing too fast: wait, or send less at once".to_owned());
@@ -358,6 +366,47 @@ impl Guard {
     pub fn name(&self, peer: &PeerId) -> Option<&str> {
         self.peers.get(peer).map(|allowed| allowed.name.as_str())
     }
+}
+
+/// What a peer never calls, whatever its role: the node's own methods
+/// and the store's record of its grants.
+const NODES_OWN: [&str; 2] = ["mesh.", "store.mesh."];
+
+/// The methods that read the person's own records: what they typed
+/// (passwords at a prompt too), how, their notes, what they did. A
+/// viewer's or an operator's locally (their own agents); from a peer,
+/// an admin's alone, so a peer let in to watch never reads them.
+const PERSONAL: [&str; 7] = [
+    "input.history",
+    "input.read",
+    "store.typed",
+    "note.list",
+    "note.read",
+    "store.notes",
+    "operator.read",
+];
+
+/// Whether `method` reads the person's own records ([`PERSONAL`]).
+fn personal(method: &str) -> bool {
+    PERSONAL.contains(&method)
+}
+
+/// Whether topic pattern `pattern` (a topic, or one ending in `*`) can
+/// match a topic of the host's ([`imux_kernel::HOST_TOPICS`]): what the
+/// session says of itself and of its person (what was typed, notes,
+/// panes' keys, the mesh's audit). A channel a peer opens carries such
+/// topics to an admin alone, as publishing them takes one.
+#[must_use]
+pub fn reaches_host_topic(pattern: &str) -> bool {
+    let (stem, open) = match pattern.strip_suffix('*') {
+        Some(stem) => (stem, true),
+        None => (pattern, false),
+    };
+    imux_kernel::HOST_TOPICS.iter().any(|host| {
+        stem.starts_with(host)
+            || (open && host.starts_with(stem))
+            || host.strip_suffix('.') == Some(stem)
+    })
 }
 
 /// A command line a narrowed operator may open a pane with: its words
@@ -582,6 +631,71 @@ mod tests {
         assert!(guard.seen.contains_key(&(viewer, vec![1; 16])));
         check(&mut guard, &viewer, &request(6, NOW + 70_000), NOW + 70_000).unwrap();
         assert!(!guard.seen.contains_key(&(viewer, vec![1; 16])));
+    }
+
+    #[test]
+    fn a_peer_reads_the_persons_records_as_an_admin_alone_and_never_the_grants() {
+        let viewer = Keypair::generate_ed25519().public().to_peer_id();
+        let operator = Keypair::generate_ed25519().public().to_peer_id();
+        let admin = Keypair::generate_ed25519().public().to_peer_id();
+        let config = Config::parse(&format!(
+            "[peer.dash]\nid = \"{viewer}\"\n\
+             [peer.ci]\nid = \"{operator}\"\nrole = \"operator\"\n\
+             [peer.mine]\nid = \"{admin}\"\nrole = \"admin\"\n"
+        ))
+        .unwrap();
+        let mut guard = Guard::new(&config, "main");
+        let mut n = 0;
+        let mut ask = |guard: &mut Guard, peer: &PeerId, method: &str| {
+            n += 1;
+            let mut asked = request(n, NOW);
+            asked.method = method.into();
+            check(guard, peer, &asked, NOW)
+        };
+        for method in ["input.history", "store.typed", "note.read", "operator.read"] {
+            for peer in [&viewer, &operator] {
+                let refused = ask(&mut guard, peer, method).unwrap_err();
+                assert!(
+                    refused.contains("an admin's from a peer"),
+                    "{method}: {refused}"
+                );
+            }
+            assert_eq!(ask(&mut guard, &admin, method).unwrap().role, Role::Admin);
+        }
+        assert!(
+            ask(&mut guard, &viewer, "pane.list").is_ok(),
+            "the rest as before"
+        );
+        // The store's record of the grants is the node's, as mesh.* is.
+        for method in [
+            "store.mesh.configure",
+            "store.mesh.config",
+            "store.mesh.trusted",
+        ] {
+            let refused = ask(&mut guard, &admin, method).unwrap_err();
+            assert!(
+                refused.contains("does not act for another node"),
+                "{method}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_channel_pattern_reaching_the_hosts_topics_is_told_apart() {
+        for reaches in [
+            "*",
+            "in*",
+            "input.*",
+            "input.history",
+            "pane.key",
+            "mesh.audit",
+            "note",
+        ] {
+            assert!(reaches_host_topic(reaches), "{reaches}");
+        }
+        for apart in ["crew.*", "crew.done", "build", "noted.*", "panes"] {
+            assert!(!reaches_host_topic(apart), "{apart}");
+        }
     }
 
     #[test]

@@ -85,7 +85,14 @@ per peer, and no transitive trust.
 - Each peer gets a role on each node: `viewer` (list, read, stream
   output), `operator` (type, open, close, run), `admin` (every host method).
   Default: `viewer`. A node's own `mesh.*` methods (reload, revoke,
-  peers) are never called from a peer: they are the node's person's.
+  peers), and the store's record of its grants (`store.mesh.*`), are
+  never called from a peer: they are the node's person's.
+- What the person keeps of their own (what they typed, passwords at a
+  prompt too: `input.history`, `input.read`, `store.typed`; their notes:
+  `note.list`, `note.read`, `store.notes`; `operator.read`) is read from
+  a peer by an admin alone: a peer let in to watch, or to run things,
+  never reads it. Locally these stay a viewer's (the person's own
+  agents).
 - Operator rights can be narrowed: to sessions (`sessions = ["build"]`),
   to commands a pane may be opened with (`open = ["kubectl get *",
   "make test"]`: the words as written, more arguments only after a
@@ -125,7 +132,12 @@ what a node runs.
 **T8. Events forged or misused.** Fleet-wide events (a user's message to
 every node, U6) are gossipsub messages signed by their author's key;
 each node checks the author is allowed to publish that topic before it
-reacts. A node reacts only to topics its config subscribes to, with
+reacts. Each carries the time it was made, signed with it: one older
+than 30 s is refused, and gossip remembers what it has seen for twice
+that, so a message kept and sent again later (by any peer passing
+gossip on) is never taken twice. The CA's revocation lists are the
+exception: they carry their own time, and an older one is never taken
+over a newer. A node reacts only to topics its config subscribes to, with
 handlers it configured (no event runs an arbitrary command by itself).
 
 **T9. Nobody can tell what happened.** Answer: every request a node
@@ -417,7 +429,10 @@ publish = ["crew.*"]    # what hub may publish here (patterns, as topics)
 The stream's header names the topics; then JSON lines go both ways
 (`{"topic": …, "data": …}`). The node that serves it checks the peer as
 it checks a call (its role, the request fresh and not replayed, its
-rate), sends what its session publishes under those topics, and
+rate), sends what its session publishes under those topics (the session's own,
+`input.*`, `pane.*`, `note.*`, `mesh.*` and the rest of what only it
+publishes, to an admin's channel alone: a `*` from anyone else is
+refused), and
 publishes what the peer sends only where that peer's `publish` allows:
 the rest is dropped, the channel kept. A peer has at most 16 channels
 (lists of topics) on a node at once: the one it has open, and each it

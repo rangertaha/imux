@@ -770,6 +770,10 @@ fn behaviour(
                     .validation_mode(gossipsub::ValidationMode::Strict)
                     .validate_messages()
                     .max_transmit_size(MOST_EVENT)
+                    // An event older than MOST_AGE is refused as stale
+                    // (`heard`): one sent again sooner is still known here
+                    // as seen, so none is taken twice.
+                    .duplicate_cache_time(Duration::from_millis(2 * crate::guard::MOST_AGE))
                     .build()?,
             )?,
             gate,
@@ -1836,7 +1840,8 @@ impl Node {
 
     /// Publishes `data` on mesh topic `topic`.
     fn publish(&mut self, topic: &str, data: &Value) -> Result<(), String> {
-        let payload = json!({ "topic": topic, "data": data }).to_string();
+        // Its time signed with it: a copy sent again later is stale.
+        let payload = json!({ "topic": topic, "data": data, "at_ms": now_ms() }).to_string();
         self.swarm
             .behaviour_mut()
             .events
@@ -1881,6 +1886,11 @@ impl Node {
                 let list = crate::cert::check_revocations(text, &ca.root, now_ms() / 1000)?;
                 return Ok((author, Some(list)));
             }
+            // Made within MOST_AGE, as a call is: one kept and sent again
+            // later (by any peer passing gossip on) is refused, as gossip
+            // forgets what it has seen after twice that.
+            let at_ms = payload["at_ms"].as_u64().ok_or("it says no time")?;
+            crate::guard::fresh(at_ms, now_ms())?;
             // A topic, not a pattern nor nothing: what the session takes.
             if topic.is_empty() || topic.contains('*') {
                 return Err(format!("{topic:?} is no topic"));
@@ -2314,14 +2324,22 @@ impl Node {
                 }
             }
             Err(why) => {
-                self.audited(json!({
-                    "at_ms": now_ms(),
-                    "peer": "?",
-                    "id": peer.to_string(),
-                    "method": "admit",
-                    "pane": null,
-                    "status": format!("refused: {why}"),
-                }));
+                // Strangers may come with a new key each time: a line a
+                // while, as for one with no certificate, not one each.
+                if let Some(unwritten) = self.audit.refusal(peer) {
+                    let status = match unwritten {
+                        0 => format!("refused: {why}"),
+                        more => format!("refused: {why} ({more} refusals before not written)"),
+                    };
+                    self.audited(json!({
+                        "at_ms": now_ms(),
+                        "peer": "?",
+                        "id": peer.to_string(),
+                        "method": "admit",
+                        "pane": null,
+                        "status": status,
+                    }));
+                }
                 let _ = self.swarm.disconnect_peer_id(peer);
                 Response {
                     ok: false,
@@ -2543,6 +2561,12 @@ impl Node {
                 .iter()
                 .try_for_each(|topic| imux_kernel::pattern_allowed(topic))
                 .and_then(|()| self.guard.check(&peer, request, &params, now_ms()))
+                .and_then(|lets| match topics.iter().find(|topic| crate::guard::reaches_host_topic(topic)) {
+                    Some(topic) if lets.role < Role::Admin => Err(format!(
+                        "{topic}: the session's own topics (what was typed, notes, panes): an admin's channel alone"
+                    )),
+                    _ => Ok(lets),
+                })
         }
         .and_then(|lets| {
             self.here
