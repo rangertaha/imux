@@ -152,9 +152,9 @@ impl<A: App> Panes<A> {
     /// with the last place here. The pane given back (to end, dropped)
     /// only when nothing shows it anywhere.
     pub(crate) fn close(&mut self, id: &PaneId) -> Option<Pane<A>> {
-        if self.elsewhere.contains(id)
-            && (self.places.contains_key(id) || !self.places_of(*id).is_empty())
-        {
+        // Shown elsewhere by this id (a place, or a pane with places or
+        // none): it lives on there.
+        if self.elsewhere.contains(id) {
             return None;
         }
         if let Some(pane) = self.places.get(id).copied()

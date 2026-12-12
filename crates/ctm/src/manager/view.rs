@@ -49,6 +49,10 @@ pub struct View<A: App = crate::NoApp> {
     pub(super) walk: Option<(bool, Vec<PaneId>, std::time::Instant)>,
     pub(super) once: Option<super::Once>,
     pub(super) pass_next: bool,
+    // Where its places are panned and their cursors, as its tiling is
+    // drawn: another view's draw never takes them away.
+    pub(super) pans: HashMap<PaneId, u16>,
+    pub(super) cursors: HashMap<PaneId, Option<ratatui::layout::Position>>,
 }
 
 impl<A: App> View<A> {
@@ -121,6 +125,8 @@ impl<A: App> Manager<A> {
             walk: None,
             once: None,
             pass_next: false,
+            pans: HashMap::new(),
+            cursors: HashMap::new(),
         }
     }
 
@@ -176,6 +182,8 @@ impl<A: App> Manager<A> {
         std::mem::swap(&mut self.walk, &mut view.walk);
         std::mem::swap(&mut self.once, &mut view.once);
         std::mem::swap(&mut self.pass_next, &mut view.pass_next);
+        std::mem::swap(&mut self.pans, &mut view.pans);
+        std::mem::swap(&mut self.cursors, &mut view.cursors);
     }
 
     /// New panes numbered past every pane there is, in any view, and past

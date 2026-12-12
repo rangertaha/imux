@@ -247,6 +247,15 @@ fn an_undo_with_no_room_is_refused_and_kept() {
 }
 
 #[test]
+fn a_sequence_a_longer_one_begins_with_runs_whole_when_no_more_comes() {
+    let mut m = manager_with("bindsym $mod+z q split v\nbindsym $mod+z q q split h\n");
+    press(&mut m, "$mod+Return");
+    // q, then a key that goes no further: $mod+z q runs, not $mod+z's.
+    press(&mut m, "$mod+z q Escape $mod+Return");
+    assert_eq!(crate::shape::now(m.tree()), "v[1 2*]", "split v ran");
+}
+
+#[test]
 fn a_mod_sequence_is_commands_in_every_mode_and_a_panes_keys_are_one_each() {
     let mut m = manager_with("bindsym $mod+z q split v\n");
     press(&mut m, "$mod+Return");
