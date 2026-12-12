@@ -4061,6 +4061,10 @@ impl Component for Terminal {
                 "parse_us".to_owned(),
                 self.shared.parse_ns.load(Ordering::Relaxed) / 1000,
             ),
+            // Bumped as its scrollback is cleared (`pane clear`, `ESC c`),
+            // which writes no bytes: what reads it again on a change of
+            // bytes reads it on this too.
+            ("epoch".to_owned(), self.shared.parser().screen().epoch()),
         ]
     }
 

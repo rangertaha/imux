@@ -35,10 +35,10 @@ use imux_kernel::client::{Session, imux_program};
 use imux_kernel::{FromKernel, Role, ToKernel};
 use serde_json::{Value, json};
 
-/// How often the panes that wrote are read again.
 /// The most hits a search answers with.
 const MOST_HITS: usize = 200;
 
+/// How often the panes that wrote are read again.
 const EVERY: Duration = Duration::from_secs(3);
 
 /// Lines of scrollback read with a pane's screen.
@@ -363,8 +363,9 @@ fn rank<K: Copy>(vector: &[f32], words: &HashMap<u64, u32>, kept: &[(K, &Kept)])
 /// text.
 #[derive(Default)]
 struct Indexed {
-    /// The bytes it had written when it was last read.
-    bytes: u64,
+    /// The bytes it had written and its screen's epoch (bumped as its
+    /// scrollback is cleared, writing nothing) when it was last read.
+    bytes: (u64, u64),
     chunks: HashMap<u64, Kept>,
 }
 
@@ -430,12 +431,13 @@ impl Search {
         };
         let mut alive = HashSet::new();
         for pane in listed {
-            let (Some(number), Some(bytes)) = (
+            let (Some(number), Some(written)) = (
                 pane["pane"].as_u64().and_then(|n| u32::try_from(n).ok()),
                 pane["bytes_in"].as_u64(),
             ) else {
                 continue;
             };
+            let bytes = (written, pane["epoch"].as_u64().unwrap_or(0));
             alive.insert(number);
             if self
                 .panes

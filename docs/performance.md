@@ -36,7 +36,7 @@ $ imux call session.metrics
 {"fps":31.2,"draw_us":{"count":512,"p50":180,"p95":610,"max":2400},
  "input_to_frame_us":{"count":40,"p50":900,"p95":4100,"max":6200},
  "bytes_in":5231200,"bytes_out":812000,"rss_kb":21400,"cpu_ms":1830,
- "panes":[{"pane":1,"bytes_in":5230000,"parse_us":91000}, …], …}
+ "panes":[{"pane":1,"bytes_in":5230000,"parse_us":91000,"epoch":0}, …], …}
 ```
 
 The `metrics` command (debug builds) shows the finer debug book in a

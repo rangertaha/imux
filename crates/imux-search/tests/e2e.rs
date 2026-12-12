@@ -170,6 +170,8 @@ fn panes_are_found_by_what_they_show() {
         .unwrap();
     assert_eq!(hits[0]["pane"], editor, "the scrollback dropped: {hits}");
 
+    a_cleared_scrollback_is_never_found(&session, &open);
+
     // Closed, its pane's chunks are gone: never found again.
     session
         .call("pane.close", &format!("{{\"pane\":{db}}}"))
@@ -180,6 +182,37 @@ fn panes_are_found_by_what_they_show() {
         |hits| {
             hits.as_array()
                 .is_some_and(|hits| hits.iter().all(|hit| hit["pane"] != db))
+        },
+    );
+}
+
+/// A pane's scrollback cleared (`clear` writes nothing): what was in it
+/// is never found again.
+fn a_cleared_scrollback_is_never_found(session: &Session, open: &impl Fn(&str) -> u64) {
+    let cleared = open(
+        "echo 'walrus ledger overflow'; i=0; while [ $i -lt 200 ]; do echo; i=$((i+1)); done; echo 'heron quarry'; sleep 60",
+    );
+    // All of it written first, so nothing it writes after reads it again.
+    session.until(
+        "search.semantic",
+        r#"{"text":"heron quarry","limit":1}"#,
+        |hits| hits[0]["pane"] == cleared,
+    );
+    let hits = session
+        .call(
+            "search.semantic",
+            r#"{"text":"walrus ledger overflow","limit":1}"#,
+        )
+        .unwrap();
+    assert_eq!(hits[0]["pane"], cleared, "{hits}");
+    let out = session.imux(&["pane", "-t", "search", "-p", &cleared.to_string(), "clear"]);
+    assert!(out.status.success(), "{out:?}");
+    session.until(
+        "search.semantic",
+        r#"{"text":"walrus ledger overflow"}"#,
+        |hits| {
+            hits.as_array()
+                .is_some_and(|hits| hits.iter().all(|hit| hit["pane"] != cleared))
         },
     );
 }
