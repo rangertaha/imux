@@ -1341,11 +1341,16 @@ impl fmt::Display for Command {
                 if commands.len() > 1 && first.as_deref().is_some_and(takes_rest) {
                     f.write_str("; ")?;
                 }
+                // A part ending in a backslash is parted by ` ; `, as it
+                // is typed: written `\;`, its `;` would be text.
+                let mut last_escapes = false;
                 for (at, command) in commands.iter().enumerate() {
                     if at > 0 {
-                        f.write_str("; ")?;
+                        f.write_str(if last_escapes { " ; " } else { "; " })?;
                     }
-                    write!(f, "{command}")?;
+                    let text = command.to_string();
+                    last_escapes = text.ends_with('\\');
+                    f.write_str(&text)?;
                 }
                 Ok(())
             }
@@ -1770,6 +1775,12 @@ mod tests {
         // Read back as typed, never as a chain.
         for typed in ["!make; exit", "!make", "!make ;", "! 0 ; ;"] {
             let command = read(typed).unwrap_or(Command::Nop);
+            assert_eq!(again(&command), command, "{typed}");
+        }
+        // A chain's part ending in a backslash: never one with the next.
+        for typed in [r"exec \ ; q", r"open \ ; kill", r"kill; notify a\ ; kill"] {
+            let command = read(typed).unwrap_or(Command::Nop);
+            assert!(matches!(command, Command::Chain(_)), "{typed}: {command:?}");
             assert_eq!(again(&command), command, "{typed}");
         }
     }

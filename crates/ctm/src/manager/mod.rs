@@ -3564,9 +3564,23 @@ impl<A: App> Manager<A> {
                 .pending_since
                 .or_else(|| Some(std::time::Instant::now())),
             Step::Act(_) | Step::Cancelled | Step::Unbound(_) => None,
+            // A key read again may be pending once more.
+            Step::Typed(_) => (!self.reader.is_idle()).then(std::time::Instant::now),
         };
         let act = match step {
             Step::Pending | Step::Cancelled => return true,
+            Step::Typed(text) => {
+                for c in text.chars() {
+                    let act = crate::keymap::Act {
+                        action: "type".to_owned(),
+                        count: None,
+                        motion: None,
+                        text: Some(c),
+                    };
+                    self.pane_act(id, &act);
+                }
+                return true;
+            }
             Step::Unbound(keys) => {
                 self.operator_missed(&keys);
                 let input_key = self.input_key();
