@@ -427,7 +427,11 @@ impl<A: App> Stack<A> {
                 Axis::Across => None,
             })
             .collect();
-        let fixed: u16 = wanted.iter().flatten().sum();
+        // Saturating: a part may ask for up to every row there is.
+        let fixed: u16 = wanted
+            .iter()
+            .flatten()
+            .fold(0, |sum, h| sum.saturating_add(*h));
         let free = wanted.iter().filter(|want| want.is_none()).count();
         let left = room.saturating_sub(fixed);
         let mut given = 0u16;
@@ -482,7 +486,7 @@ impl<A: App> Widget<A> for Stack<A> {
                 .parts
                 .iter()
                 .map(|part| part.height(width))
-                .sum::<Option<u16>>(),
+                .try_fold(0u16, |sum, height| Some(sum.saturating_add(height?))),
             Axis::Across => None,
         }
     }
@@ -706,7 +710,7 @@ impl<A: App> Widget<A> for Tabs<A> {
             let beside = width.saturating_sub(self.column_width(Rect::new(0, 0, width, 1)));
             return part.height(beside).map(|height| height.max(tabs));
         }
-        part.height(width).map(|height| height + 1)
+        part.height(width).map(|height| height.saturating_add(1))
     }
 
     fn keymaps(&self) -> Keymaps {

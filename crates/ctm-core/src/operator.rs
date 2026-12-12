@@ -264,6 +264,10 @@ impl Operator {
         let chain = self.chain.next();
         self.chain_record.judge(&chain, action);
         self.chain.observe(action, None, true);
+        // An action's text is a command's, with its words (`rename
+        // workspace to …`): the least counted go, as the model's own
+        // chain of commands lets them go.
+        self.chain.cap(crate::model::Model::MOST_COMMANDS);
         if self.recent.len() == Self::RECENT {
             self.recent.pop_front();
         }
@@ -589,6 +593,25 @@ mod tests {
         assert!(
             op.act("open", Via::Key, "default", Some("Return"), 9)
                 .is_none()
+        );
+    }
+
+    #[test]
+    fn actions_of_ever_new_words_keep_the_chain_held() {
+        let mut op = Operator::default();
+        for n in 0..2000 {
+            op.act(
+                &format!("rename workspace to w{n}"),
+                Via::Line,
+                "default",
+                None,
+                n,
+            );
+        }
+        assert!(
+            op.chain.transitions.len() <= crate::model::Model::MOST_COMMANDS,
+            "{}",
+            op.chain.transitions.len()
         );
     }
 
