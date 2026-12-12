@@ -5,7 +5,7 @@
 use ctm::text::{fit, width};
 
 use crate::shape::now;
-use crate::support::{manager, press, screen, terminal, type_in};
+use crate::support::{manager, manager_with, press, screen, terminal, type_in};
 
 /// Emoji with VS16: one char of width 1 plus a selector of width 0, a
 /// two-cell glyph as a string.
@@ -60,6 +60,16 @@ fn hunt_leader_panel_stays_off_the_bar_on_a_one_line_screen() {
         !line.contains("SPC"),
         "the tiling has no rows; the panel is drawn over the bar: {shown:?}"
     );
+}
+
+#[test]
+fn hunt_leader_panel_on_a_screen_of_no_rows_under_a_bar_at_the_foot() {
+    for h in 0..=2 {
+        let mut m = manager_with("bar {\n position bottom\n}");
+        press(&mut m, "$mod+Return space");
+        assert!(m.overlay_open());
+        let _ = terminal(&mut m, 80, h);
+    }
 }
 
 #[test]

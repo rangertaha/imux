@@ -79,14 +79,18 @@ pub(crate) fn panel(
         reason = "a share of a height that fits in u16"
     )]
     let height = ((f32::from(full) * rise.clamp(0.0, 1.0)).ceil() as u16).clamp(1, full.max(1));
+    // No tiling rows, no panel: never over the command line's row (nor
+    // a row above the tiling's first).
+    if full == 0 {
+        return;
+    }
     let area = Rect::new(
         tiling.x,
         tiling.y + tiling.height - height,
         tiling.width,
         height,
     );
-    // No tiling rows, no panel: never over the command line's row.
-    if area.is_empty() || full == 0 {
+    if area.is_empty() {
         return;
     }
     crate::text::clear(buf, area);
