@@ -1966,6 +1966,21 @@ impl Config {
     /// A `nop` takes a key away rather than binding it.
     fn read_bound(&mut self, mode: &str, keys: Vec<Chord>, nop: bool) {
         let line = self.reading.line;
+        // As they will be bound: with `$mod` as Alt, `Mod1+t` is `$mod+t`
+        // ([`Self::mod_for_alt`]), the same key a line bound twice.
+        let keys: Vec<Chord> = if self.modkey == ModKey::Alt {
+            keys.into_iter()
+                .map(|mut chord| {
+                    if chord.alt {
+                        chord.alt = false;
+                        chord.modifier = true;
+                    }
+                    chord
+                })
+                .collect()
+        } else {
+            keys
+        };
         if let Some((_, _, first)) = self
             .reading
             .bound
@@ -3376,6 +3391,10 @@ mod tests {
             config.binding(DEFAULT_MODE, &chord("$mod+t")),
             Some(&Command::Open(None))
         );
+        // Mod1+t is $mod+t with $mod as Alt: the same key twice.
+        let config = Config::parse("bindsym $mod+t kill\nbindsym Mod1+t open\n")
+            .unwrap_or_else(|err| panic!("{err}"));
+        assert_eq!(config.doubled.len(), 1, "{:?}", config.doubled);
         // Over the defaults is no double: a config changes their keys.
         let config = Config::parse("bindsym $mod+j kill\nmode \"resize\" {\nbindsym j kill\n}\n")
             .unwrap_or_else(|err| panic!("{err}"));

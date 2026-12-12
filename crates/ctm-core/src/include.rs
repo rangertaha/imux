@@ -224,8 +224,13 @@ fn matching(path: &Path) -> Vec<PathBuf> {
     found
 }
 
-/// Whether `name` fits `pattern`: `*` any run of characters, `?` one.
+/// Whether `name` fits `pattern`: `*` any run of characters, `?` one;
+/// a name starting with `.` only a pattern that does (as a shell's and
+/// i3's: `conf.d/*` never reads an editor's `.x.conf.swp`).
 fn fits(pattern: &str, name: &str) -> bool {
+    if name.starts_with('.') && !pattern.starts_with('.') {
+        return false;
+    }
     let (pattern, name): (Vec<char>, Vec<char>) =
         (pattern.chars().collect(), name.chars().collect());
     // The last `*` seen and where in the name it began to match.
@@ -390,5 +395,9 @@ mod tests {
         assert!(!fits("*.conf", "a.conf.bak"));
         assert!(!fits("?.conf", "ab.conf"));
         assert!(fits("*", "anything"));
+        // A hidden file, only by a pattern that names its dot.
+        assert!(!fits("*", ".x.conf.swp"));
+        assert!(!fits("*.conf", ".hidden.conf"));
+        assert!(fits(".*.conf", ".hidden.conf"));
     }
 }
