@@ -213,7 +213,8 @@ impl Sampler {
             seen.insert(pid, ticks);
             #[allow(clippy::cast_precision_loss)]
             let cpu = if self.total_ticks > 0 {
-                (ticks - was) as f64 * 100.0 / self.total_ticks as f64
+                // A pid ended and taken again since: fewer ticks, none.
+                ticks.saturating_sub(was) as f64 * 100.0 / self.total_ticks as f64
             } else {
                 0.0
             };
