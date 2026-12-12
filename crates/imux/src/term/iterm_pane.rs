@@ -243,6 +243,10 @@ pub(super) struct ItermPane {
     /// at, each drawn as `❯ ` and the line, not the shell's prompt and
     /// its echo, in the numbering they were counted in.
     sent: Vec<(u64, String, (u64, u64))>,
+    /// The shell's own line may hold what was typed to it (by the shell's
+    /// editor, before this pane was an iterm, or a Tab handed to it): it
+    /// is emptied before the box sends it anything.
+    shell_line_typed: bool,
     /// That shell's prompt as it stood when a line was last sent: the
     /// cursor's row while it says only that is the shell waiting, not
     /// output, and is not shown.
@@ -277,6 +281,22 @@ fn keep_chosen(pane: &mut ItermPane, key: LineKey, row: Rect, buf: &mut Buffer) 
             cell.set_style(cell.style().add_modifier(Modifier::REVERSED));
         }
     }
+}
+
+/// What was seen, once the button is up, kept only for what is chosen
+/// and the rows shown now (where a Shift+click may move its end): not
+/// every row that goes by while it stays chosen.
+fn forget_unchosen(pane: &mut ItermPane) {
+    if pane.press.is_some() {
+        return;
+    }
+    let Some((a, b)) = pane.chosen else {
+        return;
+    };
+    let (from, to) = if a <= b { (a.0, b.0) } else { (b.0, a.0) };
+    let shown: HashSet<LineKey> = pane.rows.iter().copied().collect();
+    pane.seen
+        .retain(|key, _| (from..=to).contains(key) || shown.contains(key));
 }
 
 /// Whether `spot` is inside `chosen`, its ends in either order.
@@ -318,6 +338,8 @@ impl ItermPane {
     pub(super) fn new(shell: &crate::shell::Shell) -> Self {
         Self {
             shell_editor: shell.iterm_shell_editor.load(Ordering::Relaxed),
+            // A terminal made an iterm: what it had typed at its prompt.
+            shell_line_typed: true,
             ..Self::default()
         }
     }
@@ -487,6 +509,7 @@ impl Terminal {
             }
             keep_chosen(pane, key, Rect::new(area.x, y, area.width, 1), buf);
         }
+        forget_unchosen(pane);
         let border_y = area.y + out_rows;
         // The shell's editor's box: its rows from where its line began to
         // the cursor, the last of them if more than the box holds.
@@ -591,6 +614,7 @@ impl Terminal {
         }
         let mut pane = self.iterm.take()?;
         pane.note = None;
+        self.give_up_handoff(&mut pane);
         // A key drops what the mouse chose; Escape does only that.
         let dropped = pane.chosen.take().is_some();
         pane.seen.clear();
@@ -654,7 +678,7 @@ impl Terminal {
                 Outcome::Handled
             }
             Did::Blocks => {
-                if lock(&self.shared.said).is_empty() {
+                if self.blocks_now(pane).is_empty() {
                     ctx.say("no blocks: no command has run here yet");
                 } else {
                     pane.edit.block = Some(0);
@@ -696,6 +720,7 @@ impl Terminal {
     /// `text` run from the box: to the shell as typed, a text of several
     /// lines pasted whole where the shell takes pastes, then Enter.
     fn run_line(&mut self, pane: &mut ItermPane, text: &str) {
+        self.empty_shell_line(pane);
         pane.edit.ran(text);
         if !self.shared.hooked() {
             note_sent(pane, &self.shared.parser(), text);
@@ -769,9 +794,11 @@ impl Terminal {
             let screen = parser.screen();
             (row_of(screen), screen.main_cursor_position().1)
         };
+        self.empty_shell_line(pane);
         let mut bytes = text.as_bytes().to_vec();
         bytes.push(b'\t');
         let _ = self.send(&bytes);
+        pane.shell_line_typed = true;
         pane.handoff = Some(Handoff {
             since: Instant::now(),
             at,
@@ -793,9 +820,9 @@ impl Terminal {
             let screen = parser.screen();
             let (text, _) = rows_of(screen, handoff.at.0, row_of(screen) + 1, None);
             let line = text.trim_end_matches('\n');
-            // From where its line began, past the prompt.
-            let skip = usize::from(handoff.at.1);
-            line.chars().skip(skip).collect::<String>()
+            // From where its line began, past the prompt: as many columns
+            // as it took (a wide glyph two), not characters.
+            past_columns(line, usize::from(handoff.at.1)).to_owned()
         };
         let completed = completed.trim_end();
         if completed.is_empty() || completed.contains('\n') || completed == handoff.typed.trim_end()
@@ -810,12 +837,32 @@ impl Terminal {
             }
             pane.edit.line.set(&line);
         }
-        let _ = self.send(b"\x05\x15");
+        self.empty_shell_line(pane);
+    }
+
+    /// The shell's own line emptied (`Ctrl+E`, `Ctrl+U`, which the line
+    /// editors of the shells hooked read so) if it may hold anything, so
+    /// what the box sends is not put after it. A shell not hooked may
+    /// have no line editor, which would take them as typed: left be.
+    fn empty_shell_line(&mut self, pane: &mut ItermPane) {
+        if pane.shell_line_typed && self.shared.hooked() && !self.command_runs() {
+            let _ = self.send(b"\x05\x15");
+        }
+        pane.shell_line_typed = false;
+    }
+
+    /// A Tab handed to the shell and not read back yet, when another key
+    /// comes: given up, the shell's line emptied, so the key does not
+    /// add to what it typed there.
+    fn give_up_handoff(&mut self, pane: &mut ItermPane) {
+        if pane.handoff.take().is_some() {
+            self.empty_shell_line(pane);
+        }
     }
 
     /// A key while the blocks are walked (Ctrl+Up): on the block picked.
     fn block_key(&mut self, pane: &mut ItermPane, chord: Chord, ctx: &mut PaneCtx<'_>) -> Outcome {
-        let blocks = self.blocks_now();
+        let blocks = self.blocks_now(pane);
         let Some(from_last) = pane.edit.block else {
             return Outcome::Ignored;
         };
@@ -867,17 +914,11 @@ impl Terminal {
         Outcome::Handled
     }
 
-    /// The blocks of the screen's numbering now.
-    fn blocks_now(&self) -> Vec<Said> {
-        let numbering = {
-            let parser = self.shared.parser();
-            (parser.callbacks().resets, parser.screen().epoch())
-        };
-        lock(&self.shared.said)
-            .iter()
-            .filter(|said| said.numbering == numbering)
-            .cloned()
-            .collect()
+    /// The blocks shown now ([`shown_blocks`]): the ones walked.
+    fn blocks_now(&self, pane: &ItermPane) -> Vec<Said> {
+        let parser = self.shared.parser();
+        let end = row_of(parser.screen()) + 1;
+        shown_blocks(&parser, &self.shared, pane, self.shared.hooked(), end).1
     }
 
     /// The text of block `said`'s output: from its line's end up to where
@@ -929,10 +970,18 @@ impl Terminal {
         if self.iterm.is_none() || self.scrolling || self.iterm_full() {
             return false;
         }
+        let Some(mut pane) = self.iterm.take() else {
+            return false;
+        };
         // The shell's editor takes it, as a terminal's paste.
-        if self.iterm.as_ref().is_some_and(|pane| pane.shell_editor) {
+        if pane.shell_editor {
+            pane.shell_line_typed = true;
+            self.iterm = Some(pane);
             return false;
         }
+        // Not to be written over by a Tab's reading back.
+        self.give_up_handoff(&mut pane);
+        self.iterm = Some(pane);
         if let Some(pane) = self.iterm.as_mut() {
             let text = text.replace("\r\n", "\n").replace('\r', "\n");
             pane.edit.line.insert(&text);
@@ -1109,7 +1158,10 @@ impl Terminal {
     /// end. Not the shell's when the box is imux's, or blocks are walked
     /// (their keys the iterm's).
     fn shell_editor_key(&mut self, chord: Chord, ctx: &mut PaneCtx<'_>) -> ShellKey {
-        let said_none = lock(&self.shared.said).is_empty();
+        let said_none = self
+            .iterm
+            .as_deref()
+            .is_none_or(|pane| self.blocks_now(pane).is_empty());
         let Some(pane) = self.iterm.as_mut() else {
             return ShellKey::NotShell;
         };
@@ -1136,6 +1188,7 @@ impl Terminal {
             (Key::PageDown, false, false) => pane.edit.back = pane.edit.back.saturating_sub(rows),
             _ => {
                 pane.edit.back = 0;
+                pane.shell_line_typed = true;
                 return ShellKey::ToShell;
             }
         }
@@ -1144,11 +1197,15 @@ impl Terminal {
 
     /// `pane blocks`: the iterm's blocks walked from the last.
     pub(super) fn blocks_command(&mut self, ctx: &mut PaneCtx<'_>) -> Outcome {
+        let none = self
+            .iterm
+            .as_deref()
+            .map(|pane| self.blocks_now(pane).is_empty());
         let Some(pane) = self.iterm.as_mut() else {
             ctx.fail("blocks: only an iterm has blocks (pane iterm)");
             return Outcome::Handled;
         };
-        if lock(&self.shared.said).is_empty() {
+        if none == Some(true) {
             ctx.say("no blocks: no command has run here yet");
             return Outcome::Handled;
         }
@@ -1243,6 +1300,20 @@ enum ShellKey {
     Kept(Outcome),
     /// The terminal sends it to the shell.
     ToShell,
+}
+
+/// `line` from column `cols` on, as a terminal lays it out: the
+/// characters that fill those columns left out, a wide one two.
+fn past_columns(line: &str, cols: usize) -> &str {
+    let mut taken = 0;
+    for (at, c) in line.char_indices() {
+        if taken >= cols {
+            return &line[at..];
+        }
+        let mut one = [0; 4];
+        taken += ctm::text::width(c.encode_utf8(&mut one));
+    }
+    ""
 }
 
 /// `text` sent from the box to a shell without marks: its row (where the
@@ -1349,25 +1420,28 @@ fn prompt_from(
     (at == numbering && (first..=cursor).contains(&prompt)).then_some(prompt)
 }
 
-/// The output's pieces up to (not with) row `end`, and the blocks read.
-fn pieces(
+/// The blocks shown, and the row the output shown starts at: the first
+/// row still kept, or the one a Ctrl+L left the screen at (up to `end`);
+/// the blocks of the screen's numbering now that end past it, none while
+/// the shell writes no marks. The drawing's, and what is walked.
+fn shown_blocks(
     parser: &vt100::Parser<Events>,
     shared: &Shared,
     pane: &ItermPane,
     hooked: bool,
     end: u64,
-) -> (Vec<Piece>, Vec<Said>) {
+) -> (u64, Vec<Said>) {
     let screen = parser.screen();
     let numbering = (parser.callbacks().resets, screen.epoch());
-    let top = screen.scrolled();
-    let first = top.saturating_sub(screen.main_scrollback_len() as u64);
-    let mut start = first;
+    let mut start = screen
+        .scrolled()
+        .saturating_sub(screen.main_scrollback_len() as u64);
     if let Some((at, row)) = pane.cleared
         && at == numbering
     {
         start = start.max(row.min(end));
     }
-    let blocks: Vec<Said> = if hooked {
+    let blocks = if hooked {
         lock(&shared.said)
             .iter()
             .filter(|said| said.numbering == numbering && said.line.1 > start)
@@ -1376,6 +1450,18 @@ fn pieces(
     } else {
         Vec::new()
     };
+    (start, blocks)
+}
+
+/// The output's pieces up to (not with) row `end`, and the blocks read.
+fn pieces(
+    parser: &vt100::Parser<Events>,
+    shared: &Shared,
+    pane: &ItermPane,
+    hooked: bool,
+    end: u64,
+) -> (Vec<Piece>, Vec<Said>) {
+    let (start, blocks) = shown_blocks(parser, shared, pane, hooked, end);
     let mut out = Vec::new();
     let mut row = start;
     for (n, said) in blocks.iter().enumerate() {
@@ -1620,6 +1706,15 @@ mod tests {
                 std::iter::once(c.to_string()).chain(wide.then(String::new))
             })
             .collect()
+    }
+
+    #[test]
+    fn what_follows_a_prompt_is_read_from_its_columns_not_its_characters() {
+        assert_eq!(past_columns("$ git checkout ", 2), "git checkout ");
+        // 🐍 takes two columns: the prompt is five, four characters.
+        assert_eq!(past_columns("🐍 ❯ git checkout ", 5), "git checkout ");
+        assert_eq!(past_columns("$ ", 2), "");
+        assert_eq!(past_columns("$", 4), "");
     }
 
     #[test]
