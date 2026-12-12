@@ -219,6 +219,27 @@ fn a_pane_another_view_shows_runs_on_when_its_places_here_close() {
 }
 
 #[test]
+fn a_pane_without_places_another_view_shows_runs_on_when_killed_here() {
+    let mut m = plain_manager();
+    press(&mut m, "$mod+Return");
+    let Some(pane) = m.tree().focused() else {
+        panic!("a pane");
+    };
+    // Another view arranged as this one: the pane there too.
+    let theirs = m.arrangement();
+    let mut bob = m.new_view();
+    m.swap_view(&mut bob);
+    m.take_arrangement(theirs);
+    m.swap_view(&mut bob);
+    m.shown_elsewhere(&[&bob]);
+    press(&mut m, "Shift+q");
+    assert_eq!(m.tree().panes(), Vec::new());
+    assert!(m.all_panes().contains(&pane), "bob still shows it");
+    m.swap_view(&mut bob);
+    assert_eq!(m.tree().panes(), [pane], "still in bob's view");
+}
+
+#[test]
 fn a_place_another_view_shows_stays_when_closed_here() {
     let mut m = plain_manager();
     let (pane, place) = pane_and_place(&mut m);

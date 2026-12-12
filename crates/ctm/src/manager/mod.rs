@@ -1479,12 +1479,29 @@ impl<A: App> Manager<A> {
             self.run(&command);
             return true;
         }
-        // Waited for nothing: the first key's own binding, then this key
-        // as it comes.
-        if let Some(first) = had.first() {
+        // Waited for nothing: what the keys before it run (a sequence
+        // whole, or the first key's own binding), then this key as it
+        // comes.
+        self.run_waited(&had);
+        false
+    }
+
+    /// Keys a sequence waited on and that went no further: what they run
+    /// whole when they are a sequence of their own (`$mod+z q` beside
+    /// `$mod+z q q`), as Neovim runs a mapping a longer one begins with;
+    /// else the first key's own binding.
+    fn run_waited(&mut self, keys: &[Chord]) {
+        if keys.len() > 1
+            && let (_, Some(command)) = self.sequence_of(keys)
+        {
+            self.reader.reset();
+            self.path = None;
+            self.run(&command);
+            return;
+        }
+        if let Some(first) = keys.first() {
             self.run_first_of(*first);
         }
-        false
     }
 
     /// Whether a sequence goes on from `keys`, and what `keys` run whole:
@@ -1531,12 +1548,8 @@ impl<A: App> Manager<A> {
         if !waited {
             return false;
         }
-        if let Some(first) = self
-            .sequence
-            .take()
-            .and_then(|(keys, _)| keys.first().copied())
-        {
-            self.run_first_of(first);
+        if let Some((keys, _)) = self.sequence.take() {
+            self.run_waited(&keys);
             self.settle_mode(true);
             self.after();
         }
