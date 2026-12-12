@@ -1303,11 +1303,11 @@ impl fmt::Display for Command {
             Self::Leader => f.write_str("leader"),
             Self::CommandLine(typed) if typed.is_empty() => f.write_str("cmdline"),
             Self::CommandLine(typed) => write!(f, "cmdline {typed}"),
-            // `!make; exit` (`:!`), a line a chain would cut, read
-            // back as typed.
+            // `!make; exit` (`:!`), a line a chain would cut (or a `;`
+            // it would drop, `!make ;`), read back as typed.
             Self::Host(said)
                 if let Some(line) = said.strip_prefix("exec ")
-                    && chained(said).len() > 1 =>
+                    && chained(said) != [said.trim()] =>
             {
                 write!(f, "!{line}")
             }
@@ -1768,7 +1768,7 @@ mod tests {
         assert_eq!(read("  !make"), host("exec make"));
         assert_eq!(parts("!make; exit"), vec!["!make; exit"]);
         // Read back as typed, never as a chain.
-        for typed in ["!make; exit", "!make"] {
+        for typed in ["!make; exit", "!make", "!make ;", "! 0 ; ;"] {
             let command = read(typed).unwrap_or(Command::Nop);
             assert_eq!(again(&command), command, "{typed}");
         }
