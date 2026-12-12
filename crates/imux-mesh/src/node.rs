@@ -2010,8 +2010,9 @@ impl Node {
         for peer in held {
             self.bar(peer);
         }
-        if keep == Keep::Yes && !self.here.trust.revocations.iter().any(|kept| kept == text) {
-            self.here.trust.revocations.push(text.to_owned());
+        let text = crate::trust::kept_form(text);
+        if keep == Keep::Yes && !self.here.trust.revocations.contains(&text) {
+            self.here.trust.revocations.push(text);
             self.keep_trust();
         }
         // Every peer the list bars let go, the file's as the
@@ -2340,7 +2341,12 @@ impl Node {
                         "status": status,
                     }));
                 }
-                let _ = self.swarm.disconnect_peer_id(peer);
+                // A peer let in by its ID (mesh.toml, the store) stays: its
+                // chain is refused, never its calls, as a node of no `[ca]`
+                // takes no certificates yet answers the peers it lists.
+                if self.config.name_of(&peer).is_none() {
+                    let _ = self.swarm.disconnect_peer_id(peer);
+                }
                 Response {
                     ok: false,
                     result: why,

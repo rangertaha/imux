@@ -583,3 +583,32 @@ async fn a_first_call_goes_through_as_a_certificate_narrows_its_peer() {
     stop(hub).await;
     stop(a).await;
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_node_of_no_ca_answers_a_certified_peer_it_lists_by_id() {
+    let fleet = Fleet::new();
+    let (hub_key, a_key) = (Keypair::generate_ed25519(), Keypair::generate_ed25519());
+    let hub_id = hub_key.public().to_peer_id();
+    let (_, chain) = fleet.chain("hub", &hub_key, "viewer", &[]);
+    // No [ca]: it takes no certificates, and lists the hub by its ID.
+    let a = node(
+        &format!("{QUIC}[peer.hub]\nid = \"{hub_id}\"\nrole = \"operator\"\n"),
+        a_key,
+    )
+    .await;
+    let hub = node(
+        &format!(
+            "[peer.home]\nid = \"{}\"\naddr = [\"{}\"]\n{}",
+            a.id,
+            a.listening[0],
+            fleet.section(Some(&chain))
+        ),
+        hub_key,
+    )
+    .await;
+    for _ in 0..3 {
+        assert_eq!(call(&hub, "home").await, Ok(json!({ "role": "operator" })));
+    }
+    stop(hub).await;
+    stop(a).await;
+}

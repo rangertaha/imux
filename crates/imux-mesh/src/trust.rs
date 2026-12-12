@@ -139,11 +139,28 @@ impl Trust {
     pub fn join(&mut self, other: Self) {
         self.revoked.extend(other.revoked);
         for list in other.revocations {
+            let list = kept_form(&list);
             if !self.revocations.contains(&list) {
                 self.revocations.push(list);
             }
         }
     }
+}
+
+/// A revocation list's text as it is kept, and compared: its lines, each
+/// ended. The file holds the lists one after another, so a list given
+/// without its last line's end (a shell's `$(cat list)`) never runs into
+/// the next, nor reads back as another list each time.
+#[must_use]
+pub fn kept_form(text: &str) -> String {
+    text.lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .fold(String::new(), |mut kept, line| {
+            kept.push_str(line);
+            kept.push('\n');
+            kept
+        })
 }
 
 #[cfg(test)]
@@ -210,6 +227,27 @@ mod tests {
         let kept = Trust::read(Some(&dir)).unwrap();
         let _ = std::fs::remove_dir_all(&dir);
         assert_eq!(kept.revoked, ids.into_iter().collect::<BTreeSet<_>>());
+    }
+
+    #[test]
+    #[expect(clippy::unwrap_used, reason = "tests")]
+    fn a_list_without_its_last_line_s_end_is_kept_once_and_reads_back() {
+        let dir = std::env::temp_dir().join(format!("imux-trust-end-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        imux_kernel::dirs::private_dir(&dir).unwrap();
+        let given = |text: &str| Trust {
+            revoked: BTreeSet::new(),
+            revocations: vec![text.to_owned()],
+        };
+        given("A\nB").keep_in(&dir).unwrap();
+        let size = std::fs::metadata(dir.join("revocations")).unwrap().len();
+        given("A\nB").keep_in(&dir).unwrap();
+        given("C\nD\n").keep_in(&dir).unwrap();
+        let kept = Trust::read(Some(&dir)).unwrap();
+        let again = std::fs::metadata(dir.join("revocations")).unwrap().len();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(kept.revocations, ["A\nB\n", "C\nD\n"]);
+        assert_eq!(again, size * 2, "kept once, the next after it");
     }
 
     #[test]

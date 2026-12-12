@@ -193,6 +193,43 @@ pub(crate) fn duration(text: &str) -> Result<Duration, String> {
 /// The rows `query` (SQL, its `?` bound to `values` in order) answers,
 /// as JSON objects: each value as SQLite holds it (an integer, a real,
 /// text, null; bytes as hex), computed columns too.
+/// Whether `query` is at most one statement: no `;` outside its quoted
+/// text, names and comments, as SQLite reads them (`'…'`, `"…"`, `` `…` ``,
+/// `[…]`, `-- …` and `/* … */`).
+fn one_statement(query: &str) -> bool {
+    let mut chars = query.chars().peekable();
+    while let Some(c) = chars.next() {
+        let end = match c {
+            ';' => return false,
+            '\'' | '"' | '`' => Some(c),
+            '[' => Some(']'),
+            '-' if chars.peek() == Some(&'-') => Some('\n'),
+            '/' if chars.peek() == Some(&'*') => {
+                chars.next();
+                let mut star = false;
+                for c in chars.by_ref() {
+                    if star && c == '/' {
+                        break;
+                    }
+                    star = c == '*';
+                }
+                None
+            }
+            _ => None,
+        };
+        // A doubled quote inside is the quote itself, read as two texts
+        // one after the other: the same.
+        if let Some(end) = end {
+            for c in chars.by_ref() {
+                if c == end {
+                    break;
+                }
+            }
+        }
+    }
+    true
+}
+
 pub(crate) async fn rows(
     db: &DatabaseConnection,
     query: &str,
@@ -397,11 +434,15 @@ impl Database {
         // One SELECT (a WITH's too), as a table read from: any other
         // statement, or a second after it, is not SQL there, so a PRAGMA
         // cannot undo the guard below nor a BEGIN leave the store's one
-        // connection in a transaction. At most QUERY_ROWS rows.
-        let query = format!(
-            "SELECT * FROM ({}) LIMIT {QUERY_ROWS}",
-            query.trim().trim_end_matches(';')
-        );
+        // connection in a transaction. At most QUERY_ROWS rows. The
+        // brackets alone do not hold it to one: a query can close them
+        // itself, and every statement given is run, so a `;` outside its
+        // text and comments is refused.
+        let query = query.trim().trim_end_matches(';');
+        if !one_statement(query) {
+            return Err("store.query: one SELECT, no ; between statements".to_owned());
+        }
+        let query = format!("SELECT * FROM ({query}) LIMIT {QUERY_ROWS}");
         let params = params.to_vec();
         self.ask(move |conn| async move {
             conn.db.execute_unprepared("PRAGMA query_only = ON").await?;
@@ -2007,9 +2048,27 @@ mod tests {
                 Ok(vec![json!({ "text": "hi" })])
             );
             assert!(database.query("DELETE FROM chat", &[]).is_err());
+            // Its brackets closed by the query itself, a second statement
+            // after: refused, never run.
+            assert!(
+                database
+                    .query(
+                        "SELECT 1); PRAGMA query_only = OFF; DELETE FROM chat; SELECT (1",
+                        &[]
+                    )
+                    .is_err()
+            );
             assert_eq!(
                 database.chat("", 5).map(|all| all.as_array().map(Vec::len)),
                 Ok(Some(1))
+            );
+            // A ; in its text, a name or a comment is no second statement.
+            assert_eq!(
+                database.query(
+                    "SELECT 'a;b' AS \"x;\" /* ; */ -- ;\n FROM chat WHERE id = ?;",
+                    &[json!("1")]
+                ),
+                Ok(vec![json!({ "x;": "a;b" })])
             );
             // Read only for that query alone: the store writes on.
             database.keep_chat(&json!({ "id": "2", "text": "again", "at_ms": 2 }));

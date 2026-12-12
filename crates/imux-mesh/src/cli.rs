@@ -264,6 +264,22 @@ const SAID_SHOWN: Duration = Duration::from_secs(30);
 /// session's.
 const TRUST_LOOK: Duration = Duration::from_secs(1);
 
+/// The topics the node acts on itself (a peer revoked, a revocation
+/// list): told by its admin's methods alone.
+const NODES_TOPICS: [&str; 2] = ["revoke", "revocations"];
+
+/// Whether `mesh.publish` may tell topic `topic`: what the node acts on
+/// itself is told by the admin's own methods, never published as an
+/// operator's event.
+fn publishable(topic: &str) -> Result<(), String> {
+    if NODES_TOPICS.contains(&topic) {
+        return Err(format!(
+            "mesh.publish: {topic} is the node's own (mesh.revoke, mesh.revocations)"
+        ));
+    }
+    Ok(())
+}
+
 /// The methods it provides, and the role each needs of its caller.
 const METHODS: [(&str, Role); 13] = [
     ("mesh.config", Role::Operator),
@@ -978,6 +994,7 @@ impl Extension {
         let answer = match method {
             "mesh.publish" => need("topic", "mesh.publish takes {topic, data}")
                 .and_then(|topic| {
+                    publishable(&topic)?;
                     self.ask(|reply| Ask::Publish {
                         topic,
                         data: params.get("data").cloned().unwrap_or(Value::Null),
@@ -1576,6 +1593,16 @@ pub fn main(args: impl IntoIterator<Item = std::ffi::OsString>) -> ExitCode {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn publish_never_tells_the_topics_the_node_acts_on_itself() {
+        for own in ["revoke", "revocations"] {
+            assert!(publishable(own).is_err(), "{own}");
+        }
+        for open in ["message", "crew.done", "revoked"] {
+            assert!(publishable(open).is_ok(), "{open}");
+        }
+    }
 
     #[test]
     fn revocations_a_busy_node_could_not_take_are_given_again() {
