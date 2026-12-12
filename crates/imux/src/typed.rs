@@ -226,6 +226,23 @@ impl History {
         if !self.on {
             return;
         }
+        // Text sent with its Enter (a line from the iterm box, each of its
+        // lines ended): the text, then the Enter, never `\r` kept as text.
+        if bytes.len() > 1
+            && bytes.first() != Some(&0x1b)
+            && !matches!(bytes, b"\r\n")
+            && bytes.contains(&b'\r')
+        {
+            for (at, part) in bytes.split(|byte| *byte == b'\r').enumerate() {
+                if at > 0 {
+                    self.key(terminal, b"\r", now);
+                }
+                if !part.is_empty() {
+                    self.key(terminal, part, now);
+                }
+            }
+            return;
+        }
         let typing = self.typing.entry(terminal).or_default();
         if let Some(last) = typing.last_ms {
             let gap = now.saturating_sub(last);
@@ -560,6 +577,21 @@ mod tests {
         h.key(1, &[0x15], 6000);
         typed(&mut h, 1, "pwd\n", 6100);
         assert_eq!(h.search("", None, 1)[0].text, "pwd");
+    }
+
+    #[test]
+    fn a_line_sent_with_its_enter_is_kept_as_a_line() {
+        // As the iterm box sends a line: its text and Enter in one.
+        let mut h = History::default();
+        h.key(1, b"ls -la\r", 1000);
+        h.key(1, b"one\rtwo\r", 2000);
+        typed(&mut h, 1, "pwd\n", 3000);
+        let lines: Vec<&str> = h
+            .search("", None, 10)
+            .iter()
+            .map(|e| e.text.as_str())
+            .collect();
+        assert_eq!(lines, ["pwd", "two", "one", "ls -la"]);
     }
 
     #[test]
