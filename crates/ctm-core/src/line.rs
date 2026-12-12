@@ -203,11 +203,14 @@ impl Recall {
             .rev()
             .filter(|old| old.starts_with(typed.trim_end()))
             .collect();
+        // Held to the history as it is now, either way: one shorter since
+        // the last step (lines let go of meanwhile) never steps past it.
         let depth = if back {
-            (depth + 1).min(matching.len())
+            depth + 1
         } else {
             depth.saturating_sub(1)
-        };
+        }
+        .min(matching.len());
         line.set(match depth {
             0 => &typed,
             n => matching[n - 1],
@@ -249,6 +252,28 @@ mod tests {
     fn shown(line: &LineEdit) -> String {
         let (a, b) = line.split();
         format!("{a}|{b}")
+    }
+
+    #[test]
+    fn stepping_forth_through_a_history_shorter_since_stays_in_it() {
+        let lines = |all: &[&str]| {
+            all.iter()
+                .map(|line| (*line).to_owned())
+                .collect::<Vec<_>>()
+        };
+        let mut line = LineEdit::default();
+        line.set("git");
+        let mut recall = Recall::default();
+        let long = lines(&["git a", "git b", "git c", "git d"]);
+        for _ in 0..4 {
+            recall.step(&mut line, true, &long);
+        }
+        assert_eq!(line.text(), "git a");
+        // Lines let go of meanwhile: the next step is in what is left.
+        recall.step(&mut line, false, &lines(&["git d"]));
+        assert_eq!(line.text(), "git d");
+        recall.step(&mut line, false, &lines(&["git d"]));
+        assert_eq!(line.text(), "git");
     }
 
     #[test]
