@@ -133,19 +133,24 @@ impl Default for Script {
 }
 
 /// A function a script gave, with the script that gave it: while it runs,
-/// what it registers, shows or starts is that script's.
+/// what it registers, shows or starts is that script's. It runs held to
+/// the role in effect when it was given, whenever it runs (a hook, an
+/// output watch, a command, a segment, a pane's): a function given while
+/// an operator's call ran never runs as the session's own.
 #[derive(Clone)]
 pub(crate) struct Callback {
     f: Rc<Function>,
     script: Rc<Script>,
+    role: Option<Role>,
 }
 
 impl Callback {
-    /// `f`, given by the script running now.
+    /// `f`, given by the script running now, in the role in effect now.
     fn of(r: &Registry, f: Function) -> Self {
         Self {
             f: Rc::new(f),
             script: Rc::clone(&r.script),
+            role: r.role,
         }
     }
 }
@@ -479,7 +484,7 @@ struct Registry {
     /// own (its `main`, a hook, a key), else its caller's ([`acting`]).
     role: Option<Role>,
     /// What went wrong, to say.
-    errors: Vec<String>,
+    errors: Errors,
     /// When each error was last said: the same one (a segment failing at
     /// every draw) is said again only a minute later.
     told: std::collections::HashMap<String, Instant>,
@@ -778,6 +783,17 @@ impl Registry {
             ));
         }
     }
+
+    /// Whether a new `name` is refused, `held` of its kind kept already
+    /// ([`MOST_HOOKS`]): said when it is.
+    fn full(&mut self, what: &str, name: &str, held: usize) -> bool {
+        let full = held >= MOST_HOOKS;
+        if full {
+            self.errors
+                .push(format!("{what}({name:?}): {MOST_HOOKS} already"));
+        }
+        full
+    }
 }
 
 /// How long the same error is not said again.
@@ -891,7 +907,11 @@ fn define(name: &str, f: Function) {
             r.errors.push(format!("imux::define({name:?}): {why}"));
             return;
         }
-        if r.commands.iter().any(|(known, _)| *known == name) {
+        let known = r.commands.iter().any(|(known, _)| *known == name);
+        if !known && r.full("imux::define", &name, r.commands.len()) {
+            return;
+        }
+        if known {
             r.duplicate("imux::define", &name);
         }
         r.commands.retain(|(known, _)| *known != name);
@@ -911,7 +931,11 @@ fn segment(name: &str, f: Function) {
             r.errors.push(format!("imux::segment: {why}"));
             return;
         }
-        if r.segments.iter().any(|(known, _)| *known == name) {
+        let known = r.segments.iter().any(|(known, _)| *known == name);
+        if !known && r.full("imux::segment", &name, r.segments.len()) {
+            return;
+        }
+        if known {
             r.duplicate("imux::segment", &name);
         }
         r.segments.retain(|(known, _)| *known != name);
@@ -925,7 +949,10 @@ fn on(event: &str, f: Function) {
         if r.refused_in_segment("imux::on") {
             return;
         }
-        if EVENTS.contains(&event) {
+        if r.hooks.len() >= MOST_HOOKS {
+            r.errors
+                .push(format!("imux::on({event:?}): {MOST_HOOKS} hooks already"));
+        } else if EVENTS.contains(&event) {
             let f = Callback::of(r, f);
             r.hooks.push((event.to_owned(), f));
         } else {
@@ -942,8 +969,12 @@ fn on_output(pattern: &str, f: Function) {
         if r.refused_in_segment("imux::on_output") {
             return;
         }
+        if r.watches.len() >= MOST_HOOKS {
+            r.errors.push(format!(
+                "imux::on_output({pattern:?}): {MOST_HOOKS} output watches already"
+            ));
         // Every line holds the empty text: it would tell of all output.
-        if pattern.trim().is_empty() {
+        } else if pattern.trim().is_empty() {
             r.errors
                 .push("imux::on_output(\"\"): a pattern is some text to find".to_owned());
         } else {
@@ -963,10 +994,11 @@ fn field<T: rune::FromValue>(object: &Object, key: &str) -> Result<Option<T>, St
 }
 
 fn pane(def: &Object) {
-    let script = with(|r| Rc::clone(&r.script));
+    let (script, role) = with(|r| (Rc::clone(&r.script), r.role));
     let callback = |f: Function| Callback {
         f: Rc::new(f),
         script: Rc::clone(&script),
+        role,
     };
     let read = || -> Result<PaneDef, String> {
         let name: String = field(def, "name")?.ok_or("a pane needs a name")?;
@@ -991,7 +1023,11 @@ fn pane(def: &Object) {
             r.errors.push(format!("imux::pane: {why}"));
         }
         Ok(def) => {
-            if r.panes.iter().any(|known| known.name == def.name) {
+            let known = r.panes.iter().any(|known| known.name == def.name);
+            if !known && r.full("imux::pane", &def.name, r.panes.len()) {
+                return;
+            }
+            if known {
                 r.duplicate("imux::pane", &def.name);
             }
             r.panes.retain(|known| known.name != def.name);
@@ -1002,10 +1038,11 @@ fn pane(def: &Object) {
 }
 
 fn service(def: &Object) {
-    let script = with(|r| Rc::clone(&r.script));
+    let (script, role) = with(|r| (Rc::clone(&r.script), r.role));
     let callback = |f: Function| Callback {
         f: Rc::new(f),
         script: Rc::clone(&script),
+        role,
     };
     let read = || -> Result<crate::script_service::ServiceDef, String> {
         let name: String = field(def, "name")?.ok_or("a service needs a name")?;
@@ -1333,6 +1370,34 @@ const MOST_WAITING: usize = 1024;
 
 /// The most listeners, and the most timers, the scripts hold at once.
 const MOST_LISTENERS: usize = 1024;
+
+/// The most of each kind the scripts register: hooks (`imux::on`),
+/// output watches (`imux::on_output`), and commands, segments, panes and
+/// actions of new names. A hook that adds one each time it runs is
+/// refused there, never doubling until a focus freezes the session:
+/// their memory is the session's, not the scripts' own counted.
+const MOST_HOOKS: usize = 1024;
+
+/// The most errors kept between two turns: past that, counted and said
+/// as a count (a loop failing a million times holds no million lines).
+const MOST_ERRORS: usize = 256;
+
+/// What went wrong since last said, held to [`MOST_ERRORS`].
+#[derive(Default)]
+struct Errors {
+    said: Vec<String>,
+    over: u64,
+}
+
+impl Errors {
+    fn push(&mut self, error: String) {
+        if self.said.len() < MOST_ERRORS {
+            self.said.push(error);
+        } else {
+            self.over += 1;
+        }
+    }
+}
 const MOST_TIMERS: usize = 256;
 
 /// The most programs the scripts run at once.
@@ -1652,6 +1717,11 @@ fn action(def: &Object) {
                     known.script
                 );
                 r.errors.push(why);
+                return;
+            }
+            if !r.defined.iter().any(|known| known.name == name)
+                && r.full("imux::action", &name, r.defined.len())
+            {
                 return;
             }
             r.defined.retain(|known| known.name != name);
@@ -3129,8 +3199,10 @@ pub(crate) fn try_call(
     args: impl rune::runtime::GuardedArgs,
 ) -> Result<Value, String> {
     charged(f, || {
-        as_script(&f.script, || {
-            bounded(CALL_BUDGET, || f.f.call::<Value>(args).into_result())
+        acting(f.role, || {
+            as_script(&f.script, || {
+                bounded(CALL_BUDGET, || f.f.call::<Value>(args).into_result())
+            })
         })
     })
     .map_err(|err| format!("{what}: {}", spent(&err.to_string())))
@@ -3143,8 +3215,10 @@ fn call<T: rune::FromValue>(
     args: impl rune::runtime::GuardedArgs,
 ) -> Option<T> {
     match charged(f, || {
-        as_script(&f.script, || {
-            bounded(CALL_BUDGET, || f.f.call::<T>(args).into_result())
+        acting(f.role, || {
+            as_script(&f.script, || {
+                bounded(CALL_BUDGET, || f.f.call::<T>(args).into_result())
+            })
         })
     }) {
         Ok(value) => Some(value),
@@ -3456,8 +3530,13 @@ pub(crate) fn take_errors() -> Vec<String> {
     with(|r| {
         let now = Instant::now();
         r.told.retain(|_, at| now.duration_since(*at) < TOLD_AGAIN);
-        let errors = std::mem::take(&mut r.errors);
+        let Errors { said: errors, over } = std::mem::take(&mut r.errors);
         let mut said = Vec::new();
+        if over > 0 {
+            said.push(format!(
+                "scripts: {over} errors more than {MOST_ERRORS} at once, not said"
+            ));
+        }
         for error in errors {
             if !r.told.contains_key(&error) {
                 r.told.insert(error.clone(), now);
@@ -3946,9 +4025,14 @@ mod tests {
                 imux::listen("build.log", |e| imux::notify("acted"));
             }
         "#);
+        let began = Instant::now();
         for _ in 0..3000 {
             heard("build.log", &serde_json::json!({}));
         }
+        // What the budget gave back while the flood was heard: a loaded
+        // machine hears it slower, and the budget refills meanwhile.
+        #[expect(clippy::cast_precision_loss, reason = "a small rate")]
+        let refilled = began.elapsed().as_secs_f64() * RUNS.rate as f64;
         let said = take_actions();
         assert!(
             said.contains(&Action::Say("all 3000".to_owned())),
@@ -3959,7 +4043,16 @@ mod tests {
             .filter(|action| matches!(action, Action::Say(text) if text == "acted"))
             .count();
         let most = usize::try_from(RUNS.burst).unwrap_or(usize::MAX);
-        assert!((most..most + 50).contains(&acted), "{acted}");
+        #[expect(
+            clippy::cast_possible_truncation,
+            clippy::cast_sign_loss,
+            reason = "a few runs"
+        )]
+        let refilled = refilled.ceil() as usize;
+        assert!(
+            (most..most + 50 + refilled).contains(&acted),
+            "{acted} (refilled {refilled})"
+        );
     }
 
     #[test]
@@ -5734,6 +5827,55 @@ mod tests {
                 .any(|said| said.starts_with("scripts: 904 asks dropped")),
             "{said:?}"
         );
+    }
+
+    #[test]
+    fn a_watch_or_hook_given_while_an_operator_called_runs_as_one_later() {
+        run(r#"
+            pub fn main() {
+                imux::define("on-fail", |cmd| {
+                    imux::on_output("FAILED", |line, p| imux::command(cmd));
+                    imux::on("focus", |t| imux::command(cmd));
+                });
+            }
+        "#);
+        assert_eq!(
+            host("on-fail host kill-session", Some(Role::Operator)),
+            Some(Ok(()))
+        );
+        output("FAILED", "test FAILED", "make");
+        emit("focus", "vim");
+        let roles: Vec<Option<Role>> = take_queued().into_iter().map(|(_, role)| role).collect();
+        assert_eq!(roles, [Some(Role::Operator), Some(Role::Operator)]);
+        assert_eq!(take_errors(), Vec::<String>::new());
+    }
+
+    #[test]
+    fn hooks_that_add_hooks_are_held_and_said() {
+        run(r#"
+            fn grow(t) { imux::on("focus", grow); }
+            pub fn main() {
+                imux::on("focus", grow);
+                for n in 0..2000 { imux::on_output(`w${n}`, |l, p| ()); }
+                for n in 0..2000 { imux::define(`c${n}`, |a| ()); }
+                for n in 0..100000 { imux::on("nope", |t| ()); }
+            }
+        "#);
+        for _ in 0..20 {
+            emit("focus", "vim");
+        }
+        with(|r| {
+            assert_eq!(r.hooks.len(), MOST_HOOKS);
+            assert_eq!(r.watches.len(), MOST_HOOKS);
+            assert_eq!(r.commands.len(), MOST_HOOKS);
+        });
+        let said = take_errors();
+        assert!(said.len() <= MOST_ERRORS + 1, "{}", said.len());
+        assert!(
+            said.iter().any(|said| said.contains("errors more than")),
+            "{said:?}"
+        );
+        run("pub fn main() {}");
     }
 
     #[test]
