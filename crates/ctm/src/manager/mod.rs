@@ -592,7 +592,7 @@ pub struct Manager<A: App = NoApp> {
         std::cell::RefCell<Vec<(ratatui::layout::Rect, ratatui::style::Color)>>,
     /// The keys likely next, as last worked out, and for what pane, mode
     /// and last key.
-    hints: HashMap<PaneId, (HintsKey, Vec<(String, String)>)>,
+    pub(crate) hints: HashMap<PaneId, (HintsKey, Vec<(String, String)>)>,
     /// The debug metrics: recorded while the metrics pane is open.
     pub(crate) metrics: crate::metrics::Book,
     /// The host's text at the bar's right end, before the clock: its
@@ -1036,19 +1036,12 @@ impl<A: App> Manager<A> {
     /// with its pane's name: what the card since you were away says.
     #[must_use]
     pub fn workspace_badges(&self, n: u16) -> Vec<String> {
-        self.panes
-            .iter()
-            .filter(|(id, _)| {
-                self.tree
-                    .leaf(**id)
-                    .and_then(|leaf| self.tree.workspace_of_node(leaf))
-                    .or_else(|| self.tree.float(**id).map(|(ws, _)| ws))
-                    == Some(n)
-            })
-            .filter_map(|(id, pane)| {
-                pane.instance
-                    .badge()
-                    .map(|(badge, _)| format!("{} {badge}", self.pane_caption(*id)))
+        // What it shows, places too, each pane once.
+        self.shown_on(Some(n))
+            .into_iter()
+            .filter_map(|id| {
+                self.pane_badge(id)
+                    .map(|(badge, _)| format!("{} {badge}", self.pane_caption(id)))
             })
             .collect()
     }
@@ -1056,14 +1049,9 @@ impl<A: App> Manager<A> {
     /// Whether a pane on workspace `n` has something new.
     #[must_use]
     pub fn workspace_has_new(&self, n: u16) -> bool {
-        self.panes.keys().any(|id| {
-            self.tree
-                .leaf(*id)
-                .and_then(|leaf| self.tree.workspace_of_node(leaf))
-                .or_else(|| self.tree.float(*id).map(|(ws, _)| ws))
-                == Some(n)
-                && self.pane_badge(*id).is_some_and(|(_, new)| new)
-        })
+        self.shown_on(Some(n))
+            .into_iter()
+            .any(|id| self.pane_badge(id).is_some_and(|(_, new)| new))
     }
 
     /// The focused pane's word for the bar, if it has one.
@@ -3861,7 +3849,9 @@ impl<A: App> Manager<A> {
                 if let Some(leaf) = self.tree.leaf(*member) {
                     self.tree.remove_node(leaf);
                 }
-                self.panes.remove(member);
+                // Closed here as kill closes: what another view shows
+                // lives on there.
+                self.panes.close(member);
             }
         }
     }

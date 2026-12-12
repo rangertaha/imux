@@ -123,7 +123,9 @@ impl<A: App> Manager<A> {
                 })
                 .filter(|title| !title.is_empty()),
             text: one_line(text, TEXT_MOST),
-            pane,
+            // The pane itself, told on a place showing it: the notice
+            // stays its when that place closes.
+            pane: pane.map(|pane| self.panes.pane_of(pane)),
             from: from.to_owned(),
             at_ms: now_ms(),
             // Told to someone looking at it: seen as it comes. No one

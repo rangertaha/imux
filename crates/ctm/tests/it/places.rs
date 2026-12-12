@@ -357,3 +357,106 @@ fn a_pane_whose_last_place_is_hidden_is_closed_when_killed() {
     assert_eq!(m.unshown(&[]), Vec::<PaneId>::new());
     assert!(m.state().places.is_empty(), "no place left over");
 }
+
+#[test]
+fn a_pane_shown_again_by_its_own_id_runs_on_when_its_last_place_closes() {
+    let mut m = plain_manager();
+    let (pane, place) = pane_and_place(&mut m);
+    // Its own spot closed: the place alone shows it.
+    assert!(m.focus_pane(pane), "focus the pane");
+    press(&mut m, "Shift+q");
+    // Brought back by its own id (as `bring` does).
+    assert!(m.show_pane(pane, false), "shown again");
+    assert!(m.focus_pane(place), "focus the place");
+    press(&mut m, "Shift+q");
+    assert_eq!(m.tree().panes(), [pane]);
+    assert!(m.all_panes().contains(&pane), "it runs on where it shows");
+}
+
+#[test]
+fn a_deleted_place_another_view_shows_is_never_forgotten_here() {
+    let mut m = plain_manager();
+    let (_pane, place) = pane_and_place(&mut m);
+    let theirs = m.arrangement();
+    let mut bob = m.new_view();
+    m.swap_view(&mut bob);
+    m.take_arrangement(theirs);
+    m.swap_view(&mut bob);
+    m.shown_elsewhere(&[&bob]);
+    // Deleted here, then the register held over.
+    assert!(m.focus_pane(place), "focus the place");
+    press(&mut m, "$mod+g d Return");
+    press(&mut m, "$mod+g y Return");
+    assert!(m.state().places.contains_key(&place), "bob still shows it");
+    m.swap_view(&mut bob);
+    assert!(m.tree().panes().contains(&place), "in bob's view");
+}
+
+#[test]
+fn a_notice_told_on_a_place_stays_its_pane_s_when_the_place_closes() {
+    let mut m = plain_manager();
+    let (pane, place) = pane_and_place(&mut m);
+    m.notify(ctm::Level::Error, None, "boom", Some(place), "test");
+    // Kept as its pane's, never the place's.
+    let posted = m.take_posted();
+    assert_eq!(
+        posted.iter().map(|notice| notice.pane).collect::<Vec<_>>(),
+        [Some(pane)]
+    );
+    assert!(m.focus_pane(place), "focus the place");
+    press(&mut m, "Shift+q");
+    assert_eq!(m.tree().panes(), [pane]);
+}
+
+/// A pane always showing a new badge.
+struct Badged;
+
+impl ctm::Component for Badged {
+    fn title(&self) -> std::borrow::Cow<'_, str> {
+        std::borrow::Cow::Borrowed("Badged")
+    }
+    fn render(
+        &mut self,
+        _: ratatui::layout::Rect,
+        _: &mut ratatui::buffer::Buffer,
+        _: &ctm::PaneView<'_>,
+    ) {
+    }
+    fn badge(&self) -> Option<(String, bool)> {
+        Some(("●1".to_owned(), true))
+    }
+}
+
+struct BadgedParts;
+
+impl ctm::Components for BadgedParts {
+    fn names(&self) -> Vec<String> {
+        vec!["badged".to_owned()]
+    }
+    fn default_name(&self) -> String {
+        "badged".to_owned()
+    }
+    fn title(&self, _: &str) -> Option<String> {
+        Some("Badged".to_owned())
+    }
+    fn create(
+        &mut self,
+        _: &str,
+        _: Option<&serde_json::Value>,
+    ) -> Option<Box<dyn ctm::Component>> {
+        Some(Box::new(Badged))
+    }
+}
+
+#[test]
+fn a_workspace_shown_by_a_place_alone_has_its_pane_s_badge() {
+    let mut m = Manager::new(ctm::Config::default(), Box::new(BadgedParts));
+    let (pane, place) = pane_and_place(&mut m);
+    let _ = m.command("move container to workspace 2");
+    assert_eq!(m.tree().workspace_of(place), Some(2));
+    assert!(m.focus_pane(pane), "focus the pane");
+    press(&mut m, "Shift+q");
+    let _ = m.command("workspace 3");
+    assert!(m.workspace_has_new(2), "a dot on 2");
+    assert_eq!(m.workspace_badges(2).len(), 1);
+}
