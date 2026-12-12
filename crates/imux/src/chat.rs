@@ -221,6 +221,22 @@ fn clean_text(text: &str) -> String {
 /// The most members kept: past it, those heard from longest ago go.
 const MEMBERS_KEPT: usize = 1000;
 
+/// The longest id a message heard may have (this session's are far
+/// shorter): one longer is no message, never kept among the ids seen.
+const ID_LONGEST: usize = 256;
+
+/// Whether `text` names `name` (`@name`, case ignored, a whole name).
+fn names(text: &str, name: &str) -> bool {
+    let lower = text.to_lowercase();
+    let at = format!("@{}", name.to_lowercase());
+    lower.match_indices(&at).any(|(i, _)| {
+        lower[i + at.len()..]
+            .chars()
+            .next()
+            .is_none_or(|c| !c.is_alphanumeric() && c != '_' && c != '-')
+    })
+}
+
 /// How far ahead of this clock a peer's time is believed: a time past it
 /// would hold a member's entry against every later word of theirs.
 const AHEAD_MS: u64 = 60_000;
@@ -390,13 +406,17 @@ impl Chat {
         }
 
         self.messages.push_back(message);
-        // The ids seen, held to a few times the messages kept: past that,
-        // those of the messages still kept (this one with them), which
-        // are what come again.
+        self.trim_seen();
+        self.touch();
+    }
+
+    /// The ids seen, held to a few times the messages kept: past that,
+    /// those of the messages still kept, which are what come again. Held
+    /// as each is seen, a message shown or not (one for others).
+    fn trim_seen(&mut self) {
         if self.seen.len() > KEPT * 10 {
             self.seen = self.messages.iter().map(|kept| kept.id.clone()).collect();
         }
-        self.touch();
     }
 
     /// The members held to [`MEMBERS_KEPT`], those heard from longest
@@ -614,14 +634,7 @@ impl Chat {
 
     /// Whether `message` names this session's person (`@name`).
     fn names_me(&self, message: &Message) -> bool {
-        let lower = message.text.to_lowercase();
-        let at = format!("@{}", self.me.name.to_lowercase());
-        lower.match_indices(&at).any(|(i, _)| {
-            lower[i + at.len()..]
-                .chars()
-                .next()
-                .is_none_or(|c| !c.is_alphanumeric() && c != '_' && c != '-')
-        })
+        names(&message.text, &self.me.name)
     }
 
     /// An event heard: a message or someone's presence, from this
@@ -644,8 +657,12 @@ impl Chat {
                 let Ok(mut message) = serde_json::from_value::<Message>(data.clone()) else {
                     return;
                 };
-                // Empty, or one this session sent or kept, come back.
-                if message.id.is_empty() || self.seen.contains(&message.id) {
+                // Empty, too long to be one, or one this session sent or
+                // kept, come back.
+                if message.id.is_empty()
+                    || message.id.len() > ID_LONGEST
+                    || self.seen.contains(&message.id)
+                {
                     return;
                 }
                 // What others wrote, held as what this session writes is.
@@ -656,6 +673,7 @@ impl Chat {
                 if !self.seen.insert(message.id.clone()) {
                     return;
                 }
+                self.trim_seen();
                 message.name = short(&message.name);
                 message.to = message.to.as_deref().map(short).filter(|to| !to.is_empty());
                 message.text = clean_text(&message.text);
@@ -842,11 +860,8 @@ impl ChatPane {
         let who = Style::default()
             .fg(colour_of(&message.name))
             .add_modifier(Modifier::BOLD);
-        let mentioned = !message.system
-            && message
-                .text
-                .to_lowercase()
-                .contains(&format!("@{}", me.to_lowercase()));
+        // A mention as a notice is one: `@bob`, never `@bobby`.
+        let mentioned = !message.system && names(&message.text, me);
         let text_style = if message.system {
             dim.add_modifier(Modifier::ITALIC)
         } else if mentioned {
@@ -1015,6 +1030,31 @@ impl Component for ChatPane {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn messages_for_others_and_ids_too_long_keep_the_ids_seen_held() {
+        let mut ann = Chat::as_who("a", "ann");
+        for n in 0..KEPT * 12 {
+            let data = json!({
+                "id": format!("m{n}"), "from": "b", "name": "bob",
+                "to": "carol", "text": "psst", "at_ms": 1000,
+            });
+            ann.heard(
+                "mesh.event.chat.say",
+                &json!({ "from": "peer", "data": data }),
+            );
+        }
+        assert!(ann.seen.len() <= KEPT * 10 + 1, "{}", ann.seen.len());
+        let long = json!({ "id": "x".repeat(ID_LONGEST + 1), "from": "b", "name": "bob", "text": "hi", "at_ms": 1000 });
+        ann.heard("chat.say", &long);
+        assert_eq!(ann.recent(10).len(), 0, "no message");
+    }
+
+    #[test]
+    fn a_mention_is_a_whole_name() {
+        assert!(names("hi @Bob!", "bob"));
+        assert!(!names("@bobby is not bob", "bob"));
+    }
 
     #[test]
     fn a_message_wraps_by_the_columns_it_takes_and_keeps_its_lines() {

@@ -211,6 +211,10 @@ impl Notes {
             } else if let Ok(note) = self.read(id) {
                 told.insert(id.clone(), *at);
                 saved.push(note);
+            } else if let Some(was) = self.told.get(id) {
+                // Told before, unreadable now: still told as it was, so
+                // its save is tried again and its taking away is told.
+                told.insert(id.clone(), *was);
             }
         }
         let gone = self
@@ -434,6 +438,28 @@ mod tests {
             "{kept} not told gone"
         );
         let _ = std::fs::remove_file(&dir);
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn a_note_told_then_unreadable_is_told_gone_when_taken_away() {
+        let (mut n, dir) = notes("unreadable");
+        let id = n.create("Plans").unwrap_or_default();
+        assert_eq!(n.changes().0.len(), 1);
+        // Swapped for a link, a second on: read never (a note is its own
+        // file), nothing told, nothing forgotten.
+        let path = dir.join(format!("{id}.md"));
+        let elsewhere = dir.join("elsewhere");
+        let _ = std::fs::write(&elsewhere, "x");
+        let _ = std::fs::remove_file(&path);
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        let _ = std::os::unix::fs::symlink(&elsewhere, &path);
+        assert!(n.read(&id).is_err());
+        let (saved, gone) = n.changes();
+        assert!(saved.is_empty() && gone.is_empty(), "{saved:?} {gone:?}");
+        let _ = std::fs::remove_file(&path);
+        assert_eq!(n.changes(), (Vec::new(), vec![id]));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
