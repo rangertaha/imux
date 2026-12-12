@@ -1928,6 +1928,7 @@ impl Drop for Terminal {
             }
         }
         self.shell.streams.remove_terminal(self.id);
+        self.shell.typed().forget(self.id);
     }
 }
 

@@ -40,12 +40,16 @@ pub(crate) fn read_only(name: &str) -> bool {
 /// reads its command's output so. Without it a reader too far behind
 /// misses chunks, and is told so: `{"event":"missed","stream","bytes"}`
 /// on the pane's `events` (in its own queue, for a reader of `events`)
-/// once it has room again. Never a channel's: its name is its own.
+/// once it has room again. Never a channel's: its name is its own. Nor
+/// `events`' (`events:wait` is read as `events`): the session's loop
+/// writes those (a feed pane's keys, mouse and size), and it never waits
+/// for a reader.
 pub(crate) const WAIT: &str = ":wait";
 
 /// The stream a reader of `name` reads, and whether it waits ([`WAIT`]).
 fn reading_as(name: &str) -> (&str, bool) {
     match name.strip_suffix(WAIT) {
+        Some(EVENTS) => (EVENTS, false),
         Some(base) if read_only(base) => (base, true),
         _ => (name, false),
     }
@@ -860,6 +864,18 @@ mod tests {
         }
         assert_eq!(reader.join().ok(), Some(total), "every chunk");
         assert!(events.try_recv().is_none(), "none missed, none told");
+    }
+
+    #[test]
+    fn a_reader_of_events_waiting_never_holds_the_session_back() {
+        let hub = Hub::default();
+        hub.add_terminal(7, Arc::new(Mutex::new(Box::new(Vec::new()))));
+        let (_stalled, _never_read) = hub.subscribe(7, "events:wait");
+        assert_eq!(hub.names(7), [(EVENTS.to_owned(), 1)], "read as events");
+        // Past its backlog, never read: each event comes back at once.
+        for _ in 0..BACKLOG + 10 {
+            hub.event(7, &serde_json::json!({ "event": "key" }));
+        }
     }
 
     #[test]

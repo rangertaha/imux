@@ -682,11 +682,16 @@ pub(crate) fn attach(socket: &Path, read_only: bool, view: Option<&str>) -> io::
     };
 
     let mut out = io::stdout().lock();
+    // The terminal written to gone: the attach ends as any end does, its
+    // input thread stopped and joined, then the error said.
+    let mut unwritten = None;
     let why = loop {
         match proto::read_reply(&mut stream) {
             Ok(Some(Reply::Output(bytes))) => {
-                out.write_all(&bytes)?;
-                out.flush()?;
+                if let Err(err) = out.write_all(&bytes).and_then(|()| out.flush()) {
+                    unwritten = Some(err);
+                    break Left::Because("the terminal went".to_owned());
+                }
             }
             // Ended, or the attach refused (too many connections
             // waiting, no thread for it): why, never "the server went".
@@ -703,6 +708,9 @@ pub(crate) fn attach(socket: &Path, read_only: bool, view: Option<&str>) -> io::
     done.store(true, Ordering::Relaxed);
     let faulted = input.join().is_err();
     drop(raw);
+    if let Some(err) = unwritten {
+        return Err(err);
+    }
     if stop.load(Ordering::Relaxed) {
         return Ok(Left::Because("the client was stopped".to_owned()));
     }
